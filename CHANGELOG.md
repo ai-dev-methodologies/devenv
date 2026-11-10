@@ -58,7 +58,7 @@ same value that every run writes to the run log as `version`.
   adds a note that the answer has no line cap. `/devenv:lean` rule 1 describes both notes.
 - The rules section `## paths` (user and project layer): `improve_root` (default `.improve`), `improve_ledger`
   (follows `improve_root` as `state/ledger.tsv` until a layer sets it), `artifacts_root` (default `scratch`) and
-  `developer_backlog` (no default), each a path relative to the project toplevel. A bad value keeps the value
+  `developer_backlog` (default `docs/backlog.tsv`), each a path relative to the project toplevel. A bad value keeps the value
   from the layer below and warns. `scripts/rules_layer.py paths <dir> [--key <key>]` prints the resolved
   absolute paths, so project tools and hook lines share one resolver.
 - The doctor lines `work-paths` (bad `## paths` values; an `improve_root` folder git does not ignore) and

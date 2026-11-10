@@ -497,7 +497,7 @@ A `## paths` section names where a project keeps the files of its improvement wo
 | `improve_root` | `.improve` | The folder for improvement rules, gate tools, the ledger, and plans. Keep it out of git |
 | `improve_ledger` | `<improve_root>/state/ledger.tsv` | The improvement ledger. It follows `improve_root` until a layer sets it |
 | `artifacts_root` | `scratch` | Files that can be made again: orders, verdicts, logs, and evidence |
-| `developer_backlog` | not set | The developers' own backlog file. Improvement work only reads it |
+| `developer_backlog` | `docs/backlog.tsv` | The developers' own backlog file. Improvement work only reads it |
 
 - Each value is a path relative to the project toplevel. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
 - Writing the engine default values in the project layer resolves to the same paths as writing nothing.
@@ -509,8 +509,8 @@ Resolve the paths with the plugin script `scripts/rules_layer.py`, run by the in
 rules_layer.py paths <dir> [--key <key>]
 ```
 
-- Without `--key`, it prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` or `<key>: not set` for each key.
-- With `--key`, it prints the absolute path only. A key that is not set exits 1, and an unknown key exits 2. Warnings go to stderr.
+- Without `--key`, it prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` for each key. Every key has an engine default, so every key resolves.
+- With `--key`, it prints the absolute path only. An unknown key exits 2. Warnings go to stderr.
 - The toplevel is the git toplevel of `<dir>`, else `<dir>` itself. A linked worktree uses its own toplevel and finds the project file as the other commands do.
 
 Two doctor lines check the result:

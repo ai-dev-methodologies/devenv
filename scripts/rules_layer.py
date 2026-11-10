@@ -20,7 +20,7 @@ files while lean mode is on, so without a cap one large value would turn the lim
 `## paths` holds `key: relative path` lines (keys in PATH_DEFAULTS): where a project keeps its improvement
 files, ledger, artifacts and developer backlog. A later layer wins; a value that is not a relative path inside
 the project (empty, a leading / or ~, or a .. part) keeps the value from the layer below it and warns. The
-ledger follows improve_root when no layer sets it; developer_backlog has no engine default.
+ledger follows improve_root when no layer sets it. Every key has an engine default; a layer overrides it.
 
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines) and
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) are read from the user
@@ -70,10 +70,10 @@ KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
 # in time. `max-blocks` 0 would be `off` in disguise, so `off: true` is the one visible way to turn it off.
 CONTEXT_GUARD_DEFAULTS = {"warn": 70, "block": 94, "max-blocks": 2, "off": False, "window": None}
 CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5), "window": (100_000, 2_000_000)}
-# `## paths`: relative to the project toplevel. None: no engine default. improve_ledger follows improve_root
-# (LEDGER_UNDER_ROOT) until a layer sets it.
+# `## paths`: relative to the project toplevel. improve_ledger (None here) follows improve_root
+# (LEDGER_UNDER_ROOT) until a layer sets it; every other key has its default here.
 PATH_DEFAULTS = {"improve_root": ".improve", "improve_ledger": None, "artifacts_root": "scratch",
-                 "developer_backlog": None}
+                 "developer_backlog": "docs/backlog.tsv"}
 LEDGER_UNDER_ROOT = "state/ledger.tsv"
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
 EXIT_FAIL, EXIT_USAGE = 1, 2

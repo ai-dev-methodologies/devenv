@@ -528,7 +528,7 @@ flowchart TD
 | `improve_root` | `.improve` | 개선 규칙·게이트 도구·장부·계획을 두는 폴더. git 밖에 둔다 |
 | `improve_ledger` | `<improve_root>/state/ledger.tsv` | 개선 장부. 어느 층도 적지 않으면 `improve_root`를 따라간다 |
 | `artifacts_root` | `scratch` | 다시 만들 수 있는 파일: 발주문·판정문·로그·증거 |
-| `developer_backlog` | 없음 | 개발자가 쓰는 backlog 파일. 개선 작업은 읽기만 한다 |
+| `developer_backlog` | `docs/backlog.tsv` | 개발자가 쓰는 backlog 파일. 개선 작업은 읽기만 한다 |
 
 - 값은 프로젝트 toplevel 기준 상대 경로다.
 - 잘못된 값은 아래 층 값을 유지하고 경고한다. 빈 값·`/`나 `~`로 시작하는 값·`..`이 든 값이 잘못된 값이다.
@@ -541,8 +541,8 @@ flowchart TD
 rules_layer.py paths <dir> [--key <key>]
 ```
 
-- `--key`가 없으면 `toplevel: <경로>`를 먼저 출력한다. 이어서 키마다 `<key>: <절대 경로> (<층>)` 또는 `<key>: not set`을 출력한다.
-- `--key`가 있으면 절대 경로 한 줄만 출력한다. 값이 없는 키는 1, 모르는 키는 2로 끝난다. 경고는 stderr로 낸다.
+- `--key`가 없으면 `toplevel: <경로>`를 먼저 출력한다. 이어서 키마다 `<key>: <절대 경로> (<층>)`를 출력한다. 모든 키에 엔진 기본값이 있어 모든 키가 경로로 풀린다.
+- `--key`가 있으면 절대 경로 한 줄만 출력한다. 모르는 키는 2로 끝난다. 경고는 stderr로 낸다.
 - toplevel은 `<dir>`의 git toplevel이고, git 밖이면 `<dir>` 자체다. 연결된 worktree는 자기 toplevel을 쓰고 프로젝트 파일은 다른 명령과 같은 순서로 찾는다.
 
 doctor 줄 두 개가 결과를 검사한다.

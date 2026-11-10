@@ -334,7 +334,7 @@ class InitProjectTests(Case):
 class PathsTests(Case):
     """`## paths`: engine defaults, then the user layer, then the project layer; relative paths only."""
     DEFAULTS = {"improve_root": (".improve", "engine"), "improve_ledger": (".improve/state/ledger.tsv", "engine"),
-                "artifacts_root": ("scratch", "engine"), "developer_backlog": (None, "engine")}
+                "artifacts_root": ("scratch", "engine"), "developer_backlog": ("docs/backlog.tsv", "engine")}
 
     def test_engine_defaults(self):
         self.assertEqual(self.rl.paths([None, self.repo / NEW]), (self.DEFAULTS, []))
@@ -356,9 +356,11 @@ class PathsTests(Case):
 
     def test_override_with_default_values_resolves_the_same(self):
         proj = self.put(self.repo / NEW, "## paths\nimprove_root: .improve\nimprove_ledger: .improve/state/ledger.tsv\n"
-                                         "artifacts_root: scratch\n")
+                                         "artifacts_root: scratch\ndeveloper_backlog: docs/backlog.tsv\n")
         values, warns = self.rl.paths([None, proj])
         self.assertEqual(warns, [])
+        self.assertEqual(set(self.rl.PATH_DEFAULTS), {k for k, (_, layer) in values.items() if layer == "project"},
+                         "every key is written in the project layer")
         self.assertEqual({k: v for k, (v, _) in values.items()}, {k: v for k, (v, _) in self.DEFAULTS.items()})
 
     def test_bad_values_keep_the_layer_below(self):
@@ -369,13 +371,13 @@ class PathsTests(Case):
         values, warns = self.rl.paths([user, proj])
         self.assertEqual(values["improve_root"], ("work", "user"))
         self.assertEqual(values["artifacts_root"], ("scratch", "engine"))
-        self.assertEqual(values["developer_backlog"], (None, "engine"))
+        self.assertEqual(values["developer_backlog"], ("docs/backlog.tsv", "engine"))
         self.assertEqual(values["improve_ledger"], ("work/state/ledger.tsv", "engine"))
         reason = "not a relative path inside the project (no leading / or ~, no ..)"
         self.assertEqual(warns, [
             f"WARNING: paths improve_root in {proj}: {reason} ('/abs/dir'); keeping work",
             f"WARNING: paths artifacts_root in {proj}: {reason} ('../up'); keeping scratch",
-            f"WARNING: paths developer_backlog in {proj}: {reason} ('~/backlog.tsv'); keeping not set",
+            f"WARNING: paths developer_backlog in {proj}: {reason} ('~/backlog.tsv'); keeping docs/backlog.tsv",
             f"WARNING: paths improve_ledger in {proj}: {reason} (''); keeping work/state/ledger.tsv",
             f"WARNING: paths unknown key in {proj}: state_dir"])
         twice = self.put(self.repo / NEW, "## paths\nimprove_root: a\nimprove_root: b\n")
@@ -401,13 +403,12 @@ class PathsTests(Case):
             f"improve_root: {self.repo / '.improve'} (engine)",
             f"improve_ledger: {self.repo / '.improve' / 'state' / 'ledger.tsv'} (engine)",
             f"artifacts_root: {self.repo / 'evidence'} (project)",
-            "developer_backlog: not set"])
+            f"developer_backlog: {self.repo / 'docs' / 'backlog.tsv'} (engine)"])
         self.assertEqual(len(self.starting(proc.stderr, "WARNING: paths improve_root")), 1, proc.stderr)
         proc = self.run_cli("paths", str(self.repo), "--key", "artifacts_root")
         self.assertEqual((proc.returncode, proc.stdout), (0, f"{self.repo / 'evidence'}\n"))
         proc = self.run_cli("paths", str(self.repo), "--key", "developer_backlog")
-        self.assertEqual((proc.returncode, proc.stdout), (1, ""))
-        self.assertIn("developer_backlog is not set", proc.stderr)
+        self.assertEqual((proc.returncode, proc.stdout), (0, f"{self.repo / 'docs' / 'backlog.tsv'}\n"))
         for bad in (("paths", str(self.repo), "--key", "nope"), ("paths", str(self.tmp / "missing")),
                     ("paths",), ("paths", str(self.repo), "--key")):
             self.assertEqual(self.run_cli(*bad).returncode, 2, bad)
