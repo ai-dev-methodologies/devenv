@@ -63,6 +63,15 @@ same value that every run writes to the run log as `version`.
   absolute paths, so project tools and hook lines share one resolver.
 - The doctor lines `work-paths` (bad `## paths` values; an `improve_root` folder git does not ignore) and
   `project-hook-scripts` (a script path in a project hook command that does not exist).
+- Cross critic: `/devenv:setup` Step 6 and the `/devenv:cycle` section "External critic" ask the user once which
+  second reviewer runs next to the critic lane: `codex` with a model, an effort and a Claude fallback (or none),
+  `claude` with a model and an effort, or `none`. `scripts/cross_critic.py` stores the answer in
+  `## cross-critic` of `~/.claude/devenv.local.md` (`get`, `set`, `detect`, `check`). Nothing is defaulted: with
+  no valid section, `get` prints `unset: ask the user` or `invalid: <reason>; ask the user` and exits 3.
+- The baseline places `~/.claude/scripts/codex_quota.py`, moved from `baseline-candidates/`. Its exit codes are
+  unchanged: 0 when a Codex call is possible, 2 otherwise (fail-closed). Messages are English, `--json` masks
+  the same account keys as `--save`, reset times use the local time zone with its UTC offset, and an
+  unexpected response shape or a failed save exits 2 instead of ending in a traceback.
 
 ## [2026.11.10-5] - 2026-11-10
 

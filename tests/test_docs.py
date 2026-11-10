@@ -1267,9 +1267,9 @@ SKILL_SCRIPTS = {
     "resume-handoff": ({"handoff_state.py", "run_report.py"}, False),
     "lean": ({"devenv_state.py"}, False),
     "lean-off": ({"devenv_state.py"}, False),
-    "cycle": (set(), False),
+    "cycle": ({"cross_critic.py"}, False),
     "doctor": ({"doctor.py"}, False),
-    "setup": ({"baseline_sync.py"}, False),
+    "setup": ({"baseline_sync.py", "cross_critic.py"}, False),
 }
 # Skills only the user may run (`disable-model-invocation: true`); every other skill leaves it out.
 USER_ONLY = {"lean-off", "cycle", "doctor", "setup"}
@@ -1471,9 +1471,13 @@ class FieldMapTests(Base):
 BUNDLE_PREFIXES = ("baseline/", "baseline-candidates/")
 BUNDLE_LABELS = {"explorer" + "-low", "executor" + "-med", "executor" + "-high", "executor" + "-max",
                  "reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max", "fa" + "ble"}
-# Single files that name one tool or skill by what it is (labels per file).
+# Single files that name one tool or skill by what it is (labels per file). The cross critic files name the one
+# outside review tool the engine knows: its quota script, the script that stores the user's choice, the two skills
+# that ask for it, the manifest line that installs the script, and the docs that describe it.
+CROSS_CRITIC_FILES = ("baseline/files/scripts/" + "co" + "dex_quota.py", "baseline/manifest", "scripts/cross_critic.py",
+                      "skills/setup/SKILL.md", "skills/cycle/SKILL.md", "README.md", "README.ko.md", "CHANGELOG.md")
 BUNDLE_FILE_LABELS = {
-    "baseline-candidates/scripts/" + "co" + "dex_quota.py": {"co" + "dex"},
+    **{name: {"co" + "dex"} for name in CROSS_CRITIC_FILES},
     "baseline/files/rules/subagent-model-routing.md": {"delegate" + "-first"},
 }
 # One credit line per README: the context stop hook names the plugin whose Stop hook its design follows (the
@@ -1548,6 +1552,10 @@ class PublicScanTests(unittest.TestCase):
         self.assertTrue(forbidden_exempt("baseline/files/agents/x.md", tier, "name: x"))
         self.assertFalse(forbidden_exempt("scripts/doctor.py", tier, "x"))
         self.assertFalse(forbidden_exempt("baseline/files/rules/x.md", "co" + "dex", "x"))
+        self.assertFalse(forbidden_exempt("scripts/doctor.py", "co" + "dex", "x"))
+        self.assertFalse(forbidden_exempt("skills/handoff/SKILL.md", "co" + "dex", "x"))
+        self.assertTrue(forbidden_exempt("scripts/cross_critic.py", "co" + "dex", "x"))
+        self.assertFalse(forbidden_exempt("scripts/cross_critic.py", "g" + "pt-", "x"))
         suite = "oh-my-" + "claudecode"
         rule = "baseline/files/rules/context-stop-handoff.md"
         self.assertFalse(forbidden_exempt(rule, suite, "such as " + suite + "'s hook"), "the rule no longer names it")

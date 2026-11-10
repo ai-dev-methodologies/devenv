@@ -115,6 +115,7 @@ flowchart TD
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
 | `scripts/baseline_sync.py` | 기본 묶음 파일과 `CLAUDE.md` 블록을 분류하고 쓴다. 잠금·백업·되돌리기를 갖춘다 |
+| `scripts/cross_critic.py` | 교차 비판 선택을 읽고 저장한다. 묶음의 한도 확인 스크립트도 실행한다(「교차 비판」 참고) |
 | `baseline/` · `baseline-candidates/` | 기본 묶음(`manifest`·`files/`·`CLAUDE.md` 블록 항목)과 검토용 후보다. 후보는 어느 도구도 읽지 않는다 |
 | `tests/` · `docs/field-map.md` | 위 동작을 고정하는 시험과, 옛 핸드오프 양식의 필드가 어디로 갔는지 남긴 기록이다 |
 
@@ -319,6 +320,7 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 | 에이전트 정의 7개: 탐색 1단계·구현 3단계·검토 2단계·판정 1단계. 각각 모델 계열 별칭과 effort를 고정한다. 정의는 `baseline/files/agents/`에 있다 | `~/.claude/agents/` |
 | 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
+| Codex CLI 한도 확인 스크립트 `codex_quota.py`. 교차 비판이 쓴다(「교차 비판」 참고) | `~/.claude/scripts/` |
 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이의 블록. `/devenv:setup`에서 고른 항목만 절 제목 아래에 묶어 담는다(11개 절, 항목 52개). 고른 항목이 없으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
 
 - 첫 반영: `/devenv:setup`이 dry-run 결과를 보여 준다. 충돌을 하나씩 묻고, 블록 항목을 고르게 하고, 고른 항목과 겹치는 줄을 묻는다. 사용자가 동의한 뒤에만 쓴다. 이 동의는 `~/.claude/state/devenv-baseline.json`에 남는다.
@@ -332,6 +334,29 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 - `rules/main-session-scope.md`는 강한 기본값이다. 설치하면 메인 세션이 파일을 직접 읽고 고치지 않고 서브에이전트에 위임한다. 메인 세션이 직접 일하게 하려면 `## baseline-skip`에 적는다.
 - `rules/context-stop-handoff.md`는 devenv의 Stop 훅이 컨텍스트 사용량 때문에 턴 종료를 막을 때 할 일을 세션에 알린다(「컨텍스트 정지 훅」 참고).
 - 아직 없는 경로: 다음 버전에서 묶음이 뺀 파일은 그대로 남는다. 플러그인을 제거해도 놓인 파일과 블록은 남는다. 직접 지우고, 이전 내용은 백업 폴더에서 찾는다.
+
+### 교차 비판
+교차 비판(cross critic)은 다른 도구나 모델로 계획을 한 번 더 검토하는 레인이다. `/devenv:cycle`의 비판 레인 옆에서 돈다. 프로젝트가 부를지는 그 프로젝트의 `external-critic` 재정의 지점이 정한다(기본은 끔).
+
+무엇을 쓸지는 사용자가 고른다. 한 번 묻고 `~/.claude/devenv.local.md`의 `## cross-critic` 절에 남긴다(사용자 층 전용).
+
+- 묻는 때: `/devenv:setup` Step 6에서 묻는다. 유효한 선택이 없는 채로 cycle이 교차 비판을 처음 부를 때도 묻는다. devenv는 모델과 effort를 고르지 않는다.
+- 선택지:
+  - `provider: codex`: Codex 모델과 effort를 적는다. 한도 확인이 실패할 때 쓸 Claude `fallback-model`과 `fallback-effort`도 적는다. 그때 레인을 두지 않으려면 `fallback-model: none`을 적는다.
+  - `provider: claude`: 모델 별칭과 effort를 적는다. effort는 `low`·`medium`·`high`·`xhigh`·`max` 가운데 하나다.
+  - `provider: none`: 교차 비판을 쓰지 않는다.
+- `scripts/cross_critic.py`의 명령은 네 가지다.
+  - `get`: 한 줄을 낸다. 선택이 있으면 `provider=…`(exit 0)이다. 없거나 잘못됐으면 `unset: ask the user` 또는 `invalid: <reason>; ask the user`(exit 3)이다.
+  - `set`: 값을 검사한 뒤 절을 쓴다. 파일의 다른 줄은 그대로 둔다.
+  - `detect`: PATH만 찾아 `codex=found` 또는 `codex=missing`을 낸다.
+  - `check`: 한도 확인 스크립트를 실행한다.
+- 한도 확인 스크립트(`~/.claude/scripts/codex_quota.py`)는 `codex app-server`를 한 번 띄운다. `initialize`·`initialized`·`account/rateLimits/read`만 보낸다. 모델 턴을 보내지 않으므로 토큰을 쓰지 않는다.
+- 종료 코드: 0은 모든 창이 100% 미만이고 한도 도달 표시가 없다는 뜻이다. 이때 호출할 수 있다. 2는 그 밖 전부다.
+  - 한도 없음·Codex 없음·로그인 안 됨·20초 무응답·읽을 수 없는 응답이 모두 2다(fail-closed).
+  - 사유는 stderr 한 줄이다.
+  - exit 0일 때만 Codex를 부르고 재시도하지 않는다.
+- 가림: `--json` 출력과 `--save <경로>` 파일은 다섯 키를 깊이와 관계없이 가린다. 키는 `accountId`·`email`·`token`·`accessToken`·`refreshToken`이다. `planType`·`credits.balance`와 다른 값은 Codex가 보낸 그대로 둔다. 리셋 시각은 시스템 로컬 시간대와 UTC 오프셋으로 적는다.
+- 한계: 이 스크립트가 읽는 메서드는 Codex 문서에 없다. Codex CLI가 바뀌면 확인이 깨질 수 있다. 그러면 exit 2가 나고 대체 레인으로 넘어간다. devenv는 Codex를 직접 부르지 않는다. 부르는 명령은 프로젝트가 정한다.
 
 ## 훅이 강제하는 것
 훅은 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 컨텍스트 정지 훅만 예외다(「컨텍스트 정지 훅」 참고). `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 그 프로젝트의 위 폴더에서 연 세션은 강제하지 않는다. 예: 홈 폴더, 바깥 저장소.
