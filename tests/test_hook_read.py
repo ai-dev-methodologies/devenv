@@ -471,6 +471,21 @@ class GuardSettingsTests(HookReadCase):
                     "--fallback-model none --py /usr/bin/python3"):
             self.assertAllowed(self.bash(cmd))
 
+    def test_bash_text_is_normalized_before_the_check(self):
+        for cmd in ("sed -i '' s/94/99/ ~/.claude/'devenv'.local.md # BLOCK", "cat x >> ~/.claude/DEVENV.LOCAL.md; echo Off",
+                    "printf 'w\\\nindow: 2' >> ~/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_replace_all_reaches_every_match(self):
+        self.layer.write_text("## lean-limits\nnote: 94\n\n## context-guard\nblock: 94\n", encoding="utf-8")
+        self.assertAllowed(self.edit("94", "95"))  # one replacement: only the lean-limits line
+        self.assertDenied(self.edit("94", "95", replace_all=True))
+
+    def test_a_fenced_example_is_not_the_section(self):
+        self.layer.write_text("## notes\n```\n## context-guard\nblock: 94\n```\n", encoding="utf-8")
+        self.assertAllowed(self.write("## notes\n```\n## context-guard\nblock: 50\n```\n"))
+
     def test_project_layer_file_is_not_guarded(self):
         self.assertAllowed(self.payload("write", file_path=str(self.proj / ".claude" / "devenv.local.md"),
                                         content="## context-guard\noff: true\n"))

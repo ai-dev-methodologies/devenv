@@ -247,6 +247,15 @@ class ContextGuardCheckTests(DoctorCase):
         self.assertIn("settings.json unreadable", r.evidence)
         self.assertIn("effective block: 94 on a 1000000-token window, 81 on 200000", r.evidence)
 
+    def test_per_model_auto_compact_windows_are_checked(self):
+        self.write(self.claude / "settings.json",
+                   '{"modelSettings": {"claude-haiku-4-5": {"autoCompactWindow": 150000}, '
+                   '"claude-opus-5-5": {"autoCompactWindow": "lots"}}}')
+        r = self.static()["context-guard"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("claude-haiku-4-5: block 56", r.evidence)
+        self.assertIn("claude-opus-5-5: autoCompactWindow 'lots' not understood", r.evidence)
+
     def test_missing_registration_fails(self):
         self.plugin = plugin_copy(self.tmp / "plugin")
         mutate(self.plugin / "hooks" / "hooks.json", "scripts/hook_context.py", "scripts/hook_contxt.py")

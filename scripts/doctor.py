@@ -544,6 +544,19 @@ def check_hook_errors(ctx):
     return "PASS", f"no devenv hook errors in the newest {len(files)} transcripts"
 
 
+def model_windows(ctx):
+    """[(model, autoCompactWindow value)] from modelSettings in ~/.claude/settings.json (none when unreadable)."""
+    try:
+        data = json.loads((ctx.claude / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    entries = data.get("modelSettings") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return []
+    return [(m, e["autoCompactWindow"]) for m, e in sorted(entries.items())
+            if isinstance(e, dict) and "autoCompactWindow" in e]
+
+
 def check_context_guard(ctx):
     regs = registrations(ctx.plugin_root)
     if not any(event == "Stop" and any(str(a).endswith("/scripts/" + CONTEXT_HOOK) for a in handler.get("args") or [])
@@ -564,6 +577,7 @@ def check_context_guard(ctx):
             problems.append(f"{ctx.shown(project)}: `## context-guard` is read from the user layer only; "
                             "this section is not applied")
     hook = sibling("hook_context")
+    per_model = []
     windows = [values["window"]] if values["window"] is not None else [hook.LARGE_WINDOW, hook.STANDARD_WINDOW]
     effective = []
     for size in windows:
@@ -571,6 +585,14 @@ def check_context_guard(ctx):
         if problem and not any(problem in x for x in problems):
             problems.append(f"{problem}; the hook stays before each window's own auto-compaction point")
         effective.append((size, block))
+    for model, value in model_windows(ctx):
+        size = hook.window_for(model, 0, values["window"])
+        _, problem = hook.parse_window(value)
+        if problem:
+            problems.append(f"{model}: {problem}; the hook stays before that model's own auto-compaction point")
+        else:
+            _, block, _, _ = hook.levels(values, size, model, home=ctx.home)
+            per_model.append(f"{model}: block {block} (autoCompactWindow {value})")
     if effective and values["block"] > effective[0][1]:
         problems.append(f"block {values['block']} is lowered to {effective[0][1]} to stay before auto-compaction "
                         f"on a {effective[0][0]}-token window")
@@ -579,6 +601,8 @@ def check_context_guard(ctx):
     if effective:
         shown += "; effective block: " + ", ".join(
             f"{b} on a {w}-token window" if i == 0 else f"{b} on {w}" for i, (w, b) in enumerate(effective))
+    if per_model:
+        shown += "; " + "; ".join(per_model)
     if problems:
         return "WARN", "; ".join(problems) + f" ({shown})"
     return "PASS", f"Stop hook registered; {shown}"
@@ -653,7 +677,8 @@ def check_worker_rules(ctx):
         return "FAIL", f"SubagentStart hook scripts/{WORKER_HOOK} not registered in hooks/hooks.json"
     rl, hook = sibling("rules_layer"), sibling("hook_subagent_start")
     user, project, _ = rule_files(ctx)
-    text, warns = rl.worker_rules([user, project])
+    found, warns = rl.worker_rule_layers(user, project)
+    text = found["user"] + found["project"]
     if warns:
         return "WARN", "; ".join(ctx.shown(w) for w in warns)
     if not text:

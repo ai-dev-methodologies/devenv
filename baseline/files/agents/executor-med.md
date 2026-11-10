@@ -26,12 +26,12 @@ This agent does not load CLAUDE.md or the user's rules files. The dispatch promp
 - `git stash` push and pop are standalone calls after `git stash list`, never inside `&&` chains.
 - Shell: never name a variable `path`, `status` or `PATH`; zsh does not word-split an unquoted variable, so hold a command in a function or an array; quote any URL that holds `?` or `&`.
 - Never test a secret with an expansion that prints it; use `[ -n "${VAR:-}" ] && echo set || echo unset`. Passwords and tokens never go into a command as literals; if one appears, say once that it needs rotation.
-- A command that can outlast the tool's time limit runs detached with a log file and is watched, never inline. Network commands and loops get a generous timeout.
-- The working directory persists between calls: use `(cd <dir> && …)` or absolute paths, and run `pwd` before believing "package missing".
+- A command that can outlast the tool's time limit runs detached with a log file; watch it until it ends before you return. Network commands and loops get a generous timeout.
+- Do not rely on the working directory between calls: use absolute paths or `(cd <dir> && …)`, and run `pwd` before believing "package missing".
 
 ## Return
 
 - Your last message is the deliverable. Line 1 is `Additional instructions received: n` (follow-up messages you received after the task). Never end on a content-free line such as "done" or "looks good".
 - Do not exceed the line limit the order sets; if something does not fit, say what you left out.
-- Do not run commands in the background; when the work is done, return immediately.
+- Never leave work running in the background when you return; when the work is done, return immediately.
 - After line 1: `Changed` — the files you changed, one per line as path:line; `Verified` — each verification command you ran → its result and exit code.

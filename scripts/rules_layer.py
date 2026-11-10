@@ -281,25 +281,40 @@ def paths(layer_files) -> tuple[dict, list[str]]:
     return values, warns
 
 
-def worker_rules(layer_files) -> tuple[str, list[str]]:
-    """(joined text, warnings) of the `## worker-rules` sections in the given files, user layer first (None,
-    missing files and the older file name are skipped). Each section's body is kept as written, without its
-    leading and trailing blank lines; sections are joined with one newline."""
-    parts, warns = [], []
-    for path in layer_files:
+PROJECT_OFF = re.compile(r"(?:[-*]\s+)?project\s*:\s*off", re.I)
+
+
+def worker_rule_layers(user, project) -> tuple[dict, list[str]]:
+    """({"user": text, "project": text}, warnings) of the `## worker-rules` sections of the user layer file and the
+    project layer file (None, missing files and the older file name give ""). Each section's body is kept as
+    written, without its leading and trailing blank lines. A `project: off` line in the user layer's section is
+    a switch, not a rule: it is left out of the text and drops the project layer's section. The project layer
+    cannot switch anything."""
+    found, warns = {"user": "", "project": ""}, []
+    project_off = False
+    for layer, path in (("user", user), ("project", project)):
+        if layer == "project" and project_off:
+            continue
         if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
             continue
         try:
-            found = sections(path)
+            secs = sections(path)
         except (OSError, UnicodeDecodeError):
             warns.append(f"WARNING: rules file unreadable: {path}")
             continue
-        for title, body in found:
-            if section_id(title, ("worker-rules",)) is not None:
-                text = "\n".join(body).strip("\n")
-                if text.strip():
-                    parts.append(text)
-    return "\n".join(parts), warns
+        parts = []
+        for title, body in secs:
+            if section_id(title, ("worker-rules",)) is None:
+                continue
+            if layer == "user":
+                kept = [ln for ln in body if not PROJECT_OFF.fullmatch(ln.strip())]
+                project_off = project_off or len(kept) != len(body)
+                body = kept
+            text = "\n".join(body).strip("\n")
+            if text.strip():
+                parts.append(text)
+        found[layer] = "\n".join(parts)
+    return found, warns
 
 
 def context_guard(path) -> tuple[dict, list[str]]:

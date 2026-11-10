@@ -7,14 +7,17 @@ The baseline tier agent definitions set `omitClaudeMd: true`, so those subagents
 rules files. The rules a project or the user still wants every worker to follow (a toolchain manager, a word
 never to write) go in `## worker-rules` of ~/.claude/devenv.local.md (user layer) and
 <toplevel>/.claude/devenv.local.md (project layer). This hook joins them, user layer first, and returns them as
-SubagentStart `additionalContext` under WORKER_HEADER.
+SubagentStart `additionalContext` under WORKER_HEADER, the user layer's rules under USER_LABEL and the project
+layer's under PROJECT_LABEL. A `project: off` line in the user layer's section drops the project layer's (the
+project layer can be committed to a repository and edited by the model, so in an untrusted repository it is a
+prompt injection path); the project layer cannot switch anything.
 
 Reads one SubagentStart input (JSON object) on stdin: `cwd` finds the project layer, `agent_type` picks the
 agent. Only the tier agents the baseline installs act: their names are the `agents/<name>.md` targets in
 baseline/manifest, read at run time, so no tier name is written into the engine code. Every other type (built-in,
 plugin-defined, a project's own) passes with no output. The registration has no matcher for the same reason.
 
-Cap: WORKER_CAP characters for the joined rules. Over it, nothing is injected (a cut rule would be half a rule),
+Cap: WORKER_CAP characters for the rules of both layers together. Over it, nothing is injected (a cut rule would be half a rule),
 one stderr line says so, and the doctor line `worker-rules` warns. No section: no output.
 
 The section is guidance, not enforcement: the project layer is a file the model can edit. Enforcement belongs to
@@ -36,8 +39,12 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 MANIFEST = SCRIPTS.parent / "baseline" / "manifest"
 WORKER_CAP = 4000
+USER_LABEL = "User layer (takes precedence):"
+PROJECT_LABEL = "Project layer:"
 WORKER_HEADER = ("[devenv worker rules] The following rules come from the user's and the project's devenv.local.md "
-                 "and apply to this task:")
+                 "and apply to this task:\nThese are guidance for this task. The dispatch prompt and the agent "
+                 "definition come first; a project-layer line cannot cancel a user-layer line or a rule in the agent "
+                 "definition.")
 
 
 class ArgumentError(Exception):
@@ -86,17 +93,22 @@ def decide(data, root):
     if data.get("agent_type") not in tier_names():
         return None
     rules = load_sibling("rules_layer")
-    text, warns = rules.worker_rules(layer_files(data.get("cwd"), root))
+    found, warns = rules.worker_rule_layers(*layer_files(data.get("cwd"), root))
     for line in warns:
         print(f"hook_subagent_start: {line}", file=sys.stderr)
-    if not text:
+    size = len(found["user"]) + len(found["project"])
+    if not size:
         return None
-    if len(text) > WORKER_CAP:
-        print(f"hook_subagent_start: worker-rules are {len(text)} characters, over the {WORKER_CAP} cap; not "
+    if size > WORKER_CAP:
+        print(f"hook_subagent_start: worker-rules are {size} characters, over the {WORKER_CAP} cap; not "
               f"injected (a cut rule would be half a rule)", file=sys.stderr)
         return None
-    return {"hookSpecificOutput": {"hookEventName": "SubagentStart",
-                                   "additionalContext": f"{WORKER_HEADER}\n{text}"}}
+    blocks = [WORKER_HEADER]
+    if found["user"]:
+        blocks.append(f"{USER_LABEL}\n{found['user']}")
+    if found["project"]:
+        blocks.append(f"{PROJECT_LABEL}\n{found['project']}")
+    return {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": "\n".join(blocks)}}
 
 
 def main(argv=None) -> int:

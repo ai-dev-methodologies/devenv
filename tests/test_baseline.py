@@ -1250,6 +1250,15 @@ class ShippedBundleTests(unittest.TestCase):
         for needle in ("UNVERIFIED", "secret", "Read only"):
             self.assertIn(needle, bodies["explorer" + "-low"], needle)
 
+    def test_background_rule_says_one_thing(self):
+        for name, _, body in self.agent_bodies():
+            with self.subTest(agent=name):
+                self.assertNotIn("Do not run commands in the background", body)
+                self.assertNotIn("persists between calls", body)
+                if not name.startswith("explorer"):
+                    self.assertIn("Never leave work running in the background when you return", body)
+                    self.assertIn("watch it until it ends before you return", body)
+
     def test_routing_and_scope_rules_say_the_order_carries_the_facts(self):
         line = ("Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task "
                 "needs (paths, decisions, formats, prohibitions).")

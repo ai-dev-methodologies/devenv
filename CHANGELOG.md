@@ -49,6 +49,11 @@ same value that every run writes to the run log as `version`.
 - When `settings.json` cannot be read or its `autoCompactWindow` is not understood, the context stop hook keeps
   the block before the window's own compaction point (fail-safe) instead of the set level. It reads `auto`,
   integers, integral floats and the shorthands `500k`, `1m` and `200`.
+- The SubagentStart worker rules are marked by layer, user first and taking precedence, after a line that puts the
+  order and the agent definition first; `project: off` in the user layer's section drops the project layer. The
+  delayed transcript read joins text blocks with a newline. The doctor line `context-guard` also checks the
+  per-model `autoCompactWindow` values. The tier definitions say one thing about background work: watch a
+  detached command to its end before returning.
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.

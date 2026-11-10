@@ -172,7 +172,7 @@ def record_text(record):
         return None
     parts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"
              and isinstance(b.get("text"), str)]
-    return "".join(parts) if parts else None
+    return "\n".join(parts) if parts else None  # Claude Code joins text blocks with a newline
 
 
 def last_text(path):

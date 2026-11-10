@@ -495,6 +495,17 @@ class TranscriptLagTests(ContextCase):
         self.assertGreaterEqual(elapsed, 1.9)
         self.assertLess(elapsed, 10)
 
+    def test_text_blocks_are_joined_with_newlines(self):
+        record = usage_record(950_000)
+        record["message"]["content"] = [{"type": "text", "text": "first part"}, {"type": "tool_use", "id": "t"},
+                                        {"type": "text", "text": "second part "}]
+        self.write_transcript(record)
+        began = time.monotonic()
+        proc, out = self.run_hook(self.payload(last_assistant_message="first part\nsecond part"))
+        self.assertLess(time.monotonic() - began, 1.5, "no wait: the record already holds the message")
+        self.assert_blocked(proc, out)
+        self.assertNotIn("stale", proc.stderr)
+
     def test_no_message_field_reads_once(self):
         self.write_transcript(usage_record(950_000))
         payload = self.payload()

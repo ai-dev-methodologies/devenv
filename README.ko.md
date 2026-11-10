@@ -369,7 +369,10 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 
 - 빠지는 것: 사용자의 `~/.claude/CLAUDE.md`, 프로젝트의 `CLAUDE.md`와 `CLAUDE.local.md`, 경로 한정이 없는 사용자 규칙 파일. 경로 한정 규칙 파일과 managed 정책 파일은 그대로 로드된다.
 - 대신 받는 것: 정의 안의 `## Worker rules` 절과 발주문. 발주문에는 작업에 필요한 프로젝트 사실(경로·결정·형식·금지 사항)을 다 적는다.
-- 어느 작업자든 지켜야 하는 규칙은 `devenv.local.md`의 `## worker-rules` 절에 둔다. 사용자 층과 프로젝트 층 어느 쪽에든, 둘 다에도 둘 수 있다. SubagentStart 훅 `scripts/hook_subagent_start.py`가 사용자 층을 먼저 두고 이어 붙여 서브에이전트의 첫 프롬프트 앞에 넣는다.
+- 어느 작업자든 지켜야 하는 규칙은 `devenv.local.md`의 `## worker-rules` 절에 둔다. 사용자 층과 프로젝트 층 어느 쪽에든, 둘 다에도 둘 수 있다. SubagentStart 훅 `scripts/hook_subagent_start.py`가 서브에이전트의 첫 프롬프트 앞에 넣는다.
+- 주입문은 `User layer (takes precedence):`와 `Project layer:`로 층을 나눈다. 그 앞에 「발주문과 에이전트 정의가 먼저이고, 프로젝트 층 줄은 사용자 층 줄이나 정의의 규칙을 취소하지 못한다」는 줄을 둔다.
+- 절은 다음 `## ` 제목까지라서, 그 안의 `# ` 제목도 함께 들어간다.
+- 프로젝트 층은 저장소에 커밋될 수 있고 모델이 고칠 수 있다. 신뢰하지 않는 저장소에서는 이 주입이 프롬프트 주입 경로가 된다. 끄려면 사용자 층의 `## worker-rules` 절에 `project: off`를 적는다. 이 스위치는 사용자 층에서만 읽는다.
 - 이어 붙인 규칙은 4000자까지다. 넘으면 아무것도 넣지 않는다(잘린 규칙은 반쪽 규칙이다). 훅은 stderr에 1줄을 내고, doctor의 `worker-rules` 줄이 경고한다.
 - 프로젝트 층은 모델이 고칠 수 있는 파일이다. 여기에는 지침만 두고, 강제는 훅과 검사기로 한다.
 
@@ -717,7 +720,13 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 강제가 컨텍스트를 얼마나 아끼는지는 재지 않았다. 개발자 모드는 강제가 동작한 횟수를 기록하고, 아낀 양은 기록하지 않는다.
 - 릴리스 시험은 `CHANGELOG.md` 맨 위 버전, `plugin.json` 버전, `run_log.VERSION`이 같은지 확인한다. 내용이 바뀌었는데 버전이 그대로인 릴리스는 잡지 못한다.
 - 컨텍스트 정지 훅은 `window`가 없으면 창 크기를 추정한다. Claude Code 2.1.321은 5세대 sonnet·haiku·opus와 최상위 모델의 창을 1,000,000토큰(`modelUsage.contextWindow`)으로 보고한다. 4.6 이후 규칙은 공개된 모델 표를 따른다. 창 크기가 다른 모델은 `## context-guard`에 `window:`를 적는다.
-- 압축 지점은 `~/.claude/settings.json`에서만 읽는다. 프로젝트 settings와 환경 변수 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`는 읽지 않는다. 최대 출력이 20,000토큰보다 작은 모델은 훅의 가정보다 조금 늦게 압축한다.
+- 압축 지점은 `~/.claude/settings.json`에서만 읽는다. 다음은 읽지 않는다.
+  - 프로젝트 settings
+  - 환경 변수 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`·`CLAUDE_CODE_MAX_CONTEXT_TOKENS`
+  - Claude Code가 `auto`일 때 모델별로 조정해 캐시하는 창
+  - 일부 모델의 실험 창
+- 그런 이유로 창이 더 작아지면 `## context-guard`에 `window:`를 직접 적는다. 최대 출력이 20,000토큰보다 작은 모델은 훅의 가정보다 조금 늦게 압축한다.
+- 가드는 턴 끝(Stop)에서만 잰다. 압축은 턴 중간에도 일어난다. 200,000토큰 창에서 여유 2는 약 6,000토큰이다. 한 턴에 그보다 많이 늘면 가드가 보기 전에 압축될 수 있다. 여유를 넓히려면 `block`을 낮춘다.
 - Claude Code 2.1.321은 이번 턴의 마지막 assistant 기록을 전사에 쓰기 전에 Stop을 부른다(헤드리스 실측, 1.5초 안에 나타남).
 - 훅은 전사의 마지막 assistant 글이 Stop 입력의 `last_assistant_message`와 같아질 때까지 0.1초 간격으로 최대 2초 다시 읽는다. 끝내 같아지지 않으면 읽은 값으로 판정하고(요청 하나만큼 늦음) stderr에 `transcript stale` 1줄을 낸다.
 - 2.1.321 헤드리스 실측으로 확인한 것은 다음과 같다.
