@@ -307,7 +307,8 @@ class FileSyncTests(Fixture):
                               "bad id": block_entry("Bad Id", "- one"),
                               "text twice": "id: a\ntext: - one\ntext: - two\n",
                               "unknown key": "id: a\ntext: - one\nwhatever: x\n",
-                              "marker in text": block_entry("a", "<!-- DEVENV:END -->")}.items():
+                              "marker in text": block_entry("a", "<!-- DEVENV:END -->"),
+                              "fence in text": block_entry("a", "```")}.items():
             with self.subTest(name):
                 self.set_block(entries)
                 self.refused()
@@ -430,6 +431,18 @@ class BlockTests(Fixture):
         self.ok("--apply")
         text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("- next\n"), text)
+
+    def test_item_with_nested_items_is_kept(self):
+        self.claude_md("- parent rule\n  - child one\n- next\n")
+        self.set_block(block_entry("one", "- Rule one.", ["- parent rule"]))
+        dry = self.ok()
+        self.assertEqual(0, self.summary(dry)["remove-lines"])
+        self.assertIn("kept-line 1: - parent rule (the item continues on the next line)", dry.stdout)
+
+    def test_new_claude_md_is_readable_by_others_like_a_normal_file(self):
+        self.set_block(block_entry("one", "- Rule one."))
+        self.ok("--apply")
+        self.assertEqual(0o644, (self.claude / "CLAUDE.md").stat().st_mode & 0o777)
 
     def test_line_inside_a_paragraph_is_kept(self):
         self.claude_md("A paragraph starts here\nold line\n")

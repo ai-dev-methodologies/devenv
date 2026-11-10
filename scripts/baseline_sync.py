@@ -226,8 +226,8 @@ def read_block_source(bundle_dir: Path) -> list:
         elif key == "text":
             if current.text is not None:
                 raise SyncError(f"{where}: a second `text:` for {current.id}")
-            if not value.strip() or value.lstrip().startswith((START_PREFIX, END_PREFIX)):
-                raise SyncError(f"{where}: `text:` is empty or a block marker")
+            if not value.strip() or value.lstrip().startswith((START_PREFIX, END_PREFIX)) or FENCE_RE.match(value.lstrip()):
+                raise SyncError(f"{where}: `text:` is empty, a block marker or a code fence")
             current.text = value
         elif key == "replaces":
             current.replaces.append((value,))
@@ -449,6 +449,10 @@ def find_block(lines, fenced) -> tuple:
     return s, e
 
 
+def indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
 def removable(lines, fenced, block, i, item) -> str | None:
     """None when lines[i:i+len(item)] can be removed for this item, else the reason it is kept."""
     k = len(item)
@@ -460,8 +464,9 @@ def removable(lines, fenced, block, i, item) -> str | None:
     if not ITEM_RE.match(lines[i]) and i > 0 and not is_structure(lines[i - 1]) and not fenced[i - 1]:
         return "the line continues an item above it"
     nxt = i + k
-    if nxt < len(lines) and not fenced[nxt] and not is_structure(lines[nxt]) and not ITEM_RE.match(lines[nxt]):
-        return "the item continues on the next line"
+    if nxt < len(lines) and not fenced[nxt] and not is_structure(lines[nxt]) and (
+            not ITEM_RE.match(lines[nxt]) or indent(lines[nxt]) > indent(lines[i])):
+        return "the item continues on the next line"  # a wrapped line, or nested items below it
     return None
 
 
@@ -645,6 +650,8 @@ def replace_file(path: Path, content: bytes, mode_from: Path | None) -> None:
             shutil.copymode(path, tmp)
         elif mode_from is not None:
             shutil.copymode(mode_from, tmp)
+        else:
+            os.chmod(tmp, 0o644)  # mkstemp creates 0600; a new CLAUDE.md gets the usual mode
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
