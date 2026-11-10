@@ -295,6 +295,132 @@ class WindowTests(ContextCase):
         self.assert_blocked(*self.run_hook())
 
 
+class CompactionPointTests(ContextCase):
+    """Claude Code compacts at window - min(max output, 20000) - 13000: the block must come before that."""
+
+    def settings(self, data):
+        path = self.home / ".claude" / "settings.json"
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+    def tokens(self, n, model):
+        self.write_transcript(usage_record(n, model))
+        return self.run_hook()
+
+    def test_standard_window_blocks_before_compaction(self):
+        haiku = "claude-haiku-4-5"
+        self.assert_notice(*self.tokens(160_000, haiku), 80)
+        proc, out = self.tokens(162_000, haiku)  # 81%; Claude Code compacts at 167,000 (83.5%)
+        self.assert_blocked(proc, out)
+        self.assertIn("block level 81%, set to 94% and lowered to stay before auto-compaction at about 83%",
+                      out["reason"])
+
+    def test_large_window_keeps_the_set_level(self):
+        self.assert_notice(*self.tokens(930_000, BIG), 93)
+        proc, out = self.tokens(940_000, BIG)
+        self.assert_blocked(proc, out)
+        self.assertIn("block level 94%; auto-compaction at about 96%", out["reason"])
+
+    def test_a_smaller_auto_compact_window_lowers_block_and_warn(self):
+        self.settings({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000}}})
+        self.assert_silent(*self.tokens(330_000, BIG))  # warn moves below the block: 44 - 10 = 34
+        self.assert_notice(*self.tokens(350_000, BIG), 35)
+        proc, out = self.tokens(440_000, BIG)  # compaction at 467,000 (46.7%), block 44
+        self.assert_blocked(proc, out)
+        self.assertIn("block level 44%", out["reason"])
+
+    def test_top_level_window_and_provider_spelling_of_the_model_key(self):
+        self.settings({"autoCompactWindow": 500000})
+        self.assert_blocked(*self.tokens(440_000, BIG))
+        self.settings({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000}}})
+        self.assert_blocked(*self.tokens(440_000, "us.anthropic.claude-opus-5-5-v1:0"))
+
+    def test_auto_value_keeps_the_model_window(self):
+        self.settings({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": "auto"}}})
+        self.assert_silent(*self.tokens(440_000, BIG))  # 44% of the model's own window, under warn
+        self.assert_blocked(*self.tokens(940_000, BIG))
+
+    def test_unreadable_settings_fall_back_to_the_set_level(self):
+        self.settings("{not json")
+        proc, out = self.tokens(162_000, "claude-haiku-4-5")
+        self.assert_notice(proc, out, 81)
+        self.assertIn("auto-compaction point unknown", proc.stderr)
+
+    def test_a_block_above_the_compaction_point_is_lowered_and_said(self):
+        self.user_rules("## context-guard\nblock: 97\n")
+        proc, out = self.tokens(950_000, BIG)
+        self.assert_blocked(proc, out)
+        self.assertIn("block level 94%, set to 97% and lowered", out["reason"])
+
+
+class ModelWindowTests(ContextCase):
+    def test_provider_prefixed_ids_use_their_model_window(self):
+        for model in ("anthropic.claude-opus-5-5", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5@20260101",
+                      "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-7-20260301"):
+            with self.subTest(model):
+                self.write_transcript(usage_record(190_000, model))
+                self.assert_silent(*self.run_hook(self.payload(session_id=f"s{abs(hash(model))}")))
+
+    def test_older_four_generation_ids_stay_on_the_standard_window(self):
+        for model in ("claude-haiku-4-5", "claude-sonnet-4-5-20250929", "us.anthropic.claude-haiku-4-5-v1:0"):
+            with self.subTest(model):
+                self.write_transcript(usage_record(170_000, model))
+                self.assert_blocked(*self.run_hook(self.payload(session_id=f"s{abs(hash(model))}")))
+
+
+class HandoffSignalTests(ContextCase):
+    def state_file(self):
+        return self.root / "context-guard" / f"{SESSION}.json"
+
+    def test_handoff_after_the_block_passes_until_usage_rises_five_points(self):
+        self.at(95)
+        self.assert_blocked(*self.run_hook())
+        time.sleep(0.05)
+        self.handoff(SESSION)
+        self.at(96)
+        self.assert_silent(*self.run_hook())
+        self.at(100)
+        proc, out = self.run_hook()
+        self.assert_blocked(proc, out)
+        self.assertIn("block 2 of 2", out["reason"])
+
+    def test_handoff_written_after_an_old_block_counts(self):
+        now = time.time()
+        self.state_file().parent.mkdir(parents=True)
+        self.state_file().write_text(json.dumps({"blocks": 1, "blocked_at": now - 7200, "blocked_pct": 95,
+                                                 "step": None}), encoding="utf-8")
+        path = self.handoff(SESSION)
+        os.utime(path, (now - 3600, now - 3600))
+        self.at(95)
+        self.assert_silent(*self.run_hook())
+
+    def test_session_line_after_the_first_section_is_not_a_signal(self):
+        folder = self.home / ".claude" / "handoffs"
+        folder.mkdir(parents=True)
+        (folder / "2026-11-10-x-session.tmp").write_text(f"# Session\n\n## Current State\n**Session:** {SESSION}\n",
+                                                          encoding="utf-8")
+        self.at(95)
+        self.assert_blocked(*self.run_hook())
+
+
+class SurvivingMutationTests(ContextCase):
+    def test_percent_rounds_half_up(self):
+        self.write_transcript(usage_record(695_000))
+        self.assert_notice(*self.run_hook(), 70)
+
+    def test_off_yes_is_not_off(self):
+        self.user_rules("## context-guard\noff: yes\n")
+        self.at(95)
+        proc, out = self.run_hook()
+        self.assert_blocked(proc, out)
+        self.assertIn("off", proc.stderr)
+
+    def test_synthetic_record_after_a_real_one_is_skipped(self):
+        synthetic = usage_record(0)
+        synthetic["message"]["model"] = "<synthetic>"
+        self.write_transcript(usage_record(950_000), synthetic)
+        self.assert_blocked(*self.run_hook())
+
+
 class SettingsTests(ContextCase):
     def test_section_changes_the_levels(self):
         self.user_rules("## context-guard\nwarn: 50\nblock: 60\nmax-blocks: 1\n")
@@ -383,6 +509,17 @@ class SectionReaderTests(unittest.TestCase):
         legacy = self.path.with_name("handoff-rules.local.md")
         legacy.write_text("## context-guard\noff: true\n", encoding="utf-8")
         self.assertFalse(rules_layer.context_guard(legacy)[0]["off"])
+
+
+class DuplicateKeyTests(unittest.TestCase):
+    def test_a_key_given_twice_warns(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "devenv.local.md"
+        path.write_text("## context-guard\nblock: 60\nblock: 97\n", encoding="utf-8")
+        values, warns = rules_layer.context_guard(path)
+        self.assertEqual(97, values["block"])
+        self.assertTrue(any("block given twice" in w for w in warns), warns)
 
 
 if __name__ == "__main__":

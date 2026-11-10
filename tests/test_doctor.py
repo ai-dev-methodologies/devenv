@@ -201,10 +201,14 @@ class ContextGuardCheckTests(DoctorCase):
         self.assertIn("warn=70 block=94 max-blocks=2 window=automatic", r.evidence)
 
     def test_values_from_the_user_layer_are_shown(self):
-        self.write(self.claude / "devenv.local.md", "## context-guard\nwarn: 60\nblock: 90\nwindow: 200000\n")
+        self.write(self.claude / "devenv.local.md", "## context-guard\nwarn: 60\nblock: 80\nwindow: 200000\n")
         r = self.static()["context-guard"]
         self.assertEqual("PASS", r.status, r.evidence)
-        self.assertIn("warn=60 block=90 max-blocks=2 window=200000", r.evidence)
+        self.assertIn("warn=60 block=80 max-blocks=2 window=200000", r.evidence)
+        self.write(self.claude / "devenv.local.md", "## context-guard\nwarn: 60\nblock: 90\nwindow: 200000\n")
+        r = self.static()["context-guard"]
+        self.assertEqual("WARN", r.status, r.evidence)  # 90 is past auto-compaction on a 200,000-token window
+        self.assertIn("block 90 is lowered to 81", r.evidence)
 
     def test_bad_value_warns(self):
         self.write(self.claude / "devenv.local.md", "## context-guard\nblock: 99\n")
@@ -225,6 +229,22 @@ class ContextGuardCheckTests(DoctorCase):
         r = self.static()["context-guard"]
         self.assertEqual("WARN", r.status)
         self.assertIn("not applied", r.evidence)
+
+    def test_effective_levels_are_shown(self):
+        r = self.static()["context-guard"]
+        self.assertIn("effective block: 94 on a 1000000-token window, 81 on 200000", r.evidence)
+
+    def test_block_above_the_compaction_point_warns_that_it_is_lowered(self):
+        self.write(self.claude / "devenv.local.md", "## context-guard\nblock: 97\n")
+        r = self.static()["context-guard"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("block 97 is lowered", r.evidence)
+
+    def test_unreadable_settings_warn_that_the_compaction_point_is_unknown(self):
+        self.write(self.claude / "settings.json", "{not json")
+        r = self.static()["context-guard"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("auto-compaction point unknown", r.evidence)
 
     def test_missing_registration_fails(self):
         self.plugin = plugin_copy(self.tmp / "plugin")

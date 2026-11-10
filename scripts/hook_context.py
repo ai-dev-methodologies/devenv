@@ -11,17 +11,23 @@ sidechain records and the `<synthetic>` model are skipped) gives
 input_tokens + cache_creation_input_tokens + cache_read_input_tokens, the same sum Claude Code divides by the
 window for its own context percentage, rounded half up. The Stop input carries no window size, so the window
 is, in order: `window` from the user layer; LARGE_WINDOW when the model id has `[1m]`, when any usage in the
-read tail is over STANDARD_WINDOW, or when the model id is `claude-<family>-<major>` with a major version of 5
-or more; else STANDARD_WINDOW. When the usage cannot be found (no path, no file, no usage record in the tail),
+read tail is over STANDARD_WINDOW, or when the canonical model id (canonical_model: no provider prefix or suffix)
+is `claude-<family>-<major>` with a major version of 5 or more, or opus or sonnet from 4.6 on; else
+STANDARD_WINDOW. When the usage cannot be found (no path, no file, no usage record in the tail),
 the stop passes and one `hook_context: context usage unknown (...)` line goes to stderr.
 
 Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.md; user layer only):
 - under `warn` (70): nothing. A remembered notice step is cleared, so the next rise notices again.
 - `warn` up to `block`: `{"systemMessage": "context N%"}` once per 10% step (70, 80, 90); never a block.
-- `block` (94) and over: `{"decision": "block", "reason": ...}` asking for /devenv:handoff and the end of the
+- `block` (94 by default, lowered by levels() to COMPACT_MARGIN points before Claude Code's auto-compaction:
+  window - min(max output, 20000) - 13000, the window narrowed by `autoCompactWindow` from ~/.claude/settings.json
+  `modelSettings.<model>` or its top level; 94 on a 1,000,000-token window, 81 on 200,000; `warn` moves 10 points
+  below a lowered block; an unreadable settings file keeps the set levels and warns on stderr) and over:
+  `{"decision": "block", "reason": ...}` naming the level used and asking for /devenv:handoff and the end of the
   turn, at most `max-blocks` (2) times per session. No block when a handoff file of this session
-  (~/.claude/handoffs/*-session.tmp with `**Session:** <session_id>` in its head) was written after this
-  session's last block or in the last FRESH_SECONDS.
+  (~/.claude/handoffs/*-session.tmp with `**Session:** <session_id>` in its head) was written in the last
+  FRESH_SECONDS before the first block, or after the last block while usage is less than RISE_POINTS above the
+  blocked level.
 - `off: true`: nothing at all.
 Always passed: `stop_hook_active` true (the turn already continues because of a Stop hook), an `agent_id`
 (a subagent or an in-process teammate; the stop is for the main session), and a stop whose reason fields
@@ -56,7 +62,18 @@ from pathlib import Path
 STANDARD_WINDOW = 200_000
 LARGE_WINDOW = 1_000_000
 LARGE_MAJOR = 5  # measured: 5-generation models report usage near 1,000,000 tokens without the [1m] suffix
-MODEL_RE = re.compile(r"^claude-[a-z]+-(\d+)(?:-|$)")
+# 4-generation models with a 1,000,000-token window (claude-api model table): opus and sonnet from 4.6 on.
+LARGE_FOUR = {"opus": 6, "sonnet": 6}
+MODEL_RE = re.compile(r"^claude-([a-z]+)-(\d+)(?:-(\d+))?$")
+PROVIDER_RE = re.compile(r"^(?:[a-z]{2,6}\.)?anthropic\.")  # Bedrock: anthropic.<id>, us.anthropic.<id>, ...
+# Claude Code compacts at window - min(max output tokens, COMPACT_OUTPUT) - COMPACT_RESERVE (read in the 2.1.321
+# executable). The hook does not know the max output; 20,000 or more is the case for current models, and a
+# smaller one only moves compaction later. The block stays COMPACT_MARGIN points before that point.
+COMPACT_OUTPUT = 20_000
+COMPACT_RESERVE = 13_000
+COMPACT_MARGIN = 2
+AUTO_COMPACT_RANGE = (100_000, 1_000_000)
+RISE_POINTS = 5  # a handoff after a block covers usage up to this many points above the blocked one
 TAIL_FIRST = 256 * 1024
 TAIL_MAX = 8 * 1024 * 1024
 HEAD_BYTES = 8192
@@ -158,13 +175,69 @@ def tail_usage(path):
         return f"transcript unreadable ({type(exc).__name__})"
 
 
+def canonical_model(model):
+    """The model name Claude Code keys `modelSettings` with: no provider prefix (`us.anthropic.`), no Vertex
+    `@version`, no `[1m]`, no Bedrock `-v1:0` and no date suffix."""
+    text = PROVIDER_RE.sub("", model.strip().lower()).split("@", 1)[0]
+    text = re.sub(r"\[1m\]$", "", text)
+    text = re.sub(r"-v\d+(?::\d+)?$", "", text)
+    return re.sub(r"-\d{8}$", "", text)
+
+
 def window_for(model, largest, setting):
     if setting:
         return setting
-    m = MODEL_RE.match(model)
-    if "[1m]" in model.lower() or largest > STANDARD_WINDOW or (m and int(m.group(1)) >= LARGE_MAJOR):
-        return LARGE_WINDOW
-    return STANDARD_WINDOW
+    m = MODEL_RE.match(canonical_model(model))
+    large = "[1m]" in model.lower() or largest > STANDARD_WINDOW
+    if m:
+        family, major, minor = m.group(1), int(m.group(2)), int(m.group(3) or 0)
+        large = large or major >= LARGE_MAJOR or (major == 4 and minor >= LARGE_FOUR.get(family, 99))
+    return LARGE_WINDOW if large else STANDARD_WINDOW
+
+
+def auto_compact_window(model, home=None):
+    """(tokens or None, problem or None) from ~/.claude/settings.json: `modelSettings.<model>.autoCompactWindow`
+    (the key is the canonical model name), else the top-level `autoCompactWindow`. `"auto"`, a missing file or
+    no such key is (None, None). Other settings files and the environment are not read."""
+    path = (Path(home) if home is not None else Path.home()) / ".claude" / "settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as exc:
+        return None, f"{path.name} unreadable ({type(exc).__name__})"
+    if not isinstance(data, dict):
+        return None, f"{path.name} is not an object"
+    value, canon = None, canonical_model(model)
+    entries = data.get("modelSettings")
+    if isinstance(entries, dict):
+        for key, entry in entries.items():
+            if isinstance(key, str) and canonical_model(key) == canon and isinstance(entry, dict):
+                value = entry.get("autoCompactWindow", value)
+    if value is None:
+        value = data.get("autoCompactWindow")
+    if value is None or value == "auto":
+        return None, None
+    low, high = AUTO_COMPACT_RANGE
+    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+        return value, None
+    return None, f"autoCompactWindow {str(value)[:20]!r} not understood"
+
+
+def levels(settings, window, model, home=None):
+    """(warn, block, compaction percent or None, problem or None). The block is the set level, lowered to
+    COMPACT_MARGIN points before Claude Code's auto-compaction; warn moves 10 points below a lowered block when it
+    would reach it. When the compaction point cannot be worked out, the set levels stay."""
+    warn, block = settings["warn"], settings["block"]
+    override, problem = auto_compact_window(model, home)
+    if problem:
+        return warn, block, None, problem
+    compact_window = min(window, override) if override else window
+    compact = (compact_window - COMPACT_OUTPUT - COMPACT_RESERVE) * 100 / window
+    block = max(1, min(block, int(compact) - COMPACT_MARGIN))
+    if warn >= block:
+        warn = max(1, block - 10)
+    return warn, block, compact, None
 
 
 def percent(tokens, window):
@@ -187,10 +260,11 @@ def load_state(folder, key):
     try:
         data = json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"blocks": 0, "blocked_at": None, "step": None}
+        return {"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}
     blocks = data.get("blocks") if isinstance(data, dict) else None
     return {"blocks": blocks if isinstance(blocks, int) and blocks >= 0 else 0,
             "blocked_at": data.get("blocked_at") if isinstance(data.get("blocked_at"), (int, float)) else None,
+            "blocked_pct": data.get("blocked_pct") if isinstance(data.get("blocked_pct"), int) else None,
             "step": data.get("step") if isinstance(data.get("step"), int) else None}
 
 
@@ -240,8 +314,15 @@ def handoff_written(session, since):
 
 
 # --- decision ------------------------------------------------------------------------------------------
-def block_reason(pct, window, block, count, limit):
-    return (f"[devenv] Context is at {pct}% of a {window}-token window (block level {block}%). Run "
+def block_reason(pct, window, block, count, limit, configured, compact):
+    level = f"block level {block}%"
+    if block < configured:
+        level += f", set to {configured}% and lowered to stay before auto-compaction at about {int(compact)}%"
+    elif compact is not None:
+        level += f"; auto-compaction at about {int(compact)}%"
+    else:
+        level += "; auto-compaction point unknown"
+    return (f"[devenv] Context is at {pct}% of a {window}-token window ({level}). Run "
             f"/devenv:handoff now (the /handoff link command is the same skill) and end the turn. Run /compact "
             f"only when the user asks for it. Do not stop running subagents or runners: list them in the "
             f"handoff. This is block {count} of {limit} for this session.")
@@ -264,22 +345,30 @@ def decide(data, root):
         return None
     tokens, model, largest = usage
     window = window_for(model, largest, settings["window"])
+    warn_level, block, compact, problem = levels(settings, window, model)
+    if problem:
+        warn(f"auto-compaction point unknown ({problem}); using the set levels")
     pct = percent(tokens, window)
     folder, key = state_dir(root), session_key(data)
     state = load_state(folder, key)
-    if pct >= settings["block"]:
+    if pct >= block:
         if state["blocks"] >= settings["max-blocks"]:
             return None
         now = time.time()
-        since = now - FRESH_SECONDS if state["blocked_at"] is None else min(state["blocked_at"], now - FRESH_SECONDS)
-        if handoff_written(data.get("session_id"), since):
+        if state["blocked_at"] is None:  # no block yet: a handoff of the last minutes counts
+            handed_off = handoff_written(data.get("session_id"), now - FRESH_SECONDS)
+        else:  # after a block: a later handoff counts until usage rises RISE_POINTS above the blocked level
+            rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
+            handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"])
+        if handed_off:
             return None
-        state.update(blocks=state["blocks"] + 1, blocked_at=now)
+        state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):
             return None
         return {"decision": "block",
-                "reason": block_reason(pct, window, settings["block"], state["blocks"], settings["max-blocks"])}
-    if pct >= settings["warn"]:
+                "reason": block_reason(pct, window, block, state["blocks"], settings["max-blocks"],
+                                       settings["block"], compact)}
+    if pct >= warn_level:
         step = pct // 10
         if state["step"] == step:
             return None

@@ -55,9 +55,9 @@ IGNORED, NOT_IGNORED, NOT_APPLICABLE = "ignored", "not ignored", "not applicable
 LIMIT_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
 KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
 # `## context-guard` (user layer only): percentages of the context window and blocks per session. `window`
-# None means the hook works the window out itself. Ranges bound what a written value can do: `block` above 97
-# would leave no room for the handoff before the harness compacts, and `max-blocks` 0 would be `off` in
-# disguise, so `off: true` is the one visible way to turn the stop off.
+# None means the hook works the window out itself. Ranges bound what a written value can do; the hook lowers
+# `block` further to stay before Claude Code's auto-compaction (hook_context.levels), so a set 97 still blocks
+# in time. `max-blocks` 0 would be `off` in disguise, so `off: true` is the one visible way to turn it off.
 CONTEXT_GUARD_DEFAULTS = {"warn": 70, "block": 94, "max-blocks": 2, "off": False, "window": None}
 CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5), "window": (100_000, 2_000_000)}
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
@@ -233,7 +233,11 @@ def context_guard(path) -> tuple[dict, list[str]]:
         found = section_lines(path, "context-guard")
     except (OSError, UnicodeDecodeError):
         return values, [f"WARNING: rules file unreadable: {path}"]
+    seen = set()
     for key, raw, _ in found:
+        if key in seen:
+            warns.append(f"WARNING: context-guard {key} given twice in {path}; the last one is used")
+        seen.add(key)
         if key not in CONTEXT_GUARD_DEFAULTS:
             warns.append(f"WARNING: context-guard unknown key in {path}: {key}")
         elif key == "off":

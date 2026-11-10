@@ -352,11 +352,12 @@ The hooks act only in a project or session where lean mode is on; the context st
 |---|---|
 | Under `warn` (70%) | Nothing |
 | From `warn` up to `block` | Shows the user one `context N%` line per 10% step (70, 80, 90). It never blocks |
-| `block` (94%) and over | Blocks the end of the turn and asks for `/devenv:handoff` and the end of the turn, with `/compact` only when the user asks. At most `max-blocks` (2) blocks per session |
+| `block` (94% by default; lower when Claude Code would auto-compact earlier, see below) and over | Blocks the end of the turn and asks for `/devenv:handoff` and the end of the turn, with `/compact` only when the user asks. At most `max-blocks` (2) blocks per session |
 
 - Usage is the last main-thread usage record in the transcript: input, cache creation and cache read tokens, divided by the context window.
-- The Stop input has no window size. The window is `window` from the section below, else 1,000,000 tokens for a `[1m]` model, for any usage over 200,000 tokens, or for a model of the 5 generation or later, else 200,000.
-- It passes without a block when the turn already continues because of a Stop hook (`stop_hook_active`), in a subagent, on a user abort or a context-limit end, and when a handoff file of this session was written after its last block or in the last 10 minutes.
+- The Stop input has no window size. The window is `window` from the section below, else 1,000,000 tokens for a `[1m]` model, for any usage over 200,000 tokens, for a model of the 5 generation or later, or for opus and sonnet from 4.6 on, else 200,000. A provider prefix or suffix on the model id (`us.anthropic.…-v1:0`, `@…`, a date) is dropped first.
+- The block comes before Claude Code's auto-compaction: Claude Code compacts at the window minus 33,000 tokens (`min(max output, 20000) + 13000`), and the hook blocks at the set `block` or 2 points before that point, whichever is lower: 94% on a 1,000,000-token window, 81% on a 200,000-token window. An `autoCompactWindow` in `~/.claude/settings.json` (`modelSettings.<model>.autoCompactWindow`, else the top-level one) moves the point earlier, and `warn` moves 10 points below a lowered block. The block message names the level used and the compaction point. When `settings.json` cannot be read, the set levels stay and `/devenv:doctor` warns.
+- It passes without a block when the turn already continues because of a Stop hook (`stop_hook_active`), in a subagent, on a user abort or a context-limit end, and when a handoff file of this session was written in the last 10 minutes before the first block or after the last block. After a block, that handoff counts only until usage rises 5 points above the blocked level.
 - When the usage cannot be read (no transcript, no usage record), the stop goes ahead and one `hook_context: context usage unknown` line goes to stderr.
 - `rules/context-stop-handoff.md` in the baseline tells the session what to do at the warning and at the block.
 
@@ -598,7 +599,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - Windows is not supported, because `bin/devenv-py` is a POSIX shell script.
 - How much context the enforcement saves has not been measured. Developer mode records how many times enforcement acted, not what it saved.
 - The release test checks that the top `CHANGELOG.md` version, the `plugin.json` version, and `run_log.VERSION` are equal. It does not catch a release whose content changed while its version did not.
-- The context stop hook guesses the context window when `window` is not set: 1,000,000 tokens was measured for 5-generation models only. A model with another window needs `window:` in `## context-guard`.
+- The context stop hook guesses the context window when `window` is not set: 1,000,000 tokens was measured for 5-generation models only, and the 4.6-and-later rule follows the published model table. A model with another window needs `window:` in `## context-guard`. The compaction point is read from `~/.claude/settings.json` only: project settings and the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` environment variable are not read, and a model with a max output under 20,000 tokens compacts slightly later than the hook assumes.
 - The transcript can lag the current turn, so the context percentage can be one request behind.
 - The `context N%` notice is shown to the user only. The model does not see it.
 - The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.

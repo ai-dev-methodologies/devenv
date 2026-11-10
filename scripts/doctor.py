@@ -566,8 +566,23 @@ def check_context_guard(ctx):
         if any(rl.section_id(t, ("context-guard",)) for t in titles):
             problems.append(f"{ctx.shown(project)}: `## context-guard` is read from the user layer only; "
                             "this section is not applied")
+    hook = sibling("hook_context")
+    windows = [values["window"]] if values["window"] is not None else [hook.LARGE_WINDOW, hook.STANDARD_WINDOW]
+    effective = []
+    for size in windows:
+        _, block, _, problem = hook.levels(values, size, "", home=ctx.home)
+        if problem:
+            problems.append(f"auto-compaction point unknown ({problem}); the hook uses the set levels")
+            break
+        effective.append((size, block))
+    if effective and values["block"] > effective[0][1]:
+        problems.append(f"block {values['block']} is lowered to {effective[0][1]} to stay before auto-compaction "
+                        f"on a {effective[0][0]}-token window")
     window = values["window"] if values["window"] is not None else "automatic"
     shown = f"warn={values['warn']} block={values['block']} max-blocks={values['max-blocks']} window={window}"
+    if effective:
+        shown += "; effective block: " + ", ".join(
+            f"{b} on a {w}-token window" if i == 0 else f"{b} on {w}" for i, (w, b) in enumerate(effective))
     if problems:
         return "WARN", "; ".join(problems) + f" ({shown})"
     return "PASS", f"Stop hook registered; {shown}"
