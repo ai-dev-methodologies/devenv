@@ -31,8 +31,15 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
 - `off: true`: nothing at all.
 Always passed: `stop_hook_active` true (the turn already continues because of a Stop hook), an `agent_id`
 (a subagent or an in-process teammate; the stop is for the main session), and a stop whose reason fields
-name a user abort or a context-limit end (the documented Stop input has no such field; they are read when
-present, as the reference hook does, so the hook never fights an abort or a compaction).
+name a user abort or a context-limit end (they are read when present, as the reference hook does). Measured
+on Claude Code 2.1.321 (headless): the main Stop input holds session_id, transcript_path, cwd, prompt_id,
+permission_mode, effort, hook_event_name, stop_hook_active, last_assistant_message, background_tasks and
+session_crons; `agent_id` and abort or limit fields do not come, and a subagent's end calls SubagentStop only.
+
+The turn's last assistant record is written after Stop starts (measured, 2.1.321 headless). When
+`last_assistant_message` is set, the hook re-reads the transcript tail every WAIT_STEP seconds, for at most
+WAIT_MAX, until its last assistant text equals that message; if it never does, it judges on what it read and
+prints one `transcript stale` line on stderr. Without that field it reads once.
 
 State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "step"}, one file per session
 so parallel sessions never write the same file; files older than PRUNE_SECONDS are removed on write. The
@@ -61,7 +68,9 @@ from pathlib import Path
 
 STANDARD_WINDOW = 200_000
 LARGE_WINDOW = 1_000_000
-LARGE_MAJOR = 5  # measured: 5-generation models report usage near 1,000,000 tokens without the [1m] suffix
+# Measured on Claude Code 2.1.321: `modelUsage.contextWindow` is 1,000,000 for the 5-generation sonnet, haiku,
+# opus and top models, with `maxOutputTokens` 128,000 (so min(max output, 20000) in the compaction point is 20000).
+LARGE_MAJOR = 5
 # 4-generation models with a 1,000,000-token window (claude-api model table): opus and sonnet from 4.6 on.
 LARGE_FOUR = {"opus": 6, "sonnet": 6}
 MODEL_RE = re.compile(r"^claude-([a-z]+)-(\d+)(?:-(\d+))?$")
@@ -74,6 +83,11 @@ COMPACT_RESERVE = 13_000
 COMPACT_MARGIN = 2
 AUTO_COMPACT_RANGE = (100_000, 1_000_000)
 RISE_POINTS = 5  # a handoff after a block covers usage up to this many points above the blocked one
+# Measured on Claude Code 2.1.321 (headless): Stop runs before the turn's last assistant record is written; it
+# appeared within 1.5 s. The hook re-reads every WAIT_STEP seconds for at most WAIT_MAX seconds, far under the
+# command hook timeout (hooks.json sets none, so Claude Code's default applies).
+WAIT_STEP = 0.1
+WAIT_MAX = 2.0
 TAIL_FIRST = 256 * 1024
 TAIL_MAX = 8 * 1024 * 1024
 HEAD_BYTES = 8192
@@ -141,6 +155,57 @@ def usage_tokens(record):
         return None
     model = message.get("model")
     return sum(parts), model if isinstance(model, str) else ""
+
+
+def record_text(record):
+    """The text of a main-thread assistant record (its text blocks joined), else None."""
+    if not isinstance(record, dict) or record.get("type") != "assistant" or record.get("isSidechain") is True:
+        return None
+    message = record.get("message")
+    if not isinstance(message, dict) or message.get("model") == "<synthetic>":
+        return None
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    parts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"
+             and isinstance(b.get("text"), str)]
+    return "".join(parts) if parts else None
+
+
+def last_text(path):
+    """The text of the last main-thread assistant record with text in the transcript tail, or None."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            start = max(0, size - TAIL_FIRST)
+            fh.seek(start)
+            lines = fh.read(size - start).decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for ln in reversed(lines[1:] if start else lines):
+        try:
+            text = record_text(json.loads(ln))
+        except (ValueError, RecursionError):
+            continue
+        if text is not None:
+            return text
+    return None
+
+
+def turn_written(path, expected, sleep=time.sleep, clock=time.monotonic):
+    """True once the transcript's last assistant text is `expected` (Stop's last_assistant_message); re-reads
+    every WAIT_STEP for at most WAIT_MAX seconds. False when it never appears."""
+    want = expected.strip()
+    deadline = clock() + WAIT_MAX
+    while True:
+        text = last_text(path) if isinstance(path, str) and path else None
+        if text is not None and text.strip() == want:
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(WAIT_STEP)
 
 
 def tail_usage(path):
@@ -339,6 +404,12 @@ def decide(data, root):
     agent = data.get("agent_id")
     if (isinstance(agent, str) and agent) or user_abort(data) or context_limit_stop(data):
         return None
+    expected = data.get("last_assistant_message")
+    path = data.get("transcript_path")
+    waitable = isinstance(expected, str) and expected.strip() and isinstance(path, str) and os.path.isfile(path)
+    if waitable and not turn_written(path, expected):
+        warn(f"transcript stale: this turn's last assistant message was not in it after {WAIT_MAX:g} s; "
+             "judged on the records read")
     usage = tail_usage(data.get("transcript_path"))
     if isinstance(usage, str):
         warn(f"context usage unknown ({usage}); stop passed")

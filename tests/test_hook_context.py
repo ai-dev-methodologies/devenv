@@ -236,11 +236,12 @@ class UnknownUsageTests(ContextCase):
 
     def test_broken_transcript_passes_with_a_warning(self):
         self.write_transcript(raw="{not json\n\x00\x01garbage\n{\"type\": \"assistant\"}\n")
-        self.assert_passed_with_warning(*self.run_hook())
+        # no last_assistant_message here: the wait for a late record is TranscriptLagTests' subject
+        self.assert_passed_with_warning(*self.run_hook(self.payload(last_assistant_message="")))
 
     def test_transcript_without_usage_passes_with_a_warning(self):
         self.write_transcript({"type": "user", "message": {"role": "user", "content": "hi"}})
-        self.assert_passed_with_warning(*self.run_hook())
+        self.assert_passed_with_warning(*self.run_hook(self.payload(last_assistant_message="")))
 
     def test_state_that_cannot_be_written_never_blocks(self):
         self.at(99)
@@ -420,6 +421,58 @@ class SurvivingMutationTests(ContextCase):
         self.write_transcript(usage_record(950_000), synthetic)
         self.assert_blocked(*self.run_hook())
 
+
+
+class TranscriptLagTests(ContextCase):
+    """Claude Code 2.1.321 (headless) calls Stop before the turn's last assistant record is in the transcript."""
+
+    def start(self, payload):
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        return subprocess.Popen([sys.executable, str(SCRIPT), "--root", str(self.root)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env,
+                                cwd=str(self.tmp))
+
+    def test_waits_for_the_last_message_of_the_turn(self):
+        self.write_transcript(usage_record(100_000))  # the turn before: 10%
+        payload = self.payload(last_assistant_message="final words")
+        proc = self.start(payload)
+        proc.stdin.write(json.dumps(payload))
+        proc.stdin.flush()
+        proc.stdin.close()
+        time.sleep(0.4)
+        record = usage_record(950_000)
+        record["message"]["content"] = [{"type": "text", "text": "final words"}]
+        with self.transcript.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+        proc.wait(timeout=30)
+        out, err = proc.stdout.read(), proc.stderr.read()
+        proc.stdout.close()
+        proc.stderr.close()
+        self.assertEqual(0, proc.returncode, err)
+        self.assertEqual("block", json.loads(out)["decision"], err)
+        self.assertNotIn("stale", err)
+
+    def test_a_record_that_never_comes_is_judged_on_what_was_read(self):
+        self.write_transcript(usage_record(950_000))
+        began = time.monotonic()
+        proc, out = self.run_hook(self.payload(last_assistant_message="words never written"))
+        elapsed = time.monotonic() - began
+        self.assert_blocked(proc, out)
+        self.assertIn("stale", proc.stderr)
+        self.assertGreaterEqual(elapsed, 1.9)
+        self.assertLess(elapsed, 10)
+
+    def test_no_message_field_reads_once(self):
+        self.write_transcript(usage_record(950_000))
+        payload = self.payload()
+        del payload["last_assistant_message"]
+        began = time.monotonic()
+        proc, out = self.run_hook(payload)
+        self.assertLess(time.monotonic() - began, 1.5)
+        self.assert_blocked(proc, out)
+        self.assertNotIn("stale", proc.stderr)
+        proc, out = self.run_hook(self.payload(last_assistant_message="", session_id="empty-message"))
+        self.assertNotIn("stale", proc.stderr)
 
 class SettingsTests(ContextCase):
     def test_section_changes_the_levels(self):

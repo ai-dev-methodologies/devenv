@@ -121,7 +121,9 @@ class RegistrationRunTests(unittest.TestCase):
             return self.fixture("return_stop.json")
         if event == "Stop":  # a transcript at 10% of the window: below every level
             transcript = self.tmp / "transcript.jsonl"
-            record = {"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": {
+            # the record holds the turn's last text, which the fixture's last_assistant_message names
+            record = {"type": "assistant", "message": {"model": "claude-opus-5-5",
+                                                       "content": [{"type": "text", "text": "x"}], "usage": {
                 "input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 100000}}}
             transcript.write_text(json.dumps(record) + "\n", encoding="utf-8")
             return dict(self.fixture("context_stop.json"), transcript_path=str(transcript))

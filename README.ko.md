@@ -636,11 +636,23 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - `bin/devenv-py`가 POSIX 셸 스크립트라 Windows는 지원하지 않는다.
 - 강제가 컨텍스트를 얼마나 아끼는지는 재지 않았다. 개발자 모드는 강제가 동작한 횟수를 기록하고, 아낀 양은 기록하지 않는다.
 - 릴리스 시험은 `CHANGELOG.md` 맨 위 버전, `plugin.json` 버전, `run_log.VERSION`이 같은지 확인한다. 내용이 바뀌었는데 버전이 그대로인 릴리스는 잡지 못한다.
-- 컨텍스트 정지 훅은 `window`가 없으면 창 크기를 추정한다. 1,000,000토큰은 5세대 모델에서만 쟀고, 4.6 이후 규칙은 공개된 모델 표를 따른다. 창 크기가 다른 모델은 `## context-guard`에 `window:`를 적는다.
+- 컨텍스트 정지 훅은 `window`가 없으면 창 크기를 추정한다. Claude Code 2.1.321은 5세대 sonnet·haiku·opus와 최상위 모델의 창을 1,000,000토큰(`modelUsage.contextWindow`)으로 보고한다. 4.6 이후 규칙은 공개된 모델 표를 따른다. 창 크기가 다른 모델은 `## context-guard`에 `window:`를 적는다.
 - 압축 지점은 `~/.claude/settings.json`에서만 읽는다. 프로젝트 settings와 환경 변수 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`는 읽지 않는다. 최대 출력이 20,000토큰보다 작은 모델은 훅의 가정보다 조금 늦게 압축한다.
-- 전사는 현재 턴보다 늦게 쓰일 수 있다. 그래서 사용률이 요청 하나만큼 늦을 수 있다.
+- Claude Code 2.1.321은 이번 턴의 마지막 assistant 기록을 전사에 쓰기 전에 Stop을 부른다(헤드리스 실측, 1.5초 안에 나타남).
+- 훅은 전사의 마지막 assistant 글이 Stop 입력의 `last_assistant_message`와 같아질 때까지 0.1초 간격으로 최대 2초 다시 읽는다. 끝내 같아지지 않으면 읽은 값으로 판정하고(요청 하나만큼 늦음) stderr에 `transcript stale` 1줄을 낸다.
+- 2.1.321 헤드리스 실측으로 확인한 것은 다음과 같다.
+  - 두 훅이 불린다.
+  - `context N%`는 `Stop says: context N%`로 보인다.
+  - 차단을 받아들여 모델이 차단 문구를 `Stop hook feedback:`으로 받고 한 턴 더 돈다. 다음 Stop은 `stop_hook_active`다.
+  - 서브에이전트 종료는 `SubagentStop`만 부른다.
+  - lean 메모가 모델 컨텍스트에 들어간다.
+- 아직 확인하지 못한 것은 다음과 같다.
+  - 대화형 세션의 전사 쓰기 시점
+  - 붙여 넣은 글 표지가 대화형 `UserPromptSubmit` 입력에 들어가는지
+  - in-process 팀원의 Stop
+  - 두 Stop 훅이 동시에 막을 때 Claude Code가 합치는 방식
 - 컨텍스트 사용량으로 턴 종료를 막는 다른 플러그인의 Stop 훅이 함께 설치되면 둘 다 막을 수 있다. 다른 훅이 먼저 막은 턴의 다음 Stop은 `stop_hook_active`로 들어오므로 devenv 가드는 통과시킨다.
-- `context N%` 알림은 사용자에게만 보인다. 모델은 보지 못한다.
+- `context N%` 알림은 사용자에게 보인다. 모델이 보는지는 재지 않았다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - 모델은 `~/.claude/devenv.local.md`를 쓸 수 있다. 그래서 거기 적은 `off: true`는 막히지 않는 스위치다. doctor가 이를 보여 준다.
 

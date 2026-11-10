@@ -41,6 +41,9 @@ same value that every run writes to the run log as `version`.
   tab-indented line below it is kept by `--drop`.
 - A Write, Edit or Bash call that would change the `## context-guard` section of `~/.claude/devenv.local.md` is
   refused, with lean mode on or off; the user edits that section by hand.
+- The context stop hook waits up to 2 s for the turn's last assistant record (Claude Code 2.1.321 calls Stop
+  before writing it), matching Stop's `last_assistant_message`; when it never comes, the hook judges on what it
+  read and says `transcript stale` on stderr.
 - `baseline-candidates/`: candidates kept for review. No script reads them.
 - The Stop hook `scripts/hook_context.py`, whether lean mode is on or off: from the `warn` level (70% of the
   context window) it shows the user `context N%` once per 10% step; from the `block` level (94%) it blocks the
