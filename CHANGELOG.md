@@ -19,6 +19,10 @@ same value that every run writes to the run log as `version`.
 - SubagentStart hook `scripts/hook_subagent_start.py`: the `## worker-rules` sections of the user and project
   `devenv.local.md` (user first) are added to a baseline tier subagent before its first prompt, up to 4000
   characters; over that nothing is added and the doctor line `worker-rules` warns.
+- `/devenv:setup` brings CLAUDE.md up to date: after the block items are chosen, the lines outside the block that
+  say the same as a chosen item are shown as one table and removed when the user says so
+  (`baseline_sync.py --outside-lines` lists `N:HASH<TAB>text`). Files of the same name that already exist are
+  asked about once, with all to the bundle version as the recommended answer (`--take-all`).
 - `/devenv:setup` and `scripts/baseline_sync.py` place the baseline bundle under `~/.claude` after the user's
   consent: five rules files, seven agent definitions, three link commands, and the user rules file. A dry-run
   comes first. A file the user changed, or one that existed without a record, is a conflict and is overwritten

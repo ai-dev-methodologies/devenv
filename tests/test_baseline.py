@@ -221,6 +221,22 @@ class FileSyncTests(Fixture):
         self.assertEqual(b"bundle\n", target.read_bytes())
         self.assertEqual(b"mine\n", (self.backups()[0] / "rules" / "one.md").read_bytes())
 
+    def test_take_all_takes_every_conflict_once(self):
+        self.bundle_file("files/one.md", b"bundle one\n")
+        self.bundle_file("files/two.md", b"bundle two\n")
+        self.bundle_file("files/three.md", b"bundle three\n")
+        self.set_manifest([("files/one.md", "rules/one.md"), ("files/two.md", "agents/two.md"),
+                           ("files/three.md", "rules/three.md")])
+        for target in ("rules/one.md", "agents/two.md"):
+            path = self.claude / target
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"mine\n")
+        proc = self.ok("--apply", "--take-all")
+        s = self.summary(proc)
+        self.assertEqual((2, 1, 3), (s["conflict-unrecorded"], s["new"], s["writes"]))
+        self.assertEqual(b"bundle one\n", (self.claude / "rules" / "one.md").read_bytes())
+        self.assertEqual(b"mine\n", (self.backups()[0] / "agents" / "two.md").read_bytes())
+
     def test_baseline_skip_path_is_left_alone(self):
         self.one_file(b"bundle\n")
         self.user_layer("# user layer\n\n## baseline-skip\n- file: rules/one.md\n")
@@ -700,6 +716,26 @@ class BlockTests(Fixture):
         data = (self.claude / "CLAUDE.md").read_bytes()
         self.assertTrue(data.endswith(b"- Rule a.\n<!-- DEVENV:END -->"), data)
 
+    def test_outside_lines_lists_sentence_lines_with_their_hash(self):
+        self.three_items()
+        self.claude_md("# Title\n\n- mine one\n- wrapped\n  second half\n```\n- fenced\n```\n| a |\n")
+        self.ok("--apply", "--select", "a")
+        before = (self.claude / "CLAUDE.md").read_bytes()
+        proc = self.ok("--outside-lines")
+        rows = proc.stdout.splitlines()
+        sync = load(SYNC, "baseline_sync_outside")
+        self.assertEqual([f"3:{sync.line_hash('- mine one')}\t- mine one", f"4:{sync.line_hash('- wrapped')}\t- wrapped",
+                          f"5:{sync.line_hash('  second half')}\t  second half"], rows)
+        self.assertEqual(before, (self.claude / "CLAUDE.md").read_bytes(), "read only")
+        token = rows[0].split("\t")[0]
+        self.ok("--apply", "--drop", token)
+        self.assertNotIn("- mine one", (self.claude / "CLAUDE.md").read_text(encoding="utf-8"))
+
+    def test_outside_lines_without_claude_md_prints_nothing(self):
+        self.three_items()
+        proc = self.ok("--outside-lines")
+        self.assertEqual("", proc.stdout)
+
     def test_drop_removes_an_item_whose_next_lines_are_its_siblings(self):
         self.claude_md("- a\n- b\n\n- c\n")
         self.three_items()
@@ -968,15 +1004,18 @@ class SetupSkillTests(unittest.TestCase):
 
     def test_dry_run_first_then_questions_then_apply_or_decline(self):
         flat = " ".join(self.text.split())
-        steps = [flat.index(s) for s in ("## Step 1: dry-run", "## Step 2: one question per conflict",
-                                         "## Step 3: choose the block items", "## Step 4: overlapping lines",
-                                         "## Step 5: apply or decline")]
+        steps = [flat.index(s) for s in ("## Step 1: dry-run", "## Step 2: files that already exist",
+                                         "## Step 3: choose the block items", "## Step 4: bring CLAUDE.md up to date",
+                                         "## Step 5: apply or decline", "## Step 6: cross critic", "## After setup")]
         self.assertEqual(sorted(steps), steps)
-        for needle in ("--take <target>", "--items", "--select <ids>", "--select-none", "--drop <N>", "--drop N:HASH",
+        for needle in ("--take <target>", "--items", "--select <ids>", "--select-none", "--drop N:HASH",
                        "--apply", "--decline", "## baseline-skip", "Never pick for the user",
                        "never remove a line the user did not choose", "replaces the whole block",
                        "also lets the SessionStart hook apply", "withdraws that consent", "user-removed",
-                       "skip Steps 2 to 5 and go to Step 6", "Step 6 runs even when"):
+                       "skip Steps 2 to 5 and go to Step 6", "Step 6 runs even when",
+                       "ask once for all of them", "All to the bundle version (recommended)", "Choose per file",
+                       "Keep mine", "--take-all", "--outside-lines", "Remove all", "Choose lines", "Keep them",
+                       "line number · line · item id", "start a new session", "/devenv:doctor"):
             self.assertIn(needle, flat)
 
     def test_no_personal_traces(self):

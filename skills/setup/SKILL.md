@@ -36,14 +36,17 @@ output line unchanged, then the exit code.
   choice, and `WARNING:` lines for `## baseline-skip` entries it could not read (pass them on).
 - Exit 2 is a usage error in the command line: fix the arguments, do not retry the same line.
 
-## Step 2: one question per conflict
+## Step 2: files that already exist
 
-For each `conflict-modified <target>` and `conflict-unrecorded <target>` line, ask one question about that
-file alone:
+The bundle is the reference version of its rules files, agent definitions and link commands. Gather every
+`conflict-modified <target>` and `conflict-unrecorded <target>` line into one list, show it, and ask once for all
+of them:
 
-1. Keep yours (recommended): the file stays as it is. To stop it being reported, the user can add
-   `- file: <target>` under `## baseline-skip` in `~/.claude/devenv.local.md`.
-2. Take the baseline: the file is overwritten after a backup. Note `--take <target>` for Step 5.
+1. All to the bundle version (recommended): every listed file is overwritten after a backup. Note `--take-all`
+   for Step 5.
+2. Choose per file: ask about each listed file; note `--take <target>` for each one the user takes.
+3. Keep mine: the files stay as they are. To stop one being reported, the user can add `- file: <target>` under
+   `## baseline-skip` in `~/.claude/devenv.local.md`.
 
 For each `user-removed <target>` line (a file the user deleted after it was placed), say that it stays
 removed, and ask whether to place it again; yes adds `--take <target>`.
@@ -67,21 +70,29 @@ user edited by hand inside it are overwritten (the backup keeps them, and the dr
 `--select-all`, or `--select-none`. A stored choice rebuilds a block the user deleted by hand, so the way to
 remove the block for good is `--select-none`: it removes the block and empties the choice.
 
-## Step 4: overlapping lines
+## Step 4: bring CLAUDE.md up to date
 
-Lines outside the block are never changed unless the user picks them here. Read `~/.claude/CLAUDE.md` and
-compare each chosen item with the lines outside the block. A line that says the same thing is a candidate.
-Show each candidate with its line number and ask, one at a time: remove it, or keep it (recommended). The
-meaning check is yours to propose and the user's to decide; never remove a line the user did not choose.
+The block replaces the older lines it stands for; this step finds them so the file does not say the same thing
+twice. Lines outside the block are never changed unless the user picks them here.
 
-Then run the dry-run again with the choice and every `--take <target>` and `--drop <N>` option:
-`devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py [--select <ids>] [--take <target>]... [--drop <N>]... --py ${user_config.python}`.
-It prints the block lines that change (`block-line + …`, `block-line - …`) and `drop-line N:HASH <text>`
-for each chosen line; show them. Step 5 passes `--drop N:HASH`, so a line that changed in the meantime is
-refused instead of removed. A line that cannot be removed cleanly prints `kept-line N: <text> (<reason>)`
-and stays: a heading, fence, table or blank line, a line inside the block, a line that continues an item
-above it, or an item with lines of its own below it (a wrapped line, nested items, an indented fence or
-table, a paragraph after a blank line). Removing such an item would move those lines under the item above.
+1. Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --outside-lines --py ${user_config.python}`. It
+   prints every sentence line of `~/.claude/CLAUDE.md` outside the block and outside code fences as
+   `N:HASH<TAB>text`. It does not judge meaning.
+2. Compare each chosen item with those lines. A line that says the same thing as an item is a candidate. Show the
+   candidates as one table, `line number · line · item id`. The meaning check is yours to propose and the user's
+   to decide.
+3. Ask once: Remove all (the listed lines), Choose lines (ask about each), or Keep them; never remove a line the
+   user did not choose.
+4. Run the dry-run again with the choice and every `--take` and `--drop N:HASH` option, using the `N:HASH` the
+   listing printed:
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py [--select <ids>] [--take <target>... | --take-all] [--drop N:HASH]... --py ${user_config.python}`.
+   It prints the block lines that change (`block-line + …`, `block-line - …`), a `drop-line N:HASH <text>` for
+   each line it will remove, and a `kept-line N: <text> (<reason>)` for each one it keeps; tell the user which
+   chosen lines stay and why. A line is kept when it is a heading, fence, table or blank line, a line inside the
+   block, a line that continues an item above it, or an item with lines of its own below it (a wrapped line,
+   nested items, an indented fence or table, a paragraph after a blank line): removing it would move those lines
+   under the item above. A line that changed since the listing is refused, not removed. The script backs up
+   CLAUDE.md before it writes.
 
 ## Step 5: apply or decline
 
@@ -89,7 +100,7 @@ Show the exact command, then ask once whether to apply it now. Say that yes also
 apply later plugin versions by itself (conflict-free files only, and the block rebuilt from the stored
 choice; it never removes a line outside the block), and that `/devenv:setup decline` withdraws that consent.
 
-- Yes: run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --apply [--select <ids>] [--take <target>]... [--drop N:HASH]... --py ${user_config.python}`.
+- Yes: run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --apply [--select <ids>] [--take <target>... | --take-all] [--drop N:HASH]... --py ${user_config.python}`.
 - No: run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --decline --py ${user_config.python}`.
   The SessionStart line stays quiet until the next plugin version.
 
@@ -124,10 +135,15 @@ The engine picks no model and no effort; the user names them.
    is `none`) go with `codex` only. Exit 2 names the value that was refused: ask again for that value alone.
    Never pick for the user: a model or effort the user did not name is asked for, never filled in.
 
+## After setup
+
+Tell the user two things: other sessions must start a new session to read the changed rules files and agent
+definitions, and `/devenv:doctor` checks the result (the `baseline-drift` and `worker-rules` lines).
+
 ## What the script guarantees
 
 - Nothing is written without `--apply`. Files the user changed, and files that existed before without a
-  record, are never overwritten unless named with `--take`.
+  record, are never overwritten unless named with `--take` or taken with `--take-all`.
 - The block holds only the chosen items. The choice is stored and reused on later updates: an item that left
   the bundle is dropped with one line, and an item the bundle added is never chosen automatically. With no
   item chosen and no block written before, CLAUDE.md is never opened.

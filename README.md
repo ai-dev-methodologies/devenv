@@ -312,7 +312,13 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 | The quota check script for the Codex CLI, `codex_quota.py`, used by the cross critic (see "Cross Critic") | `~/.claude/scripts/` |
 | A block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` holding only the items you choose in `/devenv:setup`, grouped under their section titles (52 items in 11 sections). With none chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
 
-- First apply: `/devenv:setup` shows a dry-run, asks about each conflict, lets you choose the block items, asks about each line that overlaps a chosen item, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
+- First apply: `/devenv:setup` runs in this order, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
+  1. A dry-run.
+  2. Files of the same name that already exist: one question for all of them, with all to the bundle version (recommended, after a backup), choose per file, or keep mine.
+  3. The block items to keep.
+  4. Bringing `CLAUDE.md` up to date: the lines outside the block that say the same as a chosen item, as one table of line number, line and item id, with remove all, choose lines, or keep them. `baseline_sync.py --outside-lines` lists the lines; the session proposes the matches and you decide.
+  5. Apply or decline, then the cross critic choice.
+  6. A reminder that other sessions need a new session to read the changed files, and that `/devenv:doctor` checks the result.
 - Updates: after consent, the SessionStart hook compares the applied version with the plugin version. When they differ, it applies only the writes that conflict with nothing and names them in one line. When any conflict is open, it writes nothing and points at `/devenv:setup`. The line is shown to you and names the files it wrote. It never removes a line outside the block.
 - Your files win: a file you changed after devenv wrote it, and a file that existed before without a record, are reported as conflicts. They are overwritten only when you pick "take the baseline" in `/devenv:setup`. A file you delete after devenv placed it stays deleted (reported as `user-removed`) until you ask for it again in `/devenv:setup`.
 - The block is replaced whole on every write, rebuilt from your stored choice. Lines you edit by hand inside it are overwritten (the backup keeps them). An item that leaves the bundle is dropped with one line; an item the bundle adds is never chosen for you. A block you delete by hand comes back from the stored choice; to remove it for good, choose no item in `/devenv:setup`.

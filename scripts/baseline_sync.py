@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Apply the devenv baseline bundle (files and one CLAUDE.md block) to ~/.claude.
 
-  baseline_sync.py [--apply | --decline | --items] [--select ID,ID,... | --select-all | --select-none]
-                   [--take PATH ...] [--drop N[:HASH] ...] [--home DIR] [--bundle DIR]
+  baseline_sync.py [--apply | --decline | --items | --outside-lines]
+                   [--select ID,ID,... | --select-all | --select-none]
+                   [--take PATH ... | --take-all] [--drop N[:HASH] ...] [--home DIR] [--bundle DIR]
 
 Without --apply nothing is written (dry-run). `--apply` writes and records the user's consent; `--decline`
 records that the user said no to this version and writes nothing else; `--items` lists the block items by
-section with the stored choice. `--home` (tests) replaces the home folder; `--bundle` (tests) replaces the
+section with the stored choice; `--outside-lines` lists the CLAUDE.md sentence lines outside the block and
+outside fences as `N:HASH<TAB>text` (read only), for `--drop N:HASH`. `--take-all` takes every conflict (not a
+user-removed file). `--home` (tests) replaces the home folder; `--bundle` (tests) replaces the
 bundle folder, whose parent is the plugin root that holds `.claude-plugin/plugin.json` (the bundle version).
 
 Bundle (`baseline/`; `baseline-candidates/` is never read):
@@ -377,7 +380,7 @@ def refuse_links(claude: Path, target: str) -> Path:
     return path
 
 
-def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take=()) -> list:
+def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take=(), take_all=False) -> list:
     claude, recorded, items = claude_dir(home), state.get("files", {}), []
     for src, target in bundle.files:
         if target in layer.files:
@@ -405,7 +408,8 @@ def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, ta
             else:
                 kind = "conflict-modified"
         takeable = kind.startswith("conflict") or kind == "user-removed"
-        items.append(Item(kind, target, src, content, take=takeable and target in take))
+        taken = target in take or (take_all and kind.startswith("conflict"))
+        items.append(Item(kind, target, src, content, take=takeable and taken))
     return items
 
 
@@ -681,7 +685,7 @@ def resolve_selection(bundle: Bundle, state: dict, select) -> tuple:
     return chosen, gone, unseen
 
 
-def make_plan(home: Path, bundle_dir: Path, take=(), drops=(), select=None, apply=False) -> Plan:
+def make_plan(home: Path, bundle_dir: Path, take=(), drops=(), select=None, apply=False, take_all=False) -> Plan:
     bundle = load_bundle(bundle_dir)
     state = read_state(home)
     chosen, gone, unseen = resolve_selection(bundle, state, select)
@@ -692,7 +696,7 @@ def make_plan(home: Path, bundle_dir: Path, take=(), drops=(), select=None, appl
     unknown = [t for t in take if t not in targets]
     if unknown:
         raise SyncError(f"--take names no bundle target: {', '.join(unknown)}")
-    items = classify_files(home, bundle, state, layer, take=take)
+    items = classify_files(home, bundle, state, layer, take=take, take_all=take_all)
     lines = [ln for ln in bundle.lines if ln.id in chosen]
     block = plan_block(home, bundle, state, lines, drops=drops, apply=apply)
     return Plan(bundle, state, layer, items, block, chosen, gone, unseen)
@@ -862,6 +866,24 @@ def report(plan: Plan, mode: str) -> list:
     return lines
 
 
+def outside_lines(home: Path) -> list:
+    """`N:HASH<TAB>text` for every sentence line of CLAUDE.md outside the block and outside fences (read only).
+    The hash is the one `--drop N:HASH` takes. Whether a line means the same as a block item is not judged here."""
+    path = claude_dir(home) / "CLAUDE.md"
+    if path.is_symlink():
+        raise SyncError(f"refusing CLAUDE.md that is a symbolic link: {path}")
+    if not path.exists():
+        return []
+    try:
+        doc = parse_doc(path.read_bytes())
+    except OSError as exc:
+        raise SyncError(f"CLAUDE.md unreadable ({type(exc).__name__})")
+    fenced, _ = fence_flags(doc.lines)
+    block = find_block(doc.lines, fenced)
+    return [f"{i + 1}:{line_hash(ln)}\t{ln}" for i, ln in enumerate(doc.lines)
+            if not fenced[i] and not is_structure(ln) and not (block and block[0] <= i <= block[1])]
+
+
 def items_report(home: Path, bundle_dir: Path) -> list:
     """The block items by section, `x` before the ones the stored selection holds."""
     bundle = load_bundle(bundle_dir)
@@ -965,11 +987,14 @@ def main(argv=None) -> int:
     mode.add_argument("--apply", action="store_true", help="write (default: dry-run)")
     mode.add_argument("--decline", action="store_true", help="record that the user declined this version")
     mode.add_argument("--items", action="store_true", help="list the block items by section with the stored choice")
+    mode.add_argument("--outside-lines", action="store_true",
+                      help="list CLAUDE.md sentence lines outside the block as N:HASH<TAB>text")
     pick = parser.add_mutually_exclusive_group()
     pick.add_argument("--select", default=None, help="the block item ids to keep in the block, comma-separated")
     pick.add_argument("--select-all", action="store_true", help="every block item")
     pick.add_argument("--select-none", action="store_true", help="no block item (the block is removed)")
     parser.add_argument("--take", action="append", default=[], help="overwrite this conflict target")
+    parser.add_argument("--take-all", action="store_true", help="overwrite every conflict target (after a backup)")
     parser.add_argument("--drop", action="append", default=[], help="remove CLAUDE.md line N (N:HASH with --apply)")
     parser.add_argument("--home", default=None, help="home folder stand-in (tests)")
     parser.add_argument("--bundle", default=None, help="bundle folder stand-in (tests)")
@@ -987,6 +1012,11 @@ def main(argv=None) -> int:
         if args.items:
             print("\n".join(items_report(home, bundle_dir)))
             return 0
+        if args.outside_lines:
+            rows = outside_lines(home)
+            if rows:
+                print("\n".join(rows))
+            return 0
         if args.decline:
             bundle = load_bundle(bundle_dir)
             with Lock(home):
@@ -996,11 +1026,12 @@ def main(argv=None) -> int:
             print(f"baseline declined version={bundle.version}; nothing written")
             return 0
         if not args.apply:
-            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select)
+            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, take_all=args.take_all)
             print("\n".join(report(plan, "dry-run")))
             return 0
         with Lock(home):
-            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, apply=True)
+            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, apply=True,
+                             take_all=args.take_all)
             backup = None if plan.bundle.empty else apply_plan(home, plan, select_given=select is not None)
         lines = report(plan, "apply")
         if plan.bundle.empty:
