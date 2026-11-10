@@ -28,7 +28,7 @@ Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
 ## What devenv Is
-devenv is a Claude Code plugin with seven skills and five hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+devenv is a Claude Code plugin with seven skills and seven hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
 
 ### At a Glance
 #### Install
@@ -96,14 +96,14 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |
 | `skills/doctor/SKILL.md` | Runs `scripts/doctor.py`: install checks, developer mode, and the project rules file |
 | `skills/setup/SKILL.md` | The `/devenv:setup` skill. It reviews the baseline with you and applies it after your consent |
-| `hooks/hooks.json` | Registers the five hooks with `${user_config.python}` as the command |
+| `hooks/hooks.json` | Registers the seven hooks with `${user_config.python}` as the command |
 | `bin/devenv-py` | Runs a plugin script with the interpreter given after `--py`. Skills call scripts through it |
 | `scripts/handoff_state.py` | Run once in Step 0 of both handoff skills. It prints the git state, the rules file paths, and the status file path; `--resume` also prints the chosen handoff, the `continue:` line, subagent states, and the check result |
 | `scripts/check_handoff.py` | Checks that a handoff file follows the format. `/devenv:handoff` Step 6 and `handoff_state.py` call it |
 | `scripts/run_log.py` · `scripts/run_report.py` | Write one line per handoff script run to `runs.jsonl` (developer mode), and summarize it read-only |
 | `scripts/devenv_state.py` | The only writer of the lean mode and developer mode state files |
 | `scripts/rules_layer.py` | Reads the rule layers and creates the project rules file |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` | The hooks (see "What the Hooks Enforce") |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` | The hooks (see "What the Hooks Enforce", "Context Stop Hook" and "Full-Answer Keywords") |
 | `scripts/events.py` | Records each hook decision to `events.jsonl` while developer mode is on |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
 | `scripts/doctor.py` | Static checks, a replay of every registered hook, and live hook firing |
@@ -318,11 +318,11 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 - Opting out of a file: list `- file: <path under ~/.claude>` under `## baseline-skip` in `~/.claude/devenv.local.md`.
 - Backups: before a file is overwritten, a copy goes to `~/.claude/backups/devenv-baseline/<UTC time>/`. A failed backup writes nothing, and a failed write restores what that run changed. A read-only file, or one with another hard link, is refused and nothing is written.
 - `rules/main-session-scope.md` is a strong default: with it installed, the main session delegates file reads and edits to subagents instead of doing them itself. Skip it with `## baseline-skip` to let the main session work directly.
-- `rules/context-stop-handoff.md` acts only together with another plugin's Stop hook that blocks the end of a turn for context usage. devenv registers no such hook.
+- `rules/context-stop-handoff.md` tells the session what to do when devenv's own Stop hook blocks the end of a turn for context usage (see "Context Stop Hook").
 - Not yet covered: a file that leaves the bundle in a later version, and the placed files and block after the plugin is uninstalled, stay where they are. Remove them by hand; the backup folder holds the earlier contents.
 
 ## What the Hooks Enforce
-The hooks act only in a project or session where lean mode is on. Turn it on with `/devenv:lean` (this project and every folder inside it, in every session) or `/devenv:lean session` (this session only). `/devenv:lean status` reports the state without turning it on. A session opened in a folder above that project, such as a home folder or an outer repository, is not enforced.
+The hooks act only in a project or session where lean mode is on; the context stop hook is the exception (see "Context Stop Hook"). Turn it on with `/devenv:lean` (this project and every folder inside it, in every session) or `/devenv:lean session` (this session only). `/devenv:lean status` reports the state without turning it on. A session opened in a folder above that project, such as a home folder or an outer repository, is not enforced.
 
 | Hook | Event | While lean mode is on |
 |---|---|---|
@@ -330,6 +330,7 @@ The hooks act only in a project or session where lean mode is on. Turn it on wit
 | `hook_bash.py` | PostToolUse (Bash) | Replaces output over 16 KiB or 200 lines with its first 40 lines and the path of a file holding the full output |
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Sends a subagent reply over 30 lines back once to be shortened |
 | `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB |
+| `hook_prompt.py` | UserPromptSubmit | Adds a note that lifts the line cap for the turn when the user's message holds a full-answer keyword or is a question (see "Full-Answer Keywords") |
 
 - The Read and Bash hooks act on the main thread only. A subagent can still read what its task needs.
 - Binary files and files under `~/.claude/handoffs/` are not refused.
@@ -343,6 +344,55 @@ The hooks act only in a project or session where lean mode is on. Turn it on wit
 - A run through one more shell or interpreter that builds the off command or the file change at run time is not refused.
 - The length of the main session's own reports is a convention in the lean skill, not a hook.
 - When the interpreter is missing, every hook ends in a non-blocking error and the tool call goes ahead. The doctor replay finds this.
+
+### Context Stop Hook
+`hook_context.py` runs on Stop whether lean mode is on or off. It makes a session hand off before Claude Code compacts it.
+
+| Context usage | What the hook does |
+|---|---|
+| Under `warn` (70%) | Nothing |
+| From `warn` up to `block` | Shows the user one `context N%` line per 10% step (70, 80, 90). It never blocks |
+| `block` (94%) and over | Blocks the end of the turn and asks for `/devenv:handoff` and the end of the turn, with `/compact` only when the user asks. At most `max-blocks` (2) blocks per session |
+
+- Usage is the last main-thread usage record in the transcript: input, cache creation and cache read tokens, divided by the context window.
+- The Stop input has no window size. The window is `window` from the section below, else 1,000,000 tokens for a `[1m]` model, for any usage over 200,000 tokens, or for a model of the 5 generation or later, else 200,000.
+- It passes without a block when the turn already continues because of a Stop hook (`stop_hook_active`), in a subagent, on a user abort or a context-limit end, and when a handoff file of this session was written after its last block or in the last 10 minutes.
+- When the usage cannot be read (no transcript, no usage record), the stop goes ahead and one `hook_context: context usage unknown` line goes to stderr.
+- `rules/context-stop-handoff.md` in the baseline tells the session what to do at the warning and at the block.
+
+Set the levels in a `## context-guard` section of `~/.claude/devenv.local.md`:
+
+```
+## context-guard
+warn: 70
+block: 94
+max-blocks: 2
+window: 1000000
+off: false
+```
+
+- `warn` and `block` are percentages: `block` from 50 to 97, `warn` below `block`. `max-blocks` is 1 to 5, `window` 100000 to 2000000 tokens.
+- A bad value keeps its default with a warning, and `/devenv:doctor` shows WARN on the `context-guard` line. `warn` not below `block` puts both back to 70 and 94.
+- The section is read from the user layer only. A project file sits in the repository the model edits every day, so a value there could switch the stop off. A project file's `## context-guard` section is not applied, and the doctor warns about it.
+- `off: true` turns the hook off, and the doctor shows it as WARN.
+- The design follows the Stop hook of oh-my-claudecode (its context-guard script). No code was copied.
+
+### Full-Answer Keywords
+While lean mode is on, `hook_prompt.py` reads each message the user sends. It adds a note for that turn when it finds one of these:
+
+| What it finds | Note for the turn |
+|---|---|
+| A full-answer keyword | No line cap: answer in full, with the full table of remaining work |
+| A question | The answer has no line cap. A question about progress gets the full table of remaining work |
+
+- Default keywords: `full report`, `full answer`, `status table`, and four Korean ones (full report, full answer, in detail, progress table), listed in README.ko.md.
+- Case is ignored. English keywords need word edges. A Korean keyword matches with or without its spaces.
+- `in full` is left out, because it also matches sentences such as "paid in full".
+- Add keywords as `- <keyword>` lines under `## lean-full-keywords` in `~/.claude/devenv.local.md`. A `defaults: off` line there drops the default keywords, so the list replaces them. The section is read from the user layer only.
+- A question is a message that ends with `?`, or holds `progress`, `status`, `remaining`, `what's left` or `what is left`, or holds one of five Korean words (progress, state, remaining, how far, how much).
+- A Korean word directly followed by a "go ahead" verb ending (as in "go ahead with it") does not count as a question.
+- Text the user pasted (between `<pasted_content>` lines) is not read.
+- The word lists live in `scripts/hook_prompt.py` only.
 
 ## Turning Lean Mode Off
 The user turns lean mode off by typing `/devenv:lean-off`. The model cannot invoke that skill, and the Read hook refuses a Write or Edit of the state file and the state tool's `lean off` command, in subagents too. `/devenv:lean off` answers with one line and changes nothing.
@@ -504,7 +554,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | Lines | What a PASS proves | What it does not prove |
 |---|---|---|
-| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `baseline-drift`) | The files and values on this machine, as the doctor read them | Anything about a running session |
+| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`) | The files and values on this machine, as the doctor read them | Anything about a running session |
 | `replay-*` | The registered command line, the interpreter, and the script deny, replace, or pass the test inputs as they should, in a temporary folder | That Claude Code calls the hook |
 | `live-*` | Claude Code really fired that hook in this version, as recorded while developer mode was on | That a Bash replacement had the right shape (only the harness debug file records a wrong shape) |
 
@@ -548,6 +598,11 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - Windows is not supported, because `bin/devenv-py` is a POSIX shell script.
 - How much context the enforcement saves has not been measured. Developer mode records how many times enforcement acted, not what it saved.
 - The release test checks that the top `CHANGELOG.md` version, the `plugin.json` version, and `run_log.VERSION` are equal. It does not catch a release whose content changed while its version did not.
+- The context stop hook guesses the context window when `window` is not set: 1,000,000 tokens was measured for 5-generation models only. A model with another window needs `window:` in `## context-guard`.
+- The transcript can lag the current turn, so the context percentage can be one request behind.
+- The `context N%` notice is shown to the user only. The model does not see it.
+- The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.
+- The model can write `~/.claude/devenv.local.md`, so nothing stops it from writing `off: true` there. The doctor shows it.
 
 ## License
 MIT. See [LICENSE](LICENSE).

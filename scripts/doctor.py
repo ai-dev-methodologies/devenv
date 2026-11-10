@@ -27,9 +27,12 @@ Checks:
            SessionStart context_budget.py entry in settings next to the engine's SessionStart hook writes
            the start load twice), start-load (over 48 KiB fails, with the three largest files), hook-errors
            (devenv `hook_non_blocking_error` lines in the newest three transcripts of this project),
-           baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when the baseline is not
-           set up, was declined, was applied for another plugin version, has open conflicts, or has block
-           items added since the last choice; FAIL when the sync would refuse, an unusable CLAUDE.md for one).
+           context-guard (the Stop hook hook_context.py is registered; FAIL when not; WARN for a bad
+           `## context-guard` value in the user layer, for `off: true`, and for that section in a project file,
+           where it is not applied), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
+           the baseline is not set up, was declined, was applied for another plugin version, has open
+           conflicts, or has block items added since the last choice; FAIL when the sync would refuse, an
+           unusable CLAUDE.md for one).
   replay   One line per registered hook. The command line from hooks/hooks.json runs as registered, with
            only `${user_config.python}` (the --python value, the interpreter the hooks get),
            `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a temporary folder) filled in, plus the
@@ -73,7 +76,8 @@ DESCRIPTION_MAX = 300
 EVIDENCE_CHARS = 600
 TIMEOUT = 30
 LEGACY_SCRIPTS = ("handoff_state.py", "check_handoff.py", "run_log.py", "run_report.py")
-HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py")
+CONTEXT_HOOK = "hook_context.py"
+HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py", CONTEXT_HOOK)
 HANDBACK_TOOL = "SubagentHandback"
 READ_TOOLS = ("Read", "Write", "Edit", "Bash")
 # The Bash output shape the harness accepts (measured): these keys with these types, every original key kept.
@@ -543,6 +547,32 @@ def check_hook_errors(ctx):
     return "PASS", f"no devenv hook errors in the newest {len(files)} transcripts"
 
 
+def check_context_guard(ctx):
+    regs = registrations(ctx.plugin_root)
+    if not any(event == "Stop" and any(str(a).endswith("/scripts/" + CONTEXT_HOOK) for a in handler.get("args") or [])
+               for event, _, handler in regs):
+        return "FAIL", f"Stop hook scripts/{CONTEXT_HOOK} not registered in hooks/hooks.json"
+    rl = sibling("rules_layer")
+    user, project, _ = rule_files(ctx)
+    values, warns = rl.context_guard(user)
+    problems = [ctx.shown(w) for w in warns]
+    if values["off"]:
+        problems.append(f"turned off by `off: true` in {ctx.shown(user)}")
+    if project is not None and project.name == rl.NEW_NAME:
+        try:
+            titles = [title for title, _ in rl.sections(project)]
+        except (OSError, UnicodeDecodeError):
+            titles = []
+        if any(rl.section_id(t, ("context-guard",)) for t in titles):
+            problems.append(f"{ctx.shown(project)}: `## context-guard` is read from the user layer only; "
+                            "this section is not applied")
+    window = values["window"] if values["window"] is not None else "automatic"
+    shown = f"warn={values['warn']} block={values['block']} max-blocks={values['max-blocks']} window={window}"
+    if problems:
+        return "WARN", "; ".join(problems) + f" ({shown})"
+    return "PASS", f"Stop hook registered; {shown}"
+
+
 def check_baseline_drift(ctx):
     sync = sibling("baseline_sync")
     try:
@@ -558,7 +588,8 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("rules-limits", check_limits), ("rules-ignored", check_ignored), ("paths", check_paths),
           ("settings-names", check_settings_names), ("legacy-install", check_legacy_install),
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
-          ("hook-errors", check_hook_errors), ("baseline-drift", check_baseline_drift))
+          ("hook-errors", check_hook_errors), ("context-guard", check_context_guard),
+          ("baseline-drift", check_baseline_drift))
 
 
 def run_group(pairs, ctx):

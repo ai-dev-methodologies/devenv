@@ -1,7 +1,7 @@
 """Hook registrations in hooks/hooks.json and the bin/devenv-py wrapper.
 
 Registrations: every handler is exec form with the user's interpreter (`${user_config.python}`), points at a
-script that exists, has no `onFailure`, and the set is exactly the five hooks the engine ships. Each
+script that exists, has no `onFailure`, and the set is exactly the hooks the engine ships. Each
 registration also runs once with its placeholders replaced (scripts and a temporary data folder, `--root`
 and HOME in a temporary folder) on an input that must pass, so an argument the script does not accept fails
 here.
@@ -44,6 +44,8 @@ EXPECTED = sorted([
     ("PreToolUse", HANDBACK_TOOL, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "handback", "--data", PLUGIN_DATA]),
     ("PostToolUse", "Bash", [f"{PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", f"{PLUGIN_DATA}/bash-out"]),
     ("SubagentStop", None, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "stop"]),
+    ("Stop", None, [f"{PLUGIN_ROOT}/scripts/hook_context.py"]),
+    ("UserPromptSubmit", None, [f"{PLUGIN_ROOT}/scripts/hook_prompt.py"]),
 ], key=repr)
 
 
@@ -111,10 +113,18 @@ class RegistrationRunTests(unittest.TestCase):
         if event == "SessionStart":
             return {"session_id": "registration-test", "cwd": str(self.proj), "hook_event_name": event,
                     "source": "startup"}
+        if event == "UserPromptSubmit":
+            return self.fixture("prompt_submit.json")
         if event == "PostToolUse":
             return self.fixture("bash_main.json")
         if event == "SubagentStop":
             return self.fixture("return_stop.json")
+        if event == "Stop":  # a transcript at 10% of the window: below every level
+            transcript = self.tmp / "transcript.jsonl"
+            record = {"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": {
+                "input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 100000}}}
+            transcript.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            return dict(self.fixture("context_stop.json"), transcript_path=str(transcript))
         if matcher == HANDBACK_TOOL:
             return self.fixture("return_handback.json")
         return self.fixture("read_bash.json")

@@ -1109,7 +1109,7 @@ class ReadmePairTests(unittest.TestCase):
         for name, text in (("README.md", self.en), ("README.ko.md", self.ko)):
             for n, line in enumerate(text.splitlines(), 1):
                 for label, rx in FORBIDDEN:
-                    if rx.search(line):
+                    if rx.search(line) and not forbidden_exempt(name, label, line):
                         found.append(f"{name}:{n}: {label}")
         self.assertEqual([], found, "forbidden strings:\n" + "\n".join(found))
 
@@ -1352,6 +1352,7 @@ LEGACY_INPUT_LINES = {
     "scripts/check_handoff.py": ("LABELS = (", "NONE_WORDS = (", "LEGACY_UNRELATED, LEGACY_REFLECTED = ",
                                  "DEP_RE = re.compile(", 'startswith(("- none", '),
     "scripts/handoff_state.py": ("CONTINUE_WORD = ",),
+    "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = ("),
 }
 
 
@@ -1489,9 +1490,13 @@ BUNDLE_FILE_LABELS = {
     "baseline/files/rules/subagent-model-routing.md": {"delegate" + "-first"},
     "baseline-candidates/claude-md-candidates.md": {"delegate" + "-first"},
 }
-# One reference line: the rule names the other plugin whose Stop hook it reacts to.
+# One reference line: the rule names the other plugin whose Stop hook it reacts to. One credit line per README:
+# the context stop hook names the plugin whose Stop hook its design follows (the line that holds the needle).
 BUNDLE_LINE_LABELS = {"baseline/files/rules/context-stop-handoff.md":
-                      ("oh-my-" + "claudecode", {"oh-my-" + "claudecode", "context" + " guard"})}
+                      ("oh-my-" + "claudecode", {"oh-my-" + "claudecode", "context" + " guard"}),
+                      "README.md": ("(its context-guard script). No code was copied.", {"oh-my-" + "claudecode"}),
+                      "README.ko.md": ("(context-guard 스크립트)을 참고했다. 코드는 가져오지 않았다.",
+                                       {"oh-my-" + "claudecode"})}
 
 
 def forbidden_exempt(rel, label, line):
@@ -1564,6 +1569,11 @@ class PublicScanTests(unittest.TestCase):
         self.assertTrue(forbidden_exempt(rule, suite, "such as " + suite + "'s hook"))
         self.assertFalse(forbidden_exempt("baseline/files/rules/other.md", suite, suite))
         self.assertFalse(forbidden_exempt(rule, "co" + "dex", suite + " co" + "dex"))
+        credit = "follows the Stop hook of " + suite + " (its context-guard script). No code was copied."
+        self.assertTrue(forbidden_exempt("README.md", suite, credit))
+        self.assertFalse(forbidden_exempt("README.md", suite, "see " + suite))
+        self.assertFalse(forbidden_exempt("README.md", "context" + " guard", credit + " context" + " guard"))
+        self.assertFalse(forbidden_exempt("docs/other.md", suite, credit))
         text = "- replaces:\n  ```text\n  a\n  ```\n- english:\n  ```markdown\n  b\n  ```\n"
         self.assertEqual({3}, replaces_fence_lines(text))
 

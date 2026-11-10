@@ -60,6 +60,13 @@ conflict, this exception wins.
    estimate.
    - Answers to the user's questions have no line cap. Keep them short but complete, conclusion
      first. The 5-line cap applies to progress reports and notification replies only.
+   - Two hook notes mark such turns for you. When the user's message holds a full-answer keyword
+     (English and Korean ones by default, more in `## lean-full-keywords` of the user rules file; the
+     list is in the README), a note says the turn has no line cap: answer in full, with the full table
+     of remaining work. When the message is a question (it ends with a question mark, or it holds a
+     word for progress, status or remaining work), a note says the answer has no line cap and asks for
+     the table when the question is about progress. Both notes are word matches and can misfire; when
+     a note is present, follow it.
 2. **Delegated work returns its core only.** Ask every agent for a return of 30 lines or fewer with
    verdict, result and next action, and the full text as a file path. Do not ask for copies of the
    return by message. Judge from the return. When a fact needed for the verdict is missing or unclear,
@@ -100,6 +107,7 @@ needs.
   the first 40 lines and the path of a file holding the full output, to read with offset and limit.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter.
 - At session start, a notice says lean mode is on and points back to these rules.
+- A full-answer keyword or a question in the user's message adds the note of rule 1 for that turn.
 - Writing the state file with Write or Edit and running the state tool's off command are refused, in
   subagents too.
 
