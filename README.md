@@ -465,6 +465,7 @@ The project layer overrides only the points below, each with a `## <identifier>`
 | `values` | Item-level names · session file size limit · short-id format | `/devenv:handoff` Step 4 · Step 5 |
 | `lean-limits` | `key: number` lines: `read_bytes`, `read_lines`, `bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines` | The hooks |
 | `doctor-settings` | Names of settings keys the doctor looks for (user layer) | `/devenv:doctor` line `settings-names` |
+| `paths` | `key: relative path` lines for the project's improvement folders. See [Project Paths](#project-paths) | Tools that read `rules_layer.py paths` · `/devenv:doctor` line `work-paths` |
 | The 14 cycle points | `plan-lane`, `critic-lanes`, `review-rounds`, `grading`, and the others listed in `skills/cycle/SKILL.md` | `/devenv:cycle` |
 
 - A `lean-limits` value can raise a limit to at most 4 times its default. Example: 1600 for `read_lines`, 120 for `return_lines`.
@@ -487,6 +488,35 @@ The project rules file records how one person runs work in that repository, not 
 - **History and dates.** Leave when and why something changed in the commit message.
 - **Sensitive values.** Do not write the value of a token, password, or environment variable. Write only the name.
 - **Sections outside the list (project layer).** A section that is not one of the listed identifiers is not applied.
+
+### Project Paths
+A `## paths` section names where a project keeps the files of its improvement work. Tools read the paths from this section instead of writing them into their code. Both layers may hold it, and the project layer wins.
+
+| Key | Engine default | What it names |
+|---|---|---|
+| `improve_root` | `.improve` | The folder for improvement rules, gate tools, the ledger, and plans. Keep it out of git |
+| `improve_ledger` | `<improve_root>/state/ledger.tsv` | The improvement ledger. It follows `improve_root` until a layer sets it |
+| `artifacts_root` | `scratch` | Files that can be made again: orders, verdicts, logs, and evidence |
+| `developer_backlog` | not set | The developers' own backlog file. Improvement work only reads it |
+
+- Each value is a path relative to the project toplevel. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
+- Writing the engine default values in the project layer resolves to the same paths as writing nothing.
+- A file with the older name `handoff-rules.local.md` does not apply `## paths`.
+
+Resolve the paths with the plugin script `scripts/rules_layer.py`, run by the interpreter you named at install time:
+
+```
+rules_layer.py paths <dir> [--key <key>]
+```
+
+- Without `--key`, it prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` or `<key>: not set` for each key.
+- With `--key`, it prints the absolute path only. A key that is not set exits 1, and an unknown key exits 2. Warnings go to stderr.
+- The toplevel is the git toplevel of `<dir>`, else `<dir>` itself. A linked worktree uses its own toplevel and finds the project file as the other commands do.
+
+Two doctor lines check the result:
+
+- `work-paths` warns about a bad value, and about an `improve_root` folder that exists while git does not ignore it.
+- `project-hook-scripts` warns when a script path in a hook command of the project's `.claude/settings.json` or `.claude/settings.local.json` does not exist. A hook whose folder moved stops without a message, and this line shows it.
 
 ## Developer Mode and the Run Log
 Developer mode is off by default. While it is off, devenv writes no run log line to the default path and no event line. Turn it on with `/devenv:doctor dev on`, off with `/devenv:doctor dev off`, and read it with `/devenv:doctor dev status`. The state is kept in `~/.claude/state/devenv-dev.json`.
@@ -558,7 +588,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | Lines | What a PASS proves | What it does not prove |
 |---|---|---|
-| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`) | The files and values on this machine, as the doctor read them | Anything about a running session |
+| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `work-paths`, `project-hook-scripts`) | The files and values on this machine, as the doctor read them | Anything about a running session |
 | `replay-*` | The registered command line, the interpreter, and the script deny, replace, or pass the test inputs as they should, in a temporary folder | That Claude Code calls the hook |
 | `live-*` | Claude Code really fired that hook in this version, as recorded while developer mode was on | That a Bash replacement had the right shape (only the harness debug file records a wrong shape) |
 

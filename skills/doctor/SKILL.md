@@ -36,7 +36,8 @@ itself failed. A live SKIP does not change the exit code.
 ## What each line proves
 
 - Static lines (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`,
-  `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`): the files
+  `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `work-paths`,
+  `project-hook-scripts`): the files
   and values on this machine as the doctor read them. Evidence names keys, paths and counts, never a
   settings value.
 - `settings-names`: the `## doctor-settings` section of the user rules file lists one dotted settings path
