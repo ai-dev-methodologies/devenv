@@ -10,8 +10,9 @@ folder; `--bundle` (tests) replaces the bundle folder, whose parent is the plugi
 
 Bundle (`baseline/`; `baseline-candidates/` is never read):
   manifest             `<source under baseline/> -> <target under ~/.claude>` per line; `#` lines and blank
-                       lines are ignored. A target may not be CLAUDE.md, devenv.local.md, or under state/ or
-                       backups/.
+                       lines are ignored. A target may not be CLAUDE.md, the older user rules file name
+                       handoff-rules.local.md, or under state/ or backups/. devenv.local.md may be a target:
+                       like any file, an existing one without a record is a conflict and is not written.
   claude-md-block.md   The block lines. Each entry is `id: <id>`, one `text: <line>` (the line written into
                        the block), and any number of `replaces: <line>` (an older line this one stands for,
                        exactly as it was written), each optionally followed by `more: <line>` for the next
@@ -77,7 +78,7 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 HR_RE = re.compile(r"^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
 ITEM_RE = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])(?:\s|$)")
-RESERVED = ("CLAUDE.md", "devenv.local.md", "handoff-rules.local.md")
+RESERVED = ("CLAUDE.md", "handoff-rules.local.md")
 RESERVED_DIRS = ("state", "backups")
 HASH_CHARS = 12
 FILE_KINDS = ("new", "update", "same", "conflict-modified", "conflict-unrecorded", "skipped")

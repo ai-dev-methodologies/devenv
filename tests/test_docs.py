@@ -1355,6 +1355,28 @@ LEGACY_INPUT_LINES = {
 }
 
 
+# The baseline candidates quote the user's older CLAUDE.md lines verbatim inside the fence under each
+# `- replaces:` item; Korean is allowed there and nowhere else in that file.
+CANDIDATE_BLOCK = "baseline-candidates/claude-md-candidates.md"
+
+
+def replaces_fence_lines(text):
+    """Line numbers inside a fenced block that directly follows a `- replaces:` line."""
+    inside, pending, numbers = False, False, set()
+    for n, line in enumerate(text.splitlines(), 1):
+        fence = line.strip().startswith("```")
+        if inside:
+            if fence:
+                inside = False
+            else:
+                numbers.add(n)
+        elif pending and fence:
+            inside, pending = True, False
+        else:
+            pending = line.strip() == "- replaces:"
+    return numbers
+
+
 class EnglishEngineTests(unittest.TestCase):
     """Korean is left only in the Korean docs, the accepted legacy input literals, the CHANGELOG legacy list,
     and tests/ (compatibility fixtures and Unicode input data)."""
@@ -1374,8 +1396,9 @@ class EnglishEngineTests(unittest.TestCase):
                 entry, after = rest.split("\n## [", 1)
                 text = head + after  # the 2026.11.10-5 entry holds the legacy list
             allowed = LEGACY_INPUT_LINES.get(rel, ())
+            verbatim = replaces_fence_lines(text) if rel == CANDIDATE_BLOCK else set()
             for n, line in enumerate(text.splitlines(), 1):
-                if HANGUL.search(line) and not any(a in line for a in allowed):
+                if HANGUL.search(line) and n not in verbatim and not any(a in line for a in allowed):
                     found.append(f"{rel}:{n}: {line.strip()[:80]}")
         self.assertEqual([], found, "Korean outside the allowed places:\n" + "\n".join(found))
 
@@ -1455,6 +1478,32 @@ class FieldMapTests(Base):
         self.has("record of the cross-check made at the time of the migration")
 
 
+# The baseline bundle publishes the agent tier names and the model alias their definitions pin, on purpose:
+# its agent definitions, manifest and routing rule are those names. Everywhere else they stay forbidden.
+BUNDLE_PREFIXES = ("baseline/", "baseline-candidates/")
+BUNDLE_LABELS = {"explorer" + "-low", "executor" + "-med", "executor" + "-high", "executor" + "-max",
+                 "reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max", "fa" + "ble"}
+# Single files that name one tool or skill by what it is (labels per file).
+BUNDLE_FILE_LABELS = {
+    "baseline-candidates/scripts/" + "co" + "dex_quota.py": {"co" + "dex"},
+    "baseline/files/rules/subagent-model-routing.md": {"delegate" + "-first"},
+    "baseline-candidates/claude-md-candidates.md": {"delegate" + "-first"},
+}
+# One reference line: the rule names the other plugin whose Stop hook it reacts to.
+BUNDLE_LINE_LABELS = {"baseline/files/rules/context-stop-handoff.md":
+                      ("oh-my-" + "claudecode", {"oh-my-" + "claudecode", "context" + " guard"})}
+
+
+def forbidden_exempt(rel, label, line):
+    """True when a FORBIDDEN hit is one of the bundle's narrow exemptions."""
+    if rel.startswith(BUNDLE_PREFIXES) and label in BUNDLE_LABELS:
+        return True
+    if label in BUNDLE_FILE_LABELS.get(rel, ()):
+        return True
+    needle, labels = BUNDLE_LINE_LABELS.get(rel, (None, ()))
+    return needle is not None and needle in line and label in labels
+
+
 def tracked_files():
     """Files that would be published: tracked plus untracked-not-ignored."""
     proc = subprocess.run(
@@ -1505,6 +1554,19 @@ class PublicScanTests(unittest.TestCase):
         text = (ROOT / "tests" / "fixtures" / "transcript" / "reviews.jsonl").read_text(encoding="utf-8")
         self.assertIn("demo-tools:", text)
 
+    def test_A9_bundle_exemptions_are_narrow(self):
+        tier = "explorer" + "-low"
+        self.assertTrue(forbidden_exempt("baseline/files/agents/x.md", tier, "name: x"))
+        self.assertFalse(forbidden_exempt("scripts/doctor.py", tier, "x"))
+        self.assertFalse(forbidden_exempt("baseline/files/rules/x.md", "co" + "dex", "x"))
+        suite = "oh-my-" + "claudecode"
+        rule = "baseline/files/rules/context-stop-handoff.md"
+        self.assertTrue(forbidden_exempt(rule, suite, "such as " + suite + "'s hook"))
+        self.assertFalse(forbidden_exempt("baseline/files/rules/other.md", suite, suite))
+        self.assertFalse(forbidden_exempt(rule, "co" + "dex", suite + " co" + "dex"))
+        text = "- replaces:\n  ```text\n  a\n  ```\n- english:\n  ```markdown\n  b\n  ```\n"
+        self.assertEqual({3}, replaces_fence_lines(text))
+
     def test_A9_no_forbidden_strings(self):
         found = []
         for path in tracked_files():
@@ -1517,7 +1579,7 @@ class PublicScanTests(unittest.TestCase):
                 continue
             for n, line in enumerate(text.splitlines(), 1):
                 for name, rx in FORBIDDEN:
-                    if rx.search(line):
+                    if rx.search(line) and not forbidden_exempt(rel.as_posix(), name, line):
                         found.append(f"{rel}:{n}: {name}")
         self.assertEqual([], found, "forbidden strings:\n" + "\n".join(found))
 

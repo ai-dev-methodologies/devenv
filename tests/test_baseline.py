@@ -716,8 +716,35 @@ class SetupSkillTests(unittest.TestCase):
 SUITE_ONLY = [re.compile(p, re.I) for p in (
     "ral" + "plan", "auto" + "pilot", "ultra" + "work", "ultra" + "goal", r"\bral" + r"ph\b", "deep" + "init",
     "omc" + "-", "o" + "mc:", "team" + " mode", "swa" + "rm")]
+# Shapes of personal or machine data that must never reach baseline/ (shapes only, no real names; split so
+# this file never matches itself).
+PERSONAL_SHAPES = [
+    ("ticket number", re.compile("K" + r"-\d+")),
+    ("home path", re.compile("/Us" + r"ers/|/ho" + r"me/[a-z]")),
+    ("temp profile", re.compile("temp" + "_claude", re.I)),
+    ("dynamic dns", re.compile("dd" + "ns", re.I)),
+    ("suite short name", re.compile(r"\bO" + r"MC\b|\." + r"omc\b")),
+    ("other suite short name", re.compile(r"\bE" + r"CC\b")),
+    ("session id", re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")),
+    ("email", re.compile(r"[A-Za-z0-9._%+-]+" + "@" + r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    ("time zone", re.compile("Asia" + "/")),
+    ("dated tag", re.compile(r"\(20\d\d-\d\d-\d\d")),
+    ("suite name", re.compile("oh-my-" + "claudecode")),
+]
+# One reference line per file may name the other plugin suite (where the rule says which hook it reacts to).
+SUITE_REFERENCE = ("suite name", {"files/rules/context-stop-handoff.md"})
+HANGUL = re.compile("[가-힣]")
+TARGET_ROOTS = ("rules/", "agents/", "commands/")
+ALIASES = {"haiku", "sonnet", "opus", "fa" + "ble"}
+EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+BUILTIN_COMMANDS = {"compact"}
 REF_PATH = re.compile(r"~/\.claude/([A-Za-z0-9._/-]+)")
-REF_SKILL = re.compile(r"/devenv:([a-z-]+)")
+REF_SKILL = re.compile(r"(?<![\w-])/?devenv:([a-z-]+)")
+REF_COMMAND = re.compile(r"`/([a-z][a-z-]*)`")
+REF_STEP = re.compile(r"`/([a-z-]+)` Step (\d+)(?:[·–-](\d+))?")
+REF_SECTION = re.compile(r'section "([^"]+)"')
+REF_FILE = re.compile(r"(?<![\w./-])([a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:md|py))\b")
+REF_LAYER_ID = re.compile(r"`([a-z-]+)` in the rules layer|^## ([a-z-]+)\s*$", re.M)
 ENGINE_OWNED = {"devenv.local.md", "CLAUDE.md", "state/devenv-baseline.json", "backups/devenv-baseline/"}
 
 
@@ -725,33 +752,113 @@ def shipped_texts(folder):
     return {p: p.read_text(encoding="utf-8") for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
-def dangling_references(texts, targets, skills):
-    """References in bundle text that point at nothing the bundle or the engine provides."""
+def skill_headings():
+    """{skill folder: set of heading texts without the leading #s}."""
+    out = {}
+    for path in (ROOT / "skills").glob("*/SKILL.md"):
+        out[path.parent.name] = {ln.lstrip("#").strip() for ln in path.read_text(encoding="utf-8").splitlines()
+                                 if ln.startswith("#")}
+    return out
+
+
+def dangling_references(texts, targets, skills=None, commands=(), layer_ids=(), scripts=()):
+    """References in bundle text that point at nothing the bundle or the engine provides: ~/.claude paths,
+    devenv skills, slash commands, `/<command>` Step numbers, `section "<title>"`, file names, rules-layer
+    ids."""
+    skills = skill_headings() if skills is None else skills
+    names = {t.rsplit("/", 1)[-1] for t in targets} | {"meta.json"}
     found = []
     for path, text in texts.items():
+        where = path.name
         for m in REF_PATH.finditer(text):
             ref = m.group(1).rstrip(".")
             if ref not in targets and ref not in ENGINE_OWNED and not any(ref.startswith(t) for t in ENGINE_OWNED):
-                found.append(f"{path.name}: ~/.claude/{ref}")
+                found.append(f"{where}: ~/.claude/{ref}")
         for m in REF_SKILL.finditer(text):
             if m.group(1) not in skills:
-                found.append(f"{path.name}: /devenv:{m.group(1)}")
+                found.append(f"{where}: devenv:{m.group(1)}")
+        for m in REF_COMMAND.finditer(text):
+            if m.group(1) not in commands and m.group(1) not in BUILTIN_COMMANDS:
+                found.append(f"{where}: /{m.group(1)}")
+        for m in REF_STEP.finditer(text):
+            first = int(m.group(2))
+            numbers = range(first, int(m.group(3)) + 1) if m.group(3) else [first]
+            heads = skills.get(m.group(1), set())
+            for n in numbers:
+                if not any(h.startswith(f"Step {n}:") for h in heads):
+                    found.append(f"{where}: /{m.group(1)} Step {n}")
+        for m in REF_SECTION.finditer(text):
+            if not any(m.group(1) in heads for heads in skills.values()):
+                found.append(f'{where}: section "{m.group(1)}"')
+        for m in REF_FILE.finditer(text):
+            name = m.group(1)
+            if name not in names and name not in scripts and name != path.name:
+                found.append(f"{where}: {name}")
+        for m in REF_LAYER_ID.finditer(text):
+            ident = m.group(1) or m.group(2)
+            if ident not in layer_ids:
+                found.append(f"{where}: rules layer id {ident}")
     return found
+
+
+def frontmatter_fields(text):
+    if not text.startswith("---\n"):
+        return None
+    head = text[4:].split("\n---\n", 1)[0]
+    return dict(ln.split(": ", 1) for ln in head.splitlines() if ": " in ln)
 
 
 class ShippedBundleTests(unittest.TestCase):
     def setUp(self):
         self.sync = load(SYNC, "baseline_sync_shipped")
+        self.bundle = self.sync.load_bundle(BUNDLE)
 
-    def test_shipped_bundle_parses(self):
-        bundle = self.sync.load_bundle(BUNDLE)
+    def test_shipped_bundle_parses_with_the_plugin_version(self):
         self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"],
-                         bundle.version)
-        for src, target in bundle.files:
-            self.assertTrue(src.is_file(), src)
+                         self.bundle.version)
+        self.assertEqual(16, len(self.bundle.files))
 
-    def test_candidates_folder_has_a_readme(self):
-        self.assertTrue((CANDIDATES / "README.md").is_file())
+    def test_every_source_exists_and_targets_stay_in_the_allowed_places(self):
+        for src, target in self.bundle.files:
+            with self.subTest(target=target):
+                self.assertTrue(src.is_file(), src)
+                self.assertTrue(target.startswith(TARGET_ROOTS) or target == "devenv.local.md", target)
+        listed = {src.resolve() for src, _ in self.bundle.files}
+        on_disk = {p.resolve() for p in (BUNDLE / "files").rglob("*") if p.is_file()}
+        self.assertEqual(set(), on_disk - listed, "a bundle file the manifest does not list")
+
+    def test_block_has_no_rule_lines_until_the_user_picks_them(self):
+        self.assertEqual([], self.bundle.lines)
+
+    def test_no_hangul_in_the_bundle(self):
+        found = [f"{p.relative_to(ROOT)}:{n}" for p, text in shipped_texts(BUNDLE).items()
+                 for n, line in enumerate(text.splitlines(), 1) if HANGUL.search(line)]
+        self.assertEqual([], found)
+
+    def test_no_personal_shapes_in_the_bundle(self):
+        found, reference_lines = [], {}
+        for path, text in shipped_texts(BUNDLE).items():
+            rel = path.relative_to(BUNDLE).as_posix()
+            for n, line in enumerate(text.splitlines(), 1):
+                for label, rx in PERSONAL_SHAPES:
+                    if not rx.search(line):
+                        continue
+                    if label == SUITE_REFERENCE[0] and rel in SUITE_REFERENCE[1]:
+                        reference_lines[rel] = reference_lines.get(rel, 0) + 1
+                    else:
+                        found.append(f"{rel}:{n}: {label}")
+        self.assertEqual([], found)
+        self.assertTrue(all(count == 1 for count in reference_lines.values()), reference_lines)
+
+    def test_personal_shapes_catch_their_samples(self):
+        samples = {"ticket number": "K" + "-12", "home path": "/Us" + "ers/someone", "temp profile": "temp" + "_claude",
+                   "dynamic dns": "x.dd" + "ns.net", "suite short name": "the O" + "MC hook",
+                   "other suite short name": "E" + "CC rules", "session id": "0f0e0d0c-1111-4222-8333-444455556666",
+                   "email": "a" + "@" + "b.io", "time zone": "TZ=Asia" + "/X", "dated tag": "(20" + "26-01-02)",
+                   "suite name": "oh-my-" + "claudecode"}
+        rules = dict(PERSONAL_SHAPES)
+        for label, sample in samples.items():
+            self.assertTrue(rules[label].search(sample), label)
 
     def test_no_suite_only_words_in_shipped_text(self):
         found = []
@@ -766,17 +873,106 @@ class ShippedBundleTests(unittest.TestCase):
         for sample in samples:
             self.assertTrue(any(rx.search(sample) for rx in SUITE_ONLY), sample)
 
-    def test_references_in_the_shipped_bundle_resolve(self):
-        bundle = self.sync.load_bundle(BUNDLE)
-        targets = {t for _, t in bundle.files}
-        skills = {p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md")}
-        texts = shipped_texts(BUNDLE)
-        self.assertEqual([], dangling_references(texts, targets, skills))
+    def test_agent_definitions_pin_name_model_and_effort(self):
+        agents = [(src, t) for src, t in self.bundle.files if t.startswith("agents/")]
+        self.assertEqual(7, len(agents))
+        for src, target in agents:
+            with self.subTest(target=target):
+                fields = frontmatter_fields(src.read_text(encoding="utf-8"))
+                self.assertIsNotNone(fields, "no frontmatter")
+                self.assertEqual(Path(target).stem, fields.get("name"))
+                self.assertIn(fields.get("model"), ALIASES)
+                self.assertIn(fields.get("effort"), EFFORTS)
 
-    def test_reference_check_finds_a_dangling_reference(self):
-        texts = {Path("x.md"): "See ~/.claude/rules/missing.md and /devenv:nothing; ~/.claude/rules/ok.md is fine."}
-        found = dangling_references(texts, {"rules/ok.md"}, {"setup"})
-        self.assertEqual(["x.md: ~/.claude/rules/missing.md", "x.md: /devenv:nothing"], found)
+    def test_references_in_the_shipped_bundle_resolve(self):
+        targets = {t for _, t in self.bundle.files}
+        commands = {Path(t).stem for t in targets if t.startswith("commands/")}
+        layer = load(ROOT / "scripts" / "rules_layer.py", "rules_layer_for_bundle")
+        scripts = {p.name for p in (ROOT / "scripts").glob("*.py")}
+        found = dangling_references(shipped_texts(BUNDLE / "files"), targets, commands=commands,
+                                    layer_ids=set(layer.KNOWN_SECTIONS), scripts=scripts)
+        self.assertEqual([], found)
+
+    def test_reference_check_finds_each_kind_of_dangling_reference(self):
+        text = ("See ~/.claude/rules/missing.md and /devenv:nothing; ~/.claude/rules/ok.md is fine.\n"
+                "Run `/gone` or `/handoff`. `/handoff` Step 9 and `/handoff` Step 1. Follow the section \"Nope\".\n"
+                "Read other.md, ok.md and tool.py. Set `no-such-id` in the rules layer.\n## lean-limits\n")
+        skills = {"handoff": {"Step 1: Load"}, "lean": {"While on"}}
+        found = dangling_references({Path("x.md"): text}, {"rules/ok.md"}, skills=skills, commands={"handoff"},
+                                    layer_ids={"lean-limits"}, scripts={"tool.py"})
+        self.assertEqual(["x.md: ~/.claude/rules/missing.md", "x.md: devenv:nothing", "x.md: /gone",
+                          "x.md: /handoff Step 9", 'x.md: section "Nope"', "x.md: other.md",
+                          "x.md: rules layer id no-such-id"], found)
+
+
+class ShippedApplyTests(unittest.TestCase):
+    """The real bundle applied to a temporary home folder."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve() / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        self.files = load(SYNC, "baseline_sync_apply").load_bundle(BUNDLE).files
+
+    def sync(self, *args):
+        proc = subprocess.run([sys.executable, str(SYNC), "--home", str(self.home), *args], capture_output=True,
+                              text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        m = SUMMARY.match(proc.stdout.splitlines()[0])
+        self.assertIsNotNone(m, proc.stdout)
+        return m, proc.stdout
+
+    def test_empty_home_gets_all_files_and_no_claude_md(self):
+        m, _ = self.sync("--apply")
+        self.assertEqual(("16", "16", "none"), (m.group(3), m.group(11), m.group(9)))
+        for src, target in self.files:
+            self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
+        self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
+        m, _ = self.sync("--apply")
+        self.assertEqual(("0", "16", "0"), (m.group(3), m.group(5), m.group(11)))
+
+    def test_existing_files_without_a_record_are_all_conflicts(self):
+        claude_md = self.home / ".claude" / "CLAUDE.md"
+        claude_md.write_bytes("# 사용자 전역 규칙\n- 기존 줄\n".encode("utf-8"))
+        before = claude_md.stat().st_mtime_ns
+        for _, target in self.files:
+            path = self.home / ".claude" / target
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
+        m, out = self.sync("--apply")
+        self.assertEqual(("0", "16", "0"), (m.group(3), m.group(7), m.group(11)))
+        for _, target in self.files:
+            self.assertIn(f"conflict-unrecorded {target}", out)
+            self.assertEqual(f"# {target} 개인 한글 판\n".encode("utf-8"), (self.home / ".claude" / target).read_bytes())
+        self.assertEqual(before, claude_md.stat().st_mtime_ns)
+
+
+class CandidatesAreNeverReadTests(Fixture):
+    """A plugin with an empty baseline and the real candidates folder next to it: nothing reads the candidates."""
+
+    def setUp(self):
+        super().setUp()
+        import shutil
+        shutil.copytree(CANDIDATES, self.plugin / "baseline-candidates")
+
+    def test_sync_hook_and_doctor_ignore_the_candidates(self):
+        s = self.summary(self.ok("--apply"))
+        self.assertEqual((0, "none"), (s["writes"], s["block"]))
+        hook = HookTests.run_hook(self)
+        self.assertEqual({}, hook)
+        self.assertEqual("SKIP", DoctorTests.check(self)[0])
+        self.assertEqual(["devenv-baseline.json"], sorted(p.name for p in (self.claude / "state").iterdir()
+                                                          if p.suffix == ".json"))
+        self.assertFalse((self.claude / "CLAUDE.md").exists())
+
+    def test_no_engine_script_names_the_candidates_folder(self):
+        for path in sorted((ROOT / "scripts").glob("*.py")) + [ROOT / "hooks" / "hooks.json"]:
+            if path.name == "baseline_sync.py":
+                text = path.read_text(encoding="utf-8").replace("`baseline-candidates/` is never read", "")
+            else:
+                text = path.read_text(encoding="utf-8")
+            self.assertNotIn("baseline-candidates", text, path.name)
 
 
 if __name__ == "__main__":
