@@ -332,54 +332,53 @@ class InitProjectTests(Case):
 
 
 class PathsTests(Case):
-    """`## paths`: engine defaults, then the user layer, then the project layer; relative paths only."""
-    DEFAULTS = {"improve_root": (".improve", "engine"), "improve_ledger": (".improve/state/ledger.tsv", "engine"),
-                "artifacts_root": ("scratch", "engine"), "developer_backlog": ("docs/backlog.tsv", "engine")}
+    """`## paths`: the engine sets the structure and two defaults; every other key is the project's own."""
+    DEFAULTS = {"improve_root": (".improve", "engine"), "artifacts_root": ("scratch", "engine")}
 
-    def test_engine_defaults(self):
+    def test_engine_defaults_are_the_two_built_in_keys(self):
         self.assertEqual(self.rl.paths([None, self.repo / NEW]), (self.DEFAULTS, []))
 
-    def test_later_layer_wins_and_the_ledger_follows_the_root(self):
-        user = self.put(self.home / NEW, "## paths\nimprove_root: work\nartifacts_root: out\n")
+    def test_any_key_a_layer_writes_resolves_and_the_project_layer_wins(self):
+        user = self.put(self.home / NEW, "## paths\nimprove_root: work\nledger: work/books.tsv\nnotes: n\n")
         proj = self.put(self.repo / NEW, "## paths: where the improvement files live\n"
-                                         "- artifacts_root: ./evidence/\ndeveloper_backlog: docs/backlog.tsv\n")
+                                         "- artifacts_root: ./evidence/\nbacklog: docs/backlog.tsv\nledger: l.tsv\n")
         values, warns = self.rl.paths([user, proj])
-        self.assertEqual(warns, [])
-        self.assertEqual(values, {"improve_root": ("work", "user"),
-                                  "improve_ledger": ("work/state/ledger.tsv", "engine"),
-                                  "artifacts_root": ("evidence", "project"),
-                                  "developer_backlog": ("docs/backlog.tsv", "project")})
-        self.put(proj, "## paths\nimprove_ledger: books/ledger.tsv\n")
-        values, _ = self.rl.paths([user, proj])
-        self.assertEqual(values["improve_ledger"], ("books/ledger.tsv", "project"))
-        self.assertEqual(values["improve_root"], ("work", "user"))
+        self.assertEqual(warns, [], "a key the engine does not know is not warned about")
+        self.assertEqual(values, {"improve_root": ("work", "user"), "artifacts_root": ("evidence", "project"),
+                                  "ledger": ("l.tsv", "project"), "notes": ("n", "user"),
+                                  "backlog": ("docs/backlog.tsv", "project")})
+
+    def test_a_key_does_not_follow_another_key(self):
+        proj = self.put(self.repo / NEW, "## paths\nimprove_root: work\n")
+        values, _ = self.rl.paths([None, proj])
+        self.assertEqual({"improve_root", "artifacts_root"}, set(values), "no ledger key appears by itself")
 
     def test_override_with_default_values_resolves_the_same(self):
-        proj = self.put(self.repo / NEW, "## paths\nimprove_root: .improve\nimprove_ledger: .improve/state/ledger.tsv\n"
-                                         "artifacts_root: scratch\ndeveloper_backlog: docs/backlog.tsv\n")
+        proj = self.put(self.repo / NEW, "## paths\nimprove_root: .improve\nartifacts_root: scratch\n")
         values, warns = self.rl.paths([None, proj])
         self.assertEqual(warns, [])
-        self.assertEqual(set(self.rl.PATH_DEFAULTS), {k for k, (_, layer) in values.items() if layer == "project"},
-                         "every key is written in the project layer")
+        self.assertEqual({k: "project" for k in self.DEFAULTS}, {k: layer for k, (_, layer) in values.items()})
         self.assertEqual({k: v for k, (v, _) in values.items()}, {k: v for k, (v, _) in self.DEFAULTS.items()})
 
-    def test_bad_values_keep_the_layer_below(self):
-        user = self.put(self.home / NEW, "## paths\nimprove_root: work\n")
+    def test_bad_key_names_and_values_warn(self):
+        user = self.put(self.home / NEW, "## paths\nimprove_root: work\nledger: books.tsv\n")
+        long_name = "k" * 41
         proj = self.put(self.repo / NEW, "## paths\nimprove_root: /abs/dir\nartifacts_root: ../up\n"
-                                         "developer_backlog: ~/backlog.tsv\nimprove_ledger:\nstate_dir: x\n"
-                                         "```\nimprove_root: fenced\n```\n")
+                                         "ledger: ~/l.tsv\nbacklog:\nBad_Key: x\nwith-dash: x\n"
+                                         f"{long_name}: x\n```\nimprove_root: fenced\n```\n")
         values, warns = self.rl.paths([user, proj])
-        self.assertEqual(values["improve_root"], ("work", "user"))
-        self.assertEqual(values["artifacts_root"], ("scratch", "engine"))
-        self.assertEqual(values["developer_backlog"], ("docs/backlog.tsv", "engine"))
-        self.assertEqual(values["improve_ledger"], ("work/state/ledger.tsv", "engine"))
+        self.assertEqual(values, {"improve_root": ("work", "user"), "artifacts_root": ("scratch", "engine"),
+                                  "ledger": ("books.tsv", "user")})
         reason = "not a relative path inside the project (no leading / or ~, no ..)"
+        name = "not a key name ([a-z][a-z0-9_]*, at most 40 characters)"
         self.assertEqual(warns, [
             f"WARNING: paths improve_root in {proj}: {reason} ('/abs/dir'); keeping work",
             f"WARNING: paths artifacts_root in {proj}: {reason} ('../up'); keeping scratch",
-            f"WARNING: paths developer_backlog in {proj}: {reason} ('~/backlog.tsv'); keeping docs/backlog.tsv",
-            f"WARNING: paths improve_ledger in {proj}: {reason} (''); keeping work/state/ledger.tsv",
-            f"WARNING: paths unknown key in {proj}: state_dir"])
+            f"WARNING: paths ledger in {proj}: {reason} ('~/l.tsv'); keeping books.tsv",
+            f"WARNING: paths backlog in {proj}: {reason} (''); keeping not set",
+            f"WARNING: paths Bad_Key in {proj}: {name}",
+            f"WARNING: paths with-dash in {proj}: {name}",
+            f"WARNING: paths {long_name} in {proj}: {name}"])
         twice = self.put(self.repo / NEW, "## paths\nimprove_root: a\nimprove_root: b\n")
         values, warns = self.rl.paths([None, twice])
         self.assertEqual(values["improve_root"], ("b", "project"))
@@ -393,7 +392,7 @@ class PathsTests(Case):
 
     def test_paths_cli(self):
         self.init_repo()
-        self.put(self.repo / NEW, "## paths\nartifacts_root: evidence\nimprove_root: /abs\n")
+        self.put(self.repo / NEW, "## paths\nartifacts_root: evidence\nimprove_root: /abs\nledger: .improve/l.tsv\n")
         sub = self.repo / "deep"
         sub.mkdir()
         proc = self.run_cli("paths", str(sub))
@@ -401,15 +400,15 @@ class PathsTests(Case):
         self.assertEqual(proc.stdout.splitlines(), [
             f"toplevel: {self.repo}",
             f"improve_root: {self.repo / '.improve'} (engine)",
-            f"improve_ledger: {self.repo / '.improve' / 'state' / 'ledger.tsv'} (engine)",
             f"artifacts_root: {self.repo / 'evidence'} (project)",
-            f"developer_backlog: {self.repo / 'docs' / 'backlog.tsv'} (engine)"])
+            f"ledger: {self.repo / '.improve' / 'l.tsv'} (project)"])
         self.assertEqual(len(self.starting(proc.stderr, "WARNING: paths improve_root")), 1, proc.stderr)
-        proc = self.run_cli("paths", str(self.repo), "--key", "artifacts_root")
-        self.assertEqual((proc.returncode, proc.stdout), (0, f"{self.repo / 'evidence'}\n"))
-        proc = self.run_cli("paths", str(self.repo), "--key", "developer_backlog")
-        self.assertEqual((proc.returncode, proc.stdout), (0, f"{self.repo / 'docs' / 'backlog.tsv'}\n"))
-        for bad in (("paths", str(self.repo), "--key", "nope"), ("paths", str(self.tmp / "missing")),
+        proc = self.run_cli("paths", str(self.repo), "--key", "ledger")
+        self.assertEqual((proc.returncode, proc.stdout), (0, f"{self.repo / '.improve' / 'l.tsv'}\n"))
+        proc = self.run_cli("paths", str(self.repo), "--key", "backlog")
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""))
+        self.assertIn("backlog is not set", proc.stderr)
+        for bad in (("paths", str(self.repo), "--key", "Not-A-Name"), ("paths", str(self.tmp / "missing")),
                     ("paths",), ("paths", str(self.repo), "--key")):
             self.assertEqual(self.run_cli(*bad).returncode, 2, bad)
 

@@ -494,12 +494,12 @@ A `## paths` section names where a project keeps the files of its improvement wo
 
 | Key | Engine default | What it names |
 |---|---|---|
-| `improve_root` | `.improve` | The folder for improvement rules, gate tools, the ledger, and plans. Keep it out of git |
-| `improve_ledger` | `<improve_root>/state/ledger.tsv` | The improvement ledger. It follows `improve_root` until a layer sets it |
+| `improve_root` | `.improve` | The folder for improvement rules, gate tools and plans. Keep it out of git |
 | `artifacts_root` | `scratch` | Files that can be made again: orders, verdicts, logs, and evidence |
-| `developer_backlog` | `docs/backlog.tsv` | The developers' own backlog file. Improvement work only reads it |
 
-- Each value is a path relative to the project toplevel. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
+- A project adds its own keys in its layer, for files only it decides on. For example, `ledger: .improve/state/ledger.tsv` and `backlog: docs/backlog.tsv`. These names are an example only: the engine does not know them and gives them no default.
+- A key name is lower-case letters, digits and `_`, starting with a letter, at most 40 characters. Another name is skipped with a warning. A key the engine does not know is not warned about.
+- Each value is a path relative to the project toplevel, written in full: a value never refers to another key. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
 - Writing the engine default values in the project layer resolves to the same paths as writing nothing.
 - A file with the older name `handoff-rules.local.md` does not apply `## paths`.
 
@@ -509,13 +509,13 @@ Resolve the paths with the plugin script `scripts/rules_layer.py`, run by the in
 rules_layer.py paths <dir> [--key <key>]
 ```
 
-- Without `--key`, it prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` for each key. Every key has an engine default, so every key resolves.
-- With `--key`, it prints the absolute path only. An unknown key exits 2. Warnings go to stderr.
+- Without `--key`, it prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` for the two engine keys and every key a layer wrote.
+- With `--key`, it prints the absolute path only. A key no layer sets exits 1, and a name that is not a key name exits 2. Warnings go to stderr.
 - The toplevel is the git toplevel of `<dir>`, else `<dir>` itself. A linked worktree uses its own toplevel and finds the project file as the other commands do.
 
 Two doctor lines check the result:
 
-- `work-paths` warns about a bad value, and about an `improve_root` folder that exists while git does not ignore it.
+- `work-paths` warns about a bad key name or value, and about an `improve_root` folder that exists while git does not ignore it.
 - `project-hook-scripts` warns when a script path in a hook command of the project's `.claude/settings.json` or `.claude/settings.local.json` does not exist. A hook whose folder moved stops without a message, and this line shows it.
 
 ## Developer Mode and the Run Log

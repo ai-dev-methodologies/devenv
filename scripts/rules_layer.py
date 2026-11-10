@@ -17,10 +17,11 @@ value keeps the value from the layer below it (the engine default when no layer 
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
 
-`## paths` holds `key: relative path` lines (keys in PATH_DEFAULTS): where a project keeps its improvement
-files, ledger, artifacts and developer backlog. A later layer wins; a value that is not a relative path inside
-the project (empty, a leading / or ~, or a .. part) keeps the value from the layer below it and warns. The
-ledger follows improve_root when no layer sets it. Every key has an engine default; a layer overrides it.
+`## paths` holds `key: relative path` lines. The engine sets the structure and two defaults (PATH_DEFAULTS:
+improve_root, artifacts_root); any other key is the project's own (a ledger, a backlog, ...) and the engine
+neither names nor defaults it. A key name is PATH_KEY ([a-z][a-z0-9_]*, at most 40 characters); a later layer
+wins; a value that is not a relative path inside the project (empty, a leading / or ~, or a .. part) keeps the
+value from the layer below it and warns. A value never refers to another key.
 
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines) and
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) are read from the user
@@ -35,8 +36,8 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
   rules_layer.py paths <dir> [--key <key>]
     Resolves `## paths` for the project holding <dir> (the git toplevel, else <dir> itself; the project
     layer as project_file finds it) and prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)`
-    or `<key>: not set` per key. With --key it prints the one absolute path only, and exits 1 when that key
-    is not set. Warnings go to stderr.
+    per key (the two built-in keys, then the keys the layers wrote). With --key it prints the one absolute path
+    only, exits 1 when no layer sets that key, and 2 when the name is not a key name. Warnings go to stderr.
 """
 from __future__ import annotations
 
@@ -70,11 +71,10 @@ KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
 # in time. `max-blocks` 0 would be `off` in disguise, so `off: true` is the one visible way to turn it off.
 CONTEXT_GUARD_DEFAULTS = {"warn": 70, "block": 94, "max-blocks": 2, "off": False, "window": None}
 CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5), "window": (100_000, 2_000_000)}
-# `## paths`: relative to the project toplevel. improve_ledger (None here) follows improve_root
-# (LEDGER_UNDER_ROOT) until a layer sets it; every other key has its default here.
-PATH_DEFAULTS = {"improve_root": ".improve", "improve_ledger": None, "artifacts_root": "scratch",
-                 "developer_backlog": "docs/backlog.tsv"}
-LEDGER_UNDER_ROOT = "state/ledger.tsv"
+# `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
+# its own keys (a ledger, a backlog) in its layer, and the engine never names them.
+PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch"}
+PATH_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
 EXIT_FAIL, EXIT_USAGE = 1, 2
 
@@ -264,23 +264,20 @@ def paths(layer_files) -> tuple[dict, list[str]]:
             continue
         seen = set()
         for key, raw, _ in found:
-            if key not in PATH_DEFAULTS:
-                warns.append(f"WARNING: paths unknown key in {path}: {key}")
+            if not PATH_KEY.fullmatch(key):
+                warns.append(f"WARNING: paths {key} in {path}: not a key name ([a-z][a-z0-9_]*, at most 40 "
+                             f"characters)")
                 continue
             if key in seen:
                 warns.append(f"WARNING: paths {key} given twice in {path}; the last one is used")
             seen.add(key)
             value = relative_path(raw)
             if value is None:
-                kept = values[key][0]
-                if key == "improve_ledger" and kept is None:
-                    kept = f"{values['improve_root'][0]}/{LEDGER_UNDER_ROOT}"
+                kept = values[key][0] if key in values else None
                 warns.append(f"WARNING: paths {key} in {path}: not a relative path inside the project (no "
                              f"leading / or ~, no ..) ({raw!r}); keeping {kept or 'not set'}")
             else:
                 values[key] = (value, layer)
-    if values["improve_ledger"][0] is None:
-        values["improve_ledger"] = (f"{values['improve_root'][0]}/{LEDGER_UNDER_ROOT}", "engine")
     return values, warns
 
 
@@ -413,7 +410,7 @@ def resolve_paths(folder: Path, home: Path | None = None) -> tuple[Path, dict, l
     user, warns = user_file(home)
     project, pw = project_file(top, main_tree)
     values, vw = paths([user, project])
-    return top, {k: (top / v if v else None, layer) for k, (v, layer) in values.items()}, warns + pw + vw
+    return top, {k: (top / v, layer) for k, (v, layer) in values.items()}, warns + pw + vw
 
 
 # --- init-project --------------------------------------------------------------------------------------
@@ -486,8 +483,8 @@ def paths_command(args: list[str]) -> int:
     elif len(args) != 1:
         sys.stderr.write("usage: rules_layer.py paths <dir> [--key <key>]\n")
         return EXIT_USAGE
-    if key is not None and key not in PATH_DEFAULTS:
-        sys.stderr.write(f"rules_layer: unknown key {key!r}; keys: {', '.join(PATH_DEFAULTS)}\n")
+    if key is not None and not PATH_KEY.fullmatch(key):
+        sys.stderr.write(f"rules_layer: not a key name {key!r} ([a-z][a-z0-9_]*, at most 40 characters)\n")
         return EXIT_USAGE
     folder = Path(args[0]).expanduser()
     if not folder.is_dir():
@@ -497,14 +494,14 @@ def paths_command(args: list[str]) -> int:
     for w in warns:
         sys.stderr.write(w + "\n")
     if key is not None:
-        if values[key][0] is None:
+        if key not in values:
             sys.stderr.write(f"rules_layer: {key} is not set\n")
             return EXIT_FAIL
         sys.stdout.write(f"{values[key][0]}\n")
         return 0
     sys.stdout.write(f"toplevel: {top}\n")
     for name, (value, layer) in values.items():
-        sys.stdout.write(f"{name}: {value} ({layer})\n" if value else f"{name}: not set\n")
+        sys.stdout.write(f"{name}: {value} ({layer})\n")
     return 0
 
 

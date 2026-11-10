@@ -525,12 +525,12 @@ flowchart TD
 
 | 키 | 엔진 기본값 | 가리키는 것 |
 |---|---|---|
-| `improve_root` | `.improve` | 개선 규칙·게이트 도구·장부·계획을 두는 폴더. git 밖에 둔다 |
-| `improve_ledger` | `<improve_root>/state/ledger.tsv` | 개선 장부. 어느 층도 적지 않으면 `improve_root`를 따라간다 |
+| `improve_root` | `.improve` | 개선 규칙·게이트 도구·계획을 두는 폴더. git 밖에 둔다 |
 | `artifacts_root` | `scratch` | 다시 만들 수 있는 파일: 발주문·판정문·로그·증거 |
-| `developer_backlog` | `docs/backlog.tsv` | 개발자가 쓰는 backlog 파일. 개선 작업은 읽기만 한다 |
 
-- 값은 프로젝트 toplevel 기준 상대 경로다.
+- 프로젝트가 스스로 정하는 파일은 프로젝트가 자기 층에 키를 더해 적는다. 예: `ledger: .improve/state/ledger.tsv`, `backlog: docs/backlog.tsv`. 이 이름은 예시일 뿐이고 엔진은 이 이름을 모르며 기본값도 두지 않는다.
+- 키 이름은 영문 소문자로 시작하고 영문 소문자·숫자·`_`로 이루어지며 40자를 넘지 않는다. 다른 이름은 경고하고 건너뛴다. 엔진이 모르는 키는 경고하지 않는다.
+- 값은 프로젝트 toplevel 기준 상대 경로를 그대로 적는다. 값이 다른 키를 가리키지 않는다.
 - 잘못된 값은 아래 층 값을 유지하고 경고한다. 빈 값·`/`나 `~`로 시작하는 값·`..`이 든 값이 잘못된 값이다.
 - 프로젝트 층에 엔진 기본값과 같은 값을 적으면 아무것도 적지 않았을 때와 같은 경로가 나온다.
 - 옛 이름 `handoff-rules.local.md` 파일의 `## paths`는 적용되지 않는다.
@@ -541,13 +541,13 @@ flowchart TD
 rules_layer.py paths <dir> [--key <key>]
 ```
 
-- `--key`가 없으면 `toplevel: <경로>`를 먼저 출력한다. 이어서 키마다 `<key>: <절대 경로> (<층>)`를 출력한다. 모든 키에 엔진 기본값이 있어 모든 키가 경로로 풀린다.
-- `--key`가 있으면 절대 경로 한 줄만 출력한다. 모르는 키는 2로 끝난다. 경고는 stderr로 낸다.
+- `--key`가 없으면 `toplevel: <경로>`를 먼저 출력한다. 이어서 엔진 키 2개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다.
+- `--key`가 있으면 절대 경로 한 줄만 출력한다. 어느 층도 적지 않은 키는 1, 키 이름 형식이 아니면 2로 끝난다. 경고는 stderr로 낸다.
 - toplevel은 `<dir>`의 git toplevel이고, git 밖이면 `<dir>` 자체다. 연결된 worktree는 자기 toplevel을 쓰고 프로젝트 파일은 다른 명령과 같은 순서로 찾는다.
 
 doctor 줄 두 개가 결과를 검사한다.
 
-- `work-paths`는 잘못된 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다.
+- `work-paths`는 잘못된 키 이름과 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다.
 - `project-hook-scripts`는 프로젝트 `.claude/settings.json`·`.claude/settings.local.json` 훅 명령의 스크립트 경로가 없으면 경고한다. 폴더를 옮긴 훅은 메시지 없이 멈추고, 이 줄이 그것을 드러낸다.
 
 ## 개발자 모드와 실행 기록

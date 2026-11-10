@@ -597,8 +597,7 @@ def check_work_paths(ctx):
             tracked = rl.git(top, "ls-files", "--", rel)[1]
             if code != 0 or tracked:
                 problems.append(f"{rel} is not ignored by git: add `{rel}/` to .gitignore")
-    shown = "; ".join(f"{key} {v.relative_to(top).as_posix()} ({layer})" if v else f"{key} not set"
-                      for key, (v, layer) in values.items())
+    shown = "; ".join(f"{key} {v.relative_to(top).as_posix()} ({layer})" for key, (v, layer) in values.items())
     if problems:
         return "WARN", "; ".join(problems) + f" ({shown})"
     return "PASS", shown
