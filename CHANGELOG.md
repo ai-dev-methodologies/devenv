@@ -31,6 +31,14 @@ same value that every run writes to the run log as `version`.
   targets are refused. `--apply` on an empty bundle records no consent. `## baseline-skip` accepts `*` items,
   indented items, `./` and `~/.claude/` prefixes, backticks and trailing comments, and warns about headings and
   lines it cannot read.
+- The context stop hook blocks before Claude Code's auto-compaction: at the set `block` (94% by default) or 2 points
+  before the compaction point (window minus 33,000 tokens, narrowed by `autoCompactWindow` in
+  `~/.claude/settings.json`), whichever is lower, so 81% on a 200,000-token window. Provider-prefixed model ids
+  and opus and sonnet from 4.6 on get their 1,000,000-token window. A handoff after a block lets later stops
+  pass only until usage rises 5 points. A context-guard key given twice warns.
+- `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
+  `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
+  tab-indented line below it is kept by `--drop`.
 - `baseline-candidates/`: candidates kept for review. No script reads them.
 - The Stop hook `scripts/hook_context.py`, whether lean mode is on or off: from the `warn` level (70% of the
   context window) it shows the user `context N%` once per 10% step; from the `block` level (94%) it blocks the

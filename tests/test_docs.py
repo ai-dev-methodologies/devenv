@@ -1356,28 +1356,6 @@ LEGACY_INPUT_LINES = {
 }
 
 
-# The baseline candidates quote the user's older CLAUDE.md lines verbatim inside the fence under each
-# `- replaces:` item; Korean is allowed there and nowhere else in that file.
-CANDIDATE_BLOCK = "baseline-candidates/claude-md-candidates.md"
-
-
-def replaces_fence_lines(text):
-    """Line numbers inside a fenced block that directly follows a `- replaces:` line."""
-    inside, pending, numbers = False, False, set()
-    for n, line in enumerate(text.splitlines(), 1):
-        fence = line.strip().startswith("```")
-        if inside:
-            if fence:
-                inside = False
-            else:
-                numbers.add(n)
-        elif pending and fence:
-            inside, pending = True, False
-        else:
-            pending = line.strip() == "- replaces:"
-    return numbers
-
-
 class EnglishEngineTests(unittest.TestCase):
     """Korean is left only in the Korean docs, the accepted legacy input literals, the CHANGELOG legacy list,
     and tests/ (compatibility fixtures and Unicode input data)."""
@@ -1397,9 +1375,8 @@ class EnglishEngineTests(unittest.TestCase):
                 entry, after = rest.split("\n## [", 1)
                 text = head + after  # the 2026.11.10-5 entry holds the legacy list
             allowed = LEGACY_INPUT_LINES.get(rel, ())
-            verbatim = replaces_fence_lines(text) if rel == CANDIDATE_BLOCK else set()
             for n, line in enumerate(text.splitlines(), 1):
-                if HANGUL.search(line) and n not in verbatim and not any(a in line for a in allowed):
+                if HANGUL.search(line) and not any(a in line for a in allowed):
                     found.append(f"{rel}:{n}: {line.strip()[:80]}")
         self.assertEqual([], found, "Korean outside the allowed places:\n" + "\n".join(found))
 
@@ -1488,13 +1465,10 @@ BUNDLE_LABELS = {"explorer" + "-low", "executor" + "-med", "executor" + "-high",
 BUNDLE_FILE_LABELS = {
     "baseline-candidates/scripts/" + "co" + "dex_quota.py": {"co" + "dex"},
     "baseline/files/rules/subagent-model-routing.md": {"delegate" + "-first"},
-    "baseline-candidates/claude-md-candidates.md": {"delegate" + "-first"},
 }
-# One reference line: the rule names the other plugin whose Stop hook it reacts to. One credit line per README:
-# the context stop hook names the plugin whose Stop hook its design follows (the line that holds the needle).
-BUNDLE_LINE_LABELS = {"baseline/files/rules/context-stop-handoff.md":
-                      ("oh-my-" + "claudecode", {"oh-my-" + "claudecode", "context" + " guard"}),
-                      "README.md": ("(its context-guard script). No code was copied.", {"oh-my-" + "claudecode"}),
+# One credit line per README: the context stop hook names the plugin whose Stop hook its design follows (the
+# line that holds the needle).
+BUNDLE_LINE_LABELS = {"README.md": ("(its context-guard script). No code was copied.", {"oh-my-" + "claudecode"}),
                       "README.ko.md": ("(context-guard 스크립트)을 참고했다. 코드는 가져오지 않았다.",
                                        {"oh-my-" + "claudecode"})}
 
@@ -1566,7 +1540,7 @@ class PublicScanTests(unittest.TestCase):
         self.assertFalse(forbidden_exempt("baseline/files/rules/x.md", "co" + "dex", "x"))
         suite = "oh-my-" + "claudecode"
         rule = "baseline/files/rules/context-stop-handoff.md"
-        self.assertTrue(forbidden_exempt(rule, suite, "such as " + suite + "'s hook"))
+        self.assertFalse(forbidden_exempt(rule, suite, "such as " + suite + "'s hook"), "the rule no longer names it")
         self.assertFalse(forbidden_exempt("baseline/files/rules/other.md", suite, suite))
         self.assertFalse(forbidden_exempt(rule, "co" + "dex", suite + " co" + "dex"))
         credit = "follows the Stop hook of " + suite + " (its context-guard script). No code was copied."
@@ -1574,8 +1548,12 @@ class PublicScanTests(unittest.TestCase):
         self.assertFalse(forbidden_exempt("README.md", suite, "see " + suite))
         self.assertFalse(forbidden_exempt("README.md", "context" + " guard", credit + " context" + " guard"))
         self.assertFalse(forbidden_exempt("docs/other.md", suite, credit))
-        text = "- replaces:\n  ```text\n  a\n  ```\n- english:\n  ```markdown\n  b\n  ```\n"
-        self.assertEqual({3}, replaces_fence_lines(text))
+        self.assertFalse(forbidden_exempt("baseline-candidates/claude-md-candidates.md", "delegate" + "-first", "x"))
+
+    def test_A9_candidates_hold_no_hangul(self):
+        found = [f"{p.relative_to(ROOT)}:{n}" for p in sorted((ROOT / "baseline-candidates").rglob("*")) if p.is_file()
+                 for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if HANGUL.search(line)]
+        self.assertEqual([], found)
 
     def test_A9_no_forbidden_strings(self):
         found = []

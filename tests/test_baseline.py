@@ -25,7 +25,8 @@ SID = "00000000-0000-4000-8000-0000000000bb"
 SUMMARY = re.compile(r"^baseline (?P<mode>dry-run|apply) version=(?P<version>\S+) new=(?P<new>\d+) "
                      r"update=(?P<update>\d+) same=(?P<same>\d+) conflict-modified=(?P<cm>\d+) "
                      r"conflict-unrecorded=(?P<cu>\d+) skipped=(?P<skipped>\d+) user-removed=(?P<ur>\d+) "
-                     r"block=(?P<block>\S+) remove-lines=(?P<rl>\d+) writes=(?P<writes>\d+)$")
+                     r"kept-user-file=(?P<kuf>\d+) block=(?P<block>\S+) remove-lines=(?P<rl>\d+) "
+                     r"writes=(?P<writes>\d+)$")
 
 
 def load(path, name):
@@ -124,7 +125,8 @@ class Fixture(unittest.TestCase):
     def summary(self, proc):
         m = SUMMARY.match(proc.stdout.splitlines()[0] if proc.stdout else "")
         self.assertIsNotNone(m, proc.stdout + proc.stderr)
-        names = {"cm": "conflict-modified", "cu": "conflict-unrecorded", "ur": "user-removed", "rl": "remove-lines"}
+        names = {"cm": "conflict-modified", "cu": "conflict-unrecorded", "ur": "user-removed", "rl": "remove-lines",
+                 "kuf": "kept-user-file"}
         values = {names.get(k, k): v for k, v in m.groupdict().items()}
         return {k: (int(v) if v.isdigit() else v) for k, v in values.items()}
 
@@ -243,6 +245,43 @@ class FileSyncTests(Fixture):
         s = self.summary(self.ok("--apply", "--take", "rules/one.md"))
         self.assertEqual(1, s["writes"])
         self.assertEqual(b"v2\n", target.read_bytes())
+
+    def seed_bundle(self):
+        self.bundle_file("files/one.md", b"rule\n")
+        self.bundle_file("files/local.md", b"# user rules\n")
+        self.set_manifest([("files/one.md", "rules/one.md"), ("files/local.md", "devenv.local.md")])
+
+    def test_user_rules_file_is_placed_once_and_then_left_to_the_user(self):
+        self.seed_bundle()
+        s = self.summary(self.ok("--apply"))
+        self.assertEqual((2, 0), (s["new"], s["kept-user-file"]))
+        local = self.claude / "devenv.local.md"
+        local.write_bytes(b"# user rules\n\n## context-guard\nblock: 80\n")
+        self.bundle_file("files/two.md", b"two\n")
+        self.bundle_file("files/local.md", b"# user rules, new wording\n")
+        self.set_manifest([("files/one.md", "rules/one.md"), ("files/local.md", "devenv.local.md"),
+                           ("files/two.md", "rules/two.md")])
+        self.set_version("2030.01.02-1")
+        out = HookTests.run_hook(self)
+        self.assertNotIn("conflict", HookTests.context(out))
+        self.assertTrue((self.claude / "rules" / "two.md").exists(), "the user file does not stop the update")
+        self.assertEqual(b"# user rules\n\n## context-guard\nblock: 80\n", local.read_bytes())
+        self.assertNotIn("devenv.local.md", self.state()["files"])
+
+    def test_existing_user_rules_file_is_kept_not_a_conflict(self):
+        self.seed_bundle()
+        (self.claude / "devenv.local.md").write_bytes(b"## lean-limits\nread_lines: 500\n")
+        proc = self.ok("--apply")
+        s = self.summary(proc)
+        self.assertEqual((1, 0, 0, 1), (s["kept-user-file"], s["conflict-unrecorded"], s["conflict-modified"], s["new"]))
+        self.assertIn("kept-user-file devenv.local.md", proc.stdout)
+
+    def test_user_rules_file_removed_after_placing_stays_removed(self):
+        self.seed_bundle()
+        self.ok("--apply")
+        (self.claude / "devenv.local.md").unlink()
+        s = self.summary(self.ok("--apply"))
+        self.assertEqual((1, 0), (s["user-removed"], s["writes"]))
 
     def test_read_only_target_is_refused(self):
         self.one_file(b"v1\n")
@@ -642,6 +681,8 @@ class BlockTests(Fixture):
                                         "the item continues on the next line"),
             "indented table": ("- old rule:\n  | k | v |\n  |---|---|\n", 1, "the item continues on the next line"),
             "indented hash line": ("- old rule\n  #hashtag continuation\n", 1, "the item continues on the next line"),
+            "tab-indented child": ("# R\n- prev\n  - old rule\n\t- child (tab)\n- next\n", 3,
+                                   "the item continues on the next line"),
         }
         for name, (text, number, reason) in cases.items():
             with self.subTest(name):
@@ -651,6 +692,13 @@ class BlockTests(Fixture):
                 self.assertEqual(0, self.summary(proc)["remove-lines"])
                 self.assertNotIn("drop-line", proc.stdout)
                 self.assertEqual(text.encode("utf-8"), path.read_bytes())
+
+    def test_block_at_the_end_without_a_newline_keeps_that(self):
+        self.three_items()
+        self.claude_md("- mine\n<!-- DEVENV:START version=1 -->\n- old\n<!-- DEVENV:END -->")
+        self.ok("--apply", "--select", "a")
+        data = (self.claude / "CLAUDE.md").read_bytes()
+        self.assertTrue(data.endswith(b"- Rule a.\n<!-- DEVENV:END -->"), data)
 
     def test_drop_removes_an_item_whose_next_lines_are_its_siblings(self):
         self.claude_md("- a\n- b\n\n- c\n")
@@ -824,6 +872,17 @@ class HookTests(Fixture):
         line, message = hook.baseline_step(args, self.home)
         self.assertIsNone(line)
         self.assertIn("baseline step failed (RuntimeError: boom)", message)
+
+    def test_auto_apply_takes_the_lock(self):
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        self.one_file(b"v2\n")
+        self.set_version("2030.01.02-1")
+        with (self.claude / "state" / "devenv-baseline.lock").open("a", encoding="utf-8", newline="\n") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ctx = self.context(self.run_hook())
+        self.assertIn("another baseline sync is running", ctx)
+        self.assertEqual(b"v1\n", (self.claude / "rules" / "one.md").read_bytes())
 
     def test_replay_root_without_home_skips_the_baseline_step(self):
         self.one_file()
@@ -1029,6 +1088,13 @@ class ShippedBundleTests(unittest.TestCase):
         self.sync = load(SYNC, "baseline_sync_shipped")
         self.bundle = self.sync.load_bundle(BUNDLE)
 
+    def test_block_candidates_file_only_points_at_the_block_items(self):
+        self.assertTrue((CANDIDATES / "README.md").is_file())
+        text = (CANDIDATES / "claude-md-candidates.md").read_text(encoding="utf-8")
+        self.assertIn("baseline/claude-md-block.md", text)
+        self.assertNotIn("replaces", text)
+        self.assertNotIn("## cm-", text)
+
     def test_shipped_bundle_parses_with_the_plugin_version(self):
         self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"],
                          self.bundle.version)
@@ -1151,7 +1217,7 @@ class ShippedApplyTests(unittest.TestCase):
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
         self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "16", "0"), (m["new"], m["same"], m["writes"]))
+        self.assertEqual(("0", "15", "1", "0"), (m["new"], m["same"], m["kuf"], m["writes"]))
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -1162,9 +1228,11 @@ class ShippedApplyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
         m, out = self.sync("--apply")
-        self.assertEqual(("0", "16", "0"), (m["new"], m["cu"], m["writes"]))
+        self.assertEqual(("0", "15", "1", "0"), (m["new"], m["cu"], m["kuf"], m["writes"]))
+        self.assertIn("kept-user-file devenv.local.md", out)
         for _, target in self.files:
-            self.assertIn(f"conflict-unrecorded {target}", out)
+            if target != "devenv.local.md":
+                self.assertIn(f"conflict-unrecorded {target}", out)
             self.assertEqual(f"# {target} 개인 한글 판\n".encode("utf-8"), (self.home / ".claude" / target).read_bytes())
         self.assertEqual(before, claude_md.stat().st_mtime_ns)
 

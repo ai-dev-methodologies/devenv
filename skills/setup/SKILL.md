@@ -26,7 +26,8 @@ output line unchanged, then the exit code.
 - Exit 1: the line on stderr says why nothing can be written (CLAUDE.md block markers, a symbolic link, the
   bundle). Pass it on and stop; the user fixes it, then runs `/devenv:setup` again.
 - The summary line reads `baseline dry-run version=… new=N update=N same=N conflict-modified=N
-  conflict-unrecorded=N skipped=N user-removed=N block=<state> remove-lines=N writes=N`, followed by one line
+  conflict-unrecorded=N skipped=N user-removed=N kept-user-file=N block=<state> remove-lines=N writes=N`,
+  followed by one line
   per file, the `selection` line, `gone-item` or `new-items` lines when the bundle changed since the last
   choice, and `WARNING:` lines for `## baseline-skip` entries it could not read (pass them on).
 - Exit 2 is a usage error in the command line: fix the arguments, do not retry the same line.
@@ -42,6 +43,9 @@ file alone:
 
 For each `user-removed <target>` line (a file the user deleted after it was placed), say that it stays
 removed, and ask whether to place it again; yes adds `--take <target>`.
+
+A `kept-user-file <target>` line is the user's own settings file (`devenv.local.md`): it was placed only
+because it was missing and is left as it is. Nothing to ask.
 
 Never pick for the user.
 

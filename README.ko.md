@@ -318,7 +318,7 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 | 규칙 파일 5개: 서브에이전트 모델 라우팅·메인 세션 범위·병렬 우선 메인 역할·사용자 입력 표시·컨텍스트 정지 때 핸드오프 | `~/.claude/rules/` |
 | 에이전트 정의 7개: 탐색 1단계·구현 3단계·검토 2단계·판정 1단계. 각각 모델 계열 별칭과 effort를 고정한다. 정의는 `baseline/files/agents/`에 있다 | `~/.claude/agents/` |
 | 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
-| 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일 | `~/.claude/devenv.local.md` |
+| 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이의 블록. `/devenv:setup`에서 고른 항목만 절 제목 아래에 묶어 담는다(11개 절, 항목 52개). 고른 항목이 없으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
 
 - 첫 반영: `/devenv:setup`이 dry-run 결과를 보여 준다. 충돌을 하나씩 묻고, 블록 항목을 고르게 하고, 고른 항목과 겹치는 줄을 묻는다. 사용자가 동의한 뒤에만 쓴다. 이 동의는 `~/.claude/state/devenv-baseline.json`에 남는다.
@@ -327,6 +327,7 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 - 블록 대체: 쓸 때마다 저장된 선택으로 블록 전체를 다시 만든다. 블록 안을 손으로 고친 줄은 덮인다(백업에 남는다). 묶음에서 빠진 항목은 1줄로 알리고 뺀다. 묶음에 새로 생긴 항목은 자동으로 고르지 않는다. 손으로 지운 블록은 저장된 선택으로 다시 만든다. 블록을 아주 없애려면 `/devenv:setup`에서 항목을 하나도 고르지 않는다.
 - 블록 밖 줄: 사용자가 `/devenv:setup`에서 고른 줄만 지운다. 고른 항목과 뜻이 같은 줄이 후보다.
 - 파일 빼기: `~/.claude/devenv.local.md`의 `## baseline-skip` 절에 `- file: <~/.claude 아래 경로>`를 적는다.
+- `~/.claude/devenv.local.md`는 사용자 설정 파일이다. 없을 때만 한 번 놓고 그 뒤로는 사용자에게 맡긴다. 해시로 추적하지 않고, 덮어쓰지 않고, 충돌로 세지 않는다(dry-run에는 `kept-user-file`로 나온다). 그래서 이 파일에 적은 절이 갱신을 멈추지 않는다.
 - 백업: 파일을 덮어쓰기 전에 `~/.claude/backups/devenv-baseline/<UTC 시각>/`에 복사한다. 백업이 실패하면 아무것도 쓰지 않는다. 쓰기가 실패하면 그 실행이 바꾼 것을 되돌린다. 읽기 전용 파일과 다른 하드 링크가 있는 파일은 거부하고 아무것도 쓰지 않는다.
 - `rules/main-session-scope.md`는 강한 기본값이다. 설치하면 메인 세션이 파일을 직접 읽고 고치지 않고 서브에이전트에 위임한다. 메인 세션이 직접 일하게 하려면 `## baseline-skip`에 적는다.
 - `rules/context-stop-handoff.md`는 devenv의 Stop 훅이 컨텍스트 사용량 때문에 턴 종료를 막을 때 할 일을 세션에 알린다(「컨텍스트 정지 훅」 참고).
@@ -636,6 +637,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 컨텍스트 정지 훅은 `window`가 없으면 창 크기를 추정한다. 1,000,000토큰은 5세대 모델에서만 쟀고, 4.6 이후 규칙은 공개된 모델 표를 따른다. 창 크기가 다른 모델은 `## context-guard`에 `window:`를 적는다.
 - 압축 지점은 `~/.claude/settings.json`에서만 읽는다. 프로젝트 settings와 환경 변수 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`는 읽지 않는다. 최대 출력이 20,000토큰보다 작은 모델은 훅의 가정보다 조금 늦게 압축한다.
 - 전사는 현재 턴보다 늦게 쓰일 수 있다. 그래서 사용률이 요청 하나만큼 늦을 수 있다.
+- 컨텍스트 사용량으로 턴 종료를 막는 다른 플러그인의 Stop 훅이 함께 설치되면 둘 다 막을 수 있다. 다른 훅이 먼저 막은 턴의 다음 Stop은 `stop_hook_active`로 들어오므로 devenv 가드는 통과시킨다.
 - `context N%` 알림은 사용자에게만 보인다. 모델은 보지 못한다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - 모델은 `~/.claude/devenv.local.md`를 쓸 수 있다. 그래서 거기 적은 `off: true`는 막히지 않는 스위치다. doctor가 이를 보여 준다.

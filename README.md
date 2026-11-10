@@ -307,7 +307,7 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 | Five rules files: subagent model routing, main session scope, parallel-first main role, user input visibility, and handoff when a session must stop for context | `~/.claude/rules/` |
 | Seven agent definitions: one exploration tier, three implementation tiers, two review tiers, and one adjudication tier, each pinning a model family alias and an effort (see `baseline/files/agents/`) | `~/.claude/agents/` |
 | Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
-| The user rules file with the handoff additions and `## doctor-settings` | `~/.claude/devenv.local.md` |
+| The user rules file with the handoff additions and `## doctor-settings`, placed only when missing | `~/.claude/devenv.local.md` |
 | A block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` holding only the items you choose in `/devenv:setup`, grouped under their section titles (52 items in 11 sections). With none chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
 
 - First apply: `/devenv:setup` shows a dry-run, asks about each conflict, lets you choose the block items, asks about each line that overlaps a chosen item, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
@@ -316,6 +316,7 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 - The block is replaced whole on every write, rebuilt from your stored choice. Lines you edit by hand inside it are overwritten (the backup keeps them). An item that leaves the bundle is dropped with one line; an item the bundle adds is never chosen for you. A block you delete by hand comes back from the stored choice; to remove it for good, choose no item in `/devenv:setup`.
 - Lines outside the block change only when you pick them in `/devenv:setup` as lines that say the same as a chosen item.
 - Opting out of a file: list `- file: <path under ~/.claude>` under `## baseline-skip` in `~/.claude/devenv.local.md`.
+- `~/.claude/devenv.local.md` is your settings file: devenv places it only when it is missing and then leaves it to you. It is never tracked, overwritten or counted as a conflict (the dry-run shows `kept-user-file`), so your sections in it never stop an update.
 - Backups: before a file is overwritten, a copy goes to `~/.claude/backups/devenv-baseline/<UTC time>/`. A failed backup writes nothing, and a failed write restores what that run changed. A read-only file, or one with another hard link, is refused and nothing is written.
 - `rules/main-session-scope.md` is a strong default: with it installed, the main session delegates file reads and edits to subagents instead of doing them itself. Skip it with `## baseline-skip` to let the main session work directly.
 - `rules/context-stop-handoff.md` tells the session what to do when devenv's own Stop hook blocks the end of a turn for context usage (see "Context Stop Hook").
@@ -601,6 +602,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - The release test checks that the top `CHANGELOG.md` version, the `plugin.json` version, and `run_log.VERSION` are equal. It does not catch a release whose content changed while its version did not.
 - The context stop hook guesses the context window when `window` is not set: 1,000,000 tokens was measured for 5-generation models only, and the 4.6-and-later rule follows the published model table. A model with another window needs `window:` in `## context-guard`. The compaction point is read from `~/.claude/settings.json` only: project settings and the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` environment variable are not read, and a model with a max output under 20,000 tokens compacts slightly later than the hook assumes.
 - The transcript can lag the current turn, so the context percentage can be one request behind.
+- Another plugin's Stop hook that blocks for context usage can be installed next to devenv's; then both can block. In a turn where the other hook blocked first, the next Stop arrives with `stop_hook_active` and the devenv guard passes it.
 - The `context N%` notice is shown to the user only. The model does not see it.
 - The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.
 - The model can write `~/.claude/devenv.local.md`, so nothing stops it from writing `off: true` there. The doctor shows it.

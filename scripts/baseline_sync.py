@@ -22,7 +22,10 @@ the baseline never writes that file.
 
 Files are classified as new (no target), update (the target is what this tool wrote last), same (equal
 bytes; the hash is recorded), conflict-modified (recorded, then changed), conflict-unrecorded (exists, no
-record), skipped. Conflicts are written only when named with `--take <target>`.
+record), skipped, user-removed (placed by this tool, then deleted: not placed again), kept-user-file (a
+SEED_ONCE file such as devenv.local.md that already exists: the user's own settings, never tracked, never a
+conflict). A SEED_ONCE file is placed only when missing and never by hash after that. Conflicts and
+user-removed files are written only when named with `--take <target>`.
 
 CLAUDE.md block, `<!-- DEVENV:START version=<v> -->` ... `<!-- DEVENV:END -->`: it holds only the items the
 user chose (`--select` with --apply stores the choice; later runs reuse it), grouped under `## <section>`
@@ -80,7 +83,10 @@ ITEM_RE = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])(?:\s|$)")
 RESERVED = ("CLAUDE.md", "handoff-rules.local.md")
 RESERVED_DIRS = ("state", "backups")
 HASH_CHARS = 12
-FILE_KINDS = ("new", "update", "same", "conflict-modified", "conflict-unrecorded", "skipped", "user-removed")
+FILE_KINDS = ("new", "update", "same", "conflict-modified", "conflict-unrecorded", "skipped", "user-removed",
+              "kept-user-file")
+# Files the user writes sections into: placed once when missing, never tracked or overwritten after that.
+SEED_ONCE = ("devenv.local.md",)
 BOM = b"\xef\xbb\xbf"
 EXIT_REFUSED, EXIT_USAGE = 1, 2
 
@@ -331,7 +337,7 @@ def read_state(home: Path) -> dict:
         return {}
     except (OSError, ValueError) as exc:
         raise SyncError(f"state file unreadable: {path} ({type(exc).__name__})")
-    lists = [data.get(key, []) for key in ("selection", "offered")] if isinstance(data, dict) else []
+    lists = [data.get(key, []) for key in ("selection", "offered", "seeded")] if isinstance(data, dict) else []
     if (not isinstance(data, dict) or not isinstance(data.get("files", {}), dict)
             or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in lists)):
         raise SyncError(f"state file has an unexpected shape: {path}")
@@ -379,6 +385,13 @@ def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, ta
             continue
         path = refuse_links(claude, target)
         content = src.read_bytes()
+        if target in SEED_ONCE:
+            if path.exists():
+                kind = "kept-user-file"
+            else:
+                kind = "user-removed" if target in state.get("seeded", []) else "new"
+            items.append(Item(kind, target, src, content, take=kind == "user-removed" and target in take))
+            continue
         if not path.exists():
             kind = "user-removed" if target in recorded else "new"  # deleted after this tool placed it
         else:
@@ -495,7 +508,8 @@ def removable(lines, fenced, block, i, item) -> str | None:
     while nxt < len(lines) and not lines[nxt].strip():
         nxt += 1
     if nxt < len(lines):
-        deeper = indent(lines[nxt]) > indent(lines[i])
+        lead = lines[nxt][:indent(lines[nxt])] + lines[i][:indent(lines[i])]
+        deeper = "\t" in lead or indent(lines[nxt]) > indent(lines[i])  # a tab makes the depth unclear: keep
         adjacent = nxt == i + k
         if deeper or (adjacent and not fenced[nxt] and not is_structure(lines[nxt]) and not ITEM_RE.match(lines[nxt])):
             return "the item continues on the next line"
@@ -787,12 +801,17 @@ def apply_plan(home: Path, plan: Plan, consent=True, select_given=False) -> Path
         for path, content, _ in writes:
             if path.read_bytes() != content:
                 raise OSError(f"written file differs: {path}")
-        files = dict(plan.state.get("files", {}))
+        files, seeded = dict(plan.state.get("files", {})), list(plan.state.get("seeded", []))
         for it in plan.items:
-            if it.kind in ("new", "update", "same") or it.take:
+            if it.target in SEED_ONCE:
+                files.pop(it.target, None)  # a user file is never tracked by hash
+                if (it.kind == "new" or it.take) and it.target not in seeded:
+                    seeded.append(it.target)
+            elif it.kind in ("new", "update", "same") or it.take:
                 files[it.target] = sha(it.content)
         new_state = dict(plan.state)
-        new_state.update(version=plan.bundle.version, files=files, applied_at=now_utc(), selection=plan.selection)
+        new_state.update(version=plan.bundle.version, files=files, seeded=seeded, applied_at=now_utc(),
+                         selection=plan.selection)
         if select_given:
             new_state["offered"] = [ln.id for ln in plan.bundle.lines]
         if consent and plan.state.get("consent") is not True:
