@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""SubagentStart hook: hands the `## worker-rules` sections of devenv.local.md to a baseline tier subagent.
+
+  hook_subagent_start.py [--root DIR]
+
+The baseline tier agent definitions set `omitClaudeMd: true`, so those subagents load no CLAUDE.md and no user
+rules files. The rules a project or the user still wants every worker to follow (a toolchain manager, a word
+never to write) go in `## worker-rules` of ~/.claude/devenv.local.md (user layer) and
+<toplevel>/.claude/devenv.local.md (project layer). This hook joins them, user layer first, and returns them as
+SubagentStart `additionalContext` under WORKER_HEADER.
+
+Reads one SubagentStart input (JSON object) on stdin: `cwd` finds the project layer, `agent_type` picks the
+agent. Only the tier agents the baseline installs act: their names are the `agents/<name>.md` targets in
+baseline/manifest, read at run time, so no tier name is written into the engine code. Every other type (built-in,
+plugin-defined, a project's own) passes with no output. The registration has no matcher for the same reason.
+
+Cap: WORKER_CAP characters for the joined rules. Over it, nothing is injected (a cut rule would be half a rule),
+one stderr line says so, and the doctor line `worker-rules` warns. No section: no output.
+
+The section is guidance, not enforcement: the project layer is a file the model can edit. Enforcement belongs to
+hooks and checkers.
+
+`--root DIR` (tests and replay only; no environment variable changes it) replaces ~/.claude for the user layer
+(DIR/devenv.local.md). Exit codes: 0 with no output or one JSON object. Input that is not a JSON object, or an
+internal error, prints one `hook_subagent_start: ...` line on stderr and exits 1 (non-blocking: the subagent
+starts without the rules). Exit 2 is never used.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+MANIFEST = SCRIPTS.parent / "baseline" / "manifest"
+WORKER_CAP = 4000
+WORKER_HEADER = ("[devenv worker rules] The following rules come from the user's and the project's devenv.local.md "
+                 "and apply to this task:")
+
+
+class ArgumentError(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ArgumentError(message)
+
+
+def load_sibling(name):
+    spec = importlib.util.spec_from_file_location(f"devenv_{name}", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def tier_names(manifest=MANIFEST):
+    """The agent names the baseline installs: the stems of its `agents/<name>.md` targets."""
+    names = set()
+    with open(manifest, "r", encoding="utf-8") as fh:
+        for line in fh:
+            parts = line.strip().split(" -> ")
+            if len(parts) == 2 and parts[1].startswith("agents/") and parts[1].endswith(".md"):
+                names.add(parts[1][len("agents/"):-len(".md")])
+    return names
+
+
+def layer_files(cwd, root):
+    """(user layer file or None, project layer file or None)."""
+    rules = load_sibling("rules_layer")
+    user = Path(root) / rules.NEW_NAME if root is not None else rules.user_file()[0]
+    project = None
+    if isinstance(cwd, str) and Path(cwd).is_dir():
+        code, top = rules.git(Path(cwd), "rev-parse", "--show-toplevel")
+        if code == 0 and top:
+            _, git_dir = rules.git(Path(cwd), "rev-parse", "--path-format=absolute", "--git-dir")
+            _, common = rules.git(Path(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir")
+            linked = bool(git_dir and common and Path(git_dir) != Path(common))
+            project = rules.project_file(Path(top), Path(common).parent if linked else None)[0]
+    return user, project
+
+
+def decide(data, root):
+    if data.get("agent_type") not in tier_names():
+        return None
+    rules = load_sibling("rules_layer")
+    text, warns = rules.worker_rules(layer_files(data.get("cwd"), root))
+    for line in warns:
+        print(f"hook_subagent_start: {line}", file=sys.stderr)
+    if not text:
+        return None
+    if len(text) > WORKER_CAP:
+        print(f"hook_subagent_start: worker-rules are {len(text)} characters, over the {WORKER_CAP} cap; not "
+              f"injected (a cut rule would be half a rule)", file=sys.stderr)
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "SubagentStart",
+                                   "additionalContext": f"{WORKER_HEADER}\n{text}"}}
+
+
+def main(argv=None) -> int:
+    try:
+        parser = Parser(prog="hook_subagent_start.py", description="devenv SubagentStart hook (worker rules)")
+        parser.add_argument("--root", default=None, help="~/.claude stand-in for tests and replay only")
+        args = parser.parse_args(argv)
+    except ArgumentError as exc:
+        print(f"hook_subagent_start: {exc}", file=sys.stderr)
+        return 1
+    try:
+        data = json.loads(sys.stdin.read())
+    except (ValueError, RecursionError) as exc:
+        print(f"hook_subagent_start: stdin is not JSON ({type(exc).__name__}); subagent starts without worker rules",
+              file=sys.stderr)
+        return 1
+    if not isinstance(data, dict):
+        print("hook_subagent_start: stdin is not a JSON object; subagent starts without worker rules", file=sys.stderr)
+        return 1
+    try:
+        out = decide(data, args.root)
+    except Exception as exc:  # never block a subagent over an engine error, never hide it
+        print(f"hook_subagent_start: internal error ({type(exc).__name__}: {exc}); subagent starts without worker "
+              f"rules", file=sys.stderr)
+        return 1
+    if out is not None:
+        print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

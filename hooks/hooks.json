@@ -6,7 +6,9 @@
           {
             "type": "command",
             "command": "${user_config.python}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_prompt.py"]
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_prompt.py"
+            ]
           }
         ]
       }
@@ -17,7 +19,9 @@
           {
             "type": "command",
             "command": "${user_config.python}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_session_start.py"]
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_session_start.py"
+            ]
           }
         ]
       }
@@ -29,7 +33,9 @@
           {
             "type": "command",
             "command": "${user_config.python}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_read.py"]
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_read.py"
+            ]
           }
         ]
       },
@@ -39,7 +45,12 @@
           {
             "type": "command",
             "command": "${user_config.python}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_return.py", "handback", "--data", "${CLAUDE_PLUGIN_DATA}"]
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_return.py",
+              "handback",
+              "--data",
+              "${CLAUDE_PLUGIN_DATA}"
+            ]
           }
         ]
       }
@@ -51,7 +62,11 @@
           {
             "type": "command",
             "command": "${user_config.python}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", "${CLAUDE_PLUGIN_DATA}/bash-out"]
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_bash.py",
+              "--out-dir",
+              "${CLAUDE_PLUGIN_DATA}/bash-out"
+            ]
           }
         ]
       }
@@ -62,7 +77,9 @@
           {
             "type": "command",
             "command": "${user_config.python}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_context.py"]
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_context.py"
+            ]
           }
         ]
       }
@@ -73,7 +90,23 @@
           {
             "type": "command",
             "command": "${user_config.python}",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_return.py", "stop"]
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_return.py",
+              "stop"
+            ]
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_subagent_start.py"
+            ]
           }
         ]
       }

@@ -23,12 +23,12 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 
 핸드오프 파일의 양식과 단계별 절차는 `skills/handoff/SKILL.md`와 `skills/resume-handoff/SKILL.md`가 소유한다.
 
-목차: [devenv란](#devenv란) · [설치](#설치) · [스킬](#스킬) · [기본 묶음](#기본-묶음) · [훅이 강제하는 것](#훅이-강제하는-것) · [lean 모드 끄기](#lean-모드-끄기) · [규칙 층](#규칙-층) · [개발자 모드와 실행 기록](#개발자-모드와-실행-기록) · [doctor 출력 읽는 법](#doctor-출력-읽는-법) · [옛 단독 설치본에서 옮기기](#옛-단독-설치본에서-옮기기) · [한계](#한계) · [라이선스](#라이선스)
+목차: [devenv란](#devenv란) · [설치](#설치) · [스킬](#스킬) · [기본 묶음](#기본-묶음) · [서브에이전트와 지침](#서브에이전트와-지침) · [훅이 강제하는 것](#훅이-강제하는-것) · [lean 모드 끄기](#lean-모드-끄기) · [규칙 층](#규칙-층) · [개발자 모드와 실행 기록](#개발자-모드와-실행-기록) · [doctor 출력 읽는 법](#doctor-출력-읽는-법) · [옛 단독 설치본에서 옮기기](#옛-단독-설치본에서-옮기기) · [한계](#한계) · [라이선스](#라이선스)
 
 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다. devenv가 왜 이렇게 동작하는지는 [docs/article.ko.md](docs/article.ko.md)가 설명한다.
 
 ## devenv란
-devenv는 스킬 7개와 훅 등록 7개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
+devenv는 스킬 7개와 훅 등록 8개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다.
@@ -103,14 +103,14 @@ flowchart TD
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
-| `hooks/hooks.json` | 훅 7개를 `${user_config.python}` 명령으로 등록한다 |
+| `hooks/hooks.json` | 훅 8개를 `${user_config.python}` 명령으로 등록한다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸다. `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
 | `scripts/run_log.py` · `scripts/run_report.py` | 핸드오프 스크립트 실행마다 `runs.jsonl`에 1줄을 쓰고(개발자 모드), 그 기록을 읽기 전용으로 요약한다 |
 | `scripts/devenv_state.py` | lean 모드와 개발자 모드 상태 파일을 쓰는 유일한 도구다 |
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」·「전체 응답 키워드」 참고) |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
@@ -357,6 +357,23 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
   - exit 0일 때만 Codex를 부르고 재시도하지 않는다.
 - 가림: `--json` 출력과 `--save <경로>` 파일은 다섯 키를 깊이와 관계없이 가린다. 키는 `accountId`·`email`·`token`·`accessToken`·`refreshToken`이다. `planType`·`credits.balance`와 다른 값은 Codex가 보낸 그대로 둔다. 리셋 시각은 시스템 로컬 시간대와 UTC 오프셋으로 적는다.
 - 한계: 이 스크립트가 읽는 메서드는 Codex 문서에 없다. Codex CLI가 바뀌면 확인이 깨질 수 있다. 그러면 exit 2가 나고 대체 레인으로 넘어간다. devenv는 Codex를 직접 부르지 않는다. 부르는 명령은 프로젝트가 정한다.
+
+## 서브에이전트와 지침
+기본 묶음의 tier 에이전트 정의 7개는 `omitClaudeMd: true`를 둔다. 이 타입의 서브에이전트는 지침 파일 없이 시작하고, 작업에 필요한 것만 받는다.
+
+- 빠지는 것: 사용자의 `~/.claude/CLAUDE.md`, 프로젝트의 `CLAUDE.md`와 `CLAUDE.local.md`, 경로 한정이 없는 사용자 규칙 파일. 경로 한정 규칙 파일과 managed 정책 파일은 그대로 로드된다.
+- 대신 받는 것: 정의 안의 `## Worker rules` 절과 발주문. 발주문에는 작업에 필요한 프로젝트 사실(경로·결정·형식·금지 사항)을 다 적는다.
+- 어느 작업자든 지켜야 하는 규칙은 `devenv.local.md`의 `## worker-rules` 절에 둔다. 사용자 층과 프로젝트 층 어느 쪽에든, 둘 다에도 둘 수 있다. SubagentStart 훅 `scripts/hook_subagent_start.py`가 사용자 층을 먼저 두고 이어 붙여 서브에이전트의 첫 프롬프트 앞에 넣는다.
+- 이어 붙인 규칙은 4000자까지다. 넘으면 아무것도 넣지 않는다(잘린 규칙은 반쪽 규칙이다). 훅은 stderr에 1줄을 내고, doctor의 `worker-rules` 줄이 경고한다.
+- 프로젝트 층은 모델이 고칠 수 있는 파일이다. 여기에는 지침만 두고, 강제는 훅과 검사기로 한다.
+
+```
+## worker-rules
+- Run Python through uv, never a bare python3.
+- Never write the word "simply" in a document.
+```
+
+- 적용되지 않는 것: 내장 타입과 플러그인이 정의한 타입은 지침 파일을 그대로 로드하고, 훅도 아무것도 넣지 않는다. 훅은 기본 묶음 manifest가 설치하는 에이전트 이름에만 동작한다. 에이전트를 메인 세션으로 돌리면(`--agent`) `omitClaudeMd`는 무시된다. in-process 팀원이 이 설정을 따르는지는 확인하지 못했다.
 
 ## 훅이 강제하는 것
 훅은 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 컨텍스트 정지 훅만 예외다(「컨텍스트 정지 훅」 참고). `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 그 프로젝트의 위 폴더에서 연 세션은 강제하지 않는다. 예: 홈 폴더, 바깥 저장소.
@@ -645,7 +662,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | 줄 | PASS가 증명하는 것 | 증명하지 않는 것 |
 |---|---|---|
-| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`·`work-paths`·`project-hook-scripts`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
+| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`·`worker-rules`·`work-paths`·`project-hook-scripts`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
 | `replay-*` | 등록된 명령 줄, 인터프리터, 스크립트가 임시 폴더에서 시험 입력을 맞게 거부·교체·통과시킨다 | Claude Code가 그 훅을 부른다는 것 |
 | `live-*` | 개발자 모드가 켜진 동안 이 버전에서 Claude Code가 그 훅을 실제로 발화했다 | Bash 교체의 형식이 맞았다는 것(틀린 형식은 하네스 디버그 파일에만 남는다) |
 

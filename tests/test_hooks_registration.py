@@ -46,6 +46,7 @@ EXPECTED = sorted([
     ("SubagentStop", None, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "stop"]),
     ("Stop", None, [f"{PLUGIN_ROOT}/scripts/hook_context.py"]),
     ("UserPromptSubmit", None, [f"{PLUGIN_ROOT}/scripts/hook_prompt.py"]),
+    ("SubagentStart", None, [f"{PLUGIN_ROOT}/scripts/hook_subagent_start.py"]),
 ], key=repr)
 
 
@@ -119,6 +120,9 @@ class RegistrationRunTests(unittest.TestCase):
             return self.fixture("bash_main.json")
         if event == "SubagentStop":
             return self.fixture("return_stop.json")
+        if event == "SubagentStart":  # no worker-rules section in the temporary home: passes with no output
+            return {"session_id": "registration-test", "cwd": str(self.proj), "hook_event_name": event,
+                    "agent_id": "a1", "agent_type": "general-purpose"}
         if event == "Stop":  # a transcript at 10% of the window: below every level
             transcript = self.tmp / "transcript.jsonl"
             # the record holds the turn's last text, which the fixture's last_assistant_message names

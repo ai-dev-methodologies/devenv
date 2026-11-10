@@ -52,7 +52,7 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "doctor-settings", "paths")
+ENGINE_IDS = ("lean-limits", "doctor-settings", "paths", "worker-rules")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30}
@@ -279,6 +279,27 @@ def paths(layer_files) -> tuple[dict, list[str]]:
             else:
                 values[key] = (value, layer)
     return values, warns
+
+
+def worker_rules(layer_files) -> tuple[str, list[str]]:
+    """(joined text, warnings) of the `## worker-rules` sections in the given files, user layer first (None,
+    missing files and the older file name are skipped). Each section's body is kept as written, without its
+    leading and trailing blank lines; sections are joined with one newline."""
+    parts, warns = [], []
+    for path in layer_files:
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        try:
+            found = sections(path)
+        except (OSError, UnicodeDecodeError):
+            warns.append(f"WARNING: rules file unreadable: {path}")
+            continue
+        for title, body in found:
+            if section_id(title, ("worker-rules",)) is not None:
+                text = "\n".join(body).strip("\n")
+                if text.strip():
+                    parts.append(text)
+    return "\n".join(parts), warns
 
 
 def context_guard(path) -> tuple[dict, list[str]]:

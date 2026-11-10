@@ -309,6 +309,30 @@ class WorkPathsTests(DoctorCase):
         self.assertIn("paths improve_root", r.evidence)
 
 
+class WorkerRulesCheckTests(DoctorCase):
+    def test_no_section_passes(self):
+        r = self.static()["worker-rules"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("no worker-rules section", r.evidence)
+
+    def test_section_length_is_shown(self):
+        self.write(self.claude / "devenv.local.md", "## worker-rules\n- Use pnpm.\n")
+        r = self.static()["worker-rules"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("11 of 4000 characters", r.evidence)
+
+    def test_over_the_cap_warns(self):
+        self.write(self.claude / "devenv.local.md", "## worker-rules\n- " + "x" * 4001 + "\n")
+        r = self.static()["worker-rules"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("not injected", r.evidence)
+
+    def test_missing_registration_fails(self):
+        self.plugin = plugin_copy(self.tmp / "plugin")
+        mutate(self.plugin / "hooks" / "hooks.json", "scripts/hook_subagent_start.py", "scripts/hook_subagnt.py")
+        self.assertEqual("FAIL", self.static()["worker-rules"].status)
+
+
 class ProjectHookScriptTests(DoctorCase):
     def settings(self, name, *commands):
         hooks = [{"type": "command", "command": c} for c in commands]

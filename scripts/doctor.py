@@ -80,7 +80,8 @@ EVIDENCE_CHARS = 600
 TIMEOUT = 30
 LEGACY_SCRIPTS = ("handoff_state.py", "check_handoff.py", "run_log.py", "run_report.py")
 CONTEXT_HOOK = "hook_context.py"
-HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py", CONTEXT_HOOK)
+WORKER_HOOK = "hook_subagent_start.py"
+HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py", CONTEXT_HOOK, WORKER_HOOK)
 HANDBACK_TOOL = "SubagentHandback"
 READ_TOOLS = ("Read", "Write", "Edit", "Bash")
 # The Bash output shape the harness accepts (measured): these keys with these types, every original key kept.
@@ -646,6 +647,24 @@ def check_project_hook_scripts(ctx):
     return "PASS", f"{seen} script path(s) in project hook commands exist" if seen else "no project hook scripts"
 
 
+def check_worker_rules(ctx):
+    regs = registrations(ctx.plugin_root)
+    if not any(event == "SubagentStart" and any(str(a).endswith("/scripts/" + WORKER_HOOK) for a in h.get("args") or [])
+               for event, _, h in regs):
+        return "FAIL", f"SubagentStart hook scripts/{WORKER_HOOK} not registered in hooks/hooks.json"
+    rl, hook = sibling("rules_layer"), sibling("hook_subagent_start")
+    user, project, _ = rule_files(ctx)
+    text, warns = rl.worker_rules([user, project])
+    if warns:
+        return "WARN", "; ".join(ctx.shown(w) for w in warns)
+    if not text:
+        return "PASS", "SubagentStart hook registered; no worker-rules section"
+    if len(text) > hook.WORKER_CAP:
+        return "WARN", (f"worker-rules are {len(text)} characters, over the {hook.WORKER_CAP} cap: not injected into "
+                        f"tier subagents; shorten them")
+    return "PASS", f"SubagentStart hook registered; worker-rules {len(text)} of {hook.WORKER_CAP} characters"
+
+
 def check_baseline_drift(ctx):
     sync = sibling("baseline_sync")
     try:
@@ -662,7 +681,7 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("settings-names", check_settings_names), ("legacy-install", check_legacy_install),
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
           ("hook-errors", check_hook_errors), ("context-guard", check_context_guard),
-          ("baseline-drift", check_baseline_drift), ("work-paths", check_work_paths),
+          ("baseline-drift", check_baseline_drift), ("worker-rules", check_worker_rules), ("work-paths", check_work_paths),
           ("project-hook-scripts", check_project_hook_scripts))
 
 

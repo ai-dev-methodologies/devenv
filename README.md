@@ -23,12 +23,12 @@ The README covers what devenv is, how to install it, how to use it, and how to c
 
 The format of the handoff file and the step-by-step procedures are owned by `skills/handoff/SKILL.md` and `skills/resume-handoff/SKILL.md`.
 
-Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
+Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [Subagents and Instructions](#subagents-and-instructions) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
 ## What devenv Is
-devenv is a Claude Code plugin with seven skills and seven hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+devenv is a Claude Code plugin with seven skills and eight hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
 
 ### At a Glance
 #### Install
@@ -96,14 +96,14 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |
 | `skills/doctor/SKILL.md` | Runs `scripts/doctor.py`: install checks, developer mode, and the project rules file |
 | `skills/setup/SKILL.md` | The `/devenv:setup` skill. It reviews the baseline with you and applies it after your consent |
-| `hooks/hooks.json` | Registers the seven hooks with `${user_config.python}` as the command |
+| `hooks/hooks.json` | Registers the eight hooks with `${user_config.python}` as the command |
 | `bin/devenv-py` | Runs a plugin script with the interpreter given after `--py`. Skills call scripts through it |
 | `scripts/handoff_state.py` | Run once in Step 0 of both handoff skills. It prints the git state, the rules file paths, and the status file path; `--resume` also prints the chosen handoff, the `continue:` line, subagent states, and the check result |
 | `scripts/check_handoff.py` | Checks that a handoff file follows the format. `/devenv:handoff` Step 6 and `handoff_state.py` call it |
 | `scripts/run_log.py` · `scripts/run_report.py` | Write one line per handoff script run to `runs.jsonl` (developer mode), and summarize it read-only |
 | `scripts/devenv_state.py` | The only writer of the lean mode and developer mode state files |
 | `scripts/rules_layer.py` | Reads the rule layers and creates the project rules file |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` | The hooks (see "What the Hooks Enforce", "Context Stop Hook" and "Full-Answer Keywords") |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | The hooks (see "What the Hooks Enforce", "Context Stop Hook", "Full-Answer Keywords" and "Subagents and Instructions") |
 | `scripts/events.py` | Records each hook decision to `events.jsonl` while developer mode is on |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
 | `scripts/doctor.py` | Static checks, a replay of every registered hook, and live hook firing |
@@ -337,6 +337,23 @@ A cross critic is a second reviewer from another tool or model that reviews plan
 - Exit codes: 0 means every window is under 100% with no limit mark, so a call is possible. 2 means anything else: no quota left, Codex missing, not logged in, no response in 20 s, or a response it cannot read (fail-closed, one reason line on stderr). Call Codex only on exit 0, and never retry.
 - Masking: `--json` output and the `--save <path>` file mask `accountId`, `email`, `token`, `accessToken` and `refreshToken` at any depth. `planType`, `credits.balance` and every other value stay as Codex sent them. Reset times show the system's local time zone with its UTC offset.
 - Limits: the methods the script reads are not documented by Codex, so a Codex CLI update can break the check. It then exits 2 and the cross critic falls back. devenv never calls Codex itself; the project names that command.
+
+## Subagents and Instructions
+The seven tier agent definitions of the baseline set `omitClaudeMd: true`. A subagent of those types starts without the instruction files and gets only what its task needs.
+
+- Left out: the user's `~/.claude/CLAUDE.md`, the project's `CLAUDE.md` and `CLAUDE.local.md`, and the user's rules files without a path scope. Path-scoped rules files and managed policy files still load.
+- Given instead: the definition's own `## Worker rules` section, and the order. The order states every project fact the task needs: paths, decisions, formats and prohibitions.
+- Rules every worker must follow anyway go in a `## worker-rules` section of `devenv.local.md`, in the user layer, the project layer, or both. The SubagentStart hook `scripts/hook_subagent_start.py` joins them, user layer first, and adds them before the subagent's first prompt.
+- The joined rules may hold 4000 characters. Over that, nothing is added (a cut rule would be half a rule), the hook prints one stderr line, and the doctor line `worker-rules` warns.
+- The project layer is a file the model can edit. Keep guidance in `## worker-rules`, and enforce with hooks and checkers.
+
+```
+## worker-rules
+- Run Python through uv, never a bare python3.
+- Never write the word "simply" in a document.
+```
+
+- Not covered: built-in and plugin-defined agent types keep loading the instruction files, and the hook adds nothing to them. The hook acts only for the agent names the baseline manifest installs. `omitClaudeMd` is ignored when an agent runs as the main session (`--agent`). Whether in-process teammates honor it was not checked.
 
 ## What the Hooks Enforce
 The hooks act only in a project or session where lean mode is on; the context stop hook is the exception (see "Context Stop Hook"). Turn it on with `/devenv:lean` (this project and every folder inside it, in every session) or `/devenv:lean session` (this session only). `/devenv:lean status` reports the state without turning it on. A session opened in a folder above that project, such as a home folder or an outer repository, is not enforced.
@@ -604,7 +621,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | Lines | What a PASS proves | What it does not prove |
 |---|---|---|
-| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `work-paths`, `project-hook-scripts`) | The files and values on this machine, as the doctor read them | Anything about a running session |
+| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`, `work-paths`, `project-hook-scripts`) | The files and values on this machine, as the doctor read them | Anything about a running session |
 | `replay-*` | The registered command line, the interpreter, and the script deny, replace, or pass the test inputs as they should, in a temporary folder | That Claude Code calls the hook |
 | `live-*` | Claude Code really fired that hook in this version, as recorded while developer mode was on | That a Bash replacement had the right shape (only the harness debug file records a wrong shape) |
 

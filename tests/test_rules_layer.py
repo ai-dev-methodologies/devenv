@@ -191,14 +191,15 @@ class SectionTests(Case):
         self.assertEqual(tuple(self.rl.HANDOFF_IDS), ("runner-completion", "state-files", "forbidden-writes",
                                                       "values"))
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
-                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "doctor-settings", "paths"})
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 21)
+                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "doctor-settings", "paths", "worker-rules"})
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 22)
         path = self.put(self.repo / NEW, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(path), [])
         # the old file name keeps the four handoff points only
         legacy = self.put(self.repo / LEGACY, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} {sid}" for sid in CYCLE]
-                         + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} doctor-settings", f"{OUTSIDE} paths"])
+                         + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} doctor-settings", f"{OUTSIDE} paths",
+                            f"{OUTSIDE} worker-rules"])
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)
