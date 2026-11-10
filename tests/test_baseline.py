@@ -237,6 +237,12 @@ class FileSyncTests(Fixture):
         self.assertEqual(b"bundle one\n", (self.claude / "rules" / "one.md").read_bytes())
         self.assertEqual(b"mine\n", (self.backups()[0] / "agents" / "two.md").read_bytes())
 
+    def test_take_and_take_all_together_is_a_usage_error(self):
+        self.one_file()
+        proc = self.sync("--apply", "--take", "rules/one.md", "--take-all")
+        self.assertEqual(2, proc.returncode, proc.stderr)
+        self.assertFalse((self.claude / "rules" / "one.md").exists())
+
     def test_baseline_skip_path_is_left_alone(self):
         self.one_file(b"bundle\n")
         self.user_layer("# user layer\n\n## baseline-skip\n- file: rules/one.md\n")

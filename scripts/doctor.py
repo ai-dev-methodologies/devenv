@@ -29,7 +29,9 @@ Checks:
            (devenv `hook_non_blocking_error` lines in the newest three transcripts of this project),
            context-guard (the Stop hook hook_context.py is registered; FAIL when not; WARN for a bad
            `## context-guard` value in the user layer, for `off: true`, and for that section in a project file,
-           where it is not applied), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
+           where it is not applied), worker-rules (the SubagentStart hook hook_subagent_start.py is
+           registered; WARN when the `## worker-rules` sections of both layers are over the 4000-character cap),
+           baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
            the baseline is not set up, was declined, was applied for another plugin version, has open
            conflicts, or has block items added since the last choice; FAIL when the sync would refuse, an
            unusable CLAUDE.md for one), work-paths (`## paths` resolved through the layers; WARN for a bad
@@ -41,8 +43,11 @@ Checks:
            `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a temporary folder) filled in, plus the
            isolation arguments `--root <temporary folder>` (and `--log` for SessionStart). Violating inputs
            must be denied or replaced, clean and lean-off inputs must pass, SubagentStop must pass
-           `stop_hook_active: true`, and the Bash replacement object is checked key by key here. A replay
-           line proves the script, the interpreter and the registered command line only.
+           `stop_hook_active: true`, and the Bash replacement object is checked key by key here. The Stop
+           (replay-context), UserPromptSubmit (replay-prompt) and SubagentStart (replay-subagent-start)
+           replays must exit 0 with no output on a low-usage transcript, with lean off, and for a type that is
+           not a baseline tier or a tier with no worker-rules. A replay line proves the script, the interpreter
+           and the registered command line only.
   live     One line per hook: a firing of the current version in the developer mode record
            (events.jsonl), else `SKIP (no live firing recorded)`.
 
@@ -86,7 +91,8 @@ HANDBACK_TOOL = "SubagentHandback"
 READ_TOOLS = ("Read", "Write", "Edit", "Bash")
 # The Bash output shape the harness accepts (measured): these keys with these types, every original key kept.
 BASH_KEYS = {"stdout": str, "stderr": str, "interrupted": bool, "isImage": bool}
-REPLAYS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop")
+REPLAYS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
+           "replay-prompt", "replay-subagent-start")
 LIVE = (("live-session-start", "session_start"), ("live-read", "read_deny"), ("live-handback", "handback_deny"),
         ("live-bash", "bash_replace"), ("live-stop", "return_block"))
 PATH_RE = re.compile(r"~/\.claude(?:/[A-Za-z0-9._\-*?<>{}$@+=%~/]*)?")
@@ -744,6 +750,12 @@ def matches(matcher, tool: str) -> bool:
 def replay_of(event, matcher):
     if event == "SessionStart":
         return "replay-session-start"
+    if event == "Stop":
+        return "replay-context"
+    if event == "UserPromptSubmit":
+        return "replay-prompt"
+    if event == "SubagentStart":
+        return "replay-subagent-start"
     if event == "SubagentStop":
         return "replay-stop"
     if event == "PostToolUse" and matches(matcher, "Bash"):
@@ -883,6 +895,10 @@ def expect_pass(out):
     return f"blocked: {json.dumps(out)[:120]}" if blocked(out) else None
 
 
+def expect_silent(out):
+    return None if out is None else f"output where none was expected: {json.dumps(out)[:120]}"
+
+
 def replay_read(ctx, handler, base, matcher):
     uncovered = [t for t in READ_TOOLS if not matches(matcher, t)]
     if uncovered:
@@ -1015,8 +1031,50 @@ def replay_session_start(ctx, handler, base, matcher):
     return r.cases
 
 
+def replay_context(ctx, handler, base, matcher):
+    """Stop: a transcript at 10% of a 1,000,000-token window whose last text is the turn's message passes silently.
+    Only the state folder under --root is written; settings and the user layer are read, never written."""
+    r = Replay(ctx, handler, base)
+    transcript = r.base / "transcript.jsonl"
+    record = {"type": "assistant", "isSidechain": False, "sessionId": SESSION,
+              "message": {"model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "text", "text": "done"}],
+                          "usage": {"input_tokens": 100000, "cache_creation_input_tokens": 0,
+                                    "cache_read_input_tokens": 0, "output_tokens": 5}}}
+    with transcript.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(record) + "\n")
+    payload = r.payload("Stop", stop_hook_active=False, last_assistant_message="done", background_tasks=[],
+                        session_crons=[])
+    r.case("pass low usage", payload, expect_silent)
+    return r.cases
+
+
+def replay_prompt(ctx, handler, base, matcher):
+    """UserPromptSubmit: a full-answer keyword with lean off passes silently."""
+    r = Replay(ctx, handler, base)
+    r.lean(False)
+    r.case("pass with lean off", r.payload("UserPromptSubmit", prompt="give me the full report"), expect_silent)
+    return r.cases
+
+
+def replay_subagent_start(ctx, handler, base, matcher):
+    """SubagentStart: a type that is not a baseline tier, and a tier with no worker-rules under --root, pass
+    silently (the second also reads the baseline manifest)."""
+    r = Replay(ctx, handler, base)
+    tiers = sorted(sibling("hook_subagent_start").tier_names(ctx.plugin_root / "baseline" / "manifest"))
+
+    def start(agent_type):
+        return r.payload("SubagentStart", agent_id="adoctorstart", agent_type=agent_type)
+
+    r.case("pass a type that is not a tier", start("general-purpose"), expect_silent)
+    if tiers:
+        r.case("pass a tier without worker-rules", start(tiers[0]), expect_silent)
+    return r.cases
+
+
 REPLAY_FN = {"replay-session-start": replay_session_start, "replay-read": replay_read,
-             "replay-handback": replay_handback, "replay-bash": replay_bash, "replay-stop": replay_stop}
+             "replay-handback": replay_handback, "replay-bash": replay_bash, "replay-stop": replay_stop,
+             "replay-context": replay_context, "replay-prompt": replay_prompt,
+             "replay-subagent-start": replay_subagent_start}
 
 
 def replay_checks(ctx, only=None):

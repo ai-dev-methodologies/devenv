@@ -54,6 +54,9 @@ same value that every run writes to the run log as `version`.
   delayed transcript read joins text blocks with a newline. The doctor line `context-guard` also checks the
   per-model `autoCompactWindow` values. The tier definitions say one thing about background work: watch a
   detached command to its end before returning.
+- The doctor replays every registered hook: `replay-context` (Stop), `replay-prompt` (UserPromptSubmit) and
+  `replay-subagent-start` (SubagentStart) join the five earlier replays. `--take` and `--take-all` together are
+  a usage error.
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.

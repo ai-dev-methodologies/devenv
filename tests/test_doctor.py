@@ -25,7 +25,8 @@ SKILL = ROOT / "skills" / "doctor" / "SKILL.md"
 SCOPE = "(proves: script, interpreter, registered command line)"
 LINE = re.compile(r"^DOCTOR (\S+) (PASS|WARN|FAIL|SKIP) (.*)$")
 SUMMARY = re.compile(r"^DOCTOR summary pass=(\d+) warn=(\d+) fail=(\d+) skip=(\d+)$")
-REPLAY_IDS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop")
+REPLAY_IDS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
+              "replay-prompt", "replay-subagent-start")
 LIVE_IDS = ("live-session-start", "live-read", "live-handback", "live-bash", "live-stop")
 
 
@@ -521,6 +522,31 @@ class ReplayTests(DoctorCase):
 
     def test_clean_plugin_replays_pass(self):
         self.assertReplay("PASS")
+
+    def test_one_replay_line_per_registered_hook(self):
+        found = self.replay()
+        self.assertEqual(8, len(doctor.registrations(self.plugin)))
+        self.assertEqual(sorted(REPLAY_IDS), sorted(found))
+
+    def test_new_hook_replays_name_their_cases(self):
+        found = self.replay("replay-context", "replay-prompt", "replay-subagent-start")
+        self.assertIn("pass low usage", found["replay-context"].evidence)
+        self.assertIn("pass with lean off", found["replay-prompt"].evidence)
+        self.assertIn("pass a type that is not a tier", found["replay-subagent-start"].evidence)
+        self.assertIn("pass a tier without worker-rules", found["replay-subagent-start"].evidence)
+
+    def test_a_broken_new_hook_script_fails_its_replay(self):
+        for script, cid in (("hook_context.py", "replay-context"), ("hook_prompt.py", "replay-prompt"),
+                            ("hook_subagent_start.py", "replay-subagent-start")):
+            with self.subTest(script):
+                path = self.plugin / "scripts" / script
+                original = path.read_text(encoding="utf-8")
+                path.write_text("raise SystemExit(1)\n" + original, encoding="utf-8")
+                try:
+                    self.assertReplay("FAIL", cid)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+                self.assertReplay("PASS", cid)
 
     def test_hook_read_blocking_everything_fails(self):
         mutate(self.plugin / "scripts" / "hook_read.py", "    raw = sys.stdin.read()\n",

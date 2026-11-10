@@ -1000,6 +1000,8 @@ def main(argv=None) -> int:
     parser.add_argument("--bundle", default=None, help="bundle folder stand-in (tests)")
     try:
         args = parser.parse_args(argv)
+        if args.take and args.take_all:
+            raise UsageError("--take and --take-all cannot be given together")
         select = selection_arg(args)
     except UsageError as exc:
         print(f"baseline_sync: {exc}", file=sys.stderr)
