@@ -305,7 +305,7 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 | What | Placed at |
 |---|---|
 | Five rules files: subagent model routing, main session scope, parallel-first main role, user input visibility, and handoff when a session must stop for context | `~/.claude/rules/` |
-| Seven agent definitions: one exploration tier, three implementation tiers, two review tiers, and one adjudication tier, each pinning a model family alias and an effort | `~/.claude/agents/` |
+| Seven agent definitions: one exploration tier, three implementation tiers, two review tiers, and one adjudication tier, each pinning a model family alias and an effort (see `baseline/files/agents/`) | `~/.claude/agents/` |
 | Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
 | The user rules file with the handoff additions and `## doctor-settings` | `~/.claude/devenv.local.md` |
 | `CLAUDE.md` lines between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->`. This version has none, so `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |

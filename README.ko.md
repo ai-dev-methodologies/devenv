@@ -316,7 +316,7 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 | 무엇 | 놓는 곳 |
 |---|---|
 | 규칙 파일 5개: 서브에이전트 모델 라우팅·메인 세션 범위·병렬 우선 메인 역할·사용자 입력 표시·컨텍스트 정지 때 핸드오프 | `~/.claude/rules/` |
-| 에이전트 정의 7개: 탐색 1단계·구현 3단계·검토 2단계·판정 1단계. 각각 모델 계열 별칭과 effort를 고정한다 | `~/.claude/agents/` |
+| 에이전트 정의 7개: 탐색 1단계·구현 3단계·검토 2단계·판정 1단계. 각각 모델 계열 별칭과 effort를 고정한다. 정의는 `baseline/files/agents/`에 있다 | `~/.claude/agents/` |
 | 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일 | `~/.claude/devenv.local.md` |
 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이의 `CLAUDE.md` 줄. 이 버전은 줄이 없어 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
