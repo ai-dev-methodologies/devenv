@@ -45,6 +45,17 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook_context.py"]
+          }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [

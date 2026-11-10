@@ -24,6 +24,12 @@ same value that every run writes to the run log as `version`.
 - The doctor line `baseline-drift`, and the user rules file sections `## baseline-skip` and
   `## baseline-replaces`.
 - `baseline-candidates/`: candidates kept for review. No script reads them.
+- The Stop hook `scripts/hook_context.py`, whether lean mode is on or off: from the `warn` level (70% of the
+  context window) it shows the user `context N%` once per 10% step; from the `block` level (94%) it blocks the
+  end of the turn and asks for `/devenv:handoff`, at most `max-blocks` (2) times per session. The levels,
+  `window` and `off` come from `## context-guard` in `~/.claude/devenv.local.md` (user layer only; a project
+  file's section is not applied). The doctor line `context-guard` checks the registration and the values.
+  `rules/context-stop-handoff.md` now names this hook instead of another plugin's.
 
 ## [2026.11.10-5] - 2026-11-10
 

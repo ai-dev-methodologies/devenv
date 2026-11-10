@@ -194,6 +194,46 @@ class RulesLayerTests(DoctorCase):
         self.assertIn("over the cap 120", r.evidence)
 
 
+class ContextGuardCheckTests(DoctorCase):
+    def test_registered_with_default_values_passes(self):
+        r = self.static()["context-guard"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("warn=70 block=94 max-blocks=2 window=automatic", r.evidence)
+
+    def test_values_from_the_user_layer_are_shown(self):
+        self.write(self.claude / "devenv.local.md", "## context-guard\nwarn: 60\nblock: 90\nwindow: 200000\n")
+        r = self.static()["context-guard"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("warn=60 block=90 max-blocks=2 window=200000", r.evidence)
+
+    def test_bad_value_warns(self):
+        self.write(self.claude / "devenv.local.md", "## context-guard\nblock: 99\n")
+        r = self.static()["context-guard"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("block", r.evidence)
+        self.assertIn("using 94", r.evidence)
+
+    def test_off_warns(self):
+        self.write(self.claude / "devenv.local.md", "## context-guard\noff: true\n")
+        r = self.static()["context-guard"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("off: true", r.evidence)
+
+    def test_project_layer_section_warns_as_not_applied(self):
+        self.git_init(self.proj)
+        self.write(self.proj / ".claude" / "devenv.local.md", "## context-guard\noff: true\n")
+        r = self.static()["context-guard"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("not applied", r.evidence)
+
+    def test_missing_registration_fails(self):
+        self.plugin = plugin_copy(self.tmp / "plugin")
+        mutate(self.plugin / "hooks" / "hooks.json", "scripts/hook_context.py", "scripts/hook_contxt.py")
+        r = self.static()["context-guard"]
+        self.assertEqual("FAIL", r.status)
+        self.assertIn("hook_context.py", r.evidence)
+
+
 class RulesIgnoredTests(DoctorCase):
     def test_not_git_skips(self):
         self.write(self.proj / ".claude" / "devenv.local.md", "# p\n")

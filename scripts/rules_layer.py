@@ -17,6 +17,10 @@ value keeps the value from the layer below it (the engine default when no layer 
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
 
+`## context-guard` is read from the user layer only (context_guard): `warn`, `block`, `max-blocks`, `off` and
+`window` lines. It is not an override point, so a project file that holds it gets the outside-override-points
+warning and the section is not applied.
+
 CLI (exit 0 done, 1 write failure or the line was appended but the file is still not ignored, 2 usage):
   rules_layer.py init-project <top> [--append-gitignore]
     Creates <toplevel>/.claude/devenv.local.md as a sample with no live section, never over an existing
@@ -48,6 +52,13 @@ OUTSIDE_WARNING = "WARNING: rules file section outside override points:"
 GITIGNORE_LINE = ".claude/" + NEW_NAME
 IGNORED, NOT_IGNORED, NOT_APPLICABLE = "ignored", "not ignored", "not applicable"
 LIMIT_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
+KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
+# `## context-guard` (user layer only): percentages of the context window and blocks per session. `window`
+# None means the hook works the window out itself. Ranges bound what a written value can do: `block` above 97
+# would leave no room for the handoff before the harness compacts, and `max-blocks` 0 would be `off` in
+# disguise, so `off: true` is the one visible way to turn the stop off.
+CONTEXT_GUARD_DEFAULTS = {"warn": 70, "block": 94, "max-blocks": 2, "off": False, "window": None}
+CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5), "window": (100_000, 2_000_000)}
 EXIT_FAIL, EXIT_USAGE = 1, 2
 
 SAMPLE = """# devenv project rules
@@ -187,6 +198,60 @@ def limits(paths) -> tuple[dict, list[str]]:
                 else:
                     warns.append(f"WARNING: lean-limits {key} in {path}: not a positive integer ({raw!r}); "
                                  f"keeping {values[key]}")
+    return values, warns
+
+
+def section_lines(path, section):
+    """(key, raw value, line) for each `key: value` line (a list marker allowed) outside fences in the
+    `## <section>` sections of a devenv.local.md file. Raises OSError or UnicodeDecodeError."""
+    out = []
+    for title, body in sections(path):
+        if section_id(title, (section,)) is None:
+            continue
+        fenced = False
+        for ln in body:
+            if ln.lstrip().startswith(("```", "~~~")):
+                fenced = not fenced
+                continue
+            m = None if fenced else KEY_LINE.match(ln.strip())
+            if m:
+                out.append((m.group(1), m.group(2), ln))
+    return out
+
+
+def context_guard(path) -> tuple[dict, list[str]]:
+    """Context stop hook values from the user layer file `path` (None, a missing file or the older file name:
+    defaults). User layer only: a project file is in the repository the model edits every day, so a value
+    there could switch the stop off. Each bad value keeps its default and warns; `warn` not below `block`
+    puts both back to their defaults."""
+    values, warns = dict(CONTEXT_GUARD_DEFAULTS), []
+    if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+        return values, warns
+    try:
+        found = section_lines(path, "context-guard")
+    except (OSError, UnicodeDecodeError):
+        return values, [f"WARNING: rules file unreadable: {path}"]
+    for key, raw, _ in found:
+        if key not in CONTEXT_GUARD_DEFAULTS:
+            warns.append(f"WARNING: context-guard unknown key in {path}: {key}")
+        elif key == "off":
+            if raw.lower() in ("true", "false"):
+                values["off"] = raw.lower() == "true"
+            else:
+                warns.append(f"WARNING: context-guard off in {path}: not true or false ({raw!r}); keeping false")
+        else:
+            low, high = CONTEXT_GUARD_RANGES[key]
+            if re.fullmatch(r"[0-9]+", raw) and low <= int(raw) <= high:
+                values[key] = int(raw)
+            else:
+                shown = "automatic" if CONTEXT_GUARD_DEFAULTS[key] is None else CONTEXT_GUARD_DEFAULTS[key]
+                warns.append(f"WARNING: context-guard {key} in {path}: not an integer from {low} to {high} "
+                             f"({raw!r}); using {shown}")
+    if values["warn"] >= values["block"]:
+        warns.append(f"WARNING: context-guard in {path}: warn must be below block ({values['warn']} >= "
+                     f"{values['block']}); using warn {CONTEXT_GUARD_DEFAULTS['warn']} and block "
+                     f"{CONTEXT_GUARD_DEFAULTS['block']}")
+        values["warn"], values["block"] = CONTEXT_GUARD_DEFAULTS["warn"], CONTEXT_GUARD_DEFAULTS["block"]
     return values, warns
 
 

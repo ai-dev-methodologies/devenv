@@ -28,7 +28,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다. devenv가 왜 이렇게 동작하는지는 [docs/article.ko.md](docs/article.ko.md)가 설명한다.
 
 ## devenv란
-devenv는 스킬 7개와 훅 등록 5개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
+devenv는 스킬 7개와 훅 등록 6개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다.
@@ -103,14 +103,14 @@ flowchart TD
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
-| `hooks/hooks.json` | 훅 5개를 `${user_config.python}` 명령으로 등록한다 |
+| `hooks/hooks.json` | 훅 6개를 `${user_config.python}` 명령으로 등록한다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸다. `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
 | `scripts/run_log.py` · `scripts/run_report.py` | 핸드오프 스크립트 실행마다 `runs.jsonl`에 1줄을 쓰고(개발자 모드), 그 기록을 읽기 전용으로 요약한다 |
 | `scripts/devenv_state.py` | lean 모드와 개발자 모드 상태 파일을 쓰는 유일한 도구다 |
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` | 훅이다(「훅이 강제하는 것」 참고) |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
@@ -328,11 +328,11 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 - 사용자 옛 문구: 같은 파일의 `## baseline-replaces` 절에 `- <id>: <옛 줄 원문>`으로 적는다. 그 id의 블록 줄을 쓸 때 옛 줄을 지운다.
 - 백업: 파일을 덮어쓰기 전에 `~/.claude/backups/devenv-baseline/<UTC 시각>/`에 복사한다. 백업이 실패하면 아무것도 쓰지 않는다. 쓰기가 실패하면 그 실행이 바꾼 것을 되돌린다.
 - `rules/main-session-scope.md`는 강한 기본값이다. 설치하면 메인 세션이 파일을 직접 읽고 고치지 않고 서브에이전트에 위임한다. 메인 세션이 직접 일하게 하려면 `## baseline-skip`에 적는다.
-- `rules/context-stop-handoff.md`는 다른 플러그인의 Stop 훅과 함께 쓸 때 동작한다. 그 훅은 컨텍스트 사용량 때문에 턴 종료를 막는다. devenv는 그런 훅을 등록하지 않는다.
+- `rules/context-stop-handoff.md`는 devenv의 Stop 훅이 컨텍스트 사용량 때문에 턴 종료를 막을 때 할 일을 세션에 알린다(「컨텍스트 정지 훅」 참고).
 - 아직 없는 경로: 다음 버전에서 묶음이 뺀 파일은 그대로 남는다. 플러그인을 제거해도 놓인 파일과 블록은 남는다. 직접 지우고, 이전 내용은 백업 폴더에서 찾는다.
 
 ## 훅이 강제하는 것
-훅은 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 그 프로젝트의 위 폴더에서 연 세션은 강제하지 않는다. 예: 홈 폴더, 바깥 저장소.
+훅은 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 컨텍스트 정지 훅만 예외다(「컨텍스트 정지 훅」 참고). `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 그 프로젝트의 위 폴더에서 연 세션은 강제하지 않는다. 예: 홈 폴더, 바깥 저장소.
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
@@ -353,6 +353,48 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 - 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 끄기 명령이나 파일 변경을 만드는 것은 거부하지 않는다.
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
 - 인터프리터가 없으면 모든 훅이 비차단 오류로 끝나고 도구 호출은 진행한다. doctor 재생이 이를 찾는다.
+
+### 컨텍스트 정지 훅
+`hook_context.py`는 lean 모드와 관계없이 Stop에서 실행한다. Claude Code가 세션을 압축하기 전에 핸드오프하게 한다.
+
+| 컨텍스트 사용량 | 훅이 하는 일 |
+|---|---|
+| `warn`(70%) 미만 | 아무것도 하지 않는다 |
+| `warn`부터 `block` 전까지 | 10% 단계마다 사용자에게 `context N%` 1줄을 보여 준다(70·80·90). 막지 않는다 |
+| `block`(94%) 이상 | 턴 종료를 막고 `/devenv:handoff`와 턴 종료를 요구한다. `/compact`는 사용자가 요청할 때만 쓴다. 세션당 `max-blocks`(2)번까지 막는다 |
+
+- 사용량은 전사의 마지막 메인 스레드 사용량 기록에서 읽는다. 입력·캐시 생성·캐시 읽기 토큰의 합을 컨텍스트 창 크기로 나눈다.
+- Stop 입력에는 창 크기가 없다. 창 크기는 다음 순서로 정한다.
+  1. 아래 절의 `window` 값
+  2. 1,000,000토큰: `[1m]` 모델·200,000토큰을 넘은 사용량·5세대 이후 모델
+  3. 그 밖에는 200,000토큰
+- 다음 경우에는 막지 않고 통과시킨다.
+  - Stop 훅 때문에 턴이 이미 이어지는 중일 때(`stop_hook_active`)
+  - 서브에이전트 안에서 멈출 때
+  - 사용자 중단이나 컨텍스트 한계로 끝날 때
+  - 이 세션의 핸드오프 파일을 마지막 차단 뒤나 최근 10분 안에 썼을 때
+- 사용량을 읽을 수 없으면 종료를 막지 않는다. stderr에 `hook_context: context usage unknown` 1줄을 낸다. 예: 전사나 사용량 기록이 없을 때.
+- 기본 묶음의 `rules/context-stop-handoff.md`가 경고와 차단 때 할 일을 세션에 알린다.
+
+기준값은 `~/.claude/devenv.local.md`의 `## context-guard` 절에 적는다.
+
+```
+## context-guard
+warn: 70
+block: 94
+max-blocks: 2
+window: 1000000
+off: false
+```
+
+- `warn`과 `block`은 퍼센트다. `block`은 50~97이고, `warn`은 `block`보다 작아야 한다.
+- `max-blocks`는 1~5, `window`는 100000~2000000토큰이다.
+- 잘못된 값은 경고와 함께 기본값을 쓴다. `/devenv:doctor`는 `context-guard` 줄에 WARN을 낸다.
+- `warn`이 `block`보다 작지 않으면 둘 다 70과 94로 돌아간다.
+- 이 절은 사용자 층에서만 읽는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있다. 거기 적은 값이 정지를 끌 수 있다.
+- 프로젝트 파일의 `## context-guard` 절은 적용하지 않는다. doctor가 이를 경고한다.
+- `off: true`는 훅을 끈다. doctor는 이를 WARN으로 보여 준다.
+- 설계는 oh-my-claudecode의 Stop 훅(context-guard 스크립트)을 참고했다. 코드는 가져오지 않았다.
 
 ## lean 모드 끄기
 lean 모드는 사용자가 `/devenv:lean-off`를 직접 입력해 끈다. 모델은 이 스킬을 부를 수 없다. Read 훅은 상태 파일의 Write·Edit와 상태 도구의 `lean off` 명령을 서브에이전트에서도 거부한다. `/devenv:lean off`는 1줄로 답하고 아무것도 바꾸지 않는다.
@@ -561,6 +603,10 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - `bin/devenv-py`가 POSIX 셸 스크립트라 Windows는 지원하지 않는다.
 - 강제가 컨텍스트를 얼마나 아끼는지는 재지 않았다. 개발자 모드는 강제가 동작한 횟수를 기록하고, 아낀 양은 기록하지 않는다.
 - 릴리스 시험은 `CHANGELOG.md` 맨 위 버전, `plugin.json` 버전, `run_log.VERSION`이 같은지 확인한다. 내용이 바뀌었는데 버전이 그대로인 릴리스는 잡지 못한다.
+- 컨텍스트 정지 훅은 `window`가 없으면 창 크기를 추정한다. 1,000,000토큰은 5세대 모델에서만 쟀다. 창 크기가 다른 모델은 `## context-guard`에 `window:`를 적는다.
+- 전사는 현재 턴보다 늦게 쓰일 수 있다. 그래서 사용률이 요청 하나만큼 늦을 수 있다.
+- `context N%` 알림은 사용자에게만 보인다. 모델은 보지 못한다.
+- 모델은 `~/.claude/devenv.local.md`를 쓸 수 있다. 그래서 거기 적은 `off: true`는 막히지 않는 스위치다. doctor가 이를 보여 준다.
 
 ## 라이선스
 MIT다. [LICENSE](LICENSE)를 본다.
