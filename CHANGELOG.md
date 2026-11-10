@@ -26,6 +26,11 @@ same value that every run writes to the run log as `version`.
 - The SessionStart hook applies the conflict-free part of a new baseline version once the user has consented,
   and names it in one line. With an open conflict it writes nothing and points at `/devenv:setup`.
 - The doctor line `baseline-drift`, and the user rules file section `## baseline-skip`.
+- A placed file the user deletes is reported as `user-removed` and is not placed again until the user takes it.
+  The SessionStart line is also shown to the user and names the files it wrote. Read-only and hard-linked
+  targets are refused. `--apply` on an empty bundle records no consent. `## baseline-skip` accepts `*` items,
+  indented items, `./` and `~/.claude/` prefixes, backticks and trailing comments, and warns about headings and
+  lines it cannot read.
 - `baseline-candidates/`: candidates kept for review. No script reads them.
 
 ## [2026.11.10-5] - 2026-11-10

@@ -80,7 +80,7 @@ ITEM_RE = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])(?:\s|$)")
 RESERVED = ("CLAUDE.md", "handoff-rules.local.md")
 RESERVED_DIRS = ("state", "backups")
 HASH_CHARS = 12
-FILE_KINDS = ("new", "update", "same", "conflict-modified", "conflict-unrecorded", "skipped")
+FILE_KINDS = ("new", "update", "same", "conflict-modified", "conflict-unrecorded", "skipped", "user-removed")
 BOM = b"\xef\xbb\xbf"
 EXIT_REFUSED, EXIT_USAGE = 1, 2
 
@@ -179,7 +179,7 @@ def read_manifest(bundle_dir: Path) -> list:
         if len(parts) != 2:
             raise SyncError(f"bundle manifest line {n}: expected `<source> -> <target>`")
         src_rel, target = safe_rel(parts[0].strip(), "source"), safe_rel(parts[1].strip(), "target")
-        if target in RESERVED or target.split("/")[0] in RESERVED_DIRS:
+        if target.lower() in {r.lower() for r in RESERVED} or target.split("/")[0].lower() in RESERVED_DIRS:
             raise SyncError(f"bundle manifest line {n}: {target} is owned by the engine, not a bundle target")
         if target in seen:
             raise SyncError(f"bundle manifest line {n}: {target} is listed twice")
@@ -256,16 +256,32 @@ class UserLayer:
         self.warnings = []
 
 
+LIST_ITEM_RE = re.compile(r"^\s*[-*+]\s+(.*?)\s*$")
+SKIP_ENTRY_RE = re.compile(r"^(file|line)\s*:\s*(.*)$")
+HEADING_RE = re.compile(r"^(#+)\s*(.*?)\s*$")
+
+
 def section_items(body) -> list:
-    """List item values (`- value`) of a section body, fenced lines left out."""
+    """List item values (`- value`, `* value`, any indent) of a section body, fenced lines left out."""
     items, fenced = [], False
     for ln in body:
         if ln.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
             continue
-        if not fenced and ln.startswith("- "):
-            items.append(ln[2:])
+        m = None if fenced else LIST_ITEM_RE.match(ln)
+        if m:
+            items.append(m.group(1))
     return items
+
+
+def skip_path(value: str) -> str:
+    """The target path a `- file:` value names: a trailing ` # comment`, backticks, `./` and `~/.claude/` go.
+    Raises SyncError when what is left is not a plain relative path."""
+    value = re.sub(r"\s+#.*$", "", value).strip().strip("`").strip()
+    for prefix in ("~/.claude/", "./"):
+        if value.startswith(prefix):
+            value = value[len(prefix):]
+    return safe_rel(value, "baseline-skip path")
 
 
 def read_user_layer(home: Path) -> UserLayer:
@@ -276,15 +292,31 @@ def read_user_layer(home: Path) -> UserLayer:
         return layer
     try:
         found = rl.sections(path)
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise SyncError(f"user rules file unreadable: {path} ({type(exc).__name__})")
+    fenced = False
+    for ln in text.splitlines():
+        if ln.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        m = None if fenced else HEADING_RE.match(ln)
+        if m and m.group(2).lower().startswith("baseline-skip") and (
+                m.group(1) != "##" or rl.section_id(m.group(2), ("baseline-skip",)) is None):
+            layer.warnings.append(f"baseline-skip heading not read (write it as `## baseline-skip`): {ln[:40]!r}")
     for title, body in found:
         if rl.section_id(title, ("baseline-skip",)) is None:
             continue
         for item in section_items(body):
-            kind, sep, value = item.partition(": ")
-            if sep and kind == "file" and value.strip():
-                layer.files.add(value.strip())
+            m = SKIP_ENTRY_RE.match(item)
+            if m and m.group(1) == "file":
+                try:
+                    layer.files.add(skip_path(m.group(2)))
+                except SyncError:
+                    layer.warnings.append(f"baseline-skip path not usable: {item[:40]!r}")
+            elif m:
+                layer.warnings.append(f"baseline-skip `- line:` is no longer read; choose block items with "
+                                      f"/devenv:setup: {item[:40]!r}")
             else:
                 layer.warnings.append(f"baseline-skip line not understood (use `- file: <path>`): {item[:40]!r}")
     return layer
@@ -299,7 +331,9 @@ def read_state(home: Path) -> dict:
         return {}
     except (OSError, ValueError) as exc:
         raise SyncError(f"state file unreadable: {path} ({type(exc).__name__})")
-    if not isinstance(data, dict) or not isinstance(data.get("files", {}), dict):
+    lists = [data.get(key, []) for key in ("selection", "offered")] if isinstance(data, dict) else []
+    if (not isinstance(data, dict) or not isinstance(data.get("files", {}), dict)
+            or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in lists)):
         raise SyncError(f"state file has an unexpected shape: {path}")
     return data
 
@@ -346,7 +380,7 @@ def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, ta
         path = refuse_links(claude, target)
         content = src.read_bytes()
         if not path.exists():
-            kind = "new"
+            kind = "user-removed" if target in recorded else "new"  # deleted after this tool placed it
         else:
             current = path.read_bytes()
             if current == content:
@@ -357,7 +391,8 @@ def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, ta
                 kind = "update"
             else:
                 kind = "conflict-modified"
-        items.append(Item(kind, target, src, content, take=kind.startswith("conflict") and target in take))
+        takeable = kind.startswith("conflict") or kind == "user-removed"
+        items.append(Item(kind, target, src, content, take=takeable and target in take))
     return items
 
 
@@ -453,10 +488,17 @@ def removable(lines, fenced, block, i, item) -> str | None:
         return "not a sentence line"
     if not ITEM_RE.match(lines[i]) and i > 0 and not is_structure(lines[i - 1]) and not fenced[i - 1]:
         return "the line continues an item above it"
+    # The item runs on while the next lines belong to it: a wrapped line, or anything indented deeper than its
+    # first line (nested items, an indented fence or table, a `#` line, a paragraph after a blank line). Removing
+    # the first line would leave those under the item above, so the item is kept.
     nxt = i + k
-    if nxt < len(lines) and not fenced[nxt] and not is_structure(lines[nxt]) and (
-            not ITEM_RE.match(lines[nxt]) or indent(lines[nxt]) > indent(lines[i])):
-        return "the item continues on the next line"  # a wrapped line, or nested items below it
+    while nxt < len(lines) and not lines[nxt].strip():
+        nxt += 1
+    if nxt < len(lines):
+        deeper = indent(lines[nxt]) > indent(lines[i])
+        adjacent = nxt == i + k
+        if deeper or (adjacent and not fenced[nxt] and not is_structure(lines[nxt]) and not ITEM_RE.match(lines[nxt])):
+            return "the item continues on the next line"
     return None
 
 
@@ -474,6 +516,7 @@ class BlockPlan:
         self.hand_edited = False  # the block holds lines this tool did not write; they are overwritten
         self.removals = []  # [(line number, text)] from --drop
         self.drops = []  # [(line number, hash, text)]
+        self.kept = []  # [(line number, text, reason)]: --drop lines that cannot be removed cleanly
 
     @property
     def writes(self) -> bool:
@@ -539,7 +582,8 @@ def plan_block(home: Path, bundle: Bundle, state: dict, chosen: list, drops=(), 
         text = doc.lines[i]
         reason = removable(doc.lines, fenced, block, i, (text,))
         if reason is not None:
-            raise SyncError(f"--drop {spec}: line {number} cannot be removed ({reason})")
+            plan.kept.append((int(number), text, reason))
+            continue
         if apply and not given:
             raise SyncError(f"--drop {spec}: --apply needs N:HASH as the dry-run printed it")
         if given and given != line_hash(text):
@@ -718,6 +762,12 @@ def apply_plan(home: Path, plan: Plan, consent=True, select_given=False) -> Path
     if plan.block.writes:
         writes.append((claude / "CLAUDE.md", plan.block.new_data, None))
     existing = [path for path, _, _ in writes if path.exists()]
+    for path in existing:
+        if not os.access(path, os.W_OK):
+            raise SyncError(f"refusing a read-only file: {shown(path, home)}; nothing written")
+        if path.stat().st_nlink > 1:
+            raise SyncError(f"refusing a file with another hard link: {shown(path, home)} (writing would split the "
+                            f"link); nothing written")
     backup, saved = None, {}
     if existing:
         backup = backup_folder(home)
@@ -787,6 +837,8 @@ def report(plan: Plan, mode: str) -> list:
         lines.append(f"remove-line {n}: {text}")
     for n, digest, text in b.drops:
         lines.append(f"drop-line {n}:{digest} {text}")
+    for n, text, reason in b.kept:
+        lines.append(f"kept-line {n}: {text} ({reason})")
     lines += [f"WARNING: {w}" for w in plan.layer.warnings]
     return lines
 
@@ -830,7 +882,16 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
             write_state(home, new_state)
     parts = []
     if plan.writes:
-        parts.append(f"applied new={plan.count('new')} update={plan.count('update')} block={plan.block.state}")
+        names = [f"{kind}: {', '.join(it.target for it in plan.items if it.kind == kind)}"
+                 for kind in ("new", "update") if plan.count(kind)]
+        if plan.block.writes:
+            names.append(f"CLAUDE.md block {plan.block.state}")
+        parts.append(f"applied new={plan.count('new')} update={plan.count('update')} block={plan.block.state} "
+                     f"({'; '.join(names)})")
+    if plan.count("user-removed"):
+        parts.append(f"{plan.count('user-removed')} file(s) the user removed stay removed")
+    if plan.layer.warnings:
+        parts.append(f"{len(plan.layer.warnings)} baseline-skip warning(s); /devenv:setup shows them")
     if plan.gone:
         parts.append(f"{len(plan.gone)} chosen block item(s) left the bundle: {','.join(plan.gone)}")
     if plan.unseen:
@@ -921,8 +982,10 @@ def main(argv=None) -> int:
             return 0
         with Lock(home):
             plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, apply=True)
-            backup = apply_plan(home, plan, select_given=select is not None)
+            backup = None if plan.bundle.empty else apply_plan(home, plan, select_given=select is not None)
         lines = report(plan, "apply")
+        if plan.bundle.empty:
+            lines.append("the bundle is empty; nothing to consent to, nothing recorded")
         if backup:
             lines.append(f"backup {shown(backup, home)}")
         print("\n".join(lines))

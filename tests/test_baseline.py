@@ -22,9 +22,10 @@ DOCTOR = ROOT / "scripts" / "doctor.py"
 BUNDLE = ROOT / "baseline"
 CANDIDATES = ROOT / "baseline-candidates"
 SID = "00000000-0000-4000-8000-0000000000bb"
-SUMMARY = re.compile(r"^baseline (dry-run|apply) version=(\S+) new=(\d+) update=(\d+) same=(\d+) "
-                     r"conflict-modified=(\d+) conflict-unrecorded=(\d+) skipped=(\d+) block=(\S+) "
-                     r"remove-lines=(\d+) writes=(\d+)$")
+SUMMARY = re.compile(r"^baseline (?P<mode>dry-run|apply) version=(?P<version>\S+) new=(?P<new>\d+) "
+                     r"update=(?P<update>\d+) same=(?P<same>\d+) conflict-modified=(?P<cm>\d+) "
+                     r"conflict-unrecorded=(?P<cu>\d+) skipped=(?P<skipped>\d+) user-removed=(?P<ur>\d+) "
+                     r"block=(?P<block>\S+) remove-lines=(?P<rl>\d+) writes=(?P<writes>\d+)$")
 
 
 def load(path, name):
@@ -123,9 +124,8 @@ class Fixture(unittest.TestCase):
     def summary(self, proc):
         m = SUMMARY.match(proc.stdout.splitlines()[0] if proc.stdout else "")
         self.assertIsNotNone(m, proc.stdout + proc.stderr)
-        keys = ("mode", "version", "new", "update", "same", "conflict-modified", "conflict-unrecorded", "skipped",
-                "block", "remove-lines", "writes")
-        values = dict(zip(keys, m.groups()))
+        names = {"cm": "conflict-modified", "cu": "conflict-unrecorded", "ur": "user-removed", "rl": "remove-lines"}
+        values = {names.get(k, k): v for k, v in m.groupdict().items()}
         return {k: (int(v) if v.isdigit() else v) for k, v in values.items()}
 
     def refused(self, *args):
@@ -228,6 +228,84 @@ class FileSyncTests(Fixture):
         self.assertIn("skipped rules/one.md", proc.stdout)
         self.assertFalse((self.claude / "rules" / "one.md").exists())
 
+    def test_file_the_user_removed_stays_removed_until_taken(self):
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        target = self.claude / "rules" / "one.md"
+        target.unlink()
+        self.one_file(b"v2\n")
+        self.set_version("2030.01.02-1")
+        proc = self.ok("--apply")
+        s = self.summary(proc)
+        self.assertEqual((1, 0, 0), (s["user-removed"], s["new"], s["writes"]))
+        self.assertIn("user-removed rules/one.md", proc.stdout)
+        self.assertFalse(target.exists())
+        s = self.summary(self.ok("--apply", "--take", "rules/one.md"))
+        self.assertEqual(1, s["writes"])
+        self.assertEqual(b"v2\n", target.read_bytes())
+
+    def test_read_only_target_is_refused(self):
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        target = self.claude / "rules" / "one.md"
+        os.chmod(target, 0o444)
+        self.addCleanup(os.chmod, target, 0o644)
+        self.one_file(b"v2\n")
+        proc = self.refused("--apply")
+        self.assertIn("read-only", proc.stderr)
+        self.assertEqual(b"v1\n", target.read_bytes())
+
+    def test_hard_linked_target_is_refused(self):
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        target = self.claude / "rules" / "one.md"
+        os.link(target, self.tmp / "dotfiles-one.md")
+        self.one_file(b"v2\n")
+        proc = self.refused("--apply")
+        self.assertIn("hard link", proc.stderr)
+        self.assertEqual(b"v1\n", (self.tmp / "dotfiles-one.md").read_bytes())
+
+    def test_baseline_skip_accepts_common_spellings(self):
+        spellings = ["- file: rules/one.md", "* file: rules/one.md", "  - file: rules/one.md", "- file: ./rules/one.md",
+                     "- file: ~/.claude/rules/one.md", "- file: `rules/one.md`", "- file: rules/one.md  # mine",
+                     "- file:rules/one.md"]
+        self.one_file(b"bundle\n")
+        for spelling in spellings:
+            with self.subTest(spelling):
+                self.user_layer(f"## baseline-skip\n{spelling}\n")
+                proc = self.ok()
+                self.assertEqual(1, self.summary(proc)["skipped"], proc.stdout)
+                self.assertNotIn("WARNING", proc.stdout)
+
+    def test_baseline_skip_title_variants_and_unknown_lines_warn(self):
+        self.one_file(b"bundle\n")
+        for text in ("## Baseline-Skip\n- file: rules/one.md\n", "### baseline-skip\n- file: rules/one.md\n",
+                     "## baseline-skip\n- line: one\n", "## baseline-skip\n- file: ../outside.md\n"):
+            with self.subTest(text):
+                self.user_layer(text)
+                proc = self.ok()
+                self.assertIn("WARNING: baseline-skip", proc.stdout)
+
+    def test_empty_bundle_apply_records_no_consent(self):
+        proc = self.ok("--apply")
+        self.assertIn("nothing to consent to", proc.stdout)
+        self.assertIsNot(True, (self.state() or {}).get("consent"))
+
+    def test_reserved_targets_ignore_case(self):
+        self.bundle_file("files/one.md", b"x\n")
+        for target in ("Claude.md", "State/x.json", "Backups/x.md", "Handoff-Rules.local.md"):
+            with self.subTest(target):
+                self.set_manifest([("files/one.md", target)])
+                self.refused()
+
+    def test_state_with_a_bad_selection_is_refused(self):
+        self.three_items_bundle = None
+        (self.claude / "state").mkdir()
+        for bad in ({"selection": "a"}, {"offered": 5}, {"selection": [1]}):
+            with self.subTest(bad):
+                (self.claude / "state" / "devenv-baseline.json").write_bytes(json.dumps(bad).encode("utf-8"))
+                self.refused()
+
     def test_symlinked_target_is_refused(self):
         self.one_file(b"bundle\n")
         real = self.tmp / "elsewhere.md"
@@ -271,6 +349,20 @@ class FileSyncTests(Fixture):
         proc = self.refused("--apply")
         self.assertIn("rolled back", proc.stderr)
         self.assertFalse((self.claude / "rules" / "a.md").exists(), "the first write was undone")
+        self.assertIsNone(self.state())
+
+    def test_a_write_that_reads_back_different_is_rolled_back(self):
+        self.one_file(b"v1\n")
+        sync = load(SYNC, "baseline_sync_readback")
+        original = sync.replace_file
+
+        def short_write(path, content, mode_from):
+            original(path, content[:-1], mode_from)
+        sync.replace_file = short_write
+        with self.assertRaises(sync.SyncError) as caught:
+            sync.apply_plan(self.home, sync.make_plan(self.home, self.bundle))
+        self.assertIn("rolled back", str(caught.exception))
+        self.assertFalse((self.claude / "rules" / "one.md").exists())
         self.assertIsNone(self.state())
 
     def test_lock_held_refuses_apply(self):
@@ -531,24 +623,63 @@ class BlockTests(Fixture):
         self.ok("--apply", "--drop", m.group(1))
         self.assertEqual("- keep\n", (self.claude / "CLAUDE.md").read_text(encoding="utf-8"))
 
-    def test_drop_refuses_structure_fenced_wrapped_nested_and_continued_lines(self):
+    def test_drop_keeps_lines_it_cannot_remove_cleanly(self):
         self.three_items()
         cases = {
             "heading": ("# Title\n- keep\n", 1, "not a sentence line"),
             "blank": ("- a\n\n- b\n", 2, "not a sentence line"),
             "table": ("| a | b |\n|---|---|\n", 1, "not a sentence line"),
+            "comment": ("<!-- note -->\n- a\n", 1, "not a sentence line"),
             "rule": ("- a\n---\n", 2, "not a sentence line"),
             "fence": ("```\n- fenced\n```\n", 2, "not a sentence line"),
             "wrapped item": ("- first half\n  second half\n", 1, "the item continues on the next line"),
             "nested items": ("- parent\n  - child\n", 1, "the item continues on the next line"),
             "paragraph middle": ("A paragraph starts\nold line\n", 2, "the line continues an item above it"),
+            # the item's own children, which would move under the item above if it were removed
+            "indented fence": ("- prev rule\n- Clean builds this way:\n  ```bash\n  rm -rf build\n  ```\n- next\n", 2,
+                               "the item continues on the next line"),
+            "paragraph after a blank": ("- Old wording\n\n  Why: details that belong to it.\n- next\n", 1,
+                                        "the item continues on the next line"),
+            "indented table": ("- old rule:\n  | k | v |\n  |---|---|\n", 1, "the item continues on the next line"),
+            "indented hash line": ("- old rule\n  #hashtag continuation\n", 1, "the item continues on the next line"),
         }
         for name, (text, number, reason) in cases.items():
             with self.subTest(name):
                 path = self.claude_md(text)
-                proc = self.refused("--drop", str(number))
-                self.assertIn(reason, proc.stderr)
+                proc = self.ok("--drop", str(number))
+                self.assertIn(f"kept-line {number}: {text.splitlines()[number - 1]} ({reason})", proc.stdout)
+                self.assertEqual(0, self.summary(proc)["remove-lines"])
+                self.assertNotIn("drop-line", proc.stdout)
                 self.assertEqual(text.encode("utf-8"), path.read_bytes())
+
+    def test_drop_removes_an_item_whose_next_lines_are_its_siblings(self):
+        self.claude_md("- a\n- b\n\n- c\n")
+        self.three_items()
+        dry = self.ok("--drop", "2")
+        token = re.search(r"^drop-line (2:[0-9a-f]{12}) - b$", dry.stdout, re.M).group(1)
+        self.ok("--apply", "--drop", token)
+        self.assertEqual("- a\n\n- c\n", (self.claude / "CLAUDE.md").read_text(encoding="utf-8"))
+
+    def test_drop_keeps_a_line_inside_the_block(self):
+        self.claude_md("- mine\n")
+        self.three_items()
+        self.ok("--apply", "--select", "a")
+        lines = (self.claude / "CLAUDE.md").read_text(encoding="utf-8").splitlines()
+        number = lines.index("- Rule a.") + 1
+        proc = self.ok("--drop", str(number))
+        self.assertIn(f"kept-line {number}: - Rule a. (not a sentence line)", proc.stdout)
+
+    def test_auto_apply_never_removes_a_line_the_user_put_back(self):
+        self.claude_md("- old rule\n- keep\n")
+        self.three_items()
+        dry = self.ok("--drop", "1")
+        token = re.search(r"^drop-line (1:[0-9a-f]{12}) ", dry.stdout, re.M).group(1)
+        self.ok("--apply", "--select", "a", "--drop", token)
+        path = self.claude / "CLAUDE.md"
+        path.write_bytes(("- old rule\n" + path.read_text(encoding="utf-8")).encode("utf-8"))
+        self.set_version("2030.01.02-1")
+        HookTests.run_hook(self)
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("- old rule\n- keep\n"))
 
 
 class DeclineTests(Fixture):
@@ -649,6 +780,51 @@ class HookTests(Fixture):
         self.assertIn("not applied", ctx)
         self.assertIn("/devenv:setup", ctx)
 
+    def test_applied_line_reaches_the_user_and_names_the_files(self):
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        self.one_file(b"v2\n")
+        self.set_version("2030.01.02-1")
+        out = self.run_hook()
+        self.assertIn("update: rules/one.md", out["systemMessage"])
+        self.assertEqual(out["systemMessage"], self.context(out))
+
+    def test_same_version_leaves_the_state_file_alone(self):
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        path = self.claude / "state" / "devenv-baseline.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state["applied_at"] = "2000-01-01T00:00:00Z"
+        path.write_bytes(json.dumps(state).encode("utf-8"))
+        before = path.read_bytes()
+        (self.claude / "rules" / "one.md").unlink()
+        self.assertEqual({}, self.run_hook())
+        self.assertEqual(before, path.read_bytes())
+        self.assertFalse((self.claude / "rules" / "one.md").exists())
+
+    def test_skip_warnings_reach_the_notice(self):
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        self.user_layer("## baseline-skip\n- line: gone\n")
+        self.set_version("2030.01.02-1")
+        self.assertIn("baseline-skip warning", self.context(self.run_hook()))
+
+    def test_unexpected_error_in_the_step_is_a_message_not_a_failed_start(self):
+        hook = load(HOOK, "hook_for_generic_error")
+
+        class Broken:
+            class SyncError(Exception):
+                pass
+
+            @staticmethod
+            def auto_apply(home, bundle):
+                raise RuntimeError("boom")
+        hook.load_sibling = lambda name: Broken
+        args = type("Args", (), {"root": None, "home": str(self.home), "bundle": str(self.bundle)})()
+        line, message = hook.baseline_step(args, self.home)
+        self.assertIsNone(line)
+        self.assertIn("baseline step failed (RuntimeError: boom)", message)
+
     def test_replay_root_without_home_skips_the_baseline_step(self):
         self.one_file()
         out = self.run_hook(home=False)
@@ -738,7 +914,8 @@ class SetupSkillTests(unittest.TestCase):
         self.assertEqual(sorted(steps), steps)
         for needle in ("--take <target>", "--items", "--select <ids>", "--select-none", "--drop <N>", "--drop N:HASH",
                        "--apply", "--decline", "## baseline-skip", "Never pick for the user",
-                       "never remove a line the user did not choose", "replaces the whole block"):
+                       "never remove a line the user did not choose", "replaces the whole block",
+                       "also lets the SessionStart hook apply", "withdraws that consent", "user-removed"):
             self.assertIn(needle, flat)
 
     def test_no_personal_traces(self):
@@ -969,12 +1146,12 @@ class ShippedApplyTests(unittest.TestCase):
 
     def test_empty_home_gets_all_files_and_no_claude_md(self):
         m, _ = self.sync("--apply")
-        self.assertEqual(("16", "16", "none"), (m.group(3), m.group(11), m.group(9)))
+        self.assertEqual(("16", "16", "none"), (m["new"], m["writes"], m["block"]))
         for src, target in self.files:
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
         self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "16", "0"), (m.group(3), m.group(5), m.group(11)))
+        self.assertEqual(("0", "16", "0"), (m["new"], m["same"], m["writes"]))
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -985,7 +1162,7 @@ class ShippedApplyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
         m, out = self.sync("--apply")
-        self.assertEqual(("0", "16", "0"), (m.group(3), m.group(7), m.group(11)))
+        self.assertEqual(("0", "16", "0"), (m["new"], m["cu"], m["writes"]))
         for _, target in self.files:
             self.assertIn(f"conflict-unrecorded {target}", out)
             self.assertEqual(f"# {target} 개인 한글 판\n".encode("utf-8"), (self.home / ".claude" / target).read_bytes())
@@ -1006,8 +1183,7 @@ class CandidatesAreNeverReadTests(Fixture):
         hook = HookTests.run_hook(self)
         self.assertEqual({}, hook)
         self.assertEqual("SKIP", DoctorTests.check(self)[0])
-        self.assertEqual(["devenv-baseline.json"], sorted(p.name for p in (self.claude / "state").iterdir()
-                                                          if p.suffix == ".json"))
+        self.assertIsNone(self.state(), "an empty bundle records nothing, consent included")
         self.assertFalse((self.claude / "CLAUDE.md").exists())
 
     def test_no_engine_script_names_the_candidates_folder(self):

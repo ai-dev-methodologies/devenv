@@ -26,8 +26,10 @@ output line unchanged, then the exit code.
 - Exit 1: the line on stderr says why nothing can be written (CLAUDE.md block markers, a symbolic link, the
   bundle). Pass it on and stop; the user fixes it, then runs `/devenv:setup` again.
 - The summary line reads `baseline dry-run version=… new=N update=N same=N conflict-modified=N
-  conflict-unrecorded=N skipped=N block=<state> remove-lines=N writes=N`, followed by one line per file, the
-  `selection` line, and `gone-item` or `new-items` lines when the bundle changed since the last choice.
+  conflict-unrecorded=N skipped=N user-removed=N block=<state> remove-lines=N writes=N`, followed by one line
+  per file, the `selection` line, `gone-item` or `new-items` lines when the bundle changed since the last
+  choice, and `WARNING:` lines for `## baseline-skip` entries it could not read (pass them on).
+- Exit 2 is a usage error in the command line: fix the arguments, do not retry the same line.
 
 ## Step 2: one question per conflict
 
@@ -37,6 +39,9 @@ file alone:
 1. Keep yours (recommended): the file stays as it is. To stop it being reported, the user can add
    `- file: <target>` under `## baseline-skip` in `~/.claude/devenv.local.md`.
 2. Take the baseline: the file is overwritten after a backup. Note `--take <target>` for Step 5.
+
+For each `user-removed <target>` line (a file the user deleted after it was placed), say that it stays
+removed, and ask whether to place it again; yes adds `--take <target>`.
 
 Never pick for the user.
 
@@ -51,7 +56,8 @@ all, or none. Only the chosen ids go into the block, under their section titles.
 Every apply replaces the whole block between `<!-- DEVENV:START … -->` and `<!-- DEVENV:END -->`: lines the
 user edited by hand inside it are overwritten (the backup keeps them, and the dry-run says so with a
 `block-note` line). Say this before the user chooses. Note the choice as `--select <ids>` (comma-separated),
-`--select-all`, or `--select-none` (no block; an existing block is removed).
+`--select-all`, or `--select-none`. A stored choice rebuilds a block the user deleted by hand, so the way to
+remove the block for good is `--select-none`: it removes the block and empties the choice.
 
 ## Step 4: overlapping lines
 
@@ -64,12 +70,16 @@ Then run the dry-run again with the choice and every `--take <target>` and `--dr
 `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py [--select <ids>] [--take <target>]... [--drop <N>]... --py ${user_config.python}`.
 It prints the block lines that change (`block-line + …`, `block-line - …`) and `drop-line N:HASH <text>`
 for each chosen line; show them. Step 5 passes `--drop N:HASH`, so a line that changed in the meantime is
-refused instead of removed. A line that is not a removable sentence line (a heading, a fence, a table line,
-part of a wrapped item) exits 1 with the reason.
+refused instead of removed. A line that cannot be removed cleanly prints `kept-line N: <text> (<reason>)`
+and stays: a heading, fence, table or blank line, a line inside the block, a line that continues an item
+above it, or an item with lines of its own below it (a wrapped line, nested items, an indented fence or
+table, a paragraph after a blank line). Removing such an item would move those lines under the item above.
 
 ## Step 5: apply or decline
 
-Show the exact command, then ask once whether to apply it now.
+Show the exact command, then ask once whether to apply it now. Say that yes also lets the SessionStart hook
+apply later plugin versions by itself (conflict-free files only, and the block rebuilt from the stored
+choice; it never removes a line outside the block), and that `/devenv:setup decline` withdraws that consent.
 
 - Yes: run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --apply [--select <ids>] [--take <target>]... [--drop N:HASH]... --py ${user_config.python}`.
 - No: run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --decline --py ${user_config.python}`.

@@ -21,9 +21,9 @@ Reads one SessionStart input (JSON object) on stdin; `cwd` (else the process fol
    /devenv:setup) one line points at /devenv:setup, unless the user declined this same version. With consent
    and a plugin version other than the one last applied, the conflict-free writes are applied after a backup
    and one line names what changed; when any conflict is open nothing is written and one line points at
-   /devenv:setup. The line joins the additionalContext with ` · `. A refusal (an unusable CLAUDE.md, a
-   symbolic link, a held lock) is one `not applied` line; any other error in this step is a `systemMessage`,
-   and the session start goes on either way.
+   /devenv:setup. The line joins the additionalContext with ` · ` and is also the `systemMessage`, so the user
+   sees it. A refusal (an unusable CLAUDE.md, a symbolic link, a held lock) is one `not applied` line; any
+   other error in this step is a `systemMessage` only, and the session start goes on either way.
 
 The cap is CAP (48 KiB, the design's start budget); no rules layer section sets it. start_verdict() is the
 pure check the doctor shares: total over the cap is FAIL.
@@ -161,6 +161,8 @@ def run(args, data) -> int:
     if parts:
         out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": " · ".join(parts)}
     messages = [f"devenv: session_start event not recorded ({one_line(failed)[:200]})"] if failed else []
+    if baseline is not None:
+        messages.append(baseline)  # the user sees what the baseline step did to their files
     if baseline_error:
         messages.append(baseline_error)
     if messages:
