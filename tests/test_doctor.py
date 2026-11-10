@@ -240,11 +240,12 @@ class ContextGuardCheckTests(DoctorCase):
         self.assertEqual("WARN", r.status)
         self.assertIn("block 97 is lowered", r.evidence)
 
-    def test_unreadable_settings_warn_that_the_compaction_point_is_unknown(self):
+    def test_unreadable_settings_warn_and_say_the_window_point_is_used(self):
         self.write(self.claude / "settings.json", "{not json")
         r = self.static()["context-guard"]
         self.assertEqual("WARN", r.status)
-        self.assertIn("auto-compaction point unknown", r.evidence)
+        self.assertIn("settings.json unreadable", r.evidence)
+        self.assertIn("effective block: 94 on a 1000000-token window, 81 on 200000", r.evidence)
 
     def test_missing_registration_fails(self):
         self.plugin = plugin_copy(self.tmp / "plugin")

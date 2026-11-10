@@ -22,7 +22,8 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
 - `block` (94 by default, lowered by levels() to COMPACT_MARGIN points before Claude Code's auto-compaction:
   window - min(max output, 20000) - 13000, the window narrowed by `autoCompactWindow` from ~/.claude/settings.json
   `modelSettings.<model>` or its top level; 94 on a 1,000,000-token window, 81 on 200,000; `warn` moves 10 points
-  below a lowered block; an unreadable settings file keeps the set levels and warns on stderr) and over:
+  below a lowered block; an unreadable settings file or a value not understood uses the window's own
+  compaction point and warns on stderr) and over:
   `{"decision": "block", "reason": ...}` naming the level used and asking for /devenv:handoff and the end of the
   turn, at most `max-blocks` (2) times per session. No block when a handoff file of this session
   (~/.claude/handoffs/*-session.tmp with `**Session:** <session_id>` in its head) was written in the last
@@ -281,28 +282,49 @@ def auto_compact_window(model, home=None):
                 value = entry.get("autoCompactWindow", value)
     if value is None:
         value = data.get("autoCompactWindow")
-    if value is None or value == "auto":
+    return parse_window(value)
+
+
+SHORT_WINDOW = re.compile(r"(\d+(?:\.\d+)?)\s*([km]?)")
+
+
+def parse_window(value):
+    """(tokens or None, problem or None) for an autoCompactWindow value. Read the way Claude Code 2.1.321 words
+    it ("It must be 'auto', or between 100k and 1M (e.g. 500k, 200000, or 200 as shorthand)"): an integer, an
+    integral float, or a string with `k` or `m`, or a bare number up to 1000 meaning thousands. `auto` or no value
+    is no override. Its settings schema takes integers only and drops anything else, so reading a string here
+    can only move the block earlier, never later."""
+    if value is None or (isinstance(value, str) and value.strip().lower() == "auto"):
         return None, None
+    tokens = None
+    if isinstance(value, bool):
+        tokens = None
+    elif isinstance(value, (int, float)):
+        tokens = value * 1000 if value <= 1000 else value
+    elif isinstance(value, str):
+        m = SHORT_WINDOW.fullmatch(value.strip().lower())
+        if m:
+            number, unit = float(m.group(1)), m.group(2)
+            tokens = number * {"k": 1000, "m": 1_000_000, "": 1000 if number <= 1000 else 1}[unit]
     low, high = AUTO_COMPACT_RANGE
-    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
-        return value, None
+    if tokens is not None and float(tokens).is_integer() and low <= tokens <= high:
+        return int(tokens), None
     return None, f"autoCompactWindow {str(value)[:20]!r} not understood"
 
 
 def levels(settings, window, model, home=None):
-    """(warn, block, compaction percent or None, problem or None). The block is the set level, lowered to
-    COMPACT_MARGIN points before Claude Code's auto-compaction; warn moves 10 points below a lowered block when it
-    would reach it. When the compaction point cannot be worked out, the set levels stay."""
+    """(warn, block, compaction percent, problem or None). The block is the set level, lowered to COMPACT_MARGIN
+    points before Claude Code's auto-compaction; warn moves 10 points below a lowered block when it would reach
+    it. When the settings file cannot be read or its value is not understood (the problem), the window's own
+    compaction point is used, fail-safe: the block never moves past that point."""
     warn, block = settings["warn"], settings["block"]
     override, problem = auto_compact_window(model, home)
-    if problem:
-        return warn, block, None, problem
     compact_window = min(window, override) if override else window
     compact = (compact_window - COMPACT_OUTPUT - COMPACT_RESERVE) * 100 / window
     block = max(1, min(block, int(compact) - COMPACT_MARGIN))
     if warn >= block:
         warn = max(1, block - 10)
-    return warn, block, compact, None
+    return warn, block, compact, problem
 
 
 def percent(tokens, window):
@@ -383,10 +405,8 @@ def block_reason(pct, window, block, count, limit, configured, compact):
     level = f"block level {block}%"
     if block < configured:
         level += f", set to {configured}% and lowered to stay before auto-compaction at about {int(compact)}%"
-    elif compact is not None:
-        level += f"; auto-compaction at about {int(compact)}%"
     else:
-        level += "; auto-compaction point unknown"
+        level += f"; auto-compaction at about {int(compact)}%"
     return (f"[devenv] Context is at {pct}% of a {window}-token window ({level}). Run "
             f"/devenv:handoff now (the /handoff link command is the same skill) and end the turn. Run /compact "
             f"only when the user asks for it. Do not stop running subagents or runners: list them in the "
@@ -418,7 +438,7 @@ def decide(data, root):
     window = window_for(model, largest, settings["window"])
     warn_level, block, compact, problem = levels(settings, window, model)
     if problem:
-        warn(f"auto-compaction point unknown ({problem}); using the set levels")
+        warn(f"{problem}; the block stays before the window's own auto-compaction point")
     pct = percent(tokens, window)
     folder, key = state_dir(root), session_key(data)
     state = load_state(folder, key)

@@ -304,8 +304,10 @@ class CompactionPointTests(ContextCase):
         path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
 
     def tokens(self, n, model):
+        """One stop at `n` tokens, in a session of its own so earlier blocks do not count."""
         self.write_transcript(usage_record(n, model))
-        return self.run_hook()
+        self.calls = getattr(self, "calls", 0) + 1
+        return self.run_hook(self.payload(session_id=f"compaction-{self.calls}"))
 
     def test_standard_window_blocks_before_compaction(self):
         haiku = "claude-haiku-4-5"
@@ -340,11 +342,42 @@ class CompactionPointTests(ContextCase):
         self.assert_silent(*self.tokens(440_000, BIG))  # 44% of the model's own window, under warn
         self.assert_blocked(*self.tokens(940_000, BIG))
 
-    def test_unreadable_settings_fall_back_to_the_set_level(self):
-        self.settings("{not json")
-        proc, out = self.tokens(162_000, "claude-haiku-4-5")
-        self.assert_notice(proc, out, 81)
-        self.assertIn("auto-compaction point unknown", proc.stderr)
+    def test_unreadable_settings_keep_the_block_before_the_window_compaction(self):
+        for raw in ("", "{bad", "{not json"):
+            with self.subTest(raw=raw):
+                self.settings(raw)
+                proc, out = self.tokens(168_000, "claude-haiku-4-5")  # 84%: just past compaction at 83.5%
+                self.assert_blocked(proc, out)
+                self.assertIn("block level 81%", out["reason"])
+                self.assertIn("settings.json unreadable", proc.stderr)
+
+    def test_value_shapes(self):
+        cases = [  # (value, model, tokens, expect block, level in the reason)
+            (250000.0, BIG, 200_000, True, "block level 19%"),
+            ("200000", BIG, 170_000, True, "block level 14%"),
+            ("500k", BIG, 440_000, True, "block level 44%"),
+            ("1m", BIG, 940_000, True, "block level 94%"),
+            (200, BIG, 140_000, True, "block level 14%"),
+            ("auto", BIG, 930_000, False, None),
+            (50000, "claude-haiku-4-5", 168_000, True, "block level 81%"),
+            ("2m", BIG, 950_000, True, "block level 94%"),
+            ("lots", "claude-haiku-4-5", 162_000, True, "block level 81%"),
+            (True, "claude-haiku-4-5", 162_000, True, "block level 81%"),
+        ]
+        for value, model, tokens, blocked, level in cases:
+            with self.subTest(value=value, model=model):
+                self.settings({"autoCompactWindow": value})
+                proc, out = self.tokens(tokens, model)
+                if blocked:
+                    self.assert_blocked(proc, out)
+                    self.assertIn(level, out["reason"])
+                else:
+                    self.assertFalse(out and out.get("decision") == "block", out)
+
+    def test_values_not_understood_are_said_on_stderr(self):
+        self.settings({"autoCompactWindow": "lots"})
+        proc, _ = self.tokens(100_000, "claude-haiku-4-5")
+        self.assertIn("autoCompactWindow 'lots' not understood", proc.stderr)
 
     def test_a_block_above_the_compaction_point_is_lowered_and_said(self):
         self.user_rules("## context-guard\nblock: 97\n")

@@ -46,6 +46,9 @@ same value that every run writes to the run log as `version`.
   `~/.claude/settings.json`), whichever is lower, so 81% on a 200,000-token window. Provider-prefixed model ids
   and opus and sonnet from 4.6 on get their 1,000,000-token window. A handoff after a block lets later stops
   pass only until usage rises 5 points. A context-guard key given twice warns.
+- When `settings.json` cannot be read or its `autoCompactWindow` is not understood, the context stop hook keeps
+  the block before the window's own compaction point (fail-safe) instead of the set level. It reads `auto`,
+  integers, integral floats and the shorthands `500k`, `1m` and `200`.
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.

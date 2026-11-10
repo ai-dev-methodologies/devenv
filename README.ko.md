@@ -423,7 +423,8 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 - 모델 id의 공급자 접두와 꼬리(`us.anthropic.…-v1:0`·`@…`·날짜)는 먼저 뗀다.
 - 차단은 Claude Code 자동 압축보다 앞선다. Claude Code는 창 크기에서 33,000토큰(`min(최대 출력, 20000) + 13000`)을 뺀 지점에서 압축한다. 훅은 설정한 `block`과 그 지점보다 2만큼 앞선 값 가운데 낮은 쪽에서 막는다. 1,000,000토큰 창은 94%, 200,000토큰 창은 81%다.
 - `~/.claude/settings.json`의 `autoCompactWindow`(`modelSettings.<모델>.autoCompactWindow`, 없으면 최상위 값)가 압축 지점을 앞당긴다. 차단이 낮아지면 `warn`은 그보다 10 아래로 내린다. 차단 문구는 적용한 수준과 압축 지점을 적는다.
-- `settings.json`을 읽을 수 없으면 설정한 수준을 쓰고 `/devenv:doctor`가 경고한다.
+- 값은 `auto`, 정수, `500k`·`1m`·`200`(천 단위) 같은 단축 표기를 읽는다.
+- `settings.json`을 읽을 수 없거나 값을 알아듣지 못하면 설정한 수준으로 돌아가지 않는다. 덮어쓰기 없는 창의 압축 지점을 쓴다(200,000토큰 창 81%, 1,000,000토큰 창 94%). stderr에 1줄을 내고 `/devenv:doctor`가 경고한다.
 - 다음 경우에는 막지 않고 통과시킨다.
   - Stop 훅 때문에 턴이 이미 이어지는 중일 때(`stop_hook_active`)
   - 서브에이전트 안에서 멈출 때

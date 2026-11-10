@@ -568,9 +568,8 @@ def check_context_guard(ctx):
     effective = []
     for size in windows:
         _, block, _, problem = hook.levels(values, size, "", home=ctx.home)
-        if problem:
-            problems.append(f"auto-compaction point unknown ({problem}); the hook uses the set levels")
-            break
+        if problem and not any(problem in x for x in problems):
+            problems.append(f"{problem}; the hook stays before each window's own auto-compaction point")
         effective.append((size, block))
     if effective and values["block"] > effective[0][1]:
         problems.append(f"block {values['block']} is lowered to {effective[0][1]} to stay before auto-compaction "
