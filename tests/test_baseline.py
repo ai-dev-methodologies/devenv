@@ -975,7 +975,8 @@ class SetupSkillTests(unittest.TestCase):
         for needle in ("--take <target>", "--items", "--select <ids>", "--select-none", "--drop <N>", "--drop N:HASH",
                        "--apply", "--decline", "## baseline-skip", "Never pick for the user",
                        "never remove a line the user did not choose", "replaces the whole block",
-                       "also lets the SessionStart hook apply", "withdraws that consent", "user-removed"):
+                       "also lets the SessionStart hook apply", "withdraws that consent", "user-removed",
+                       "skip Steps 2 to 5 and go to Step 6", "Step 6 runs even when"):
             self.assertIn(needle, flat)
 
     def test_no_personal_traces(self):

@@ -462,6 +462,15 @@ class GuardSettingsTests(HookReadCase):
         self.assertAllowed(self.edit("improve_root: .improve", "improve_root: .work"))
         self.assertAllowed(self.bash("printf '## paths\\nartifacts_root: scratch\\n' >> ~/.claude/devenv.local.md"))
 
+    def test_cross_critic_section_and_its_script_stay_allowed(self):
+        self.layer.write_text("## context-guard\nblock: 94\n", encoding="utf-8")
+        self.assertAllowed(self.write("## context-guard\nblock: 94\n\n## cross-critic\nprovider: claude\n"
+                                      "model: opus\neffort: high\n"))
+        for cmd in ("devenv-py /p/scripts/cross_critic.py set --provider none --py /usr/bin/python3",
+                    "devenv-py /p/scripts/cross_critic.py set --provider " + "co" + "dex --model m --effort high "
+                    "--fallback-model none --py /usr/bin/python3"):
+            self.assertAllowed(self.bash(cmd))
+
     def test_project_layer_file_is_not_guarded(self):
         self.assertAllowed(self.payload("write", file_path=str(self.proj / ".claude" / "devenv.local.md"),
                                         content="## context-guard\noff: true\n"))

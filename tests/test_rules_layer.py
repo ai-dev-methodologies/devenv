@@ -348,6 +348,12 @@ class PathsTests(Case):
                                   "ledger": ("l.tsv", "project"), "notes": ("n", "user"),
                                   "backlog": ("docs/backlog.tsv", "project")})
 
+    def test_other_sections_do_not_add_path_keys(self):
+        proj = self.put(self.repo / NEW, "## cross-critic\nprovider: claude\nmodel: opus\n\n## paths\nledger: l.tsv\n")
+        values, warns = self.rl.paths([None, proj])
+        self.assertEqual(warns, [])
+        self.assertEqual({"improve_root", "artifacts_root", "ledger"}, set(values))
+
     def test_a_key_does_not_follow_another_key(self):
         proj = self.put(self.repo / NEW, "## paths\nimprove_root: work\n")
         values, _ = self.rl.paths([None, proj])

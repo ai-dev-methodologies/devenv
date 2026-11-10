@@ -14,6 +14,9 @@ conflict, every block item and every overlapping line, and writes only after the
 yes is the consent: afterwards the SessionStart hook applies conflict-free changes of a new plugin version by
 itself, rebuilds the block from the stored choice, and names what changed in one line.
 
+Steps 1 to 5 review and apply the baseline; Step 6 asks which cross critic to use. Step 6 runs even when
+Steps 1 to 5 end early.
+
 With the argument `decline`, run only
 `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --decline --py ${user_config.python}`, pass its line
 on, and stop. Any other argument: say that `decline` is the only one and run nothing.
@@ -24,7 +27,8 @@ Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --py ${user_config
 output line unchanged, then the exit code.
 
 - Exit 1: the line on stderr says why nothing can be written (CLAUDE.md block markers, a symbolic link, the
-  bundle). Pass it on and stop; the user fixes it, then runs `/devenv:setup` again.
+  bundle). Pass it on, skip Steps 2 to 5 and go to Step 6; the user fixes it, then runs `/devenv:setup`
+  again for the baseline.
 - The summary line reads `baseline dry-run version=… new=N update=N same=N conflict-modified=N
   conflict-unrecorded=N skipped=N user-removed=N kept-user-file=N block=<state> remove-lines=N writes=N`,
   followed by one line
