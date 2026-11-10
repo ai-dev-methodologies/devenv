@@ -455,6 +455,13 @@ class GuardSettingsTests(HookReadCase):
         sub["agent_id"] = "a123"
         self.assertDenied(sub)
 
+    def test_paths_section_stays_editable(self):
+        self.layer.write_text("## context-guard\nblock: 94\n", encoding="utf-8")
+        self.assertAllowed(self.write("## context-guard\nblock: 94\n\n## paths\nimprove_root: .improve\n"))
+        self.layer.write_text("## context-guard\nblock: 94\n\n## paths\nimprove_root: .improve\n", encoding="utf-8")
+        self.assertAllowed(self.edit("improve_root: .improve", "improve_root: .work"))
+        self.assertAllowed(self.bash("printf '## paths\\nartifacts_root: scratch\\n' >> ~/.claude/devenv.local.md"))
+
     def test_project_layer_file_is_not_guarded(self):
         self.assertAllowed(self.payload("write", file_path=str(self.proj / ".claude" / "devenv.local.md"),
                                         content="## context-guard\noff: true\n"))
