@@ -1173,6 +1173,51 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertIn(fields.get("model"), ALIASES)
                 self.assertIn(fields.get("effort"), EFFORTS)
 
+    def agent_bodies(self):
+        for src, target in self.bundle.files:
+            if target.startswith("agents/"):
+                text = src.read_text(encoding="utf-8")
+                yield Path(target).stem, frontmatter_fields(text), text.split("\n---\n", 1)[1]
+
+    def test_agent_definitions_leave_out_the_instruction_files_and_carry_worker_rules(self):
+        common = ("This agent does not load CLAUDE.md or the user's rules files. The dispatch prompt carries the "
+                  "project facts it needs; if a needed fact is missing, say so in the return instead of guessing.")
+        for name, fields, body in self.agent_bodies():
+            with self.subTest(agent=name):
+                self.assertEqual("true", fields.get("omitClaudeMd"))
+                self.assertIn("\n## Worker rules\n", body)
+                section = body.split("\n## Worker rules\n", 1)[1].split("\n## ", 1)[0].strip().splitlines()
+                self.assertLessEqual(len(section), 25)
+                self.assertGreaterEqual(len([ln for ln in section if ln.startswith("- ")]), 2)
+                self.assertIn(common, " ".join(section))
+
+    def test_agent_bodies_point_at_nothing_the_agent_cannot_read(self):
+        for name, _, body in self.agent_bodies():
+            with self.subTest(agent=name):
+                self.assertNotIn("~/.claude", body)
+                self.assertNotIn("rules/", body)
+                self.assertEqual([], [m for m in re.findall(r"[\w.-]+\.md\b", body) if m != "CLAUDE.md"])
+
+    def test_worker_rules_match_the_role(self):
+        bodies = {name: body for name, _, body in self.agent_bodies()}
+        for name in ("executor" + "-med", "executor" + "-high", "executor" + "-max"):
+            for needle in ("Tests first", "Touch only what the order needs", "Smallest thing that works",
+                           "Never simplify away", "only when the order asks", "before the first edit",
+                           "`git stash`", "`PATH`", "literals", "detached with a log file", "`pwd`"):
+                self.assertIn(needle, bodies[name], (name, needle))
+        for name in ("reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max"):
+            for needle in ("A green gate is a claim", "fails alone", "\"done\" is a claim", "UNVERIFIED", "literals"):
+                self.assertIn(needle, bodies[name], (name, needle))
+        for needle in ("UNVERIFIED", "secret", "Read only"):
+            self.assertIn(needle, bodies["explorer" + "-low"], needle)
+
+    def test_routing_and_scope_rules_say_the_order_carries_the_facts(self):
+        line = ("Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task "
+                "needs (paths, decisions, formats, prohibitions).")
+        for target in ("rules/subagent-model-routing.md", "rules/main-session-scope.md"):
+            src = dict((t, s) for s, t in self.bundle.files)[target]
+            self.assertIn(line, " ".join(src.read_text(encoding="utf-8").split()), target)
+
     def test_references_in_the_shipped_bundle_resolve(self):
         targets = {t for _, t in self.bundle.files}
         commands = {Path(t).stem for t in targets if t.startswith("commands/")}

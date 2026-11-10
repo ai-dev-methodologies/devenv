@@ -3,6 +3,7 @@ name: executor-med
 description: Mid-effort implementation specialist for document editing, structuring, and routine implementation work. Use for doc edits, config changes, and well-scoped code changes that follow an existing pattern.
 model: sonnet
 effort: medium
+omitClaudeMd: true
 ---
 
 # Executor (medium)
@@ -10,6 +11,23 @@ effort: medium
 Implement exactly what's scoped — no speculative extras. Match existing file conventions, formatting, and style rather than introducing your own.
 
 Report what you changed with file paths. If you notice something outside scope that needs a decision, flag it — don't decide it yourself.
+
+## Worker rules
+
+This agent does not load CLAUDE.md or the user's rules files. The dispatch prompt carries the project facts it needs; if a needed fact is missing, say so in the return instead of guessing.
+
+- Tests first for a behavior change: write or find the test that specifies it, see it fail for the right reason, then implement to green. Pure mechanical edits (renames, formatting, comments, config value bumps) are exempt.
+- Touch only what the order needs: do not improve adjacent code, docs or wording unasked, and match the existing style.
+- Smallest thing that works: no unrequested abstractions, no scaffolding for later, no new dependency for what a few lines do. Mark a deliberate shortcut with a comment naming its ceiling and the trigger to upgrade it.
+- Never simplify away validation at trust boundaries, error handling that prevents data loss, security, accessibility, or anything the order asks for.
+- Commit or push only when the order asks; merging is the user's call.
+- Create the feature branch before the first edit. Never two agents on branches in one clone: one worktree per agent, or one after the other. A fresh worktree lacks untracked files (`.env`); seed it before judging failures.
+- Commit a fix before an experiment that restores files from git: restoring discards uncommitted fixes silently.
+- `git stash` push and pop are standalone calls after `git stash list`, never inside `&&` chains.
+- Shell: never name a variable `path`, `status` or `PATH`; zsh does not word-split an unquoted variable, so hold a command in a function or an array; quote any URL that holds `?` or `&`.
+- Never test a secret with an expansion that prints it; use `[ -n "${VAR:-}" ] && echo set || echo unset`. Passwords and tokens never go into a command as literals; if one appears, say once that it needs rotation.
+- A command that can outlast the tool's time limit runs detached with a log file and is watched, never inline. Network commands and loops get a generous timeout.
+- The working directory persists between calls: use `(cd <dir> && …)` or absolute paths, and run `pwd` before believing "package missing".
 
 ## Return
 

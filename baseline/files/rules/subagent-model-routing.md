@@ -24,6 +24,7 @@ Model names in agent definitions and rules are family aliases (haiku, sonnet, op
    - **Check after each return**: for every return, compare the name tokens with the actual model and effort in the transcript. Record a mismatch as a structural issue and close its cause before the next dispatch. How to check:
      - Read `model` in `subagents/agent-*.meta.json`, and `effort` and `message.model` in the assistant records of the matching `.jsonl`.
      - The `model` in `meta.json` is the requested value; decide the actual value from the `.jsonl`. For a record with no `effort` key (haiku), write "effort undeterminable".
+   - **Orders carry the facts.** Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task needs (paths, decisions, formats, prohibitions).
    - **Delegate only to types whose definition fixes the effort.** Whether a call's `effort` applies to an unnamed spawn has not been measured; if you passed one, confirm the actual value with the check after the return.
 
 ## Enforcement

@@ -13,6 +13,9 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- The seven tier agent definitions of the baseline set `omitClaudeMd: true`, so those subagents load no CLAUDE.md
+  and no user rules files, and carry a `## Worker rules` section with the rules their role needs. The routing
+  and main-session-scope rules say that an order states every project fact the task needs.
 - `/devenv:setup` and `scripts/baseline_sync.py` place the baseline bundle under `~/.claude` after the user's
   consent: five rules files, seven agent definitions, three link commands, and the user rules file. A dry-run
   comes first. A file the user changed, or one that existed without a record, is a conflict and is overwritten
