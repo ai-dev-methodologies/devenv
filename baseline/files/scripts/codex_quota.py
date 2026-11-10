@@ -6,11 +6,18 @@ Usage:
     python3 codex_quota.py --json               print the response (result) as JSON with accountId, email, token, accessToken and refreshToken masked.
     python3 codex_quota.py --save <path>        save the response to a file with the same keys masked.
 
+Masked keys (any depth, in --json and --save): accountId, email, token, accessToken, refreshToken. Every other
+value is kept as the tool sent it, planType and credits.balance included.
+
 Exit codes:
     0  every window has usedPercent < 100 and no limit-reached mark (calls are possible).
     2  any window has usedPercent >= 100, ordinaryUsageAllowed == false, or
        rateLimitReachedType is set (no quota left).
-    2  codex missing, not logged in, no response (20 s), parse failure. The reason is one stderr line (fail-closed).
+    2  codex missing, not logged in, no response (20 s), parse failure, an unexpected response shape or any
+       other error. The reason is one stderr line (fail-closed).
+
+The resetsAt column shows the epoch value and the time in the system's local time zone with its UTC offset
+(`2026-01-02 15:33 +0900`).
 
 How it works: start `codex app-server` (stdio JSON-RPC, one JSON per line) as a child process and send
 `initialize` -> `initialized` -> `account/rateLimits/read` once.
@@ -34,12 +41,10 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 TIMEOUT_SEC = 20
-# Fixed time zone for the resetsAt column (KST, UTC+9). Change it here for another zone.
-KST = timezone(timedelta(hours=9))
 MASK_KEYS = {"accountId", "email", "token", "accessToken", "refreshToken"}
 
 
@@ -151,11 +156,9 @@ def _buckets(result):
     raise QuotaError("no rateLimits in the response")
 
 
-def _kst(epoch):
-    if epoch is None:
-        return "-"
+def _local(epoch):
     seconds = epoch / 1000 if epoch > 1e12 else epoch
-    return datetime.fromtimestamp(seconds, KST).strftime("%Y-%m-%d %H:%M KST")
+    return datetime.fromtimestamp(seconds, timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M %z")
 
 
 def _window_rows(result):
@@ -168,12 +171,15 @@ def _window_rows(result):
             used = window.get("usedPercent")
             if not isinstance(used, (int, float)):
                 raise QuotaError("usedPercent has the wrong type")
+            resets = window.get("resetsAt")
+            if resets is not None and (isinstance(resets, bool) or not isinstance(resets, (int, float))):
+                raise QuotaError("resetsAt has the wrong type")
             rows.append({
                 "bucket": bucket,
                 "slot": slot,
                 "used": used,
                 "mins": window.get("windowDurationMins"),
-                "resets": window.get("resetsAt"),
+                "resets": resets,
                 "reached": snap.get("rateLimitReachedType"),
             })
     if not rows:
@@ -186,7 +192,7 @@ def render_table(rows):
     body = [
         (r["bucket"], r["slot"], f"{r['used']:g}",
          "-" if r["mins"] is None else str(r["mins"]),
-         f"{r['resets']} ({_kst(r['resets'])})" if r["resets"] is not None else "-")
+         f"{r['resets']} ({_local(r['resets'])})" if r["resets"] is not None else "-")
         for r in rows
     ]
     widths = [max(len(str(line[i])) for line in [header] + body) for i in range(len(header))]
@@ -212,6 +218,30 @@ def decide(result, rows):
     return 0
 
 
+def _run(args):
+    result = fetch_rate_limits()
+    if not isinstance(result, dict):
+        raise QuotaError("result has the wrong type")
+    rows = _window_rows(result)
+    code = decide(result, rows)
+    if args.json:
+        out = json.dumps(mask(result), ensure_ascii=False, indent=2)
+    else:
+        out = render_table(rows) + f"\nexit={code} ({'calls possible' if code == 0 else 'no quota left'})"
+    if args.save:
+        path = Path(args.save)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump({"exitCode": code, "result": mask(result)}, handle,
+                          ensure_ascii=False, indent=2)
+                handle.write("\n")
+        except OSError as exc:
+            raise QuotaError(f"cannot save to {path}: {exc.strerror}")
+    print(out)
+    return code
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -220,27 +250,13 @@ def main():
     parser.add_argument("--save", metavar="PATH", help="save the response to a file with accountId, email and token keys masked")
     args = parser.parse_args()
     try:
-        result = fetch_rate_limits()
-        if not isinstance(result, dict):
-            raise QuotaError("result has the wrong type")
-        rows = _window_rows(result)
+        return _run(args)
     except QuotaError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    code = decide(result, rows)
-    if args.save:
-        path = Path(args.save)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8", newline="\n") as handle:
-            json.dump({"exitCode": code, "result": mask(result)}, handle,
-                      ensure_ascii=False, indent=2)
-            handle.write("\n")
-    if args.json:
-        print(json.dumps(mask(result), ensure_ascii=False, indent=2))
-    else:
-        print(render_table(rows))
-        print(f"exit={code} ({'calls possible' if code == 0 else 'no quota left'})")
-    return code
+    except Exception as exc:  # fail-closed: an unexpected error is exit 2, never a traceback with exit 1
+        print(f"ERROR: unexpected {type(exc).__name__}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

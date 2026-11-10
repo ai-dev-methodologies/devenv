@@ -3,7 +3,7 @@ name: setup
 description: Review the devenv baseline (shared files for ~/.claude and the CLAUDE.md block items to choose from) and apply it after the user's consent, asking about each conflict, each block item and each overlapping line first. Only the user can run it, by typing /devenv:setup.
 argument-hint: "[decline]"
 disable-model-invocation: true
-allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py *)
+allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *)
 ---
 
 # Setup
@@ -91,6 +91,34 @@ choice; it never removes a line outside the block), and that `/devenv:setup decl
 
 Show every output line unchanged and the exit code. The `backup <folder>` line names where the files that
 were overwritten were copied first; restoring one is copying it back.
+
+## Step 6: cross critic
+
+Run this step after Step 5, whatever the answer there was. A cross critic is a second reviewer from another
+tool or model. Whether a project calls it is that project's `external-critic` override point; which one runs,
+with which model and effort, is the user's choice, kept in `## cross-critic` of `~/.claude/devenv.local.md`.
+
+1. Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py detect --py ${user_config.python}`. It prints
+   `codex=found` or `codex=missing` from a PATH lookup; Codex itself is not run.
+2. Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py get --py ${user_config.python}`. A `provider=…`
+   line is the stored choice: show it and ask whether to keep it (recommended) or change it. On
+   `unset: ask the user` or `invalid: <reason>; ask the user` (exit 3), say the reason and go to 3.
+3. Ask the question below. With `codex=missing`, leave option 1 out and say that the Codex CLI was not found.
+
+```text
+Cross critic: a second reviewer from another tool or model that reviews plans next to the critic lane.
+Which one should run when a project turns it on?
+1. Codex, only when `codex=found`: the Codex model and reasoning effort, and the Claude model and effort to use instead when its quota check exits 2 (or none).
+2. A Claude model: the model alias and the effort (low, medium, high, xhigh or max).
+3. None: no cross critic.
+The engine picks no model and no effort; the user names them.
+```
+
+4. Save the answer and show the line it prints:
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py set --provider <codex|claude|none> [--model <name> --effort <effort>] [--fallback-model <name|none> [--fallback-effort <effort>]] --py ${user_config.python}`.
+   `--model` and `--effort` go with `codex` and `claude`; `--fallback-model` (and `--fallback-effort` unless it
+   is `none`) go with `codex` only. Exit 2 names the value that was refused: ask again for that value alone.
+   Never pick for the user: a model or effort the user did not name is asked for, never filled in.
 
 ## What the script guarantees
 

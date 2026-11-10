@@ -18,3 +18,4 @@ files/commands/handoff.md -> commands/handoff.md
 files/commands/resume-handoff.md -> commands/resume-handoff.md
 files/commands/lean.md -> commands/lean.md
 files/devenv.local.md -> devenv.local.md
+files/scripts/codex_quota.py -> scripts/codex_quota.py

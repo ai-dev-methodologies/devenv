@@ -3,6 +3,7 @@ name: cycle
 description: Run the default work cycle on a task - one planner run, one critic lane, a revision with no re-review, execution, then one adversarial verify pass that fixes only H findings. Roles map to agent type, model and effort; rules layers may override. User-invoked only.
 argument-hint: "<task>"
 disable-model-invocation: true
+allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *)
 ---
 
 # Default Work Cycle
@@ -73,6 +74,38 @@ Executor:
 
 The return gate hook limits the length of returns only while lean mode is on, and never checks their
 format; these rules cover both in every project.
+
+## External critic
+
+When the project layer's `external-critic` section turns an external critic on, the CRITIC step adds one cross
+critic lane next to the critic lane. Which tool, model and effort it uses is the user's choice in the user
+layer; the engine never picks them.
+
+1. Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py get --py ${user_config.python}`.
+2. `unset: ask the user` or `invalid: <reason>; ask the user` (exit 3) means this is the first call or the
+   stored choice is broken. Before the CRITIC step, ask once, with the question below. Leave option 1 out when
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py detect --py ${user_config.python}` prints `codex=missing`.
+   Save the answer with
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py set --provider <codex|claude|none> [--model <name> --effort <effort>] [--fallback-model <name|none> [--fallback-effort <effort>]] --py ${user_config.python}`
+   and go on with the line it prints. A model or effort the user did not name is asked for, never filled in.
+3. `provider=none`: no cross critic lane; say so in one line.
+4. `provider=claude model=<M> effort=<E>`: one more critic lane on that model and effort, with the critic's
+   order, finding format and return rules.
+5. `provider=codex …`: right before the call, run
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py check --py ${user_config.python}`. Only when it exits 0,
+   call Codex with the model and effort of the line, through the command the project's `external-critic`
+   section names. When it exits anything else, do not call it and do not retry: run the lane on
+   `fallback-model` and `fallback-effort` instead, or no cross critic lane with `fallback-model=none`, and say
+   which in one line with the check's reason.
+
+```text
+Cross critic: a second reviewer from another tool or model that reviews plans next to the critic lane.
+Which one should run when a project turns it on?
+1. Codex, only when `codex=found`: the Codex model and reasoning effort, and the Claude model and effort to use instead when its quota check exits 2 (or none).
+2. A Claude model: the model alias and the effort (low, medium, high, xhigh or max).
+3. None: no cross critic.
+The engine picks no model and no effort; the user names them.
+```
 
 ## Override points
 

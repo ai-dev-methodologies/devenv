@@ -958,11 +958,12 @@ class SetupSkillTests(unittest.TestCase):
         cls.test_docs, cls.traces = test_docs, test_skills.TRACES
         cls.text = (ROOT / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8")
 
-    def test_user_only_with_the_sync_script_only(self):
+    def test_user_only_with_the_sync_and_cross_critic_scripts_only(self):
         fields = self.test_docs.frontmatter(self.text)
         self.assertEqual("setup", fields["name"])
         self.assertEqual("true", fields["disable-model-invocation"])
-        self.assertEqual(["Bash(" + self.test_docs.SCRIPT_PREFIX + "baseline_sync.py *)"],
+        self.assertEqual(["Bash(" + self.test_docs.SCRIPT_PREFIX + "baseline_sync.py *)",
+                          "Bash(" + self.test_docs.SCRIPT_PREFIX + "cross_critic.py *)"],
                          self.test_docs.allowed_rules(fields["allowed-tools"]))
 
     def test_dry_run_first_then_questions_then_apply_or_decline(self):
@@ -1006,7 +1007,7 @@ PERSONAL_SHAPES = [
 # One reference line per file may name the other plugin suite (where the rule says which hook it reacts to).
 SUITE_REFERENCE = ("suite name", {"files/rules/context-stop-handoff.md"})
 HANGUL = re.compile("[가-힣]")
-TARGET_ROOTS = ("rules/", "agents/", "commands/")
+TARGET_ROOTS = ("rules/", "agents/", "commands/", "scripts/")
 SECTIONS = ["Hard constraints (check every proposed approach against these BEFORE proposing it)", "Operating rules",
             "Git hygiene", "Environment preflight", "Coding guidelines (coding tasks only)", "Delegation",
             "Self-learning", "Lessons: Shell", "Lessons: Git", "Lessons: Evidence", "Lessons: Scope"]
@@ -1098,7 +1099,7 @@ class ShippedBundleTests(unittest.TestCase):
     def test_shipped_bundle_parses_with_the_plugin_version(self):
         self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"],
                          self.bundle.version)
-        self.assertEqual(16, len(self.bundle.files))
+        self.assertEqual(17, len(self.bundle.files))
 
     def test_every_source_exists_and_targets_stay_in_the_allowed_places(self):
         for src, target in self.bundle.files:
@@ -1212,12 +1213,12 @@ class ShippedApplyTests(unittest.TestCase):
 
     def test_empty_home_gets_all_files_and_no_claude_md(self):
         m, _ = self.sync("--apply")
-        self.assertEqual(("16", "16", "none"), (m["new"], m["writes"], m["block"]))
+        self.assertEqual(("17", "17", "none"), (m["new"], m["writes"], m["block"]))
         for src, target in self.files:
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
         self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "15", "1", "0"), (m["new"], m["same"], m["kuf"], m["writes"]))
+        self.assertEqual(("0", "16", "1", "0"), (m["new"], m["same"], m["kuf"], m["writes"]))
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -1228,7 +1229,7 @@ class ShippedApplyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
         m, out = self.sync("--apply")
-        self.assertEqual(("0", "15", "1", "0"), (m["new"], m["cu"], m["kuf"], m["writes"]))
+        self.assertEqual(("0", "16", "1", "0"), (m["new"], m["cu"], m["kuf"], m["writes"]))
         self.assertIn("kept-user-file devenv.local.md", out)
         for _, target in self.files:
             if target != "devenv.local.md":

@@ -108,6 +108,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
 | `scripts/doctor.py` | Static checks, a replay of every registered hook, and live hook firing |
 | `scripts/baseline_sync.py` | Classifies and writes the baseline files and the `CLAUDE.md` block, with a lock, backups, and roll-back |
+| `scripts/cross_critic.py` | Reads and saves your cross critic choice, and runs the bundled quota check (see "Cross Critic") |
 | `baseline/` · `baseline-candidates/` | The baseline bundle (`manifest`, `files/`, and the `CLAUDE.md` block items), and candidates kept for review that nothing reads |
 | `tests/` · `docs/field-map.md` | Tests that pin the behavior above, and a record of where each field of the old handoff format went |
 
@@ -308,6 +309,7 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 | Seven agent definitions: one exploration tier, three implementation tiers, two review tiers, and one adjudication tier, each pinning a model family alias and an effort (see `baseline/files/agents/`) | `~/.claude/agents/` |
 | Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
 | The user rules file with the handoff additions and `## doctor-settings`, placed only when missing | `~/.claude/devenv.local.md` |
+| The quota check script for the Codex CLI, `codex_quota.py`, used by the cross critic (see "Cross Critic") | `~/.claude/scripts/` |
 | A block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` holding only the items you choose in `/devenv:setup`, grouped under their section titles (52 items in 11 sections). With none chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
 
 - First apply: `/devenv:setup` shows a dry-run, asks about each conflict, lets you choose the block items, asks about each line that overlaps a chosen item, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
@@ -321,6 +323,20 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 - `rules/main-session-scope.md` is a strong default: with it installed, the main session delegates file reads and edits to subagents instead of doing them itself. Skip it with `## baseline-skip` to let the main session work directly.
 - `rules/context-stop-handoff.md` tells the session what to do when devenv's own Stop hook blocks the end of a turn for context usage (see "Context Stop Hook").
 - Not yet covered: a file that leaves the bundle in a later version, and the placed files and block after the plugin is uninstalled, stay where they are. Remove them by hand; the backup folder holds the earlier contents.
+
+### Cross Critic
+A cross critic is a second reviewer from another tool or model that reviews plans next to the critic lane of `/devenv:cycle`. Whether a project calls it is that project's `external-critic` override point (off by default). Which one runs is your choice, asked once and kept in `## cross-critic` of `~/.claude/devenv.local.md` (user layer only).
+
+- When you are asked: in `/devenv:setup` Step 6, and the first time a cycle calls the cross critic while no valid choice is stored. devenv picks no model and no effort; you name them.
+- The choices:
+  - `provider: codex`: the Codex model and effort, plus the Claude `fallback-model` and `fallback-effort` used when the quota check fails, or `fallback-model: none` for no lane then.
+  - `provider: claude`: a model alias and an effort (`low`, `medium`, `high`, `xhigh` or `max`).
+  - `provider: none`: no cross critic.
+- `scripts/cross_critic.py get` prints one line: `provider=…` (exit 0), or `unset: ask the user` or `invalid: <reason>; ask the user` (exit 3). `set` checks the values, writes the section, and leaves every other line of the file as it was. `detect` prints `codex=found` or `codex=missing` from a PATH lookup. `check` runs the quota check script.
+- The quota check script (`~/.claude/scripts/codex_quota.py`) starts `codex app-server` once and sends only `initialize`, `initialized` and `account/rateLimits/read`. No model turn is sent, so no tokens are used.
+- Exit codes: 0 means every window is under 100% with no limit mark, so a call is possible. 2 means anything else: no quota left, Codex missing, not logged in, no response in 20 s, or a response it cannot read (fail-closed, one reason line on stderr). Call Codex only on exit 0, and never retry.
+- Masking: `--json` output and the `--save <path>` file mask `accountId`, `email`, `token`, `accessToken` and `refreshToken` at any depth. `planType`, `credits.balance` and every other value stay as Codex sent them. Reset times show the system's local time zone with its UTC offset.
+- Limits: the methods the script reads are not documented by Codex, so a Codex CLI update can break the check. It then exits 2 and the cross critic falls back. devenv never calls Codex itself; the project names that command.
 
 ## What the Hooks Enforce
 The hooks act only in a project or session where lean mode is on; the context stop hook is the exception (see "Context Stop Hook"). Turn it on with `/devenv:lean` (this project and every folder inside it, in every session) or `/devenv:lean session` (this session only). `/devenv:lean status` reports the state without turning it on. A session opened in a folder above that project, such as a home folder or an outer repository, is not enforced.
