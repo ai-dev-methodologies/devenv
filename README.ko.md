@@ -28,7 +28,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다. devenv가 왜 이렇게 동작하는지는 [docs/article.ko.md](docs/article.ko.md)가 설명한다.
 
 ## devenv란
-devenv는 스킬 7개와 훅 등록 6개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
+devenv는 스킬 7개와 훅 등록 7개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다.
@@ -103,14 +103,14 @@ flowchart TD
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
-| `hooks/hooks.json` | 훅 6개를 `${user_config.python}` 명령으로 등록한다 |
+| `hooks/hooks.json` | 훅 7개를 `${user_config.python}` 명령으로 등록한다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸다. `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
 | `scripts/run_log.py` · `scripts/run_report.py` | 핸드오프 스크립트 실행마다 `runs.jsonl`에 1줄을 쓰고(개발자 모드), 그 기록을 읽기 전용으로 요약한다 |
 | `scripts/devenv_state.py` | lean 모드와 개발자 모드 상태 파일을 쓰는 유일한 도구다 |
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」 참고) |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」·「전체 응답 키워드」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
@@ -340,6 +340,7 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 | `hook_bash.py` | PostToolUse(Bash) | 16 KiB 또는 200줄을 넘는 출력을 앞 40줄과 전체 출력 파일 경로로 바꾼다 |
 | `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 30줄을 넘는 서브에이전트 반환을 한 번 돌려보내 줄이게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
+| `hook_prompt.py` | UserPromptSubmit | 사용자 메시지에 전체 응답 키워드가 있거나 질문이면 그 턴의 줄 수 제한을 푸는 안내를 넣는다(「전체 응답 키워드」 참고) |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
 - 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다.
@@ -388,13 +389,37 @@ off: false
 ```
 
 - `warn`과 `block`은 퍼센트다. `block`은 50~97이고, `warn`은 `block`보다 작아야 한다.
-- `max-blocks`는 1~5, `window`는 100000~2000000토큰이다.
+- `max-blocks`는 1~5이고, `window`는 100,000~2,000,000토큰이다.
 - 잘못된 값은 경고와 함께 기본값을 쓴다. `/devenv:doctor`는 `context-guard` 줄에 WARN을 낸다.
 - `warn`이 `block`보다 작지 않으면 둘 다 70과 94로 돌아간다.
 - 이 절은 사용자 층에서만 읽는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있다. 거기 적은 값이 정지를 끌 수 있다.
 - 프로젝트 파일의 `## context-guard` 절은 적용하지 않는다. doctor가 이를 경고한다.
 - `off: true`는 훅을 끈다. doctor는 이를 WARN으로 보여 준다.
 - 설계는 oh-my-claudecode의 Stop 훅(context-guard 스크립트)을 참고했다. 코드는 가져오지 않았다.
+
+### 전체 응답 키워드
+lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시지를 읽는다. 다음 중 하나를 찾으면 그 턴에 안내를 넣는다.
+
+| 찾은 것 | 그 턴의 안내 |
+|---|---|
+| 전체 응답 키워드 | 줄 수 제한이 없다. 남은 작업 전체 표와 함께 전체로 답한다 |
+| 질문 | 답에 줄 수 제한이 없다. 진행을 물으면 남은 작업 전체 표로 답한다 |
+
+- 기본 키워드는 영어 3개와 한국어 4개다.
+  - 영어: `full report`·`full answer`·`status table`
+  - 한국어: `전체 보고`·`전체 응답`·`자세히`·`진행 표`
+- 대소문자는 가리지 않는다. 영어 키워드는 낱말 경계가 맞아야 한다. 한국어 키워드는 띄어쓰기가 달라도 맞는다.
+- `in full`은 넣지 않았다. "paid in full" 같은 문장에도 걸리기 때문이다.
+- 키워드를 더하려면 `~/.claude/devenv.local.md`의 `## lean-full-keywords` 절에 `- <키워드>` 줄을 적는다.
+- 같은 절에 `defaults: off` 줄을 적으면 기본 키워드를 뺀다. 그러면 적은 목록이 기본 목록을 대신한다.
+- 이 절은 사용자 층에서만 읽는다.
+- 질문은 다음 중 하나에 해당하는 메시지다.
+  - `?`로 끝난다.
+  - 영어 낱말 `progress`·`status`·`remaining`·`what's left`·`what is left` 중 하나가 있다.
+  - 한국어 낱말 `진행`·`상태`·`남은`·`어디까지`·`얼마나` 중 하나가 있다.
+- 한국어 낱말 바로 뒤에 `해`·`하`·`시`·`합`이 오면 질문으로 치지 않는다. 예: `진행해`.
+- 사용자가 붙여 넣은 글(`<pasted_content>` 줄 사이)은 읽지 않는다.
+- 낱말 목록은 `scripts/hook_prompt.py` 한 곳에만 둔다.
 
 ## lean 모드 끄기
 lean 모드는 사용자가 `/devenv:lean-off`를 직접 입력해 끈다. 모델은 이 스킬을 부를 수 없다. Read 훅은 상태 파일의 Write·Edit와 상태 도구의 `lean off` 명령을 서브에이전트에서도 거부한다. `/devenv:lean off`는 1줄로 답하고 아무것도 바꾸지 않는다.
@@ -606,6 +631,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 컨텍스트 정지 훅은 `window`가 없으면 창 크기를 추정한다. 1,000,000토큰은 5세대 모델에서만 쟀다. 창 크기가 다른 모델은 `## context-guard`에 `window:`를 적는다.
 - 전사는 현재 턴보다 늦게 쓰일 수 있다. 그래서 사용률이 요청 하나만큼 늦을 수 있다.
 - `context N%` 알림은 사용자에게만 보인다. 모델은 보지 못한다.
+- 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - 모델은 `~/.claude/devenv.local.md`를 쓸 수 있다. 그래서 거기 적은 `off: true`는 막히지 않는 스위치다. doctor가 이를 보여 준다.
 
 ## 라이선스

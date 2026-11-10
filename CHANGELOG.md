@@ -30,6 +30,11 @@ same value that every run writes to the run log as `version`.
   `window` and `off` come from `## context-guard` in `~/.claude/devenv.local.md` (user layer only; a project
   file's section is not applied). The doctor line `context-guard` checks the registration and the values.
   `rules/context-stop-handoff.md` now names this hook instead of another plugin's.
+- The UserPromptSubmit hook `scripts/hook_prompt.py`, while lean mode is on: a full-answer keyword in the user's
+  message (`full report`, `full answer`, `status table`, four Korean ones, and `- <keyword>` lines of
+  `## lean-full-keywords` in the user layer) adds a note that lifts the line cap for the turn and asks for the
+  full table of remaining work; a question (a final `?`, or a word for progress, status or remaining work)
+  adds a note that the answer has no line cap. `/devenv:lean` rule 1 describes both notes.
 
 ## [2026.11.10-5] - 2026-11-10
 

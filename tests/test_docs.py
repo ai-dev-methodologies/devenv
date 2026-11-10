@@ -1352,6 +1352,7 @@ LEGACY_INPUT_LINES = {
     "scripts/check_handoff.py": ("LABELS = (", "NONE_WORDS = (", "LEGACY_UNRELATED, LEGACY_REFLECTED = ",
                                  "DEP_RE = re.compile(", 'startswith(("- none", '),
     "scripts/handoff_state.py": ("CONTINUE_WORD = ",),
+    "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = ("),
 }
 
 

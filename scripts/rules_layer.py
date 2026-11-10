@@ -17,9 +17,10 @@ value keeps the value from the layer below it (the engine default when no layer 
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
 
-`## context-guard` is read from the user layer only (context_guard): `warn`, `block`, `max-blocks`, `off` and
-`window` lines. It is not an override point, so a project file that holds it gets the outside-override-points
-warning and the section is not applied.
+`## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines) and
+`## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) are read from the user
+layer only. They are not override points, so a project file that holds them gets the
+outside-override-points warning and the section is not applied.
 
 CLI (exit 0 done, 1 write failure or the line was appended but the file is still not ignored, 2 usage):
   rules_layer.py init-project <top> [--append-gitignore]
@@ -59,6 +60,7 @@ KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
 # disguise, so `off: true` is the one visible way to turn the stop off.
 CONTEXT_GUARD_DEFAULTS = {"warn": 70, "block": 94, "max-blocks": 2, "off": False, "window": None}
 CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5), "window": (100_000, 2_000_000)}
+KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
 EXIT_FAIL, EXIT_USAGE = 1, 2
 
 SAMPLE = """# devenv project rules
@@ -253,6 +255,48 @@ def context_guard(path) -> tuple[dict, list[str]]:
                      f"{CONTEXT_GUARD_DEFAULTS['block']}")
         values["warn"], values["block"] = CONTEXT_GUARD_DEFAULTS["warn"], CONTEXT_GUARD_DEFAULTS["block"]
     return values, warns
+
+
+def lean_full_keywords(path) -> tuple[list[str], bool, list[str]]:
+    """(added keywords, keep the engine defaults, warnings) from `## lean-full-keywords` in the user layer file
+    `path` (None, a missing file or the older file name: nothing added, defaults kept). `- <keyword>` list
+    lines add a keyword (KEYWORD_CHARS characters, quotes and backticks around it dropped); `defaults: off`
+    drops the engine defaults so the list replaces them. Any other non-blank line warns."""
+    added, keep, warns = [], True, []
+    if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+        return added, keep, warns
+    try:
+        found = sections(path)
+    except (OSError, UnicodeDecodeError):
+        return added, keep, [f"WARNING: rules file unreadable: {path}"]
+    for title, body in found:
+        if section_id(title, ("lean-full-keywords",)) is None:
+            continue
+        fenced = False
+        for ln in body:
+            text = ln.strip()
+            if text.startswith(("```", "~~~")):
+                fenced = not fenced
+                continue
+            if fenced or not text:
+                continue
+            m = re.fullmatch(r"defaults\s*:\s*(\S+)", text)
+            if m and m.group(1).lower() in ("on", "off"):
+                keep = m.group(1).lower() == "on"
+            elif m:
+                warns.append(f"WARNING: lean-full-keywords defaults in {path}: not on or off ({m.group(1)!r})")
+            elif text[:2] in ("- ", "* "):
+                word = text[2:].strip().strip("`\"'").strip()
+                low, high = KEYWORD_CHARS
+                if low <= len(word) <= high:
+                    added.append(word)
+                else:
+                    warns.append(f"WARNING: lean-full-keywords in {path}: keyword not {low} to {high} "
+                                 f"characters ({word!r})")
+            else:
+                warns.append(f"WARNING: lean-full-keywords line in {path} is not `- <keyword>` or "
+                             f"`defaults: on|off`: {text[:40]!r}")
+    return added, keep, warns
 
 
 # --- git -----------------------------------------------------------------------------------------------

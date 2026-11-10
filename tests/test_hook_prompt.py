@@ -1,0 +1,261 @@
+"""Tests for scripts/hook_prompt.py (UserPromptSubmit while lean mode is on: full-answer keywords and questions)
+and the `## lean-full-keywords` section reader in scripts/rules_layer.py.
+
+Every run uses a temporary HOME (user rules layer) and a temporary state folder (`--root`), so the real
+~/.claude is never read or written. Lean mode is turned on for the exact folder the input names as `cwd`.
+"""
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+SCRIPT = SCRIPTS / "hook_prompt.py"
+FIXTURE = ROOT / "tests" / "fixtures" / "hooks" / "prompt_submit.json"
+FULL = "[devenv lean] The user asked for a full answer"
+QUESTION = "[devenv lean] The user asked a question"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test_prompt", SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+rules_layer = load("rules_layer")
+devenv_state = load("devenv_state")
+
+
+class PromptCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        self.root = self.tmp / "state"
+        self.proj = self.tmp / "proj"
+        self.proj.mkdir()
+
+    def lean_on(self, session=None):
+        devenv_state.lean_set(True, str(self.proj), session_id=session, root=self.root)
+
+    def payload(self, prompt, **changes):
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        data["cwd"] = str(self.proj)
+        data["prompt"] = prompt
+        data.update(changes)
+        return data
+
+    def user_rules(self, text):
+        (self.home / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def run_hook(self, payload):
+        stdin = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root)], input=stdin,
+                              capture_output=True, text=True, encoding="utf-8", env=env, cwd=str(self.tmp),
+                              timeout=60)
+        out = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return proc, out
+
+    def context(self, prompt, **changes):
+        """(additionalContext or None, stderr) for one prompt; asserts the output shape."""
+        proc, out = self.run_hook(self.payload(prompt, **changes))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        if out is None:
+            return None, proc.stderr
+        spec = out["hookSpecificOutput"]
+        self.assertEqual(spec["hookEventName"], "UserPromptSubmit")
+        self.assertNotIn("decision", out)
+        return spec["additionalContext"], proc.stderr
+
+    def assert_full(self, prompt):
+        text, _ = self.context(prompt)
+        self.assertIsNotNone(text, prompt)
+        self.assertTrue(text.startswith(FULL), text)
+        self.assertIn("table of remaining work", text)
+
+    def assert_question(self, prompt):
+        text, _ = self.context(prompt)
+        self.assertIsNotNone(text, prompt)
+        self.assertTrue(text.startswith(QUESTION), text)
+
+    def assert_nothing(self, prompt):
+        text, err = self.context(prompt)
+        self.assertIsNone(text, prompt)
+        self.assertEqual(err, "")
+
+
+class LeanOffTests(PromptCase):
+    def test_lean_off_prints_nothing_even_for_a_keyword_or_question(self):
+        for prompt in ("full report please", "where are we?", "전체 보고"):
+            with self.subTest(prompt=prompt):
+                self.assert_nothing(prompt)
+
+    def test_session_scope_covers_that_session_only(self):
+        self.lean_on(session="00000000-0000-4000-8000-0000000000a1")
+        self.assert_full("full report")
+        text, _ = self.context("full report", session_id="00000000-0000-4000-8000-0000000000a2")
+        self.assertIsNone(text)
+
+
+class KeywordTests(PromptCase):
+    def setUp(self):
+        super().setUp()
+        self.lean_on()
+
+    def test_english_keywords(self):
+        for prompt in ("Give me the full report now", "full answer, please", "send the status table"):
+            with self.subTest(prompt=prompt):
+                self.assert_full(prompt)
+
+    def test_korean_keywords_with_or_without_the_space(self):
+        for prompt in ("전체 보고 부탁해", "전체보고 해줘",
+                       "전체 응답으로", "자세히 알려줘",
+                       "진행 표 보여줘"):
+            with self.subTest(prompt=prompt):
+                self.assert_full(prompt)
+
+    def test_case_is_ignored(self):
+        self.assert_full("FULL Answer please")
+        self.assert_full("Status Table")
+
+    def test_keyword_needs_word_edges(self):
+        self.assert_nothing("rename fullreport.py to report.py")
+
+    def test_keyword_wins_over_the_question(self):
+        self.assert_full("can I get the full report?")
+
+    def test_pasted_content_is_not_read(self):
+        prompt = ('check this\n<pasted_content id="p1">\nfull report status remaining?\n'
+                  '</pasted_content id="p1">\nthen fix it')
+        self.assert_nothing(prompt)
+
+    def test_section_adds_keywords(self):
+        self.user_rules("## lean-full-keywords\n- deep dive\n- `다 보여줘`\n")
+        self.assert_full("Let's do a Deep Dive")
+        self.assert_full("다 보여줘")
+        self.assert_full("full report")  # the defaults stay
+
+    def test_section_can_replace_the_defaults(self):
+        self.user_rules("## lean-full-keywords\ndefaults: off\n- deep dive\n")
+        self.assert_nothing("full report")
+        self.assert_full("deep dive")
+
+    def test_bad_section_line_warns_and_the_rest_works(self):
+        self.user_rules("## lean-full-keywords\n- x\nnot a list line\n- deep dive\n")
+        text, err = self.context("deep dive")
+        self.assertTrue(text.startswith(FULL), text)
+        self.assertIn("lean-full-keywords", err)
+        self.assertEqual(len(err.strip().splitlines()), 2, err)
+
+
+class QuestionTests(PromptCase):
+    def setUp(self):
+        super().setUp()
+        self.lean_on()
+
+    def test_question_mark(self):
+        for prompt in ("is the build green?", "is it done ?  ", "끝났어？"):
+            with self.subTest(prompt=prompt):
+                self.assert_question(prompt)
+
+    def test_english_words(self):
+        for prompt in ("tell me the status", "what's left", "what’s left", "What is left now",
+                       "remaining work list", "show progress"):
+            with self.subTest(prompt=prompt):
+                self.assert_question(prompt)
+
+    def test_korean_words(self):
+        for prompt in ("어디까지 했어", "진행 상황 알려줘",
+                       "얼마나 남았어", "남은 작업",
+                       "상태 알려줘"):
+            with self.subTest(prompt=prompt):
+                self.assert_question(prompt)
+
+    def test_question_text_asks_for_the_table_on_progress(self):
+        text, _ = self.context("status")
+        self.assertIn("answer has no line cap", text)
+        self.assertIn("table of remaining work", text)
+
+    def test_plain_instructions_print_nothing(self):
+        for prompt in ("run the tests", "update the statuses", "진행해", "진행 해줘",
+                       "진행하자", "commit it."):
+            with self.subTest(prompt=prompt):
+                self.assert_nothing(prompt)
+
+
+class ErrorTests(PromptCase):
+    def test_unreadable_lean_state_passes_with_a_warning(self):
+        self.root.mkdir()
+        (self.root / "lean-mode.json").write_text("{broken", encoding="utf-8")
+        text, err = self.context("full report")
+        self.assertIsNone(text)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("lean state unreadable", err)
+
+    def test_bad_input_is_a_non_blocking_error(self):
+        self.lean_on()
+        no_prompt = self.payload("x")
+        del no_prompt["prompt"]
+        for stdin in ("{broken", "[1]", json.dumps(no_prompt)):
+            with self.subTest(stdin=stdin[:20]):
+                proc, out = self.run_hook(stdin)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIsNone(out)
+                self.assertEqual(len(proc.stderr.strip().splitlines()), 1, proc.stderr)
+                self.assertTrue(proc.stderr.startswith("hook_prompt: "), proc.stderr)
+
+    def test_internal_error_exits_1_with_one_line(self):
+        hook = load("hook_prompt")
+        out, err = io.StringIO(), io.StringIO()
+        stdin = io.StringIO(json.dumps(self.payload("full report")))
+        with mock.patch.object(hook, "decide", side_effect=RuntimeError("boom")), \
+                mock.patch.object(sys, "stdin", stdin), redirect_stdout(out), redirect_stderr(err):
+            code = hook.main(["--root", str(self.root)])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue().strip(), "hook_prompt: internal error (RuntimeError: boom); prompt passed")
+
+
+class SectionReaderTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "devenv.local.md"
+
+    def read(self, text):
+        self.path.write_text(text, encoding="utf-8")
+        return rules_layer.lean_full_keywords(self.path)
+
+    def test_no_file_keeps_the_defaults(self):
+        self.assertEqual(rules_layer.lean_full_keywords(None), ([], True, []))
+
+    def test_list_lines_defaults_line_and_fences(self):
+        added, keep, warns = self.read("## lean-full-keywords\n- deep dive\n* `all of it`\n```\n- fenced\n```\n"
+                                       "defaults: OFF\n")
+        self.assertEqual((added, keep, warns), (["deep dive", "all of it"], False, []))
+
+    def test_bad_lines_warn(self):
+        added, keep, warns = self.read("## lean-full-keywords\n- x\ndefaults: maybe\nfree text\n- " + "y" * 41 + "\n")
+        self.assertEqual((added, keep), ([], True))
+        self.assertEqual(len(warns), 4, warns)
+
+    def test_older_file_name_is_not_read(self):
+        legacy = self.path.with_name("handoff-rules.local.md")
+        legacy.write_text("## lean-full-keywords\n- deep dive\n", encoding="utf-8")
+        self.assertEqual(rules_layer.lean_full_keywords(legacy), ([], True, []))
+
+
+if __name__ == "__main__":
+    unittest.main()

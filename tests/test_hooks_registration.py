@@ -45,6 +45,7 @@ EXPECTED = sorted([
     ("PostToolUse", "Bash", [f"{PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", f"{PLUGIN_DATA}/bash-out"]),
     ("SubagentStop", None, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "stop"]),
     ("Stop", None, [f"{PLUGIN_ROOT}/scripts/hook_context.py"]),
+    ("UserPromptSubmit", None, [f"{PLUGIN_ROOT}/scripts/hook_prompt.py"]),
 ], key=repr)
 
 
@@ -112,6 +113,8 @@ class RegistrationRunTests(unittest.TestCase):
         if event == "SessionStart":
             return {"session_id": "registration-test", "cwd": str(self.proj), "hook_event_name": event,
                     "source": "startup"}
+        if event == "UserPromptSubmit":
+            return self.fixture("prompt_submit.json")
         if event == "PostToolUse":
             return self.fixture("bash_main.json")
         if event == "SubagentStop":
