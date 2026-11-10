@@ -41,7 +41,7 @@ VERSION = load(ROOT / "scripts" / "run_log.py", "run_log_for_doctor_test").VERSI
 
 
 def plugin_copy(dst: Path) -> Path:
-    for name in ("scripts", "hooks", "skills", ".claude-plugin", "bin"):
+    for name in ("scripts", "hooks", "skills", ".claude-plugin", "bin", "baseline"):
         shutil.copytree(ROOT / name, dst / name, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(ROOT / "CHANGELOG.md", dst / "CHANGELOG.md")
     return dst

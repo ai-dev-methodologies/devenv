@@ -26,7 +26,10 @@ Checks:
            legacy-install (the older scripts in ~/.claude/scripts/), legacy-budget-hook (an older
            SessionStart context_budget.py entry in settings next to the engine's SessionStart hook writes
            the start load twice), start-load (over 48 KiB fails, with the three largest files), hook-errors
-           (devenv `hook_non_blocking_error` lines in the newest three transcripts of this project).
+           (devenv `hook_non_blocking_error` lines in the newest three transcripts of this project),
+           baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when the baseline is not
+           set up, was declined, was applied for another plugin version, or has open conflicts; FAIL when
+           the sync would refuse, an unusable CLAUDE.md for one).
   replay   One line per registered hook. The command line from hooks/hooks.json runs as registered, with
            only `${user_config.python}` (the --python value, the interpreter the hooks get),
            `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a temporary folder) filled in, plus the
@@ -540,6 +543,14 @@ def check_hook_errors(ctx):
     return "PASS", f"no devenv hook errors in the newest {len(files)} transcripts"
 
 
+def check_baseline_drift(ctx):
+    sync = sibling("baseline_sync")
+    try:
+        return sync.drift(ctx.home, ctx.plugin_root / "baseline")
+    except sync.SyncError as exc:
+        return "FAIL", f"baseline sync would refuse: {exc}"
+
+
 STATIC = (("python-version", check_python), ("plugin-version", check_plugin_version),
           ("hook-scripts", check_hook_scripts), ("skill-description", check_skill_descriptions),
           ("lean-state", check_lean_state), ("dev-state", check_dev_state),
@@ -547,7 +558,7 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("rules-limits", check_limits), ("rules-ignored", check_ignored), ("paths", check_paths),
           ("settings-names", check_settings_names), ("legacy-install", check_legacy_install),
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
-          ("hook-errors", check_hook_errors))
+          ("hook-errors", check_hook_errors), ("baseline-drift", check_baseline_drift))
 
 
 def run_group(pairs, ctx):

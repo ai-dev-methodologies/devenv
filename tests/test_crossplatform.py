@@ -19,6 +19,7 @@ SCRIPTS = {
     "run_log.py": ROOT / "scripts" / "run_log.py",
     "run_report.py": ROOT / "scripts" / "run_report.py",
     "rules_layer.py": ROOT / "scripts" / "rules_layer.py",
+    "baseline_sync.py": ROOT / "scripts" / "baseline_sync.py",
 }
 SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
 
@@ -159,6 +160,9 @@ class CrossPlatformTest(unittest.TestCase):
 
     def test_A7_rules_layer_conditions(self):
         self.check("rules_layer.py")
+
+    def test_A7_baseline_sync_conditions(self):
+        self.check("baseline_sync.py")
 
     def test_A7_scripts_exist(self):
         for name, path in SCRIPTS.items():

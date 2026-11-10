@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SessionStart hook: records the start load of instruction files and tells a lean session about it.
 
-  hook_session_start.py [--log PATH] [--root DIR]
+  hook_session_start.py [--log PATH] [--root DIR] [--home DIR] [--bundle DIR]
 
 Reads one SessionStart input (JSON object) on stdin; `cwd` (else the process folder) is the project and
 `session_id` picks a session-scoped lean state.
@@ -17,11 +17,20 @@ Reads one SessionStart input (JSON object) on stdin; `cwd` (else the process fol
    under the harness's 10,000-character field limit.
 3. events.record("session_start", lean_on, start_bytes=<total>) (developer mode only). A record that
    failed is shown to the user as a `systemMessage`.
+4. Baseline (baseline_sync.auto_apply): an empty bundle prints nothing. Without the user's consent (given by
+   /devenv:setup) one line points at /devenv:setup, unless the user declined this same version. With consent
+   and a plugin version other than the one last applied, the conflict-free writes are applied after a backup
+   and one line names what changed; when any conflict is open nothing is written and one line points at
+   /devenv:setup. The line joins the additionalContext with ` · `. A refusal (an unusable CLAUDE.md, a
+   symbolic link, a held lock) is one `not applied` line; any other error in this step is a `systemMessage`,
+   and the session start goes on either way.
 
 The cap is CAP (48 KiB, the design's start budget); no rules layer section sets it. start_verdict() is the
 pure check the doctor shares: total over the cap is FAIL.
 
-`--root DIR` (tests and replay only) replaces the state folder for devenv_state and events.record.
+`--root DIR` (tests and replay only) replaces the state folder for devenv_state and events.record. With
+`--root` and no `--home`, the baseline step is skipped, so a replay never writes into the real home folder.
+`--home DIR` and `--bundle DIR` (tests only) replace the home folder and the bundle of the baseline step.
 Exit codes: 0 done (with or without output). A usage error, input that is not a JSON object, a log line
 that cannot be written, or an internal error prints `hook_session_start: <reason>` on stderr and exits 1:
 the session still starts (SessionStart cannot be blocked) and the harness shows the hook error. Exit 2 is
@@ -42,6 +51,8 @@ LARGEST = 3
 PATH_CHARS = 160
 CONTEXT_CHARS = 2000
 LEAN_RULE = "follow the lean skill's operating rules (devenv:lean) for this session"
+BASELINE_CHARS = 600
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 
 
 class ArgumentError(Exception):
@@ -97,6 +108,27 @@ def notice(lean: dict, verdict: dict, home: Path) -> str | None:
     return line if len(line) <= CONTEXT_CHARS else line[:CONTEXT_CHARS - 1] + "…"
 
 
+def baseline_step(args, home: Path) -> tuple:
+    """(additionalContext line or None, systemMessage or None) of the baseline step."""
+    if args.root is not None and args.home is None:
+        return None, None  # tests and replay: never the real home folder
+    bundle = Path(args.bundle) if args.bundle else PLUGIN_ROOT / "baseline"
+    try:
+        sync = load_sibling("baseline_sync")
+    except Exception as exc:  # a broken engine file must not stop the session start
+        return None, f"devenv: baseline step failed ({type(exc).__name__}: {one_line(str(exc))[:200]})"
+    try:
+        line = sync.auto_apply(Path(args.home) if args.home else home, bundle)
+    except sync.SyncError as exc:
+        line = f"devenv baseline: not applied ({exc}); the user can review it with /devenv:setup"
+    except Exception as exc:
+        return None, f"devenv: baseline step failed ({type(exc).__name__}: {one_line(str(exc))[:200]})"
+    if line is None:
+        return None, None
+    line = one_line(line)
+    return (line if len(line) <= BASELINE_CHARS else line[:BASELINE_CHARS - 1] + "…"), None
+
+
 def run(args, data) -> int:
     budget = load_sibling("context_budget")
     raw_cwd = data.get("cwd")
@@ -119,12 +151,20 @@ def run(args, data) -> int:
     lean = load_sibling("devenv_state").lean_status(given, session_id, root=args.root, strict=True)
     failed = load_sibling("events").record("session_start", lean_on=lean.get("on"), root=args.root,
                                            start_bytes=total)
-    out = {}
+    out, parts = {}, []
     text = notice(lean, start_verdict(rows), budget.home_dir())
     if text is not None:
-        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": text}
-    if failed:
-        out["systemMessage"] = f"devenv: session_start event not recorded ({one_line(failed)[:200]})"
+        parts.append(text)
+    baseline, baseline_error = baseline_step(args, budget.home_dir())
+    if baseline is not None:
+        parts.append(baseline)
+    if parts:
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": " · ".join(parts)}
+    messages = [f"devenv: session_start event not recorded ({one_line(failed)[:200]})"] if failed else []
+    if baseline_error:
+        messages.append(baseline_error)
+    if messages:
+        out["systemMessage"] = " · ".join(messages)
     if out:
         print(json.dumps(out, ensure_ascii=False))
     return 0
@@ -135,6 +175,8 @@ def main(argv=None) -> int:
         parser = Parser(prog="hook_session_start.py", description="devenv SessionStart hook")
         parser.add_argument("--log", default=None, help="context-budget log file (default under ~/.claude/logs)")
         parser.add_argument("--root", default=None, help="state folder for tests and replay only")
+        parser.add_argument("--home", default=None, help="home folder of the baseline step (tests only)")
+        parser.add_argument("--bundle", default=None, help="baseline bundle folder (tests only)")
         args = parser.parse_args(argv)
     except ArgumentError as exc:
         print(f"hook_session_start: {exc}", file=sys.stderr)

@@ -1259,9 +1259,10 @@ SKILL_SCRIPTS = {
     "lean-off": ({"devenv_state.py"}, False),
     "cycle": (set(), False),
     "doctor": ({"doctor.py"}, False),
+    "setup": ({"baseline_sync.py"}, False),
 }
 # Skills only the user may run (`disable-model-invocation: true`); every other skill leaves it out.
-USER_ONLY = {"lean-off", "cycle", "doctor"}
+USER_ONLY = {"lean-off", "cycle", "doctor", "setup"}
 
 
 class SkillFrontmatterTests(unittest.TestCase):

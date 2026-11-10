@@ -1,0 +1,5 @@
+# devenv baseline manifest: the files scripts/baseline_sync.py writes under ~/.claude.
+# One file per line: `<source under baseline/> -> <target under ~/.claude>`, for example
+#   files/rules/example.md -> rules/example.md
+# A target may not be CLAUDE.md (the block below owns it), devenv.local.md, or under state/ or backups/.
+# Lines starting with `#` and blank lines are ignored. No file is listed yet.
