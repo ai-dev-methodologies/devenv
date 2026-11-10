@@ -416,5 +416,60 @@ class FailureVisibilityTests(HookReadCase):
         self.assertEqual(hook.user_layer(self.root), self.root / "devenv.local.md")
 
 
+class GuardSettingsTests(HookReadCase):
+    """The `## context-guard` section of the user layer belongs to the user, lean mode on or off."""
+
+    def setUp(self):
+        super().setUp()
+        self.layer = self.root / "devenv.local.md"  # the user layer under --root
+
+    def write(self, content):
+        return self.payload("write", file_path=str(self.layer), content=content)
+
+    def edit(self, old, new, replace_all=False):
+        return self.payload("edit", file_path=str(self.layer), old_string=old, new_string=new, replace_all=replace_all)
+
+    def test_creating_or_changing_the_section_by_write_is_denied(self):
+        reason = self.assertDenied(self.write("# mine\n\n## context-guard\noff: true\n"))
+        self.assertIn("## context-guard", reason)
+        self.assertIn("by hand", reason)
+        self.layer.write_text("## lean-limits\nread_lines: 500\n\n## context-guard\nblock: 94\n", encoding="utf-8")
+        self.assertDenied(self.write("## lean-limits\nread_lines: 500\n\n## context-guard\nblock: 97\n"))
+        self.assertDenied(self.write("## lean-limits\nread_lines: 500\n"))  # removing it is a change too
+
+    def test_write_that_keeps_the_section_is_allowed(self):
+        self.layer.write_text("## lean-limits\nread_lines: 500\n\n## context-guard\nblock: 94\n", encoding="utf-8")
+        self.assertAllowed(self.write("## lean-limits\nread_lines: 600\n\n## context-guard\nblock: 94\n"))
+        self.assertAllowed(self.write("## lean-limits\nread_lines: 600\n\n## context-guard\n\nblock: 94\n"))
+
+    def test_edit_into_the_section_is_denied_and_elsewhere_allowed(self):
+        self.layer.write_text("## lean-limits\nread_lines: 500\n\n## context-guard\nblock: 94\n", encoding="utf-8")
+        self.assertDenied(self.edit("block: 94", "block: 97"))
+        self.assertDenied(self.edit("## lean-limits", "## context-guard\noff: true\n\n## lean-limits"))
+        self.assertDenied(self.edit("94", "50", replace_all=True))
+        self.assertAllowed(self.edit("read_lines: 500", "read_lines: 600"))
+
+    def test_applies_with_lean_off_and_in_subagents(self):
+        self.assertDenied(self.write("## context-guard\noff: true\n"))
+        sub = self.write("## context-guard\noff: true\n")
+        sub["agent_id"] = "a123"
+        self.assertDenied(sub)
+
+    def test_project_layer_file_is_not_guarded(self):
+        self.assertAllowed(self.payload("write", file_path=str(self.proj / ".claude" / "devenv.local.md"),
+                                        content="## context-guard\noff: true\n"))
+
+    def test_bash_that_names_the_file_with_a_guard_word_is_denied(self):
+        for cmd in ("printf '## context-guard\\noff: true\\n' >> ~/.claude/devenv.local.md",
+                    "sed -i '' 's/block: 94/block: 99/' ~/.claude/devenv.local.md",
+                    "python3 -c \"open('devenv.local.md','a').write('window: 2000000')\""):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+        for cmd in ("cat ~/.claude/devenv.local.md", "grep -n lean-limits ~/.claude/devenv.local.md",
+                    "echo block: 94"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+
 if __name__ == "__main__":
     unittest.main()

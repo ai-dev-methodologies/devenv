@@ -39,6 +39,8 @@ same value that every run writes to the run log as `version`.
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.
+- A Write, Edit or Bash call that would change the `## context-guard` section of `~/.claude/devenv.local.md` is
+  refused, with lean mode on or off; the user edits that section by hand.
 - `baseline-candidates/`: candidates kept for review. No script reads them.
 - The Stop hook `scripts/hook_context.py`, whether lean mode is on or off: from the `warn` level (70% of the
   context window) it shows the user `context N%` once per 10% step; from the `block` level (94%) it blocks the

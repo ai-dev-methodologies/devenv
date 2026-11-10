@@ -343,6 +343,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 - **Large output of tools whose output format is not documented** is not stopped. An agent listing is one example.
 - A shell command that changes the lean state file directly is not refused: a redirection, deleting (`rm`), moving (`mv`), or changing permissions (`chmod`). A state file made unreadable this way is `unknown`, and enforcement stops with a warning.
 - A run through one more shell or interpreter that builds the off command or the file change at run time is not refused.
+- The `## context-guard` section is guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names `devenv.local` with such a word is refused even when it only reads (accepted false positive).
 - The length of the main session's own reports is a convention in the lean skill, not a hook.
 - When the interpreter is missing, every hook ends in a non-blocking error and the tool call goes ahead. The doctor replay finds this.
 
@@ -376,6 +377,7 @@ off: false
 - `warn` and `block` are percentages: `block` from 50 to 97, `warn` below `block`. `max-blocks` is 1 to 5, `window` 100000 to 2000000 tokens.
 - A bad value keeps its default with a warning, and `/devenv:doctor` shows WARN on the `context-guard` line. `warn` not below `block` puts both back to 70 and 94.
 - The section is read from the user layer only. A project file sits in the repository the model edits every day, so a value there could switch the stop off. A project file's `## context-guard` section is not applied, and the doctor warns about it.
+- Only you edit this section: a Write or Edit that would create, change or remove it, and a Bash command that names `devenv.local` with a word of it (`context-guard`, `block`, `warn`, `off`, `window`, `max-blocks`), are refused with lean mode on or off, in subagents too. Edit it by hand; other sections of the file stay editable.
 - `off: true` turns the hook off, and the doctor shows it as WARN.
 - The design follows the Stop hook of oh-my-claudecode (its context-guard script). No code was copied.
 

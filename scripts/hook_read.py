@@ -22,6 +22,14 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   built at run time (variables, globs other than the stem, another file name). The user's own lean-off
   skill line runs without this hook.
 
+- Context stop hook settings guard (lean mode on or off, main thread and subagents): a Write or Edit of the
+  user layer devenv.local.md that would create, change or remove its `## context-guard` section is denied
+  (the section is compared before and after; other sections pass), and so is a Bash command whose normalized
+  text names `devenv.local` and holds a word of that section (`context-guard`, `block`, `warn`, `off`,
+  `window`, `max-blocks`). The user edits that section by hand; the hook never sees an editor. Not caught
+  (accepted limit, like the lean-off guard): a shell that replaces the file without those words (`cp`, `mv`),
+  names built at run time, and tools other than Write, Edit and Bash. Recorded with counter `guard` 2.
+
 Lean state that cannot be read (`unknown`) never blocks: the call passes with a visible `systemMessage`
 and an event. Each denial and each unknown state is recorded with events.record("read_deny", ...)
 (developer mode only); counters `guard` (1 for the lean-off guard) and `unknown` (1 for an unreadable
@@ -178,6 +186,62 @@ def read_decision(tool_input, cwd, root):
     return deny(reason), {"lines": nlines, "bytes": nbytes, "guard": 0, "unknown": 0}
 
 
+GUARD_SECTION = "context-guard"
+GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
+SETTINGS_REASON = ("[devenv] Denied: the `## context-guard` section of the user rules file ~/.claude/devenv.local.md "
+                   "sets the context stop hook and belongs to the user, so a tool call may not create, change or "
+                   "remove it. Ask the user to edit that section by hand. Other sections of the file can still be "
+                   "edited.")
+BASH_SETTINGS_REASON = (SETTINGS_REASON + " This command was judged to edit it: it names devenv.local together with "
+                        "a word of that section.")
+
+
+def guard_section(text):
+    """The non-blank lines of the `## context-guard` section outside fences (stripped), or None when absent."""
+    rules = load_sibling("rules_layer")
+    found, fenced, current = None, False, None
+    for ln in text.splitlines():
+        if ln.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and ln.startswith("## "):
+            current = rules.section_id(ln[3:].strip(), (GUARD_SECTION,))
+            if current is not None and found is None:
+                found = []
+            continue
+        if current is not None and ln.strip():
+            found.append(ln.strip())
+    return found
+
+
+def file_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def settings_hit(tool, tool_input, root):
+    """True when the call would create, change or remove the `## context-guard` section of the user layer."""
+    if tool == "Bash":
+        command = tool_input.get("command") or ""
+        text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
+        return "devenv.local" in text and GUARD_WORDS.search(text) is not None
+    path = tool_input.get("file_path")
+    if not isinstance(path, str) or not same_path(path, str(user_layer(root))):
+        return False
+    before = file_text(path)
+    if tool == "Write":
+        after = tool_input.get("content")
+        after = after if isinstance(after, str) else ""
+    else:
+        old, new = tool_input.get("old_string"), tool_input.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or not old or old not in before:
+            return False  # the edit itself fails
+        after = before.replace(old, new) if tool_input.get("replace_all") is True else before.replace(old, new, 1)
+    return guard_section(before) != guard_section(after)
+
+
 GUARD_REASON = ("[devenv] Denied: lean mode state belongs to the user and this call would change it. "
                 "Keep working within the lean limits.")
 BASH_GUARD_REASON = (GUARD_REASON + " This command was judged to end lean mode: it names the state tool "
@@ -234,6 +298,9 @@ def decide(data, root):
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input is not an object")
+    # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
+    if tool != "Read" and settings_hit(tool, tool_input, root):
+        return deny(BASH_SETTINGS_REASON if tool == "Bash" else SETTINGS_REASON), {"guard": 2, "unknown": 0}, None
     if tool != "Read" and not guard_hit(tool, tool_input, root):
         return None, None, None
     cwd, session = data.get("cwd"), data.get("session_id")
