@@ -23,16 +23,17 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 
 핸드오프 파일의 양식과 단계별 절차는 `skills/handoff/SKILL.md`와 `skills/resume-handoff/SKILL.md`가 소유한다.
 
-목차: [devenv란](#devenv란) · [설치](#설치) · [스킬](#스킬) · [훅이 강제하는 것](#훅이-강제하는-것) · [lean 모드 끄기](#lean-모드-끄기) · [규칙 층](#규칙-층) · [개발자 모드와 실행 기록](#개발자-모드와-실행-기록) · [doctor 출력 읽는 법](#doctor-출력-읽는-법) · [옛 단독 설치본에서 옮기기](#옛-단독-설치본에서-옮기기) · [한계](#한계) · [라이선스](#라이선스)
+목차: [devenv란](#devenv란) · [설치](#설치) · [스킬](#스킬) · [기본 묶음](#기본-묶음) · [훅이 강제하는 것](#훅이-강제하는-것) · [lean 모드 끄기](#lean-모드-끄기) · [규칙 층](#규칙-층) · [개발자 모드와 실행 기록](#개발자-모드와-실행-기록) · [doctor 출력 읽는 법](#doctor-출력-읽는-법) · [옛 단독 설치본에서 옮기기](#옛-단독-설치본에서-옮기기) · [한계](#한계) · [라이선스](#라이선스)
 
 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다. devenv가 왜 이렇게 동작하는지는 [docs/article.ko.md](docs/article.ko.md)가 설명한다.
 
 ## devenv란
-devenv는 스킬 6개와 훅 등록 5개를 담은 Claude Code 플러그인이다. 하는 일은 다음 3가지다.
+devenv는 스킬 7개와 훅 등록 5개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다.
 - 계획·검토·실행·검증의 기본 사이클을 돌리고, 자기 설치를 점검한다(`doctor`).
+- 사용자가 동의하면 공용 규칙 파일·에이전트 정의·연결 명령을 `~/.claude`에 놓고 최신으로 유지한다(`setup`).
 
 모든 훅과 스킬이 부르는 스크립트는 설치 때 지정한 Python 인터프리터로 실행한다.
 
@@ -101,6 +102,7 @@ flowchart TD
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | lean 모드를 켜고, 상태를 읽고, 끈다. 끄기 스킬은 사용자가 입력한다 |
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
+| `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
 | `hooks/hooks.json` | 훅 5개를 `${user_config.python}` 명령으로 등록한다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸다. `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
@@ -112,6 +114,8 @@ flowchart TD
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
+| `scripts/baseline_sync.py` | 기본 묶음 파일과 `CLAUDE.md` 블록을 분류하고 쓴다. 잠금·백업·되돌리기를 갖춘다 |
+| `baseline/` · `baseline-candidates/` | 기본 묶음(`manifest`·`files/`·`CLAUDE.md` 블록 원본)과 검토용 후보다. 후보는 어느 도구도 읽지 않는다 |
 | `tests/` · `docs/field-map.md` | 위 동작을 고정하는 시험과, 옛 핸드오프 양식의 필드가 어디로 갔는지 남긴 기록이다 |
 
 ### 실행하면 생기는 파일
@@ -125,6 +129,8 @@ flowchart TD
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | 프로젝트·세션별 lean 모드와 개발자 모드 |
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
+| `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | 반영한 기본 묶음 버전, 사용자 동의, 이 도구가 쓴 파일과 블록의 해시 |
+| `~/.claude/backups/devenv-baseline/<UTC 시각>/` | `baseline_sync.py` | 기본 묶음 실행이 덮어쓴 파일의 사본 |
 
 상태 목록 파일의 해시는 최상위 폴더 경로에서 만든다. 이력 파일의 해시는 `project key:` 값에서 만들므로 연결 작업 트리끼리 같은 이력 파일을 쓴다. `<플러그인 데이터>`는 Claude Code가 플러그인에 `${CLAUDE_PLUGIN_DATA}`로 주는 폴더다.
 
@@ -151,7 +157,7 @@ echo '{"python": "/path/to/python3"}' | claude plugin configure devenv@devenv --
 1. 새 세션에서 `/devenv:doctor`를 실행한다. 각 줄은 `DOCTOR <id> PASS|WARN|FAIL|SKIP <근거>` 형식이다. 마지막 줄이 `fail=0`이어야 한다. 줄마다 무엇을 증명하는지는 [doctor 출력 읽는 법](#doctor-출력-읽는-법)에 있다.
 2. 훅을 적용할 곳에서 lean 모드를 켠다. `/devenv:lean`은 이 프로젝트에 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 끌 때는 `/devenv:lean-off`를 직접 입력한다.
 3. 세션을 넘기기 전이나 컨텍스트가 차기 전에 `/devenv:handoff`를 실행한다. 다음 세션에서 `/devenv:resume-handoff`를 실행한다. 브리핑 뒤 바로 이어서 일하려면 `--c`를 붙인다.
-4. 짧은 이름(`/handoff`·`/resume-handoff`·`/lean`)을 쓰려면 연결 명령을 만든다. 예시는 [핸드오프와 재개](#핸드오프와-재개)에 있다.
+4. 짧은 이름(`/handoff`·`/resume-handoff`·`/lean`)을 쓰려면 연결 명령을 만든다. 예시는 [핸드오프와 재개](#핸드오프와-재개)에 있다. `/devenv:setup`이 [기본 묶음](#기본-묶음)과 함께 놓게 해도 된다.
 
 ### 갱신과 제거
 | 명령 | 하는 일 |
@@ -162,10 +168,14 @@ echo '{"python": "/path/to/python3"}' | claude plugin configure devenv@devenv --
 | `claude plugin uninstall devenv@devenv --keep-data` | 데이터 폴더는 남기고 플러그인을 제거한다 |
 | `claude plugin marketplace remove devenv` | 마켓플레이스를 제거한다 |
 
-`~/.claude/state/` 아래 상태 파일과 `~/.claude/handoffs/` 아래 파일은 이 명령들이 지우지 않는다.
+이 명령들은 다음 파일을 지우지 않는다.
+
+- `~/.claude/state/` 아래 상태 파일
+- `~/.claude/handoffs/` 아래 파일
+- `~/.claude/` 아래에 놓인 기본 묶음 파일
 
 ## 스킬
-devenv의 스킬은 6개다. 각각 `/devenv:<이름>`으로 부른다.
+devenv의 스킬은 7개다. 각각 `/devenv:<이름>`으로 부른다.
 
 | 스킬 | 실행하는 쪽 | 하는 일 |
 |---|---|---|
@@ -175,6 +185,7 @@ devenv의 스킬은 6개다. 각각 `/devenv:<이름>`으로 부른다.
 | `/devenv:lean-off` | 사용자만, 직접 입력 | 이 프로젝트의 lean 모드를 끈다. 그 안의 「이 세션만」 항목도 지운다 |
 | `/devenv:cycle <작업>` | 사용자만 | 기본 사이클을 돌린다. 계획 1회, critic 1레인, 재검토 없는 개정, 실행, H만 고치는 적대 검증 1회다 |
 | `/devenv:doctor` | 사용자만 | 설치를 점검하고, 개발자 모드를 바꾸고(`dev on`·`dev off`·`dev status`·`dev report`), 프로젝트 규칙 파일을 만든다(`init-project`) |
+| `/devenv:setup` · `decline` | 사용자만 | 기본 묶음이 바꿀 것을 보여 주고, 충돌과 겹치는 줄을 하나씩 묻고, 동의를 받은 뒤 반영한다. `decline`은 이 버전을 거절했다고 기록한다 |
 
 ### 핸드오프와 재개
 | 명령 | 언제 | 결과 |
@@ -298,6 +309,27 @@ Run the devenv:handoff skill with these arguments, unchanged: $ARGUMENTS
 | 0 | 통과 |
 | 1 | 검사 실패. 문제 목록을 출력한다 |
 | 2 | 사용법 오류, 파일 없음 또는 읽기 실패, 예상 못 한 오류 |
+
+## 기본 묶음
+devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 이 묶음을 `~/.claude` 아래에 놓는다. `/devenv:setup`으로 한 번 동의하기 전에는 아무것도 쓰지 않는다.
+
+| 무엇 | 놓는 곳 |
+|---|---|
+| 규칙 파일 5개: 서브에이전트 모델 라우팅·메인 세션 범위·병렬 우선 메인 역할·사용자 입력 표시·컨텍스트 정지 때 핸드오프 | `~/.claude/rules/` |
+| 에이전트 정의 7개: 탐색 1단계·구현 3단계·검토 2단계·판정 1단계. 각각 모델 계열 별칭과 effort를 고정한다 | `~/.claude/agents/` |
+| 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
+| 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일 | `~/.claude/devenv.local.md` |
+| `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이의 `CLAUDE.md` 줄. 이 버전은 줄이 없어 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
+
+- 첫 반영: `/devenv:setup`이 dry-run 결과를 보여 준다. 충돌과 블록에 겹치는 줄을 하나씩 묻고, 사용자가 동의한 뒤에만 쓴다. 이 동의는 `~/.claude/state/devenv-baseline.json`에 남는다.
+- 갱신: 동의 뒤에는 SessionStart 훅이 반영한 버전과 플러그인 버전을 비교한다. 버전이 다르면 충돌 없는 쓰기만 적용하고, 바뀐 것을 1줄로 알린다. 충돌이 하나라도 있으면 아무것도 쓰지 않고 `/devenv:setup`을 안내한다.
+- 사용자 파일 우선: devenv가 쓴 뒤 사용자가 고친 파일은 충돌로 보고한다. 기록 없이 이미 있던 파일도 충돌이다. `/devenv:setup`에서 「기본 묶음으로 바꾸기」를 고를 때만 덮어쓴다.
+- 빼기: `~/.claude/devenv.local.md`의 `## baseline-skip` 절에 `- file: <~/.claude 아래 경로>`나 `- line: <블록 줄 id>`를 적는다.
+- 사용자 옛 문구: 같은 파일의 `## baseline-replaces` 절에 `- <id>: <옛 줄 원문>`으로 적는다. 그 id의 블록 줄을 쓸 때 옛 줄을 지운다.
+- 백업: 파일을 덮어쓰기 전에 `~/.claude/backups/devenv-baseline/<UTC 시각>/`에 복사한다. 백업이 실패하면 아무것도 쓰지 않는다. 쓰기가 실패하면 그 실행이 바꾼 것을 되돌린다.
+- `rules/main-session-scope.md`는 강한 기본값이다. 설치하면 메인 세션이 파일을 직접 읽고 고치지 않고 서브에이전트에 위임한다. 메인 세션이 직접 일하게 하려면 `## baseline-skip`에 적는다.
+- `rules/context-stop-handoff.md`는 다른 플러그인의 Stop 훅과 함께 쓸 때 동작한다. 그 훅은 컨텍스트 사용량 때문에 턴 종료를 막는다. devenv는 그런 훅을 등록하지 않는다.
+- 아직 없는 경로: 다음 버전에서 묶음이 뺀 파일은 그대로 남는다. 플러그인을 제거해도 놓인 파일과 블록은 남는다. 직접 지우고, 이전 내용은 백업 폴더에서 찾는다.
 
 ## 훅이 강제하는 것
 훅은 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 그 프로젝트의 위 폴더에서 연 세션은 강제하지 않는다. 예: 홈 폴더, 바깥 저장소.
@@ -482,7 +514,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | 줄 | PASS가 증명하는 것 | 증명하지 않는 것 |
 |---|---|---|
-| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
+| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`baseline-drift`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
 | `replay-*` | 등록된 명령 줄, 인터프리터, 스크립트가 임시 폴더에서 시험 입력을 맞게 거부·교체·통과시킨다 | Claude Code가 그 훅을 부른다는 것 |
 | `live-*` | 개발자 모드가 켜진 동안 이 버전에서 Claude Code가 그 훅을 실제로 발화했다 | Bash 교체의 형식이 맞았다는 것(틀린 형식은 하네스 디버그 파일에만 남는다) |
 
@@ -512,7 +544,10 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 3. 5단계를 했으면 백업 폴더의 파일을 `~/.claude/` 아래 같은 경로로 복원한다.
 
 ## 한계
-- devenv는 규칙 파일·`CLAUDE.md`·settings·에이전트 정의를 설치하지 않는다. 스킬·훅·스크립트만 담는다. 사용자의 작업 규칙은 사용자 파일에 둔다(「규칙 층」 참고).
+- devenv는 기본 묶음 파일(「기본 묶음」 참고)을 `/devenv:setup` 동의 뒤에만 놓는다.
+- 사용자가 고친 파일과 기록 없이 있던 파일은 덮어쓰지 않는다.
+- settings는 설치하지 않는다.
+- 묶음에서 빠진 파일과 플러그인을 제거한 뒤의 파일은 지우지 않는다.
 - 출력 형식이 문서에 없는 도구(예: 에이전트 목록)의 큰 출력은 막지 못한다.
 - 셸 명령으로 lean 상태 파일을 직접 바꾸는 것은 거부하지 않는다. 리다이렉션·`rm`·`mv`·`chmod`가 그 예다. 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 명령을 만드는 것도 같다.
 - lean 모드가 켜져 있으면 상태 도구 이름과 `lean`·`off` 낱말이 함께 든 Bash 명령은 상태를 바꾸지 않아도 거부한다. 예: 상태 도구를 `grep`으로 읽는 명령.

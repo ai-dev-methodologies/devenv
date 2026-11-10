@@ -75,6 +75,10 @@ class SessionStartTestCase(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         return out["hookSpecificOutput"]["additionalContext"]
 
+    @staticmethod
+    def version():
+        return json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+
     def log_lines(self):
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
 
@@ -172,7 +176,12 @@ class SessionStartTests(SessionStartTestCase):
         self.assertFalse((self.home / ".claude" / "handoffs").exists(), "--root replaces the events folder")
         self.assertTrue((self.root / "events.jsonl").is_file())
         proc = self.run_hook(log=False, root=False)
-        self.assertIsNone(self.context(proc), "lean state under --root is not the default state")
+        ctx = self.context(proc)
+        self.assertNotIn("lean-mode", ctx, "lean state under --root is not the default state")
+        # without --root the baseline step runs: the shipped bundle is not set up in this home, so one line says so
+        self.assertEqual(f"devenv baseline {self.version()}: not set up on this machine; the user can review and "
+                         f"apply it with /devenv:setup", ctx)
+        self.assertFalse((self.home / ".claude" / "state" / "devenv-baseline.json").exists())
         self.assertEqual(len(default_log.read_text(encoding="utf-8").splitlines()), 1)
         self.assertEqual(len(self.log_lines()), 1)
 

@@ -23,12 +23,12 @@ The README covers what devenv is, how to install it, how to use it, and how to c
 
 The format of the handoff file and the step-by-step procedures are owned by `skills/handoff/SKILL.md` and `skills/resume-handoff/SKILL.md`.
 
-Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
+Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
 ## What devenv Is
-devenv is a Claude Code plugin with six skills and five hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, and checks its own install (`doctor`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+devenv is a Claude Code plugin with seven skills and five hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
 
 ### At a Glance
 #### Install
@@ -95,6 +95,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | Turn lean mode on, read its state, and turn it off (the user types the off skill) |
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |
 | `skills/doctor/SKILL.md` | Runs `scripts/doctor.py`: install checks, developer mode, and the project rules file |
+| `skills/setup/SKILL.md` | The `/devenv:setup` skill. It reviews the baseline with you and applies it after your consent |
 | `hooks/hooks.json` | Registers the five hooks with `${user_config.python}` as the command |
 | `bin/devenv-py` | Runs a plugin script with the interpreter given after `--py`. Skills call scripts through it |
 | `scripts/handoff_state.py` | Run once in Step 0 of both handoff skills. It prints the git state, the rules file paths, and the status file path; `--resume` also prints the chosen handoff, the `continue:` line, subagent states, and the check result |
@@ -106,6 +107,8 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/events.py` | Records each hook decision to `events.jsonl` while developer mode is on |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
 | `scripts/doctor.py` | Static checks, a replay of every registered hook, and live hook firing |
+| `scripts/baseline_sync.py` | Classifies and writes the baseline files and the `CLAUDE.md` block, with a lock, backups, and roll-back |
+| `baseline/` · `baseline-candidates/` | The baseline bundle (`manifest`, `files/`, and the `CLAUDE.md` block source), and candidates kept for review that nothing reads |
 | `tests/` · `docs/field-map.md` | Tests that pin the behavior above, and a record of where each field of the old handoff format went |
 
 ### Files Created at Run Time
@@ -119,6 +122,8 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | Lean mode per project or session, and developer mode |
 | `~/.claude/logs/context-budget.log` | The SessionStart hook, every session | One line with the start load of instruction files |
 | `<plugin data>/bash-out/` | The Bash hook | Full outputs that were replaced, the newest 50 |
+| `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | The applied baseline version, your consent, and the hash of each file and of the block it wrote |
+| `~/.claude/backups/devenv-baseline/<UTC time>/` | `baseline_sync.py` | Copies of the files a baseline run overwrote |
 
 The hash of the status file is made from the top-level folder path. The hash of the history file is made from the `project key:` value, so linked worktrees share one history file. `<plugin data>` is the folder Claude Code gives the plugin as `${CLAUDE_PLUGIN_DATA}`.
 
@@ -145,7 +150,7 @@ devenv writes no run log line (`runs.jsonl`) while developer mode is off. To kee
 1. Run `/devenv:doctor` in a new session. Each line reads `DOCTOR <id> PASS|WARN|FAIL|SKIP <evidence>`, and the last line must show `fail=0`. What each line proves is in [Reading the Doctor Output](#reading-the-doctor-output).
 2. Turn lean mode on where you want the hooks to act. `/devenv:lean` turns it on for this project, and `/devenv:lean session` for this session only. `/devenv:lean status` reports the state and turns nothing on. To turn it off, type `/devenv:lean-off`.
 3. Run `/devenv:handoff` before you hand the session over or before the context fills. In the next session, run `/devenv:resume-handoff`. Add `--c` to keep working right after the briefing.
-4. To use the short names `/handoff`, `/resume-handoff`, and `/lean`, add the link commands described in [Handoff and Resume](#handoff-and-resume).
+4. To use the short names `/handoff`, `/resume-handoff`, and `/lean`, add the link commands described in [Handoff and Resume](#handoff-and-resume), or let `/devenv:setup` place them with the [Baseline](#baseline).
 
 ### Update and Remove
 | Command | What it does |
@@ -156,10 +161,10 @@ devenv writes no run log line (`runs.jsonl`) while developer mode is off. To kee
 | `claude plugin uninstall devenv@devenv --keep-data` | Uninstalls the plugin and keeps its data folder |
 | `claude plugin marketplace remove devenv` | Removes the marketplace |
 
-The state files under `~/.claude/state/` and the files under `~/.claude/handoffs/` are not removed by any of these commands.
+The state files under `~/.claude/state/`, the files under `~/.claude/handoffs/`, and the baseline files placed under `~/.claude/` are not removed by any of these commands.
 
 ## Skills
-devenv has six skills. Each is called as `/devenv:<name>`.
+devenv has seven skills. Each is called as `/devenv:<name>`.
 
 | Skill | Who runs it | What it does |
 |---|---|---|
@@ -169,6 +174,7 @@ devenv has six skills. Each is called as `/devenv:<name>`.
 | `/devenv:lean-off` | The user only, by typing it | Turns lean mode off for this project, including a this-session-only entry inside it |
 | `/devenv:cycle <task>` | The user only | Runs the default cycle: one planner run, one critic lane, a revision without re-review, execution, one adversarial verify pass that fixes H findings only |
 | `/devenv:doctor` | The user only | Checks the install, switches developer mode (`dev on`, `dev off`, `dev status`, `dev report`), or creates the project rules file (`init-project`) |
+| `/devenv:setup` · `decline` | The user only | Shows what the baseline would change, asks about each conflict and each overlapping line, and applies it after your consent. `decline` records a no for this version |
 
 ### Handoff and Resume
 | Command | When | Result |
@@ -292,6 +298,27 @@ These are the exit codes of `check_handoff.py`.
 | 0 | Pass |
 | 1 | Check failed. The list of problems is printed |
 | 2 | Usage error, file missing or unreadable, or an unexpected error |
+
+## Baseline
+devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`. Nothing is written until you consent once with `/devenv:setup`.
+
+| What | Placed at |
+|---|---|
+| Five rules files: subagent model routing, main session scope, parallel-first main role, user input visibility, and handoff when a session must stop for context | `~/.claude/rules/` |
+| Seven agent definitions: one exploration tier, three implementation tiers, two review tiers, and one adjudication tier, each pinning a model family alias and an effort | `~/.claude/agents/` |
+| Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
+| The user rules file with the handoff additions and `## doctor-settings` | `~/.claude/devenv.local.md` |
+| `CLAUDE.md` lines between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->`. This version has none, so `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
+
+- First apply: `/devenv:setup` shows a dry-run, asks about each conflict and each line that overlaps the block, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
+- Updates: after consent, the SessionStart hook compares the applied version with the plugin version. When they differ, it applies only the writes that conflict with nothing and names them in one line. When any conflict is open, it writes nothing and points at `/devenv:setup`.
+- Your files win: a file you changed after devenv wrote it, and a file that existed before without a record, are reported as conflicts. They are overwritten only when you pick "take the baseline" in `/devenv:setup`.
+- Opting out: list `- file: <path under ~/.claude>` or `- line: <block line id>` under `## baseline-skip` in `~/.claude/devenv.local.md`.
+- Your older wording: list it as `- <id>: <exact older line>` under `## baseline-replaces` in the same file. That line is removed when the block line with that id is written.
+- Backups: before a file is overwritten, a copy goes to `~/.claude/backups/devenv-baseline/<UTC time>/`. A failed backup writes nothing, and a failed write restores what that run changed.
+- `rules/main-session-scope.md` is a strong default: with it installed, the main session delegates file reads and edits to subagents instead of doing them itself. Skip it with `## baseline-skip` to let the main session work directly.
+- `rules/context-stop-handoff.md` acts only together with another plugin's Stop hook that blocks the end of a turn for context usage. devenv registers no such hook.
+- Not yet covered: a file that leaves the bundle in a later version, and the placed files and block after the plugin is uninstalled, stay where they are. Remove them by hand; the backup folder holds the earlier contents.
 
 ## What the Hooks Enforce
 The hooks act only in a project or session where lean mode is on. Turn it on with `/devenv:lean` (this project and every folder inside it, in every session) or `/devenv:lean session` (this session only). `/devenv:lean status` reports the state without turning it on. A session opened in a folder above that project, such as a home folder or an outer repository, is not enforced.
@@ -476,7 +503,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | Lines | What a PASS proves | What it does not prove |
 |---|---|---|
-| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`) | The files and values on this machine, as the doctor read them | Anything about a running session |
+| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `baseline-drift`) | The files and values on this machine, as the doctor read them | Anything about a running session |
 | `replay-*` | The registered command line, the interpreter, and the script deny, replace, or pass the test inputs as they should, in a temporary folder | That Claude Code calls the hook |
 | `live-*` | Claude Code really fired that hook in this version, as recorded while developer mode was on | That a Bash replacement had the right shape (only the harness debug file records a wrong shape) |
 
@@ -506,7 +533,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 3. If step 5 was done, restore the files from the backup folder to the same paths under `~/.claude/`.
 
 ## Limits
-- devenv installs no rules files, `CLAUDE.md`, settings, or agent definitions. It ships skills, hooks, and scripts only. Your own working rules stay in your files (see "Rule Layers").
+- devenv places the baseline files (see "Baseline") only after your consent through `/devenv:setup`, and never overwrites a file you changed or one that existed before without a record. It installs no settings. Files it placed are not removed when they leave the bundle or when the plugin is uninstalled.
 - Large output of tools whose output format is not documented (an agent listing, for example) is not stopped.
 - A shell command that changes the lean state file directly is not refused: a redirection, `rm`, `mv`, `chmod`, or a run through one more shell or interpreter that builds the command at run time.
 - A Bash command that names the state tool together with the words `lean` and `off` is refused while lean mode is on, even when it would change nothing (a `grep` of the state tool, for example).

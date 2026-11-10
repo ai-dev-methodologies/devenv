@@ -1172,9 +1172,9 @@ class RunReportDocTests(unittest.TestCase):
         # Formerly the count of installed files; the plugin now ships the skill folders, so both READMEs
         # name every skill folder and say how many there are.
         skills = sorted(p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md"))
-        self.assertEqual(6, len(skills))
-        self.assertIn("six skills", self.en)
-        self.assertIn("스킬 6개", self.ko)
+        self.assertEqual(7, len(skills))
+        self.assertIn("seven skills", self.en)
+        self.assertIn("스킬 7개", self.ko)
         for name, text in (("README.md", self.en), ("README.ko.md", self.ko)):
             for skill in skills:
                 self.assertIn(f"`/devenv:{skill}", text, f"{name} lacks /devenv:{skill}")

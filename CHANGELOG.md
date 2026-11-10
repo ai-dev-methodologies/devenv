@@ -12,6 +12,19 @@ same value that every run writes to the run log as `version`.
   table; report lines read `lane · result · next · expected completion`, with
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
+### Added
+- `/devenv:setup` and `scripts/baseline_sync.py` place the baseline bundle under `~/.claude` after the user's
+  consent: five rules files, seven agent definitions, three link commands, and the user rules file. A dry-run
+  comes first. A file the user changed, or one that existed without a record, is a conflict and is overwritten
+  only when the user takes it. Every overwrite is copied first to `~/.claude/backups/devenv-baseline/<UTC time>/`.
+- A `CLAUDE.md` block between the `DEVENV:START` and `DEVENV:END` markers. It holds no line in this version, so
+  `CLAUDE.md` is not opened.
+- The SessionStart hook applies the conflict-free part of a new baseline version once the user has consented,
+  and names it in one line. With an open conflict it writes nothing and points at `/devenv:setup`.
+- The doctor line `baseline-drift`, and the user rules file sections `## baseline-skip` and
+  `## baseline-replaces`.
+- `baseline-candidates/`: candidates kept for review. No script reads them.
+
 ## [2026.11.10-5] - 2026-11-10
 
 ### Changed
