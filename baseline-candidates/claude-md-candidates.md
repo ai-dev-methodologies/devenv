@@ -9,7 +9,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:13-14
 - english:
   ```markdown
-  - Stack conventions are a per-project decision and live in that repo's CLAUDE.md: read them there, never assume a stack from this file. No framework swaps in proposals.
+  - Hard constraint, checked before proposing any approach: stack conventions are a per-project decision and live in that repo's CLAUDE.md: read them there, never assume a stack from this file. No framework swaps in proposals.
   ```
 - replaces:
   ```text
@@ -22,7 +22,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:15-16
 - english:
   ```markdown
-  - Regulated or high-blast-radius paths: none declared globally; a repo that has them names them in its own CLAUDE.md. Production gates there are never automated.
+  - Hard constraint, checked before proposing any approach: regulated or high-blast-radius paths: none declared globally; a repo that has them names them in its own CLAUDE.md. Production gates there are never automated.
   ```
 - replaces:
   ```text
@@ -302,7 +302,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:78-81
 - english:
   ```markdown
-  - Tests before implementation, every task: write or identify the test that specifies the behavior, run it, see it fail for the right reason, implement to green, refactor. Exempt: pure mechanical no-behavior edits (renames, formatting, comments, config value bumps).
+  - For coding tasks: tests before implementation, every coding task: write or identify the test that specifies the behavior, run it, see it fail for the right reason, implement to green, refactor. Exempt: pure mechanical no-behavior edits (renames, formatting, comments, config value bumps).
   ```
 - replaces:
   ```text
@@ -317,7 +317,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:82-84
 - english:
   ```markdown
-  - Surgical changes: touch only what the request needs. Do not "improve" adjacent code, docs, or wording unasked; match the existing style even if you would do it differently. Test: every changed line traces to what the user asked for.
+  - For coding tasks: surgical changes: touch only what the request needs. Do not "improve" adjacent code, docs, or wording unasked; match the existing style even if you would do it differently. Test: every changed line traces to what the user asked for.
   ```
 - replaces:
   ```text
@@ -331,7 +331,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:85-87
 - english:
   ```markdown
-  - Smallest thing that works. No unrequested abstractions, no scaffolding "for later", no new dependency for what a few lines do. Mark a deliberate shortcut with a comment naming its ceiling and the trigger to upgrade it.
+  - For coding tasks: smallest thing that works. No unrequested abstractions, no scaffolding "for later", no new dependency for what a few lines do. Mark a deliberate shortcut with a comment naming its ceiling and the trigger to upgrade it.
   ```
 - replaces:
   ```text
@@ -345,7 +345,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:88-89
 - english:
   ```markdown
-  - Never simplify away: validation at trust boundaries, error handling that prevents data loss, security, accessibility, or anything explicitly requested.
+  - For coding tasks: never simplify away: validation at trust boundaries, error handling that prevents data loss, security, accessibility, or anything explicitly requested.
   ```
 - replaces:
   ```text
@@ -358,7 +358,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:90-91
 - english:
   ```markdown
-  - A worker's "done" is a claim: run the tests yourself and read the output before believing it.
+  - For coding tasks: a worker's "done" is a claim: run the tests yourself and read the output before believing it.
   ```
 - replaces:
   ```text
@@ -594,7 +594,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:146-149
 - english:
   ```markdown
-  - A rule that lives only in prompt text is not enforced: when the same rule is broken twice, make it a tool rejection (a checker or a runner guard), not another prompt sentence.
+  - A rule that lives only in prompt text is not enforced: a decision that must hold on every run (for example "unit tests first, the full suite once at the end") becomes a tool rejection (a checker plus a runner guard), never a prompt sentence.
   ```
 - note: Generalized (E5): the example decision and the dates are dropped; "broken twice" stands in for the four dated occurrences.
 - replaces:
@@ -677,7 +677,7 @@ Fields: `class` G general rule, S assumes a devenv skill or hook, M this user's 
 - source: CLAUDE.md:170
 - english:
   ```markdown
-  - Every progress report ends with the remaining-work table (number, step, state, start time, elapsed, expected finish), one line `Remaining N min · expected finish HH:MM`, and a delay-risk table. Only running steps carry a start time and an expected finish; waiting steps carry an expected duration only (the expected-finish cell is `-`). A single ETA line is a violation.
+  - Every progress report (including the first briefing after a resume, heartbeats and replies to completion notices) ends with the remaining-work table (number, step, state, start time, elapsed, expected finish), one line `Remaining N min · expected finish HH:MM`, and a delay-risk table. Only running steps carry a start time and an expected finish; waiting steps carry an expected duration only (the expected-finish cell is `-`). A single ETA line is a violation.
   ```
 - note: Q6-a: the public report format is lean rule 1. When lean is on, its 5-line cap yields to this table only if the user keeps this line.
 - replaces:

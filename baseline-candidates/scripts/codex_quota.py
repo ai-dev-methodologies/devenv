@@ -3,8 +3,8 @@
 
 Usage:
     python3 codex_quota.py                      print one table of usage per window.
-    python3 codex_quota.py --json               print the response (result) as JSON, account fields masked.
-    python3 codex_quota.py --save <path>        save the response to a file, account fields masked.
+    python3 codex_quota.py --json               print the response (result) as JSON with accountId, email, token, accessToken and refreshToken masked.
+    python3 codex_quota.py --save <path>        save the response to a file with the same keys masked.
 
 Exit codes:
     0  every window has usedPercent < 100 and no limit-reached mark (calls are possible).
@@ -216,8 +216,8 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Read the Codex plan rate limits")
-    parser.add_argument("--json", action="store_true", help="print the response as JSON, account fields masked")
-    parser.add_argument("--save", metavar="PATH", help="save the masked response to a file")
+    parser.add_argument("--json", action="store_true", help="print the response as JSON with accountId, email and token keys masked")
+    parser.add_argument("--save", metavar="PATH", help="save the response to a file with accountId, email and token keys masked")
     args = parser.parse_args()
     try:
         result = fetch_rate_limits()
