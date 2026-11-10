@@ -17,12 +17,15 @@ same value that every run writes to the run log as `version`.
   consent: five rules files, seven agent definitions, three link commands, and the user rules file. A dry-run
   comes first. A file the user changed, or one that existed without a record, is a conflict and is overwritten
   only when the user takes it. Every overwrite is copied first to `~/.claude/backups/devenv-baseline/<UTC time>/`.
-- A `CLAUDE.md` block between the `DEVENV:START` and `DEVENV:END` markers. It holds no line in this version, so
-  `CLAUDE.md` is not opened.
+- A `CLAUDE.md` block between the `DEVENV:START` and `DEVENV:END` markers. It holds only the items the user
+  chooses in `/devenv:setup` (52 items in 11 sections), grouped under their section titles, and is replaced whole
+  on every write; lines edited by hand inside it are overwritten after a backup. The choice is stored and
+  reused; an item that leaves the bundle is dropped with one line, and a new item is never chosen
+  automatically. With no item chosen, `CLAUDE.md` is not opened. Lines outside the block change only when the
+  user picks them (`--drop N:HASH`).
 - The SessionStart hook applies the conflict-free part of a new baseline version once the user has consented,
   and names it in one line. With an open conflict it writes nothing and points at `/devenv:setup`.
-- The doctor line `baseline-drift`, and the user rules file sections `## baseline-skip` and
-  `## baseline-replaces`.
+- The doctor line `baseline-drift`, and the user rules file section `## baseline-skip`.
 - `baseline-candidates/`: candidates kept for review. No script reads them.
 
 ## [2026.11.10-5] - 2026-11-10

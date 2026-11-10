@@ -28,8 +28,8 @@ Checks:
            the start load twice), start-load (over 48 KiB fails, with the three largest files), hook-errors
            (devenv `hook_non_blocking_error` lines in the newest three transcripts of this project),
            baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when the baseline is not
-           set up, was declined, was applied for another plugin version, or has open conflicts; FAIL when
-           the sync would refuse, an unusable CLAUDE.md for one).
+           set up, was declined, was applied for another plugin version, has open conflicts, or has block
+           items added since the last choice; FAIL when the sync would refuse, an unusable CLAUDE.md for one).
   replay   One line per registered hook. The command line from hooks/hooks.json runs as registered, with
            only `${user_config.python}` (the --python value, the interpreter the hooks get),
            `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a temporary folder) filled in, plus the

@@ -108,7 +108,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
 | `scripts/doctor.py` | Static checks, a replay of every registered hook, and live hook firing |
 | `scripts/baseline_sync.py` | Classifies and writes the baseline files and the `CLAUDE.md` block, with a lock, backups, and roll-back |
-| `baseline/` · `baseline-candidates/` | The baseline bundle (`manifest`, `files/`, and the `CLAUDE.md` block source), and candidates kept for review that nothing reads |
+| `baseline/` · `baseline-candidates/` | The baseline bundle (`manifest`, `files/`, and the `CLAUDE.md` block items), and candidates kept for review that nothing reads |
 | `tests/` · `docs/field-map.md` | Tests that pin the behavior above, and a record of where each field of the old handoff format went |
 
 ### Files Created at Run Time
@@ -308,13 +308,14 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 | Seven agent definitions: one exploration tier, three implementation tiers, two review tiers, and one adjudication tier, each pinning a model family alias and an effort (see `baseline/files/agents/`) | `~/.claude/agents/` |
 | Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
 | The user rules file with the handoff additions and `## doctor-settings` | `~/.claude/devenv.local.md` |
-| `CLAUDE.md` lines between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->`. This version has none, so `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
+| A block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` holding only the items you choose in `/devenv:setup`, grouped under their section titles (52 items in 11 sections). With none chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
 
-- First apply: `/devenv:setup` shows a dry-run, asks about each conflict and each line that overlaps the block, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
+- First apply: `/devenv:setup` shows a dry-run, asks about each conflict, lets you choose the block items, asks about each line that overlaps a chosen item, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
 - Updates: after consent, the SessionStart hook compares the applied version with the plugin version. When they differ, it applies only the writes that conflict with nothing and names them in one line. When any conflict is open, it writes nothing and points at `/devenv:setup`.
 - Your files win: a file you changed after devenv wrote it, and a file that existed before without a record, are reported as conflicts. They are overwritten only when you pick "take the baseline" in `/devenv:setup`.
-- Opting out: list `- file: <path under ~/.claude>` or `- line: <block line id>` under `## baseline-skip` in `~/.claude/devenv.local.md`.
-- Your older wording: list it as `- <id>: <exact older line>` under `## baseline-replaces` in the same file. That line is removed when the block line with that id is written.
+- The block is replaced whole on every write, rebuilt from your stored choice. Lines you edit by hand inside it are overwritten (the backup keeps them). An item that leaves the bundle is dropped with one line; an item the bundle adds is never chosen for you.
+- Lines outside the block change only when you pick them in `/devenv:setup` as lines that say the same as a chosen item.
+- Opting out of a file: list `- file: <path under ~/.claude>` under `## baseline-skip` in `~/.claude/devenv.local.md`.
 - Backups: before a file is overwritten, a copy goes to `~/.claude/backups/devenv-baseline/<UTC time>/`. A failed backup writes nothing, and a failed write restores what that run changed.
 - `rules/main-session-scope.md` is a strong default: with it installed, the main session delegates file reads and edits to subagents instead of doing them itself. Skip it with `## baseline-skip` to let the main session work directly.
 - `rules/context-stop-handoff.md` acts only together with another plugin's Stop hook that blocks the end of a turn for context usage. devenv registers no such hook.

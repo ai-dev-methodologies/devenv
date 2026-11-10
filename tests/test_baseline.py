@@ -38,14 +38,9 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def block_entry(line_id, text, replaces=(), more=None):
-    """One entry of the block source. `more` maps a replaces index to its continuation lines."""
-    out = [f"id: {line_id}", f"text: {text}"]
-    for i, old in enumerate(replaces):
-        out.append(f"replaces: {old}")
-        for cont in (more or {}).get(i, ()):
-            out.append(f"more: {cont}")
-    return "\n".join(out) + "\n"
+def block_entry(line_id, text, section="Rules"):
+    """One block item of the bundle."""
+    return f"id: {line_id}\nsection: {section}\ntext: {text}\n"
 
 
 class Fixture(unittest.TestCase):
@@ -305,8 +300,11 @@ class FileSyncTests(Fixture):
         self.set_manifest([])
         for name, entries in {"duplicate id": block_entry("a", "- one") + block_entry("a", "- two"),
                               "bad id": block_entry("Bad Id", "- one"),
-                              "text twice": "id: a\ntext: - one\ntext: - two\n",
-                              "unknown key": "id: a\ntext: - one\nwhatever: x\n",
+                              "text twice": "id: a\nsection: S\ntext: - one\ntext: - two\n",
+                              "no section": "id: a\ntext: - one\n",
+                              "heading as section": "id: a\nsection: ## S\ntext: - one\n",
+                              "older replaces key": "id: a\nsection: S\ntext: - one\nreplaces: - old\n",
+                              "unknown key": "id: a\nsection: S\ntext: - one\nwhatever: x\n",
                               "marker in text": block_entry("a", "<!-- DEVENV:END -->"),
                               "fence in text": block_entry("a", "```")}.items():
             with self.subTest(name):
@@ -324,7 +322,17 @@ class FileSyncTests(Fixture):
 
 
 class BlockTests(Fixture):
-    def test_empty_block_never_opens_claude_md(self):
+    def three_items(self):
+        self.set_block(block_entry("a", "- Rule a.", "First") + block_entry("b", "- Rule b.", "First")
+                       + block_entry("c", "- Rule c.", "Second"))
+
+    def block_text(self):
+        text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
+        start = text.index("<!-- DEVENV:START")
+        return text[start:text.index("<!-- DEVENV:END -->") + len("<!-- DEVENV:END -->")]
+
+    def test_no_choice_never_opens_claude_md(self):
+        self.three_items()
         path = self.claude_md("# mine\n- keep\n")
         before = path.stat().st_mtime_ns
         os.chmod(path, 0)  # unreadable: a run that opened it would fail
@@ -332,124 +340,133 @@ class BlockTests(Fixture):
         s = self.summary(self.ok("--apply"))
         self.assertEqual(("none", 0), (s["block"], s["writes"]))
         self.assertEqual(before, path.stat().st_mtime_ns)
+        self.assertEqual([], self.state()["selection"])
 
-    def test_block_is_created_when_claude_md_is_missing(self):
-        self.set_block(block_entry("one", "- Rule one."))
-        s = self.summary(self.ok("--apply"))
+    def test_only_chosen_items_go_in_grouped_under_their_sections(self):
+        self.three_items()
+        s = self.summary(self.ok("--apply", "--select", "a,c"))
         self.assertEqual(("new", 1), (s["block"], s["writes"]))
-        text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertEqual(f"<!-- DEVENV:START version={self.version} -->\n- Rule one.\n<!-- DEVENV:END -->\n", text)
-        self.assertEqual(sha(b"- Rule one."), self.state()["block_hash"])
+        self.assertEqual(f"<!-- DEVENV:START version={self.version} -->\n## First\n- Rule a.\n\n## Second\n"
+                         f"- Rule c.\n<!-- DEVENV:END -->", self.block_text())
+        self.assertEqual(["a", "c"], self.state()["selection"])
 
-    def test_block_is_appended_and_then_updated_in_place(self):
-        self.claude_md("# Mine\n\n- my rule\n")
-        self.set_block(block_entry("one", "- Rule one."))
-        self.ok("--apply")
-        text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("# Mine\n\n- my rule\n\n<!-- DEVENV:START version="), text)
-        with (self.claude / "CLAUDE.md").open("a", encoding="utf-8", newline="\n") as fh:
-            fh.write("\n- added after the block\n")
-        self.set_block(block_entry("one", "- Rule one, reworded.") + block_entry("two", "- Rule two."))
+    def test_a_section_with_no_chosen_item_has_no_title(self):
+        self.three_items()
+        self.ok("--apply", "--select", "c")
+        self.assertNotIn("## First", self.block_text())
+        self.assertIn("## Second\n- Rule c.\n", self.block_text())
+        self.ok("--apply", "--select", "a,b")
+        self.assertEqual(f"<!-- DEVENV:START version={self.version} -->\n## First\n- Rule a.\n- Rule b.\n"
+                         f"<!-- DEVENV:END -->", self.block_text(), "one title over the items of one section")
+
+    def test_stored_choice_is_reused_on_the_next_update(self):
+        self.three_items()
+        self.ok("--apply", "--select", "b")
+        self.set_block(block_entry("a", "- Rule a.", "First") + block_entry("b", "- Rule b, new.", "First")
+                       + block_entry("c", "- Rule c.", "Second"))
         self.set_version("2030.01.02-1")
         s = self.summary(self.ok("--apply"))
         self.assertEqual(("update", 1), (s["block"], s["writes"]))
+        self.assertIn("## First\n- Rule b, new.\n<!-- DEVENV:END", self.block_text())
+        self.assertNotIn("Rule a.", self.block_text())
+
+    def test_whole_block_is_replaced_and_hand_edits_are_backed_up(self):
+        self.three_items()
+        self.ok("--apply", "--select", "a")
+        path = self.claude / "CLAUDE.md"
+        edited = path.read_text(encoding="utf-8").replace("- Rule a.", "- Rule a, my way.\n- my extra line")
+        path.write_bytes(edited.encode("utf-8"))
+        self.set_block(block_entry("a", "- Rule a, new.", "First") + block_entry("b", "- Rule b.", "First"))
+        dry = self.ok()
+        self.assertIn("block-note: lines edited by hand inside the block are overwritten", dry.stdout)
+        s = self.summary(self.ok("--apply"))
+        self.assertEqual(("update", 1), (s["block"], s["writes"]))
+        self.assertEqual(f"<!-- DEVENV:START version={self.version} -->\n## First\n- Rule a, new.\n"
+                         f"<!-- DEVENV:END -->", self.block_text())
+        self.assertEqual(edited, (self.backups()[-1] / "CLAUDE.md").read_text(encoding="utf-8"))
+
+    def test_existing_block_without_a_record_is_replaced(self):
+        self.claude_md("- mine\n<!-- DEVENV:START version=1 -->\n- old text\n<!-- DEVENV:END -->\n- after\n")
+        self.three_items()
+        s = self.summary(self.ok("--apply", "--select", "a"))
+        self.assertEqual(("update", 1), (s["block"], s["writes"]))
+        self.assertEqual(f"- mine\n<!-- DEVENV:START version={self.version} -->\n## First\n- Rule a.\n"
+                         f"<!-- DEVENV:END -->\n- after\n", (self.claude / "CLAUDE.md").read_text(encoding="utf-8"))
+
+    def test_lines_outside_the_block_never_change_without_drop(self):
+        before = "# Mine\n\n- Rule a.\n- my rule\n\n```\ncode\n```\n"
+        self.claude_md(before)
+        self.three_items()
+        self.ok("--apply", "--select", "a")
         text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertEqual("# Mine\n\n- my rule\n\n<!-- DEVENV:START version=2030.01.02-1 -->\n"
-                         "- Rule one, reworded.\n- Rule two.\n<!-- DEVENV:END -->\n\n- added after the block\n", text)
+        self.assertTrue(text.startswith(before + "\n<!-- DEVENV:START"), text)
+        self.three_items()
+        self.set_block(block_entry("a", "- Rule a, new.", "First"))
+        self.ok("--apply")
+        self.assertTrue((self.claude / "CLAUDE.md").read_text(encoding="utf-8").startswith(before + "\n<!-- DEVENV:START"))
+
+    def test_second_run_changes_nothing(self):
+        self.claude_md("- mine\n")
+        self.three_items()
+        self.ok("--apply", "--select", "a,b,c")
+        path = self.claude / "CLAUDE.md"
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
         s = self.summary(self.ok("--apply"))
         self.assertEqual(("same", 0), (s["block"], s["writes"]))
+        self.assertEqual(before, (path.read_bytes(), path.stat().st_mtime_ns))
 
-    def test_user_modified_block_is_not_replaced(self):
-        self.set_block(block_entry("one", "- Rule one."))
-        self.ok("--apply")
-        path = self.claude / "CLAUDE.md"
-        edited = path.read_text(encoding="utf-8").replace("- Rule one.", "- Rule one, my way.")
-        path.write_bytes(edited.encode("utf-8"))
-        self.set_block(block_entry("one", "- Rule one, new."))
+    def test_gone_id_is_dropped_with_one_line(self):
+        self.three_items()
+        self.ok("--apply", "--select", "a,b")
+        self.set_block(block_entry("a", "- Rule a.", "First") + block_entry("c", "- Rule c.", "Second"))
         proc = self.ok("--apply")
-        s = self.summary(proc)
-        self.assertEqual(("user-modified", 0), (s["block"], s["writes"]))
-        self.assertEqual(edited.encode("utf-8"), path.read_bytes())
-        proc = self.ok("--apply", "--take", "block")
-        s = self.summary(proc)
-        self.assertEqual(("user-modified", 1), (s["block"], s["writes"]))
-        self.assertIn("block user-modified (take) lines=1", proc.stdout)
-        self.assertIn("- Rule one, new.\n", path.read_text(encoding="utf-8"))
-        self.assertIn("- Rule one, my way.", (self.backups()[-1] / "CLAUDE.md").read_text(encoding="utf-8"))
+        self.assertIn("gone-item b (no longer in the bundle; dropped from the selection)", proc.stdout)
+        self.assertNotIn("Rule b", self.block_text())
+        self.assertEqual(["a"], self.state()["selection"])
 
-    def test_older_lines_stay_while_the_block_is_not_replaced(self):
-        self.claude_md("- old rule\n<!-- DEVENV:START version=1 -->\n- my own block\n<!-- DEVENV:END -->\n")
-        self.set_block(block_entry("one", "- Rule one.", ["- old rule"]))
+    def test_new_id_is_not_chosen_automatically(self):
+        self.three_items()
+        self.ok("--apply", "--select", "a")
+        self.set_block(block_entry("a", "- Rule a.", "First") + block_entry("b", "- Rule b.", "First")
+                       + block_entry("c", "- Rule c.", "Second") + block_entry("d", "- Rule d.", "Second"))
         proc = self.ok("--apply")
-        s = self.summary(proc)
-        self.assertEqual(("unrecorded", 0, 0), (s["block"], s["remove-lines"], s["writes"]))
-        self.assertTrue((self.claude / "CLAUDE.md").read_text(encoding="utf-8").startswith("- old rule\n"))
+        self.assertIn("new-items d (not chosen; review them with /devenv:setup)", proc.stdout)
+        self.assertNotIn("Rule d", self.block_text())
+        self.assertNotIn("new-items b", proc.stdout, "items offered in the last choice are not new")
 
-    def test_block_without_a_record_is_a_conflict(self):
-        self.claude_md("- mine\n<!-- DEVENV:START version=1 -->\n- old text\n<!-- DEVENV:END -->\n")
-        self.set_block(block_entry("one", "- Rule one."))
-        s = self.summary(self.ok("--apply"))
-        self.assertEqual(("unrecorded", 0), (s["block"], s["writes"]))
+    def test_select_all_and_select_none(self):
+        self.claude_md("- mine\n")
+        self.three_items()
+        self.ok("--apply", "--select-all")
+        self.assertEqual(["a", "b", "c"], self.state()["selection"])
+        s = self.summary(self.ok("--apply", "--select-none"))
+        self.assertEqual(("remove", 1), (s["block"], s["writes"]))
+        self.assertEqual("- mine\n\n", (self.claude / "CLAUDE.md").read_text(encoding="utf-8"))
+        self.assertNotIn("block_hash", self.state())
 
-    def test_replaces_removes_only_sentence_lines(self):
-        original = ("# Title\n"
-                    "\n"
-                    "- old rule [hook]\n"
-                    "## Git hygiene\n"
-                    "---\n"
-                    "| a | b |\n"
-                    "|---|---|\n"
-                    "\n"
-                    "```\n"
-                    "- old rule [hook]\n"
-                    "```\n"
-                    "old paragraph line\n"
-                    "\n"
-                    "- tail\n")
-        self.claude_md(original)
-        replaces = ["- old rule [hook]", "## Git hygiene", "---", "| a | b |", "|---|---|", "", "```",
-                    "old paragraph line"]
-        self.set_block(block_entry("one", "- Rule one.", replaces))
-        dry = self.ok()
-        self.assertEqual(2, self.summary(dry)["remove-lines"])
-        self.assertIn("remove-line 3: - old rule [hook]", dry.stdout)
-        self.assertIn("remove-line 12: old paragraph line", dry.stdout)
-        self.ok("--apply")
-        text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
-        before_block = text.split("<!-- DEVENV:START")[0]
-        self.assertEqual("# Title\n\n## Git hygiene\n---\n| a | b |\n|---|---|\n\n```\n- old rule [hook]\n```\n"
-                         "\n- tail\n\n", before_block)
-        self.assertEqual(b"# Title", self.backups()[0].joinpath("CLAUDE.md").read_bytes()[:7])
+    def test_unknown_id_and_empty_select_are_refused(self):
+        self.three_items()
+        self.refused("--select", "a,zz")
+        proc = self.sync("--select", ",")
+        self.assertEqual(2, proc.returncode, proc.stderr)
 
-    def test_wrapped_item_is_kept_unless_every_line_is_listed(self):
-        self.claude_md("- first half of a rule\n  second half\n- next\n")
-        self.set_block(block_entry("one", "- Rule one.", ["- first half of a rule"]))
-        dry = self.ok()
-        self.assertEqual(0, self.summary(dry)["remove-lines"])
-        self.assertIn("kept-line 1: - first half of a rule (the item continues on the next line)", dry.stdout)
-        self.set_block(block_entry("one", "- Rule one.", ["- first half of a rule"], more={0: ["  second half"]}))
-        self.ok("--apply")
-        text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("- next\n"), text)
+    def test_dry_run_with_select_stores_nothing(self):
+        self.three_items()
+        self.ok("--select", "a")
+        self.assertIsNone(self.state())
+        self.assertFalse((self.claude / "CLAUDE.md").exists())
 
-    def test_item_with_nested_items_is_kept(self):
-        self.claude_md("- parent rule\n  - child one\n- next\n")
-        self.set_block(block_entry("one", "- Rule one.", ["- parent rule"]))
-        dry = self.ok()
-        self.assertEqual(0, self.summary(dry)["remove-lines"])
-        self.assertIn("kept-line 1: - parent rule (the item continues on the next line)", dry.stdout)
+    def test_items_list_shows_sections_and_the_stored_choice(self):
+        self.three_items()
+        self.ok("--apply", "--select", "b")
+        lines = self.ok("--items").stdout.splitlines()
+        self.assertEqual(["baseline items version=2030.01.01-1 total=3 chosen=1", "section First", "item a - - Rule a.",
+                          "item b x - Rule b.", "section Second", "item c - - Rule c."], lines)
 
     def test_new_claude_md_is_readable_by_others_like_a_normal_file(self):
-        self.set_block(block_entry("one", "- Rule one."))
-        self.ok("--apply")
+        self.three_items()
+        self.ok("--apply", "--select", "a")
         self.assertEqual(0o644, (self.claude / "CLAUDE.md").stat().st_mode & 0o777)
-
-    def test_line_inside_a_paragraph_is_kept(self):
-        self.claude_md("A paragraph starts here\nold line\n")
-        self.set_block(block_entry("one", "- Rule one.", ["old line"]))
-        dry = self.ok()
-        self.assertEqual(0, self.summary(dry)["remove-lines"])
-        self.assertIn("kept-line 2: old line (the line continues an item above it)", dry.stdout)
 
     def test_invalid_markers_exit_1_and_leave_the_file(self):
         start = "<!-- DEVENV:START version=1 -->"
@@ -463,9 +480,9 @@ class BlockTests(Fixture):
             "one marker in a fence": f"{start}\n```\n{end}\n```\n",
             "start without a version": "<!-- DEVENV:START -->\n- a\n" + end + "\n",
         }
-        self.set_block(block_entry("one", "- Rule one."))
+        self.three_items()
         for name, text in cases.items():
-            for args in ((), ("--apply",)):
+            for args in (("--select", "a"), ("--apply", "--select", "a")):
                 with self.subTest(name, args=args):
                     path = self.claude_md(text)
                     proc = self.refused(*args)
@@ -475,65 +492,63 @@ class BlockTests(Fixture):
 
     def test_open_fence_at_the_end_refuses_to_append(self):
         path = self.claude_md("- a\n```\ncode without an end\n")
-        self.set_block(block_entry("one", "- Rule one."))
-        self.refused("--apply")
+        self.three_items()
+        self.refused("--apply", "--select", "a")
         self.assertEqual(b"- a\n```\ncode without an end\n", path.read_bytes())
 
     def test_crlf_and_bom_are_kept(self):
         raw = b"\xef\xbb\xbf# Mine\r\n\r\n- old rule\r\n- keep\r\n"
         path = self.claude_md(raw=raw)
-        self.set_block(block_entry("one", "- Rule one.", ["- old rule"]))
-        self.ok("--apply")
+        self.three_items()
+        dry = self.ok("--drop", "3")
+        token = re.search(r"^drop-line (3:[0-9a-f]{12}) - old rule$", dry.stdout, re.M).group(1)
+        self.ok("--apply", "--select", "a", "--drop", token)
         data = path.read_bytes()
         self.assertTrue(data.startswith(b"\xef\xbb\xbf# Mine\r\n\r\n- keep\r\n"), data)
         self.assertNotIn(b"- old rule", data)
         self.assertEqual(0, data.count(b"\n") - data.count(b"\r\n"), "every line ends in CRLF")
-        self.assertIn(b"\r\n- Rule one.\r\n<!-- DEVENV:END -->\r\n", data)
-        self.summary(self.ok("--apply"))
+        self.assertIn(b"\r\n## First\r\n- Rule a.\r\n<!-- DEVENV:END -->\r\n", data)
+        self.ok("--apply")
         self.assertEqual(data, path.read_bytes(), "second run changes nothing")
 
     def test_symlinked_claude_md_is_refused(self):
         real = self.tmp / "dotfiles-CLAUDE.md"
         real.write_bytes(b"- mine\n")
         (self.claude / "CLAUDE.md").symlink_to(real)
-        self.set_block(block_entry("one", "- Rule one."))
-        proc = self.refused("--apply")
+        self.three_items()
+        proc = self.refused("--apply", "--select", "a")
         self.assertIn("symbolic link", proc.stderr)
         self.assertEqual(b"- mine\n", real.read_bytes())
 
-    def test_skipped_line_id_is_not_written_and_its_lines_stay(self):
-        self.claude_md("- old one\n- old two\n")
-        self.user_layer("## baseline-skip\n- line: two\n")
-        self.set_block(block_entry("one", "- Rule one.", ["- old one"]) + block_entry("two", "- Rule two.", ["- old two"]))
-        self.ok("--apply")
-        text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertNotIn("- Rule two.", text)
-        self.assertIn("- old two\n", text)
-        self.assertNotIn("- old one\n", text)
-
-    def test_user_layer_replaces_lines_are_removed_too(self):
-        self.claude_md("- 모든 호출은 모델을 명시한다. [hook]\n- keep\n")
-        self.user_layer("## baseline-replaces\n- one: - 모든 호출은 모델을 명시한다. [hook]\n")
-        self.set_block(block_entry("one", "- Every call names its model."))
-        self.ok("--apply")
-        text = (self.claude / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("- keep\n"), text)
-
     def test_drop_line_needs_the_hash_from_the_dry_run(self):
         self.claude_md("- same meaning, other words\n- keep\n")
-        self.set_block(block_entry("one", "- Rule one."))
+        self.three_items()
         dry = self.ok("--drop", "1")
         m = re.search(r"^drop-line (1:[0-9a-f]{12}) - same meaning, other words$", dry.stdout, re.M)
         self.assertIsNotNone(m, dry.stdout)
         self.refused("--apply", "--drop", "1")
         self.refused("--apply", "--drop", "1:000000000000")
         self.ok("--apply", "--drop", m.group(1))
-        self.assertTrue((self.claude / "CLAUDE.md").read_text(encoding="utf-8").startswith("- keep\n"))
+        self.assertEqual("- keep\n", (self.claude / "CLAUDE.md").read_text(encoding="utf-8"))
 
-    def test_drop_refuses_structure_lines(self):
-        self.claude_md("# Title\n- keep\n")
-        self.set_block(block_entry("one", "- Rule one."))
-        self.refused("--drop", "1")
+    def test_drop_refuses_structure_fenced_wrapped_nested_and_continued_lines(self):
+        self.three_items()
+        cases = {
+            "heading": ("# Title\n- keep\n", 1, "not a sentence line"),
+            "blank": ("- a\n\n- b\n", 2, "not a sentence line"),
+            "table": ("| a | b |\n|---|---|\n", 1, "not a sentence line"),
+            "rule": ("- a\n---\n", 2, "not a sentence line"),
+            "fence": ("```\n- fenced\n```\n", 2, "not a sentence line"),
+            "wrapped item": ("- first half\n  second half\n", 1, "the item continues on the next line"),
+            "nested items": ("- parent\n  - child\n", 1, "the item continues on the next line"),
+            "paragraph middle": ("A paragraph starts\nold line\n", 2, "the line continues an item above it"),
+        }
+        for name, (text, number, reason) in cases.items():
+            with self.subTest(name):
+                path = self.claude_md(text)
+                proc = self.refused("--drop", str(number))
+                self.assertIn(reason, proc.stderr)
+                self.assertEqual(text.encode("utf-8"), path.read_bytes())
 
 
 class DeclineTests(Fixture):
@@ -584,7 +599,7 @@ class HookTests(Fixture):
     def test_consent_and_new_version_apply_conflict_free_writes(self):
         self.one_file(b"v1\n")
         self.set_block(block_entry("one", "- Rule one."))
-        self.ok("--apply")
+        self.ok("--apply", "--select", "one")
         self.assertEqual({}, self.run_hook(), "same version: nothing to say")
         self.one_file(b"v2\n")
         self.set_block(block_entry("one", "- Rule one, new."))
@@ -613,9 +628,19 @@ class HookTests(Fixture):
         self.assertFalse((self.claude / "rules" / "two.md").exists(), "no write at all while a conflict is open")
         self.assertNotEqual("2030.01.02-1", self.state()["version"], "the new version is not recorded")
 
+    def test_new_block_item_is_named_not_chosen(self):
+        self.set_block(block_entry("one", "- Rule one."))
+        self.ok("--apply", "--select", "one")
+        self.set_block(block_entry("one", "- Rule one.") + block_entry("two", "- Rule two."))
+        self.set_version("2030.01.02-1")
+        ctx = self.context(self.run_hook())
+        self.assertIn("1 new block item(s) not chosen", ctx)
+        self.assertIn("/devenv:setup", ctx)
+        self.assertNotIn("Rule two", (self.claude / "CLAUDE.md").read_text(encoding="utf-8"))
+
     def test_refused_claude_md_gives_one_warning_line(self):
         self.set_block(block_entry("one", "- Rule one."))
-        self.ok("--apply")
+        self.ok("--apply", "--select", "one")
         self.claude_md("<!-- DEVENV:START version=1 -->\n- a\n")
         self.set_version("2030.01.02-1")
         out = self.run_hook()
@@ -672,8 +697,18 @@ class DoctorTests(Fixture):
 
     def test_refused_claude_md_fails(self):
         self.set_block(block_entry("one", "- Rule one."))
+        self.ok("--apply", "--select", "one")
         self.claude_md("<!-- DEVENV:END -->\n")
         self.assertEqual("FAIL", self.check()[0])
+
+    def test_new_block_items_warn(self):
+        self.set_block(block_entry("one", "- Rule one."))
+        self.ok("--apply", "--select", "one")
+        self.assertEqual("PASS", self.check()[0])
+        self.set_block(block_entry("one", "- Rule one.") + block_entry("two", "- Rule two."))
+        status, evidence = self.check()
+        self.assertEqual("WARN", status)
+        self.assertIn("new-items=1", evidence)
 
     def test_the_check_is_registered(self):
         doctor = load(DOCTOR, "doctor_for_baseline_ids")
@@ -698,11 +733,12 @@ class SetupSkillTests(unittest.TestCase):
     def test_dry_run_first_then_questions_then_apply_or_decline(self):
         flat = " ".join(self.text.split())
         steps = [flat.index(s) for s in ("## Step 1: dry-run", "## Step 2: one question per conflict",
-                                         "## Step 3: overlapping lines", "## Step 4: apply or decline")]
+                                         "## Step 3: choose the block items", "## Step 4: overlapping lines",
+                                         "## Step 5: apply or decline")]
         self.assertEqual(sorted(steps), steps)
-        for needle in ("--take <target>", "--take block", "--drop <N>", "--drop N:HASH", "--apply", "--decline",
-                       "## baseline-skip", "## baseline-replaces", "Never pick for the user",
-                       "never remove a line the user did not choose"):
+        for needle in ("--take <target>", "--items", "--select <ids>", "--select-none", "--drop <N>", "--drop N:HASH",
+                       "--apply", "--decline", "## baseline-skip", "Never pick for the user",
+                       "never remove a line the user did not choose", "replaces the whole block"):
             self.assertIn(needle, flat)
 
     def test_no_personal_traces(self):
@@ -735,6 +771,9 @@ PERSONAL_SHAPES = [
 SUITE_REFERENCE = ("suite name", {"files/rules/context-stop-handoff.md"})
 HANGUL = re.compile("[가-힣]")
 TARGET_ROOTS = ("rules/", "agents/", "commands/")
+SECTIONS = ["Hard constraints (check every proposed approach against these BEFORE proposing it)", "Operating rules",
+            "Git hygiene", "Environment preflight", "Coding guidelines (coding tasks only)", "Delegation",
+            "Self-learning", "Lessons: Shell", "Lessons: Git", "Lessons: Evidence", "Lessons: Scope"]
 ALIASES = {"haiku", "sonnet", "opus", "fa" + "ble"}
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 BUILTIN_COMMANDS = {"compact"}
@@ -827,8 +866,13 @@ class ShippedBundleTests(unittest.TestCase):
         on_disk = {p.resolve() for p in (BUNDLE / "files").rglob("*") if p.is_file()}
         self.assertEqual(set(), on_disk - listed, "a bundle file the manifest does not list")
 
-    def test_block_has_no_rule_lines_until_the_user_picks_them(self):
-        self.assertEqual([], self.bundle.lines)
+    def test_block_items_carry_ids_sections_and_one_line_each(self):
+        self.assertEqual(52, len(self.bundle.lines))
+        self.assertEqual(SECTIONS, list(dict.fromkeys(ln.section for ln in self.bundle.lines)))
+        for ln in self.bundle.lines:
+            self.assertTrue(ln.text.startswith("- "), ln.id)
+        coding = [ln for ln in self.bundle.lines if ln.section.startswith("Coding guidelines")]
+        self.assertTrue(coding and all(ln.text.startswith("- For coding tasks: ") for ln in coding))
 
     def test_no_hangul_in_the_bundle(self):
         found = [f"{p.relative_to(ROOT)}:{n}" for p, text in shipped_texts(BUNDLE).items()

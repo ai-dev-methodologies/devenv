@@ -1,52 +1,51 @@
 #!/usr/bin/env python3
 """Apply the devenv baseline bundle (files and one CLAUDE.md block) to ~/.claude.
 
-  baseline_sync.py [--apply | --decline] [--take PATH|block ...] [--drop N[:HASH] ...] [--home DIR] [--bundle DIR]
+  baseline_sync.py [--apply | --decline | --items] [--select ID,ID,... | --select-all | --select-none]
+                   [--take PATH ...] [--drop N[:HASH] ...] [--home DIR] [--bundle DIR]
 
 Without --apply nothing is written (dry-run). `--apply` writes and records the user's consent; `--decline`
-records that the user said no to this version and writes nothing else. `--home` (tests) replaces the home
-folder; `--bundle` (tests) replaces the bundle folder, whose parent is the plugin root that holds
-`.claude-plugin/plugin.json` (the bundle version).
+records that the user said no to this version and writes nothing else; `--items` lists the block items by
+section with the stored choice. `--home` (tests) replaces the home folder; `--bundle` (tests) replaces the
+bundle folder, whose parent is the plugin root that holds `.claude-plugin/plugin.json` (the bundle version).
 
 Bundle (`baseline/`; `baseline-candidates/` is never read):
   manifest             `<source under baseline/> -> <target under ~/.claude>` per line; `#` lines and blank
                        lines are ignored. A target may not be CLAUDE.md, the older user rules file name
                        handoff-rules.local.md, or under state/ or backups/. devenv.local.md may be a target:
                        like any file, an existing one without a record is a conflict and is not written.
-  claude-md-block.md   The block lines. Each entry is `id: <id>`, one `text: <line>` (the line written into
-                       the block), and any number of `replaces: <line>` (an older line this one stands for,
-                       exactly as it was written), each optionally followed by `more: <line>` for the next
-                       lines of the same older item. `#` lines, blank lines and `<!-- ... -->` comments are
-                       ignored. With no entry, CLAUDE.md is never opened.
+  claude-md-block.md   The block items the user may choose. Each entry is `id: <id>`, `section: <title>` and
+                       `text: <line>`. `#` lines, blank lines and `<!-- ... -->` comments are ignored.
 
-User layer (`~/.claude/devenv.local.md`, rules_layer.user_file):
-  ## baseline-skip      `- file: <target>` and `- line: <id>`: the baseline never writes that file or line
-                        and never removes the older lines of a skipped id.
-  ## baseline-replaces  `- <id>: <exact older line>`: more one-line `replaces` for a block line, kept on this
-                        machine so personal wording never enters the public bundle.
+User layer (`~/.claude/devenv.local.md`, rules_layer.user_file): `## baseline-skip` lists `- file: <target>`;
+the baseline never writes that file.
 
 Files are classified as new (no target), update (the target is what this tool wrote last), same (equal
 bytes; the hash is recorded), conflict-modified (recorded, then changed), conflict-unrecorded (exists, no
 record), skipped. Conflicts are written only when named with `--take <target>`.
 
-CLAUDE.md block, `<!-- DEVENV:START version=<v> -->` ... `<!-- DEVENV:END -->`: written only when the file
-holds no marker line, or one START before one END, every marker outside code fences; anything else exits 1
-with the file unchanged. Without a block, the block is appended (the file is created when missing; a fence
-left open at the end refuses). An existing block whose lines differ from the recorded hash is reported as
-user-modified (no record: unrecorded) and replaced only with `--take block`. Outside the block, a line is
-removed only when it equals a `replaces` line (or is named by `--drop N:HASH`, the line number and the hash
-the dry-run printed), and it is a sentence line (a list item or paragraph line) outside fences that starts
-its item, and the item does not continue on the next line. Headings, fences, rules, blank lines, table lines
-and HTML comment lines are never removed. The BOM and the line ending of the file are kept.
+CLAUDE.md block, `<!-- DEVENV:START version=<v> -->` ... `<!-- DEVENV:END -->`: it holds only the items the
+user chose (`--select` with --apply stores the choice; later runs reuse it), grouped under `## <section>`
+titles in bundle order. Every write replaces the whole block, lines edited by hand inside it included (the
+backup keeps them; the dry-run says so). A chosen id the bundle no longer has is dropped with one line; an
+item the bundle added since the last choice is not chosen automatically. With no item chosen and no block
+written before, CLAUDE.md is never opened; choosing none after a block was written removes the block. The
+file is written only when it holds no marker line, or one START before one END, every marker outside code
+fences; anything else exits 1 with the file unchanged. A missing block is appended (the file is created when
+missing; a fence left open at the end refuses). Lines outside the block change only with `--drop N:HASH`
+(the line number and hash the dry-run printed for `--drop N`), and only for a sentence line (a list item or
+paragraph line) outside fences that starts its item and does not continue on the next line. The BOM and the
+line ending of the file are kept.
 
 Writes: a lock (`~/.claude/state/devenv-baseline.lock`), a backup of every file about to be overwritten in
 `~/.claude/backups/devenv-baseline/<UTC time>/` (a failed backup writes nothing), then the writes; a failed
 write restores what this run changed. A symbolic link at a target, at a folder on its way, or at CLAUDE.md
 is refused. State `~/.claude/state/devenv-baseline.json`: {"version", "consent", "consent_at",
-"applied_at", "files": {target: sha256}, "block_hash"}.
+"applied_at", "files": {target: sha256}, "selection": [id], "offered": [id], "block_hash"}.
 
 Output: one summary line `baseline <dry-run|apply> version=… new=N update=N same=N conflict-modified=N
-conflict-unrecorded=N skipped=N block=<state> remove-lines=N writes=N`, then one line per item.
+conflict-unrecorded=N skipped=N block=<none|new|update|same|remove> remove-lines=N writes=N`, then one
+line per item.
 Exit: 0 done (conflicts are reported, not errors) · 1 refused or failed, `baseline_sync: <reason>` on stderr,
 nothing changed · 2 usage error.
 """
@@ -95,9 +94,8 @@ class UsageError(Exception):
 
 
 class Line:
-    def __init__(self, line_id, text):
-        self.id, self.text = line_id, text
-        self.replaces = []  # tuples of exact lines (first line, then `more` lines)
+    def __init__(self, line_id):
+        self.id, self.section, self.text = line_id, None, None
 
 
 class Bundle:
@@ -220,7 +218,7 @@ def read_block_source(bundle_dir: Path) -> list:
                 raise SyncError(f"{where}: id must be lower-case letters, digits and `-`: {value!r}")
             if any(ln.id == value for ln in lines):
                 raise SyncError(f"{where}: id {value} is used twice")
-            current = Line(value, None)
+            current = Line(value)
             lines.append(current)
         elif current is None:
             raise SyncError(f"{where}: `{key}:` before the first `id:`")
@@ -230,17 +228,17 @@ def read_block_source(bundle_dir: Path) -> list:
             if not value.strip() or value.lstrip().startswith((START_PREFIX, END_PREFIX)) or FENCE_RE.match(value.lstrip()):
                 raise SyncError(f"{where}: `text:` is empty, a block marker or a code fence")
             current.text = value
-        elif key == "replaces":
-            current.replaces.append((value,))
-        elif key == "more":
-            if not current.replaces:
-                raise SyncError(f"{where}: `more:` without a `replaces:` above it")
-            current.replaces[-1] = current.replaces[-1] + (value,)
+        elif key == "section":
+            if current.section is not None:
+                raise SyncError(f"{where}: a second `section:` for {current.id}")
+            if not value.strip() or value.lstrip().startswith(("#", START_PREFIX, END_PREFIX)):
+                raise SyncError(f"{where}: `section:` is empty, a heading mark or a block marker")
+            current.section = value.strip()
         else:
-            raise SyncError(f"{where}: unknown key {key!r} (id, text, replaces, more)")
-    missing = [ln.id for ln in lines if ln.text is None]
+            raise SyncError(f"{where}: unknown key {key!r} (id, section, text)")
+    missing = [ln.id for ln in lines if ln.text is None or ln.section is None]
     if missing:
-        raise SyncError(f"block source: no `text:` for {', '.join(missing)}")
+        raise SyncError(f"block source: no `text:` or `section:` for {', '.join(missing)}")
     return lines
 
 
@@ -254,8 +252,7 @@ def load_bundle(bundle_dir) -> Bundle:
 # --- the user layer ----------------------------------------------------------------------------------------
 class UserLayer:
     def __init__(self):
-        self.files, self.line_ids = set(), set()
-        self.replaces = {}  # id -> [exact line]
+        self.files = set()
         self.warnings = []
 
 
@@ -282,22 +279,14 @@ def read_user_layer(home: Path) -> UserLayer:
     except (OSError, UnicodeDecodeError) as exc:
         raise SyncError(f"user rules file unreadable: {path} ({type(exc).__name__})")
     for title, body in found:
-        sid = rl.section_id(title, ("baseline-skip", "baseline-replaces"))
-        for item in section_items(body) if sid else ():
-            if sid == "baseline-skip":
-                kind, sep, value = item.partition(": ")
-                if sep and kind == "file" and value.strip():
-                    layer.files.add(value.strip())
-                elif sep and kind == "line" and value.strip():
-                    layer.line_ids.add(value.strip())
-                else:
-                    layer.warnings.append(f"baseline-skip line not understood: {item[:40]!r}")
+        if rl.section_id(title, ("baseline-skip",)) is None:
+            continue
+        for item in section_items(body):
+            kind, sep, value = item.partition(": ")
+            if sep and kind == "file" and value.strip():
+                layer.files.add(value.strip())
             else:
-                line_id, sep, value = item.partition(": ")
-                if sep and ID_RE.match(line_id):
-                    layer.replaces.setdefault(line_id, []).append(value)
-                else:
-                    layer.warnings.append(f"baseline-replaces line not understood: {item[:40]!r}")
+                layer.warnings.append(f"baseline-skip line not understood (use `- file: <path>`): {item[:40]!r}")
     return layer
 
 
@@ -476,31 +465,46 @@ def line_hash(text: str) -> str:
 
 
 class BlockPlan:
-    def __init__(self, take=False):
-        self.state = "none"  # none | new | update | same | user-modified | unrecorded
+    def __init__(self):
+        self.state = "none"  # none | new | update | same | remove
         self.data = None  # current file bytes (None: the file is missing or never opened)
         self.new_data = None
         self.inner = []  # the block lines to write
         self.old_inner = []
-        self.removals = []  # [(line number, text)]
-        self.kept = []  # [(line number, text, reason)]
+        self.hand_edited = False  # the block holds lines this tool did not write; they are overwritten
+        self.removals = []  # [(line number, text)] from --drop
         self.drops = []  # [(line number, hash, text)]
-        self.take = take
 
     @property
     def writes(self) -> bool:
         return self.new_data is not None and self.new_data != self.data
 
 
-def plan_block(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take_block=False, drops=(),
-               apply=False) -> BlockPlan:
-    plan = BlockPlan(take=take_block)
-    active = [ln for ln in bundle.lines if ln.id not in layer.line_ids]
-    if not active:
-        if drops:
-            raise SyncError("--drop needs block lines in the bundle")
-        return plan  # CLAUDE.md is never opened
-    plan.inner = [ln.text for ln in active]
+def render_inner(items) -> list:
+    """The block lines: each section title as `## <section>` over its chosen items, a blank line between sections.
+    Sections keep the bundle order; a section with no chosen item gets no title."""
+    out, current = [], None
+    for item in items:
+        if item.section != current:
+            if out:
+                out.append("")
+            out.append(f"## {item.section}")
+            current = item.section
+        out.append(item.text)
+    return out
+
+
+def inner_hash(lines) -> str:
+    return sha("\n".join(lines).encode("utf-8"))
+
+
+def plan_block(home: Path, bundle: Bundle, state: dict, chosen: list, drops=(), apply=False) -> BlockPlan:
+    """The CLAUDE.md change for the chosen items (bundle Line objects in bundle order)."""
+    plan = BlockPlan()
+    recorded = state.get("block_hash")
+    if not chosen and recorded is None and not drops:
+        return plan  # nothing chosen and no block written before: CLAUDE.md is never opened
+    plan.inner = render_inner(chosen)
     path = claude_dir(home) / "CLAUDE.md"
     if path.is_symlink():
         raise SyncError(f"refusing CLAUDE.md that is a symbolic link: {path}")
@@ -514,42 +518,19 @@ def plan_block(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take_b
         doc = Doc(False, "\n", [], [])
     fenced, open_end = fence_flags(doc.lines)
     block = find_block(doc.lines, fenced)
-    recorded = state.get("block_hash")
-    if block is None:
+    if block is not None:
+        plan.old_inner = doc.lines[block[0] + 1:block[1]]
+        plan.hand_edited = bool(plan.old_inner) and inner_hash(plan.old_inner) != recorded
+    if not chosen:
+        plan.state = "remove" if block is not None else "none"
+    elif block is None:
         if open_end:
             raise SyncError("CLAUDE.md ends inside an open code fence, so an appended block would be code; "
                             "nothing written")
         plan.state = "new"
     else:
-        plan.old_inner = doc.lines[block[0] + 1:block[1]]
-        current = sha("\n".join(plan.old_inner).encode("utf-8"))
-        if plan.old_inner == plan.inner:
-            plan.state = "same"
-        elif recorded is None:
-            plan.state = "unrecorded"
-        elif recorded != current:
-            plan.state = "user-modified"
-        else:
-            plan.state = "update"
-    # removals outside the block, only when the block will hold the lines that stand for them
-    replace_block = plan.state in ("new", "update") or (take_block and plan.state in ("user-modified", "unrecorded"))
-    items = []
-    for ln in active if replace_block or plan.state == "same" else ():
-        items += ln.replaces
-        items += [(text,) for text in layer.replaces.get(ln.id, [])]
+        plan.state = "same" if plan.old_inner == plan.inner else "update"
     marked = set()
-    for i in range(len(doc.lines)):
-        for item in items:
-            if i in marked or doc.lines[i] != item[0]:
-                continue
-            reason = removable(doc.lines, fenced, block, i, item)
-            if reason is None:
-                marked.update(range(i, i + len(item)))
-                plan.removals += [(j + 1, doc.lines[j]) for j in range(i, i + len(item))]
-                break
-            if reason != "not a sentence line":
-                plan.kept.append((i + 1, doc.lines[i], reason))
-                break
     for spec in drops:
         number, _, given = spec.partition(":")
         if not number.isdigit() or not 1 <= int(number) <= len(doc.lines):
@@ -568,15 +549,16 @@ def plan_block(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take_b
             marked.add(i)
             plan.removals.append((i + 1, text))
     plan.removals.sort()
-    # the new file
+    if plan.state in ("same", "none") and not marked:
+        plan.new_data = plan.data
+        return plan
+    rendered = [f"<!-- DEVENV:START version={bundle.version} -->"] + plan.inner + [END_LINE]
     out_lines, out_ends = [], []
-    start_line = f"<!-- DEVENV:START version={bundle.version} -->"
-    rendered = [start_line] + plan.inner + [END_LINE]
     for i, (ln, end) in enumerate(zip(doc.lines, doc.ends)):
         if i in marked:
             continue
-        if block and replace_block and block[0] <= i <= block[1]:
-            if i == block[0]:
+        if block and plan.state in ("update", "remove") and block[0] <= i <= block[1]:
+            if i == block[0] and plan.state == "update":
                 out_lines += rendered
                 out_ends += [doc.eol] * len(rendered)
                 if block[1] == len(doc.lines) - 1:
@@ -584,7 +566,7 @@ def plan_block(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take_b
             continue
         out_lines.append(ln)
         out_ends.append(end)
-    if block is None:
+    if plan.state == "new":
         if out_lines:
             if not out_ends[-1]:
                 out_ends[-1] = doc.eol
@@ -593,19 +575,17 @@ def plan_block(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take_b
                 out_ends.append(doc.eol)
         out_lines += rendered
         out_ends += [doc.eol] * len(rendered)
-    new_doc = Doc(doc.bom, doc.eol, out_lines, out_ends)
-    plan.new_data = render_doc(new_doc)
-    if plan.state in ("user-modified", "unrecorded") and not take_block and not marked:
-        plan.new_data = plan.data  # nothing to write; the block stays as the user left it
-    if plan.state == "same" and not marked:
-        plan.new_data = plan.data
+    plan.new_data = render_doc(Doc(doc.bom, doc.eol, out_lines, out_ends))
     return plan
 
 
 # --- the plan ----------------------------------------------------------------------------------------------
 class Plan:
-    def __init__(self, bundle, state, layer, items, block):
+    def __init__(self, bundle, state, layer, items, block, selection, gone, unseen):
         self.bundle, self.state, self.layer, self.items, self.block = bundle, state, layer, items, block
+        self.selection = selection  # the chosen ids, bundle order
+        self.gone = gone  # chosen ids the bundle no longer has
+        self.unseen = unseen  # bundle ids never offered in a setup run, not chosen
 
     def count(self, kind) -> int:
         return sum(1 for it in self.items if it.kind == kind)
@@ -620,24 +600,44 @@ class Plan:
 
     @property
     def conflicts(self) -> int:
-        files = sum(1 for it in self.items if it.kind.startswith("conflict") and not it.take)
-        block = 1 if self.block.state in ("user-modified", "unrecorded") and not self.block.take else 0
-        return files + block
+        return sum(1 for it in self.items if it.kind.startswith("conflict") and not it.take)
 
 
-def make_plan(home: Path, bundle_dir: Path, take=(), drops=(), apply=False) -> Plan:
+def resolve_selection(bundle: Bundle, state: dict, select) -> tuple:
+    """(chosen ids in bundle order, gone ids, unseen ids). `select` is None (use the stored choice) or a list."""
+    ids = [ln.id for ln in bundle.lines]
+    if select is not None:
+        unknown = [i for i in select if i not in ids]
+        if unknown:
+            raise SyncError(f"--select names no block item: {', '.join(unknown)}")
+        stored = list(select)
+        offered = set(ids)
+    else:
+        stored = state.get("selection") or []
+        offered = set(state.get("offered") or [])
+        if not isinstance(stored, list) or not all(isinstance(i, str) for i in stored):
+            raise SyncError("state file selection has an unexpected shape")
+    chosen = [i for i in ids if i in stored]
+    gone = [i for i in stored if i not in ids]
+    unseen = [i for i in ids if i not in offered and i not in stored]
+    return chosen, gone, unseen
+
+
+def make_plan(home: Path, bundle_dir: Path, take=(), drops=(), select=None, apply=False) -> Plan:
     bundle = load_bundle(bundle_dir)
     state = read_state(home)
+    chosen, gone, unseen = resolve_selection(bundle, state, select)
     if bundle.empty:
-        return Plan(bundle, state, UserLayer(), [], BlockPlan())
+        return Plan(bundle, state, UserLayer(), [], BlockPlan(), chosen, gone, unseen)
     layer = read_user_layer(home)
     targets = {t for _, t in bundle.files}
-    unknown = [t for t in take if t != "block" and t not in targets]
+    unknown = [t for t in take if t not in targets]
     if unknown:
         raise SyncError(f"--take names no bundle target: {', '.join(unknown)}")
     items = classify_files(home, bundle, state, layer, take=take)
-    block = plan_block(home, bundle, state, layer, take_block="block" in take, drops=drops, apply=apply)
-    return Plan(bundle, state, layer, items, block)
+    lines = [ln for ln in bundle.lines if ln.id in chosen]
+    block = plan_block(home, bundle, state, lines, drops=drops, apply=apply)
+    return Plan(bundle, state, layer, items, block, chosen, gone, unseen)
 
 
 # --- writing -----------------------------------------------------------------------------------------------
@@ -711,7 +711,7 @@ class Lock:
         return False
 
 
-def apply_plan(home: Path, plan: Plan, consent=True) -> Path | None:
+def apply_plan(home: Path, plan: Plan, consent=True, select_given=False) -> Path | None:
     """Write the plan; returns the backup folder (None when nothing needed one). Raises SyncError."""
     claude = claude_dir(home)
     writes = [(claude / it.target, it.content, it.source) for it in plan.file_writes]
@@ -742,11 +742,15 @@ def apply_plan(home: Path, plan: Plan, consent=True) -> Path | None:
             if it.kind in ("new", "update", "same") or it.take:
                 files[it.target] = sha(it.content)
         new_state = dict(plan.state)
-        new_state.update(version=plan.bundle.version, files=files, applied_at=now_utc())
+        new_state.update(version=plan.bundle.version, files=files, applied_at=now_utc(), selection=plan.selection)
+        if select_given:
+            new_state["offered"] = [ln.id for ln in plan.bundle.lines]
         if consent and plan.state.get("consent") is not True:
             new_state.update(consent=True, consent_at=now_utc())
-        if plan.block.state != "none" and (plan.block.state in ("new", "update", "same") or plan.block.take):
-            new_state["block_hash"] = sha("\n".join(plan.block.inner).encode("utf-8"))
+        if plan.block.state in ("new", "update", "same"):
+            new_state["block_hash"] = inner_hash(plan.block.inner)
+        elif plan.block.state == "remove":
+            new_state.pop("block_hash", None)
         write_state(home, new_state)
     except (OSError, SyncError) as exc:
         failed = roll_back(done)
@@ -767,19 +771,37 @@ def report(plan: Plan, mode: str) -> list:
     for it in plan.items:
         lines.append(f"{it.kind}{' (take)' if it.take else ''} {it.target}")
     b = plan.block
+    lines.append(f"selection {','.join(plan.selection) if plan.selection else '(none)'}")
+    lines += [f"gone-item {i} (no longer in the bundle; dropped from the selection)" for i in plan.gone]
+    if plan.unseen:
+        lines.append(f"new-items {','.join(plan.unseen)} (not chosen; review them with /devenv:setup)")
     if b.state != "none":
-        lines.append(f"block {b.state}{' (take)' if b.take else ''} lines={len(b.inner)}")
+        lines.append(f"block {b.state} lines={len(b.inner)}")
+        if b.hand_edited and b.state in ("update", "remove"):
+            lines.append("block-note: lines edited by hand inside the block are overwritten (the backup keeps them)")
         if b.state != "same":
-            for d in difflib.ndiff(b.old_inner, b.inner):
+            for d in difflib.ndiff(b.old_inner, b.inner if b.state != "remove" else []):
                 if d[:2] in ("- ", "+ "):
                     lines.append(f"block-line {d[0]} {d[2:]}")
     for n, text in b.removals:
         lines.append(f"remove-line {n}: {text}")
-    for n, text, reason in b.kept:
-        lines.append(f"kept-line {n}: {text} ({reason})")
     for n, digest, text in b.drops:
         lines.append(f"drop-line {n}:{digest} {text}")
     lines += [f"WARNING: {w}" for w in plan.layer.warnings]
+    return lines
+
+
+def items_report(home: Path, bundle_dir: Path) -> list:
+    """The block items by section, `x` before the ones the stored selection holds."""
+    bundle = load_bundle(bundle_dir)
+    chosen, _, unseen = resolve_selection(bundle, read_state(home), None)
+    lines, current = [f"baseline items version={bundle.version} total={len(bundle.lines)} chosen={len(chosen)}"], None
+    for ln in bundle.lines:
+        if ln.section != current:
+            lines.append(f"section {ln.section}")
+            current = ln.section
+        mark = "x" if ln.id in chosen else ("new" if ln.id in unseen and chosen else "-")
+        lines.append(f"item {ln.id} {mark} {ln.text}")
     return lines
 
 
@@ -801,16 +823,22 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
         if plan.conflicts:
             return (f"{head}: {plan.conflicts} conflict(s), nothing written; the user can review them with "
                     f"/devenv:setup")
-        if plan.writes == 0:
+        backup = apply_plan(home, plan, consent=False) if plan.writes else None
+        if not plan.writes:
             new_state = dict(plan.state)
-            new_state.update(version=bundle.version, applied_at=now_utc())
+            new_state.update(version=bundle.version, applied_at=now_utc(), selection=plan.selection)
             write_state(home, new_state)
-            return None
-        backup = apply_plan(home, plan, consent=False)
-    parts = [f"new={plan.count('new')}", f"update={plan.count('update')}", f"block={plan.block.state}",
-             f"remove-lines={len(plan.block.removals)}"]
+    parts = []
+    if plan.writes:
+        parts.append(f"applied new={plan.count('new')} update={plan.count('update')} block={plan.block.state}")
+    if plan.gone:
+        parts.append(f"{len(plan.gone)} chosen block item(s) left the bundle: {','.join(plan.gone)}")
+    if plan.unseen:
+        parts.append(f"{len(plan.unseen)} new block item(s) not chosen; the user can review them with /devenv:setup")
+    if not parts:
+        return None
     where = f"; backup {shown(backup, home)}" if backup else ""
-    return f"{head}: applied {' '.join(parts)}{where}"
+    return f"{head}: {'; '.join(parts)}{where}"
 
 
 def drift(home: Path, bundle_dir: Path) -> tuple:
@@ -823,8 +851,9 @@ def drift(home: Path, bundle_dir: Path) -> tuple:
     if state.get("consent") is not True:
         said = "declined" if state.get("consent") is False else "not set up"
         return "WARN", f"baseline {said} (plugin={bundle.version}); review it with /devenv:setup"
-    head = f"applied={state.get('version')} plugin={bundle.version} conflicts={plan.conflicts} writes={plan.writes}"
-    if state.get("version") != bundle.version or plan.conflicts:
+    head = (f"applied={state.get('version')} plugin={bundle.version} conflicts={plan.conflicts} "
+            f"writes={plan.writes} chosen={len(plan.selection)} new-items={len(plan.unseen)}")
+    if state.get("version") != bundle.version or plan.conflicts or plan.unseen:
         return "WARN", f"{head}; review it with /devenv:setup"
     return "PASS", head
 
@@ -835,6 +864,19 @@ class Parser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
+def selection_arg(args) -> list | None:
+    if args.select_all:
+        return "all"
+    if args.select_none:
+        return []
+    if args.select is not None:
+        ids = [i.strip() for i in args.select.split(",") if i.strip()]
+        if not ids:
+            raise UsageError("--select needs at least one id (use --select-none for none)")
+        return ids
+    return None
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -842,18 +884,29 @@ def main(argv=None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="write (default: dry-run)")
     mode.add_argument("--decline", action="store_true", help="record that the user declined this version")
-    parser.add_argument("--take", action="append", default=[], help="overwrite this conflict target (or `block`)")
+    mode.add_argument("--items", action="store_true", help="list the block items by section with the stored choice")
+    pick = parser.add_mutually_exclusive_group()
+    pick.add_argument("--select", default=None, help="the block item ids to keep in the block, comma-separated")
+    pick.add_argument("--select-all", action="store_true", help="every block item")
+    pick.add_argument("--select-none", action="store_true", help="no block item (the block is removed)")
+    parser.add_argument("--take", action="append", default=[], help="overwrite this conflict target")
     parser.add_argument("--drop", action="append", default=[], help="remove CLAUDE.md line N (N:HASH with --apply)")
     parser.add_argument("--home", default=None, help="home folder stand-in (tests)")
     parser.add_argument("--bundle", default=None, help="bundle folder stand-in (tests)")
     try:
         args = parser.parse_args(argv)
+        select = selection_arg(args)
     except UsageError as exc:
         print(f"baseline_sync: {exc}", file=sys.stderr)
         return EXIT_USAGE
     home = Path(args.home) if args.home else Path.home()
     bundle_dir = Path(args.bundle) if args.bundle else DEFAULT_BUNDLE
     try:
+        if select == "all":
+            select = [ln.id for ln in load_bundle(bundle_dir).lines]
+        if args.items:
+            print("\n".join(items_report(home, bundle_dir)))
+            return 0
         if args.decline:
             bundle = load_bundle(bundle_dir)
             with Lock(home):
@@ -863,16 +916,12 @@ def main(argv=None) -> int:
             print(f"baseline declined version={bundle.version}; nothing written")
             return 0
         if not args.apply:
-            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop)
+            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select)
             print("\n".join(report(plan, "dry-run")))
             return 0
         with Lock(home):
-            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, apply=True)
-            backup = apply_plan(home, plan) if not plan.bundle.empty else None
-            if plan.bundle.empty and plan.state.get("consent") is not True:
-                state = dict(plan.state)
-                state.update(version=plan.bundle.version, consent=True, consent_at=now_utc(), applied_at=now_utc())
-                write_state(home, state)
+            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, apply=True)
+            backup = apply_plan(home, plan, select_given=select is not None)
         lines = report(plan, "apply")
         if backup:
             lines.append(f"backup {shown(backup, home)}")

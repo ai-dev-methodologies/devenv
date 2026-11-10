@@ -115,7 +115,7 @@ flowchart TD
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
 | `scripts/baseline_sync.py` | 기본 묶음 파일과 `CLAUDE.md` 블록을 분류하고 쓴다. 잠금·백업·되돌리기를 갖춘다 |
-| `baseline/` · `baseline-candidates/` | 기본 묶음(`manifest`·`files/`·`CLAUDE.md` 블록 원본)과 검토용 후보다. 후보는 어느 도구도 읽지 않는다 |
+| `baseline/` · `baseline-candidates/` | 기본 묶음(`manifest`·`files/`·`CLAUDE.md` 블록 항목)과 검토용 후보다. 후보는 어느 도구도 읽지 않는다 |
 | `tests/` · `docs/field-map.md` | 위 동작을 고정하는 시험과, 옛 핸드오프 양식의 필드가 어디로 갔는지 남긴 기록이다 |
 
 ### 실행하면 생기는 파일
@@ -319,13 +319,14 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 | 에이전트 정의 7개: 탐색 1단계·구현 3단계·검토 2단계·판정 1단계. 각각 모델 계열 별칭과 effort를 고정한다. 정의는 `baseline/files/agents/`에 있다 | `~/.claude/agents/` |
 | 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일 | `~/.claude/devenv.local.md` |
-| `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이의 `CLAUDE.md` 줄. 이 버전은 줄이 없어 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
+| `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이의 블록. `/devenv:setup`에서 고른 항목만 절 제목 아래에 묶어 담는다(11개 절, 항목 52개). 고른 항목이 없으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
 
-- 첫 반영: `/devenv:setup`이 dry-run 결과를 보여 준다. 충돌과 블록에 겹치는 줄을 하나씩 묻고, 사용자가 동의한 뒤에만 쓴다. 이 동의는 `~/.claude/state/devenv-baseline.json`에 남는다.
+- 첫 반영: `/devenv:setup`이 dry-run 결과를 보여 준다. 충돌을 하나씩 묻고, 블록 항목을 고르게 하고, 고른 항목과 겹치는 줄을 묻는다. 사용자가 동의한 뒤에만 쓴다. 이 동의는 `~/.claude/state/devenv-baseline.json`에 남는다.
 - 갱신: 동의 뒤에는 SessionStart 훅이 반영한 버전과 플러그인 버전을 비교한다. 버전이 다르면 충돌 없는 쓰기만 적용하고, 바뀐 것을 1줄로 알린다. 충돌이 하나라도 있으면 아무것도 쓰지 않고 `/devenv:setup`을 안내한다.
 - 사용자 파일 우선: devenv가 쓴 뒤 사용자가 고친 파일은 충돌로 보고한다. 기록 없이 이미 있던 파일도 충돌이다. `/devenv:setup`에서 「기본 묶음으로 바꾸기」를 고를 때만 덮어쓴다.
-- 빼기: `~/.claude/devenv.local.md`의 `## baseline-skip` 절에 `- file: <~/.claude 아래 경로>`나 `- line: <블록 줄 id>`를 적는다.
-- 사용자 옛 문구: 같은 파일의 `## baseline-replaces` 절에 `- <id>: <옛 줄 원문>`으로 적는다. 그 id의 블록 줄을 쓸 때 옛 줄을 지운다.
+- 블록 대체: 쓸 때마다 저장된 선택으로 블록 전체를 다시 만든다. 블록 안을 손으로 고친 줄은 덮인다(백업에 남는다). 묶음에서 빠진 항목은 1줄로 알리고 뺀다. 묶음에 새로 생긴 항목은 자동으로 고르지 않는다.
+- 블록 밖 줄: 사용자가 `/devenv:setup`에서 고른 줄만 지운다. 고른 항목과 뜻이 같은 줄이 후보다.
+- 파일 빼기: `~/.claude/devenv.local.md`의 `## baseline-skip` 절에 `- file: <~/.claude 아래 경로>`를 적는다.
 - 백업: 파일을 덮어쓰기 전에 `~/.claude/backups/devenv-baseline/<UTC 시각>/`에 복사한다. 백업이 실패하면 아무것도 쓰지 않는다. 쓰기가 실패하면 그 실행이 바꾼 것을 되돌린다.
 - `rules/main-session-scope.md`는 강한 기본값이다. 설치하면 메인 세션이 파일을 직접 읽고 고치지 않고 서브에이전트에 위임한다. 메인 세션이 직접 일하게 하려면 `## baseline-skip`에 적는다.
 - `rules/context-stop-handoff.md`는 다른 플러그인의 Stop 훅과 함께 쓸 때 동작한다. 그 훅은 컨텍스트 사용량 때문에 턴 종료를 막는다. devenv는 그런 훅을 등록하지 않는다.
