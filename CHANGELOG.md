@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are dates (`YYYY.MM.DD-N`), the
 same value that every run writes to the run log as `version`.
 
+## Unreleased
+
+### Changed
+- `/devenv:lean`: what the user must be told (items that need the user's input, answers to the user's
+  questions, the progress table the user's rules require) is never capped; a progress question asks for the
+  table; report lines read `lane · result · next · expected completion`, with
+  `expected completion: unknown (no measured duration yet)` when no measured duration exists.
+
 ## [2026.11.10-5] - 2026-11-10
 
 ### Changed

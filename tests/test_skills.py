@@ -129,9 +129,30 @@ class LeanSkillTests(test_docs.Base):
                      r"\s+reworded\.")
 
     def test_short_report_cap_exceptions(self):
-        self.matches(r"(?s)Only two things are exempt from the short report cap: security warnings and the"
-                     r"\s+confirmation block before an irreversible action\. Write both in full sentences\.")
+        self.matches(r"(?s)Besides what the user must be told, only two things are exempt from the short report"
+                     r"\s+cap: security warnings and the\s+confirmation block before an irreversible action\. Write"
+                     r"\s+both in full sentences\.")
+        self.assertNotRegex(self.raw, r"(?m)^Only two things are exempt")
         self.matches(r"The 30-line return gate for subagents has no exceptions\.")
+
+    def test_what_the_user_must_be_told_is_outside_the_line_caps(self):
+        self.matches(r"(?s)\*\*What the user must be told is never capped\.\*\* Lean's report line caps do not"
+                     r"\s+apply to items that need the user's input, to the answer to what the user asked, or to"
+                     r"\s+the progress table the user's own rules require in every report\. Lean never summarizes"
+                     r"\s+or drops them\. When two sentences of these rules conflict, this exception wins\.")
+
+    def test_a_progress_question_asks_for_the_table(self):
+        self.matches(r"(?s)A turn in which the user asks about progress, status or remaining work counts as"
+                     r"\s+asking for the table: answer it with the full table of remaining work\.")
+        self.assertNotIn("only when the user asks or a batch ends", self.text)
+
+    def test_progress_line_form(self):
+        self.matches(r"(?s)one line per lane whose state changed, in the form\s+"
+                     r"`lane · result · next · expected completion`")
+
+    def test_expected_completion_without_a_measured_duration(self):
+        self.matches(r"(?s)When there is no measured duration to base an expected completion on, write\s+"
+                     r"`expected completion: unknown \(no measured duration yet\)`; never invent an estimate\.")
 
     def test_enforcement_section_states_what_is_blocked_and_what_is_not(self):
         self.has("## What the hooks enforce")

@@ -45,10 +45,19 @@ never turns it off.
 These rules come before any other report format rule. Their priority order is: keep going, then find
 problems by idempotent repetition, then save context.
 
-1. **Short reports.** A progress report is at most 5 lines: one line per lane whose state changed
-   (lane, result, next action) and one line with the expected finish time. Give the full table of
-   remaining work only when the user asks or a batch ends. Read times from the system clock (for
-   example `date +%H:%M`); never estimate them.
+**What the user must be told is never capped.** Lean's report line caps do not apply to items that
+need the user's input, to the answer to what the user asked, or to the progress table the user's own
+rules require in every report. Lean never summarizes or drops them. When two sentences of these rules
+conflict, this exception wins.
+
+1. **Short reports.** A progress report is at most 5 lines: one line per lane whose state changed, in
+   the form `lane · result · next · expected completion`. Give the full table of remaining work when
+   the user asks, when a batch ends, or when the user's own rules require it in every report. A turn
+   in which the user asks about progress, status or remaining work counts as asking for the table:
+   answer it with the full table of remaining work. Read times from the system clock (for example
+   `date +%H:%M`); never estimate them. When there is no measured duration to base an expected
+   completion on, write `expected completion: unknown (no measured duration yet)`; never invent an
+   estimate.
    - Answers to the user's questions have no line cap. Keep them short but complete, conclusion
      first. The 5-line cap applies to progress reports and notification replies only.
 2. **Delegated work returns its core only.** Ask every agent for a return of 30 lines or fewer with
@@ -74,8 +83,8 @@ problems by idempotent repetition, then save context.
 
 Code, commands, paths, error messages, numbers and negations are never shortened or reworded.
 
-Only two things are exempt from the short report cap: security warnings and the confirmation block
-before an irreversible action. Write both in full sentences. The 30-line return gate for subagents has
+Besides what the user must be told, only two things are exempt from the short report cap: security
+warnings and the confirmation block before an irreversible action. Write both in full sentences. The 30-line return gate for subagents has
 no exceptions.
 
 ## What the hooks enforce
