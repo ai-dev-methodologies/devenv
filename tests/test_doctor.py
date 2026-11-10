@@ -267,6 +267,57 @@ class PathTests(DoctorCase):
         self.assertIn("CLAUDE.md:1", r.evidence)
 
 
+class WorkPathsTests(DoctorCase):
+    def test_defaults_without_the_folder_pass(self):
+        r = self.static()["work-paths"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("improve_root .improve (engine)", r.evidence)
+
+    def test_folder_not_ignored_warns_and_ignored_passes(self):
+        self.git_init(self.proj)
+        (self.proj / ".improve" / "state").mkdir(parents=True)
+        r = self.static()["work-paths"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn(".improve is not ignored by git", r.evidence)
+        self.write(self.proj / ".gitignore", ".improve/\n")
+        self.assertEqual("PASS", self.static()["work-paths"].status)
+
+    def test_a_bad_value_warns(self):
+        self.write(self.proj / ".claude" / "devenv.local.md", "## paths\nimprove_root: ../outside\n")
+        r = self.static()["work-paths"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("paths improve_root", r.evidence)
+
+
+class ProjectHookScriptTests(DoctorCase):
+    def settings(self, name, *commands):
+        hooks = [{"type": "command", "command": c} for c in commands]
+        self.write(self.proj / ".claude" / name, json.dumps({"hooks": {"PreToolUse": [{"matcher": "Agent",
+                                                                                       "hooks": hooks}]}}))
+
+    def test_no_project_hooks_pass(self):
+        self.assertEqual("PASS", self.static()["project-hook-scripts"].status)
+
+    def test_existing_scripts_pass_and_a_moved_one_warns(self):
+        self.git_init(self.proj)
+        self.write(self.proj / ".improve" / "tools" / "gate.py", "pass\n")
+        self.settings("settings.local.json", "python3 .improve/tools/gate.py --check",
+                      'python3 "$CLAUDE_PROJECT_DIR"/.improve/tools/gate.py', "echo ok",
+                      "python3 ${CLAUDE_PROJECT_DIR}/.improve/tools/gate.py")
+        r = self.static()["project-hook-scripts"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.settings("settings.json", "python3 $CLAUDE_PROJECT_DIR/old/tools/gate.py", "node $UNKNOWN/x.mjs")
+        r = self.static()["project-hook-scripts"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("old/tools/gate.py", r.evidence)
+        self.assertIn(".claude/settings.json", r.evidence)
+        self.assertNotIn("x.mjs", r.evidence, "a path behind an unknown variable is not judged")
+
+    def test_unreadable_settings_fail(self):
+        self.write(self.proj / ".claude" / "settings.local.json", "{not json")
+        self.assertEqual("FAIL", self.static()["project-hook-scripts"].status)
+
+
 class SettingsNameTests(DoctorCase):
     def test_no_list_skips(self):
         self.assertEqual("SKIP", self.static()["settings-names"].status)

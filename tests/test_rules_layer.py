@@ -191,14 +191,14 @@ class SectionTests(Case):
         self.assertEqual(tuple(self.rl.HANDOFF_IDS), ("runner-completion", "state-files", "forbidden-writes",
                                                       "values"))
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
-                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "doctor-settings"})
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 20)
+                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "doctor-settings", "paths"})
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 21)
         path = self.put(self.repo / NEW, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(path), [])
         # the old file name keeps the four handoff points only
         legacy = self.put(self.repo / LEGACY, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} {sid}" for sid in CYCLE]
-                         + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} doctor-settings"])
+                         + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} doctor-settings", f"{OUTSIDE} paths"])
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)
@@ -329,6 +329,101 @@ class InitProjectTests(Case):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue((self.repo / NEW).is_file())
         self.assertFalse((sub / NEW).exists())
+
+
+class PathsTests(Case):
+    """`## paths`: engine defaults, then the user layer, then the project layer; relative paths only."""
+    DEFAULTS = {"improve_root": (".improve", "engine"), "improve_ledger": (".improve/state/ledger.tsv", "engine"),
+                "artifacts_root": ("scratch", "engine"), "developer_backlog": (None, "engine")}
+
+    def test_engine_defaults(self):
+        self.assertEqual(self.rl.paths([None, self.repo / NEW]), (self.DEFAULTS, []))
+
+    def test_later_layer_wins_and_the_ledger_follows_the_root(self):
+        user = self.put(self.home / NEW, "## paths\nimprove_root: work\nartifacts_root: out\n")
+        proj = self.put(self.repo / NEW, "## paths: where the improvement files live\n"
+                                         "- artifacts_root: ./evidence/\ndeveloper_backlog: docs/backlog.tsv\n")
+        values, warns = self.rl.paths([user, proj])
+        self.assertEqual(warns, [])
+        self.assertEqual(values, {"improve_root": ("work", "user"),
+                                  "improve_ledger": ("work/state/ledger.tsv", "engine"),
+                                  "artifacts_root": ("evidence", "project"),
+                                  "developer_backlog": ("docs/backlog.tsv", "project")})
+        self.put(proj, "## paths\nimprove_ledger: books/ledger.tsv\n")
+        values, _ = self.rl.paths([user, proj])
+        self.assertEqual(values["improve_ledger"], ("books/ledger.tsv", "project"))
+        self.assertEqual(values["improve_root"], ("work", "user"))
+
+    def test_override_with_default_values_resolves_the_same(self):
+        proj = self.put(self.repo / NEW, "## paths\nimprove_root: .improve\nimprove_ledger: .improve/state/ledger.tsv\n"
+                                         "artifacts_root: scratch\n")
+        values, warns = self.rl.paths([None, proj])
+        self.assertEqual(warns, [])
+        self.assertEqual({k: v for k, (v, _) in values.items()}, {k: v for k, (v, _) in self.DEFAULTS.items()})
+
+    def test_bad_values_keep_the_layer_below(self):
+        user = self.put(self.home / NEW, "## paths\nimprove_root: work\n")
+        proj = self.put(self.repo / NEW, "## paths\nimprove_root: /abs/dir\nartifacts_root: ../up\n"
+                                         "developer_backlog: ~/backlog.tsv\nimprove_ledger:\nstate_dir: x\n"
+                                         "```\nimprove_root: fenced\n```\n")
+        values, warns = self.rl.paths([user, proj])
+        self.assertEqual(values["improve_root"], ("work", "user"))
+        self.assertEqual(values["artifacts_root"], ("scratch", "engine"))
+        self.assertEqual(values["developer_backlog"], (None, "engine"))
+        self.assertEqual(values["improve_ledger"], ("work/state/ledger.tsv", "engine"))
+        reason = "not a relative path inside the project (no leading / or ~, no ..)"
+        self.assertEqual(warns, [
+            f"WARNING: paths improve_root in {proj}: {reason} ('/abs/dir'); keeping work",
+            f"WARNING: paths artifacts_root in {proj}: {reason} ('../up'); keeping scratch",
+            f"WARNING: paths developer_backlog in {proj}: {reason} ('~/backlog.tsv'); keeping not set",
+            f"WARNING: paths improve_ledger in {proj}: {reason} (''); keeping work/state/ledger.tsv",
+            f"WARNING: paths unknown key in {proj}: state_dir"])
+        twice = self.put(self.repo / NEW, "## paths\nimprove_root: a\nimprove_root: b\n")
+        values, warns = self.rl.paths([None, twice])
+        self.assertEqual(values["improve_root"], ("b", "project"))
+        self.assertEqual(warns, [f"WARNING: paths improve_root given twice in {twice}; the last one is used"])
+
+    def test_the_older_file_name_does_not_set_paths(self):
+        legacy = self.put(self.repo / LEGACY, "## paths\nimprove_root: old\n")
+        self.assertEqual(self.rl.paths([None, legacy]), (self.DEFAULTS, []))
+        self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} paths"])
+        self.assertEqual(self.rl.section_warnings(self.put(self.repo / NEW, "## paths\nimprove_root: x\n")), [])
+
+    def test_paths_cli(self):
+        self.init_repo()
+        self.put(self.repo / NEW, "## paths\nartifacts_root: evidence\nimprove_root: /abs\n")
+        sub = self.repo / "deep"
+        sub.mkdir()
+        proc = self.run_cli("paths", str(sub))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [
+            f"toplevel: {self.repo}",
+            f"improve_root: {self.repo / '.improve'} (engine)",
+            f"improve_ledger: {self.repo / '.improve' / 'state' / 'ledger.tsv'} (engine)",
+            f"artifacts_root: {self.repo / 'evidence'} (project)",
+            "developer_backlog: not set"])
+        self.assertEqual(len(self.starting(proc.stderr, "WARNING: paths improve_root")), 1, proc.stderr)
+        proc = self.run_cli("paths", str(self.repo), "--key", "artifacts_root")
+        self.assertEqual((proc.returncode, proc.stdout), (0, f"{self.repo / 'evidence'}\n"))
+        proc = self.run_cli("paths", str(self.repo), "--key", "developer_backlog")
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""))
+        self.assertIn("developer_backlog is not set", proc.stderr)
+        for bad in (("paths", str(self.repo), "--key", "nope"), ("paths", str(self.tmp / "missing")),
+                    ("paths",), ("paths", str(self.repo), "--key")):
+            self.assertEqual(self.run_cli(*bad).returncode, 2, bad)
+
+    def test_paths_cli_in_a_linked_worktree_and_outside_git(self):
+        self.init_repo()
+        tree = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(tree))
+        self.put(self.repo / NEW, "## paths\nimprove_root: work\n")
+        proc = self.run_cli("paths", str(tree), "--key", "improve_root")
+        self.assertEqual((proc.returncode, proc.stdout), (0, f"{tree / 'work'}\n"),
+                         "the main tree's project file applies; paths are under the worktree's toplevel")
+        plain = self.tmp / "plain"
+        self.put(plain / NEW, "## paths\nimprove_root: here\n")
+        proc = self.run_cli("paths", str(plain), "--key", "improve_root")
+        self.assertEqual((proc.returncode, proc.stdout), (0, f"{plain / 'here'}\n"))
 
 
 if __name__ == "__main__":

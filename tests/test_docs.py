@@ -1131,6 +1131,13 @@ class ReadmePairTests(unittest.TestCase):
         self.assertNotIn("—", self.en)
         self.assertNotIn("—", self.ko)
 
+    def test_both_readmes_document_the_paths_section(self):
+        for text in (self.en, self.ko):
+            for needle in ("`## paths`", "`improve_root`", "`improve_ledger`", "`artifacts_root`",
+                           "`developer_backlog`", "rules_layer.py paths <dir> [--key <key>]", "`work-paths`",
+                           "`project-hook-scripts`"):
+                self.assertIn(needle, text)
+
 
 class RunReportDocTests(unittest.TestCase):
     """The run log fields, run_report.py, and where the report call may appear."""

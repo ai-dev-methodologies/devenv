@@ -17,6 +17,11 @@ value keeps the value from the layer below it (the engine default when no layer 
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
 
+`## paths` holds `key: relative path` lines (keys in PATH_DEFAULTS): where a project keeps its improvement
+files, ledger, artifacts and developer backlog. A later layer wins; a value that is not a relative path inside
+the project (empty, a leading / or ~, or a .. part) keeps the value from the layer below it and warns. The
+ledger follows improve_root when no layer sets it; developer_backlog has no engine default.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines) and
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) are read from the user
 layer only. They are not override points, so a project file that holds them gets the
@@ -27,13 +32,18 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
     Creates <toplevel>/.claude/devenv.local.md as a sample with no live section, never over an existing
     file. When git does not ignore the file, prints the .gitignore line and a `git check-ignore -v`
     command to confirm it; `--append-gitignore` appends the line instead.
+  rules_layer.py paths <dir> [--key <key>]
+    Resolves `## paths` for the project holding <dir> (the git toplevel, else <dir> itself; the project
+    layer as project_file finds it) and prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)`
+    or `<key>: not set` per key. With --key it prints the one absolute path only, and exits 1 when that key
+    is not set. Warnings go to stderr.
 """
 from __future__ import annotations
 
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 NEW_NAME = "devenv.local.md"
 LEGACY_NAME = "handoff-rules.local.md"
@@ -41,7 +51,7 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "doctor-settings")
+ENGINE_IDS = ("lean-limits", "doctor-settings", "paths")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30}
@@ -60,6 +70,11 @@ KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
 # disguise, so `off: true` is the one visible way to turn the stop off.
 CONTEXT_GUARD_DEFAULTS = {"warn": 70, "block": 94, "max-blocks": 2, "off": False, "window": None}
 CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5), "window": (100_000, 2_000_000)}
+# `## paths`: relative to the project toplevel. None: no engine default. improve_ledger follows improve_root
+# (LEDGER_UNDER_ROOT) until a layer sets it.
+PATH_DEFAULTS = {"improve_root": ".improve", "improve_ledger": None, "artifacts_root": "scratch",
+                 "developer_backlog": None}
+LEDGER_UNDER_ROOT = "state/ledger.tsv"
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
 EXIT_FAIL, EXIT_USAGE = 1, 2
 
@@ -91,6 +106,9 @@ Override points (copy a heading out of the block to use it):
 ## naming
 ## adapters
 ## doctor-settings
+## paths
+improve_root: .improve
+artifacts_root: scratch
 ## lean-limits
 read_bytes: 32768
 read_lines: 400
@@ -221,6 +239,51 @@ def section_lines(path, section):
     return out
 
 
+def relative_path(raw: str) -> str | None:
+    """`raw` as a normalized relative POSIX path inside the project, or None (empty, absolute, ~, ..)."""
+    if not raw or raw.startswith(("/", "~", "\\")) or "\0" in raw:
+        return None
+    parts = [p for p in PurePosixPath(raw).parts if p != "."]
+    if not parts or ".." in parts:
+        return None
+    return "/".join(parts)
+
+
+def paths(layer_files) -> tuple[dict, list[str]]:
+    """{key: (relative path or None, "engine" | "user" | "project")} from `## paths` in the given files
+    (user layer first, then project layer; None, missing files and the older file name are skipped)."""
+    values = {key: (value, "engine") for key, value in PATH_DEFAULTS.items()}
+    warns = []
+    for path, layer in zip(layer_files, ("user", "project")):
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        try:
+            found = section_lines(path, "paths")
+        except (OSError, UnicodeDecodeError):
+            warns.append(f"WARNING: rules file unreadable: {path}")
+            continue
+        seen = set()
+        for key, raw, _ in found:
+            if key not in PATH_DEFAULTS:
+                warns.append(f"WARNING: paths unknown key in {path}: {key}")
+                continue
+            if key in seen:
+                warns.append(f"WARNING: paths {key} given twice in {path}; the last one is used")
+            seen.add(key)
+            value = relative_path(raw)
+            if value is None:
+                kept = values[key][0]
+                if key == "improve_ledger" and kept is None:
+                    kept = f"{values['improve_root'][0]}/{LEDGER_UNDER_ROOT}"
+                warns.append(f"WARNING: paths {key} in {path}: not a relative path inside the project (no "
+                             f"leading / or ~, no ..) ({raw!r}); keeping {kept or 'not set'}")
+            else:
+                values[key] = (value, layer)
+    if values["improve_ledger"][0] is None:
+        values["improve_ledger"] = (f"{values['improve_root'][0]}/{LEDGER_UNDER_ROOT}", "engine")
+    return values, warns
+
+
 def context_guard(path) -> tuple[dict, list[str]]:
     """Context stop hook values from the user layer file `path` (None, a missing file or the older file name:
     defaults). User layer only: a project file is in the repository the model edits every day, so a value
@@ -328,6 +391,27 @@ def ignore_state(path: Path | None) -> tuple[str, str]:
     return NOT_APPLICABLE, f"git check-ignore exited {code}"
 
 
+def git_layers(cwd: Path):
+    """(toplevel, main worktree or None) for cwd, or (None, None) outside git."""
+    code, out = git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+    parts = out.splitlines()
+    if code != 0 or len(parts) != 3:
+        return None, None
+    top, git_dir, common = (Path(p) for p in parts)
+    return top, (common.parent if git_dir != common else None)
+
+
+def resolve_paths(folder: Path, home: Path | None = None) -> tuple[Path, dict, list[str]]:
+    """(toplevel, {key: (absolute path or None, layer)}, warnings) for the project holding `folder`."""
+    folder = Path(folder).resolve()
+    top, main_tree = git_layers(folder)
+    top = top or folder
+    user, warns = user_file(home)
+    project, pw = project_file(top, main_tree)
+    values, vw = paths([user, project])
+    return top, {k: (top / v if v else None, layer) for k, (v, layer) in values.items()}, warns + pw + vw
+
+
 # --- init-project --------------------------------------------------------------------------------------
 def append_line(gitignore: Path, line: str) -> None:
     try:
@@ -391,8 +475,39 @@ def init_project(top: Path, append_gitignore: bool = False) -> tuple[int, list[s
     return 0, lines
 
 
+def paths_command(args: list[str]) -> int:
+    key = None
+    if len(args) == 3 and args[1] == "--key":
+        key = args[2]
+    elif len(args) != 1:
+        sys.stderr.write("usage: rules_layer.py paths <dir> [--key <key>]\n")
+        return EXIT_USAGE
+    if key is not None and key not in PATH_DEFAULTS:
+        sys.stderr.write(f"rules_layer: unknown key {key!r}; keys: {', '.join(PATH_DEFAULTS)}\n")
+        return EXIT_USAGE
+    folder = Path(args[0]).expanduser()
+    if not folder.is_dir():
+        sys.stderr.write(f"rules_layer: not a folder: {folder}\n")
+        return EXIT_USAGE
+    top, values, warns = resolve_paths(folder)
+    for w in warns:
+        sys.stderr.write(w + "\n")
+    if key is not None:
+        if values[key][0] is None:
+            sys.stderr.write(f"rules_layer: {key} is not set\n")
+            return EXIT_FAIL
+        sys.stdout.write(f"{values[key][0]}\n")
+        return 0
+    sys.stdout.write(f"toplevel: {top}\n")
+    for name, (value, layer) in values.items():
+        sys.stdout.write(f"{name}: {value} ({layer})\n" if value else f"{name}: not set\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["paths"]:
+        return paths_command(args[1:])
     append = "--append-gitignore" in args
     args = [a for a in args if a != "--append-gitignore"]
     if len(args) != 2 or args[0] != "init-project":

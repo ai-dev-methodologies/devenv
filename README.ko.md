@@ -489,6 +489,7 @@ flowchart TD
 | `values` | 항목 단위 이름 · 세션 파일 크기 상한 · short-id 형식 | `/devenv:handoff` Step 4 · Step 5 |
 | `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines` | 훅 |
 | `doctor-settings` | doctor가 찾을 settings 키 이름(사용자 층) | `/devenv:doctor`의 `settings-names` 줄 |
+| `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 |
 | 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` |
 
 - `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120.
@@ -511,6 +512,36 @@ flowchart TD
 - **이력과 날짜.** 언제 왜 바뀌었는지는 커밋 메시지에 남긴다.
 - **민감값.** 토큰·비밀번호·환경 변수의 값을 적지 않는다. 이름만 적는다.
 - **목록 밖의 절(프로젝트 층).** 목록의 식별자가 아닌 절은 적용되지 않는다.
+
+### 프로젝트 경로
+`## paths` 절은 프로젝트가 개선 작업 파일을 두는 곳을 정한다. 도구는 경로를 코드에 박지 않고 이 절에서 읽는다. 두 층 모두 이 절을 둘 수 있고 프로젝트 층이 이긴다.
+
+| 키 | 엔진 기본값 | 가리키는 것 |
+|---|---|---|
+| `improve_root` | `.improve` | 개선 규칙·게이트 도구·장부·계획을 두는 폴더. git 밖에 둔다 |
+| `improve_ledger` | `<improve_root>/state/ledger.tsv` | 개선 장부. 어느 층도 적지 않으면 `improve_root`를 따라간다 |
+| `artifacts_root` | `scratch` | 다시 만들 수 있는 파일: 발주문·판정문·로그·증거 |
+| `developer_backlog` | 없음 | 개발자가 쓰는 backlog 파일. 개선 작업은 읽기만 한다 |
+
+- 값은 프로젝트 toplevel 기준 상대 경로다.
+- 잘못된 값은 아래 층 값을 유지하고 경고한다. 빈 값·`/`나 `~`로 시작하는 값·`..`이 든 값이 잘못된 값이다.
+- 프로젝트 층에 엔진 기본값과 같은 값을 적으면 아무것도 적지 않았을 때와 같은 경로가 나온다.
+- 옛 이름 `handoff-rules.local.md` 파일의 `## paths`는 적용되지 않는다.
+
+경로는 플러그인 스크립트 `scripts/rules_layer.py`로 구한다. 설치 때 지정한 인터프리터로 실행한다.
+
+```
+rules_layer.py paths <dir> [--key <key>]
+```
+
+- `--key`가 없으면 `toplevel: <경로>`를 먼저 출력한다. 이어서 키마다 `<key>: <절대 경로> (<층>)` 또는 `<key>: not set`을 출력한다.
+- `--key`가 있으면 절대 경로 한 줄만 출력한다. 값이 없는 키는 1, 모르는 키는 2로 끝난다. 경고는 stderr로 낸다.
+- toplevel은 `<dir>`의 git toplevel이고, git 밖이면 `<dir>` 자체다. 연결된 worktree는 자기 toplevel을 쓰고 프로젝트 파일은 다른 명령과 같은 순서로 찾는다.
+
+doctor 줄 두 개가 결과를 검사한다.
+
+- `work-paths`는 잘못된 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다.
+- `project-hook-scripts`는 프로젝트 `.claude/settings.json`·`.claude/settings.local.json` 훅 명령의 스크립트 경로가 없으면 경고한다. 폴더를 옮긴 훅은 메시지 없이 멈추고, 이 줄이 그것을 드러낸다.
 
 ## 개발자 모드와 실행 기록
 개발자 모드는 기본으로 꺼져 있다. 꺼져 있는 동안 devenv는 기본 경로에 실행 기록을 쓰지 않고 이벤트도 쓰지 않는다. `/devenv:doctor dev on`으로 켜고 `/devenv:doctor dev off`로 끈다. 상태는 `/devenv:doctor dev status`로 읽고, `~/.claude/state/devenv-dev.json`에 둔다.
@@ -582,7 +613,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | 줄 | PASS가 증명하는 것 | 증명하지 않는 것 |
 |---|---|---|
-| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
+| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`·`work-paths`·`project-hook-scripts`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
 | `replay-*` | 등록된 명령 줄, 인터프리터, 스크립트가 임시 폴더에서 시험 입력을 맞게 거부·교체·통과시킨다 | Claude Code가 그 훅을 부른다는 것 |
 | `live-*` | 개발자 모드가 켜진 동안 이 버전에서 Claude Code가 그 훅을 실제로 발화했다 | Bash 교체의 형식이 맞았다는 것(틀린 형식은 하네스 디버그 파일에만 남는다) |
 

@@ -43,6 +43,13 @@ same value that every run writes to the run log as `version`.
   `## lean-full-keywords` in the user layer) adds a note that lifts the line cap for the turn and asks for the
   full table of remaining work; a question (a final `?`, or a word for progress, status or remaining work)
   adds a note that the answer has no line cap. `/devenv:lean` rule 1 describes both notes.
+- The rules section `## paths` (user and project layer): `improve_root` (default `.improve`), `improve_ledger`
+  (follows `improve_root` as `state/ledger.tsv` until a layer sets it), `artifacts_root` (default `scratch`) and
+  `developer_backlog` (no default), each a path relative to the project toplevel. A bad value keeps the value
+  from the layer below and warns. `scripts/rules_layer.py paths <dir> [--key <key>]` prints the resolved
+  absolute paths, so project tools and hook lines share one resolver.
+- The doctor lines `work-paths` (bad `## paths` values; an `improve_root` folder git does not ignore) and
+  `project-hook-scripts` (a script path in a project hook command that does not exist).
 
 ## [2026.11.10-5] - 2026-11-10
 

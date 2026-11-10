@@ -32,7 +32,10 @@ Checks:
            where it is not applied), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
            the baseline is not set up, was declined, was applied for another plugin version, has open
            conflicts, or has block items added since the last choice; FAIL when the sync would refuse, an
-           unusable CLAUDE.md for one).
+           unusable CLAUDE.md for one), work-paths (`## paths` resolved through the layers; WARN for a bad
+           value, and when the improve_root folder exists but git does not ignore it), project-hook-scripts
+           (script paths in the hook commands of the project's .claude/settings*.json exist; a path behind a
+           variable other than CLAUDE_PROJECT_DIR is not judged).
   replay   One line per registered hook. The command line from hooks/hooks.json runs as registered, with
            only `${user_config.python}` (the --python value, the interpreter the hooks get),
            `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a temporary folder) filled in, plus the
@@ -188,14 +191,7 @@ def script_of(handler, ctx) -> Path | None:
 
 def git_layers(cwd: Path):
     """(toplevel, main worktree or None) for cwd, or (None, None) outside git."""
-    rl = sibling("rules_layer")
-    code, out = rl.git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir",
-                       "--git-common-dir")
-    parts = out.splitlines()
-    if code != 0 or len(parts) != 3:
-        return None, None
-    top, git_dir, common = (Path(p) for p in parts)
-    return top, (common.parent if git_dir != common else None)
+    return sibling("rules_layer").git_layers(cwd)
 
 
 def rule_files(ctx, user_home=None):
@@ -573,6 +569,69 @@ def check_context_guard(ctx):
     return "PASS", f"Stop hook registered; {shown}"
 
 
+def check_work_paths(ctx):
+    rl = sibling("rules_layer")
+    top, values, warns = rl.resolve_paths(ctx.cwd, ctx.home)
+    problems = [ctx.shown(w) for w in warns]
+    root = values["improve_root"][0]
+    rel = root.relative_to(top).as_posix()
+    if root.is_dir():
+        code, _ = rl.git(top, "rev-parse", "--is-inside-work-tree")
+        if code == 0:
+            code, _ = rl.git(top, "check-ignore", "-q", "--", rel + "/")
+            tracked = rl.git(top, "ls-files", "--", rel)[1]
+            if code != 0 or tracked:
+                problems.append(f"{rel} is not ignored by git: add `{rel}/` to .gitignore")
+    shown = "; ".join(f"{key} {v.relative_to(top).as_posix()} ({layer})" if v else f"{key} not set"
+                      for key, (v, layer) in values.items())
+    if problems:
+        return "WARN", "; ".join(problems) + f" ({shown})"
+    return "PASS", shown
+
+
+SCRIPT_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl")
+
+
+def hook_commands(data):
+    """Every hook handler's command words (`command` split as a shell would, then `args`) in a settings object."""
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    for groups in (hooks.values() if isinstance(hooks, dict) else ()):
+        for group in groups if isinstance(groups, list) else ():
+            for handler in (group.get("hooks") or []) if isinstance(group, dict) else ():
+                if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
+                    continue
+                try:
+                    words = shlex.split(handler["command"])
+                except ValueError:
+                    words = handler["command"].split()
+                yield words + [a for a in handler.get("args") or [] if isinstance(a, str)]
+
+
+def check_project_hook_scripts(ctx):
+    """Script paths in the project's own hook commands exist. A hook whose script moved (a folder renamed or
+    cleaned up) stops its gate without any message, so this is where a moved folder shows."""
+    top = git_layers(ctx.cwd)[0] or ctx.cwd
+    missing, seen = [], 0
+    for path in (top / ".claude" / "settings.json", top / ".claude" / "settings.local.json"):
+        data = read_json_file(path)
+        if data is None:
+            continue
+        for words in hook_commands(data):
+            for word in words:
+                for var in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+                    word = word.replace(var, str(top))
+                if "$" in word or not word.endswith(SCRIPT_SUFFIXES):
+                    continue
+                seen += 1
+                target = ctx.home / word[2:] if word.startswith("~/") else Path(word)
+                target = target if target.is_absolute() else top / target
+                if not target.is_file():
+                    missing.append(f".claude/{path.name}: {ctx.shown(target)}")
+    if missing:
+        return "WARN", f"{len(missing)} hook script(s) missing: " + ", ".join(missing)
+    return "PASS", f"{seen} script path(s) in project hook commands exist" if seen else "no project hook scripts"
+
+
 def check_baseline_drift(ctx):
     sync = sibling("baseline_sync")
     try:
@@ -589,7 +648,8 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("settings-names", check_settings_names), ("legacy-install", check_legacy_install),
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
           ("hook-errors", check_hook_errors), ("context-guard", check_context_guard),
-          ("baseline-drift", check_baseline_drift))
+          ("baseline-drift", check_baseline_drift), ("work-paths", check_work_paths),
+          ("project-hook-scripts", check_project_hook_scripts))
 
 
 def run_group(pairs, ctx):
