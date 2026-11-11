@@ -463,12 +463,12 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 대상 | 거부 | 통과 |
 |---|---|---|
-| 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash: 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 대상이 그 폴더인 `cp`·`mv`·`install`·`ln`, `rm`, `truncate`, `shred`, `find … -delete`, 그 폴더와 쓰기 낱말을 함께 적은 python·node·perl·ruby 실행 | 읽기(`cat`·`grep`·`tail`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl` |
-| 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
+| 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
+| 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
 
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
 - 거부하지 않는 것: 실행 중에 만든 경로(변수, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
-- 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**)"`, `"Write(~/.claude/projects/**)"`.
+- 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**/*.jsonl)"`, `"Write(~/.claude/projects/**/*.jsonl)"`. 폴더 전체에 걸면 메모 파일 쓰기도 막힌다.
 - 그 폴더의 `.jsonl`을 `rm`처럼 쓰기 명령과 함께 적은 Bash는 실패할 명령이어도 거부한다.
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.
 

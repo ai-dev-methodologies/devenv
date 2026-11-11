@@ -472,6 +472,31 @@ class EvidenceGuardTests(HookReadCase):
                 self.assertIn("Write exemption rows with the exempt-record command.", reason)
         self.assertAllowed(self.bash(f"cat {self.ledger}"))
 
+    def test_path_spellings_moving_away_and_links_are_caught(self):
+        t = str(self.transcript)
+        for cmd in ("rm ~/.claude//projects/s/a.jsonl", "rm ~/.claude/./projects/s/a.jsonl", f"mv {t} /tmp/",
+                    "cp /tmp/review-exemptions.tsv .improve/state/", "mv /tmp/review-exemptions.tsv .improve/state",
+                    "find ~/.claude/projects -name '*.jsonl' -exec rm {} +"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+        self.transcript.parent.mkdir(parents=True, exist_ok=True)
+        self.transcript.write_text("{}\n", encoding="utf-8")
+        link = self.tmp / "t.txt"
+        link.symlink_to(self.transcript)
+        self.assertDenied(self.payload("edit", file_path=str(link), old_string="{}", new_string="[]"))
+        self.assertDenied(self.write(link))
+
+    def test_reads_and_paths_outside_the_real_folder_pass(self):
+        for cmd in ("find ~/.claude/projects -name '*.jsonl' -exec grep -l approve {} +",
+                    "cat > /tmp/fakehome/.claude/projects/s/" + self.SESSION + ".jsonl",
+                    "cp fixture.jsonl /tmp/forge/.claude/projects/x/",
+                    "python3 -c \"print(open('/elsewhere/.claude/projects/s/a.jsonl').read())\"",
+                    f"python3 -c \"print(open('{self.transcript}').read().replace('x', 'y'))\"",
+                    "git commit -m \"remove the python note about ~/.claude/projects\"",
+                    "cp notes.txt .improve/state/"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
     def test_exempt_record_command_passes(self):
         for cmd in ("python3 ~/.claude/scripts/devenv_engine.py exempt-record . --key k1 --round 4 "
                     "--quote 'Yes, once' --session " + self.SESSION,

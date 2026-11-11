@@ -33,14 +33,18 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
 - Evidence guard (lean mode on or off, main thread and subagents): session transcripts and the review exemption
   file are evidence the engine's checks rely on, so a tool call may not change them.
   - Transcripts: a Write or Edit of a `.jsonl` file under the projects folder (~/.claude/projects/, subagent
-    transcripts included), and a Bash command that writes to that folder: a redirection (`>`, `>>`) or `tee` onto
-    it, `sed -i`, `cp`/`mv`/`install`/`ln` with it as the target, `rm`, `truncate`, `shred`, `find ... -delete`, or a
-    python, node, perl or ruby run whose text names the folder and a write word (write, append, unlink, remove,
-    rename, replace, truncate, rmtree). The Bash path must name a `.jsonl` file, a glob, or a folder (a path with
-    no file extension), so a memory note (`.md`) under the projects folder passes. Reading passes.
+    transcripts included), judged on the real path so a link to a transcript counts, and a Bash command that
+    writes there: a redirection (`>`, `>>`) or `tee` onto it, `sed -i`, `mv` with it at either end,
+    `cp`/`install`/`ln`/`rsync` with it as the target, `rm`, `truncate`, `shred`, `find ... -delete` or `-exec` with
+    a write command, or a python, node, perl or ruby run whose code (the rest of the line, a heredoc included)
+    names the folder and makes a write call. A Bash path counts when, with `//` and `/./` folded, it starts with
+    `~/.claude/projects`, `$HOME/.claude/projects` or the folder's absolute path, and names a `.jsonl` file, a glob
+    or a folder (a path with no file extension); a memory note (`.md`) and a `.claude/projects` under another
+    folder pass. Reading passes, a copy out included.
   - Exemption file: a Write or Edit of `<improve_root>/state/review-exemptions.tsv` (improve_root from `## paths`
     of the user layer and the main worktree's project layer, for the repository holding the path), and a Bash
-    command that writes to a path named `review-exemptions.tsv` in the ways above. The engine's `exempt-record`
+    command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
+    that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
     command names no such path, so it passes.
   Not caught (accepted limit): paths built at run time, a shell that changes folder first and then writes to a
   relative name, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
@@ -268,39 +272,65 @@ LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written on
                  "with the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` "
                  "after the user's yes.")
 WRITE_COMMANDS = {"rm", "truncate", "shred", "unlink", "tee"}
-TARGET_COMMANDS = {"cp", "mv", "install", "ln", "rsync"}
-INTERPRETERS = re.compile(r"(?<![\w-])(python[0-9.]*|node|perl|ruby)(?![\w-])")
-WRITE_WORDS = re.compile(r"write|append|unlink|remove|rename|replace|truncate|rmtree")
+MOVE_COMMANDS = {"mv"}  # either end counts: moving a file away removes it
+TARGET_COMMANDS = {"cp", "install", "ln", "rsync"}  # only the target counts: copying out is a read
+FIND_WRITERS = WRITE_COMMANDS | MOVE_COMMANDS | TARGET_COMMANDS | {"sed", "dd"}
+INTERPRETERS = re.compile(r"^(python[0-9.]*|node|perl|ruby)$")
+WRITE_CALLS = re.compile(r"\.write\b|write_text|write_bytes|writefile|appendfile|\bunlink|os\.remove|os\.rename|"
+                         r"os\.replace|shutil\.|\.rename\(|\.truncate|\bopen\([^)]*\s(?:w|a|x|r\+|w\+|a\+)b?\)|"
+                         r"\bprint\s*\{|\bsyswrite")
 REDIRECT = re.compile(r"(?:^|[^<>-])>>?\|?\s*([^\s;&|<>()]+)")
 SEGMENT_BREAK = re.compile(r"&&|\|\||[;|&\n]")
 PREFIX_WORDS = {"sudo", "command", "env", "nohup", "xargs", "exec", "time", "nice"}
 
 
-def writes_to(command, matches):
-    """True when a Bash command writes to a path `matches(token)` accepts (the text is normalized first)."""
+def collapse(token):
+    """A path token with `//` and `/./` folded, a leading `of=` dropped."""
+    token = token[3:] if token.startswith("of=") else token
+    while "/./" in token or "//" in token:
+        token = token.replace("/./", "/").replace("//", "/")
+    return token
+
+
+def writes_to(command, matches, folder=None):
+    """True when a Bash command writes to a path `matches(token)` accepts (the text is normalized first).
+    `folder(token)`, when given, also accepts a cp/mv/install target folder holding a source with the file name
+    `matches` looks for."""
     text = normalized(re.sub(r"\\[ntr]", " ", command))
-    if any(matches(m.group(1)) for m in REDIRECT.finditer(text)):
+    if any(matches(collapse(m.group(1))) for m in REDIRECT.finditer(text)):
         return True
-    for seg in SEGMENT_BREAK.split(text):
+    segments = SEGMENT_BREAK.split(text)
+    for i, seg in enumerate(segments):
         words = seg.split()
         while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0])):
             words = words[1:]
-        if not words or not any(matches(w) for w in words[1:]):
+        if not words:
             continue
-        cmd, args = os.path.basename(words[0]), words[1:]
+        cmd, args = os.path.basename(words[0]), [collapse(w) for w in words[1:]]
+        if INTERPRETERS.match(cmd):
+            rest = " ".join(segments[i:])  # a heredoc body follows the interpreter line
+            if WRITE_CALLS.search(rest) and any(matches(collapse(w)) for w in re.split(r"[\s()\[\]=+]+", rest)):
+                return True
+            continue
+        hits = [a for a in args if matches(a)]
         plain = [a for a in args if not a.startswith("-")]
-        if cmd in WRITE_COMMANDS:
+        if folder is not None and cmd in MOVE_COMMANDS | TARGET_COMMANDS and len(plain) >= 2 and folder(plain[-1]) \
+                and any(matches(a) for a in plain[:-1]):
+            return True
+        if not hits:
+            continue
+        if cmd in WRITE_COMMANDS or cmd in MOVE_COMMANDS:
             return True
         if cmd in TARGET_COMMANDS and plain and matches(plain[-1]):
             return True
         if cmd == "sed" and any(a.startswith("-i") or a.startswith("--in-place") for a in args):
             return True
-        if cmd == "dd" and any(a.startswith("of=") and matches(a) for a in args):
+        if cmd == "dd" and any(w.startswith("of=") and matches(collapse(w)) for w in words[1:]):
             return True
-        if cmd == "find" and ("-delete" in args or "-exec" in args):
+        if cmd == "find" and ("-delete" in args or any(a in FIND_WRITERS for a in args[args.index("-exec") + 1:]
+                                                      if "-exec" in args)):
             return True
-    return bool(INTERPRETERS.search(text)) and WRITE_WORDS.search(text) is not None and any(
-        matches(w) for w in re.split(r"[\s()\[\]=+]+", text))
+    return False
 
 
 def projects_dir(root):
@@ -308,13 +338,35 @@ def projects_dir(root):
 
 
 def transcript_token(root):
-    needles = (".claude/projects", str(projects_dir(root)).lower())
+    """Accepts a normalized path token inside the real projects folder that names a `.jsonl` file, a glob or a
+    folder (no file extension): `~/.claude/projects`, `$HOME/.claude/projects` (normalized to `home/...`), or the
+    folder's absolute path. A `.claude/projects` under another folder is not the real one."""
+    base = projects_dir(root)
+    prefixes = {"~/.claude/projects", "home/.claude/projects", str(base).lower(), os.path.realpath(base).lower()}
 
     def matches(token):
-        if not any(n in token for n in needles):
+        token = collapse(token)
+        if not any(token == p or token.startswith(p + "/") for p in prefixes):
             return False
         tail = token.rstrip("/").rsplit("/", 1)[-1]
         return ".jsonl" in token or "*" in token or not re.search(r"\.[a-z0-9]{1,8}$", tail)
+    return matches
+
+
+def ledger_folder(cwd, root):
+    """Accepts a target folder token that is `<improve_root>/state` of the repository at `cwd`."""
+    rel = None
+    if isinstance(cwd, str) and os.path.isdir(cwd):
+        rules = load_sibling("rules_layer")
+        top, main_tree = rules.git_layers(Path(cwd))
+        if top is not None:
+            project, _ = rules.project_file(main_tree or top)
+            values, _ = rules.paths([user_layer(root), project])
+            rel = (values["improve_root"][0].rstrip("/") + "/state").lower()
+
+    def matches(token):
+        token = collapse(token).rstrip("/")
+        return rel is not None and (token == rel or token.endswith("/" + rel))
     return matches
 
 
@@ -335,19 +387,21 @@ def ledger_files(path, root):
     return [str(base / rel), str(top / rel)]
 
 
-def evidence_hit(tool, tool_input, root):
+def evidence_hit(tool, tool_input, root, cwd=None):
     """3 for a change to a session transcript, 4 for a change to the review exemption file, else 0."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         if writes_to(command, transcript_token(root)):
             return 3
-        return 4 if writes_to(command, lambda token: LEDGER_NAME in token) else 0
+        return 4 if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)) else 0
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not path:
         return 0
-    if path.lower().endswith(".jsonl") and inside(path, str(projects_dir(root))):
+    real = os.path.realpath(path)  # a link to a transcript is the transcript
+    if real.lower().endswith(".jsonl") and inside(real, str(projects_dir(root))):
         return 3
-    if os.path.basename(path).lower() == LEDGER_NAME and any(same_path(path, f) for f in ledger_files(path, root)):
+    if LEDGER_NAME in (os.path.basename(path).lower(), os.path.basename(real).lower()) and any(
+            same_path(real, f) for f in ledger_files(real, root)):
         return 4
     return 0
 
@@ -409,7 +463,7 @@ def decide(data, root):
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input is not an object")
     # transcripts and the exemption file are guarded whether lean mode is on or off, in subagents too
-    hit = evidence_hit(tool, tool_input, root) if tool != "Read" else 0
+    hit = evidence_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else 0
     if hit == 3:
         return deny(BASH_TRANSCRIPT_REASON if tool == "Bash" else TRANSCRIPT_REASON), {"guard": 3, "unknown": 0}, None
     if hit == 4:
