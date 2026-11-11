@@ -1540,14 +1540,17 @@ class ShippedBundleTests(unittest.TestCase):
         for name in ("reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max"):
             ret = bodies[name].split("## Return", 1)[1].split("## Worker rules", 1)[0]
             with self.subTest(agent=name):
-                for needle in ("If the order names a verdict or report file path, write the whole verdict to that one "
+                for needle in ("If the order has a line `Verdict file: <path>`, write the whole verdict to that one "
                                "file with Bash (Write and Edit are not available)",
+                               "Only that field triggers the file: a path elsewhere in the order, such as where the "
+                               "main session will save the return, does not",
                                "every section the order asks for, after the findings, none left out",
                                "Then return only line 1, line 2",
                                "and the path", "Create or modify no other file.",
-                               "If the order names no path, write no file"):
+                               "Without a `Verdict file:` line, write no file"):
                     self.assertIn(needle, ret)
                 self.assertNotIn("summary of at most 20 lines", ret)
+                self.assertNotIn("names a verdict or report file path", ret)
         self.assertIn("line 2, the verdict line and the path", bodies["judge" + "-max"])
 
     def test_background_rule_says_one_thing(self):

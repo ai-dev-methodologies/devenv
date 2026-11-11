@@ -18,7 +18,8 @@ same value that every run writes to the run log as `version`.
   running lane, the files shared with it, the user question, the concurrency cap, or an outside reason stated in a
   sentence); the main session being busy is not a blocker. No hook or checker enforces these yet. The `lane-ledger`
   point names the table command.
-- The review and adjudication tier definitions: when the order names a verdict or report file, the whole verdict
+- The review and adjudication tier definitions: when the order has a `Verdict file: <path>` line (only that
+  field; a path elsewhere in the order does not count), the whole verdict
   (line 1, line 2, the verdict line for the judge, every finding with its evidence, then every section the order
   asks for) goes into that file with Bash, and the return holds only those first lines and the path.
 - `/devenv:setup` installs what the engine relies on without a question (the three link commands,
