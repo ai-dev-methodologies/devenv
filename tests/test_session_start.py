@@ -197,6 +197,28 @@ class SessionStartTests(SessionStartTestCase):
                 self.assertEqual(proc.stdout, "")
 
 
+class PriorityBlockTests(SessionStartTestCase):
+    HEAD = "[devenv priority] Work order classes for this project, highest first:"
+
+    def run_with_home(self):
+        return self.run_hook("--home", str(self.home))
+
+    def test_no_section_adds_nothing(self):
+        self.assertNotIn("[devenv priority]", self.context(self.run_with_home()) or "")
+
+    def test_section_adds_one_block(self):
+        rules = self.home / ".claude" / "devenv.local.md"
+        rules.write_text("## priority\n1. hotfix: production fixes\n2. features: the rest\n", encoding="utf-8")
+        ctx = self.context(self.run_with_home())
+        # the baseline step's own line (the shipped bundle is not set up in this home) comes first
+        self.assertTrue(ctx.endswith(f"\n{self.HEAD}\n1. hotfix: production fixes\n2. features: the rest\n"
+                                     "Within a class, follow the default order rule."), ctx)
+
+    def test_replay_root_without_home_reads_no_priority(self):
+        (self.home / ".claude" / "devenv.local.md").write_text("## priority\n1. hotfix: x\n", encoding="utf-8")
+        self.assertIsNone(self.context(self.run_hook()))
+
+
 class StartVerdictTests(unittest.TestCase):
     def test_start_verdict_is_pure_and_names_three_largest(self):
         hook = load_hook()

@@ -43,6 +43,9 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
     file and key, and prints no path. --main-worktree: paths and `toplevel:` are under the main worktree's
     toplevel even from a linked worktree (outside git: as without it; with --strict: exit 2). --home <dir>
     replaces the home folder of the user layer (tests); no environment variable changes it.
+  rules_layer.py priority <dir> [--home <dir>]
+    Prints `layer: <user|project>` and the `## priority` classes as `N. <id>: <description>`, highest first,
+    or `none` (exit 0). The project layer's section wins whole. Warnings go to stderr; usage errors exit 2.
 """
 from __future__ import annotations
 
@@ -57,7 +60,7 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "doctor-settings", "paths", "worker-rules")
+ENGINE_IDS = ("lean-limits", "doctor-settings", "paths", "worker-rules", "priority")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30}
@@ -308,6 +311,79 @@ def paths(layer_files, issues=None) -> tuple[dict, list[str]]:
             else:
                 values[key] = (value, layer)
     return values, warns
+
+
+PRIORITY_LINE = re.compile(r"(\d+)\.\s+([a-z][a-z0-9-]{0,39}):\s*(.*)")
+PRIORITY_MAX, PRIORITY_CHARS = 9, 2000
+
+
+def priority(user, project) -> tuple:
+    """(layer or None, [(id, description)] highest first, warnings) of `## priority`: the project layer's section
+    wins whole when it exists, else the user layer's. A line `N. <id>: <description>` (id [a-z][a-z0-9-]*, at
+    most 40 characters) is a class; a bad, repeated or empty one is dropped with a warning, at most PRIORITY_MAX
+    are kept, and a section over PRIORITY_CHARS is not used. Fenced lines are left out."""
+    for layer, path in (("project", project), ("user", user)):
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        try:
+            found = [body for title, body in sections(path) if section_id(title, ("priority",)) is not None]
+        except (OSError, UnicodeDecodeError):
+            return layer, [], [f"WARNING: rules file unreadable: {path}"]
+        if not found:
+            continue
+        lines, fenced = [], False
+        for ln in (ln for body in found for ln in body):
+            if ln.lstrip().startswith(("```", "~~~")):
+                fenced = not fenced
+            elif not fenced and ln.strip():
+                lines.append(ln.strip())
+        if len("\n".join(lines)) > PRIORITY_CHARS:
+            return layer, [], [f"WARNING: priority in {path}: over {PRIORITY_CHARS} characters; not used"]
+        classes, warns = [], []
+        for ln in lines:
+            m = PRIORITY_LINE.fullmatch(ln)
+            if not m or not m.group(3).strip():
+                warns.append(f"WARNING: priority in {path}: not `N. <id>: <description>` ({ln[:40]!r}); dropped")
+            elif any(m.group(2) == cid for cid, _ in classes):
+                warns.append(f"WARNING: priority in {path}: {m.group(2)} given twice; dropped")
+            elif len(classes) >= PRIORITY_MAX:
+                warns.append(f"WARNING: priority in {path}: at most {PRIORITY_MAX} classes; {m.group(2)} dropped")
+            else:
+                classes.append((m.group(2), m.group(3).strip()))
+        return layer, classes, warns
+    return None, [], []
+
+
+def resolve_priority(folder: Path, home: Path | None = None) -> tuple:
+    """(layer or None, classes, warnings) for the project holding `folder`."""
+    folder = Path(folder).resolve()
+    top, main_tree = git_layers(folder)
+    project, pw = project_file(top, main_tree) if top else project_file(folder)
+    user, uw = user_file(home)
+    layer, classes, warns = priority(user, project)
+    return layer, classes, uw + pw + warns
+
+
+def priority_command(args: list[str]) -> int:
+    usage = "usage: rules_layer.py priority <dir> [--home <dir>]\n"
+    home = None
+    if len(args) == 3 and args[1] == "--home":
+        home = Path(args[2]).expanduser()
+    elif len(args) != 1:
+        sys.stderr.write(usage)
+        return EXIT_USAGE
+    folder = Path(args[0]).expanduser()
+    if not folder.is_dir():
+        sys.stderr.write(f"rules_layer: not a folder: {folder}\n")
+        return EXIT_USAGE
+    layer, classes, warns = resolve_priority(folder, home)
+    for w in warns:
+        sys.stderr.write(w + "\n")
+    if not classes:
+        sys.stdout.write("none\n")
+        return 0
+    sys.stdout.write(f"layer: {layer}\n" + "".join(f"{i}. {cid}: {text}\n" for i, (cid, text) in enumerate(classes, 1)))
+    return 0
 
 
 PROJECT_OFF = re.compile(r"(?:[-*]\s+)?project\s*:\s*off", re.I)
@@ -615,6 +691,8 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["paths"]:
         return paths_command(args[1:])
+    if args[:1] == ["priority"]:
+        return priority_command(args[1:])
     append = "--append-gitignore" in args
     args = [a for a in args if a != "--append-gitignore"]
     if len(args) != 2 or args[0] != "init-project":

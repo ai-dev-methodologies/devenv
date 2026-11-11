@@ -23,7 +23,7 @@ The README covers what devenv is, how to install it, how to use it, and how to c
 
 The format of the handoff file and the step-by-step procedures are owned by `skills/handoff/SKILL.md` and `skills/resume-handoff/SKILL.md`.
 
-Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [Subagents and Instructions](#subagents-and-instructions) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
+Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [Subagents and Instructions](#subagents-and-instructions) · [Work Order](#work-order) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
@@ -362,6 +362,26 @@ The seven tier agent definitions of the baseline set `omitClaudeMd: true`. A sub
 
 - Not covered: built-in and plugin-defined agent types keep loading the instruction files, and the hook adds nothing to them. The hook acts only for the agent names the baseline manifest installs. `omitClaudeMd` is ignored when an agent runs as the main session (`--agent`). Whether in-process teammates honor it was not checked.
 
+## Work Order
+The baseline rule `rules/parallel-first-main-role.md` sets how the main session orders several open requests.
+
+- By default, work starts in the order it was requested. A free lane takes the earliest work with nothing blocking it.
+- Related work goes root first: a dependency (B uses A's result) puts A first, a conflict (the same files, clone or branch) runs them one after the other, and work from the same cause starts with the work that solves the cause.
+- Work waiting for the user's answer is skipped, not blocking the rest. Running work is never interrupted: when something must come earlier, the running work finishes its current step and does not start the next one.
+- A changed order gets a one-line reason in the remaining-work table. Possible data loss, a leaked secret or a production outage comes before any order.
+
+A `## priority` section in `devenv.local.md` adds classes, highest first. The project layer's section wins whole over the user layer's. Within a class, the default order applies.
+
+```
+## priority
+1. developer-release: what ships to developers and issues they reported
+2. tooling: the improvement tools
+```
+
+- A line is `N. <id>: <description>`, the id lower-case letters, digits and `-` (at most 40 characters). A bad, repeated or empty line is dropped with a warning; at most 9 classes; a section over 2,000 characters is not used.
+- `rules_layer.py priority <dir> [--home <dir>]` prints the layer and the classes, or `none`. The SessionStart hook adds one block to the session's context when a section applies, and the doctor line `priority` shows it.
+- The order is not a safety device, and the project layer may set it: the model can edit that file. The rule is a convention the main session keeps; no hook enforces it.
+
 ## What the Hooks Enforce
 The hooks act only in a project or session where lean mode is on; the context stop hook is the exception (see "Context Stop Hook"). Turn it on with `/devenv:lean` (this project and every folder inside it, in every session) or `/devenv:lean session` (this session only). `/devenv:lean status` reports the state without turning it on. A session opened in a folder above that project, such as a home folder or an outer repository, is not enforced.
 
@@ -631,7 +651,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | Lines | What a PASS proves | What it does not prove |
 |---|---|---|
-| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`, `work-paths`, `project-hook-scripts`) | The files and values on this machine, as the doctor read them | Anything about a running session |
+| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`, `priority`, `work-paths`, `project-hook-scripts`) | The files and values on this machine, as the doctor read them | Anything about a running session |
 | `replay-*` | The registered command line, the interpreter, and the script deny, replace, or pass the test inputs as they should, in a temporary folder | That Claude Code calls the hook |
 | `live-*` | Claude Code really fired that hook in this version, as recorded while developer mode was on | That a Bash replacement had the right shape (only the harness debug file records a wrong shape) |
 

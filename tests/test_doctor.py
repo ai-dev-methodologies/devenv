@@ -336,6 +336,22 @@ class LegacyFileSectionTests(DoctorCase):
         self.assertIn("worker-rules", r.evidence)
 
 
+class PriorityCheckTests(DoctorCase):
+    def test_no_section_passes(self):
+        r = self.static()["priority"]
+        self.assertEqual(("PASS", "no priority section"), (r.status, r.evidence))
+
+    def test_section_is_shown_with_its_layer(self):
+        self.write(self.claude / "devenv.local.md", "## priority\n1. hotfix: production\n2. rest: other\n")
+        r = self.static()["priority"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("user layer, 2 classes", r.evidence)
+
+    def test_bad_line_warns(self):
+        self.write(self.claude / "devenv.local.md", "## priority\n1. Bad: x\n")
+        self.assertEqual("WARN", self.static()["priority"].status)
+
+
 class WorkerRulesCheckTests(DoctorCase):
     def test_no_section_passes(self):
         r = self.static()["worker-rules"]

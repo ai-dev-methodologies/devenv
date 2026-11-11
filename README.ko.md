@@ -23,7 +23,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 
 핸드오프 파일의 양식과 단계별 절차는 `skills/handoff/SKILL.md`와 `skills/resume-handoff/SKILL.md`가 소유한다.
 
-목차: [devenv란](#devenv란) · [설치](#설치) · [스킬](#스킬) · [기본 묶음](#기본-묶음) · [서브에이전트와 지침](#서브에이전트와-지침) · [훅이 강제하는 것](#훅이-강제하는-것) · [lean 모드 끄기](#lean-모드-끄기) · [규칙 층](#규칙-층) · [개발자 모드와 실행 기록](#개발자-모드와-실행-기록) · [doctor 출력 읽는 법](#doctor-출력-읽는-법) · [옛 단독 설치본에서 옮기기](#옛-단독-설치본에서-옮기기) · [한계](#한계) · [라이선스](#라이선스)
+목차: [devenv란](#devenv란) · [설치](#설치) · [스킬](#스킬) · [기본 묶음](#기본-묶음) · [서브에이전트와 지침](#서브에이전트와-지침) · [작업 순서](#작업-순서) · [훅이 강제하는 것](#훅이-강제하는-것) · [lean 모드 끄기](#lean-모드-끄기) · [규칙 층](#규칙-층) · [개발자 모드와 실행 기록](#개발자-모드와-실행-기록) · [doctor 출력 읽는 법](#doctor-출력-읽는-법) · [옛 단독 설치본에서 옮기기](#옛-단독-설치본에서-옮기기) · [한계](#한계) · [라이선스](#라이선스)
 
 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다. devenv가 왜 이렇게 동작하는지는 [docs/article.ko.md](docs/article.ko.md)가 설명한다.
 
@@ -384,6 +384,32 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 
 - 적용되지 않는 것: 내장 타입과 플러그인이 정의한 타입은 지침 파일을 그대로 로드하고, 훅도 아무것도 넣지 않는다. 훅은 기본 묶음 manifest가 설치하는 에이전트 이름에만 동작한다. 에이전트를 메인 세션으로 돌리면(`--agent`) `omitClaudeMd`는 무시된다. in-process 팀원이 이 설정을 따르는지는 확인하지 못했다.
 
+## 작업 순서
+기본 묶음 규칙 `rules/parallel-first-main-role.md`가 여러 요청이 열려 있을 때 메인 세션이 일을 고르는 순서를 정한다.
+
+- 기본은 요청받은 순서대로 시작한다. 자리가 비면 요청 순서에서 가장 앞이면서 막는 것이 없는 작업을 채운다.
+- 연관된 작업은 뿌리부터 한다.
+  - 의존(B가 A의 결과를 쓴다): A가 먼저다.
+  - 충돌(같은 파일·클론·브랜치): 순서대로 하나씩 돌린다.
+  - 같은 원인: 원인을 푸는 작업을 먼저 세운다.
+- 사용자 답을 기다리는 작업은 건너뛰고, 뒤 작업을 막지 않는다.
+- 실행 중인 작업은 끊지 않는다. 더 앞서야 할 작업이 오면 실행 중 작업은 지금 단계를 끝내고 다음 단계를 시작하지 않는다.
+- 순서를 바꿨으면 남은 작업 표에 이유를 1줄 적는다. 데이터 유실·비밀 유출·프로덕션 장애 가능성은 어떤 순서보다 앞이다.
+
+`devenv.local.md`의 `## priority` 절은 등급을 더한다. 위에 적은 것이 높은 등급이다. 프로젝트 층의 절이 있으면 사용자 층 절을 통째로 이긴다. 같은 등급 안에서는 기본 순서를 따른다.
+
+```
+## priority
+1. developer-release: what ships to developers and issues they reported
+2. tooling: the improvement tools
+```
+
+- 한 줄은 `N. <id>: <설명>`이다. id는 영문 소문자·숫자·`-`이고 40자 이하다.
+- 잘못된 줄, 중복 id, 빈 설명은 경고하고 버린다. 등급은 9개까지이고, 2,000자를 넘는 절은 쓰지 않는다.
+- `rules_layer.py priority <dir> [--home <dir>]`가 적용 층과 등급을 출력한다. 절이 없으면 `none`이다.
+- 절이 적용되면 SessionStart 훅이 세션 컨텍스트에 블록 하나를 넣고, doctor의 `priority` 줄이 보여 준다.
+- 순서는 안전장치가 아니다. 모델이 고칠 수 있는 프로젝트 층이 정해도 된다. 이 규칙은 메인이 따르는 규약이고 훅이 강제하지 않는다.
+
 ## 훅이 강제하는 것
 훅은 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 컨텍스트 정지 훅만 예외다(「컨텍스트 정지 훅」 참고). `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 그 프로젝트의 위 폴더에서 연 세션은 강제하지 않는다. 예: 홈 폴더, 바깥 저장소.
 
@@ -679,7 +705,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | 줄 | PASS가 증명하는 것 | 증명하지 않는 것 |
 |---|---|---|
-| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`·`worker-rules`·`work-paths`·`project-hook-scripts`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
+| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`·`worker-rules`·`priority`·`work-paths`·`project-hook-scripts`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
 | `replay-*` | 등록된 명령 줄, 인터프리터, 스크립트가 임시 폴더에서 시험 입력을 맞게 거부·교체·통과시킨다 | Claude Code가 그 훅을 부른다는 것 |
 | `live-*` | 개발자 모드가 켜진 동안 이 버전에서 Claude Code가 그 훅을 실제로 발화했다 | Bash 교체의 형식이 맞았다는 것(틀린 형식은 하네스 디버그 파일에만 남는다) |
 

@@ -191,15 +191,15 @@ class SectionTests(Case):
         self.assertEqual(tuple(self.rl.HANDOFF_IDS), ("runner-completion", "state-files", "forbidden-writes",
                                                       "values"))
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
-                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "doctor-settings", "paths", "worker-rules"})
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 22)
+                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "doctor-settings", "paths", "worker-rules", "priority"})
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 23)
         path = self.put(self.repo / NEW, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(path), [])
         # the old file name keeps the four handoff points only
         legacy = self.put(self.repo / LEGACY, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} {sid}" for sid in CYCLE]
                          + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} doctor-settings", f"{OUTSIDE} paths",
-                            f"{OUTSIDE} worker-rules"])
+                            f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority"])
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)
@@ -528,6 +528,61 @@ class PathsWorktreeAndHomeTests(Case):
         for args in (("--home",), ("--bogus",), ("--key",), (str(self.tmp), "extra")):
             with self.subTest(args):
                 self.assertEqual(2, self.run_cli("paths", str(self.repo), *args).returncode)
+
+
+class PriorityTests(Case):
+    """`## priority`: work order classes, highest first; the project layer's section wins whole."""
+    USER = "## priority\n1. developer-release: what ships to developers and issues they reported\n2. tooling: the tools\n"
+
+    def test_no_section_is_no_classes(self):
+        self.assertEqual((None, [], []), self.rl.priority(None, None))
+
+    def test_user_layer_only(self):
+        user = self.put(self.home / NEW, self.USER)
+        layer, classes, warns = self.rl.priority(user, None)
+        self.assertEqual(("user", []), (layer, warns))
+        self.assertEqual([("developer-release", "what ships to developers and issues they reported"),
+                          ("tooling", "the tools")], classes)
+
+    def test_project_layer_wins_whole(self):
+        user = self.put(self.home / NEW, self.USER)
+        proj = self.put(self.repo / NEW, "## priority\n1. hotfix: production fixes\n")
+        self.assertEqual(("project", [("hotfix", "production fixes")], []), self.rl.priority(user, proj))
+
+    def test_bad_lines_are_dropped_with_a_warning(self):
+        proj = self.put(self.repo / NEW, "## priority\n1. ok: fine\n2. Bad_Id: x\n3. ok: again\n4. empty:\n"
+                                         "just words\n```\n5. fenced: ignored\n```\n")
+        layer, classes, warns = self.rl.priority(None, proj)
+        self.assertEqual(("project", [("ok", "fine")]), (layer, classes))
+        self.assertEqual(4, len(warns), warns)
+        self.assertTrue(all(w.startswith("WARNING: priority") for w in warns), warns)
+
+    def test_more_than_nine_classes_and_the_size_cap(self):
+        many = "".join(f"{i}. c{i}: class {i}\n" for i in range(1, 12))
+        proj = self.put(self.repo / NEW, "## priority\n" + many)
+        layer, classes, warns = self.rl.priority(None, proj)
+        self.assertEqual(9, len(classes))
+        self.assertTrue(any("at most 9" in w for w in warns), warns)
+        big = self.put(self.repo / NEW, "## priority\n1. big: " + "x" * 2001 + "\n")
+        layer, classes, warns = self.rl.priority(None, big)
+        self.assertEqual(("project", []), (layer, classes))
+        self.assertTrue(any("2000" in w for w in warns), warns)
+
+    def test_priority_cli(self):
+        self.init_repo()
+        proc = self.run_cli("priority", str(self.repo))
+        self.assertEqual((0, "none\n"), (proc.returncode, proc.stdout))
+        self.put(self.repo / NEW, "## priority\n1. hotfix: production fixes\n2. features: the rest\n")
+        proc = self.run_cli("priority", str(self.repo))
+        self.assertEqual((0, "layer: project\n1. hotfix: production fixes\n2. features: the rest\n"),
+                         (proc.returncode, proc.stdout))
+        other = self.tmp / "other-home"
+        (self.repo / NEW).unlink()
+        self.put(other / NEW, "## priority\n1. mine: from the other home\n")
+        proc = self.run_cli("priority", str(self.repo), "--home", str(other))
+        self.assertEqual("layer: user\n1. mine: from the other home\n", proc.stdout)
+        for bad in (("priority",), ("priority", str(self.repo), "--home"), ("priority", str(self.tmp / "missing"))):
+            self.assertEqual(2, self.run_cli(*bad).returncode, bad)
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,10 @@ Reads one SessionStart input (JSON object) on stdin; `cwd` (else the process fol
 The cap is CAP (48 KiB, the design's start budget); no rules layer section sets it. start_verdict() is the
 pure check the doctor shares: total over the cap is FAIL.
 
+5. Priority: when the project layer or the user layer holds `## priority` (rules_layer.resolve_priority; the
+   project layer's section wins whole), one block follows on its own lines: PRIORITY_HEAD, the classes
+   highest first, PRIORITY_TAIL. No section, no block. A failure here is one stderr line; the start goes on.
+
 `--root DIR` (tests and replay only) replaces the state folder for devenv_state and events.record. With
 `--root` and no `--home`, the baseline step is skipped, so a replay never writes into the real home folder.
 `--home DIR` and `--bundle DIR` (tests only) replace the home folder and the bundle of the baseline step.
@@ -129,6 +133,26 @@ def baseline_step(args, home: Path) -> tuple:
     return (line if len(line) <= BASELINE_CHARS else line[:BASELINE_CHARS - 1] + "…"), None
 
 
+PRIORITY_HEAD = "[devenv priority] Work order classes for this project, highest first:"
+PRIORITY_TAIL = "Within a class, follow the default order rule."
+
+
+def priority_block(args, cwd, home: Path):
+    """The `## priority` block for additionalContext, or None. Skipped with --root and no --home (replay)."""
+    if args.root is not None and args.home is None:
+        return None
+    try:
+        rules = load_sibling("rules_layer")
+        _, classes, _ = rules.resolve_priority(Path(cwd), Path(args.home) if args.home else home)
+    except Exception as exc:  # a broken rules file or engine file never stops the session start
+        print(f"hook_session_start: priority not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+    if not classes:
+        return None
+    lines = [PRIORITY_HEAD] + [f"{i}. {one_line(cid)}: {one_line(text)}" for i, (cid, text) in enumerate(classes, 1)]
+    return "\n".join(lines + [PRIORITY_TAIL])
+
+
 def run(args, data) -> int:
     budget = load_sibling("context_budget")
     raw_cwd = data.get("cwd")
@@ -158,8 +182,10 @@ def run(args, data) -> int:
     baseline, baseline_error = baseline_step(args, budget.home_dir())
     if baseline is not None:
         parts.append(baseline)
-    if parts:
-        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": " · ".join(parts)}
+    block = priority_block(args, cwd, budget.home_dir())
+    context = "\n".join(p for p in (" · ".join(parts), block) if p)
+    if context:
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": context}
     messages = [f"devenv: session_start event not recorded ({one_line(failed)[:200]})"] if failed else []
     if baseline is not None:
         messages.append(baseline)  # the user sees what the baseline step did to their files

@@ -37,7 +37,7 @@ itself failed. A live SKIP does not change the exit code.
 
 - Static lines (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`,
   `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`,
-  `work-paths`, `project-hook-scripts`): the files
+  `priority`, `work-paths`, `project-hook-scripts`): the files
   and values on this machine as the doctor read them. Evidence names keys, paths and counts, never a
   settings value.
 - `work-paths`: the `## paths` keys as resolved for this project, each with its layer. The engine has two

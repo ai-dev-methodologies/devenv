@@ -31,7 +31,8 @@ Checks:
            `## context-guard` value in the user layer, for `off: true`, and for that section in a project file,
            where it is not applied), worker-rules (the SubagentStart hook hook_subagent_start.py is
            registered; WARN when the `## worker-rules` sections of both layers are over the 4000-character cap),
-           baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
+           priority (the `## priority` section that applies, its layer and classes; WARN for dropped lines or
+           a section over 2000 characters), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
            the baseline is not set up, was declined, was applied for another plugin version, has open
            conflicts, or has block items added since the last choice; FAIL when the sync would refuse, an
            unusable CLAUDE.md for one), work-paths (`## paths` resolved through the layers; WARN for a bad
@@ -690,6 +691,18 @@ def check_project_hook_scripts(ctx):
     return "PASS", f"{seen} script path(s) in project hook commands exist" if seen else "no project hook scripts"
 
 
+def check_priority(ctx):
+    rl = sibling("rules_layer")
+    user, project, _ = rule_files(ctx)
+    layer, classes, warns = rl.priority(user, project)
+    if layer is None:
+        return "PASS", "no priority section"
+    head = f"{layer} layer, {len(classes)} classes" + (f": {', '.join(cid for cid, _ in classes)}" if classes else "")
+    if warns:
+        return "WARN", f"{head}; " + "; ".join(ctx.shown(w) for w in warns)
+    return "PASS", head
+
+
 def check_worker_rules(ctx):
     regs = registrations(ctx.plugin_root)
     if not any(event == "SubagentStart" and any(str(a).endswith("/scripts/" + WORKER_HOOK) for a in h.get("args") or [])
@@ -725,7 +738,7 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("settings-names", check_settings_names), ("legacy-install", check_legacy_install),
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
           ("hook-errors", check_hook_errors), ("context-guard", check_context_guard),
-          ("baseline-drift", check_baseline_drift), ("worker-rules", check_worker_rules), ("work-paths", check_work_paths),
+          ("baseline-drift", check_baseline_drift), ("worker-rules", check_worker_rules), ("priority", check_priority), ("work-paths", check_work_paths),
           ("project-hook-scripts", check_project_hook_scripts))
 
 
