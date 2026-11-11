@@ -497,6 +497,41 @@ class EvidenceGuardTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertAllowed(self.bash(cmd))
 
+    def test_find_without_a_write_action_does_not_break_the_guard(self):
+        t = str(self.transcript)
+        self.assertAllowed(self.bash("find ~/.claude/projects -name '*.jsonl'"))
+        self.assertAllowed(self.bash("find . -name review-exemptions.tsv"))
+        for cmd in (f"find ~/.claude/projects -maxdepth 0; rm {t}",
+                    f"find . -name review-exemptions.tsv; cp /tmp/x {self.ledger}",
+                    "find ~/.claude/projects -name '*.jsonl' -execdir rm {} +",
+                    "find ~/.claude/projects -name '*.jsonl' -ok rm {} ;",
+                    "find ~/.claude/projects -name '*.jsonl' -okdir rm {} ;"):
+            with self.subTest(cmd):
+                proc = self.run_hook(self.bash(cmd))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIn('"deny"', proc.stdout)
+
+    def test_odd_commands_never_crash_the_judgement(self):
+        for cmd in ("find", "find -exec", "find ~/.claude/projects -exec", "dd of=", ">", ">>", "| tee", "cp",
+                    "mv ~/.claude/projects", "sed -i", "x=1", "sudo", "env A=1", ";;", "&&", "python3 -c",
+                    "bash -c", "uv run", "tar -C", "unzip -d", "curl -o", "perl -i", "git -C", "rm -rf"):
+            with self.subTest(cmd):
+                proc = self.run_hook(self.bash(cmd))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertNotIn("unexpected input", proc.stderr)
+                self.assertNotIn("could not be judged", proc.stdout)
+                self.assertNotIn("judgement failed", proc.stderr)
+
+    def test_a_judgement_failure_on_a_guarded_path_is_a_denial(self):
+        hook = load("hook_read")
+        boom = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))  # noqa: E731
+        hook.writes_to = boom
+        out, counters, _ = hook.decide(self.bash(f"rm {self.transcript}"), str(self.root))
+        self.assertEqual("deny", out["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("could not be judged", out["hookSpecificOutput"]["permissionDecisionReason"])
+        out, _, _ = hook.decide(self.bash("ls /tmp"), str(self.root))
+        self.assertIsNone(out, "a command naming no guarded path is not refused")
+
     def test_exempt_record_command_passes(self):
         for cmd in ("python3 ~/.claude/scripts/devenv_engine.py exempt-record . --key k1 --round 4 "
                     "--quote 'Yes, once' --session " + self.SESSION,
@@ -526,6 +561,88 @@ class EvidenceGuardTests(HookReadCase):
         self.assertDenied(self.write(self.transcript))
         self.assertDenied(self.write(self.ledger))
         self.assertEqual([3, 4], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
+
+
+def bundle_tiers():
+    """(tier group, one tier agent name) read from the shipped manifest, so no tier name is written here."""
+    _, groups = load("baseline_sync").read_manifest(ROOT / "baseline")
+    agents = sorted(t for t in groups if t.startswith("agents/"))
+    return groups[agents[0]], agents[0][len("agents/"):-len(".md")]
+
+
+class EvidenceGuardMoreTests(HookReadCase):
+    """Second review: shells inside a command, more writing commands, folders above the transcripts, heredocs, and
+    the files the Agent gate reads."""
+
+    SESSION = "00000000-0000-4000-8000-0000000000ab"
+
+    def setUp(self):
+        super().setUp()
+        self.t = self.root / "projects" / "-tmp-proj" / f"{self.SESSION}.jsonl"
+        self.group, self.tier = bundle_tiers()
+
+    def test_more_ways_to_write_a_transcript_are_refused(self):
+        t = str(self.t)
+        for cmd in (f"bash -c 'rm {t}'", f"sh -c \"truncate -s0 {t}\"", f"zsh -c 'echo x >> {t}'",
+                    f"uv run python -c \"import os; os.remove('{t}')\"",
+                    f"uv run --no-project python -c \"open('{t}', 'a').write('x')\"",
+                    f"perl -i -pe 's/a/b/' {t}", f"perl -pi -e 's/a/b/' {t}", f"ruby -i -pe 'x' {t}",
+                    "tar -xf /tmp/f.tar -C ~/.claude/projects", "tar -xf /tmp/f.tar --directory=~/.claude/projects",
+                    "unzip -o /tmp/f.zip -d ~/.claude/projects", "ditto /tmp/fz ~/.claude/projects/zz",
+                    f"curl -o ~/.claude/projects/zz/{self.SESSION}.jsonl http://x",
+                    f"wget -O ~/.claude/projects/zz/{self.SESSION}.jsonl http://x",
+                    "git -C ~/.claude/projects checkout .", f"touch -t 203001010000 {t}",
+                    "rm -rf ~/.claude", "rm -rf ~/.claude/", "mv ~/.claude ~/.claude.old", "rm -rf ~",
+                    f"rm -rf {self.root}", f"mv {self.root}/projects /tmp/p"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_reads_and_unrelated_commands_still_pass(self):
+        t = str(self.t)
+        for cmd in (f"python3 -c \"open('/tmp/o','w').write('x')\" && cat {t}",
+                    f"python3 -c \"import sys; sys.stdout.write(open('{t}').read())\"",
+                    f"python3 -c \"import sys; sys.stdout.write(open('/x/y').read())\" ; wc -l {t}",
+                    f"tar -cf /tmp/a.tar {self.root}/projects", "unzip -l /tmp/f.zip", "curl -o /tmp/x http://x",
+                    f"bash -c 'cat {t}'", "git -C ~/.claude/projects log", "rm -rf /tmp/x", "mv ~/a ~/b",
+                    "uv run --no-project python -m unittest"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+    def test_a_heredoc_script_is_judged_on_its_body_only(self):
+        t = str(self.t)
+        self.assertDenied(self.bash(f"python3 - <<'EOF'\nopen('{t}', 'a').write('x')\nEOF"))
+        self.assertAllowed(self.bash(f"python3 - <<'EOF'\nprint(1)\nEOF\ncat {t} > /tmp/copy"))
+        self.assertAllowed(self.bash(f"python3 - <<'EOF'\ntruncate = '{t}'\nprint(open(truncate).read())\nEOF"))  # a body line is code
+
+    def gate_on(self):
+        state = self.root / "state"
+        state.mkdir(exist_ok=True)
+        (state / "devenv-baseline.json").write_text(json.dumps({"consent": True, "groups": [self.group]}),
+                                                    encoding="utf-8")
+        agent = self.root / "agents" / f"{self.tier}.md"
+        agent.parent.mkdir(exist_ok=True)
+        agent.write_text("---\nname: x\nmodel: opus\neffort: high\n---\n", encoding="utf-8")
+        return state / "devenv-baseline.json", agent
+
+    def test_the_files_the_gate_reads_are_guarded(self):
+        state, agent = self.gate_on()
+        for data in (self.payload("write", file_path=str(state), content="{}"),
+                     self.payload("edit", file_path=str(agent), old_string="opus", new_string="inherit"),
+                     self.payload("write", file_path=str(agent), content="x"),
+                     self.bash(f"rm {state}"), self.bash(f"sed -i '' 's/opus/haiku/' {agent}"),
+                     self.bash(f"rm -rf {self.root}/agents"), self.bash(f"cp /tmp/x {agent}")):
+            with self.subTest(data["tool_input"]):
+                reason = self.assertDenied(data)
+                self.assertIn("Agent gate", reason)
+        self.assertAllowed(self.payload("write", file_path=str(self.root / "agents" / "my-own.md"), content="x"))
+        self.assertAllowed(self.bash("devenv-py /p/scripts/baseline_sync.py --apply --groups none --py /usr/bin/python3"))
+        self.assertAllowed(self.bash(f"cat {agent}"))
+
+    def test_agent_definitions_are_free_when_the_gate_is_off(self):
+        state, agent = self.gate_on()
+        state.write_text(json.dumps({"consent": True, "groups": []}), encoding="utf-8")
+        self.assertAllowed(self.payload("edit", file_path=str(agent), old_string="opus", new_string="sonnet"))
+        self.assertDenied(self.payload("write", file_path=str(state), content="{}"))
 
 
 class GuardSettingsTests(HookReadCase):

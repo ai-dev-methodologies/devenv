@@ -324,7 +324,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 항상 설치 | devenv Stop 훅이 컨텍스트 때문에 막을 때의 규칙 `context-stop-handoff.md` | `~/.claude/rules/` |
 | 항상 설치 | 고정 진입 스크립트 `devenv_engine.py`(「고정 진입 스크립트」 참고) | `~/.claude/scripts/` |
 | 항상 설치 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
-| 묻는 것 1. 위임 구조(묶음 `delegation`, 권장) | 에이전트 정의 7개, 규칙 `subagent-model-routing.md`·`main-session-scope.md`, 블록 항목 3개. 정의는 탐색 1·구현 3·검토 2·판정 1단계이고 각각 모델 계열 별칭과 effort를 고정한다. 블록 항목은 위임 구조·동시 실행 상한·실행 중 서브에이전트에 보낸 메시지다 | `~/.claude/agents/`, `~/.claude/rules/`, 블록 |
+| 묻는 것 1. 위임 구조(묶음 `delegation`, 권장) | 에이전트 정의 7개, 규칙 `subagent-model-routing.md`·`main-session-scope.md`, 블록 항목 3개. 정의는 탐색 1·구현 3·검토 2·판정 1단계이고 각각 모델 계열 별칭과 effort를 고정한다. 블록 항목은 위임 구조·동시 실행 상한·실행 중 서브에이전트에 보낸 메시지다. 고르면 Agent 게이트(「Agent 게이트」 참고)도 켜진다. 모든 세션의 서브에이전트 호출은 model·effort를 적어야 하고 정의의 고정값과 맞아야 한다 | `~/.claude/agents/`, `~/.claude/rules/`, 블록 |
 | 묻는 것 2. 메인 세션 운영 방식(묶음 `main-session`, 권장) | 규칙 `parallel-first-main-role.md`(작업 순서 포함)·`user-input-visibility.md` | `~/.claude/rules/` |
 | 묻는 것 3. 블록 절 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이 블록의 절. 10개 절에 항목 49개다. 권장은 Operating rules·Git hygiene·Coding guidelines다. 항목 id로 하나씩 더하거나 뺄 수 있다. 아무것도 고르지 않으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
 | 묻는 것 4. 교차 비판 | 교차 비판 선택(「교차 비판」 참고). Codex를 고를 때만 한도 확인 스크립트 `codex_quota.py`를 놓는다(묶음 `codex`) | `## cross-critic`, `~/.claude/scripts/` |
@@ -460,9 +460,12 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | `model`이나 `effort`를 적지 않은 호출. `statusline-setup`과 `fork`는 예외다. `subagent_type`이 없으면 `general-purpose`로 본다 | 빠진 인자와 타입 |
 | 타입이 풀리는 정의(`agent-def`와 같은 방식)가 `model`이나 `effort`를 고정했는데 호출 값이 다름 | 고정값, 정의 경로, 호출 값 |
 
+- 타입 이름은 Claude Code처럼 비교한다. 앞뒤 공백은 빼고 대소문자는 가리지 않는다(`Worker-A`는 `worker-a` 정의다). 플러그인 접두와 예외 타입도 같고, `agent-def`도 같은 방식으로 비교한다.
 - 고정한 전체 모델 id(`claude-opus-5-5`)는 별칭(`opus`)과 맞는다. `model: inherit`는 아무것도 고정하지 않는다. 정의가 없거나 고정값이 없는 타입은 두 인자만 본다.
 - 서브에이전트 안의 호출도 검사한다. 그때 훅 입력에는 `agent_id`가 들어 있다. Claude Code는 깊이 한도까지 서브에이전트가 서브에이전트를 띄우게 한다.
 - 판정할 수 없으면 통과시킨다. 상태 파일·manifest·정의·설치 기록을 읽지 못하거나, 입력이 틀리거나, 훅에 오류가 나면 호출을 진행하고 `[devenv] Agent gate skipped: <사유>` 1줄을 보인다.
+- 상태 파일의 `consent`가 참·거짓이 아니거나 `groups`가 이름 목록이 아니면, 조용히 꺼지지 않고 판정 실패로 같은 경고를 낸다. 상태 파일과 기본 묶음이 놓은 에이전트 정의를 바꾸는 도구 호출은 증거 보호가 거부한다(「증거 보호」 참고).
+- 기본 묶음이 놓은 정의와 이름이 같은 다른 정의(프로젝트 `.claude/agents/`나 `~/.claude/agents/` 아래 다른 파일)가 고정값을 빼거나 바꿔도 게이트는 느슨해지지 않는다. 놓인 정의의 고정값으로 판정하고, 가린 파일을 적은 경고 1줄을 낸다. 손으로 고친 놓인 파일 자체는 기준이다.
   - 게이트 결함이 모든 발주를 멈추지 않고 매 호출에 드러나게 하기 위해서다.
   - 대가는 깨진 설치가 고쳐질 때까지 강제되지 않는다는 점이다. doctor의 `replay-agent` 줄이 게이트를 확인한다.
 - 보지 않는 것: managed 설정과 `--agents` 플래그의 정의, 호출이 적은 모델이 실제로 돌았는지.
@@ -474,12 +477,15 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 |---|---|---|
 | 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
 | 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
+| Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
-- 거부하지 않는 것: 실행 중에 만든 경로(변수, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
+- 더 거부하는 것: 스크립트를 받은 셸(`bash -c`·`sh -c`·`zsh -c`), `uv run`·`uvx`·`poetry run`·`pipenv run`으로 돌린 명령, `perl -i`·`ruby -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`, `ditto`, `touch`, 쓰는 하위 명령을 단 `git -C`, 보호 파일 위 폴더를 지우거나 옮기는 명령(`rm -rf ~/.claude`·`mv ~/.claude …`·`rm -rf ~`). 한 줄 스크립트(`python -c`·`node -e`)와 heredoc은 그 글만 보고, 뒤의 명령은 합쳐 읽지 않는다.
+- 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), python·node·perl·ruby 밖의 인터프리터, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
 - 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**/*.jsonl)"`, `"Write(~/.claude/projects/**/*.jsonl)"`. 폴더 전체에 걸면 메모 파일 쓰기도 막힌다.
 - 그 폴더의 `.jsonl`을 `rm`처럼 쓰기 명령과 함께 적은 Bash는 실패할 명령이어도 거부한다.
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.
+- 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(`.claude`·`review-exemptions`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
 
 ### 훅이 막지 못하는 것
 - **출력 형식이 문서에 없는 도구의 큰 출력**은 막지 못한다. 에이전트 목록이 한 예다.
@@ -761,7 +767,7 @@ doctor 줄 두 개가 결과를 검사한다.
 - Claude Code와 같은 순서로 찾는다. `--cwd`에서 git toplevel까지의 `.claude/agents/`(가까운 것 먼저), 그다음 `~/.claude/agents/`다.
   - 두 곳 모두 하위 폴더까지 훑는다. 정의는 frontmatter의 `name`으로 맞춘다.
   - frontmatter나 `name`이 없는 파일은 문서로 보고 건너뛴다. Claude Code도 건너뛴다.
-  - 값 뒤의 YAML 주석(`model: opus # pinned`)은 값에 넣지 않는다.
+  - 값 뒤의 YAML 주석(`model: opus # pinned`·`model: "opus" # pinned`)은 값에 넣지 않는다.
 - `<plugin>:<name>` 타입은 `~/.claude/plugins/installed_plugins.json`에서 그 플러그인의 설치 경로를 찾아 본다.
   - 기본은 `agents/` 폴더다. 하위 폴더는 이름에 `:<folder>`를 더한다.
   - `plugin.json`의 `agents` 목록이 있으면 그 폴더 대신 목록을 쓴다.
@@ -821,14 +827,18 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 - `--verify-transcript`는 세션 전사(`~/.claude/projects/*/<session id>.jsonl`)의 사용자 메시지에서 답을 찾는다.
   - 찾는 곳은 입력한 메시지, 대기열 메시지, 질문 창 답이다. 모델이 쓴 글은 세지 않는다.
   - 인용은 메시지 전체나 답 전체와 같아야 한다. 일부만 같으면 세지 않는다. 연속 공백은 공백 하나로 본다.
-  - 엔진은 답의 뜻을 읽지 않는다. 호출자가 자기가 내놓은 승낙 답을 `--quote`로 넘긴다. 거절 답은 다른 답이라 맞지 않는다.
-  - 전사 기록 하나는 행 하나만 뒷받침한다. 이미 다른 행의 근거인 기록은 다시 쓰지 않는다.
+  - 엔진이 승낙 답을 고정한다. 승낙 라벨은 `Run round <N> once`이고 N은 그 행의 회차다.
+  - 전사 확인을 할 때 `--quote`는 그 라벨과 정확히 같아야 한다. 다르면 exit 2다. 그 라벨과 정확히 같은 메시지나 답만 맞는다.
+  - 거절 답이나 다른 회차의 라벨은 어떤 행도 뒷받침하지 못한다. 엔진은 답의 뜻을 읽지 않는다.
+  - 사용자가 질문 창의 직접 입력 칸에 라벨과 똑같이 적은 답도 받는다. 사용자가 쓴 말이고, 전사에서 직접 입력과 선택지를 구분할 수 없기 때문이다.
+  - 전사 확인 없이 쓰면 `--quote`에 어떤 답이든 담을 수 있다. 옛 기록에서 옮긴 행을 위한 것이다(「옛 면제 근거에서 옮기기」 참고). 그런 행은 나중의 전사 확인으로 뒷받침되지 않는다.
+  - 전사 기록 하나는 행 하나만 뒷받침한다. 이미 다른 행의 근거인 기록은 다시 쓰지 않는다. 이 규칙은 면제 파일 하나 안에서만 지켜진다. 저장소마다 파일이 따로 있어 같은 답이 다른 저장소의 행을 뒷받침할 수 있다(알려진 한계, 저장소 간 대조에는 새 공유 상태가 필요하다). 전사 확인 없이 쓴 행(evidence `-`)은 나중에 전사 확인을 붙인 판정에서 뒷받침되지 않는다.
   - `exempt-record`는 답을 찾을 때만 쓴다. `exempt-check`는 그 행의 세션을 읽고, 맞춘 기록이 그 행의 근거여야 한다.
   - 게이트에서 필수로 할지는 호출자가 정한다.
 - `--require-key-in-question`은 스스로 전사를 읽는다. 질문 글에 key가 낱말로 들어 있고 `round <N>`이 있는 질문 창의 답 전체만 받는다. 입력한 메시지는 세지 않는다.
-  - `t-1`은 `t-12`나 `pre-t-1` 안에서 찾지 않는다. key 뒤의 문장 부호는 경계로 본다.
+  - `t-1`은 `t-12`·`pre-t-1`·`pre.t-1`·`t-1.2`·`t-1/x` 안에서 찾지 않는다. key 글자가 바로 붙으면 다른 key다. key 뒤의 문장 부호는 그 뒤에 key 글자가 이어지지 않을 때만 경계다.
   - 전사에서 질문 창 답은 `toolUseResult.answers`에 `{질문 글: 답}`으로 남는다.
-- `--home <dir>`는 사용자 층의 홈 폴더만 바꾼다. 시험용이다. `--verify-transcript`·`--require-key-in-question`과 함께 주면 거부한다(exit 2). 그래서 전사는 실제 홈에서만 읽는다.
+- `--home <dir>`는 사용자 층의 홈 폴더만 바꾼다. 시험용이다. `--verify-transcript`·`--require-key-in-question`과 함께 주면 거부한다(exit 2). 그래서 전사는 실제 홈에서만 읽는다. 전사 확인은 `HOME` 변수가 계정의 실제 홈 폴더(계정 정보)와 다르면 실행하지 않는다(exit 7).
 
 | 종료 코드 | `exempt-record` | `exempt-check` |
 |---|---|---|
@@ -838,7 +848,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 | 3 | 설정 오류: 경로를 해석하지 못하거나 git 밖이다 | 같다 |
 | 5 | 파일을 읽지 못하거나 읽지 못하는 줄이 있다 | 같다. 이 key·round의 행이 2개 이상일 때도 5다 |
 | 6 | `--verify-transcript`: 인용과 같은 메시지 전체나 답 전체가 없다. `--require-key-in-question`이면 key와 회차를 담은 질문의 답 전체가 없다. 맞는 것이 모두 다른 행의 근거여도 6이다. 아무것도 쓰지 않는다 | 같다. 맞춘 기록이 그 행의 근거가 아니어도 6이다 |
-| 7 | `--verify-transcript`: 확인하지 못했다. 전사가 없거나 읽지 못하거나 너무 크거나 사용자 기록이 없다. 아무것도 쓰지 않는다 | 같다 |
+| 7 | `--verify-transcript`: 확인하지 못했다. 전사가 없거나, `~/.claude/projects/` 아래에 같은 세션 전사가 둘 이상이거나(다른 폴더에 둔 사본이 근거가 되지 않게), 읽지 못하거나, 너무 크거나, 사용자 기록이 없다. 아무것도 쓰지 않는다 | 같다 |
 
 0이 아니면 stderr에 `review_exempt: <사유>` 1줄을 낸다. 4는 쓰지 않는다. 고정 진입 스크립트가 「엔진을 찾지 못함」에 쓰기 때문이다.
 
@@ -856,6 +866,8 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 5. 옛 행은 이력으로 남긴다. 지우거나 옮기지 않는다.
 
 4를 2보다 먼저 하면 그 사이의 면제가 모두 거부된다.
+
+옮긴 행은 evidence가 `-`이고 답이 승낙 라벨이 아니다. 그래서 `--verify-transcript`나 `--require-key-in-question`을 붙인 판정은 이 행을 거부한다(exit 6). 게이트가 이런 행을 그 인자 없이 판정할지, 언제까지 그렇게 할지는 그 프로젝트가 정한다.
 
 ## 개발자 모드와 실행 기록
 개발자 모드는 기본으로 꺼져 있다. 꺼져 있는 동안 devenv는 기본 경로에 실행 기록을 쓰지 않고 이벤트도 쓰지 않는다. `/devenv:doctor dev on`으로 켜고 `/devenv:doctor dev off`로 끈다. 상태는 `/devenv:doctor dev status`로 읽고, `~/.claude/state/devenv-dev.json`에 둔다.

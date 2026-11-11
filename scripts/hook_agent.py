@@ -66,10 +66,14 @@ def gate_on(claude: Path) -> bool:
         return False
     except (OSError, ValueError) as exc:
         raise Skip(f"baseline state unreadable: {path} ({type(exc).__name__})")
-    if not isinstance(state, dict) or state.get("consent") is not True:
-        return False
+    if not isinstance(state, dict):
+        raise Skip(f"baseline state is not an object: {path}")
+    if "consent" in state and not isinstance(state["consent"], bool):
+        raise Skip(f"baseline state consent is not true or false: {path}")
     chosen = state.get("groups")
-    if not isinstance(chosen, list):
+    if "groups" in state and (not isinstance(chosen, list) or not all(isinstance(g, str) for g in chosen)):
+        raise Skip(f"baseline state groups is not a list of names: {path}")
+    if state.get("consent") is not True or not isinstance(chosen, list):
         return False
     try:
         _, groups = load_sibling("baseline_sync").read_manifest(SCRIPTS.parent / "baseline")
@@ -77,6 +81,25 @@ def gate_on(claude: Path) -> bool:
         raise Skip(f"baseline manifest unreadable ({type(exc).__name__}: {exc})")
     tier_groups = {g for target, g in groups.items() if target.startswith("agents/")}
     return bool(tier_groups & set(chosen))
+
+
+def placed_reference(kind: str, claude: Path, ad):
+    """(path, {"model", "effort"}) the baseline placed for this type name, or None when the baseline places no agent
+    of that name. The placed file under ~/.claude/agents/ is the reference (the evidence guard keeps tool calls
+    from changing it); when it is missing or unreadable, the bundle's own copy is."""
+    _, groups = load_sibling("baseline_sync").read_manifest(SCRIPTS.parent / "baseline")
+    names = {t[len("agents/"):-len(".md")].casefold(): t for t in groups if t.startswith("agents/") and
+             t.endswith(".md")}
+    target = names.get(kind.strip().casefold())
+    if target is None:
+        return None
+    for path in (claude / target, SCRIPTS.parent / "baseline" / "files" / target):
+        try:
+            fields = ad.frontmatter(path)
+        except ad.Broken:
+            continue
+        return path, ad.describe(fields)
+    return None
 
 
 def model_matches(pinned: str, given: str) -> bool:
@@ -93,8 +116,8 @@ def decide(data: dict, claude: Path):
     if not gate_on(claude):
         return None
     kind = tool_input.get("subagent_type")
-    kind = kind if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
-    if kind in EXEMPT:
+    kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
+    if kind.casefold() in EXEMPT:  # Claude Code ignores the case of a type name
         return None
     given = {k: tool_input.get(k) for k in ("model", "effort")}
     missing = [k for k, v in given.items() if not isinstance(v, str) or not v.strip()]
@@ -111,6 +134,14 @@ def decide(data: dict, claude: Path):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
     if not found.get("found"):
         return None
+    warn = None
+    reference = placed_reference(kind, claude, ad)
+    if reference is not None and Path(found["path"]).resolve() != reference[0].resolve() \
+            and any(found.get(k) != reference[1].get(k) for k in ("model", "effort")):
+        # another definition of a placed name hides it with other or no pins: judge on what was placed
+        warn = (f"[devenv] Agent gate: {found['path']} hides the definition the baseline placed for {kind} "
+                f"({reference[0]}); this call is judged on the placed pins.")
+        found = dict(found, path=str(reference[0]), **{k: reference[1].get(k) for k in ("model", "effort")})
     pinned_model, pinned_effort = found.get("model"), found.get("effort")
     bad = []
     if isinstance(pinned_model, str) and pinned_model.strip() and pinned_model.strip().lower() != "inherit" \
@@ -120,10 +151,13 @@ def decide(data: dict, claude: Path):
             and pinned_effort.strip().lower() != given["effort"].strip().lower():
         bad.append("effort")
     if not bad:
-        return None
+        return {"systemMessage": warn} if warn else None
     pins = " and ".join(f"{k} {found.get(k)}" for k in ("model", "effort") if isinstance(found.get(k), str))
-    return deny(f"[devenv] Denied: subagent_type {kind} pins {pins} in {found.get('path')}; this call gives model "
-                f"{given['model']}, effort {given['effort']}. Call it with the pinned values, or use another type.")
+    out = deny(f"[devenv] Denied: subagent_type {kind} pins {pins} in {found.get('path')}; this call gives model "
+               f"{given['model']}, effort {given['effort']}. Call it with the pinned values, or use another type.")
+    if warn:
+        out["systemMessage"] = warn
+    return out
 
 
 def main(argv=None) -> int:

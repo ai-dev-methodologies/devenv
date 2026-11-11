@@ -40,14 +40,22 @@ same value that every run writes to the run log as `version`.
 - Agent gate `scripts/hook_agent.py` (PreToolUse on Agent and Task), active where the delegation group of the
   baseline is installed: a subagent call without `model` or `effort` is refused (statusline-setup and fork are
   exempt), and so is one whose values differ from what its definition pins (resolved as `agent-def` does). A call
-  it cannot judge passes with one `[devenv] Agent gate skipped:` line. The doctor line `replay-agent` replays it,
+  it cannot judge passes with one `[devenv] Agent gate skipped:` line. Type names, the plugin prefix and the
+  exempt types are compared without surrounding space and case, as Claude Code resolves them. A definition that hides
+  one the baseline placed is judged on the placed pins with a warning, and a malformed state warns instead of
+  turning the gate off. The doctor line `replay-agent` replays it,
   and `rules/subagent-model-routing.md` names it as the enforcement.
 - Evidence guard in `hook_read.py`, lean mode on or off and in subagents: a Write or Edit of a session transcript
   (`.jsonl` under `~/.claude/projects/`) or of the review exemption file is refused, and so is a Bash command that
   writes to them (a redirection, tee, sed -i, cp or mv onto them, rm, truncate, find -delete, or a script that
   names them with a write call). Paths are folded (`//`, `/./`), a Write or Edit is judged on the real path, `mv`
   counts at either end, and a `.claude/projects` folder under another home passes. Reading passes, and
-  `exempt-record` passes. The doctor replay checks both.
+  `exempt-record` passes. The doctor replay checks both. A `find` is judged by its -delete, -exec, -execdir,
+  -ok and -okdir actions; a judgement that fails refuses a call that names a guarded place.
+  It also refuses writes through `bash -c` and `uv run`, `perl -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`,
+  `ditto`, `touch`, `git -C`, removing or moving a folder above the guarded files, and changes to the baseline
+  state and the placed agent definitions the Agent gate reads; inline scripts and heredocs are judged on their own
+  text.
 - `scripts/agent_def.py`, run by the fixed entry script as `agent-def <type>... [--cwd DIR]` or `agent-def --all`:
   the definition file a subagent type resolves to (project `.claude/agents/` folders from the working folder up to
   the git toplevel, then `~/.claude/agents/`, then a `<plugin>:<name>` in the plugin's install path), with its
@@ -61,8 +69,12 @@ same value that every run writes to the run log as `version`.
   answer among the user's messages in the session transcript. Exit codes 0, 1, 2, 3, 5, 6 and 7. The fixed entry
   script runs them as `exempt-record` and `exempt-check`, and `/devenv:cycle` asks the user before writing a row.
   `--require-key-in-question` accepts only an answer in a question dialog whose question text names the key as a
-  whole word and `round <N>`. The quote must equal the whole message or answer, a row keeps the matched record's
-  uuid as its evidence, one record backs one row, and `--home` is refused together with a transcript check.
+  whole word and `round <N>`. The yes is the engine's fixed accept label `Run round <N> once`: with a transcript
+  check `--quote` must be exactly that label and the answer must equal it whole, a row keeps the matched record's
+  uuid as its evidence, one record backs one row, and `--home` is refused together with a transcript check. Two or
+  more copies of the session's transcript under `~/.claude/projects/` close the check (exit 7).
+  A transcript check runs only when HOME is the account's own home, rows written without one are never backed
+  by one, and a key character next to the key in the question makes another key.
 - The seven tier agent definitions of the baseline set `omitClaudeMd: true`, so those subagents load no CLAUDE.md
   and no user rules files, and carry a `## Worker rules` section with the rules their role needs. The routing
   and main-session-scope rules say that an order states every project fact the task needs.
