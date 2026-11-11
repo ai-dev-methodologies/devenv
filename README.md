@@ -688,6 +688,24 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
 
+### Calling the Engine from Hooks
+A project hook or gate tool that calls the entry script follows these rules:
+
+- A PreToolUse hook blocks a tool call only on exit 2. Any other code, 1 included, lets the call go ahead. So a gate turns every exit but its command's pass code into a block.
+- Exit 4 (engine not found) is always a block in a gate: a missing engine must not open the gate.
+- `--gate` does this for you: `<python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]` keeps exit 0, and turns every other exit into 2 after one stderr line `devenv_engine: --gate: <command> exited N; refused`. The engine's own stderr line comes first, so the reason reaches the model.
+
+| Command | Pass code | What a gate does with the rest |
+|---|---|---|
+| `paths` | 0 | Block |
+| `exempt-check` | 0 | Block: no exemption (1), configuration or file error (3, 5), transcript (6, 7) |
+| `exempt-record` | 0 | Block: nothing was written |
+| `agent-def` | 0 | Block, or judge 1 (no definition) by its own rule first and call without `--gate` |
+| Any, engine not found | - | Exit 4: block |
+
+- A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.
+- `--gate` keeps no state and adds nothing else. A hook that needs another pass code (for `agent-def`, 1) calls without it and folds the codes itself.
+
 ### Agent Definition Lookup
 A spawn gate needs to know whether a subagent type has a definition and which model and effort it pins. It asks the engine once per process instead of reading the install record itself:
 
