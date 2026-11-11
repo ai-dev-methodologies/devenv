@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stop hook: a `context N%` notice from the warn level, and a stop block that asks for a handoff from the block
-level, so a session hands off before the harness compacts it. It works whether lean mode is on or off.
+level, so a session hands off before the harness compacts it; then the lane check (see `Lane check`). It works
+whether lean mode is on or off.
 
   hook_context.py [--root DIR]
 
@@ -30,9 +31,10 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
   FRESH_SECONDS before the first block, or after the last block while usage is less than RISE_POINTS above the
   blocked level.
 - `off: true`: nothing at all.
-Always passed: `stop_hook_active` true (the turn already continues because of a Stop hook), an `agent_id`
-(a subagent or an in-process teammate; the stop is for the main session), and a stop whose reason fields
-name a user abort or a context-limit end (they are read when present, as the reference hook does). Measured
+Always passed: an `agent_id` (a subagent or an in-process teammate; the stop is for the main session), and a stop
+whose reason fields name a user abort or a context-limit end (they are read when present, as the reference hook
+does). `stop_hook_active` true (the turn already continues because of a Stop hook) passes the context part; the
+usage is still read so the lane check below stays out at the block level. Measured
 on Claude Code 2.1.321 (headless): the main Stop input holds session_id, transcript_path, cwd, prompt_id,
 permission_mode, effort, hook_event_name, stop_hook_active, last_assistant_message, background_tasks and
 session_crons; `agent_id` and abort or limit fields do not come, and a subagent's end calls SubagentStop only.
@@ -47,6 +49,22 @@ so parallel sessions never write the same file; files older than PRUNE_SECONDS a
 session key is the session id when it is a safe file name, else a digest of the transcript path. When the
 state cannot be written the stop is not blocked (stderr says so), so a broken state folder can never block
 every turn.
+
+Lane check (lane_ledger.stop_verdict), after the context part and only when usage is under the block level: the
+waiting rows of this session without a holding blocker, the background lanes that returned and were not marked
+done, and a table end line in this turn's main text without the ledger's current hash block the stop. It is on
+only when the session has a SubagentStart marker, a main-thread lane meta, a ledger event, or a table end line in
+the last message; `## lane-ledger` `off: true` in the user layer turns it off (`## context-guard` `off` does
+not). A block is `{"decision": "block", "reason": ...}` ending in `(lane block N of 3 this turn)`; a context notice
+in the same stop goes into the same object as `systemMessage`. Per turn it blocks at most LANE_BLOCKS times; the
+next stop passes with `[devenv] lane check blocked 3 times this turn; unresolved: <names>. It blocks again next
+turn.` The turn is the transcript's last turn start record (a user input, a task notification, a scheduled, peer
+or teammate prompt; a stop hook's feedback continues the turn), so the count holds whether `stop_hook_active`
+stays true or not after the model calls tools; without such a record in the tail, a chained stop or one within
+LANE_TURN_SECONDS of a counted block is the same turn. Count file: <state folder>/lanes/stop/<session id>.json
+{"turn", "count", "last_stop"}; when it cannot be written the lane check does not block. Drops since the last
+stop and the lane check's own `lane check could not judge: ...` lines are notices. An error inside the lane
+check prints one `hook_context: lane check error ...` line on stderr and keeps the context output.
 
 `--root DIR` (tests and replay only; no environment variable changes it) replaces the state folder
 ~/.claude/state. The user rules layer and the handoffs folder follow the home folder.
@@ -67,6 +85,8 @@ import tempfile
 import time
 from pathlib import Path
 
+LANE_BLOCKS = 3  # lane blocks per turn (user decision D2); the next one passes with a notice
+LANE_TURN_SECONDS = 600  # without a turn start record, stops this close together count as one turn
 STANDARD_WINDOW = 200_000
 LARGE_WINDOW = 1_000_000
 # Measured on Claude Code 2.1.321: `modelUsage.contextWindow` is 1,000,000 for the 5-generation sonnet, haiku,
@@ -413,17 +433,11 @@ def block_reason(pct, window, block, count, limit, configured, compact):
             f"handoff. This is block {count} of {limit} for this session.")
 
 
-def decide(data, root):
-    """One output object, or None to pass."""
-    rules = load_sibling("rules_layer")
-    settings, warns = rules.context_guard(rules.user_file()[0])
-    for line in warns:
-        warn(line)
-    if settings["off"] or data.get("stop_hook_active") is True:
-        return None
-    agent = data.get("agent_id")
-    if (isinstance(agent, str) and agent) or user_abort(data) or context_limit_stop(data):
-        return None
+def context_part(data, root, settings):
+    """(output or None, usage at or over the block level). Usage is read even when `stop_hook_active` is true, so
+    the lane check stays out at that level; the context output itself passes such a stop."""
+    if settings["off"]:
+        return None, False
     expected = data.get("last_assistant_message")
     path = data.get("transcript_path")
     waitable = isinstance(expected, str) and expected.strip() and isinstance(path, str) and os.path.isfile(path)
@@ -432,19 +446,22 @@ def decide(data, root):
              "judged on the records read")
     usage = tail_usage(data.get("transcript_path"))
     if isinstance(usage, str):
-        warn(f"context usage unknown ({usage}); stop passed")
-        return None
+        if data.get("stop_hook_active") is not True:
+            warn(f"context usage unknown ({usage}); stop passed")
+        return None, False
     tokens, model, largest = usage
     window = window_for(model, largest, settings["window"])
     warn_level, block, compact, problem = levels(settings, window, model)
+    pct = percent(tokens, window)
+    if data.get("stop_hook_active") is True:
+        return None, pct >= block
     if problem:
         warn(f"{problem}; the block stays before the window's own auto-compaction point")
-    pct = percent(tokens, window)
     folder, key = state_dir(root), session_key(data)
     state = load_state(folder, key)
     if pct >= block:
         if state["blocks"] >= settings["max-blocks"]:
-            return None
+            return None, True
         now = time.time()
         if state["blocked_at"] is None:  # no block yet: a handoff of the last minutes counts
             handed_off = handoff_written(data.get("session_id"), now - FRESH_SECONDS)
@@ -452,24 +469,99 @@ def decide(data, root):
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
             handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"])
         if handed_off:
-            return None
+            return None, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):
-            return None
+            return None, True
         return {"decision": "block",
                 "reason": block_reason(pct, window, block, state["blocks"], settings["max-blocks"],
-                                       settings["block"], compact)}
+                                       settings["block"], compact)}, True
     if pct >= warn_level:
         step = pct // 10
         if state["step"] == step:
-            return None
+            return None, False
         state["step"] = step
         save_state(folder, key, state)  # a failed write repeats the notice next turn; it never blocks
-        return {"systemMessage": f"context {pct}%"}
+        return {"systemMessage": f"context {pct}%"}, False
     if state["step"] is not None:
         state["step"] = None
         save_state(folder, key, state)
-    return None
+    return None, False
+
+
+def load_lane_state(folder, key):
+    try:
+        data = json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    count, last = data.get("count"), data.get("last_stop")
+    return {"turn": data.get("turn") if isinstance(data.get("turn"), str) else None,
+            "count": count if isinstance(count, int) and count >= 0 else 0,
+            "last_stop": last if isinstance(last, (int, float)) else None}
+
+
+def lane_part(data, root):
+    """The lane check's output (a block and/or notices) or None. See the docstring's `Lane check` part."""
+    state_root = Path(root) if root is not None else Path.home() / ".claude" / "state"
+    lanes = load_sibling("lane_ledger")
+    session = data.get("session_id")
+    if not isinstance(session, str) or not lanes.SESSION_ID.fullmatch(session):
+        return None
+    folder = state_root / "lanes" / "stop"
+    state = load_lane_state(folder, session)
+    verdict = lanes.stop_verdict(data, root=state_root, home=Path.home(), since=state["last_stop"] or 0.0)
+    if not verdict["active"]:
+        return None
+    now, notices, out = time.time(), list(verdict["notices"]), None
+    if verdict["block"]:
+        key = verdict["turn"]
+        if key is not None:  # the turn is the transcript's last turn start record, whatever stop_hook_active says
+            same = state["turn"] == key
+        else:  # no turn start in the read tail: chained stops, or stops close together, are one turn
+            same = data.get("stop_hook_active") is True or (
+                state["turn"] is None and state["count"] > 0 and state["last_stop"] is not None
+                and now - state["last_stop"] < LANE_TURN_SECONDS)
+        count = (state["count"] if same else 0) + 1
+        if not save_state(folder, session, {"turn": key, "count": count, "last_stop": now}):
+            return {"systemMessage": "\n".join(notices)} if notices else None
+        if count <= LANE_BLOCKS:
+            out = {"decision": "block",
+                   "reason": f"{verdict['reason']}\n(lane block {count} of {LANE_BLOCKS} this turn)"}
+        else:
+            notices.append(f"[devenv] lane check blocked {LANE_BLOCKS} times this turn; unresolved: "
+                           f"{', '.join(verdict['unresolved'])}. It blocks again next turn.")
+    elif not save_state(folder, session, {"turn": verdict["turn"], "count": 0, "last_stop": now}):
+        pass  # a failed write only repeats a drop notice next time
+    if notices:
+        out = dict(out or {}, systemMessage="\n".join(notices))
+    return out
+
+
+def decide(data, root):
+    """One output object, or None to pass."""
+    rules = load_sibling("rules_layer")
+    settings, warns = rules.context_guard(rules.user_file()[0])
+    for line in warns:
+        warn(line)
+    agent = data.get("agent_id")
+    if (isinstance(agent, str) and agent) or user_abort(data) or context_limit_stop(data):
+        return None
+    out, high = context_part(data, root, settings)
+    if high or (out is not None and out.get("decision") == "block"):
+        return out
+    try:
+        lane = lane_part(data, root)
+    except Exception as exc:  # a lane check failure never removes the context output
+        warn(f"lane check error ({type(exc).__name__}: {exc}); context output kept")
+        return out
+    if lane is None:
+        return out
+    if out is None:
+        return lane
+    merged = dict(lane)
+    merged["systemMessage"] = out["systemMessage"] + ("\n" + lane["systemMessage"] if lane.get("systemMessage") else "")
+    return merged
 
 
 def main(argv=None):

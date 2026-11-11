@@ -564,6 +564,167 @@ class SettingsTests(ContextCase):
         self.assert_blocked(*self.run_hook())
 
 
+lane_ledger = load("lane_ledger")
+REASON = "waiting for the reply from the outside reviewer"
+
+
+class LaneStopTests(ContextCase):
+    """The lane check inside the Stop hook (lane_ledger.stop_verdict): blocks, the per-turn cap, the merge with the
+    context output, and the cases where it stays out."""
+
+    def setUp(self):
+        super().setUp()
+        self.at(10)  # low usage: no context output of its own
+
+    def ledger(self):
+        return lane_ledger.ledger_file(self.root, lane_ledger.project_key(self.proj))
+
+    def row(self, name, kind="none", evidence="", session=SESSION, op="add", **extra):
+        ev = {"op": op, "session": session, "ts": time.time(), "name": name,
+              "blockers": [{"kind": kind, "evidence": evidence}], **extra}
+        lane_ledger.append_event(self.ledger(), ev)
+
+    def records(self, *recs):
+        with self.transcript.open("a", encoding="utf-8") as fh:
+            for r in recs:
+                fh.write(json.dumps(r) + "\n")
+
+    def user_input(self, text="go on"):
+        self.records({"type": "user", "uuid": f"u-{time.time_ns()}", "origin": {"kind": "human"},
+                      "turnOrigin": "human", "timestamp": "2026-11-11T00:00:00Z", "message": {"content": text}})
+
+    def feedback(self):
+        self.records({"type": "user", "timestamp": "2026-11-11T00:00:01Z",
+                      "message": {"content": "Stop hook feedback:\n[devenv] lane check"}})
+
+    def lane(self, agent_id, name, finished=None):
+        folder = self.transcript.with_suffix("") / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        meta = {"agentType": "worker", "name": name, "description": name, "requestShape": "background"}
+        if finished is not None:
+            meta["finished"] = finished
+        (folder / f"agent-{agent_id}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (folder / f"agent-{agent_id}.jsonl").write_text(json.dumps(
+            {"type": "user", "timestamp": "2026-11-11T00:00:00Z", "message": {"content": "work"}}) + "\n",
+            encoding="utf-8")
+
+    def stop(self, **changes):
+        return self.run_hook(self.payload(**changes))
+
+    def test_no_signal_no_output_and_no_lane_file(self):  # AC13
+        self.assert_silent(*self.stop())
+        self.assertFalse((self.root / "lanes").exists())
+
+    def test_a_row_without_a_holding_blocker_blocks(self):  # AC14
+        self.row("wu-3")
+        reason = self.assert_blocked(*self.stop())
+        for text in ("1 problem", "wu-3", "never a blocker", "dispatch", "lanes defer", "lanes drop",
+                     "lane block 1 of 3"):
+            self.assertIn(text, reason)
+
+    def test_a_holding_row_passes_silently(self):
+        self.row("wu-3", "declared", REASON)
+        self.assert_silent(*self.stop())
+
+    def test_a_hand_written_table_blocks_and_the_ledger_output_passes(self):  # AC15
+        self.row("wu-3", "declared", REASON)
+        reason = self.assert_blocked(*self.stop(last_assistant_message="| 1 |\nremaining 5 min · done by 10:00"))
+        self.assertIn("lanes table", reason)
+        h = lane_ledger.ledger_hash(lane_ledger.read_events(self.ledger()), SESSION)
+        self.assert_silent(*self.stop(last_assistant_message=f"remaining 5 min · done by 10:00 · ledger {h}"))
+        self.assert_silent(*self.stop(last_assistant_message="```\nremaining 5 min · done by 10:00\n```"))
+        self.assert_blocked(*self.stop(last_assistant_message="remaining 5 min · done by 10:00 · ledger 000000000000"))
+
+    def test_a_return_not_handled_blocks(self):  # AC12 at the stop
+        self.lane("a1111111111111111", "bg", finished=True)
+        self.assertIn("lanes done bg", self.assert_blocked(*self.stop()))
+
+    def test_three_blocks_per_turn_then_a_notice_and_again_next_turn(self):  # AC16
+        self.user_input()
+        self.row("wu-3")
+        for active in (False, True, False):  # stop_hook_active either way: the turn start decides
+            self.assert_blocked(*self.stop(stop_hook_active=active))
+            self.feedback()
+        proc, out = self.stop(stop_hook_active=True)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("decision", out)
+        self.assertIn("lane check blocked 3 times this turn; unresolved: wu-3", out["systemMessage"])
+        self.assertIn("blocks again next turn", out["systemMessage"])
+        self.user_input("next")
+        self.assertIn("lane block 1 of 3", self.assert_blocked(*self.stop()))
+
+    def test_without_a_turn_start_the_cap_still_holds(self):  # AC16 when the transcript has no turn start
+        self.row("wu-3")
+        for _ in range(3):
+            self.assert_blocked(*self.stop(stop_hook_active=False))
+        proc, out = self.stop(stop_hook_active=False)
+        self.assertNotIn("decision", out or {})
+        self.assertIn("blocked 3 times", out["systemMessage"])
+
+    def test_context_warning_and_lane_block_are_one_object(self):  # AC17
+        self.at(75)
+        self.row("wu-3")
+        proc, out = self.stop()
+        self.assertEqual(("block", "context 75%"), (out.get("decision"), out.get("systemMessage")), out)
+        self.assertIn("wu-3", out["reason"])
+
+    def test_usage_at_the_block_level_leaves_the_lane_check_out(self):  # AC17
+        self.row("wu-3")
+        self.at(96)
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn("/devenv:handoff", reason)
+        self.assertNotIn("wu-3", reason)
+        self.at(99)
+        self.assert_silent(*self.stop(stop_hook_active=True))  # context passes the second stop, lanes stay out
+
+    def test_a_lane_error_keeps_the_context_output(self):  # AC18
+        self.at(75)
+        self.ledger().parent.mkdir(parents=True)
+        self.ledger().mkdir()  # reading the ledger raises
+        proc, out = self.stop()
+        self.assertEqual(0, proc.returncode)
+        self.assertEqual({"systemMessage": "context 75%"}, out)
+        self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+        self.assertTrue(proc.stderr.startswith("hook_context: lane check error"), proc.stderr)
+
+    def test_a_drop_shows_once_at_the_next_stop(self):  # AC19
+        self.row("wu-3", "declared", REASON)
+        self.assert_silent(*self.stop())
+        lane_ledger.append_event(self.ledger(), {"op": "drop", "session": SESSION, "ts": time.time(),
+                                                 "name": "wu-3", "note": "merged into wu-4"})
+        proc, out = self.stop()
+        self.assertEqual({"systemMessage": "lane dropped: wu-3 (merged into wu-4)"}, out)
+        self.assert_silent(*self.stop())
+
+    def test_other_sessions_rows_do_not_block(self):  # AC20
+        self.row("theirs", session=OTHER_SESSION)
+        self.assert_silent(*self.stop())
+
+    def test_context_guard_off_keeps_the_lane_check_and_lane_off_drops_it(self):  # AC21
+        self.row("wu-3")
+        self.user_rules("## context-guard\noff: true\n")
+        self.assert_blocked(*self.stop())
+        self.user_rules("## lane-ledger\noff: true\n")
+        self.assert_silent(*self.stop())
+
+    def test_subagent_abort_and_limit_stops_have_no_lane_check(self):
+        self.row("wu-3")
+        for changes in ({"agent_id": "a0123456789abcdef"}, {"user_requested": True}, {"stop_reason": "max_tokens"}):
+            with self.subTest(changes):
+                self.assert_silent(*self.stop(**changes))
+        sub = self.transcript.with_suffix("") / "subagents" / "agent-a1.jsonl"
+        sub.parent.mkdir(parents=True, exist_ok=True)
+        sub.write_text(self.transcript.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assert_silent(*self.run_hook(self.payload(transcript_path=str(sub))))
+
+    def test_a_count_file_that_cannot_be_written_never_blocks(self):
+        self.row("wu-3")
+        (self.root / "lanes" / "stop").write_text("not a folder", encoding="utf-8")
+        proc, out = self.stop()
+        self.assert_silent(proc, out)
+        self.assertIn("state not written", proc.stderr)
+
+
 class SectionReaderTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

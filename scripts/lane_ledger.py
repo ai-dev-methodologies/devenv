@@ -232,7 +232,8 @@ def marker_file(root, sid: str) -> Path:
 
 def record_start(root, session_id: str, agent_id: str, now: float | None = None) -> None:
     """Append one SubagentStart marker line (the SubagentStart hook calls this). Raises OSError and ValueError."""
-    if not SESSION_ID.fullmatch(session_id or "") or not re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", agent_id or ""):
+    if not isinstance(session_id, str) or not isinstance(agent_id, str) or not SESSION_ID.fullmatch(session_id) \
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", agent_id):
         raise ValueError("session id or agent id not usable")
     append_line(marker_file(root, session_id), {"agent_id": agent_id, "ts": time.time() if now is None else now})
 

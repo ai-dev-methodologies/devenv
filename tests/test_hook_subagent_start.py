@@ -134,5 +134,31 @@ class WorkerRulesTests(SubagentStartCase):
         self.assertEqual([], rl.section_warnings(self.proj / ".claude" / "devenv.local.md"))
 
 
+class LaneMarkerTests(SubagentStartCase):
+    """Every SubagentStart leaves one lane marker line (lane_ledger.record_start) under the state folder; a write
+    failure changes nothing else."""
+
+    def marker(self):
+        return self.claude / "state" / "lanes" / "started" / "00000000-0000-4000-8000-0000000000f1"
+
+    def test_every_type_leaves_a_marker_and_the_output_is_unchanged(self):
+        self.user("## worker-rules\n- Use pnpm, never npm.\n")
+        for agent_type in (TIER, "general-purpose"):
+            proc, out = self.run_hook(agent_type)
+            self.assertEqual((0, ""), (proc.returncode, proc.stderr))
+        self.assertIsNotNone(self.run_hook(TIER)[1])
+        lines = [json.loads(ln) for ln in self.marker().read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(["a123"] * 3, [ln["agent_id"] for ln in lines])
+        self.assertTrue(all(isinstance(ln["ts"], float) for ln in lines))
+
+    def test_a_marker_that_cannot_be_written_changes_nothing_else(self):
+        self.user("## worker-rules\n- Use pnpm, never npm.\n")
+        (self.claude / "state").write_text("not a folder", encoding="utf-8")
+        proc, out = self.run_hook()
+        self.assertEqual(0, proc.returncode)
+        self.assertIn("Use pnpm", self.context(out))
+        self.assertTrue(proc.stderr.startswith("hook_subagent_start: lane marker not written"), proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

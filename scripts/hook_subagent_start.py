@@ -23,8 +23,14 @@ one stderr line says so, and the doctor line `worker-rules` warns. No section: n
 The section is guidance, not enforcement: the project layer is a file the model can edit. Enforcement belongs to
 hooks and checkers.
 
+Lane marker: before anything else, every SubagentStart (any type) appends one line {agent_id, ts} to
+<state folder>/lanes/started/<session id> (lane_ledger.record_start), the signal the Stop hook's lane check reads
+to know a lane was started even before its meta exists. Input without a usable session id or agent id writes
+nothing; a failed write prints one `hook_subagent_start: lane marker not written ...` line on stderr and changes
+nothing else.
+
 `--root DIR` (tests and replay only; no environment variable changes it) replaces ~/.claude for the user layer
-(DIR/devenv.local.md). Exit codes: 0 with no output or one JSON object. Input that is not a JSON object, or an
+(DIR/devenv.local.md) and the state folder (DIR/state). Exit codes: 0 with no output or one JSON object. Input that is not a JSON object, or an
 internal error, prints one `hook_subagent_start: ...` line on stderr and exits 1 (non-blocking: the subagent
 starts without the rules). Exit 2 is never used.
 """
@@ -90,7 +96,19 @@ def layer_files(cwd, root):
     return user, project
 
 
+def mark_lane(data, root):
+    """One lane marker line; never raises."""
+    state = Path(root) / "state" if root is not None else Path.home() / ".claude" / "state"
+    try:
+        load_sibling("lane_ledger").record_start(state, data.get("session_id"), data.get("agent_id"))
+    except ValueError:  # no usable session id or agent id: nothing to mark
+        pass
+    except Exception as exc:  # the marker is a signal for the Stop hook; it never changes this hook's output
+        print(f"hook_subagent_start: lane marker not written ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
 def decide(data, root):
+    mark_lane(data, root)
     if data.get("agent_type") not in tier_names():
         return None
     rules = load_sibling("rules_layer")
