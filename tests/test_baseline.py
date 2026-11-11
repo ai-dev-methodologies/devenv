@@ -1052,6 +1052,33 @@ class GroupTests(Fixture):
         self.assertEqual(["delegation"], self.state()["groups"])
         self.assertEqual("2030.01.02-1", self.state()["version"])
 
+    def legacy_state(self):
+        """A state written before groups existed: consent, a choice with a group item, no `groups` key."""
+        self.ok("--apply", "--groups", "delegation", "--sections", "Operating rules")
+        state = self.state()
+        state.pop("groups")
+        state.pop("groups_offered")
+        (self.claude / "state" / "devenv-baseline.json").write_text(json.dumps(state), encoding="utf-8")
+        return (self.claude / "CLAUDE.md").read_bytes()
+
+    def test_a_state_without_groups_is_not_read_as_no_group(self):
+        before = self.legacy_state()
+        self.bundle_file("files/agent.md", b"agent v2\n")
+        self.set_version("2030.01.02-1")
+        ctx = HookTests.context(HookTests.run_hook(self))
+        self.assertIn("written before file groups", ctx)
+        self.assertIn("/devenv:setup", ctx)
+        self.assertEqual(before, (self.claude / "CLAUDE.md").read_bytes(), "the delegation item stays")
+        self.assertEqual(b"agent.md v1\n", (self.claude / "agents" / "agent.md").read_bytes())
+        self.assertNotIn("groups", self.state())
+        proc = self.refused("--apply")
+        self.assertIn("--groups", proc.stderr)
+        self.refused()
+        self.assertEqual("WARN", DoctorTests.check(self)[0])
+        self.ok("--apply", "--groups", "delegation")
+        self.assertEqual(["delegation"], self.state()["groups"])
+        self.assertIn("- Delegate.", self.block_text())
+
     def test_hook_updates_only_the_chosen_groups(self):
         self.ok("--apply", "--groups", "delegation", "--sections", "Operating rules")
         for name in ("agent.md", "main.md", "always.md"):

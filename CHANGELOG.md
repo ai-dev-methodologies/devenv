@@ -21,7 +21,8 @@ same value that every run writes to the run log as `version`.
   `requires: <group>`; `--groups a,b` (or `none`) and `--sections "<title>,..."` choose them, and the chosen
   groups are stored and reused, the SessionStart step included. A file of a group that is not chosen is never
   written and one placed earlier is left in place (`unchosen`, a new summary count). A group the bundle adds is
-  never chosen automatically (`new-groups`, the SessionStart line and the doctor point at `/devenv:setup`).
+  never chosen automatically (`new-groups`, the SessionStart line and the doctor point at `/devenv:setup`). A
+  consented state with no `groups` key is not read as no group: updates write nothing until setup chooses them.
 - The block items drop three personal policy lines (no AI attribution trailer, the self-learning log, the
   progress report format); they move to `baseline-candidates/claude-md-candidates.md`. The block offers 49
   items in 10 sections.

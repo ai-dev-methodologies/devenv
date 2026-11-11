@@ -113,6 +113,10 @@ class SyncError(Exception):
     """A refusal: nothing was written (or this run's writes were restored)."""
 
 
+class GroupsUnknown(SyncError):
+    """A consented state written before file groups existed: which groups the user wants is not known."""
+
+
 class UsageError(Exception):
     pass
 
@@ -720,6 +724,11 @@ def resolve_groups(bundle: Bundle, state: dict, groups) -> tuple:
             raise SyncError(f"--groups names no bundle group: {', '.join(unknown)} (groups: {', '.join(names) or 'none'})")
         stored, offered = list(groups), set(names)
     else:
+        if names and "consent" in state and "groups" not in state:
+            # Not read as "no group": that would drop the group items from the block and stop updating the group
+            # files without a word. No released version writes such a state; a build of this branch can.
+            raise GroupsUnknown("the baseline state was written before file groups; choose them with /devenv:setup "
+                                "(baseline_sync.py --groups ...); nothing written")
         stored, offered = state.get("groups") or [], set(state.get("groups_offered") or [])
     chosen = [g for g in names if g in stored]
     return chosen, [g for g in names if g not in offered and g not in chosen]
@@ -983,7 +992,10 @@ def items_report(home: Path, bundle_dir: Path) -> list:
     """The block items by section, `x` before the ones the stored selection holds."""
     bundle = load_bundle(bundle_dir)
     state = read_state(home)
-    groups, _ = resolve_groups(bundle, state, None)
+    try:
+        groups, _ = resolve_groups(bundle, state, None)
+    except GroupsUnknown:
+        groups = []  # setup lists the items before it asks for the groups
     chosen, _, unseen = resolve_selection(bundle, state, None, groups)
     lines, current = [f"baseline items version={bundle.version} total={len(bundle.lines)} chosen={len(chosen)}"], None
     for group in bundle.groups:
@@ -1014,7 +1026,11 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
     if state.get("version") == bundle.version:
         return None
     with Lock(home):
-        plan = make_plan(home, bundle_dir)
+        try:
+            plan = make_plan(home, bundle_dir)
+        except GroupsUnknown:
+            return (f"{head}: the baseline state was written before file groups, so nothing was written; the user "
+                    f"can choose the groups with /devenv:setup")
         if plan.conflicts:
             return (f"{head}: {plan.conflicts} conflict(s), nothing written; the user can review them with "
                     f"/devenv:setup")
@@ -1054,7 +1070,10 @@ def drift(home: Path, bundle_dir: Path) -> tuple:
     bundle = load_bundle(bundle_dir)
     if bundle.empty:
         return "SKIP", "the baseline bundle is empty"
-    plan = make_plan(home, bundle_dir)  # a refusal surfaces here, set up or not
+    try:
+        plan = make_plan(home, bundle_dir)  # a refusal surfaces here, set up or not
+    except GroupsUnknown as exc:
+        return "WARN", f"{exc}; review it with /devenv:setup"
     state = plan.state
     if state.get("consent") is not True:
         said = "declined" if state.get("consent") is False else "not set up"
