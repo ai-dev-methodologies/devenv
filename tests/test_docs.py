@@ -1788,9 +1788,46 @@ class BlueprintPairTests(unittest.TestCase):
     def test_same_tables(self):
         self.assertEqual(self.count(r"^\|", self.ko), self.count(r"^\|", self.en))
 
+    def test_same_table_rows_per_section(self):
+        # A row added to one language's table and not the other's shows in the section that holds it.
+        def per_section(text):
+            parts = re.split(r"^## (?=\d+\. )", text, flags=re.M)[1:]
+            return [len(re.findall(r"^\|", part, re.M)) for part in parts]
+        self.assertEqual(per_section(self.en), per_section(self.ko))
+
+    def test_review_round_diagram_section(self):
+        self.assertIn("### 4.7 ", self.en)
+        self.assertIn("### 4.7 ", self.ko)
+        self.assertIn("## 4. Diagrams: Seven Views", self.en)
+        self.assertIn("일곱 방향", self.ko)
+
+    def test_current_gate_ledger_and_guard_facts(self):
+        # The facts added to the engine after the first blueprint, named in both languages.
+        common = ("`## dispatch-check`", "`Order file: <absolute path>`", "`Verdict file: <path>`", "`review record`",
+                  "`## review-rounds`", "`FORK_REASON: conversation-context`", "`devenv-requires-line: <label>`",
+                  "`<task>-<model>-<effort>`", "360", "`hand-footer`", "`lanes pending`", "`lanes watch`",
+                  "`max-running`", "`background_tasks`", "`label-<value>`", "`remaining ? min · done by ?`",
+                  "`rows R`", "installed_plugins.json`", "review-rounds.tsv`", "review-archive/`", "`chmod`",
+                  "`ln`", "`agent_id`", "agent-gate-off/`", "handback/`", "`[devenv] project-off: <devices> off for "
+                  "this repository`", "`the Agent gate cannot judge this call:`", "`--gate`")
+        for name, text in (("en", self.en), ("ko", self.ko)):
+            self.assertEqual([], [n for n in common if n not in text], f"{name}: missing")
+            stale = ("Agent gate skipped", "Six Views", "여섯 방향", "Three of these sections", "이 가운데 세 절")
+            self.assertEqual([], [s for s in stale if s in text], f"{name}: stale")
+
+    def test_entry_script_list_matches_the_placed_script(self):
+        # Read with ast, not imported: an import would leave a __pycache__ folder inside the shipped bundle.
+        import ast
+        tree = ast.parse(read(ROOT / "baseline" / "files" / "scripts" / "devenv_engine.py"))
+        table = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+                     and any(isinstance(t, ast.Name) and t.id == "COMMANDS" for t in n.targets))
+        names = [f"`{k.value}`" for k in table.keys]
+        self.assertIn("The commands are a closed list: " + ", ".join(names) + ".", self.en)
+        self.assertIn("명령은 닫힌 목록이다. " + "·".join(names) + "다.", self.ko)
+
     def test_same_diagrams(self):
         en, ko = mermaid_blocks(self.en), mermaid_blocks(self.ko)
-        self.assertGreaterEqual(len(en), 6)
+        self.assertGreaterEqual(len(en), 7, "4.7 adds the review round diagram")
         self.assertEqual(len(en), len(ko))
         for n, (a, b) in enumerate(zip(en, ko), 1):
             with self.subTest(diagram=n):
