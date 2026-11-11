@@ -41,6 +41,9 @@ EN_QUESTION_WORDS = ("progress", "status", "remaining", "what's left", "what is 
 KO_QUESTION_WORDS = ("진행", "상태", "남은", "어디까지", "얼마나")  # Korean input literals: progress, state, remaining, how far, how much
 KO_DOING_ENDINGS = ("해", "하", "시", "합")  # Korean input literals: verb endings of "go ahead with it"
 QUESTION_MARKS = ("?", "\uff1f")
+# Prompts nobody typed: a background return notice, a teammate's or another session's message. Their tags
+# (`<status>`, `?` in a summary) must not read as a question that lifts the line cap.
+NOT_TYPED = ("<task-notification>", "<teammate-message", "Another Claude session sent a message")
 HANGUL = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
 PASTED = re.compile(r"^<pasted_content\b[^\n]*\n.*?^</pasted_content\b[^\n]*$", re.M | re.S)
 FULL_CONTEXT = ("[devenv lean] The user asked for a full answer: the lean report line caps do not apply to this "
@@ -110,6 +113,8 @@ def decide(data, root):
     for line in warns:
         warn(line)
     raw = PASTED.sub("", prompt)
+    if raw.lstrip().startswith(NOT_TYPED):  # a return notice or an agent's message reopened the turn, not the user
+        return None
     text = normalized(raw)
     keywords = (list(EN_KEYWORDS) + list(KO_KEYWORDS) if keep else []) + added
     if any(has_word(text, k) for k in keywords):

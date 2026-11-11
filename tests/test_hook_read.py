@@ -796,7 +796,7 @@ class LaneLedgerGuardTests(HookReadCase):
     def test_a_subagent_cannot_change_the_ledger_but_can_read_it(self):  # AC24
         entry = "python3 ~/.claude/scripts/devenv_engine.py lanes"
         for cmd in (f"{entry} add wu-2 --blocker lane --evidence wu-1", f"{entry} defer wu-2 --blocker user "
-                    "--evidence 'q'", f"{entry} done wu-1", f"{entry} drop wu-2 --note x", f"{entry} baseline",
+                    "--evidence 'q'", f"{entry} done wu-1", f"{entry} drop wu-2 --note x", f"{entry} baseline", f"{entry} pending wu-1 --note x",
                     "uv run python /p/scripts/lane_ledger.py add x --blocker none", f"cd /tmp && {entry} done wu-1"):
             with self.subTest(cmd):
                 self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))

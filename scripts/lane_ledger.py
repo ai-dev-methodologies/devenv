@@ -88,7 +88,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 KINDS = ("lane", "files", "user", "busy", "declared", "capacity", "none")
-MUTATING = ("add", "defer", "done", "drop", "baseline")
+MUTATING = ("add", "defer", "done", "drop", "baseline", "pending")
 COMMANDS = MUTATING + ("table", "check", "watch")
 WATCH_TIMEOUT_MIN, WATCH_POLL_SECONDS = 40, 15
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
@@ -98,7 +98,7 @@ MAIN_TAIL_BYTES = 4 * 1024 * 1024  # the main transcript tail read for this turn
 MAX_DEPTH = 10
 MIN_TEXT = 15
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
-RUNNING, STALE, RETURNED, UNJUDGED = "running", "stale", "returned", "unjudged"
+RUNNING, STALE, RETURNED, UNJUDGED, PENDING = "running", "stale", "returned", "unjudged", "pending"
 
 
 def lanes_command(home) -> str:
@@ -226,7 +226,7 @@ def ledger_hash(events, sid: str) -> str:
 def fold(events, sid: str) -> dict:
     """This session's ledger: open rows by name, done times by agent id, the last baseline, declared counts by name,
     and the drop events."""
-    rows, done, declared, drops, baselines, baseline = {}, {}, {}, [], [], 0.0
+    rows, done, declared, drops, baselines, baseline, pending = {}, {}, {}, [], [], 0.0, {}
     for ev, _ in events:
         if ev["session"] != sid:
             continue
@@ -247,13 +247,18 @@ def fold(events, sid: str) -> dict:
         elif op == "drop" and isinstance(name, str):
             rows.pop(name, None)
             drops.append(ev)
-        elif op == "done" and isinstance(ev.get("agent_id"), str):
-            done[ev["agent_id"]] = max(done.get(ev["agent_id"], 0.0), ts)
+        elif op in ("done", "pending") and isinstance(ev.get("agent_id"), str):
+            # the return it handled, at least: a return read after the command started is still that return
+            at = max(ts, float(ev["returned_at"]) if isinstance(ev.get("returned_at"), (int, float)) else 0.0)
+            target = done if op == "done" else pending
+            target[ev["agent_id"]] = max(target.get(ev["agent_id"], 0.0), at)
+            if op == "done":
+                pending.pop(ev["agent_id"], None)
         elif op == "baseline":
             baseline = max(baseline, ts)
             baselines.append(ev)
     return {"rows": rows, "done": done, "baseline": baseline, "declared": declared, "drops": drops,
-            "baselines": baselines}
+            "baselines": baselines, "pending": pending}
 
 
 def other_open_rows(events, sid: str) -> int:
@@ -577,6 +582,13 @@ class Context:
         self.lanes, self.notices = read_lanes(session_dir, now=self.now, stale_minutes=settings["stale-minutes"],
                                               markers=self.markers, at_stop=at_stop,
                                               background_tasks=background_tasks, adopted=adopted)
+        for lane in self.lanes:  # a return marked pending (`lanes pending`) waits to be woken: running for blockers
+            at = self.folded["pending"].get(lane["agent_id"])
+            if lane["state"] == RETURNED and at is not None and lane["returned_at"] is not None \
+                    and at >= lane["returned_at"]:
+                still = self.now - max(at, mtime(lane["transcript"]) or 0.0) if lane["transcript"] else 0.0
+                lane["state"] = STALE if still > settings["stale-minutes"] * 60 else PENDING
+                lane["reason"] = "pending, not woken again" if lane["state"] == STALE else ""
         self.bound, self.waiting = {}, {}
         for name, row in self.rows.items():
             lane = find_lane(self.lanes, name, after=row["created"] - 1)
@@ -729,7 +741,9 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
         if any(t > row["last"] for t in ctx.turn["inputs"]):
             return INVALID, "user: the user answered after it; defer it again with the next question", None
         if ctx.at_stop and normalize(ev) not in ctx.turn["text"]:
-            return INVALID, "user: the question is not in this turn's report or AskUserQuestion", None
+            quoted = ev if len(ev) <= 200 else ev[:199] + "…"
+            return INVALID, (f"user: the question is not in this turn's report or AskUserQuestion; ask it again "
+                             f"word for word: 「{quoted}」"), None
         return OK, "", None
     # lane, files
     if ev == row["name"]:
@@ -756,7 +770,7 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
         return INVALID, f"{kind}: no lane or waiting row named {ev!r} in this session{hint}", None
     if lane["state"] == UNJUDGED:
         return UNJUDGED, f"{kind}: {ev} could not be judged ({lane['reason']})", None
-    if lane["state"] != RUNNING:
+    if lane["state"] not in (RUNNING, PENDING):
         why = f" ({lane['reason']})" if lane["reason"] else ""
         return INVALID, f"{kind}: {ev} is {lane['state']}{why}", None
     prompt, written = ctx.lane_files(lane)
@@ -901,6 +915,47 @@ def rows_above(lines, i) -> int:
     return len(block) - 2 if has_header else len(block)
 
 
+def header_cells(line: str) -> list[str]:
+    """The cells of a table line, stripped of space, `**` and backticks, lower case."""
+    return [c.strip().replace("**", "").strip("`").strip().lower() for c in line.strip().strip("|").split("|")]
+
+
+def ledger_headers(text, settings) -> tuple[list[str], list[int]]:
+    """(the lines of `text`, the indexes of table header lines outside code fences that carry both the state column
+    and the blocker column of the ledger table, by their engine names or their `label-` names): the header of a
+    remaining-work table. A table without both columns is another kind of table."""
+    if not isinstance(text, str) or not text:
+        return [], []
+    labels = settings.get("labels", {})
+    states = {"state", labels.get("state", "state").lower()}
+    blockers = {"blocker", labels.get("blocker", "blocker").lower()}
+    lines, found, fenced = text.splitlines(), [], False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and line.lstrip().startswith("|"):
+            cells = set(header_cells(line))
+            if cells & states and cells & blockers:
+                found.append(i)
+    return lines, found
+
+
+def hand_table_problem(text, settings, command="devenv_engine.py lanes") -> str | None:
+    """Why the last remaining-work table in `text` (ledger_headers) is not the ledger's output: no table end line right
+    under it. A table with its end line is judged by footer_problem."""
+    lines, headers = ledger_headers(text, settings)
+    if not headers:
+        return None
+    k = headers[-1]
+    while k + 1 < len(lines) and lines[k + 1].lstrip().startswith("|"):
+        k += 1
+    _, ends = end_lines(text, settings["footers"], settings.get("hand-footers", ()))
+    if any(e > k and table_start(lines, e) == k for e in ends):
+        return None
+    return (f"a remaining-work table (state and blocker columns) without the ledger's end line: paste the "
+            f"`{command} table` output instead of a hand-written table")
+
+
 def footer_problem(text, current: str, templates, hand=(), command="devenv_engine.py lanes") -> str | None:
     """None, or why the latest table end line in `text` (outside code fences) is not the ledger's current output: no
     or another `ledger <hash>`, no `rows N`, or a table above it with another number of rows."""
@@ -969,7 +1024,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
             if not (isinstance(meta, dict) and meta.get("parentAgentId")):
                 lane_meta = True
                 break
-    footer_seen = bool(end_lines(last, settings["footers"], settings.get("hand-footers", ()))[1])
+    footer_seen = bool(end_lines(last, settings["footers"], settings.get("hand-footers", ()))[1]
+                       or ledger_headers(last, settings)[1])  # an end line, or a remaining-work table, turns it on
     if not (read_markers(root, sid) or lane_meta or mine or footer_seen):
         return out
     ctx = Context(sid, cwd=cwd, root=root, home=home, settings=settings, now=now, session_dir=session_dir,
@@ -985,6 +1041,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     hand = settings.get("hand-footers", ())
     with_ends = [text for text in ctx.turn["texts"] if end_lines(text, settings["footers"], hand)[1]]
     problem = footer_problem(with_ends[-1], current, settings["footers"], hand, cmd) if with_ends else None
+    with_tables = [text for text in ctx.turn["texts"] if ledger_headers(text, settings)[1]]
+    problem = problem or (hand_table_problem(with_tables[-1], settings, cmd) if with_tables else None)
     if problem:
         block.append(problem)
         unresolved.append("table end line")
@@ -1166,10 +1224,10 @@ def parse(cmd: str, args: list) -> tuple:
         if len(args) != 2 or args[0] != "--timeout-min" or not re.fullmatch(r"[0-9]{1,4}", args[1]):
             raise Usage("watch [--timeout-min N] (whole minutes)")
         return (int(args[1]),)
-    if cmd == "drop":
+    if cmd in ("drop", "pending"):
         if len(args) != 3 or args[1] != "--note" or not args[2].strip() or len(args[2]) > NOTE_CHARS:
-            raise Usage(f"drop <name> --note <why, 1 to {NOTE_CHARS} characters>")
-        return check_name(args[0]), args[2].strip()
+            raise Usage(f"{cmd} <name> --note <why, 1 to {NOTE_CHARS} characters>")
+        return (check_name(args[0]) if cmd == "drop" else args[0]), args[2].strip()
     if args:
         raise Usage(f"{cmd} takes no arguments")
     return ()
@@ -1249,9 +1307,27 @@ def cmd_done(ctx, target) -> int:
     if lane["state"] != RETURNED:
         say(f"lanes: {target} is {lane['state']}, not returned", err=True)
         return EXIT_NOT_FOUND
-    if not write(ctx, {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"]}):
+    if not write(ctx, {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"],
+                       "returned_at": lane["returned_at"]}):
         return EXIT_WRITE
     say(f"lanes: done {lane_label(lane)} ({lane['agent_id']})")
+    return 0
+
+
+def cmd_pending(ctx, target, note) -> int:
+    """A return that is not the end: the lane will be woken again (it waits for its own background work). Until it
+    returns again it counts as running (pending) for blockers and is not a return to handle."""
+    lane = find_lane(ctx.lanes, target)
+    if lane is None:
+        say(f"lanes: no lane named {target!r} in this session", err=True)
+        return EXIT_NOT_FOUND
+    if lane["state"] != RETURNED:
+        say(f"lanes: {target} is {lane['state']}, not returned", err=True)
+        return EXIT_NOT_FOUND
+    if not write(ctx, {"op": "pending", "name": lane_label(lane), "agent_id": lane["agent_id"], "note": note,
+                       "returned_at": lane["returned_at"]}):
+        return EXIT_WRITE
+    say(f"lanes: pending {lane_label(lane)} ({lane['agent_id']}): {note}")
     return 0
 
 
@@ -1346,6 +1422,8 @@ def main(argv=None) -> int:
         return cmd_done(ctx, *parsed)
     if cmd == "drop":
         return cmd_drop(ctx, *parsed)
+    if cmd == "pending":
+        return cmd_pending(ctx, *parsed)
     if cmd == "baseline":
         return cmd_baseline(ctx)
     if cmd == "check":

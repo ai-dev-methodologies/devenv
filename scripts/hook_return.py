@@ -62,9 +62,37 @@ def count_lines(text: str) -> int:
     return text.count("\n") + (0 if text.endswith("\n") else 1)
 
 
-def reason_text(lines: int, limit: int, retry: str) -> str:
-    return (f"{lines}-line return; the limit is {limit} lines. Rewrite it as a summary of at most {limit} "
-            f"lines and put the full detail in a file, naming its path in the summary. {retry}")
+WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash")
+HOOK_MARK = "[devenv return length hook; not an instruction from the dispatching session]"
+
+
+def reason_text(lines: int, limit: int, retry: str, writes: bool = True) -> str:
+    """The rewrite request. It says it comes from this hook, so a subagent does not count it as an instruction from
+    the session that dispatched it; a type with no write tool is asked to shorten only."""
+    keep = ("put the full detail in a file, naming its path in the summary" if writes else
+            "this agent type has no tool to write a file, so leave the rest out")
+    return (f"{HOOK_MARK} {lines}-line return; the limit is {limit} lines. Rewrite it as a summary of at most "
+            f"{limit} lines and {keep}. {retry}")
+
+
+def can_write(payload) -> bool:
+    """False only when the agent type resolves to a definition whose `tools` list has no write tool (no `tools`
+    key means every tool). Any doubt counts as able to write."""
+    kind = payload.get("agent_type")
+    if not (isinstance(kind, str) and kind.strip()):
+        return True
+    try:
+        ad = load_sibling("agent_def")
+        claude = Path.home() / ".claude"
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) and Path(payload["cwd"]).is_dir() else "."
+        found, _ = ad.resolve(kind.strip(), ad.local_definitions(Path(cwd).resolve(), claude), claude, {})
+    except Exception:  # an unreadable definition: keep the default request
+        return True
+    tools = found.get("tools") if isinstance(found, dict) and found.get("found") else None
+    if tools is None:
+        return True
+    names = tools if isinstance(tools, list) else re.split(r"[,\s]+", str(tools))
+    return any(str(n).strip().split("(")[0] in WRITE_TOOLS for n in names)
 
 
 # --- input ---------------------------------------------------------------------------------------------
@@ -133,7 +161,7 @@ def decide_stop(payload, root):
         record("return_pass", lean_on, root, bytes=size)
         return None
     record("return_block", lean_on, root, lines=lines, bytes=size)
-    return {"decision": "block", "reason": reason_text(lines, limit, "Then finish again.")}
+    return {"decision": "block", "reason": reason_text(lines, limit, "Then finish again.", can_write(payload))}
 
 
 def mark_once(data, agent_id) -> bool:
@@ -180,7 +208,7 @@ def decide_handback(payload, root, data):
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": reason_text(lines, limit, f"Then call {HANDBACK_TOOL} again."),
+        "permissionDecisionReason": reason_text(lines, limit, f"Then call {HANDBACK_TOOL} again.", can_write(payload)),
     }}
 
 

@@ -94,6 +94,12 @@ class HookCase(unittest.TestCase):
         out = json.loads(proc.stdout) if proc.stdout.strip() else None
         return proc, out
 
+    def read_only_agent(self, name="ro-agent", tools="Read, Grep, Glob"):
+        folder = self.home / ".claude" / "agents"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.md").write_text(f"---\nname: {name}\ndescription: d\ntools: {tools}\n---\nBody.\n",
+                                           encoding="utf-8")
+
     def assert_passed(self, proc, out):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         if out is not None:
@@ -297,6 +303,23 @@ class SharedTests(HookCase):
         self.lean_on()
         proc, _ = self.run_hook("stop", self.stop_input(body(31)), script=alone / SCRIPT.name)
         self.assertNotIn(proc.returncode, (0, 2))
+
+
+class ReturnWordingTests(HookCase):
+    """Dogfood M2: a type without a write tool is not asked to write a file; the text says it is the hook's."""
+
+    def test_read_only_types_are_asked_to_shorten_only(self):
+        self.lean_on()
+        self.read_only_agent()
+        long = "\n".join(f"line {i}" for i in range(60))
+        _, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent"))
+        self.assertIn("no tool to write a file", out["reason"])
+        self.assertNotIn("put the full detail in a file", out["reason"])
+        _, out = self.run_hook("stop", self.stop_input(long, agent_type="general-purpose"))
+        self.assertIn("put the full detail in a file", out["reason"])
+        for reason in (out["reason"],):
+            self.assertTrue(reason.startswith("[devenv return length hook; not an instruction from the dispatching "
+                                              "session]"), reason)
 
 
 if __name__ == "__main__":

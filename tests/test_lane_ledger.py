@@ -279,6 +279,7 @@ class UserTests(Case):  # AC4
         self.assertEqual("ok", self.verdict("row"), "the CLI checks length and later input only")
         self.assertEqual("invalid", self.verdict("row", at_stop=True))
         self.assertIn("not in this turn", self.reason("row", at_stop=True))
+        self.assertIn(f"ask it again word for word: 「{QUESTION}」", self.reason("row", at_stop=True))  # dogfood M6
         msg = f"1. **{QUESTION}**\n   recommended: wait"
         self.assertEqual("ok", self.verdict("row", at_stop=True, last_message=msg),
                          "numbering, bold and line breaks are normalized away")
@@ -561,6 +562,22 @@ class OtherSessionLaneTests(Case):  # parity M5 / LR7: a lane this session's led
         self.assertEqual("ok", self.verdict("row"))
 
 
+class PendingTests(Case):  # dogfood M1: a lane that returned mid-way and will be woken again
+    def test_pending_holds_until_the_lane_returns_again(self):
+        self.lane("a1111111111111111", name="lane-a", finished=True, age=30)
+        self.add("merge-a", lane("lane-a"), ago=40)
+        self.assertEqual("invalid", self.verdict("merge-a"))
+        self.event("pending", "lane-a", agent_id="a1111111111111111", note="waits for its own sleep", ago=10,
+                   returned_at=self.now - 30)
+        ctx = self.ctx()
+        self.assertEqual("ok", self.verdict("merge-a"))
+        self.assertEqual([], self.ll.unhandled(ctx))
+        self.assertEqual("pending", next(l for l in ctx.lanes if l["agent_id"] == "a1111111111111111")["state"])
+        self.lane("a1111111111111111", name="lane-a", finished=True, age=0)  # woken and returned again
+        self.assertEqual("invalid", self.verdict("merge-a"))
+        self.assertEqual(["a1111111111111111"], [l["agent_id"] for l in self.ll.unhandled(self.ctx())])
+
+
 class BindingTests(Case):  # R4: a waiting row becomes the lane dispatched for it
     def test_row_binds_to_a_lane_started_after_it(self):
         self.add("wu", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
@@ -684,6 +701,34 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         out = self.stop()
         self.assertFalse(out["active"])
         self.assertFalse((self.root / "lanes").exists())
+
+    HAND = ("| # | lane | state | blocker | evidence |\n|---|---|---|---|---|\n| 1 | docs | waiting | later | user said |\n"
+            "| 2 | bench | waiting | later | - |\n")
+
+    def test_a_hand_written_table_without_subagents_is_blocked(self):  # dogfood H1
+        out = self.stop(last="Report.\n\n" + self.HAND + "\nThat is all.")
+        self.assertTrue(out["active"])
+        self.assertEqual(1, len(out["block"]), out)
+        self.assertIn("table", out["reason"])
+        self.assertIn("lane_ledger.py table", out["reason"])
+
+    def test_a_hand_table_with_label_names_is_found(self):  # dogfood H1, user labels
+        self.settings = dict(self.settings, labels={"state": "상태", "blocker": "차단 사유"})
+        hand = "| 번호 | 단계 | **상태** | 차단 사유 |\n|---|---|---|---|\n| 1 | 문서 | 대기 | 나중에 |\n"
+        self.assertEqual(1, len(self.stop(last=hand)["block"]))
+
+    def test_other_tables_and_fenced_tables_pass(self):  # dogfood H1: no false alarm on an ordinary table
+        for last in ("| file | size |\n|---|---|\n| a.py | 3 |\n",
+                     "| step | state | result |\n|---|---|---|\n| build | done | ok |\n",
+                     "```\n" + self.HAND + "```\n"):
+            with self.subTest(last[:20]):
+                self.assertFalse(self.stop(last=last)["active"])
+
+    def test_the_ledger_table_output_passes(self):  # dogfood H1
+        self.event("baseline", ago=10)
+        h = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
+        table = "| # | lane | state | blocker |\n|---|---|---|---|\n"
+        self.assertEqual([], self.stop(last=table + f"remaining 0 min · done by 09:00 · rows 0 · ledger {h}")["block"])
 
     def test_prose_with_end_line_words_does_not_turn_it_on(self):  # final review M1
         self.assertFalse(self.stop(last="Done. Remaining time 20 min, done by 15:10 for the docs pass.")["active"])
@@ -969,6 +1014,14 @@ class CliRowTests(CliCase):
         self.assertEqual(0, self.cli("check").returncode)
         ev = json.loads(self.lines()[-1])
         self.assertEqual(("done", "a1111111111111111"), (ev["op"], ev["agent_id"]))
+
+    def test_pending_needs_a_returned_lane_and_a_note(self):  # dogfood M1
+        self.lane("a1111111111111111", name="bg")
+        self.assertEqual(5, self.cli("pending", "bg", "--note", "mid-way").returncode)
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        self.assertEqual(2, self.cli("pending", "bg").returncode)
+        self.assertEqual(0, self.cli("pending", "bg", "--note", "waits for its own background job").returncode)
+        self.assertEqual(0, self.cli("check").returncode)
 
     def test_drop_needs_a_note_and_a_row(self):
         self.assertEqual(5, self.cli("drop", "row", "--note", "gone").returncode)

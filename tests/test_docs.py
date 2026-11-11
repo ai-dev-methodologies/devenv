@@ -1605,6 +1605,7 @@ class LaneLedgerDocTests(unittest.TestCase):
                          "The running background lanes reach `max-running`", "the seven kinds",
                          "`<python> <engine>/scripts/lane_ledger.py …`", "by its agent id", "is not an end line", "lanes watch",
                          "remaining ? min · done by ?", "`label-<value>`",
+                         "| `pending` |", "or a remaining-work table", "Work after a handoff",
                          "the project's other session folders",
                          "of type `subagent`", "installed_plugins.json",
                          "a row that names it by its agent id", "the session's working folder",
@@ -1614,6 +1615,7 @@ class LaneLedgerDocTests(unittest.TestCase):
                             "### 자체 레인 도구에서 옮기기", "실행 중인 백그라운드 레인 수가 `max-running`",
                             "일곱 종류", "`<python> <engine>/scripts/lane_ledger.py …`", "agent id로", "끝 줄이 아니다", "lanes watch",
                             "remaining ? min · done by ?", "`label-<값>`",
+                            "| `pending` |", "남은 작업 표는 머리줄에", "핸드오프 뒤의 일",
                             "다른 세션 폴더에서도",
                             "종류가 `subagent`", "installed_plugins.json",
                             "agent id로 적은 행", "세션의 작업 폴더", "변수에 통째로 담은 명령", "처리로 친 레인 이름", "서브에이전트가 시작한 뒤 2분 동안")}

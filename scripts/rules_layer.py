@@ -113,7 +113,8 @@ LANE_LEDGER_TIGHTER = {"declared-minutes": "lower", "declared-renewals": "lower"
                        "stale-minutes": "lower", "max-running": "higher"}
 LANE_COLUMNS = ("number", "lane", "state", "blocker", "evidence", "verdict", "started", "eta", "done-by")
 # Values in the table cells a `label-<value>` line may rename too (display only, never judged).
-LANE_VALUES = ("waiting", "running", "stale", "returned", "ok", "ok-until", "no-blocker", "not-done", "unjudged")
+LANE_VALUES = ("waiting", "running", "stale", "returned", "pending", "ok", "ok-until", "no-blocker", "not-done",
+               "unjudged")
 LANE_TEXT_CHARS = 120
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.

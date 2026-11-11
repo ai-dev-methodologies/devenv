@@ -165,6 +165,13 @@ class QuestionTests(PromptCase):
         super().setUp()
         self.lean_on()
 
+    def test_a_return_notification_is_not_a_question(self):  # dogfood M3
+        note = ("<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n"
+                "<summary>Agent \"x\" finished. What is left?</summary>\n</task-notification>")
+        self.assert_nothing(note)
+        self.assert_nothing("<teammate-message from=x>what is the status?</teammate-message>")
+        self.assert_question("what is the status?")
+
     def test_question_mark(self):
         for prompt in ("is the build green?", "is it done ?  ", "끝났어？"):
             with self.subTest(prompt=prompt):

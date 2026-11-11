@@ -539,6 +539,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 | `baseline` | Marks every return so far as handled, for a session that ran lanes before it used the ledger. It prints the names of the lanes it marked, and the next stop shows them to you |
 | `table` | Prints the remaining-work table and its end line |
 | `check` | Runs the stop's row and return judgment now |
+| `pending` | Marks a return that is not the end (the lane waits for its own background work and will be woken again); a note is required. Until the lane returns again it counts as running for blockers and is no return to handle |
 | `watch` | Waits until a background lane of this session returns (40 minutes by default) and prints it as `<label> (<agent id>)`; run it in the background |
 
 - Every command works on the session's working folder (the newest `cwd` in the session transcript, the folder the Stop hook judges), wherever it is run from, so `(cd <other> && …)` still writes the ledger the stop reads.
@@ -567,7 +568,9 @@ Every command goes through the fixed entry script and acts for the session in `C
 ### Lane Check at the End of a Turn
 `hook_context.py` runs the lane check after the context check on every main-session stop.
 
-- It is on when the session started a subagent, has a lane meta file or a ledger line of its own, or ends with a table end line. Otherwise it reads nothing more and writes nothing.
+- It is on when the session started a subagent, has a lane meta file or a ledger line of its own, or ends with a table end line or a remaining-work table. Otherwise it reads nothing more and writes nothing.
+- A remaining-work table is a table whose header has both the state column and the blocker column (their engine names `state` and `blocker`, or their `label-state` and `label-blocker` names). Such a table without the ledger's end line right under it blocks, even in a session that never started a subagent. Other tables are not judged.
+- A `user` blocker that is not in the report blocks with the question quoted: ask it again word for word, in the language it was recorded in.
 - It blocks the end of the turn when a waiting row of this session has no holding blocker, when a background lane returned after its last `lanes done`, or when the latest table end line of the turn lacks the ledger's current hash. The reason names each problem and the ways out, a returned lane by its agent id (`done <agent id>`, or `baseline` for every return so far).
 - The ways out are commands that run as written: `<python> <engine>/scripts/lane_ledger.py …`, the engine that judged the stop with the interpreter the hook runs with. Not the entry script: it runs the engine the install record names, which may be missing or another version. So an install where `/devenv:setup` has not placed the entry script still blocks by the same rules and still names a working command; to turn the check off there, use `## lane-ledger` `off: true` or `## project-off` in the user layer.
 - The table end line is `remaining N min · done by HH:MM · rows R · ledger <hash>` in local time. `N` comes from the rows' `--eta-min`: when no open row has one, the line reads `remaining ? min · done by ?`; when only some do, `N+` and `HH:MM+` (at least). The hash mixes the session id and the number of this session's ledger lines with the lines themselves, so even an empty ledger gives each session its own value.
@@ -614,6 +617,8 @@ off: false
 
 ### What the Lane Check Does Not Catch
 - Work written nowhere: a dispatch nobody put into the ledger or into a table.
+- Work after a handoff: a return notice can reopen the turn after `/handoff`, and work done then is not in the handoff file.
+- Returns during the context block: at the context block level the lane check stays out, so a session can hand off with a return not handled; the next session does not judge it.
 - A false outside reason: `declared` holds for its minutes whatever the truth; only its renewals are capped, also when another blocker is paired with it.
 - Evidence that holds but is not the real reason: `lane` accepts any running lane, an unrelated one too (only `--needs` ties the row to that lane's work); a log outside `~/.claude` can be touched to look busy; `--needs` can name any path in a lane's prompt. All of this shows in the evidence column of the table.
 - A hand-written table that keeps the row count and pastes a current end line, with rows changed in place.
