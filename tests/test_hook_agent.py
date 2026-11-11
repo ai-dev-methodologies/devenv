@@ -245,7 +245,7 @@ class ProjectOffTests(Case):
     def user(self, text):
         (self.root / "devenv.local.md").write_text(text, encoding="utf-8")
 
-    def test_agent_gate_off_for_this_repository_passes_and_other_entries_do_not(self):
+    def test_the_gate_off_for_this_repository_passes_and_other_entries_do_not(self):
         bad = self.call("pinned-agent", model="haiku", effort="low")
         self.denied(bad)
         self.user(f"## project-off\n{self.proj}: agent-gate\n")

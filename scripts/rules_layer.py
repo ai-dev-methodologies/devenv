@@ -159,6 +159,10 @@ bash_lines: 200
 bash_head_lines: 40
 return_lines: 30
 ```
+
+Read from ~/.claude/devenv.local.md only, never from this file: `context-guard`, `lean-full-keywords`,
+`doctor-settings`, `project-off` (the repositories where the Agent gate or the lane check is off), and the
+lane check's `off`.
 """
 
 

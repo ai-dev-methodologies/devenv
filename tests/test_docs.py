@@ -1634,5 +1634,30 @@ class LaneLedgerDocTests(unittest.TestCase):
         self.assertNotIn("lane_ledger.py", rest.split("\n## [", 1)[0], "the pending release's entries stay as they are")
 
 
+class ProjectOffDocTests(unittest.TestCase):
+    """`## project-off`: its form, its two devices, what it never turns off, why it is user layer only, how it shows."""
+
+    COMMON = ("## project-off", "`agent-gate`", "`lane-check`", "[devenv] project-off: <devices> off for this repository",
+              "`project-off`", "`..`")
+    WORDS = {README: ("User layer only", "Nothing else can be turned off here", "the evidence guard",
+                      "never switches off silently", "has not moved to the engine's yet"),
+             README_KO: ("사용자 층에서만 읽는다", "두 장치뿐이다", "증거 보호", "조용히 꺼지지 않는다", "엔진 쪽으로 옮기기 전인 저장소")}
+
+    def test_both_readmes_document_the_section(self):
+        for path, words in self.WORDS.items():
+            text = read(path)
+            for needle in self.COMMON + words:
+                with self.subTest(path=path.name, needle=needle):
+                    self.assertIn(needle, text)
+
+    def test_the_sample_and_setup_name_it_as_user_layer_only(self):
+        rules = importlib.util.spec_from_file_location("rules_layer_for_off_doc", ROOT / "scripts" / "rules_layer.py")
+        mod = importlib.util.module_from_spec(rules)
+        rules.loader.exec_module(mod)
+        self.assertIn("never from this file", mod.SAMPLE)
+        self.assertIn("`project-off`", mod.SAMPLE)
+        self.assertIn("`## project-off`", read(ROOT / "skills" / "setup" / "SKILL.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

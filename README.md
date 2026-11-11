@@ -430,6 +430,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 - Fail-open: when the gate cannot judge a call (an unreadable state file, manifest, definition or install record, bad input, or an error in the hook), the call goes ahead and one `[devenv] Agent gate skipped: <reason>` line is shown. A defect of the gate then shows on every call instead of stopping every dispatch; the cost is that a broken install is not enforced until it is fixed. The doctor line `replay-agent` checks the gate.
 - A state file whose `consent` is not true or false, or whose `groups` is not a list of names, is a judgement failure with that warning, not a silent off. The evidence guard refuses tool calls that change the state file or the agent definitions the baseline placed (see "Evidence Guard").
 - Another definition with the name of one the baseline placed (in a project `.claude/agents/` folder, or a second file under `~/.claude/agents/`) that drops or changes the pins does not loosen the gate: the call is judged on the placed definition's pins, with one warning line naming the hiding file. The placed file itself, changed by hand, is the reference.
+- Off for one repository with `## project-off` in the user layer (see "project-off").
 - Not checked: managed settings and the `--agents` flag (their definitions are not read), and whether the model a call names is the one that ran.
 
 ### Evidence Guard
@@ -455,7 +456,7 @@ The review round exemption check and the handoff checks rely on what the session
 - A shell command that changes the lean state file directly is not refused: a redirection, deleting (`rm`), moving (`mv`), or changing permissions (`chmod`). A state file made unreadable this way is `unknown`, and enforcement stops with a warning.
 - A run through one more shell or interpreter that builds the off command or the file change at run time is not refused.
 - The evidence guard sees Write, Edit and Bash only, and judges a Bash command by the paths it names: a path built at run time, a write to a relative name after `cd`, and a run through one more shell or a script file are not refused (see "Evidence Guard").
-- The `## context-guard` and `## lane-ledger` sections are guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names `devenv.local` with such a word is refused even when it only reads (accepted false positive).
+- The `## context-guard`, `## lane-ledger` and `## project-off` sections are guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names `devenv.local` with such a word is refused even when it only reads (accepted false positive).
 - The length of the main session's own reports is a convention in the lean skill, not a hook.
 - When the interpreter is missing, every hook ends in a non-blocking error and the tool call goes ahead. The doctor replay finds this.
 
@@ -565,6 +566,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 - The context block comes first: at the context block level the lane check stays out. A context notice and a lane block go out as one answer.
 - It does not run in a subagent, on a user abort or on a context-limit end. An error inside it leaves the context output in place, with one stderr line.
 - The SubagentStart hook leaves one marker line per started subagent. A lane whose meta file does not appear within two minutes shows as `lane check could not judge: <reason>`, and a row that may rest on it is not blocked.
+- Off for one repository with `## project-off` in the user layer (see "project-off").
 
 ### lane-ledger Settings
 Values go in a `## lane-ledger` section of `devenv.local.md`. The defaults:
@@ -610,6 +612,29 @@ A project with its own lane tool and its own Stop hook moves like this:
 3. Switch at a session boundary. Keep the old table; in the new session, add every open waiting row with `lanes add` and its evidence, and run `lanes baseline` once if the older returns were handled.
 4. Remove the project's own Stop hook line for the same check in the same step, so one stop is not blocked twice.
 5. To go back, put that hook line back and `lanes drop` the rows, or set `off: true` in the user layer.
+
+## project-off
+`## project-off` in `~/.claude/devenv.local.md` turns two devices off for one repository. It is meant for a repository that still runs its own gate or lane check and has not moved to the engine's yet.
+
+```
+## project-off
+/home/me/work/repo-a: agent-gate, lane-check
+/home/me/work/repo-b: lane-check
+```
+
+| Device | What is off in that repository |
+|---|---|
+| `agent-gate` | The Agent call gate (`hook_agent.py`): every Agent call passes |
+| `lane-check` | The Stop hook's lane check: rows, returns and the table end line are not judged. The `lanes` commands and the SubagentStart markers keep working |
+
+- One line per repository: the main worktree's absolute path, `:`, and one or both devices. Its linked worktrees and subfolders count as the same repository.
+- Paths are compared as the project key is: `/` separators, no trailing slash, Windows forms without case.
+- A path that is not absolute (relative, `~`, `..`), a line without a device, and a line naming another device warn and are dropped whole.
+- Nothing else can be turned off here. The evidence guard (transcripts, the exemption file, the baseline state, the lane ledger folder) and the guarded sections of the user layer stay on.
+- User layer only: a project file sits in the repository the model edits every day, so a list there could switch the gate off. A project file's `## project-off` gets the outside-override-points warning and is not applied.
+- Only you edit it. A Write or Edit that changes it, and a Bash command that names `devenv.local` with `project-off`, `agent-gate` or `lane-check`, are refused, in subagents too.
+- It never switches off silently. The session start shows `[devenv] project-off: <devices> off for this repository` to you and to the session, and `/devenv:doctor` lists the repositories on the `project-off` line, with WARN when the current repository is listed.
+- To move a repository onto the engine's gate and lane check, remove its line and, in the same step, the repository's own hook.
 
 ## Turning Lean Mode Off
 The user turns lean mode off by typing `/devenv:lean-off`. The model cannot invoke that skill, and the Read hook refuses a Write or Edit of the state file and the state tool's `lean off` command, in subagents too. `/devenv:lean off` answers with one line and changes nothing.
@@ -685,6 +710,8 @@ The project layer overrides only the points below, each with a `## <identifier>`
 - A `lean-limits` value can raise a limit to at most 4 times its default. Example: 1600 for `read_lines`, 120 for `return_lines`.
 - A larger value is cut to that cap with a warning. `/devenv:doctor` reports it as WARN on the `rules-limits` line.
 - Why the cap exists: the model can write the rules files while lean mode is on. Without a bound, one large value would turn the limits off.
+
+`project-off` (see "project-off") is read from the user layer only, like `doctor-settings`.
 
 `doctor-settings` lists names of settings keys the doctor looks for (`/devenv:doctor` line `settings-names`). It is read from the user layer only; a project file that holds it gets the warning below. Write it in this format:
 

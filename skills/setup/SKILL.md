@@ -171,7 +171,8 @@ Tell the user three things:
 2. `/devenv:doctor` checks the result (the `baseline-drift` and `worker-rules` lines).
 3. The defaults that were not asked: to change them, edit these sections of `~/.claude/devenv.local.md`:
    `## context-guard` (the stop levels), `## lean-limits` and `## lean-full-keywords` (lean mode), `## paths`,
-   `## priority` and `## worker-rules`. A group or a section left out today can be chosen later with
+   `## priority`, `## worker-rules`, `## lane-ledger` (the lane check's values) and `## project-off` (a repository
+   where the Agent gate or the lane check stays off). A group or a section left out today can be chosen later with
    `/devenv:setup`.
 
 ## What the script guarantees
