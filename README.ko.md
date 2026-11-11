@@ -464,17 +464,50 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 |---|---|
 | `model`이나 `effort`를 적지 않은 호출. `statusline-setup`과 `fork`는 예외다. `subagent_type`이 없으면 `general-purpose`로 본다 | 빠진 인자와 타입 |
 | 타입이 풀리는 정의(`agent-def`와 같은 방식)가 `model`이나 `effort`를 고정했는데 호출 값이 다름 | 고정값, 정의 경로, 호출 값 |
+| 프롬프트에 `FORK_REASON: conversation-context` 줄이 없는 `fork` 호출 | 더할 줄 |
+| `name`이 있는데 타입 정의가 `model`과 `effort`를 둘 다 고정하지 않은 호출(정의 없음, 하나만 고정, `model: inherit`). 이런 타입은 이름 없이 띄운다 | 이름과 타입 |
+| `<task>-<model>-<effort>` 형식(소문자·숫자·하이픈 하나씩, 64자 이하)이 아니거나 model·effort 토큰이 고정값과 다른 `name` | 이름과 이름에 들어갈 값 |
+| 정의에 `devenv-requires-line: <label>`이 있는 타입을 프롬프트 줄 `<label>: <번호>` 정확히 1개 없이 부른 호출. 기본 묶음은 상향 tier에 `Upgrade basis` 표지를 둔다 | 표지와 프롬프트에 있는 것 |
+| 검토 호출(프롬프트 줄 `Verdict file: <경로>`)인데 그 경로의 판정문이 기록되지 않았거나, `## review-rounds` 상한을 넘었는데 그 회차의 면제가 없음 | key, 회차, 실행할 명령(「검토 회차」 참고) |
+| 프롬프트 줄 `Order file: <절대 경로>`가 있는 호출에서 `## dispatch-check` 명령이 0이 아닌 코드로 끝나거나 실행되지 못함 | 명령, 그 층, 종료 코드, 출력 앞 3줄(「발주문 검사」 참고) |
+| 게이트가 켜진 설치에서 판정할 수 없는 호출 | `the Agent gate cannot judge this call:`과 무엇이 깨졌는지 |
 
 - 타입 이름은 Claude Code처럼 비교한다. 앞뒤 공백은 빼고 대소문자는 가리지 않는다(`Worker-A`는 `worker-a` 정의다). 플러그인 접두와 예외 타입도 같고, `agent-def`도 같은 방식으로 비교한다.
-- 고정한 전체 모델 id(`claude-opus-5-5`)는 별칭(`opus`)과 맞는다. `model: inherit`는 아무것도 고정하지 않는다. 정의가 없거나 고정값이 없는 타입은 두 인자만 본다.
+- 고정한 전체 모델 id(`claude-opus-5-5`)는 별칭(`opus`)과 맞는다. `model: inherit`는 아무것도 고정하지 않는다. 정의가 없거나 고정값이 없는 타입은 두 인자만 본다. 이름의 model 토큰은 별칭이다. `claude-opus-5-5`와 `high`를 고정한 타입의 이름은 `fix-auth-opus-high`다.
 - 서브에이전트 안의 호출도 검사한다. 그때 훅 입력에는 `agent_id`가 들어 있다. Claude Code는 깊이 한도까지 서브에이전트가 서브에이전트를 띄우게 한다.
-- 판정할 수 없으면 통과시킨다. 상태 파일·manifest·정의·설치 기록을 읽지 못하거나, 입력이 틀리거나, 훅에 오류가 나면 호출을 진행하고 `[devenv] Agent gate skipped: <사유>` 1줄을 보인다.
-- 상태 파일의 `consent`가 참·거짓이 아니거나 `groups`가 이름 목록이 아니면, 조용히 꺼지지 않고 판정 실패로 같은 경고를 낸다. 상태 파일과 기본 묶음이 놓은 에이전트 정의를 바꾸는 도구 호출은 증거 보호가 거부한다(「증거 보호」 참고).
-- 기본 묶음이 놓은 정의와 이름이 같은 다른 정의(프로젝트 `.claude/agents/`나 `~/.claude/agents/` 아래 다른 파일)가 고정값을 빼거나 바꿔도 게이트는 느슨해지지 않는다. 놓인 정의의 고정값으로 판정하고, 가린 파일을 적은 경고 1줄을 낸다. 손으로 고친 놓인 파일 자체는 기준이다.
-  - 게이트 결함이 모든 발주를 멈추지 않고 매 호출에 드러나게 하기 위해서다.
-  - 대가는 깨진 설치가 고쳐질 때까지 강제되지 않는다는 점이다. doctor의 `replay-agent` 줄이 게이트를 확인한다.
-- 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고).
+- 게이트가 켜진 설치에서 판정할 수 없는 호출은 거부하고, 사유에 무엇이 깨졌는지 적는다. 상태 파일을 읽을 수 없거나 형식이 틀린 경우, manifest·정의·설치 기록·규칙 파일·회차 장부·판정문을 읽을 수 없는 경우, 입력이 틀린 경우, 모르는 인자, 훅 오류가 모두 해당한다. 판정 없이 진행하는 것은 게이트가 꺼진 설치와 상태 파일이 없는 설치뿐이다. doctor의 `replay-agent` 줄이 게이트를 확인한다. 원인을 고치는 동안 저장소 하나에서 계속 일하려면 `## project-off`에 그 저장소를 적는다.
+- 상태 파일의 `consent`가 참·거짓이 아니거나 `groups`가 이름 목록이 아니어도 조용히 꺼지지 않고 위와 같이 거부한다. 상태 파일과 기본 묶음이 놓은 에이전트 정의를 바꾸는 도구 호출은 증거 보호가 거부한다(「증거 보호」 참고).
+- 기본 묶음이 놓은 정의와 이름이 같은 다른 정의(프로젝트 `.claude/agents/`나 `~/.claude/agents/` 아래 다른 파일)가 고정값을 빼거나 바꿔도 게이트는 느슨해지지 않는다. 놓인 정의의 고정값과 `devenv-requires-line`으로 판정하고, 고정값이 다르면 가린 파일을 적은 경고 1줄을 낸다. 손으로 고친 놓인 파일 자체는 기준이다.
+- 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고). 그 저장소에서 세션이 처음 판정을 건너뛸 때 게이트가 꺼져 있다는 알림을 1번 보인다. `~/.claude/state/agent-gate-off/` 아래 표지 파일이 세션마다 그 사실을 기억한다. 세션 id가 없거나 표지 파일을 쓸 수 없으면 매 호출마다 알림을 보인다.
 - 보지 않는 것: managed 설정과 `--agents` 플래그의 정의, 호출이 적은 모델이 실제로 돌았는지.
+
+#### 검토 회차
+프롬프트에 `Verdict file: <경로>` 줄이 1개 있는 호출은 검토 대상의 한 회차다. 이 줄은 검수 에이전트 정의가 판정문을 쓰는 필드이고, 상대 경로는 호출한 폴더 기준으로 읽는다. key는 파일 이름에서 `.md`와 끝의 `-verdict`를 뗀 값이다. `plan-review-verdict.md`의 key는 `plan-review`다.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py review record <dir> <verdict file> [--key <key>]
+<python> ~/.claude/scripts/devenv_engine.py review status <dir> [--key <key>]
+```
+
+- 같은 파일로 다음 검토를 부르기 전에 판정문을 기록한다. 그 경로의 판정문에 행이 없으면 게이트가 호출을 거부한다. `review record`는 판정문 둘째 줄의 `H n · M n · L n`을 읽어 `<improve_root>/state/review-rounds.tsv`에 1행(key, 회차, H, M, L, sha256, UTC 시각, 보관본)을 쓰고, 판정문 사본을 `<improve_root>/state/review-archive/` 아래 보관하고, 다음 단계를 출력한다. 같은 바이트를 다시 기록하면 아무것도 쓰지 않는다. `review status`는 key마다 회차를 보인다.
+- 상한은 `## review-rounds`의 `rounds: <n>`이다(1~10, 엔진 기본값 1). 사용자 층이 정하고 프로젝트 층은 낮추기만 한다. 상한을 넘으면 게이트가 다음 회차 번호로 `exempt-check --require-key-in-question`을 실행하고 exit 0일 때만 호출을 통과시킨다(「검토 회차 면제」 참고).
+- 장부는 면제 파일 옆에 있고, 면제 파일처럼 메인 워크트리에서 읽는다. git 밖 폴더에는 장부를 둘 곳이 없으므로, 그곳의 검토 호출은 판정할 수 없는 호출로 거부한다.
+- 한계: 증거 보호는 아직 회차 장부와 보관본을 지키지 않는다. 장부를 고치는 도구 호출로 회차 수를 되돌릴 수 있다.
+
+| 종료 코드 | `review record`와 `review status` |
+|---|---|
+| 0 | 기록함, 이미 기록됨, 출력함 |
+| 2 | 사용법 오류, 읽을 수 없거나 둘째 줄이 `H n · M n · L n`이 아닌 판정문, key가 아닌 값(글자·숫자·`._:/@+-`) |
+| 3 | 경로를 풀 수 없음, git 밖 폴더 |
+| 5 | 해석할 수 없는 장부 줄, 바이트가 다른 보관본이 이미 있음 |
+
+#### 발주문 검사
+`## dispatch-check`에는 `command: <명령 줄>` 줄을 적는다. 사용자 층, 프로젝트 층, 또는 둘 다에 둘 수 있다. 모든 층의 명령을 실행한다. 프로젝트 층은 검사를 더할 수만 있고 사용자 층의 검사를 뺄 수 없다.
+
+- 프롬프트에 `Order file: <절대 경로>` 줄이 1개 있으면(앞의 `- `와 경로를 감싼 백틱은 허용) 게이트가 명령마다 셸 줄처럼 나눠(셸은 쓰지 않는다) 발주문 경로를 마지막 인자로 붙여 실행한다. 작업 폴더는 프로젝트 toplevel이고, 표준 입력은 없고, 명령 전체에 300초를 준다.
+- 0이 아닌 종료 코드는 호출을 거부한다. 시작하지 못한 명령, 제한 시간 안에 끝나지 않은 명령, `Order file:` 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로도 거부한다. 사유에는 출력 앞 3줄을 싣는다.
+- 그 줄이 없는 프롬프트는 검사하지 않는다. 엔진은 발주문 형식을 갖지 않는다. 무엇이 발주문인지는 프로젝트의 검사가 정하고, 검사를 요청하는 것은 발주문 줄이다.
+- 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 `## dispatch-check`도 아직 `## project-off`처럼 보호되지 않는다. 반드시 지켜야 하는 검사는 그 보호가 생긴 뒤 사용자 층에 둔다.
 
 ### 증거 보호
 검토 회차 면제 판정과 핸드오프 검사는 사용자가 쓴 말이 세션 전사에 있는지에 기댄다. 그래서 `hook_read.py`는 이 증거를 바꾸는 호출을 거부한다. lean 모드와 관계없고, 메인 세션과 서브에이전트 모두에 적용한다.
@@ -809,10 +842,10 @@ flowchart TD
 | `values` | 항목 단위 이름 · 세션 파일 크기 상한 · short-id 형식 | `/devenv:handoff` Step 4 · Step 5 |
 | `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines` | 훅 |
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 |
-| 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` |
+| 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` · Agent 게이트가 `review-rounds`의 `rounds:`와 `dispatch-check`의 `command:`를 읽는다 |
 | `lane-ledger`(사이클 지점의 하나) | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 |
 
-- 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. `lane-ledger`만 예외로 엔진이 값을 읽는다. `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
+- 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. 예외는 엔진이 읽는다: `lane-ledger`, `review-rounds`의 `rounds:` 줄(프로젝트 층은 낮추기만 한다. 「검토 회차」 참고), `dispatch-check`의 `command:` 줄(모든 층의 명령을 실행한다. 「발주문 검사」 참고). `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
 - `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120.
 - 더 큰 값은 상한으로 잘라 쓰고 경고를 낸다. `/devenv:doctor`는 이를 `rules-limits` 줄에 WARN으로 보고한다.
 - 상한을 두는 이유: lean 모드가 켜져 있어도 모델이 규칙 파일을 쓸 수 있다. 상한이 없으면 값 하나로 기준이 꺼진다.
@@ -926,12 +959,13 @@ doctor 줄 두 개가 결과를 검사한다.
   - `exempt-record`·`exempt-check`: `review_exempt.py record`·`check`(「검토 회차 면제」 참고)
   - `agent-def`: `agent_def.py`(「에이전트 정의 조회」 참고)
   - `lanes`: `lane_ledger.py`(「레인 장부」 참고)
+  - `review`: `review_rounds.py`(「검토 회차」 참고)
 - 찾는 위치는 `HOME`만 정한다. 시험은 가짜 홈에 가짜 `installed_plugins.json`과 스텁 엔진을 둔다. 시험 전용 인자는 없다.
 - 자체 규칙을 담지 않으므로 옛 사본도 설치된 엔진을 실행한다. 놓인 사본이 묶음보다 옛것이면 doctor의 `baseline-drift` 줄이 경고한다.
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`lanes`가, 6은 면제 명령과 `lanes`가, 7은 면제 명령만 낸다 |
+| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`lanes`·`review`가, 6은 면제 명령과 `lanes`가, 7은 면제 명령만 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음. stderr 1줄이 어느 경우인지 적는다 |
 
@@ -949,6 +983,7 @@ doctor 줄 두 개가 결과를 검사한다.
 | `exempt-record` | 0 | 차단: 아무것도 쓰지 않았다 |
 | `agent-def` | 0 | 차단. 1(정의 없음)을 자기 규칙으로 먼저 판정하려면 `--gate` 없이 부른다 |
 | `lanes` | 0 | 차단: 장부를 쓰지 못함(1), 사용법(2), 세션 id 없음(3), 행이나 레인 없음(5), 맞는 차단 사유 없음이나 `check`가 찾은 문제(6) |
+| `review` | 0 | 차단: 사용법이나 둘째 줄이 없는 판정문(2), 설정(3), 장부 파일(5) |
 | 모든 명령, 엔진 없음 | - | exit 4: 차단 |
 
 - Stop 훅은 엔진이 없다고 막지 않는다. 막으면 모든 턴 종료가 막힌다. 통과시키고 사유를 사용자에게 보인다. 예: `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. 여기서는 `--gate`를 쓰지 않는다.

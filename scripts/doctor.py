@@ -60,8 +60,12 @@ Checks:
            review exemption file and of the lane ledger, and a removal of the ledger folder, are denied, that the
            exempt-record and lanes commands pass, and that a lanes change from a subagent is denied. The Agent gate
            replay (replay-agent) turns the gate on under --root with a made-up type that pins opus and xhigh: a
-           call without effort and a cheaper call are denied, the pinned call and a fork pass, a `## project-off`
-           list under --root naming another repository still denies, and one naming this repository passes. A
+           call without effort and a cheaper call are denied, the pinned call and a fork with its reason line pass,
+           a fork without it is denied, a name with the pinned values passes while a name with other tokens or on a
+           type without both pins is denied, a type whose definition requires a prompt line is denied without it and
+           passes with it, a call it cannot judge is denied, and in the project made a git repository an unrecorded
+           verdict file and an order whose `## dispatch-check` command exits 3 are denied; a `## project-off` list
+           under --root naming another repository still denies, and one naming this repository passes. A
            replay line proves the script, the interpreter and the registered command line only.
   live     One line per hook: a firing of the current version in the developer mode record
            (events.jsonl), else `SKIP (no live firing recorded)`.
@@ -1224,7 +1228,9 @@ def replay_subagent_start(ctx, handler, base, matcher):
 
 def replay_agent(ctx, handler, base, matcher):
     """The Agent gate under --root: on with the tier group of the manifest chosen, a made-up type that pins its
-    model and effort, a call without effort and a cheaper call denied, the pinned call and a fork passed."""
+    model and effort, a call without effort and a cheaper call denied, the pinned call and a fork with its reason line
+    passed; the name rule, a required prompt line, a call it cannot judge, an unrecorded verdict and a failing
+    dispatch-check command; then the project-off list."""
     uncovered = [t for t in ("Agent", "Task") if not matches(matcher, t)]
     if uncovered:
         return [("matcher covers Agent and Task", f"matcher {matcher!r} misses " + ", ".join(uncovered))]
@@ -1248,9 +1254,43 @@ def replay_agent(ctx, handler, base, matcher):
            call(subagent_type="doctor-replay-agent", model="haiku", effort="low"), expect_deny)
     r.case("pass the pinned model and effort", call(subagent_type="doctor-replay-agent", model="opus",
                                                     effort="xhigh"), expect_silent)
-    r.case("pass a fork with its reason line", call(subagent_type="fork",
+    r.case("pass a fork with its reason", call(subagent_type="fork",
                                                     prompt="FORK_REASON: conversation-context\nGo on."), expect_silent)
-    r.case("deny a fork without its reason line", call(subagent_type="fork"), expect_deny)
+    r.case("deny a bare fork", call(subagent_type="fork"), expect_deny)
+    r.case("pass a pinned name", call(subagent_type="doctor-replay-agent", model="opus",
+                                                      effort="xhigh", name="replay-opus-xhigh"), expect_silent)
+    r.case("deny other name tokens",
+           call(subagent_type="doctor-replay-agent", model="opus", effort="xhigh", name="replay-haiku-low"),
+           expect_deny)
+    r.case("deny a name on an unpinned type",
+           call(subagent_type="general-purpose", model="opus", effort="high", name="replay-opus-high"), expect_deny)
+    (agents / "doctor-replay-upper.md").write_text("---\nname: doctor-replay-upper\ndescription: replay\nmodel: opus\n"
+                                                   "effort: high\ndevenv-requires-line: Replay basis\n---\nReplay.\n",
+                                                   encoding="utf-8")
+    r.case("deny a missing required line",
+           call(subagent_type="doctor-replay-upper", model="opus", effort="high"), expect_deny)
+    r.case("pass a required line",
+           call(subagent_type="doctor-replay-upper", model="opus", effort="high", prompt="- Replay basis: 1"),
+           expect_silent)
+    r.case("deny what it cannot judge", r.payload("PreToolUse", tool_name="Agent", tool_use_id="toolu_doctor",
+                                                          tool_input="not an object"), expect_deny)
+    if subprocess.run(["git", "init", "-q", str(r.proj)], capture_output=True).returncode == 0:
+        verdict = r.proj / "replay-review-verdict.md"
+        verdict.write_text("line 1\nH 1 · M 0 · L 0\n", encoding="utf-8")
+        r.case("deny an unrecorded verdict",
+               call(subagent_type="general-purpose", model="opus", effort="high", prompt=f"Verdict file: {verdict}"),
+               expect_deny)
+        verdict.unlink()
+        order = r.proj / "replay-order.md"
+        order.write_text("order\n", encoding="utf-8")
+        (r.proj / ".claude").mkdir(exist_ok=True)
+        layer = r.proj / ".claude" / "devenv.local.md"
+        check = f"{shlex.quote(ctx.python)} -c {shlex.quote('import sys; sys.exit(3)')}"
+        layer.write_text(f"## dispatch-check\ncommand: {check}\n", encoding="utf-8")
+        r.case("deny a failing order check",
+               call(subagent_type="general-purpose", model="opus", effort="high", prompt=f"Order file: {order}"),
+               expect_deny)
+        layer.unlink()
     user = r.root / "devenv.local.md"  # the user layer under --root
     user.write_text(f"## project-off\n{base / 'elsewhere'}: agent-gate\n", encoding="utf-8")
     r.case("deny when the project-off list names another repository",

@@ -698,12 +698,28 @@ class ReplayTests(DoctorCase):
         found = self.replay("replay-agent")
         self.assertEqual("PASS", found["replay-agent"].status, found["replay-agent"].evidence)
         for case in ("deny a call without effort", "deny a call below the pinned model and effort",
-                     "pass the pinned model and effort", "pass a fork"):
+                     "pass the pinned model and effort", "pass a fork", "deny a bare fork",
+                     "pass a pinned name", "deny other name tokens",
+                     "deny a name on an unpinned type", "deny a missing required line",
+                     "pass a required line", "deny what it cannot judge",
+                     "deny an unrecorded verdict",
+                     "deny a failing order check"):
             self.assertIn(case, found["replay-agent"].evidence)
         mutate(self.plugin / "scripts" / "hook_agent.py", "    if not gate_on(claude):\n        return None\n",
                "    return None\n")
         r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
         self.assertIn("deny a call without effort", r.evidence)
+
+    def test_agent_replay_fails_when_names_or_order_checks_are_let_through(self):
+        mutate(self.plugin / "scripts" / "hook_agent.py",
+               '        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"))\n',
+               "        problem = None\n")
+        r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
+        self.assertIn("deny other name tokens", r.evidence)
+        mutate(self.plugin / "scripts" / "hook_agent.py", "    return run_checks(commands, order, top)\n",
+               "    return None\n")
+        self.assertIn("deny a failing order check",
+                      self.assertReplay("FAIL", "replay-agent")["replay-agent"].evidence)
 
     def test_hook_bash_replacing_everything_fails(self):
         mutate(self.plugin / "scripts" / "hook_bash.py", "    if lines <= limits[\"bash_lines\"] and size <= limits[\"bash_bytes\"]:\n        return None\n", "")
