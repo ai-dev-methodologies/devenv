@@ -631,15 +631,50 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`) for now. Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), and `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3 | The engine script's own exit code |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 to 7 come only from the exemption commands) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
+
+### Review Round Exemptions
+A review target runs at most the rounds `review-rounds` sets. When the user approves one more round, that approval is kept as a row a gate can check, and the gate exempts that one round only when the row matches exactly. `/devenv:cycle` asks the question and writes the row (see its "Review rounds past the cap" section).
+
+```
+<python> ~/.claude/scripts/devenv_engine.py exempt-record <dir> --key <key> --round <N> --quote "<the user's answer>" --session <session id> [--verify-transcript]
+<python> ~/.claude/scripts/devenv_engine.py exempt-check <dir> --key <key> --round <N> [--verify-transcript]
+```
+
+- The file is `<improve_root>/state/review-exemptions.tsv`. `improve_root` comes from `paths` in strict mode, read from the main worktree, so a linked worktree reads and writes the same file.
+- One row per exemption, tab-separated, after a `#` header line: key, round, the user's answer as a JSON string, session id, and UTC time. JSON keeps tabs and line breaks inside the one row. Example:
+
+```
+plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	2026-11-11T05:30:00Z
+```
+
+- The key names the review target: letters, digits and `._:/@+-`, at most 200 characters. The round is the round number the row exempts: 1 or more, no leading zero.
+- `exempt-record` refuses a second row for the same key and round, an empty answer, and an answer over 1000 characters.
+- `exempt-check` exempts the round only when exactly one row has that key and that round. A row for another round or another key exempts nothing. Any line that does not parse makes the whole file an error, and so do two rows for the asked key and round.
+- `--verify-transcript` looks for the answer among the user's own messages in the session transcript (`~/.claude/projects/*/<session id>.jsonl`): a typed or queued message, or an answer to a question dialog. Runs of whitespace count as one space. The model's own text does not count. `exempt-record` writes nothing unless the answer is found; `exempt-check` reads the row's session. Whether a gate requires it is the caller's choice.
+- `--home <dir>` replaces the home folder of the user layer and the transcripts, for tests.
+
+| Exit | `exempt-record` | `exempt-check` |
+|---|---|---|
+| 0 | Written | Exactly one row exempts this round, and its answer was found when `--verify-transcript` was given |
+| 1 | A row for this key and round already exists | No exemption: no row for this key and round |
+| 2 | Usage error: a missing or unknown argument, a bad key, round, answer or session id, a missing folder | The same |
+| 3 | Configuration error: the paths do not resolve, or the folder is not in git | The same |
+| 5 | The file cannot be read or holds a line that does not parse | The same, or two or more rows for this key and round |
+| 6 | `--verify-transcript`: the answer is not among the user's messages; nothing written | The same, for the row's answer |
+| 7 | `--verify-transcript`: could not check: no transcript, unreadable, too large, or no user record in it; nothing written | The same |
+
+Every exit but 0 prints one `review_exempt: <reason>` line on stderr. Exit 4 is not used, because the entry script uses it for "engine not found".
+
+- Limit: the file sits in a folder the model can write. The engine cannot stop a model from writing a row itself and exempting its own round. `--verify-transcript` narrows that path to an answer the user really typed or chose, but the transcript is also a file the model could write.
 
 ## Developer Mode and the Run Log
 Developer mode is off by default. While it is off, devenv writes no run log line to the default path and no event line. Turn it on with `/devenv:doctor dev on`, off with `/devenv:doctor dev off`, and read it with `/devenv:doctor dev status`. The state is kept in `~/.claude/state/devenv-dev.json`.
@@ -763,6 +798,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - The `context N%` notice is shown to the user. Whether the model sees it was not measured.
 - The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.
 - The model can write `~/.claude/devenv.local.md`, so nothing stops it from writing `off: true` there. The doctor shows it.
+- A review round exemption row can be written by the model itself. `--verify-transcript` narrows this to an answer found among the user's messages; see "Review Round Exemptions".
 
 ## License
 MIT. See [LICENSE](LICENSE).

@@ -664,6 +664,20 @@ def init_project(top: Path, append_gitignore: bool = False) -> tuple[int, list[s
     return 0, lines
 
 
+def strict_problem(found: dict, folder: Path, key: str | None = None, main_worktree: bool = False) -> str | None:
+    """The `--strict` stop for a describe_paths result as one line, or None. With `key`, only that key is judged;
+    file-level problems and the root overlap always count. Shared by `paths --strict` and review_exempt.py."""
+    if main_worktree and not found["git"]:
+        return f"--main-worktree: not a git repository: {folder}"
+    hits = [x for x in found["issues"] if key is None or x[2] in (None, key)]
+    if not hits:
+        return None
+    layer, path, name, reason = hits[0]
+    more = f" (and {len(hits) - 1} more)" if len(hits) > 1 else ""
+    where = f"{layer} layer {path}" if path is not None else layer
+    return f"--strict: {where}: {name + ': ' if name else ''}{reason}{more}"
+
+
 PATHS_USAGE = ("usage: rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] "
                "[--require <key>,<key>...] [--main-worktree] [--home <dir>]\n")
 
@@ -706,17 +720,10 @@ def paths_command(args: list[str]) -> int:
         return EXIT_USAGE
     found = describe_paths(folder, Path(opts["--home"]).expanduser() if opts["--home"] else None,
                            flags["--main-worktree"])
-    if strict and flags["--main-worktree"] and not found["git"]:
-        sys.stderr.write(f"rules_layer: --main-worktree: not a git repository: {folder}\n")
+    problem = strict_problem(found, folder, key, flags["--main-worktree"]) if strict else None
+    if problem:
+        sys.stderr.write(f"rules_layer: {problem}\n")
         return EXIT_CONFIG
-    if strict:
-        hits = [x for x in found["issues"] if key is None or x[2] in (None, key)]
-        if hits:
-            layer, path, name, reason = hits[0]
-            more = f" (and {len(hits) - 1} more)" if len(hits) > 1 else ""
-            where = f"{layer} layer {path}" if path is not None else layer
-            sys.stderr.write(f"rules_layer: --strict: {where}: {name + ': ' if name else ''}{reason}{more}\n")
-            return EXIT_CONFIG
     values, top = found["values"], found["toplevel"]
     for name in required:
         if name not in values:

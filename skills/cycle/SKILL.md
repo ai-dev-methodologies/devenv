@@ -3,7 +3,7 @@ name: cycle
 description: Run the default work cycle on a task - one planner run, one critic lane, a revision with no re-review, execution, then one adversarial verify pass that fixes only H findings. Roles map to agent type, model and effort; rules layers may override. User-invoked only.
 argument-hint: "<task>"
 disable-model-invocation: true
-allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *)
+allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py *)
 ---
 
 # Default Work Cycle
@@ -106,6 +106,30 @@ Which one should run when a project turns it on?
 3. None: no cross critic.
 The engine picks no model and no effort; the user names them.
 ```
+
+## Review rounds past the cap
+
+A review target runs at most the rounds `review-rounds` sets. One more round needs the user's yes, kept as an
+exemption record for that target and that round number; without the record, stop at the cap and carry the open
+findings to the user.
+
+1. Ask the user in a question dialog, never in passing:
+
+```text
+Review target <key> has used its <N> review rounds and still has blocking findings.
+Run round <N+1> once more?
+1. Yes, run round <N+1> once
+2. No, stop here and list the open findings
+```
+
+2. Only on a yes, record the answer as the user gave it:
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py record <toplevel> --key <key> --round <N+1> --quote "<the user's answer>" --session ${CLAUDE_SESSION_ID} --verify-transcript --py ${user_config.python}`.
+   Exit 0 means recorded. Exit 6 (the answer is not among the user's messages) or 7 (the transcript could not be
+   read) wrote nothing: say so and stop at the cap. Never write the record any other way.
+3. Before round <N+1>, a gate (or the main session) runs
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py check <toplevel> --key <key> --round <N+1> --py ${user_config.python}`.
+   Only exit 0 runs the round. One record exempts one round: a further round needs a new question and a new
+   record.
 
 ## Override points
 

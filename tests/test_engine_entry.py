@@ -61,6 +61,17 @@ class DelegationTests(EntryCase):
         self.assertEqual(str(link), out["exe"], "the engine runs with the interpreter that ran the entry script")
         self.assertEqual("stub stderr\n", proc.stderr)
 
+    def test_exemption_commands_run_the_exemption_script(self):
+        for command, lead in (("exempt-record", "record"), ("exempt-check", "check")):
+            with self.subTest(command):
+                proc = self.run_entry(command, "/repo", "--key", "k", "--round", "4")
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                out = json.loads(proc.stdout)
+                self.assertEqual("review_exempt.py", out["script"])
+                self.assertEqual([lead, "/repo", "--key", "k", "--round", "4"], out["args"])
+        for code in (1, 3, 5, 6, 7):
+            self.assertEqual(code, self.run_entry("exempt-check", ".", "--exit", str(code)).returncode)
+
     def test_exit_code_and_streams_pass_through(self):
         for code in (0, 1, 2, 3):
             with self.subTest(code=code):

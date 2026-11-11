@@ -1267,7 +1267,7 @@ SKILL_SCRIPTS = {
     "resume-handoff": ({"handoff_state.py", "run_report.py"}, False),
     "lean": ({"devenv_state.py"}, False),
     "lean-off": ({"devenv_state.py"}, False),
-    "cycle": ({"cross_critic.py"}, False),
+    "cycle": ({"cross_critic.py", "review_exempt.py"}, False),
     "doctor": ({"doctor.py"}, False),
     "setup": ({"baseline_sync.py", "cross_critic.py"}, False),
 }

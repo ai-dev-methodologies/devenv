@@ -682,15 +682,68 @@ doctor 줄 두 개가 결과를 검사한다.
 
 - `~/.claude/plugins/installed_plugins.json`에서 엔진을 찾는다. `devenv@…` 항목이 하나면 그것을, 여럿이면 user 범위 항목 하나를 쓴다. 플러그인 캐시 폴더는 훑지 않는다.
 - 같은 파이썬으로 엔진 스크립트를 실행하고 표준 입력·표준 출력·표준 오류·종료 코드를 그대로 넘긴다.
-- 명령은 닫힌 목록이다. 지금은 `paths`(`rules_layer.py paths`)뿐이고, 다른 명령은 exit 2다.
+- 명령은 닫힌 목록이다. 다른 명령은 exit 2다.
+  - `paths`: `rules_layer.py paths`
+  - `exempt-record`·`exempt-check`: `review_exempt.py record`·`check`(「검토 회차 면제」 참고)
 - 찾는 위치는 `HOME`만 정한다. 시험은 가짜 홈에 가짜 `installed_plugins.json`과 스텁 엔진을 둔다. 시험 전용 인자는 없다.
 - 자체 규칙을 담지 않으므로 옛 사본도 설치된 엔진을 실행한다. 놓인 사본이 묶음보다 옛것이면 doctor의 `baseline-drift` 줄이 경고한다.
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0~3 | 엔진 스크립트의 종료 코드 그대로 |
+| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5~7은 면제 명령만 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음. stderr 1줄이 어느 경우인지 적는다 |
+
+### 검토 회차 면제
+검토 대상 하나는 `review-rounds`가 정한 회차까지만 돈다. 사용자가 한 회차를 더 허용하면 그 승인을 게이트가 읽는 기록 한 행으로 남긴다. 게이트는 그 행이 정확히 맞을 때만 그 한 회차를 면제한다. 질문과 기록은 `/devenv:cycle`의 「Review rounds past the cap」 절이 한다.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py exempt-record <dir> --key <key> --round <N> --quote "<사용자 답>" --session <session id> [--verify-transcript]
+<python> ~/.claude/scripts/devenv_engine.py exempt-check <dir> --key <key> --round <N> [--verify-transcript]
+```
+
+- 파일은 `<improve_root>/state/review-exemptions.tsv`다.
+- `improve_root`는 `paths`의 엄격 모드로 main worktree에서 읽는다. 그래서 연결된 worktree에서도 같은 파일을 읽고 쓴다.
+- `#` 머리 줄 뒤에 면제 하나가 한 행이다. 칸은 탭으로 나눈다.
+  - key
+  - round
+  - 사용자 답(JSON 문자열)
+  - session id
+  - UTC 시각
+- JSON 문자열이라 탭과 줄바꿈이 든 답도 한 행에 들어간다. 예:
+
+```
+plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	2026-11-11T05:30:00Z
+```
+
+- key는 검토 대상 이름이다. 영문자·숫자·`._:/@+-`로 200자까지 쓴다.
+- round는 그 행이 면제하는 회차 번호다. 1 이상이고 앞에 0을 붙이지 않는다.
+- `exempt-record`는 세 경우를 거부한다.
+  - 같은 key·round 행이 이미 있음
+  - 빈 답
+  - 1000자를 넘는 답
+- `exempt-check`는 key와 round가 같은 행이 **정확히 1개**일 때만 그 회차를 면제한다. 다른 회차나 다른 key의 행은 아무것도 면제하지 않는다.
+- 읽지 못하는 줄이 하나라도 있으면 파일 전체가 오류다. 물은 key·round의 행이 2개 이상이어도 오류다.
+- `--verify-transcript`는 세션 전사(`~/.claude/projects/*/<session id>.jsonl`)의 사용자 메시지에서 답을 찾는다.
+  - 찾는 곳은 입력한 메시지, 대기열 메시지, 질문 창 답이다. 모델이 쓴 글은 세지 않는다.
+  - 연속 공백은 공백 하나로 본다.
+  - `exempt-record`는 답을 찾을 때만 쓴다. `exempt-check`는 그 행의 세션을 읽는다.
+  - 게이트에서 필수로 할지는 호출자가 정한다.
+- `--home <dir>`는 사용자 층과 전사를 찾을 홈 폴더를 바꾼다. 시험용이다.
+
+| 종료 코드 | `exempt-record` | `exempt-check` |
+|---|---|---|
+| 0 | 썼다 | 이 회차를 면제하는 행이 정확히 1개다. `--verify-transcript`면 답도 찾았다 |
+| 1 | 같은 key·round 행이 이미 있다 | 면제 없음: 이 key·round의 행이 없다 |
+| 2 | 사용법 오류: 인자 누락·모르는 인자, 잘못된 key·round·답·session id, 없는 폴더 | 같다 |
+| 3 | 설정 오류: 경로를 해석하지 못하거나 git 밖이다 | 같다 |
+| 5 | 파일을 읽지 못하거나 읽지 못하는 줄이 있다 | 같다. 이 key·round의 행이 2개 이상일 때도 5다 |
+| 6 | `--verify-transcript`: 사용자 메시지에 답이 없다. 아무것도 쓰지 않는다 | 같다. 그 행의 답을 찾는다 |
+| 7 | `--verify-transcript`: 확인하지 못했다. 전사가 없거나 읽지 못하거나 너무 크거나 사용자 기록이 없다. 아무것도 쓰지 않는다 | 같다 |
+
+0이 아니면 stderr에 `review_exempt: <사유>` 1줄을 낸다. 4는 쓰지 않는다. 고정 진입 스크립트가 「엔진을 찾지 못함」에 쓰기 때문이다.
+
+- 한계: 이 파일은 모델이 쓸 수 있는 폴더에 있다. 모델이 행을 직접 써서 스스로 면제하는 경로는 엔진이 완전히 막을 수 없다. `--verify-transcript`는 사용자가 실제로 입력하거나 고른 답으로 이 경로를 좁힌다. 다만 전사도 모델이 쓸 수 있는 파일이다.
 
 ## 개발자 모드와 실행 기록
 개발자 모드는 기본으로 꺼져 있다. 꺼져 있는 동안 devenv는 기본 경로에 실행 기록을 쓰지 않고 이벤트도 쓰지 않는다. `/devenv:doctor dev on`으로 켜고 `/devenv:doctor dev off`로 끈다. 상태는 `/devenv:doctor dev status`로 읽고, `~/.claude/state/devenv-dev.json`에 둔다.
@@ -834,6 +887,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - `context N%` 알림은 사용자에게 보인다. 모델이 보는지는 재지 않았다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - 모델은 `~/.claude/devenv.local.md`를 쓸 수 있다. 그래서 거기 적은 `off: true`는 막히지 않는 스위치다. doctor가 이를 보여 준다.
+- 검토 회차 면제 행은 모델이 직접 쓸 수 있다. `--verify-transcript`는 사용자 메시지에 있는 답으로 이 경로를 좁힌다(「검토 회차 면제」 참고).
 
 ## 라이선스
 MIT다. [LICENSE](LICENSE)를 본다.
