@@ -955,7 +955,7 @@ def drift(home: Path, bundle_dir: Path) -> tuple:
         return "WARN", f"baseline {said} (plugin={bundle.version}); review it with /devenv:setup"
     head = (f"applied={state.get('version')} plugin={bundle.version} conflicts={plan.conflicts} "
             f"writes={plan.writes} chosen={len(plan.selection)} new-items={len(plan.unseen)}")
-    if state.get("version") != bundle.version or plan.conflicts or plan.unseen:
+    if state.get("version") != bundle.version or plan.conflicts or plan.unseen or plan.writes:
         return "WARN", f"{head}; review it with /devenv:setup"
     return "PASS", head
 

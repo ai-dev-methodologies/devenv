@@ -673,6 +673,25 @@ doctor 줄 두 개가 결과를 검사한다.
 - `work-paths`는 잘못된 키 이름과 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다.
 - `project-hook-scripts`는 프로젝트 `.claude/settings.json`·`.claude/settings.local.json` 훅 명령의 스크립트 경로가 없으면 경고한다. 폴더를 옮긴 훅은 메시지 없이 멈추고, 이 줄이 그것을 드러낸다.
 
+### 고정 진입 스크립트
+프로젝트 훅에는 `${CLAUDE_PLUGIN_ROOT}`가 없고, 세션이 플러그인을 로드하지 않았을 수도 있다. 그래서 기본 묶음이 고정 경로에 스크립트 하나를 놓고, 프로젝트 훅과 게이트 도구는 그 경로만 부른다.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py <command> [arguments...]
+```
+
+- `~/.claude/plugins/installed_plugins.json`에서 엔진을 찾는다. `devenv@…` 항목이 하나면 그것을, 여럿이면 user 범위 항목 하나를 쓴다. 플러그인 캐시 폴더는 훑지 않는다.
+- 같은 파이썬으로 엔진 스크립트를 실행하고 표준 입력·표준 출력·표준 오류·종료 코드를 그대로 넘긴다.
+- 명령은 닫힌 목록이다. 지금은 `paths`(`rules_layer.py paths`)뿐이고, 다른 명령은 exit 2다.
+- 찾는 위치는 `HOME`만 정한다. 시험은 가짜 홈에 가짜 `installed_plugins.json`과 스텁 엔진을 둔다. 시험 전용 인자는 없다.
+- 자체 규칙을 담지 않으므로 옛 사본도 설치된 엔진을 실행한다. 놓인 사본이 묶음보다 옛것이면 doctor의 `baseline-drift` 줄이 경고한다.
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0~3 | 엔진 스크립트의 종료 코드 그대로 |
+| 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
+| 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음. stderr 1줄이 어느 경우인지 적는다 |
+
 ## 개발자 모드와 실행 기록
 개발자 모드는 기본으로 꺼져 있다. 꺼져 있는 동안 devenv는 기본 경로에 실행 기록을 쓰지 않고 이벤트도 쓰지 않는다. `/devenv:doctor dev on`으로 켜고 `/devenv:doctor dev off`로 끈다. 상태는 `/devenv:doctor dev status`로 읽고, `~/.claude/state/devenv-dev.json`에 둔다.
 

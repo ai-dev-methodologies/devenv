@@ -1,0 +1,114 @@
+"""Tests for the fixed entry script the baseline places at ~/.claude/scripts/devenv_engine.py.
+
+Every run uses a fake home with a fake installed_plugins.json that points at a stub engine, so no test depends
+on what is installed on this machine. The entry script reads only HOME; it has no test-only argument.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ENTRY = ROOT / "baseline" / "files" / "scripts" / "devenv_engine.py"
+STUB = '''import json, os, sys
+args = sys.argv[1:]
+print(json.dumps({"script": os.path.basename(__file__), "args": args, "exe": os.path.realpath(sys.executable)}))
+print("stub stderr", file=sys.stderr)
+code = int(args[args.index("--exit") + 1]) if "--exit" in args else 0
+sys.exit(code)
+'''
+
+
+class EntryCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "home"
+        (self.home / ".claude" / "plugins").mkdir(parents=True)
+        self.engine = self.tmp / "engine"
+        (self.engine / "scripts").mkdir(parents=True)
+        for name in ("rules_layer.py", "review_exempt.py"):
+            (self.engine / "scripts" / name).write_text(STUB, encoding="utf-8")
+        self.record({"devenv@devenv": [{"scope": "user", "installPath": str(self.engine), "version": "x"}]})
+
+    def record(self, plugins, raw=None):
+        path = self.home / ".claude" / "plugins" / "installed_plugins.json"
+        path.write_text(raw if raw is not None else json.dumps({"version": 2, "plugins": plugins}), encoding="utf-8")
+        return path
+
+    def run_entry(self, *args):
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        return subprocess.run([sys.executable, str(ENTRY), *args], capture_output=True, text=True, encoding="utf-8",
+                              env=env, cwd=str(self.tmp), timeout=60)
+
+
+class DelegationTests(EntryCase):
+    def test_paths_runs_the_engine_resolver_with_the_same_python(self):
+        proc = self.run_entry("paths", "/some dir", "--key", "a b", "--note", "it's \"quoted\"")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual("rules_layer.py", out["script"])
+        self.assertEqual(["paths", "/some dir", "--key", "a b", "--note", "it's \"quoted\""], out["args"])
+        self.assertEqual(os.path.realpath(sys.executable), out["exe"])
+        self.assertEqual("stub stderr\n", proc.stderr)
+
+    def test_exit_code_and_streams_pass_through(self):
+        for code in (0, 1, 2, 3):
+            with self.subTest(code=code):
+                proc = self.run_entry("paths", ".", "--exit", str(code))
+                self.assertEqual(code, proc.returncode)
+                self.assertTrue(proc.stdout.startswith("{"))
+
+    def test_commands_outside_the_list_are_refused(self):
+        for args in (("doctor.py",), ("../../x",), ("init-project", "."), ()):
+            with self.subTest(args):
+                proc = self.run_entry(*args)
+                self.assertEqual(2, proc.returncode)
+                self.assertEqual("", proc.stdout)
+                self.assertTrue(proc.stderr.startswith("devenv_engine: "), proc.stderr)
+
+
+class NotFoundTests(EntryCase):
+    def assert_not_found(self, reason):
+        proc = self.run_entry("paths", ".")
+        self.assertEqual((4, ""), (proc.returncode, proc.stdout))
+        self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+        self.assertIn(reason, proc.stderr)
+
+    def test_no_install_record(self):
+        (self.home / ".claude" / "plugins" / "installed_plugins.json").unlink()
+        self.assert_not_found("no install record")
+
+    def test_broken_install_record(self):
+        self.record(None, raw="{not json")
+        self.assert_not_found("install record unreadable")
+        self.record(None, raw='{"plugins": []}')
+        self.assert_not_found("install record unreadable")
+
+    def test_no_entry(self):
+        self.record({"other@x": [{"scope": "user", "installPath": str(self.engine)}]})
+        self.assert_not_found("no devenv entry")
+
+    def test_more_than_one_entry(self):
+        other = {"scope": "user", "installPath": str(self.tmp / "other")}
+        self.record({"devenv@devenv": [{"scope": "user", "installPath": str(self.engine)}, other]})
+        self.assert_not_found("2 devenv entries")
+
+    def test_one_user_entry_among_project_entries_is_chosen(self):
+        project = {"scope": "project", "projectPath": "/p", "installPath": str(self.tmp / "other")}
+        self.record({"devenv@devenv": [project, {"scope": "user", "installPath": str(self.engine)}]})
+        self.assertEqual(0, self.run_entry("paths", ".").returncode)
+
+    def test_script_missing_at_the_install_path(self):
+        (self.engine / "scripts" / "rules_layer.py").unlink()
+        self.assert_not_found("engine script missing")
+        self.record({"devenv@devenv": [{"scope": "user"}]})
+        self.assert_not_found("engine script missing")
+
+
+if __name__ == "__main__":
+    unittest.main()

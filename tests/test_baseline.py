@@ -964,6 +964,15 @@ class DoctorTests(Fixture):
         self.assertIn(f"applied={Fixture.version}", evidence)
         self.assertIn("plugin=2030.01.02-1", evidence)
 
+    def test_a_placed_file_older_than_the_bundle_warns_at_the_same_version(self):
+        self.one_file(b"v1\n", target="scripts/devenv_engine.py")
+        self.ok("--apply")
+        self.assertEqual("PASS", self.check()[0])
+        self.one_file(b"v2\n", target="scripts/devenv_engine.py")
+        status, evidence = self.check()
+        self.assertEqual("WARN", status)
+        self.assertIn("writes=1", evidence)
+
     def test_conflicts_are_counted(self):
         self.one_file(b"v1\n")
         self.ok("--apply")
@@ -1067,7 +1076,9 @@ REF_STEP = re.compile(r"`/([a-z-]+)` Step (\d+)(?:[·–-](\d+))?")
 REF_SECTION = re.compile(r'section "([^"]+)"')
 REF_FILE = re.compile(r"(?<![\w./-])([a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:md|py))\b")
 REF_LAYER_ID = re.compile(r"`([a-z-]+)` in the rules layer|^## ([a-z-]+)\s*$", re.M)
-ENGINE_OWNED = {"devenv.local.md", "CLAUDE.md", "state/devenv-baseline.json", "backups/devenv-baseline/"}
+# Files Claude Code or the engine owns, which bundle text may name (the entry script reads the install record).
+ENGINE_OWNED = {"devenv.local.md", "CLAUDE.md", "state/devenv-baseline.json", "backups/devenv-baseline/",
+                "plugins/installed_plugins.json"}
 
 
 def shipped_texts(folder):
@@ -1145,7 +1156,7 @@ class ShippedBundleTests(unittest.TestCase):
     def test_shipped_bundle_parses_with_the_plugin_version(self):
         self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"],
                          self.bundle.version)
-        self.assertEqual(17, len(self.bundle.files))
+        self.assertEqual(18, len(self.bundle.files))
 
     def test_every_source_exists_and_targets_stay_in_the_allowed_places(self):
         for src, target in self.bundle.files:
@@ -1326,12 +1337,12 @@ class ShippedApplyTests(unittest.TestCase):
 
     def test_empty_home_gets_all_files_and_no_claude_md(self):
         m, _ = self.sync("--apply")
-        self.assertEqual(("17", "17", "none"), (m["new"], m["writes"], m["block"]))
+        self.assertEqual(("18", "18", "none"), (m["new"], m["writes"], m["block"]))
         for src, target in self.files:
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
         self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "16", "1", "0"), (m["new"], m["same"], m["kuf"], m["writes"]))
+        self.assertEqual(("0", "17", "1", "0"), (m["new"], m["same"], m["kuf"], m["writes"]))
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -1342,7 +1353,7 @@ class ShippedApplyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
         m, out = self.sync("--apply")
-        self.assertEqual(("0", "16", "1", "0"), (m["new"], m["cu"], m["kuf"], m["writes"]))
+        self.assertEqual(("0", "17", "1", "0"), (m["new"], m["cu"], m["kuf"], m["writes"]))
         self.assertIn("kept-user-file devenv.local.md", out)
         for _, target in self.files:
             if target != "devenv.local.md":

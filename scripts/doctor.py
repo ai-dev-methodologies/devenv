@@ -34,7 +34,8 @@ Checks:
            priority (the `## priority` section that applies, its layer and classes; WARN for dropped lines or
            a section over 2000 characters), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
            the baseline is not set up, was declined, was applied for another plugin version, has open
-           conflicts, or has block items added since the last choice; FAIL when the sync would refuse, an
+           conflicts, has block items added since the last choice, or has writes pending (a placed file older than
+           the bundle at the same version); FAIL when the sync would refuse, an
            unusable CLAUDE.md for one), work-paths (`## paths` resolved through the layers; WARN for a bad
            value, and when the improve_root folder exists but git does not ignore it), project-hook-scripts
            (script paths in the hook commands of the project's .claude/settings*.json exist; a path behind a

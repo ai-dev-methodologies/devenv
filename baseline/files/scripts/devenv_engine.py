@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Fixed entry to the devenv engine for project hooks and gate tools.
+
+  <python> ~/.claude/scripts/devenv_engine.py <command> [arguments...]
+
+The baseline places this file at a fixed path, so a project hook line or a gate tool knows one path even in a
+session that has not loaded the plugin (project hooks get no ${CLAUDE_PLUGIN_ROOT}). It finds the installed
+devenv engine in ~/.claude/plugins/installed_plugins.json, runs the engine script for the command with the same
+Python that runs this file, and passes stdin, stdout, stderr and the exit code through unchanged. It holds no
+resolution rule of its own; the engine does.
+
+Commands (a closed list; no other script can be run through it):
+  paths          scripts/rules_layer.py paths ...
+
+Finding the engine: the entries under `devenv@<marketplace>` keys. One entry is used; with several, the one
+user-scope entry is used; anything else is ambiguous. The cache folders are never scanned.
+
+Exit codes: the engine script's own (0, 1, 2, 3), or
+  2  a command outside the list, or no command
+  4  the engine was not found: no install record, an install record that cannot be read, no devenv entry,
+     more than one devenv entry, or no engine script at the entry's installPath. One stderr line says which.
+Only HOME decides where it looks; there is no test argument and no environment variable for it.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+COMMANDS = {"paths": ("rules_layer.py", ["paths"])}
+EXIT_USAGE, EXIT_NO_ENGINE = 2, 4
+
+
+class NotFound(Exception):
+    pass
+
+
+def install_path() -> Path:
+    record = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
+    if not record.is_file():
+        raise NotFound(f"no install record: {record}")
+    try:
+        with open(record, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        plugins = data["plugins"]
+        entries = [e for key, value in plugins.items() if key.startswith("devenv@") for e in value]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise NotFound(f"install record unreadable: {record} ({type(exc).__name__})")
+    entries = [e for e in entries if isinstance(e, dict)]
+    if not entries:
+        raise NotFound(f"no devenv entry in {record}")
+    if len(entries) > 1:
+        users = [e for e in entries if e.get("scope") == "user"]
+        if len(users) != 1:
+            raise NotFound(f"{len(entries)} devenv entries in {record}; cannot choose one")
+        entries = users
+    path = entries[0].get("installPath")
+    if not isinstance(path, str) or not path:
+        raise NotFound(f"engine script missing: the devenv entry in {record} has no installPath")
+    return Path(path)
+
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] not in COMMANDS:
+        print(f"devenv_engine: usage: devenv_engine.py <{'|'.join(COMMANDS)}> [arguments...]", file=sys.stderr)
+        return EXIT_USAGE
+    script, lead = COMMANDS[args[0]]
+    try:
+        target = install_path() / "scripts" / script
+        if not target.is_file():
+            raise NotFound(f"engine script missing: {target}")
+    except NotFound as exc:
+        print(f"devenv_engine: engine not found: {exc}", file=sys.stderr)
+        return EXIT_NO_ENGINE
+    return subprocess.run([sys.executable, str(target), *lead, *args[1:]]).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

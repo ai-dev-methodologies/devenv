@@ -623,6 +623,24 @@ Two doctor lines check the result:
 - `work-paths` warns about a bad key name or value, and about an `improve_root` folder that exists while git does not ignore it.
 - `project-hook-scripts` warns when a script path in a hook command of the project's `.claude/settings.json` or `.claude/settings.local.json` does not exist. A hook whose folder moved stops without a message, and this line shows it.
 
+### Fixed Entry Script
+A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loaded the plugin. The baseline therefore places one script at a fixed path, and project hooks and gate tools call only that path:
+
+```
+<python> ~/.claude/scripts/devenv_engine.py <command> [arguments...]
+```
+
+- It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
+- The commands are a closed list: `paths` (`rules_layer.py paths`) for now. Any other command exits 2.
+- Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
+- It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
+
+| Exit | Meaning |
+|---|---|
+| 0 to 3 | The engine script's own exit code |
+| 2 | Also: a command outside the list, or no command |
+| 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
+
 ## Developer Mode and the Run Log
 Developer mode is off by default. While it is off, devenv writes no run log line to the default path and no event line. Turn it on with `/devenv:doctor dev on`, off with `/devenv:doctor dev off`, and read it with `/devenv:doctor dev status`. The state is kept in `~/.claude/state/devenv-dev.json`.
 

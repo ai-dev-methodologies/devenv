@@ -73,6 +73,10 @@ same value that every run writes to the run log as `version`.
   `--require` needs each listed key set by a layer; `--json` gives everything in one call; `--relative` prints
   root-relative values; `--main-worktree` also takes the main worktree's project file; outside git the
   `toplevel:` line says so.
+- The baseline places `~/.claude/scripts/devenv_engine.py`, a fixed entry for project hooks and gate tools: it
+  finds the engine in `installed_plugins.json`, runs a command from a closed list with the same Python, and
+  exits 4 when the engine is not found. `baseline-drift` now also warns about placed files older than the bundle
+  at the same version.
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.
