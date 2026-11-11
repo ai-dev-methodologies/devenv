@@ -7,6 +7,9 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- The review and adjudication tier definitions: when the order names a verdict or report file, the whole verdict
+  (line 1, line 2, the verdict line for the judge, every finding with its evidence, then every section the order
+  asks for) goes into that file with Bash, and the return holds only those first lines and the path.
 - `/devenv:setup` installs what the engine relies on without a question (the three link commands,
   `rules/context-stop-handoff.md`, the fixed entry script, and `devenv.local.md` when missing) and asks four
   choices first, each with a recommendation and its reason: the delegation group (the seven tier agent

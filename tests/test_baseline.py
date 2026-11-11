@@ -1508,6 +1508,21 @@ class ShippedBundleTests(unittest.TestCase):
         for needle in ("UNVERIFIED", "secret", "Read only"):
             self.assertIn(needle, bodies["explorer" + "-low"], needle)
 
+    def test_review_definitions_write_the_whole_verdict_to_the_named_file(self):
+        bodies = {name: " ".join(body.split()) for name, _, body in self.agent_bodies()}
+        for name in ("reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max"):
+            ret = bodies[name].split("## Return", 1)[1].split("## Worker rules", 1)[0]
+            with self.subTest(agent=name):
+                for needle in ("If the order names a verdict or report file path, write the whole verdict to that one "
+                               "file with Bash (Write and Edit are not available)",
+                               "every section the order asks for, after the findings, none left out",
+                               "Then return only line 1, line 2",
+                               "and the path", "Create or modify no other file.",
+                               "If the order names no path, write no file"):
+                    self.assertIn(needle, ret)
+                self.assertNotIn("summary of at most 20 lines", ret)
+        self.assertIn("line 2, the verdict line and the path", bodies["judge" + "-max"])
+
     def test_background_rule_says_one_thing(self):
         for name, _, body in self.agent_bodies():
             with self.subTest(agent=name):
