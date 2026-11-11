@@ -127,7 +127,7 @@ Run round <N+1> once more?
    Exit 0 means recorded. Exit 6 (the answer is not a dialog answer to a question that names the key) or 7 (the
    transcript could not be read) wrote nothing: say so and stop at the cap. Never write the record any other way.
 3. Before round <N+1>, a gate (or the main session) runs
-   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py check <toplevel> --key <key> --round <N+1> --py ${user_config.python}`.
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py check <toplevel> --key <key> --round <N+1> --require-key-in-question --py ${user_config.python}`.
    Only exit 0 runs the round. One record exempts one round: a further round needs a new question and a new
    record.
 

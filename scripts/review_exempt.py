@@ -9,31 +9,39 @@ The ledger is `<improve_root>/state/review-exemptions.tsv`, with improve_root fr
 strict mode and from the main worktree, so a linked worktree reads and writes the same file. One row per
 exemption, tab-separated, after a `#` header line:
 
-  <key> TAB <round> TAB <quote as a JSON string> TAB <session id> TAB <UTC time YYYY-MM-DDTHH:MM:SSZ>
+  <key> TAB <round> TAB <quote as a JSON string> TAB <session id> TAB <UTC time YYYY-MM-DDTHH:MM:SSZ> TAB <evidence>
 
 The key names the review target (letters, digits and `._:/@+-`, at most 200 characters), the round is the round
 number the row exempts (1 or more, no leading zero), and the quote is the user's answer: JSON keeps tabs and line
-breaks inside the one row. `record` refuses a second row for the same key and round, an empty quote and a quote
+breaks inside the one row. The evidence is the `uuid` of the transcript record the transcript check matched
+(`line<N>` when the record has none), or `-` when the row was written without a transcript check. `record` refuses a second row for the same key and round, an empty quote and a quote
 over 1000 characters. `check` exempts the round only when exactly one row has that key and that round: one row
 exempts one round. Any line that does not parse makes the whole file an error (fail-closed), and so do two or
 more rows for the asked key and round.
 
 `--verify-transcript` looks for the quote among the user's own messages in the session transcript
 (~/.claude/projects/*/<session>.jsonl, found as check_handoff.py finds it): a typed message, a queued message, or
-an answer to a question dialog. Whitespace runs count as one space. The model's own text and meta records do not
-count. With `record`, nothing is written unless the quote is found; with `check`, the row's session is read.
+an answer to a question dialog. The quote must equal the whole message or the whole answer (runs of whitespace
+count as one space); a part of one does not count, so the caller passes the accepting answer it offered and the
+engine never reads the meaning of an answer. The model's own text and meta records do not count. One record backs
+one row: a record that is already another row's evidence is not used again. With `record`, nothing is written
+unless the quote is found; with `check`, the row's session is read and the match must be the row's evidence.
 `--require-key-in-question` (it reads the transcript by itself) narrows that to an answer in a question dialog
-whose question text holds the key: in the transcript the answer record carries toolUseResult.answers as
-{question text: answer}.
+whose question text holds the key as a whole word (`t-1` is not found in `t-12`) and `round <N>`: in the
+transcript the answer record carries toolUseResult.answers as {question text: answer}.
+`--home` replaces the home folder for the user rules layer only; it is refused together with a transcript check,
+so a transcript is only ever read from the real home.
 
 Exit codes (one `review_exempt: <reason>` line on stderr for every code but 0):
   0  record: written · check: exactly one row exempts this round (and its quote was found when asked)
   1  record: a row for this key and round already exists · check: no row for this key and round
-  2  usage: a missing or unknown argument, a bad key, round, quote or session id, a folder that does not exist
+  2  usage: a missing or unknown argument, a bad key, round, quote or session id, a folder that does not exist,
+     --home together with a transcript check
   3  configuration: the paths do not resolve (rules_layer.py paths --strict --main-worktree), or not in git
   5  ledger file: unreadable, a line that does not parse, or (check) two or more rows for this key and round
-  6  --verify-transcript: the quote is not among the user's messages of that session (with
-     --require-key-in-question: not in a dialog answer whose question names the key)
+  6  --verify-transcript: no whole user message or answer of that session equals the quote (with
+     --require-key-in-question: no whole answer to a question naming the key and the round), every match already
+     backs another row, or (check) the match is not the row's evidence
   7  --verify-transcript: could not check: no transcript, unreadable, too large, or no user record in it
 Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
 """
@@ -53,6 +61,8 @@ HEADER = "# devenv review exemptions: key, round, quote (JSON string), session i
 KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 ROUND_RE = re.compile(r"[1-9][0-9]{0,5}")
 UTC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+EVIDENCE_RE = re.compile(r"-|[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
+KEY_EDGE = r"A-Za-z0-9_\-"  # a key must not touch a letter, digit, `_` or `-`; punctuation after it is a boundary
 QUOTE_MAX = 1000
 OK, NO_ROW, USAGE, CONFIG, FILE_ERROR, NOT_FOUND, UNREADABLE = 0, 1, 2, 3, 5, 6, 7
 
@@ -91,6 +101,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
         p.add_argument("--require-key-in-question", action="store_true")
         p.add_argument("--home", default=None)
     args = parser.parse_args(argv)
+    if args.command and args.home and (args.verify_transcript or args.require_key_in_question):
+        raise Stop(USAGE, "--home cannot go with a transcript check: a transcript is read from the real home only")
     if args.command is None:
         raise Stop(USAGE, "usage: review_exempt.py <record|check> <dir> --key K --round N ...")
     if not KEY_RE.fullmatch(args.key):
@@ -119,7 +131,7 @@ def ledger_path(folder: Path, home: Path | None) -> Path:
 
 
 def read_rows(path: Path) -> list[tuple]:
-    """[(key, round, quote, session, utc)]; [] when the file is missing. Raises Stop(FILE_ERROR)."""
+    """[(key, round, quote, session, utc, evidence)]; [] when the file is missing. Raises Stop(FILE_ERROR)."""
     try:
         with open(path, "r", encoding="utf-8", newline="") as fh:
             text = fh.read()
@@ -135,27 +147,25 @@ def read_rows(path: Path) -> list[tuple]:
             continue
         cells = line.split("\t")
         try:
-            quote = json.loads(cells[2]) if len(cells) == 5 else None
+            quote = json.loads(cells[2]) if len(cells) == 6 else None
         except ValueError:
             quote = None
-        if (len(cells) != 5 or not KEY_RE.fullmatch(cells[0]) or not ROUND_RE.fullmatch(cells[1])
+        if (len(cells) != 6 or not KEY_RE.fullmatch(cells[0]) or not ROUND_RE.fullmatch(cells[1])
                 or not isinstance(quote, str) or not quote.strip() or not session_re.fullmatch(cells[3])
-                or not UTC_RE.fullmatch(cells[4])):
+                or not UTC_RE.fullmatch(cells[4]) or not EVIDENCE_RE.fullmatch(cells[5])):
             raise Stop(FILE_ERROR, f"ledger line {n} does not parse: {path} (expected key, round, JSON quote, "
-                                   f"session id and UTC time, tab-separated)")
-        rows.append((cells[0], cells[1], quote, cells[3], cells[4]))
+                                   f"session id, UTC time and evidence, tab-separated)")
+        rows.append((cells[0], cells[1], quote, cells[3], cells[4], cells[5]))
     return rows
 
 
-def find_transcript(ch, session: str, home: Path | None) -> Path | None:
-    """check_handoff.find_transcript (the newest ~/.claude/projects/*/<id>.jsonl) under `home` when it is given."""
-    if home is None:
-        return ch.find_transcript(session)
-    try:
-        found = sorted((home / ".claude" / "projects").glob(f"*/{session}.jsonl"))
-    except OSError:
-        return None
-    return max(found, key=lambda p: p.stat().st_mtime if p.exists() else 0.0, default=None)
+def names_key(question: str, key: str) -> bool:
+    """True when the key stands in the question as a whole word: no key character right before or after it."""
+    return re.search(rf"(?<![{KEY_EDGE}]){re.escape(key)}(?![{KEY_EDGE}])", question) is not None
+
+
+def names_round(question: str, rnd: str) -> bool:
+    return re.search(rf"(?i)\bround\s+{rnd}(?!\d)", question) is not None
 
 
 def dialog_answers(rec: dict) -> list:
@@ -171,21 +181,22 @@ def dialog_answers(rec: dict) -> list:
     return pairs
 
 
-def quote_in_transcript(quote: str, session: str, home: Path | None, key: str | None = None) -> None:
-    """Returns when the quote is among the user's messages of the session; with `key`, only an answer to a question
-    dialog whose question text holds the key counts. Raises Stop(NOT_FOUND | UNREADABLE)."""
+def transcript_matches(quote: str, session: str, key: str | None = None, rnd: str | None = None) -> list:
+    """The evidence ids of the user's records in the session's transcript whose whole text (or whole dialog answer)
+    equals the quote; with `key`, only whole answers to a question naming the key and `round <rnd>`. Raises
+    Stop(UNREADABLE) when the transcript cannot be judged."""
     ch = load_sibling("check_handoff")
-    path = find_transcript(ch, session, home)
+    path = ch.find_transcript(session)
     if path is None:
         raise Stop(UNREADABLE, f"could not check the transcript: none found for session {session}")
     wanted = ch.normalize(quote)
-    user_records = False
+    user_records, found = False, []
     try:
         if path.stat().st_size > ch.TRANSCRIPT_MAX_BYTES:
             raise Stop(UNREADABLE, f"could not check the transcript: too large: {path}")
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if not any(key in line for key in ch.TRANSCRIPT_KEYS):
+            for n, line in enumerate(fh, 1):
+                if not any(k in line for k in ch.TRANSCRIPT_KEYS):
                     continue
                 try:
                     rec = json.loads(line)
@@ -198,49 +209,96 @@ def quote_in_transcript(quote: str, session: str, home: Path | None, key: str | 
                                                                                   or bool(pairs)))
                 if ch.classify_record(rec) != "message":
                     continue
-                if key is None and wanted in ch.normalize(ch.record_text(rec)):
-                    return
-                if key is not None and any(key in q and wanted in ch.normalize(a) for q, a in pairs):
-                    return
+                if key is None:
+                    texts = [ch.record_text(rec)] + [a for _, a in pairs]
+                    hit = any(ch.normalize(t) == wanted for t in texts)
+                else:
+                    hit = any(names_key(q, key) and names_round(q, rnd) and ch.normalize(a) == wanted
+                              for q, a in pairs)
+                if hit:
+                    uuid = rec.get("uuid")
+                    found.append(uuid if isinstance(uuid, str) and EVIDENCE_RE.fullmatch(uuid) and uuid != "-"
+                                 else f"line{n}")
     except OSError as exc:
         raise Stop(UNREADABLE, f"could not check the transcript: unreadable: {path} ({type(exc).__name__})")
     if not user_records:
         raise Stop(UNREADABLE, f"could not check the transcript: no user record in {path}")
-    if key is not None:
-        raise Stop(NOT_FOUND, f"quote not found in a question dialog answer whose question names {key} "
-                              f"(session {session})")
-    raise Stop(NOT_FOUND, f"quote not found among the user's messages of session {session}")
+    return found
+
+
+def not_found(key, rnd, session, strict, used=False) -> Stop:
+    if used:
+        return Stop(NOT_FOUND, f"the matching answer already backs another row; one answer backs one row "
+                               f"(session {session})")
+    if strict:
+        return Stop(NOT_FOUND, f"no whole answer to a question dialog that names {key} and round {rnd} equals the "
+                               f"quote (session {session})")
+    return Stop(NOT_FOUND, f"quote not found as a whole user message or answer of session {session}")
 
 
 def record(args, path: Path, home: Path | None) -> str:
-    if args.verify_transcript or args.require_key_in_question:
-        quote_in_transcript(args.quote, args.session, home, args.key if args.require_key_in_question else None)
+    def duplicate(rows):
+        if any(r[0] == args.key and r[1] == args.round for r in rows):
+            raise Stop(NO_ROW, f"a row for {args.key} round {args.round} already exists in {path}")
+
+    def used(rows):
+        return {r[5] for r in rows if r[5] != "-"}
+
+    rows = read_rows(path)
+    duplicate(rows)
+    evidence, strict = "-", args.require_key_in_question
+    if args.verify_transcript or strict:  # judged before the file is touched: a refusal writes nothing
+        matches = transcript_matches(args.quote, args.session, args.key if strict else None, args.round)
+        free = [m for m in matches if m not in used(rows)]
+        if not free:
+            raise not_found(args.key, args.round, args.session, strict, used=bool(matches))
+        evidence = free[0]
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+    with open(path, "a+", encoding="utf-8", newline="\n") as fh:
         try:
             import fcntl
             fcntl.flock(fh, fcntl.LOCK_EX)  # two records at once: the second sees the first row
         except ImportError:  # no lock on Windows (not supported by devenv)
             pass
         rows = read_rows(path)
-        if any(r[0] == args.key and r[1] == args.round for r in rows):
-            raise Stop(NO_ROW, f"a row for {args.key} round {args.round} already exists in {path}")
+        duplicate(rows)
+        if evidence in used(rows):
+            raise not_found(args.key, args.round, args.session, strict, used=True)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         quote = json.dumps(args.quote, ensure_ascii=False)
-        fh.write(("" if fh.tell() else HEADER) + "\t".join((args.key, args.round, quote, args.session, stamp)) + "\n")
+        fh.seek(0, 2)
+        size = fh.tell()
+        lead = HEADER if not size else ""
+        if size:
+            fh.seek(size - 1)
+            lead = "" if fh.read(1) == "\n" else "\n"  # a file that lost its final line break keeps its last row
+            fh.seek(0, 2)
+        fh.write(lead + "\t".join((args.key, args.round, quote, args.session, stamp, evidence)) + "\n")
     return f"recorded: {args.key} round {args.round} in {path}"
 
 
 def check(args, path: Path, home: Path | None) -> str:
-    rows = [r for r in read_rows(path) if r[0] == args.key and r[1] == args.round]
+    every = read_rows(path)
+    rows = [r for r in every if r[0] == args.key and r[1] == args.round]
     if not rows:
         raise Stop(NO_ROW, f"no exemption: no row for {args.key} round {args.round} in {path}")
     if len(rows) > 1:
         raise Stop(FILE_ERROR, f"{len(rows)} rows for {args.key} round {args.round} in {path}; one row exempts "
                                f"one round, so none is used")
+    row = rows[0]
     if args.verify_transcript or args.require_key_in_question:
-        quote_in_transcript(rows[0][2], rows[0][3], home, args.key if args.require_key_in_question else None)
-    return f"exempt: {args.key} round {args.round} (session {rows[0][3]}, {rows[0][4]})"
+        strict = args.require_key_in_question
+        matches = transcript_matches(row[2], row[3], args.key if strict else None, args.round)
+        others = {r[5] for r in every if r is not row and r[5] != "-"}
+        if row[5] != "-":
+            if row[5] in others:
+                raise not_found(args.key, args.round, row[3], strict, used=True)
+            if row[5] not in matches:
+                raise Stop(NOT_FOUND, f"the answer this row names ({row[5]}) is not a matching answer in session "
+                                      f"{row[3]}")
+        elif not [m for m in matches if m not in others]:
+            raise not_found(args.key, args.round, row[3], strict, used=bool(matches))
+    return f"exempt: {args.key} round {args.round} (session {row[3]}, {row[4]})"
 
 
 def main(argv: list[str] | None = None) -> int:

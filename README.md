@@ -717,27 +717,30 @@ A review target runs at most the rounds `review-rounds` sets. When the user appr
 ```
 
 - The file is `<improve_root>/state/review-exemptions.tsv`. `improve_root` comes from `paths` in strict mode, read from the main worktree, so a linked worktree reads and writes the same file.
-- One row per exemption, tab-separated, after a `#` header line: key, round, the user's answer as a JSON string, session id, and UTC time. JSON keeps tabs and line breaks inside the one row. Example:
+- One row per exemption, tab-separated, after a `#` header line: key, round, the user's answer as a JSON string, session id, UTC time, and evidence. JSON keeps tabs and line breaks inside the one row. The evidence is the `uuid` of the transcript record the transcript check matched, or `-` for a row written without one. Example:
 
 ```
-plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	2026-11-11T05:30:00Z
+plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	2026-11-11T05:30:00Z	11111111-2222-4333-8444-555555555555
 ```
 
 - The key names the review target: letters, digits and `._:/@+-`, at most 200 characters. The round is the round number the row exempts: 1 or more, no leading zero.
 - `exempt-record` refuses a second row for the same key and round, an empty answer, and an answer over 1000 characters.
 - `exempt-check` exempts the round only when exactly one row has that key and that round. A row for another round or another key exempts nothing. Any line that does not parse makes the whole file an error, and so do two rows for the asked key and round.
-- `--verify-transcript` looks for the answer among the user's own messages in the session transcript (`~/.claude/projects/*/<session id>.jsonl`): a typed or queued message, or an answer to a question dialog. Runs of whitespace count as one space. The model's own text does not count. `exempt-record` writes nothing unless the answer is found; `exempt-check` reads the row's session. Whether a gate requires it is the caller's choice.
-- `--require-key-in-question` reads the transcript by itself and accepts only an answer in a question dialog whose question text holds the key. A typed message no longer counts. In the transcript a dialog answer carries `toolUseResult.answers` as `{question text: answer}`.
-- `--home <dir>` replaces the home folder of the user layer and the transcripts, for tests.
+- `--verify-transcript` looks for the answer among the user's own messages in the session transcript (`~/.claude/projects/*/<session id>.jsonl`): a typed or queued message, or an answer to a question dialog. The quote must equal the whole message or the whole answer; part of one does not count. Runs of whitespace count as one space. The model's own text does not count.
+  - The engine never reads what an answer means. The caller passes, as `--quote`, the accepting answer it offered; a decline is a different answer and does not match.
+  - One transcript record backs one row: a record that already backs another row is not used again.
+  - `exempt-record` writes nothing unless the answer is found. `exempt-check` reads the row's session, and the match must be the row's evidence. Whether a gate requires the check is the caller's choice.
+- `--require-key-in-question` reads the transcript by itself and accepts only a whole answer in a question dialog whose question text holds the key as a whole word (`t-1` is not found in `t-12` or `pre-t-1`; punctuation after it is a boundary) and `round <N>`. A typed message no longer counts. In the transcript a dialog answer carries `toolUseResult.answers` as `{question text: answer}`.
+- `--home <dir>` replaces the home folder of the user layer only, for tests. It is refused together with `--verify-transcript` or `--require-key-in-question` (exit 2), so a transcript is read from the real home only.
 
 | Exit | `exempt-record` | `exempt-check` |
 |---|---|---|
 | 0 | Written | Exactly one row exempts this round, and its answer was found when `--verify-transcript` was given |
 | 1 | A row for this key and round already exists | No exemption: no row for this key and round |
-| 2 | Usage error: a missing or unknown argument, a bad key, round, answer or session id, a missing folder | The same |
+| 2 | Usage error: a missing or unknown argument, a bad key, round, answer or session id, a missing folder, `--home` with a transcript check | The same |
 | 3 | Configuration error: the paths do not resolve, or the folder is not in git | The same |
 | 5 | The file cannot be read or holds a line that does not parse | The same, or two or more rows for this key and round |
-| 6 | `--verify-transcript`: the answer is not among the user's messages (with `--require-key-in-question`: not in a dialog answer whose question names the key); nothing written | The same, for the row's answer |
+| 6 | `--verify-transcript`: no whole user message or answer equals the quote (with `--require-key-in-question`: no whole answer to a question naming the key and the round), or every match already backs another row; nothing written | The same for the row's answer, or the match is not the row's evidence |
 | 7 | `--verify-transcript`: could not check: no transcript, unreadable, too large, or no user record in it; nothing written | The same |
 
 Every exit but 0 prints one `review_exempt: <reason>` line on stderr. Exit 4 is not used, because the entry script uses it for "engine not found".
