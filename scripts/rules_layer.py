@@ -33,22 +33,24 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
     Creates <toplevel>/.claude/devenv.local.md as a sample with no live section, never over an existing
     file. When git does not ignore the file, prints the .gitignore line and a `git check-ignore -v`
     command to confirm it; `--append-gitignore` appends the line instead.
-  rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]
-    Resolves `## paths` for the project holding <dir> (the git toplevel, else <dir> itself; the project
-    layer as project_file finds it) and prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)`
-    per key (the two built-in keys, then the keys the layers wrote). With --key it prints the one absolute path
-    only, exits 1 when no layer sets that key, and 2 when the name is not a key name. Warnings go to stderr.
-    --strict: a problem in the asked range (the --key key, else every key; an unreadable layer file or a line
-    that is not `key: value` always counts), in either layer, exits 2 with one stderr line naming the layer,
-    file and key, and prints no path. --main-worktree: paths and `toplevel:` are under the main worktree's
-    toplevel even from a linked worktree (outside git: as without it; with --strict: exit 2). --home <dir>
-    replaces the home folder of the user layer (tests); no environment variable changes it.
+  rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--require <key>,...]
+                      [--main-worktree] [--home <dir>]
+    Resolves `## paths` for the project holding <dir> (the git toplevel, else <dir> itself, shown as
+    `(not a git repository)`) and prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` per key.
+    --key prints one path; --relative prints root-relative values; --json prints toplevel, git, main_worktree,
+    linked_worktree, keys {value, path, layer} and warnings in one call. --strict stops (exit 3, one stderr
+    line, no stdout) on a problem in the asked range: a bad value, key name or repeated key, a line that is not
+    `key: value`, an unreadable layer file, `## paths` in the older file name, overlapping improve_root and
+    artifacts_root (the last four always count). --require: each listed key must be set by a layer (exit 3).
+    --main-worktree: the main worktree is both the base folder and the project file. --home <dir> replaces the
+    user layer's home; no environment variable changes it. Exit: 0 done, 1 --key not set, 2 usage, 3 config.
   rules_layer.py priority <dir> [--home <dir>]
     Prints `layer: <user|project>` and the `## priority` classes as `N. <id>: <description>`, highest first,
     or `none` (exit 0). The project layer's section wins whole. Warnings go to stderr; usage errors exit 2.
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -84,7 +86,7 @@ CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5)
 PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch"}
 PATH_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
-EXIT_FAIL, EXIT_USAGE = 1, 2
+EXIT_FAIL, EXIT_USAGE, EXIT_CONFIG = 1, 2, 3
 
 SAMPLE = """# devenv project rules
 
@@ -543,19 +545,60 @@ def git_layers(cwd: Path):
     return top, (common.parent if git_dir != common else None)
 
 
-def resolve_paths(folder: Path, home: Path | None = None, main_worktree: bool = False,
-                  issues=None) -> tuple[Path, dict, list[str]]:
-    """(toplevel, {key: (absolute path, layer)}, warnings) for the project holding `folder`. With
-    `main_worktree`, paths are under the main worktree's toplevel even when `folder` is in a linked one."""
+def roots_overlap(a: str, b: str) -> bool:
+    """True when two relative folders are the same or one holds the other (`work` and `workout` do not)."""
+    pa, pb = PurePosixPath(a), PurePosixPath(b)
+    return pa == pb or pa in pb.parents or pb in pa.parents
+
+
+def describe_paths(folder: Path, home: Path | None = None, main_worktree: bool = False) -> dict:
+    """Everything `paths` knows for the project holding `folder`: {"toplevel", "git", "main_worktree",
+    "linked_worktree", "values": {key: (relative value, layer)}, "warnings", "issues"}. With `main_worktree`,
+    both the base folder and the project file are the main worktree's, even from a linked one."""
     folder = Path(folder).resolve()
     top, main_tree = git_layers(folder)
-    project, pw = project_file(top or folder, main_tree) if top else project_file(folder)
-    top = top or folder
-    if main_worktree and main_tree is not None:
-        top = main_tree
-    user, warns = user_file(home)
+    git_ok = top is not None
+    main_top = (main_tree or top) if git_ok else None
+    if not git_ok:
+        project, pw = project_file(folder)
+    elif main_worktree:
+        project, pw = project_file(main_top)
+    else:
+        project, pw = project_file(top, main_tree)
+    base = (main_top if main_worktree else top) if git_ok else folder
+    user, uw = user_file(home)
+    issues = []
     values, vw = paths([user, project], issues)
-    return top, {k: (top / v, layer) for k, (v, layer) in values.items()}, warns + pw + vw
+    warns = uw + pw + vw
+    for layer, path in (("user", user), ("project", project)):
+        if path is None or Path(path).name != LEGACY_NAME:
+            continue
+        try:
+            has_paths = any(section_id(title, ("paths",)) for title, _ in sections(path))
+        except (OSError, UnicodeDecodeError):
+            has_paths = False
+        if has_paths:
+            reason = f"`## paths` is not read from the older file name; rename it to {NEW_NAME}"
+            warns.append(f"WARNING: paths in {path}: {reason}")
+            issues.append((layer, path, None, reason))
+    improve, artifacts = values["improve_root"][0], values["artifacts_root"][0]
+    if roots_overlap(improve, artifacts):
+        reason = f"improve_root ({improve}) and artifacts_root ({artifacts}) overlap"
+        warns.append(f"WARNING: paths: {reason}")
+        issues.append(("resolved", None, None, reason))
+    return {"toplevel": base, "git": git_ok, "main_worktree": main_top,
+            "linked_worktree": bool(git_ok and main_tree is not None), "values": values, "warnings": warns,
+            "issues": issues}
+
+
+def resolve_paths(folder: Path, home: Path | None = None, main_worktree: bool = False,
+                  issues=None) -> tuple[Path, dict, list[str]]:
+    """(toplevel, {key: (absolute path, layer)}, warnings) for the project holding `folder`."""
+    found = describe_paths(folder, home, main_worktree)
+    if issues is not None:
+        issues += found["issues"]
+    top = found["toplevel"]
+    return top, {k: (top / v, layer) for k, (v, layer) in found["values"].items()}, found["warnings"]
 
 
 # --- init-project --------------------------------------------------------------------------------------
@@ -621,69 +664,87 @@ def init_project(top: Path, append_gitignore: bool = False) -> tuple[int, list[s
     return 0, lines
 
 
-PATHS_USAGE = "usage: rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]\n"
+PATHS_USAGE = ("usage: rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] "
+               "[--require <key>,<key>...] [--main-worktree] [--home <dir>]\n")
 
 
 def paths_command(args: list[str]) -> int:
-    key, home, strict, main_worktree, positional = None, None, False, False, []
-    i = 0
+    """Exit codes: 0 done · 1 the --key key is not set · 2 usage · 3 a configuration error (--strict, --require,
+    --strict with --main-worktree outside git): one stderr line, nothing on stdout."""
+    opts = {"--key": None, "--home": None, "--require": None}
+    flags = {"--strict": False, "--main-worktree": False, "--json": False, "--relative": False}
+    positional, i = [], 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--key", "--home"):
+        if arg in opts:
             if i + 1 >= len(args):
                 sys.stderr.write(PATHS_USAGE)
                 return EXIT_USAGE
-            if arg == "--key":
-                key = args[i + 1]
-            else:
-                home = Path(args[i + 1]).expanduser()
+            opts[arg] = args[i + 1]
             i += 2
             continue
-        if arg == "--strict":
-            strict = True
-        elif arg == "--main-worktree":
-            main_worktree = True
+        if arg in flags:
+            flags[arg] = True
         elif arg.startswith("--"):
             sys.stderr.write(PATHS_USAGE)
             return EXIT_USAGE
         else:
             positional.append(arg)
         i += 1
-    if len(positional) != 1:
+    key, strict, as_json, relative = opts["--key"], flags["--strict"], flags["--json"], flags["--relative"]
+    required = [k.strip() for k in opts["--require"].split(",")] if opts["--require"] is not None else []
+    if len(positional) != 1 or (as_json and (key is not None or relative)):
         sys.stderr.write(PATHS_USAGE)
         return EXIT_USAGE
-    args = positional
-    if key is not None and not PATH_KEY.fullmatch(key):
-        sys.stderr.write(f"rules_layer: not a key name {key!r} ([a-z][a-z0-9_]*, at most 40 characters)\n")
-        return EXIT_USAGE
-    folder = Path(args[0]).expanduser()
+    for name in ([key] if key is not None else []) + required:
+        if not PATH_KEY.fullmatch(name):
+            sys.stderr.write(f"rules_layer: not a key name {name!r} ([a-z][a-z0-9_]*, at most 40 characters)\n")
+            return EXIT_USAGE
+    folder = Path(positional[0]).expanduser()
     if not folder.is_dir():
         sys.stderr.write(f"rules_layer: not a folder: {folder}\n")
         return EXIT_USAGE
-    issues = []
-    if strict and main_worktree and git_layers(folder.resolve())[0] is None:
+    found = describe_paths(folder, Path(opts["--home"]).expanduser() if opts["--home"] else None,
+                           flags["--main-worktree"])
+    if strict and flags["--main-worktree"] and not found["git"]:
         sys.stderr.write(f"rules_layer: --main-worktree: not a git repository: {folder}\n")
-        return EXIT_USAGE
-    top, values, warns = resolve_paths(folder, home, main_worktree, issues)
+        return EXIT_CONFIG
     if strict:
-        hits = [x for x in issues if key is None or x[2] in (None, key)]
+        hits = [x for x in found["issues"] if key is None or x[2] in (None, key)]
         if hits:
             layer, path, name, reason = hits[0]
             more = f" (and {len(hits) - 1} more)" if len(hits) > 1 else ""
-            sys.stderr.write(f"rules_layer: --strict: {layer} layer {path}: "
-                             f"{name + ': ' if name else ''}{reason}{more}\n")
-            return EXIT_USAGE
-    for w in warns:
+            where = f"{layer} layer {path}" if path is not None else layer
+            sys.stderr.write(f"rules_layer: --strict: {where}: {name + ': ' if name else ''}{reason}{more}\n")
+            return EXIT_CONFIG
+    values, top = found["values"], found["toplevel"]
+    for name in required:
+        if name not in values:
+            sys.stderr.write(f"rules_layer: --require: {name} is not set by any layer\n")
+            return EXIT_CONFIG
+        if values[name][1] == "engine":
+            sys.stderr.write(f"rules_layer: --require: {name} is the engine default ({values[name][0]}); a layer "
+                             f"must set it\n")
+            return EXIT_CONFIG
+    for w in found["warnings"]:
         sys.stderr.write(w + "\n")
+    if as_json:
+        out = {"toplevel": str(top), "git": found["git"],
+               "main_worktree": str(found["main_worktree"]) if found["main_worktree"] is not None else None,
+               "linked_worktree": found["linked_worktree"],
+               "keys": {k: {"value": v, "path": str(top / v), "layer": layer} for k, (v, layer) in values.items()},
+               "warnings": found["warnings"]}
+        sys.stdout.write(json.dumps(out, indent=1) + "\n")
+        return 0
     if key is not None:
         if key not in values:
             sys.stderr.write(f"rules_layer: {key} is not set\n")
             return EXIT_FAIL
-        sys.stdout.write(f"{values[key][0]}\n")
+        sys.stdout.write(f"{values[key][0] if relative else top / values[key][0]}\n")
         return 0
-    sys.stdout.write(f"toplevel: {top}\n")
+    sys.stdout.write(f"toplevel: {top}{'' if found['git'] else ' (not a git repository)'}\n")
     for name, (value, layer) in values.items():
-        sys.stdout.write(f"{name}: {value} ({layer})\n")
+        sys.stdout.write(f"{name}: {value if relative else top / value} ({layer})\n")
     return 0
 
 

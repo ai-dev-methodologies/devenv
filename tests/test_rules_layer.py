@@ -3,6 +3,7 @@
 Every test uses a temporary HOME and temporary repositories, so real rules files are never read.
 """
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -457,7 +458,7 @@ class PathsStrictTests(Case):
                     if other.exists():
                         other.unlink()
                     proc = self.strict()
-                    self.assertEqual((2, ""), (proc.returncode, proc.stdout), proc.stderr)
+                    self.assertEqual((3, ""), (proc.returncode, proc.stdout), proc.stderr)
                     self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
                     self.assertIn(f"{layer} layer", proc.stderr)
                     self.assertEqual(0, self.run_cli("paths", str(self.repo)).returncode, "default mode still works")
@@ -466,7 +467,7 @@ class PathsStrictTests(Case):
         self.put(self.repo / NEW, "## paths\nledger: l.tsv\n")
         (self.repo / NEW).write_bytes(b"## paths\nledger: \xff\n")
         proc = self.strict("--key", "improve_root")
-        self.assertEqual((2, ""), (proc.returncode, proc.stdout))
+        self.assertEqual((3, ""), (proc.returncode, proc.stdout))
         self.assertIn("unreadable", proc.stderr)
 
     def test_strict_with_key_judges_only_that_key(self):
@@ -474,9 +475,9 @@ class PathsStrictTests(Case):
         proc = self.strict("--key", "ledger")
         self.assertEqual((0, f"{self.repo / 'l.tsv'}\n"), (proc.returncode, proc.stdout), proc.stderr)
         proc = self.strict("--key", "backlog")
-        self.assertEqual((2, ""), (proc.returncode, proc.stdout))
+        self.assertEqual((3, ""), (proc.returncode, proc.stdout))
         proc = self.strict()
-        self.assertEqual(2, proc.returncode)
+        self.assertEqual(3, proc.returncode)
 
     def test_clean_layers_pass_strict(self):
         self.put(self.repo / NEW, "## paths\nledger: .improve/state/ledger.tsv\n")
@@ -510,7 +511,7 @@ class PathsWorktreeAndHomeTests(Case):
         proc = self.run_cli("paths", str(plain), "--main-worktree", "--key", "ledger")
         self.assertEqual((0, f"{plain / 'l.tsv'}\n"), (proc.returncode, proc.stdout))
         proc = self.run_cli("paths", str(plain), "--main-worktree", "--strict", "--key", "ledger")
-        self.assertEqual((2, ""), (proc.returncode, proc.stdout))
+        self.assertEqual((3, ""), (proc.returncode, proc.stdout))
         self.assertIn("not a git repository", proc.stderr)
 
     def test_home_replaces_the_user_layer(self):
@@ -583,6 +584,99 @@ class PriorityTests(Case):
         self.assertEqual("layer: user\n1. mine: from the other home\n", proc.stdout)
         for bad in (("priority",), ("priority", str(self.repo), "--home"), ("priority", str(self.tmp / "missing"))):
             self.assertEqual(2, self.run_cli(*bad).returncode, bad)
+
+
+class PathsGateTests(Case):
+    """What a gate tool needs from `paths`: no silent fallback, one machine-readable call, relative values."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_repo()
+
+    def test_paths_in_the_older_file_name_fail_strict_and_warn_by_default(self):
+        self.put(self.repo / LEGACY, "## paths\nimprove_root: .work\n")
+        proc = self.run_cli("paths", str(self.repo), "--strict")
+        self.assertEqual((3, ""), (proc.returncode, proc.stdout))
+        self.assertIn("handoff-rules.local.md", proc.stderr)
+        proc = self.run_cli("paths", str(self.repo))
+        self.assertEqual(0, proc.returncode)
+        self.assertIn("not read", proc.stderr)
+        self.put(self.home / LEGACY, "## paths\nimprove_root: .work\n")
+        (self.repo / LEGACY).unlink()
+        self.assertEqual(3, self.run_cli("paths", str(self.repo), "--strict").returncode)
+
+    def test_require_needs_a_layer_to_set_each_key(self):
+        proc = self.run_cli("paths", str(self.repo), "--require", "improve_root")
+        self.assertEqual((3, ""), (proc.returncode, proc.stdout))
+        self.assertIn("improve_root", proc.stderr)
+        self.assertIn("engine default", proc.stderr)
+        proc = self.run_cli("paths", str(self.repo), "--require", "ledger")
+        self.assertEqual(3, proc.returncode)
+        self.assertIn("not set", proc.stderr)
+        self.put(self.repo / NEW, "## paths\nimprove_root: .improve\nledger: .improve/l.tsv\n")
+        proc = self.run_cli("paths", str(self.repo), "--require", "improve_root,ledger", "--key", "ledger")
+        self.assertEqual((0, f"{self.repo / '.improve' / 'l.tsv'}\n"), (proc.returncode, proc.stdout), proc.stderr)
+        self.assertEqual(2, self.run_cli("paths", str(self.repo), "--require", "Bad,ledger").returncode)
+
+    def test_json_gives_everything_in_one_call(self):
+        self.put(self.repo / NEW, "## paths\nledger: .improve/state/l.tsv\n")
+        proc = self.run_cli("paths", str(self.repo), "--json")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(str(self.repo), data["toplevel"])
+        self.assertIs(True, data["git"])
+        self.assertEqual(str(self.repo), data["main_worktree"])
+        self.assertIs(False, data["linked_worktree"])
+        self.assertEqual({"value": ".improve/state/l.tsv", "path": str(self.repo / ".improve" / "state" / "l.tsv"),
+                          "layer": "project"}, data["keys"]["ledger"])
+        self.assertEqual("engine", data["keys"]["improve_root"]["layer"])
+        self.assertEqual([], data["warnings"])
+        self.put(self.repo / NEW, "## paths\nledger: /abs\n")
+        proc = self.run_cli("paths", str(self.repo), "--json", "--strict")
+        self.assertEqual((3, ""), (proc.returncode, proc.stdout))
+        self.assertEqual(2, self.run_cli("paths", str(self.repo), "--json", "--key", "ledger").returncode)
+
+    def test_relative_prints_root_relative_values(self):
+        self.put(self.repo / NEW, "## paths\nledger: .improve/l.tsv\n")
+        proc = self.run_cli("paths", str(self.repo), "--relative", "--key", "ledger")
+        self.assertEqual((0, ".improve/l.tsv\n"), (proc.returncode, proc.stdout))
+        proc = self.run_cli("paths", str(self.repo), "--relative")
+        self.assertIn("ledger: .improve/l.tsv (project)", proc.stdout.splitlines())
+        self.assertIn(f"toplevel: {self.repo}", proc.stdout.splitlines())
+
+    def test_main_worktree_also_picks_the_main_tree_settings(self):
+        tree = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(tree))
+        self.put(self.repo / NEW, "## paths\nledger: main.tsv\n")
+        self.put(tree / NEW, "## paths\nledger: lane.tsv\n")
+        plain = self.run_cli("paths", str(tree), "--key", "ledger")
+        main = self.run_cli("paths", str(tree), "--key", "ledger", "--main-worktree")
+        self.assertEqual(f"{tree / 'lane.tsv'}\n", plain.stdout, "without the flag the lane's own file applies")
+        self.assertEqual(f"{self.repo / 'main.tsv'}\n", main.stdout)
+        data = json.loads(self.run_cli("paths", str(tree), "--json").stdout)
+        self.assertIs(True, data["linked_worktree"])
+        self.assertEqual(str(self.repo), data["main_worktree"])
+
+    def test_outside_git_is_shown_and_strict_alone_allows_it(self):
+        plain = self.tmp / "plain"
+        self.put(plain / NEW, "## paths\nledger: l.tsv\n")
+        proc = self.run_cli("paths", str(plain))
+        self.assertEqual(f"toplevel: {plain} (not a git repository)", proc.stdout.splitlines()[0])
+        data = json.loads(self.run_cli("paths", str(plain), "--json").stdout)
+        self.assertEqual((False, None), (data["git"], data["main_worktree"]))
+        self.assertEqual(0, self.run_cli("paths", str(plain), "--strict").returncode)
+
+    def test_overlapping_roots_warn_and_fail_strict(self):
+        for value in ("scratch", "scratch/improve", "."):
+            with self.subTest(value):
+                self.put(self.repo / NEW, f"## paths\nimprove_root: {value}\n" if value != "." else
+                         "## paths\nimprove_root: work\nartifacts_root: work/out\n")
+                proc = self.run_cli("paths", str(self.repo))
+                self.assertEqual(0, proc.returncode)
+                self.assertIn("overlap", proc.stderr)
+                self.assertEqual(3, self.run_cli("paths", str(self.repo), "--strict").returncode)
+        self.put(self.repo / NEW, "## paths\nimprove_root: work\nartifacts_root: workout\n")
+        self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode, "a shared prefix is not nesting")
 
 if __name__ == "__main__":
     unittest.main()

@@ -616,18 +616,56 @@ flowchart TD
 경로는 플러그인 스크립트 `scripts/rules_layer.py`로 구한다. 설치 때 지정한 인터프리터로 실행한다.
 
 ```
-rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]
+rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--require <key>,<key>...] [--main-worktree] [--home <dir>]
 ```
 
-- `--key`가 없으면 `toplevel: <경로>`를 먼저 출력한다. 이어서 엔진 키 2개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다.
-- `--key`가 있으면 절대 경로 한 줄만 출력한다. 어느 층도 적지 않은 키는 1, 키 이름 형식이 아니면 2로 끝난다. 경고는 stderr로 낸다.
-- `--strict`는 묻는 범위의 경고를 모두 멈춤으로 바꾼다. 대상은 두 층 어디에든 있는 다음 문제다.
-  - 빈 값, `/`나 `~`로 시작하거나 `..`이 든 값
-  - 이름 형식이 틀린 키, 두 번 적은 키, `key: value`가 아닌 줄
-  - 읽을 수 없는 층 파일
-- 이때 exit 2로 끝나고 stderr에 층·파일·키를 적은 1줄을 낸다. 경로는 출력하지 않는다. `--key`가 있으면 그 키만 판정한다(읽을 수 없는 파일과 `key: value`가 아닌 줄은 언제나 센다). 없으면 모든 키를 판정한다.
-- `--main-worktree`는 연결된 worktree에서 불러도 경로와 `toplevel:` 줄을 main worktree의 toplevel 기준으로 낸다. main worktree에서 부르면 결과가 같다. git 밖에서는 바뀌는 것이 없고, `--strict`와 함께면 exit 2다.
-- `--home <dir>`는 사용자 층의 홈 폴더를 바꾼다(시험용). 환경 변수로는 바꿀 수 없다. 게이트 도구가 말없이 다른 층을 읽는 경로를 만들지 않기 위해서다. 해석기 위치는 호출자가 스크립트 경로로 정한다.
+| 인자 | 하는 일 |
+|---|---|
+| (없음) | `toplevel: <경로>`를 출력한다. git 밖이면 뒤에 ` (not a git repository)`를 붙인다. 이어서 엔진 키 2개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다 |
+| `--key <key>` | 그 키의 절대 경로만 출력한다 |
+| `--relative` | 위 두 형식에서 절대 경로 대신 루트 상대 값을 출력한다 |
+| `--json` | 한 번에 전부 출력한다: `toplevel`·`git`·`main_worktree`·`linked_worktree`·`keys`(각각 `value`·`path`·`layer`)·`warnings`. `--key`·`--relative`와 함께 쓰지 않는다 |
+| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침이다. `--key`가 있으면 그 키만 판정하되, 파일 단위 문제와 겹침은 언제나 센다. git 밖은 허용하고 표시만 한다 |
+| `--require <keys>` | 나열한 키를 사용자 층이나 프로젝트 층이 정해야 한다. 엔진 기본값이나 값 없음이면 exit 3이다 |
+| `--main-worktree` | 연결된 worktree에서 불러도 기준 폴더와 프로젝트 규칙 파일을 모두 main worktree의 것으로 쓴다. git 밖에서 `--strict`와 함께면 exit 3이다 |
+| `--home <dir>` | 사용자 층의 홈 폴더를 바꾼다. `HOME`을 바꿀 수 없는 호출자용이고, 시험은 `HOME`을 바꾼다. 환경 변수로는 층을 바꿀 수 없다 |
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 끝남 |
+| 1 | `--key`의 키를 어느 층도 정하지 않음 |
+| 2 | 사용법 오류(모르는 인자, 틀린 키 이름, 없는 폴더) |
+| 3 | `--strict`·`--require`·git 밖 `--strict --main-worktree`의 설정 오류. stderr에 층·파일·키를 적은 1줄을 내고 표준 출력은 비운다 |
+
+- 기본 모드에서는 문제를 stderr 경고로만 내고, 잘못된 값은 아래 층 값을 유지한다. 텍스트 형식은 그대로 두어 기존 호출자가 깨지지 않는다. 루트 상대 값은 `--relative`와 `--json`이 낸다.
+- `--json` 예:
+
+```json
+{
+ "toplevel": "/work/project-x/repo",
+ "git": true,
+ "main_worktree": "/work/project-x/repo",
+ "linked_worktree": false,
+ "keys": {
+  "improve_root": {
+   "value": ".improve",
+   "path": "/work/project-x/repo/.improve",
+   "layer": "project"
+  },
+  "artifacts_root": {
+   "value": "scratch",
+   "path": "/work/project-x/repo/scratch",
+   "layer": "engine"
+  },
+  "ledger": {
+   "value": ".improve/state/ledger.tsv",
+   "path": "/work/project-x/repo/.improve/state/ledger.tsv",
+   "layer": "project"
+  }
+ },
+ "warnings": []
+}
+```
 - toplevel은 `<dir>`의 git toplevel이고, git 밖이면 `<dir>` 자체다. 연결된 worktree는 자기 toplevel을 쓰고 프로젝트 파일은 다른 명령과 같은 순서로 찾는다.
 
 doctor 줄 두 개가 결과를 검사한다.

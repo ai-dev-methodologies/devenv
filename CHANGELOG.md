@@ -68,6 +68,11 @@ same value that every run writes to the run log as `version`.
 - `## priority` (user or project layer; the project layer's section wins whole): work order classes, highest
   first, read by `rules_layer.py priority`, added to the session context by the SessionStart hook, and shown
   by the doctor line `priority`.
+- `rules_layer.py paths` for gate tools: `--strict` exits 3 (no longer 2, which stays the usage error) and also
+  stops on `## paths` in the older file name and on overlapping `improve_root` and `artifacts_root`;
+  `--require` needs each listed key set by a layer; `--json` gives everything in one call; `--relative` prints
+  root-relative values; `--main-worktree` also takes the main worktree's project file; outside git the
+  `toplevel:` line says so.
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.

@@ -1134,7 +1134,7 @@ class ReadmePairTests(unittest.TestCase):
     def test_both_readmes_document_the_paths_section(self):
         for text in (self.en, self.ko):
             for needle in ("`## paths`", "`improve_root`", "`artifacts_root`", "ledger: .improve/state/ledger.tsv",
-                           "backlog: docs/backlog.tsv", "rules_layer.py paths <dir> [--key <key>]", "`work-paths`",
+                           "backlog: docs/backlog.tsv", "rules_layer.py paths <dir> [--key <key> | --json]", "`work-paths`",
                            "`project-hook-scripts`"):
                 self.assertIn(needle, text)
             # the engine knows two keys only; a project's own keys appear as an example, never as built-in keys

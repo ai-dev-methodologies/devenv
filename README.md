@@ -566,14 +566,56 @@ A `## paths` section names where a project keeps the files of its improvement wo
 Resolve the paths with the plugin script `scripts/rules_layer.py`, run by the interpreter you named at install time:
 
 ```
-rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]
+rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--require <key>,<key>...] [--main-worktree] [--home <dir>]
 ```
 
-- Without `--key`, it prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` for the two engine keys and every key a layer wrote.
-- With `--key`, it prints the absolute path only. A key no layer sets exits 1, and a name that is not a key name exits 2. Warnings go to stderr.
-- `--strict` turns every warning in the asked range into a stop: an empty value, a value that starts with `/` or `~` or has a `..` part, a bad key name, a key given twice, or a line that is not `key: value`, in either layer, and a layer file that cannot be read. The command exits 2 with one stderr line naming the layer, the file and the key, and prints no path. With `--key`, only that key is judged (an unreadable file and a line that is not `key: value` always count); without it, every key.
-- `--main-worktree` puts the paths and the `toplevel:` line under the main worktree's toplevel, also when called from a linked worktree. In the main worktree the result is the same as without it. Outside git it changes nothing, and with `--strict` it exits 2.
-- `--home <dir>` replaces the home folder of the user layer, for tests. No environment variable changes it, so a gate tool never reads another layer without saying so. The resolver itself is found by the path the caller runs.
+| Argument | What it does |
+|---|---|
+| (none) | Prints `toplevel: <path>` (with ` (not a git repository)` outside git), then `<key>: <absolute path> (<layer>)` for the two engine keys and every key a layer wrote |
+| `--key <key>` | Prints that key's absolute path only |
+| `--relative` | Prints the root-relative values instead of absolute paths, in either form above |
+| `--json` | Prints everything in one call: `toplevel`, `git`, `main_worktree`, `linked_worktree`, `keys` (each `value`, `path`, `layer`) and `warnings`. Not with `--key` or `--relative` |
+| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, and `improve_root` and `artifacts_root` overlapping. With `--key`, only that key is judged, but the file-level problems and the overlap always count. Outside git is allowed and shown |
+| `--require <keys>` | Each listed key must be set by the user layer or the project layer; an engine default or no value stops with exit 3 |
+| `--main-worktree` | Uses the main worktree for both the base folder and the project rules file, also from a linked worktree. With `--strict` outside git, exit 3 |
+| `--home <dir>` | Replaces the home folder of the user layer, for a caller that cannot change `HOME`. Tests change `HOME`. No environment variable changes the layers |
+
+| Exit | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | The `--key` key is not set by any layer |
+| 2 | Usage error (an unknown argument, a bad key name, a missing folder) |
+| 3 | Configuration error under `--strict`, `--require` or `--strict --main-worktree` outside git: one stderr line naming the layer, file and key, nothing on stdout |
+
+- In the default mode, problems are warnings on stderr and a bad value keeps the value from the layer below. The text form is kept as it was, so existing callers keep working; `--relative` and `--json` give the root-relative values.
+- `--json` example:
+
+```json
+{
+ "toplevel": "/work/project-x/repo",
+ "git": true,
+ "main_worktree": "/work/project-x/repo",
+ "linked_worktree": false,
+ "keys": {
+  "improve_root": {
+   "value": ".improve",
+   "path": "/work/project-x/repo/.improve",
+   "layer": "project"
+  },
+  "artifacts_root": {
+   "value": "scratch",
+   "path": "/work/project-x/repo/scratch",
+   "layer": "engine"
+  },
+  "ledger": {
+   "value": ".improve/state/ledger.tsv",
+   "path": "/work/project-x/repo/.improve/state/ledger.tsv",
+   "layer": "project"
+  }
+ },
+ "warnings": []
+}
+```
 - The toplevel is the git toplevel of `<dir>`, else `<dir>` itself. A linked worktree uses its own toplevel and finds the project file as the other commands do.
 
 Two doctor lines check the result:
