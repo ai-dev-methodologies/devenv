@@ -7,6 +7,9 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- The After Handoff, Before Handoff and Reviews gates do not judge a session with two or more transcript copies under
+  `~/.claude/projects/`: they print `WARNING: after-handoff messages not checked: more than one transcript for the
+  session` (and the reviews line), and `continue:` does not change. The exemption check counts copies the same way.
 - `rules/parallel-first-main-role.md`: one row of the remaining-work table is one dispatch; when the lane ledger has a
   table command, the table is its output; a waiting row names its blocker with one of five kinds of evidence (the
   running lane, the files shared with it, the user question, the concurrency cap, or an outside reason stated in a

@@ -204,10 +204,7 @@ def session_transcript(session: str) -> Path:
     """The one ~/.claude/projects/<folder>/<session>.jsonl. Unlike check_handoff.find_transcript (the newest of
     several), two or more copies close the check: a copy placed in another folder must not become the evidence.
     Raises Stop(UNREADABLE)."""
-    try:
-        found = sorted(p for p in (Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl") if p.is_file())
-    except OSError as exc:
-        raise Stop(UNREADABLE, f"could not check the transcript: projects folder unreadable ({type(exc).__name__})")
+    found = load_sibling("check_handoff").transcript_copies(session)
     if not found:
         raise Stop(UNREADABLE, f"could not check the transcript: none found for session {session}")
     if len(found) > 1:
