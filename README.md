@@ -341,7 +341,7 @@ Setup installs what the engine itself relies on without a question, and asks onl
 - Not yet covered: a file that leaves the bundle in a later version, and the placed files and block after the plugin is uninstalled, stay where they are. Remove them by hand; the backup folder holds the earlier contents.
 
 ### Cross Critic
-A cross critic is a second reviewer from another tool or model that reviews plans next to the critic lane of `/devenv:cycle`. Whether a project calls it is that project's `external-critic` override point (off by default). Which one runs is your choice, asked once and kept in `## cross-critic` of `~/.claude/devenv.local.md` (user layer only).
+A cross critic is a second reviewer from another tool or model that reviews plans next to the critic lane of `/devenv:cycle`. Whether it runs is the `external-critic` override point (off by default), set in the user layer or the project layer; the project layer wins. The two names split one job: `external-critic` turns the lane on and names the command that must pass before a call, and `cross-critic` holds the tool, model and effort. Which one runs is your choice, asked once and kept in `## cross-critic` of `~/.claude/devenv.local.md` (user layer only).
 
 - When you are asked: in `/devenv:setup` (question 4 of Step 1, saved in Step 6), and the first time a cycle calls the cross critic while no valid choice is stored. devenv picks no model and no effort; you name them.
 - The choices:

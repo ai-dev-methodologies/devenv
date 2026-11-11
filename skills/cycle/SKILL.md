@@ -77,9 +77,9 @@ format; these rules cover both in every project.
 
 ## External critic
 
-When the project layer's `external-critic` section turns an external critic on, the CRITIC step adds one cross
-critic lane next to the critic lane. Which tool, model and effort it uses is the user's choice in the user
-layer; the engine never picks them.
+When the `external-critic` section (user or project layer) turns an external critic on, the CRITIC step
+adds one cross critic lane next to the critic lane. Which tool, model and effort it uses is the user's
+choice in the user layer (`## cross-critic`); the engine never picks them.
 
 1. Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py get --py ${user_config.python}`.
 2. `unset: ask the user` or `invalid: <reason>; ask the user` (exit 3) means this is the first call or the
@@ -93,7 +93,7 @@ layer; the engine never picks them.
    order, finding format and return rules.
 5. `provider=codex …`: right before the call, run
    `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py check --py ${user_config.python}`. Only when it exits 0,
-   call Codex with the model and effort of the line, through the command the project's `external-critic`
+   call Codex with the model and effort of the line, through the command the `external-critic`
    section names. When it exits anything else, do not call it and do not retry: run the lane on
    `fallback-model` and `fallback-effort` instead, or no cross critic lane with `fallback-model=none`, and say
    which in one line with the check's reason.
