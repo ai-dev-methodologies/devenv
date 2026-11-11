@@ -1558,7 +1558,7 @@ class ShippedBundleTests(unittest.TestCase):
         layer = load(ROOT / "scripts" / "rules_layer.py", "rules_layer_for_bundle")
         scripts = {p.name for p in (ROOT / "scripts").glob("*.py")}
         found = dangling_references(shipped_texts(BUNDLE / "files"), targets, commands=commands,
-                                    layer_ids=set(layer.KNOWN_SECTIONS), scripts=scripts)
+                                    layer_ids=set(layer.KNOWN_SECTIONS) | set(layer.USER_ONLY_IDS), scripts=scripts)
         self.assertEqual([], found)
 
     def test_reference_check_finds_each_kind_of_dangling_reference(self):

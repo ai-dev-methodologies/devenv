@@ -75,7 +75,7 @@ When both names exist in one layer the script uses `devenv.local.md` and prints
 (`~/.claude/` paths for the user layer). The project file is local: put the line
 `.claude/devenv.local.md` in `.gitignore` (`/devenv:doctor init-project` creates the file and shows
 the line). In `devenv.local.md`, sections that belong to other devenv parts (the cycle override ids,
-`lean-limits`, `doctor-settings`) print no warning; this command does not apply them.
+`lean-limits`) print no warning; this command does not apply them.
 
 **Rules apply in the order core, then user, then project.** A later layer wins wherever it
 differs from an earlier one; everything it does not change still follows this file. The project

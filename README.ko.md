@@ -601,7 +601,6 @@ flowchart TD
 | `forbidden-writes` | 쓰기 금지 경로 | `/devenv:handoff` Step 3 |
 | `values` | 항목 단위 이름 · 세션 파일 크기 상한 · short-id 형식 | `/devenv:handoff` Step 4 · Step 5 |
 | `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines` | 훅 |
-| `doctor-settings` | doctor가 찾을 settings 키 이름(사용자 층) | `/devenv:doctor`의 `settings-names` 줄 |
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 |
 | 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` |
 
@@ -609,7 +608,7 @@ flowchart TD
 - 더 큰 값은 상한으로 잘라 쓰고 경고를 낸다. `/devenv:doctor`는 이를 `rules-limits` 줄에 WARN으로 보고한다.
 - 상한을 두는 이유: lean 모드가 켜져 있어도 모델이 규칙 파일을 쓸 수 있다. 상한이 없으면 값 하나로 기준이 꺼진다.
 
-`doctor-settings` 절은 아래 형식으로 적는다.
+`doctor-settings` 절에는 doctor가 찾을 settings 키 이름을 적는다(`/devenv:doctor`의 `settings-names` 줄). 이 절은 사용자 층에서만 읽는다. 프로젝트 파일에 두면 아래 경고가 나온다. 아래 형식으로 적는다.
 
 - 목록 줄 하나에 점으로 이은 settings 키 이름 하나를 적고, 파일 이름은 붙이지 않는다. 예: `- enabledPlugins.devenv@devenv`.
 - doctor는 `settings.json`과 `settings.local.json`을 합쳐 찾는다. 키 자체에 점이 든 이름도 찾는다. 예: `extraKnownMarketplaces.my.market`.

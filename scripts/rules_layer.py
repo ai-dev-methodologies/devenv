@@ -23,10 +23,11 @@ neither names nor defaults it. A key name is PATH_KEY ([a-z][a-z0-9_]*, at most 
 wins; a value that is not a relative path inside the project (empty, a leading / or ~, or a .. part) keeps the
 value from the layer below it and warns. A value never refers to another key.
 
-`## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines) and
-`## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) are read from the user
-layer only. They are not override points, so a project file that holds them gets the
-outside-override-points warning and the section is not applied.
+`## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
+`## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) and
+`## doctor-settings` (USER_ONLY_IDS, read by doctor.py) are read from the user layer only. They are not
+override points, so a project file that holds them gets the outside-override-points warning and the section
+is not applied.
 
 CLI (exit 0 done, 1 write failure or the line was appended but the file is still not ignored, 2 usage):
   rules_layer.py init-project <top> [--append-gitignore]
@@ -62,7 +63,9 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "doctor-settings", "paths", "worker-rules", "priority")
+ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority")
+# Read from the user layer only (doctor.py); not an override point, so a project file gets the warning.
+USER_ONLY_IDS = ("doctor-settings",)
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30}
@@ -115,7 +118,6 @@ Override points (copy a heading out of the block to use it):
 ## limits
 ## naming
 ## adapters
-## doctor-settings
 ## worker-rules
 ## priority
 ## paths

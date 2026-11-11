@@ -98,7 +98,7 @@ section restriction. The project layer may change only the override points `runn
 `state-files`, `forbidden-writes`, and `values`; the script prints
 `WARNING: rules file section outside override points: <title>` for any other section, which is not
 applied. Sections of `devenv.local.md` that belong to other devenv parts (the cycle override ids,
-`lean-limits`, `doctor-settings`) print no warning and are not applied here.
+`lean-limits`) print no warning and are not applied here.
 
 #### What Steps 0–3 do (the complete list)
 

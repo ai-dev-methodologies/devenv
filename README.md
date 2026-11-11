@@ -547,7 +547,6 @@ The project layer overrides only the points below, each with a `## <identifier>`
 | `forbidden-writes` | Paths that must not be written | `/devenv:handoff` Step 3 |
 | `values` | Item-level names · session file size limit · short-id format | `/devenv:handoff` Step 4 · Step 5 |
 | `lean-limits` | `key: number` lines: `read_bytes`, `read_lines`, `bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines` | The hooks |
-| `doctor-settings` | Names of settings keys the doctor looks for (user layer) | `/devenv:doctor` line `settings-names` |
 | `paths` | `key: relative path` lines for the project's improvement folders. See [Project Paths](#project-paths) | Tools that read `rules_layer.py paths` · `/devenv:doctor` line `work-paths` |
 | The 14 cycle points | `plan-lane`, `critic-lanes`, `review-rounds`, `grading`, and the others listed in `skills/cycle/SKILL.md` | `/devenv:cycle` |
 
@@ -555,7 +554,7 @@ The project layer overrides only the points below, each with a `## <identifier>`
 - A larger value is cut to that cap with a warning. `/devenv:doctor` reports it as WARN on the `rules-limits` line.
 - Why the cap exists: the model can write the rules files while lean mode is on. Without a bound, one large value would turn the limits off.
 
-Write a `doctor-settings` section in this format:
+`doctor-settings` lists names of settings keys the doctor looks for (`/devenv:doctor` line `settings-names`). It is read from the user layer only; a project file that holds it gets the warning below. Write it in this format:
 
 - One settings key name per list line, its parts joined by dots, with no file name in front. Example: `- enabledPlugins.devenv@devenv`.
 - The doctor looks each name up in `settings.json` and `settings.local.json` together. It also finds a key that holds a dot itself. Example: `extraKnownMarketplaces.my.market`.
