@@ -3,7 +3,7 @@ name: cycle
 description: Run the default work cycle on a task - one planner run, one critic lane, a revision with no re-review, execution, then one adversarial verify pass that fixes only H findings. Roles map to agent type, model and effort; rules layers may override. User-invoked only.
 argument-hint: "<task>"
 disable-model-invocation: true
-allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py *)
+allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py *)
 ---
 
 # Default Work Cycle
@@ -72,6 +72,17 @@ Critic and verifier:
 Executor:
 - Return the list of changed files and each verification command with its result.
 
+## Recording each verdict
+
+Every verdict written to a `Verdict file:` is one review round of the target that file names: its key is the file
+name without `.md` and without a `-verdict` ending (`plan-review-verdict.md` is `plan-review`). As soon as the
+verdict is there, and before the next review call with the same `Verdict file:` line, record it:
+`devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py record <toplevel> <verdict file> --py ${user_config.python}`.
+It reads `H n · M n · L n` from line 2, counts the round and prints the next step: proceed, a fix pass, or the
+cap. Where the delegation group is installed, the Agent gate refuses a review call while the verdict at its
+`Verdict file:` path is not recorded, and refuses a round past the `review-rounds` cap without an exemption (see
+"Review rounds past the cap"). Outside a git repository the rounds are not counted.
+
 The return gate hook limits the length of returns only while lean mode is on, and never checks their
 format; these rules cover both in every project.
 
@@ -130,7 +141,8 @@ Run round <N+1> once more?
    unless it is exactly the label. Exit 6 (no dialog answer to a question naming the key and the round is exactly
    the label) or 7 (the transcript could not be read) wrote nothing: say so and stop at the cap. Never write the
    record any other way.
-3. Before round <N+1>, a gate (or the main session) runs
+3. Before round <N+1>, the Agent gate runs the check below with the round number it counted (where the delegation
+   group is installed; elsewhere the main session runs it):
    `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py check <toplevel> --key <key> --round <N+1> --require-key-in-question --py ${user_config.python}`.
    Only exit 0 runs the round. One record exempts one round: a further round needs a new question and a new
    record.
@@ -155,14 +167,14 @@ the line that keeps it out of git: put `.claude/devenv.local.md` in `.gitignore`
 | `critic-lanes` | number of critic lanes, their model and effort | 1 lane, `opus`, `high` |
 | `external-critic` | a critic outside this tool and the command that must pass before calling it | off |
 | `judge-conditions` | when a second, independent verify lane runs | never |
-| `review-rounds` | rounds per review target, the blocking severity, handling of M and L | 1 round, H blocks, M and L asked once at the end |
+| `review-rounds` | rounds per review target, the blocking severity, handling of M and L; the engine reads `rounds: <n>` (1 to 10) from the user layer, and the project layer may only lower it; a target is the file of a `Verdict file: <path>` line | 1 round, H blocks, M and L asked once at the end |
 | `grading` | risk grades, the VERIFY lanes per grade, when EXECUTE moves to a stronger model | one grade, one verifier lane, no move |
 | `ledger` | a work ledger and its commands | none |
-| `dispatch-check` | a command that checks an order before it is dispatched | none |
+| `dispatch-check` | commands that check an order before it is dispatched, one `command: <command line>` line each; the Agent gate runs the commands of both layers on a call whose prompt has one `Order file: <absolute path>` line, with that path as the last argument, and refuses on any exit but 0 | none |
 | `priority-queue` | the values of the priority column in the remaining-work table | none |
 | `lane-ledger` | values the engine's lane ledger reads (`devenv_engine.py lanes`, the Stop hook's lane check): `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`, `shared-files`, `footer`, `hand-footer`, `label-<column>`; the project layer only makes them stricter, and `off: true` is read from the user layer only | 60, 2, 10, 30, 10, none |
 | `limits` | concurrent agents, and iterations without improvement before stopping | 10, 2 |
-| `naming` | the agent naming rule and whether it is checked | not checked |
+| `naming` | the agent naming rule; where the delegation group is installed the Agent gate checks `<task>-<model>-<effort>` against the pinned values, and a type that does not pin both is spawned without a name | checked by the Agent gate there, not elsewhere |
 | `adapters` | optional tools the project plugs into the cycle | none |
 
 What no layer changes: model and effort are named on every agent call.

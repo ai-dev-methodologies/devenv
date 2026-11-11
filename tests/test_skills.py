@@ -250,6 +250,23 @@ class CycleSkillTests(test_docs.Base):
         self.assertNotIn("names a report file", self.text)
         self.assertNotIn("the report file the order names", self.text)
 
+    def test_each_verdict_is_recorded_before_the_next_review_of_its_file(self):
+        self.has("devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py record <toplevel> <verdict file> "
+                 "--py ${user_config.python}")
+        self.matches(r"(?s)Agent gate refuses.{0,200}?not recorded")
+        self.assertIn("Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py *)", self.raw.split("---")[1])
+        self.matches(r"(?s)Before round <N\+1>, the Agent gate runs.{0,200}?exempt")
+
+    def test_rows_the_engine_reads_name_their_line_formats(self):
+        rows = {m.group(1): m.group(0) for m in re.finditer(r"^\| `([a-z-]+)` \|.*$", self.raw, re.M)}
+        for needle in ("`rounds: <n>`", "`Verdict file: <path>`", "user layer", "only lower"):
+            self.assertIn(needle, rows["review-rounds"])
+        for needle in ("`command: <command line>`", "`Order file: <absolute path>`", "both layers"):
+            self.assertIn(needle, rows["dispatch-check"])
+        for needle in ("`<task>-<model>-<effort>`", "Agent gate", "without a name"):
+            self.assertIn(needle, rows["naming"])
+        self.assertNotIn("not checked", rows["naming"])
+
 
 if __name__ == "__main__":
     unittest.main()
