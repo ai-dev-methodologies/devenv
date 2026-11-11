@@ -27,6 +27,8 @@ Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
+The blueprint [docs/blueprint.md](docs/blueprint.md) shows the whole design in one place: the problems, the principles, six diagrams, the procedures, and every guard with its limits.
+
 ## What devenv Is
 devenv is a Claude Code plugin with seven skills and nine hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
 

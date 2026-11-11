@@ -27,6 +27,8 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 
 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다. devenv가 왜 이렇게 동작하는지는 [docs/article.ko.md](docs/article.ko.md)가 설명한다.
 
+전체 설계는 청사진 [docs/blueprint.ko.md](docs/blueprint.ko.md)에 한데 모았다. 문제·원칙·다이어그램 6개·절차·가드별 한계를 담았다.
+
 ## devenv란
 devenv는 스킬 7개와 훅 등록 9개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
 
