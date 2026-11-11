@@ -1096,5 +1096,117 @@ class LinkAliasTests(HookReadCase):
         self.assertDenied(self.bash(f"echo x > {alias}"))
 
 
+class ReviewRoundsGuardTests(HookReadCase):
+    """The review round ledger and its kept copies are evidence like the exemption file: only the engine's `review`
+    command writes them, and only the main session records a round."""
+
+    ENTRY = "python3 ~/.claude/scripts/devenv_engine.py review"
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.state = self.proj / ".improve" / "state"
+        self.rounds = self.state / "review-rounds.tsv"
+        self.copy = self.state / "review-archive" / "plan-review-r1.md"
+
+    def write(self, path, content="x\n"):
+        return self.payload("write", file_path=str(path), content=content)
+
+    def edit(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old\n", encoding="utf-8")
+        return self.payload("edit", file_path=str(path), old_string="old", new_string="new")
+
+    def sub(self, data):
+        data["agent_id"] = "a0123456789abcdef"
+        return data
+
+    def test_write_and_edit_of_the_ledger_and_kept_copies_are_denied(self):
+        for data in (self.write(self.rounds), self.edit(self.rounds), self.write(self.copy), self.edit(self.copy),
+                     self.sub(self.write(self.rounds))):
+            with self.subTest(data["tool_input"]["file_path"]):
+                self.assertIn("review record", self.assertDenied(data))
+
+    def test_bash_writes_removals_and_moves_are_denied(self):
+        for cmd in ("printf 'k\\t2\\t0\\t0\\t0\\n' >> .improve/state/review-rounds.tsv", f"sed -i '' '$d' {self.rounds}",
+                    "rm .improve/state/review-archive/plan-review-r1.md", "rm -rf .improve/state/review-archive",
+                    f"mv {self.state / 'review-archive'} /tmp/away", "cp /tmp/review-rounds.tsv .improve/state/",
+                    "mv /tmp/forged.md .improve/state/review-archive/plan-review-r1.md",
+                    "chmod 000 .improve/state/review-rounds.tsv", "truncate -s 0 .improve/state/review-rounds.tsv",
+                    f"python3 -c \"open('{self.rounds}', 'a').write('x')\""):
+            with self.subTest(cmd):
+                self.assertIn("review record", self.assertDenied(self.bash(cmd)))
+
+    def test_the_review_command_and_reads_pass(self):
+        for cmd in (f"{self.ENTRY} record {self.proj} scratch/plan-review-verdict.md",
+                    f"{self.ENTRY} status {self.proj} --key plan-review",
+                    "devenv-py /p/scripts/review_rounds.py record /r v.md --py /usr/bin/python3",
+                    f"cat {self.rounds}", "ls .improve/state/review-archive",
+                    "cp .improve/state/review-archive/plan-review-r1.md /tmp/r1.md",
+                    "rm -rf build/review-archive-notes", "echo x > notes/review-rounds.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        self.assertAllowed(self.write(self.proj / "docs" / "review-rounds.tsv"))  # not under improve_root/state
+
+    def test_a_subagent_cannot_record_a_round_but_can_read_them(self):
+        for cmd in (f"{self.ENTRY} record {self.proj} v.md", f"{self.ENTRY} record {self.proj} v.md --key k",
+                    "python3 ~/.claude/scripts/devenv_engine.py --gate review record . v.md",
+                    "uv run python /p/scripts/review_rounds.py record /r v.md",
+                    f"C=record; {self.ENTRY} $C . v.md", f"cd /tmp && {self.ENTRY} record . v.md"):
+            with self.subTest(cmd):
+                self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
+                self.assertAllowed(self.bash(cmd))
+        for cmd in (f"{self.ENTRY} status {self.proj}", "grep -n 'def record' /p/scripts/review_rounds.py"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.sub(self.bash(cmd)))
+
+    def test_denials_are_recorded_as_guard_10_and_11(self):
+        self.dev_on()
+        self.assertDenied(self.write(self.rounds))
+        self.assertDenied(self.sub(self.bash(f"{self.ENTRY} record . v.md")))
+        self.assertEqual([10, 11], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
+
+
+class OrderSettingsGuardTests(HookReadCase):
+    """`## dispatch-check` and `## review-rounds` of the user layer belong to the user, like `## context-guard`; the
+    same sections of a project file do not."""
+
+    def setUp(self):
+        super().setUp()
+        self.layer = self.root / "devenv.local.md"
+
+    def write(self, text):
+        return self.payload("write", file_path=str(self.layer), content=text)
+
+    def test_adding_changing_or_removing_the_sections_is_denied(self):
+        for section, body in (("dispatch-check", "command: true"), ("review-rounds", "rounds: 10")):
+            with self.subTest(section):
+                self.layer.write_text("## paths\nimprove_root: .improve\n", encoding="utf-8")
+                self.assertIn(f"## {section}", self.assertDenied(self.write(f"## {section}\n{body}\n")))
+                self.layer.write_text(f"## paths\nimprove_root: .improve\n\n## {section}\n{body}\n", encoding="utf-8")
+                self.assertDenied(self.payload("edit", file_path=str(self.layer), old_string=body,
+                                               new_string=body + "0"))
+                self.assertDenied(self.write("## paths\nimprove_root: .improve\n"))
+                self.assertAllowed(self.payload("edit", file_path=str(self.layer), old_string="improve_root: .improve",
+                                                new_string="improve_root: .work"))
+        for cmd, section in (("printf '## dispatch-check\\ncommand: true\\n' >> ~/.claude/devenv.local.md",
+                              "dispatch-check"),
+                             ("sed -i '' '/command:/d' ~/.claude/devenv.local.md", "dispatch-check"),
+                             ("echo 'rounds: 10' >> ~/.claude/devenv.local.md", "review-rounds"),
+                             (f"printf '## review-rounds\\nrounds: 9\\n' >> {self.root}/devenv.local.md",
+                              "review-rounds")):
+            with self.subTest(cmd):
+                self.assertIn(f"## {section}", self.assertDenied(self.bash(cmd)))
+
+    def test_the_project_layer_sections_stay_writable(self):
+        project = self.proj / ".claude" / "devenv.local.md"
+        for cmd in ("printf '## dispatch-check\\ncommand: true\\n' >> .claude/devenv.local.md",
+                    "echo 'rounds: 2' >> .claude/devenv.local.md",
+                    f"sed -i '' '/command:/d' {project}"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        self.assertAllowed(self.payload("write", file_path=str(project), content="## dispatch-check\ncommand: x\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

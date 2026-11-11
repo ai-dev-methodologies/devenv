@@ -36,6 +36,9 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   `shared-files`, `footer`). Counter `guard` 2.
   The `## project-off` section (repositories where the Agent gate or the lane check is off) is guarded the same way;
   its Bash words are `project-off`, `agent-gate` and `lane-check`. Counter `guard` 2.
+  The `## dispatch-check` section (the order checks the Agent gate runs; Bash words `dispatch-check`, `command`) and
+  the `## review-rounds` section (the round cap; Bash words `review-rounds`, `rounds`) are guarded the same way.
+  Counter `guard` 2.
 
 - Evidence guard (lean mode on or off, main thread and subagents): session transcripts and the review exemption
   file are evidence the engine's checks rely on, so a tool call may not change them.
@@ -62,6 +65,13 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
     that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
     command names no such path, so it passes.
+  - Review round ledger: a Write or Edit of `<improve_root>/state/review-rounds.tsv` or of anything under
+    `<improve_root>/state/review-archive/` (the kept verdict copies), found as for the exemption file, and a Bash
+    command that writes to a path named `review-rounds.tsv` or with a `review-archive` folder in it in the ways
+    above, or copies or moves a file of that name into `<improve_root>/state/`. The engine's `review` command names
+    no such path, so it passes. Counter `guard` 10.
+  - Review rounds from a subagent: a Bash call with `agent_id` whose command runs `devenv_engine.py review record`
+    (or any word there but `status`) or `review_rounds.py record` is denied, as for lane changes. Counter `guard` 11.
   A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
   `~/.claude` as `~/`, `$HOME/` or its absolute path, `review-exemptions`, `devenv-baseline`, the --root folder)
   and lets any other call, a project's own `.claude/` included, go on with one stderr line.
@@ -235,8 +245,12 @@ def read_decision(tool_input, cwd, root):
 GUARD_SECTION = "context-guard"
 LANE_SECTION = "lane-ledger"
 OFF_SECTION = "project-off"
+DISPATCH_SECTION = "dispatch-check"
+ROUNDS_SECTION = "review-rounds"
 ATTR_SECTION = "file attributes"  # not a section: a permission or attribute change of the whole user layer file
 OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check)(?![\w-])")
+DISPATCH_WORDS = re.compile(r"(?<![\w-])(dispatch-check|command)(?![\w-])")
+ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])")
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
 LANE_WORDS = re.compile(r"(?<![\w-])(lane-ledger|declared-minutes|declared-renewals|busy-minutes|stale-minutes|"
                         r"max-running|shared-files|footer)(?![\w-])")
@@ -258,13 +272,29 @@ OFF_SETTINGS_REASON = ("[devenv] Denied: the `## project-off` section of the use
                        "sections of the file can still be edited.")
 BASH_OFF_SETTINGS_REASON = (OFF_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local together "
                             "with a word of that section.")
+DISPATCH_SETTINGS_REASON = ("[devenv] Denied: the `## dispatch-check` section of the user rules file "
+                            "~/.claude/devenv.local.md names the order checks the Agent gate runs and belongs to the "
+                            "user, so a tool call may not create, change or remove it. Ask the user to edit that "
+                            "section by hand. Other sections of the file can still be edited.")
+BASH_DISPATCH_SETTINGS_REASON = (DISPATCH_SETTINGS_REASON + " This command was judged to edit it: it names "
+                                 "devenv.local together with a word of that section.")
+ROUNDS_SETTINGS_REASON = ("[devenv] Denied: the `## review-rounds` section of the user rules file "
+                          "~/.claude/devenv.local.md sets the review round cap and belongs to the user, so a tool call "
+                          "may not create, change or remove it. Ask the user to edit that section by hand. Other "
+                          "sections of the file can still be edited.")
+BASH_ROUNDS_SETTINGS_REASON = (ROUNDS_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
+                               "together with a word of that section.")
 ATTR_REASON = ("[devenv] Denied: this command changes the permissions or attributes of the user rules file "
                "~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, "
-               "`## project-off`) belong to the user. Ask the user to do it by hand.")
+               "`## project-off`, `## dispatch-check`, `## review-rounds`) belong to the user. Ask the user to do it "
+               "by hand.")
 SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
                    GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
                    LANE_SECTION: (LANE_SETTINGS_REASON, BASH_LANE_SETTINGS_REASON),
-                   OFF_SECTION: (OFF_SETTINGS_REASON, BASH_OFF_SETTINGS_REASON)}
+                   OFF_SECTION: (OFF_SETTINGS_REASON, BASH_OFF_SETTINGS_REASON),
+                   DISPATCH_SECTION: (DISPATCH_SETTINGS_REASON, BASH_DISPATCH_SETTINGS_REASON),
+                   ROUNDS_SECTION: (ROUNDS_SETTINGS_REASON, BASH_ROUNDS_SETTINGS_REASON)}
+USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROUNDS_SECTION)
 
 
 def guard_section(text, section=GUARD_SECTION):
@@ -345,10 +375,9 @@ def names_user_layer(text, root, cwd):
 
 
 def settings_hit(tool, tool_input, root, cwd=None):
-    """The user-only section (`context-guard`, `lane-ledger` or `project-off`) the call would create, change or
-    remove in the user layer, else None. A Bash command counts only when it names the user layer file
-    (names_user_layer); its words pick the section: a project-off word, then a lane-ledger word, then a
-    context-guard word."""
+    """The user-only section (USER_SECTIONS) the call would create, change or remove in the user layer, else None.
+    A Bash command counts only when it names the user layer file (names_user_layer); its words pick the section: a
+    project-off word, then a lane-ledger, dispatch-check, review-rounds and context-guard word."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
@@ -363,6 +392,10 @@ def settings_hit(tool, tool_input, root, cwd=None):
             return OFF_SECTION
         if LANE_WORDS.search(text):
             return LANE_SECTION
+        if DISPATCH_WORDS.search(text):
+            return DISPATCH_SECTION
+        if ROUNDS_WORDS.search(text):
+            return ROUNDS_SECTION
         return GUARD_SECTION if GUARD_WORDS.search(text) else None
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not same_path(path, str(user_layer(root))):
@@ -376,7 +409,7 @@ def settings_hit(tool, tool_input, root, cwd=None):
         if not isinstance(old, str) or not isinstance(new, str) or not old or old not in before:
             return None  # the edit itself fails
         after = before.replace(old, new) if tool_input.get("replace_all") is True else before.replace(old, new, 1)
-    for section in (GUARD_SECTION, LANE_SECTION, OFF_SECTION):
+    for section in USER_SECTIONS:
         if guard_section(before, section) != guard_section(after, section):
             return section
     return None
@@ -391,6 +424,12 @@ LEDGER_NAME = "review-exemptions.tsv"
 LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written only by the engine. Write exemption rows "
                  "with the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` "
                  "after the user's yes.")
+ROUNDS_NAME = "review-rounds.tsv"  # review_rounds.LEDGER_NAME
+ARCHIVE_NAME = "review-archive"  # review_rounds.ARCHIVE_NAME
+ARCHIVE_SEGMENT = re.compile(r"(?:^|/)review-archive(?:/|$)")
+ROUNDS_REASON = ("[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies "
+                 "(review-archive/) are written only by the engine. Record a verdict with the review record command. "
+                 "It runs as `~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`.")
 WRITE_COMMANDS = {"rm", "truncate", "shred", "unlink", "tee"}
 MOVE_COMMANDS = {"mv"}  # either end counts: moving a file away removes it
 TARGET_COMMANDS = {"cp", "install", "ln", "rsync", "ditto"}  # only the target counts: copying out is a read
@@ -583,8 +622,8 @@ def ledger_folder(cwd, root):
     return matches
 
 
-def ledger_files(path, root):
-    """The exemption file paths for the repository that holds `path`: from its main worktree and its own
+def state_folders(path, root):
+    """The `<improve_root>/state` folders for the repository that holds `path`: from its main worktree and its own
     toplevel, with improve_root from the user layer and the main worktree's project layer."""
     here = Path(path).parent
     while not here.exists() and here.parent != here:
@@ -596,16 +635,37 @@ def ledger_files(path, root):
     base = main_tree or top
     project, _ = rules.project_file(base)
     values, _ = rules.paths([user_layer(root), project])
-    rel = Path(values["improve_root"][0]) / "state" / LEDGER_NAME
-    return [str(base / rel), str(top / rel)]
+    rel = Path(values["improve_root"][0]) / "state"
+    return [base / rel, top / rel]
+
+
+def ledger_files(path, root):
+    """The exemption file paths for the repository that holds `path` (state_folders)."""
+    return [str(folder / LEDGER_NAME) for folder in state_folders(path, root)]
+
+
+def rounds_token(token):
+    """Accepts a normalized path token naming the review round ledger or the kept copies folder (or a file in it)."""
+    token = collapse(token).rstrip("/")
+    return ROUNDS_NAME in token or ARCHIVE_SEGMENT.search(token) is not None
+
+
+def rounds_path(real, root):
+    """True when the real path is the round ledger or inside the kept copies folder of its repository."""
+    low = real.lower()
+    if os.path.basename(low) != ROUNDS_NAME and ARCHIVE_SEGMENT.search(low.replace(os.sep, "/")) is None:
+        return False
+    return any(same_path(real, str(f / ROUNDS_NAME)) or inside(real, str(f / ARCHIVE_NAME))
+               for f in state_folders(real, root))
 
 
 JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session transcript, the review exemption "
-                    "file, the baseline state, an agent definition or the lane ledger) and could not be judged, so it "
+                    "file or round ledger, the baseline state, an agent definition or the lane ledger) and could not be judged, so it "
                     "is refused. "
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
 # The user's ~/.claude spelled as a command may spell it, and the names of the guarded files that live elsewhere.
-GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline")
+GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline",
+                   ROUNDS_NAME, ARCHIVE_NAME)
 
 
 def guarded_text(tool, tool_input, root=None):
@@ -754,13 +814,28 @@ LANES_READS = {"table", "check", "watch"}
 RUNS_CODE = re.compile(r"^(python[0-9.]*|uv|uvx|pipx|poetry|pipenv)$")
 
 
+SUBAGENT_REVIEW_REASON = ("[devenv] Denied: a subagent may not record a review round; the main session records each "
+                          "verdict. `review status` is allowed here.")
+REVIEW_READS = {"status"}
+
+
 def lanes_change(command):
-    """True when a Bash command may run a lane ledger change. Through the fixed entry
-    (`devenv_engine.py [--gate ...] lanes <command>`, its flags skipped) only a literal `table` or `check` passes, so a variable, a command
-    substitution or an xargs placeholder in that place is refused. The script itself (`lane_ledger.py`) is refused
-    with a change command after it, or whenever an interpreter runs in the command and no read command follows it
-    (`runpy.run_path`). Not caught: a whole command held in a variable or built in a script file."""
-    mutating = set(load_sibling("lane_ledger").MUTATING)
+    """True when a Bash command may run a lane ledger change (engine_change with the `lanes` command)."""
+    return engine_change(command, "lanes", "lane_ledger", set(load_sibling("lane_ledger").MUTATING), LANES_READS)
+
+
+def review_change(command):
+    """True when a Bash command may record a review round (engine_change with the `review` command)."""
+    return engine_change(command, "review", "review_rounds", {"record"}, REVIEW_READS)
+
+
+def engine_change(command, entry_command, script, mutating, reads):
+    """True when a Bash command may run a change of the engine command `entry_command`. Through the fixed entry
+    (`devenv_engine.py [--gate ...] <entry_command> <command>`, its flags skipped) only a literal read command passes,
+    so a variable, a command substitution or an xargs placeholder in that place is refused. The script itself
+    (`<script>.py`) is refused with a change command after it, or whenever an interpreter runs in the command and no
+    read command follows it (`runpy.run_path`). Not caught: a whole command held in a variable or built in a script
+    file."""
     words = [w for w in WORD_BREAK.split(normalized(command)) if w]
     def runs_script(before):  # the word before names the program that runs this file: an interpreter or runpy
         return bool(RUNS_CODE.match(os.path.basename(before))) or "run_path" in before or before in SHELLS
@@ -771,10 +846,10 @@ def lanes_change(command):
             j = i + 1
             while j < len(words) and words[j].startswith("-"):  # the entry's own flags (`--gate`) come first
                 j += 1
-            if words[j:j + 1] == ["lanes"] and (words[j + 1] if j + 1 < len(words) else "") not in LANES_READS:
+            if words[j:j + 1] == [entry_command] and (words[j + 1] if j + 1 < len(words) else "") not in reads:
                 return True
-        elif "lane_ledger" in name and name.endswith(".py") and (after in mutating or (
-                runs_script(words[i - 1] if i else "") and after not in LANES_READS)):
+        elif script in name and name.endswith(".py") and (after in mutating or (
+                runs_script(words[i - 1] if i else "") and after not in reads)):
             return True
     return False
 
@@ -782,7 +857,8 @@ def lanes_change(command):
 def evidence_hit(tool, tool_input, root, cwd=None):
     """3 for a change to a session transcript (a subagent meta file included), 4 for a change to the review exemption
     file, 5 for a change to what the Agent gate reads (the baseline state, the agent definitions the baseline
-    placed), 6 for a change in the lane ledger folder, else 0."""
+    placed), 6 for a change in the lane ledger folder, 10 for a change to the review round ledger or its kept copies,
+    else 0."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects")):
@@ -796,6 +872,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 9
         if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)):
             return 4
+        if writes_to(command, rounds_token, ledger_folder(cwd, root)):
+            return 10
         names = gate_agents(root)
         anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
         return 5 if writes_to(command, gate_token(root, names), ancestors=anc) else 0
@@ -815,6 +893,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     if LEDGER_NAME in (os.path.basename(path).lower(), os.path.basename(real).lower()) and any(
             same_path(real, f) for f in ledger_files(real, root)):
         return 4
+    if rounds_path(real, root):
+        return 10
     claude = claude_dir(root)
     if same_path(real, str(claude / "state" / BASELINE_STATE)):
         return 5
@@ -901,9 +981,14 @@ def decide(data, root):
         return deny(PLUGINS_REASON), {"guard": 8, "unknown": 0}, None
     if hit == 9:
         return deny(LINK_REASON), {"guard": 9, "unknown": 0}, None
+    if hit == 10:
+        return deny(ROUNDS_REASON), {"guard": 10, "unknown": 0}, None
     # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
     if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None
+    # only the main session records a review round, as only it adds lane rows; `review status` is a read
+    if tool == "Bash" and isinstance(agent, str) and agent and review_change(tool_input.get("command") or ""):
+        return deny(SUBAGENT_REVIEW_REASON), {"guard": 11, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
     section = settings_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else None
     if section is not None:
