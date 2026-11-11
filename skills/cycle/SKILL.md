@@ -32,9 +32,9 @@ Engine defaults. Every agent call names model and effort explicitly; none inheri
 | Role | Agent type | Model | Effort | Writes |
 |---|---|---|---|---|
 | planner | `general-purpose` | `opus` | `high` | the plan file only |
-| critic | `general-purpose` | `opus` | `high` | nothing, or the report file the order names |
+| critic | `general-purpose` | `opus` | `high` | nothing, or the file of the order's `Verdict file:` line |
 | executor | `general-purpose` | `sonnet` | `high` | the files of its work unit |
-| verifier | `general-purpose` | `opus` | `high` | nothing, or the report file the order names |
+| verifier | `general-purpose` | `opus` | `high` | nothing, or the file of the order's `Verdict file:` line |
 
 A rules layer may replace the agent type, model or effort of any role: `plan-lane` for the planner,
 `critic-lanes` for the critic, `grading` for the executor and verifier lanes. A user layer that keeps
@@ -55,7 +55,7 @@ placed at the top of the report, even when it is downgraded.
 
 ## Role return rules
 
-Every order carries these rules; the engine default text is below.
+Every order carries these rules; the engine default text is below. To keep a critic's or verifier's verdict in a file, the order holds one line `Verdict file: <path>`. It is the same field the baseline's review agent definitions read.
 
 All roles:
 - The last message is the deliverable.
@@ -67,7 +67,7 @@ Critic and verifier:
 - Line 2 is `H n · M n · L n`.
 - Every finding has the four fields.
 - A return carries at most 10 findings.
-- When the order names a report file, write the details only to that file and return a summary of 20 lines or fewer with its path. Create or change no other file.
+- When the order has a line `Verdict file: <path>`, write the whole verdict to that one file (line 1, line 2, every finding with its evidence, then every section the order asks for) and return only line 1, line 2 and the path. Only that field triggers the file; a path elsewhere in the order does not. Create or change no other file.
 
 Executor:
 - Return the list of changed files and each verification command with its result.

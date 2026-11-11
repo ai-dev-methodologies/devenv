@@ -240,12 +240,15 @@ class CycleSkillTests(test_docs.Base):
             "Line 2 is `H n · M n · L n`.",
             "Every finding has the four fields.",
             "A return carries at most 10 findings.",
-            "When the order names a report file, write the details only to that file and return a summary"
-            " of 20 lines or fewer with its path.",
+            "When the order has a line `Verdict file: <path>`, write the whole verdict to that one file",
+            "Only that field triggers the file; a path elsewhere in the order does not.",
+            "To keep a critic's or verifier's verdict in a file, the order holds one line `Verdict file: <path>`.",
             "Return the list of changed files and each verification command with its result.",
         ):
             with self.subTest(phrase=phrase):
                 self.has(phrase)
+        self.assertNotIn("names a report file", self.text)
+        self.assertNotIn("the report file the order names", self.text)
 
 
 if __name__ == "__main__":
