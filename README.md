@@ -860,7 +860,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - Another plugin's Stop hook that blocks for context usage can be installed next to devenv's; then both can block. In a turn where the other hook blocked first, the next Stop arrives with `stop_hook_active` and the devenv guard passes it.
 - The `context N%` notice is shown to the user. Whether the model sees it was not measured.
 - The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.
-- The model can write `~/.claude/devenv.local.md`, so nothing stops it from writing `off: true` there. The doctor shows it.
+- A Write, Edit or Bash call that changes the `## context-guard` section is refused, but a `cp` or `mv` that replaces `~/.claude/devenv.local.md` can still put `off: true` there. The doctor shows it.
 - A review round exemption row or a transcript line can still be written by a path the evidence guard does not read (a path built at run time, a script file). `--verify-transcript` and settings deny rules narrow this; see "Evidence Guard".
 
 ## License
