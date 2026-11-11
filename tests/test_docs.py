@@ -1268,7 +1268,7 @@ SKILL_SCRIPTS = {
     "resume-handoff": ({"handoff_state.py", "run_report.py"}, False),
     "lean": ({"devenv_state.py"}, False),
     "lean-off": ({"devenv_state.py"}, False),
-    "cycle": ({"cross_critic.py", "review_exempt.py"}, False),
+    "cycle": ({"cross_critic.py", "review_exempt.py", "review_rounds.py"}, False),
     "doctor": ({"doctor.py"}, False),
     "setup": ({"baseline_sync.py", "cross_critic.py"}, False),
 }
@@ -1643,7 +1643,7 @@ class LaneLedgerDocTests(unittest.TestCase):
                 self.assertIn(f"`{key}", read(path), f"{path.name}: {key}")
 
     def test_the_entry_script_lists_lanes(self):
-        self.assertIn("and `lanes` (`lane_ledger.py`, see \"Lane Ledger\")", read(README))
+        self.assertIn("`lanes` (`lane_ledger.py`, see \"Lane Ledger\"), and `review` (`review_rounds.py`", read(README))
         self.assertIn("  - `lanes`: `lane_ledger.py`(「레인 장부」 참고)", read(README_KO))
 
     def test_changelog_ships_the_lane_ledger_with_the_pending_release(self):

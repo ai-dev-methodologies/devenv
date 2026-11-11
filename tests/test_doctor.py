@@ -329,6 +329,29 @@ class ProjectOffCheckTests(DoctorCase):
         self.assertIn("not applied", r.evidence)
 
 
+class DispatchCheckLineTests(DoctorCase):
+    def test_no_command_passes(self):
+        r = self.static()["dispatch-check"]
+        self.assertEqual(("PASS", "no command: no order is checked"), (r.status, r.evidence))
+
+    def test_both_layers_show_on_one_line(self):
+        self.git_init(self.proj)
+        self.write(self.claude / "devenv.local.md", "## dispatch-check\ncommand: python3 user_check.py\n")
+        self.write(self.proj / ".claude" / "devenv.local.md", "## dispatch-check\ncommand: python3 proj_check.py\n")
+        r = self.static()["dispatch-check"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertEqual(1, len(r.evidence.splitlines()))
+        self.assertIn("user: `python3 user_check.py`", r.evidence)
+        self.assertIn("project: `python3 proj_check.py`", r.evidence)
+        self.assertIn("the model can change", r.evidence)
+
+    def test_a_command_that_cannot_be_split_warns(self):
+        self.write(self.claude / "devenv.local.md", "## dispatch-check\ncommand: 'unclosed\n")
+        r = self.static()["dispatch-check"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("cannot run", r.evidence)
+
+
 class RulesIgnoredTests(DoctorCase):
     def test_not_git_skips(self):
         self.write(self.proj / ".claude" / "devenv.local.md", "# p\n")
@@ -695,7 +718,7 @@ class ReplayTests(DoctorCase):
                           ("replay-context", "pass a row without a blocker in a repository on the project-off list, with a notice")):
             self.assertEqual("PASS", found[cid].status, found[cid].evidence)
             self.assertIn(case, found[cid].evidence)
-        mutate(self.plugin / "scripts" / "hook_agent.py", "    if project_off(data, claude):\n        return None\n", "")
+        mutate(self.plugin / "scripts" / "hook_agent.py", "    if repo is not None:\n        return off_notice(data, claude, repo)\n", "")
         self.assertIn("pass a denied call in a repository on the project-off list",
                       self.assertReplay("FAIL", "replay-agent")["replay-agent"].evidence)
         mutate(self.plugin / "scripts" / "lane_ledger.py",
@@ -707,12 +730,28 @@ class ReplayTests(DoctorCase):
         found = self.replay("replay-agent")
         self.assertEqual("PASS", found["replay-agent"].status, found["replay-agent"].evidence)
         for case in ("deny a call without effort", "deny a call below the pinned model and effort",
-                     "pass the pinned model and effort", "pass a fork"):
+                     "pass the pinned model and effort", "pass a fork", "deny a bare fork",
+                     "pass a pinned name", "deny other name tokens",
+                     "deny a name on an unpinned type", "deny a missing required line",
+                     "pass a required line", "deny what it cannot judge",
+                     "deny an unrecorded verdict",
+                     "deny a failing order check"):
             self.assertIn(case, found["replay-agent"].evidence)
         mutate(self.plugin / "scripts" / "hook_agent.py", "    if not gate_on(claude):\n        return None\n",
                "    return None\n")
         r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
         self.assertIn("deny a call without effort", r.evidence)
+
+    def test_agent_replay_fails_when_names_or_order_checks_are_let_through(self):
+        mutate(self.plugin / "scripts" / "hook_agent.py",
+               '        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"), forced)\n',
+               "        problem = None\n")
+        r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
+        self.assertIn("deny other name tokens", r.evidence)
+        mutate(self.plugin / "scripts" / "hook_agent.py", "    return run_checks(commands, order, top)\n",
+               "    return None\n")
+        self.assertIn("deny a failing order check",
+                      self.assertReplay("FAIL", "replay-agent")["replay-agent"].evidence)
 
     def test_hook_bash_replacing_everything_fails(self):
         mutate(self.plugin / "scripts" / "hook_bash.py", "    if lines <= limits[\"bash_lines\"] and size <= limits[\"bash_bytes\"]:\n        return None\n", "")

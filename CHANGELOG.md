@@ -7,6 +7,16 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- Agent definitions are read as YAML for the forms they use (block, quoted, multi-line values, lists, nested
+  mappings under other keys); any other form makes the file unreadable, and an unreadable file ranked above the
+  match, or any with no match, answers the type with exit 3 instead of "absent". A project or user file whose `name`
+  has no `description`, starts with `-`, holds `:` or is over 256 characters is skipped, as Claude Code skips it. An
+  install record whose plugin entry is not a list of objects is unreadable (exit 5), not "not installed".
+- Agent gate: with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, a call names `effort` only and a name carries
+  CLAUDE_CODE_SUBAGENT_MODEL.
+- Review exemptions: an answer is the pair of its session and evidence, picked again under the file lock; a ledger
+  whose last line ends in a wide character without a line break no longer breaks `exempt-record` (or
+  `review record`).
 - `## lane-ledger` holds values the engine reads (`declared-minutes`, `declared-renewals`, `busy-minutes`,
   `stale-minutes`, `max-running`, `shared-files`, `footer`, `hand-footer`, `label-<column>`, `label-<value>`, `off`). The project layer only makes
   them stricter; `off: true` is read from the user layer only.
@@ -70,6 +80,29 @@ same value that every run writes to the run log as `version`.
 - `## lane-ledger` `hand-footer: <phrase>` (both layers add) and `label-<value>` for the table's state and verdict
   values. The end line carries `rows R`, reads `?` or `N+` for rows without an eta, and a loose end line counts only
   right under a table.
+- Doctor line `dispatch-check`: the order check commands of both layers on one line; WARN for one that cannot be
+  split into a program and its arguments.
+- `/devenv:cycle` records each verdict with `review_rounds.py record` before the next review of its file; its
+  `naming`, `review-rounds` and `dispatch-check` rows name what the Agent gate reads.
+- Agent gate, name rule: a `name` on a type whose definition does not pin both `model` and `effort` is refused,
+  and so is a name that is not `<task>-<model>-<effort>` (at most 64 characters) or whose tokens are not the pinned
+  values. `rules/subagent-model-routing.md` says the same.
+- Agent gate: a `fork` call without the prompt line `FORK_REASON: conversation-context` is refused. A definition
+  key `devenv-requires-line: <label>` asks for one prompt line `<label>: <number>`; the bundle's upgrade tier sets
+  it with `Upgrade basis`, the line its routing rule asks for.
+- Review round ledger `scripts/review_rounds.py`, run as `~/.claude/scripts/devenv_engine.py review record|status`
+  (the fixed entry script's closed list gains `review`): one row per verdict in
+  `<improve_root>/state/review-rounds.tsv`, counts from the verdict's second line, idempotent by sha256, a kept
+  copy per round. The Agent gate refuses a call with a `Verdict file:` line while that verdict is unrecorded, and a
+  round past `rounds:` of `## review-rounds` (user layer; the project layer only lowers it) unless `exempt-check
+  --require-key-in-question` exempts that round.
+- `## dispatch-check` takes `command:` lines: on a call with one `Order file: <absolute path>` prompt line the
+  Agent gate runs every layer's commands with the order path as the last argument and refuses on any other exit
+  than 0, on a command that cannot run, and when they have not ended 300 seconds after the hook started (the hook is
+  registered with `timeout: 360`; a PreToolUse hook that times out lets the call through). Outside a git
+  repository review rounds are not counted: the call passes that rule with one notice.
+- Agent gate with `## project-off`: the first skipped call of a session shows one notice that the gate is off in
+  that repository; without a session id or a writable marker it shows on every call.
 - Lane ledger `scripts/lane_ledger.py`, run as `~/.claude/scripts/devenv_engine.py lanes add|defer|done|drop|baseline|table|check`
   (the fixed entry script's closed list gains `lanes`). A waiting row names one or more blockers (`lane`, `files`,
   `user`, `busy`, `declared`, `capacity`, `none`) whose evidence the engine checks; `add` and `defer` write only when one holds,
@@ -103,10 +136,11 @@ same value that every run writes to the run log as `version`.
 - Agent gate `scripts/hook_agent.py` (PreToolUse on Agent and Task), active where the delegation group of the
   baseline is installed: a subagent call without `model` or `effort` is refused (statusline-setup and fork are
   exempt), and so is one whose values differ from what its definition pins (resolved as `agent-def` does). A call
-  it cannot judge passes with one `[devenv] Agent gate skipped:` line. Type names, the plugin prefix and the
+  it cannot judge is refused with a reason naming what broke; only a missing state file lets it through
+  unjudged. Type names, the plugin prefix and the
   exempt types are compared without surrounding space and case, as Claude Code resolves them. A definition that hides
-  one the baseline placed is judged on the placed pins with a warning, and a malformed state warns instead of
-  turning the gate off. The doctor line `replay-agent` replays it,
+  one the baseline placed is judged on the placed pins with a warning, and a malformed state is a refusal instead
+  of turning the gate off. The doctor line `replay-agent` replays it,
   and `rules/subagent-model-routing.md` names it as the enforcement.
 - Evidence guard in `hook_read.py`, lean mode on or off and in subagents: a Write or Edit of a session transcript
   (`.jsonl` under `~/.claude/projects/`) or of the review exemption file is refused, and so is a Bash command that

@@ -199,12 +199,109 @@ class DocumentationFileTests(Case):
         self.assertEqual(["rv"], [x["type"] for x in lines])
 
     def test_inline_comments_are_not_part_of_a_value(self):
-        self.user_agent("c.md", "---\nname: c # the name\nmodel: opus # pinned\neffort: \"high # quoted\"\n---\n")
+        self.user_agent("c.md", "---\nname: c # the name\ndescription: d\nmodel: opus # pinned\neffort: \"high # quoted\"\n---\n")
         out = self.one("c")
         self.assertEqual(("opus", "high # quoted"), (out["model"], out["effort"]))
-        self.user_agent("q.md", "---\nname: \"q\" # quoted name\nmodel: \"opus\" # pinned\neffort: 'high'  # pinned\n---\n")
+        self.user_agent("q.md", "---\nname: \"q\" # quoted name\ndescription: d\nmodel: \"opus\" # pinned\neffort: 'high'  # pinned\n---\n")
         out = self.one("q")
         self.assertEqual(("opus", "high"), (out["model"], out["effort"]), "a comment after a quoted value")
+
+
+class YamlTests(Case):
+    """Frontmatter is YAML: a value Claude Code reads one way is read the same way, and a form this reader does not
+    support makes the definition unreadable instead of absent."""
+
+    def test_block_folded_quoted_and_multi_line_values_read_as_yaml_does(self):
+        cases = {
+            "name: >-\n  worker\n": "worker",
+            "name: |-\n  worker\n": "worker",
+            "name: >\n  worker\n": "worker",
+            "name:\n  worker\n": "worker",
+            "name: \"wor\\qker\"\n": None,  # not a YAML escape: Claude Code skips the file, this reader stops
+            "name: 'worker'\n": "worker",
+            "name: \"worker\"\n": "worker",
+            "name: wor\n  # a comment line\n": "wor",
+        }
+        for head, name in cases.items():
+            with self.subTest(head=head):
+                path = self.user_agent("w.md", f"---\n{head}description: d\nmodel: opus\neffort: high\n---\n")
+                if name is None:
+                    self.assertEqual(BROKEN, self.run_tool("worker")[0].returncode)
+                    continue
+                out = self.one(name)
+                self.assertEqual(("opus", "high", str(path)), (out["model"], out["effort"], out["path"]))
+
+    def test_a_folded_pin_is_the_pin(self):
+        self.user_agent("w.md", "---\nname: worker\ndescription: d\nmodel: >-\n  opus\neffort: |\n  high\n---\n")
+        out = self.one("worker")
+        self.assertEqual("opus", out["model"])
+        self.assertEqual("high", out["effort"].strip())
+
+    def test_flow_and_block_lists(self):
+        self.user_agent("w.md", "---\nname: worker\ndescription: d\ntools: [Read, \"Grep\"]\n---\n")
+        self.assertEqual(["Read", "Grep"], self.one("worker")["tools"])
+        self.user_agent("w.md", "---\nname: worker\ndescription: d\ntools:\n- Read\n- Bash\n---\n")
+        self.assertEqual(["Read", "Bash"], self.one("worker")["tools"])
+
+    def test_unsupported_forms_are_unreadable_not_absent(self):
+        for head in ("name: &a worker\n", "name: *a\n", "name: !!str worker\n", "name: {a: b}\n",
+                     "name: worker: two\n", "name:worker\n", "\tname: worker\n", "model: [opus, [x]]\n"):
+            with self.subTest(head=head):
+                text = f"---\n{head}description: d\n---\n"
+                if not head.startswith(("name", "\t")):
+                    text = f"---\nname: worker\n{head}description: d\n---\n"
+                self.user_agent("notes.md", text)
+                out = self.one("worker", code=BROKEN)
+                self.assertFalse(out["found"])
+                self.assertIn("notes.md", out["reason"])
+
+    def test_an_unreadable_file_ahead_of_the_match_blocks_it_and_one_behind_does_not(self):
+        self.user_agent("worker.md", definition("worker", "opus", "high"))
+        self.project_agent("odd.md", "---\nname: &x worker\ndescription: d\nmodel: haiku\n---\n")
+        self.assertIn("odd.md", self.one("worker", code=BROKEN)["reason"])
+        self.assertEqual(BROKEN, self.run_tool("general-purpose")[0].returncode, "an unknown name cannot be told")
+        (self.repo / ".claude" / "agents" / "odd.md").unlink()
+        self.project_agent("worker.md", definition("worker", "sonnet", "low"))
+        self.user_agent("odd.md", "---\nname: &x other\ndescription: d\n---\n")
+        self.assertEqual("project", self.one("worker")["source"])
+
+    def test_nested_mappings_of_other_keys_are_kept_out_of_the_way(self):
+        self.user_agent("w.md", "---\nname: worker\ndescription: d\nhooks:\n  PreToolUse:\n    - matcher: Bash\n"
+                                "model: opus\neffort: high\n---\n")
+        out = self.one("worker")
+        self.assertEqual(("opus", "high"), (out["model"], out["effort"]))
+
+
+class LoaderSkipTests(Case):
+    """Claude Code skips a project or user file whose `name` has no `description`, starts with `-`, holds `:` or is
+    over 256 characters (code.claude.com/docs/en/sub-agents, "Subagent files Claude Code skips"): so does this."""
+
+    def test_a_definition_without_a_description_hides_nothing(self):
+        user = self.user_agent("worker.md", definition("worker", "opus", "high"))
+        self.project_agent("worker.md", "---\nname: worker\nmodel: haiku\neffort: low\n---\n")
+        out = self.one("worker")
+        self.assertEqual(("user", str(user), "opus"), (out["source"], out["path"], out["model"]))
+        self.project_agent("worker.md", "---\nname: worker\ndescription:\nmodel: haiku\n---\n")
+        self.assertEqual("user", self.one("worker")["source"], "a null description is no description")
+
+    def test_names_the_loader_refuses_are_skipped(self):
+        for name in ("-worker", "a:worker", "w" * 257):
+            with self.subTest(name=name[:10]):
+                self.user_agent("x.md", definition(name))
+                proc, _ = self.run_tool("--all")
+                self.assertEqual(FOUND, proc.returncode, proc.stderr)
+                self.assertEqual([], [x for x in self.run_tool("--all")[1] if x["source"] == "user"])
+
+
+class RecordShapeTests(Case):
+    def test_an_install_record_of_the_wrong_shape_is_an_error_not_an_absent_plugin(self):
+        self.plugin_agent("worker.md", definition("worker"))
+        for plugins in ({"kit@market": {"scope": "user", "installPath": "/plugin"}}, {"kit@market": ["x"]},
+                        ["kit@market"], {"kit@market": None}):
+            with self.subTest(plugins=plugins):
+                self.record(plugins)
+                out = self.one("kit:worker", code=RECORD)
+                self.assertIn("install record", out["reason"])
 
 
 class ManyTests(Case):

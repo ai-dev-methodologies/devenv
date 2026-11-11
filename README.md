@@ -412,7 +412,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 | `hook_prompt.py` | UserPromptSubmit | Adds a note that lifts the line cap for the turn when the user's message holds a full-answer keyword or is a question (see "Full-Answer Keywords") |
 | `hook_context.py` | Stop | Not tied to lean mode: the context stop (see "Context Stop Hook") and the lane check (see "Lane Check at the End of a Turn") |
 | `hook_subagent_start.py` | SubagentStart | Not tied to lean mode: hands `## worker-rules` to tier subagents (see "Subagents and Instructions"), and leaves one lane marker per started subagent |
-| `hook_agent.py` | PreToolUse (Agent, Task) | Not tied to lean mode: where the delegation group is installed, refuses a subagent call without `model` or `effort`, or with values other than its definition pins (see "Agent Gate") |
+| `hook_agent.py` | PreToolUse (Agent, Task) | Not tied to lean mode: where the delegation group is installed, refuses a subagent call without `model` or `effort` or with values other than its definition pins, a name or fork that breaks its rule, a review call with an unrecorded verdict or past the round cap without its exemption (it runs `exempt-check` then), an order whose `## dispatch-check` command fails, and a call it cannot judge (see "Agent Gate") |
 
 - The Read and Bash hooks act on the main thread only. A subagent can still read what its task needs.
 - Binary files and files under `~/.claude/handoffs/` are not refused.
@@ -427,15 +427,52 @@ The hooks act only in a project or session where lean mode is on; the context st
 |---|---|
 | A call that does not name `model` or `effort` (`statusline-setup` and `fork` are exempt; a call without `subagent_type` is `general-purpose`) | The missing argument and the type |
 | A call whose type resolves to a definition (as `agent-def` resolves it) that pins `model` or `effort`, with other values in the call | The pinned values, the definition path, and the values given |
+| A `fork` call whose prompt has no line `FORK_REASON: conversation-context` | The line to add |
+| A call with a `name` whose type's definition does not pin both `model` and `effort` (no definition, one pin, or `model: inherit`): such a type is spawned without a name | The name and the type |
+| A `name` that is not `<task>-<model>-<effort>` (lower-case letters, digits and single hyphens, at most 64 characters), or whose model and effort are not the pinned values | The name and the values it should carry |
+| A call of a type whose definition sets `devenv-requires-line: <label>`, without exactly one prompt line `<label>: <number>` (the bundle sets it on its upgrade tier, with the label `Upgrade basis`) | The label and what the prompt holds |
+| A review call (a prompt line `Verdict file: <path>`) while the verdict at that path is not recorded, or past the `## review-rounds` cap without an exemption for that round | The key, the round, and the command to run (see "Review Rounds") |
+| A call with a prompt line `Order file: <absolute path>` when a `## dispatch-check` command exits other than 0 or cannot run | The command, its layer, the exit code and the first 3 output lines (see "Order Check") |
+| Where the gate is on, a call it cannot judge | `the Agent gate cannot judge this call:` and what broke |
 
 - Type names are compared as Claude Code compares them: surrounding space dropped and case ignored (`Worker-A` is the `worker-a` definition), the plugin prefix and the exempt types included. `agent-def` compares the same way.
-- A pinned full model id (`claude-opus-5-5`) matches its alias (`opus`); `model: inherit` pins nothing. A type with no definition, or with no pinned value, is checked for the two arguments only.
+- A pinned full model id (`claude-opus-5-5`) matches its alias (`opus`); `model: inherit` pins nothing. A type with no definition, or with no pinned value, is checked for the two arguments only. In a name the model token is the alias: `fix-auth-opus-high` for a type pinned to `claude-opus-5-5` and `high`.
 - Calls made inside a subagent are checked too: the hook input then carries `agent_id`, and Claude Code lets a subagent start subagents up to its depth limit.
-- Fail-open: when the gate cannot judge a call (an unreadable state file, manifest, definition or install record, bad input, or an error in the hook), the call goes ahead and one `[devenv] Agent gate skipped: <reason>` line is shown. A defect of the gate then shows on every call instead of stopping every dispatch; the cost is that a broken install is not enforced until it is fixed. The doctor line `replay-agent` checks the gate.
-- A state file whose `consent` is not true or false, or whose `groups` is not a list of names, is a judgement failure with that warning, not a silent off. The evidence guard refuses tool calls that change the state file or the agent definitions the baseline placed (see "Evidence Guard").
-- Another definition with the name of one the baseline placed (in a project `.claude/agents/` folder, or a second file under `~/.claude/agents/`) that drops or changes the pins does not loosen the gate: the call is judged on the placed definition's pins, with one warning line naming the hiding file. The placed file itself, changed by hand, is the reference.
-- Off for one repository with `## project-off` in the user layer (see "project-off").
+- Fail-closed: where the gate is on, a call it cannot judge is refused, and the reason names what broke: an unreadable or malformed state file, an unreadable manifest, definition, install record, rules file, round ledger or verdict, bad input, unknown arguments, or an error in the hook. A call goes ahead unjudged only where the gate is off, or where the state file does not exist. The doctor line `replay-agent` checks the gate. To keep working in one repository while a cause is fixed, list it under `## project-off`.
+- A state file whose `consent` is not true or false, or whose `groups` is not a list of names, is such a refusal, not a silent off. The evidence guard refuses tool calls that change the state file or the agent definitions the baseline placed (see "Evidence Guard").
+- Another definition with the name of one the baseline placed (in a project `.claude/agents/` folder, or a second file under `~/.claude/agents/`) that drops or changes the pins does not loosen the gate: the call is judged on the placed definition's pins and its `devenv-requires-line`, with one warning line naming the hiding file when the pins differ. The placed file itself, changed by hand, is the reference.
+- Off for one repository with `## project-off` in the user layer (see "project-off"). The first call there that the gate skips in a session shows one notice that the gate is off in that repository; a marker under `~/.claude/state/agent-gate-off/` remembers it per session. Without a session id, or when the marker cannot be written, the notice shows on every call.
 - Not checked: managed settings and the `--agents` flag (their definitions are not read), and whether the model a call names is the one that ran.
+
+#### Review Rounds
+A call whose prompt has one line `Verdict file: <path>` (the field the review agent definitions write their verdict to; a relative path is read from the call's folder) is one round of a review target. Its key is the file name without `.md` and without a `-verdict` ending: `plan-review-verdict.md` is `plan-review`.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py review record <dir> <verdict file> [--key <key>]
+<python> ~/.claude/scripts/devenv_engine.py review status <dir> [--key <key>]
+```
+
+- Record each verdict before the next review call with the same file: the gate refuses the call while the verdict at that path has no row. `review record` reads `H n · M n · L n` from the verdict's second line, writes one row to `<improve_root>/state/review-rounds.tsv` (key, round, H, M, L, sha256, UTC time, kept copy), keeps a copy of the verdict under `<improve_root>/state/review-archive/`, and prints the next step. The same bytes recorded again write nothing. `review status` lists each key with its rounds.
+- The cap is `rounds: <n>` in `## review-rounds` (1 to 10; the engine default is 1). The user layer sets it; the project layer may only lower it. Past the cap the gate runs `exempt-check --require-key-in-question` for the next round number and lets the call through only on exit 0 (see "Review Round Exemptions").
+- The ledger sits next to the exemption file and, like it, is read from the main worktree. In a folder that is not in git the ledger has no place: the gate does not count rounds there and lets the review call through with one line saying so. The model, effort and name rules still apply there.
+- Limit: the evidence guard does not cover the round ledger or its copies yet; a tool call that edits the ledger can reset a count.
+
+| Exit | `review record` and `review status` |
+|---|---|
+| 0 | Written, already recorded, or printed |
+| 2 | Usage error, a verdict that cannot be read or has no `H n · M n · L n` second line, or a key that is not a key (letters, digits and `._:/@+-`) |
+| 3 | The paths do not resolve, or the folder is not in git |
+| 5 | A ledger line that does not parse, or a kept copy already there with other bytes |
+
+#### Order Check
+`## dispatch-check` holds `command: <command line>` lines, in the user layer, the project layer or both. Every layer's commands run: the project layer adds a check and cannot drop the user's.
+
+- On a call whose prompt has one line `Order file: <absolute path>` (a `- ` marker and backticks allowed), the gate runs each command split like a shell line (no shell runs it), with the order path as its last argument, in the project toplevel, without stdin. All of them must end within 300 seconds of the hook's start. The hook is registered with a 360-second `timeout`, because Claude Code lets a call through when a PreToolUse hook itself times out; the gate refuses before that.
+- Any exit other than 0 refuses the call, and so do a command that cannot start or does not finish in time, two `Order file:` lines, and a path that is not absolute or not a file. The reason quotes the first 3 output lines.
+- A prompt without the line runs no check: the engine owns no order format, so the project's check decides what an order is, and the order line is what asks for it.
+- Limit: a command in the project layer file changes with that file, which the model can edit like any file in the repository; a check written there can be replaced by one that passes everything, or removed. A command in the user layer cannot be dropped by the project layer, because both layers' commands run. The user layer's `## dispatch-check` is not yet guarded against tool calls the way `## project-off` is. A check that must hold belongs in the user layer once that guard exists.
+- Limit: a call without the `Order file:` line runs no check, whatever its prompt holds.
+- The doctor line `dispatch-check` shows the commands of both layers on one line, and warns for one that cannot be split into a program and its arguments.
 
 ### Evidence Guard
 The review round exemption check and the handoff checks rely on what the session transcript says the user wrote. `hook_read.py` therefore refuses a change to that evidence, whether lean mode is on or off, in the main session and in subagents.
@@ -730,10 +767,10 @@ The project layer overrides only the points below, each with a `## <identifier>`
 | `values` | Item-level names · session file size limit · short-id format | `/devenv:handoff` Step 4 · Step 5 |
 | `lean-limits` | `key: number` lines: `read_bytes`, `read_lines`, `bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines` | The hooks |
 | `paths` | `key: relative path` lines for the project's improvement folders. See [Project Paths](#project-paths) | Tools that read `rules_layer.py paths` · `/devenv:doctor` line `work-paths` |
-| The 14 cycle points | `plan-lane`, `critic-lanes`, `review-rounds`, `grading`, and the others listed in `skills/cycle/SKILL.md` | `/devenv:cycle` |
+| The 14 cycle points | `plan-lane`, `critic-lanes`, `review-rounds`, `grading`, and the others listed in `skills/cycle/SKILL.md` | `/devenv:cycle` · the Agent gate reads `rounds:` of `review-rounds` and `command:` of `dispatch-check` |
 | `lane-ledger` (one of the cycle points) | `key: value` lines the lane ledger reads; the project layer only makes them stricter. See [lane-ledger Settings](#lane-ledger-settings) | The `lanes` commands · the lane check · `/devenv:doctor` line `lane-ledger` |
 
-- The four handoff points and the 14 cycle points are applied by the model that reads the skill documents; no code checks what they hold. `lane-ledger` is the exception: the engine reads its values. The `values` size cap does not reach the checker: `check_handoff.py` warns above a fixed 24 KiB.
+- The four handoff points and the 14 cycle points are applied by the model that reads the skill documents; no code checks what they hold. The exceptions are read by the engine: `lane-ledger`, the `rounds:` line of `review-rounds` (the project layer only lowers it; see "Review Rounds"), and the `command:` lines of `dispatch-check` (every layer's run; see "Order Check"). The `values` size cap does not reach the checker: `check_handoff.py` warns above a fixed 24 KiB.
 - A `lean-limits` value can raise a limit to at most 4 times its default. Example: 1600 for `read_lines`, 120 for `return_lines`.
 - A larger value is cut to that cap with a warning. `/devenv:doctor` reports it as WARN on the `rules-limits` line.
 - Why the cap exists: the model can write the rules files while lean mode is on. Without a bound, one large value would turn the limits off.
@@ -840,13 +877,13 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), and `lanes` (`lane_ledger.py`, see "Lane Ledger"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def` and `lanes`, 6 from the exemption commands and `lanes`, 7 from the exemption commands and `lanes watch`) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `lanes` and `review`, 6 from the exemption commands and `lanes`, 7 from the exemption commands and `lanes watch`) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
 
@@ -864,6 +901,7 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `exempt-record` | 0 | Block: nothing was written |
 | `agent-def` | 0 | Block, or judge 1 (no definition) by its own rule first and call without `--gate` |
 | `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6), `watch` timed out (7) |
+| `review` | 0 | Block: usage or a verdict without its count line (2), configuration (3), ledger file (5) |
 | Any, engine not found | - | Exit 4: block |
 
 - A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.
@@ -877,7 +915,8 @@ A spawn gate needs to know whether a subagent type has a definition and which mo
 <python> ~/.claude/scripts/devenv_engine.py agent-def --all [--cwd <dir>]
 ```
 
-- It looks where Claude Code does, highest first: every `.claude/agents/` from `--cwd` up to the git toplevel (the closest first), then `~/.claude/agents/`. Both are scanned with subfolders, and a definition is matched by its frontmatter `name`. A file there with no frontmatter or no `name` is documentation and skipped, as Claude Code skips it. A YAML comment after a value (`model: opus # pinned`, `model: "opus" # pinned`) is not part of it.
+- It looks where Claude Code does, highest first: every `.claude/agents/` from `--cwd` up to the git toplevel (the closest first), then `~/.claude/agents/`. Both are scanned with subfolders, and a definition is matched by its frontmatter `name`. A file there with no frontmatter or no `name` is documentation and skipped, as Claude Code skips it. A file whose `name` has no `description`, starts with `-`, holds `:` or is over 256 characters is skipped too, because Claude Code skips it ([Subagent files Claude Code skips](https://code.claude.com/docs/en/sub-agents#subagent-files-claude-code-skips)), so it hides nothing. A YAML comment after a value (`model: opus # pinned`, `model: "opus" # pinned`) is not part of it.
+- The frontmatter is read as YAML for the forms definitions use: plain, quoted and multi-line values, block values (`name: >-` on one line and the value indented on the next), `[a, b]` and `- a` lists, and nested mappings under keys the engine does not read (`hooks:`). Anything else (an anchor, alias or tag, a flow mapping, `key:value` without a space, a tab in the indentation, a nested list) makes the file unreadable, never absent: a file that cannot be read and ranks above the match, or any such file when there is no match, answers the type with exit 3, because it may define that type.
 - A type `<plugin>:<name>` is looked up in that plugin's install path from `~/.claude/plugins/installed_plugins.json`: its `agents/` folder (a subfolder adds `:<folder>` to the name), or the `agents` list of its `plugin.json`, which replaces that folder. A plain name never matches a plugin agent.
 - One JSON line per type, in the order asked. `--all` prints every definition it can see, with `"active": false` for one that a closer definition of the same name hides. Example:
 
@@ -892,7 +931,7 @@ A spawn gate needs to know whether a subagent type has a definition and which mo
 | 0 | Every asked type was found |
 | 1 | Some asked type was not found: `reason` says no file, plugin not installed, or no such agent in the plugin |
 | 2 | Usage error |
-| 3 | A definition that would answer an asked type has frontmatter that cannot be read |
+| 3 | A definition that would answer an asked type, or a file ranked above it that may define it, has frontmatter that cannot be read |
 | 5 | The install record cannot be read, or a plugin has several install entries and none can be chosen |
 
 - When several apply, 3 comes before 5 and 5 before 1. Exit 4 stays the entry script's "engine not found".
@@ -920,8 +959,8 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
   - The engine fixes the yes: the accept label `Run round <N> once`, with the round of the row. With a transcript check, `--quote` must be exactly that label (exit 2 otherwise), and only a message or answer that is exactly the label matches. A decline, or the label of another round, never backs a row; the engine never reads what an answer means.
   - An answer the user typed into the dialog's own text field counts when it is exactly the label: it is the user's words, and the transcript does not tell a typed answer from a chosen option apart.
   - Without a transcript check, `--quote` holds any answer, for rows moved from older records (see "Moving Older Exemption Evidence"); such a row is never backed by a later transcript check.
-  - One transcript record backs one row: a record that already backs another row is not used again. This holds within one exemption file: each repository has its own file, so the same answer could back a row in another repository (a known limit; a cross-repository check would need new shared state). A row written without a transcript check (evidence `-`) is never backed by a later check with a transcript option.
-  - `exempt-record` writes nothing unless the answer is found. `exempt-check` reads the row's session, and the match must be the row's evidence. Whether a gate requires the check is the caller's choice.
+  - One transcript record backs one row: a record that already backs another row is not used again. A record is its session and its evidence together (`line3` of one session is another record than `line3` of another), and `exempt-record` picks it under the file lock, so two records written at once take two answers when there are two. This holds within one exemption file: each repository has its own file, so the same answer could back a row in another repository (a known limit; a cross-repository check would need new shared state). A row written without a transcript check (evidence `-`) is never backed by a later check with a transcript option.
+  - `exempt-record` writes nothing unless the answer is found. `exempt-check` reads the row's session, and the match must be the row's evidence. The Agent gate runs `exempt-check --require-key-in-question` for a review call past the `review-rounds` cap and lets it through only on exit 0 (see "Review Rounds"); a project gate that wants the check calls it itself.
 - `--require-key-in-question` reads the transcript by itself and accepts only a whole answer in a question dialog whose question text holds the key as a whole word (`t-1` is not found in `t-12`, `pre-t-1`, `pre.t-1`, `t-1.2` or `t-1/x`: a key character next to it makes another key; punctuation after it ends the key only when no key character follows) and `round <N>`. A typed message no longer counts. In the transcript a dialog answer carries `toolUseResult.answers` as `{question text: answer}`.
 - `--home <dir>` replaces the home folder of the user layer only, for tests. It is refused together with `--verify-transcript` or `--require-key-in-question` (exit 2), so a transcript is read from the real home only. A transcript check also refuses to run (exit 7) when the `HOME` variable is not the account's own home folder (from the account database), so a transcript is read from the account's home only.
 
@@ -1020,7 +1059,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | Lines | What a PASS proves | What it does not prove |
 |---|---|---|
-| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`, `priority`, `work-paths`, `project-hook-scripts`) | The files and values on this machine, as the doctor read them | Anything about a running session |
+| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`, `priority`, `work-paths`, `project-hook-scripts`, `dispatch-check`) | The files and values on this machine, as the doctor read them | Anything about a running session |
 | `replay-*` | The registered command line, the interpreter, and the script deny, replace, or pass the test inputs as they should, in a temporary folder | That Claude Code calls the hook |
 | `live-*` | Claude Code really fired that hook in this version, as recorded while developer mode was on | That a Bash replacement had the right shape (only the harness debug file records a wrong shape) |
 
