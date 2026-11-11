@@ -460,6 +460,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | `model`이나 `effort`를 적지 않은 호출. `statusline-setup`과 `fork`는 예외다. `subagent_type`이 없으면 `general-purpose`로 본다 | 빠진 인자와 타입 |
 | 타입이 풀리는 정의(`agent-def`와 같은 방식)가 `model`이나 `effort`를 고정했는데 호출 값이 다름 | 고정값, 정의 경로, 호출 값 |
 
+- 타입 이름은 Claude Code처럼 비교한다. 앞뒤 공백은 빼고 대소문자는 가리지 않는다(`Worker-A`는 `worker-a` 정의다). 플러그인 접두와 예외 타입도 같고, `agent-def`도 같은 방식으로 비교한다.
 - 고정한 전체 모델 id(`claude-opus-5-5`)는 별칭(`opus`)과 맞는다. `model: inherit`는 아무것도 고정하지 않는다. 정의가 없거나 고정값이 없는 타입은 두 인자만 본다.
 - 서브에이전트 안의 호출도 검사한다. 그때 훅 입력에는 `agent_id`가 들어 있다. Claude Code는 깊이 한도까지 서브에이전트가 서브에이전트를 띄우게 한다.
 - 판정할 수 없으면 통과시킨다. 상태 파일·manifest·정의·설치 기록을 읽지 못하거나, 입력이 틀리거나, 훅에 오류가 나면 호출을 진행하고 `[devenv] Agent gate skipped: <사유>` 1줄을 보인다.

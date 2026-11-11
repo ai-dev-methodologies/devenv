@@ -420,6 +420,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 | A call that does not name `model` or `effort` (`statusline-setup` and `fork` are exempt; a call without `subagent_type` is `general-purpose`) | The missing argument and the type |
 | A call whose type resolves to a definition (as `agent-def` resolves it) that pins `model` or `effort`, with other values in the call | The pinned values, the definition path, and the values given |
 
+- Type names are compared as Claude Code compares them: surrounding space dropped and case ignored (`Worker-A` is the `worker-a` definition), the plugin prefix and the exempt types included. `agent-def` compares the same way.
 - A pinned full model id (`claude-opus-5-5`) matches its alias (`opus`); `model: inherit` pins nothing. A type with no definition, or with no pinned value, is checked for the two arguments only.
 - Calls made inside a subagent are checked too: the hook input then carries `agent_id`, and Claude Code lets a subagent start subagents up to its depth limit.
 - Fail-open: when the gate cannot judge a call (an unreadable state file, manifest, definition or install record, bad input, or an error in the hook), the call goes ahead and one `[devenv] Agent gate skipped: <reason>` line is shown. A defect of the gate then shows on every call instead of stopping every dispatch; the cost is that a broken install is not enforced until it is fixed. The doctor line `replay-agent` checks the gate.

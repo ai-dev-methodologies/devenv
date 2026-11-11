@@ -93,8 +93,8 @@ def decide(data: dict, claude: Path):
     if not gate_on(claude):
         return None
     kind = tool_input.get("subagent_type")
-    kind = kind if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
-    if kind in EXEMPT:
+    kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
+    if kind.casefold() in EXEMPT:  # Claude Code ignores the case of a type name
         return None
     given = {k: tool_input.get(k) for k in ("model", "effort")}
     missing = [k for k, v in given.items() if not isinstance(v, str) or not v.strip()]

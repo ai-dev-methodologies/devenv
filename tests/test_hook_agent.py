@@ -152,6 +152,20 @@ class PinTests(Case):
         self.denied(self.call(model="opus", effort="xhigh"))
 
 
+class CaseTests(Case):
+    def test_a_type_in_another_case_or_with_spaces_is_still_checked(self):
+        for kind in ("Pinned-Agent", "PINNED-AGENT", "pinned-agent ", " Pinned-agent"):
+            with self.subTest(kind):
+                reason = self.denied(self.call(kind, model="haiku", effort="low"))
+                self.assertIn("model opus", reason)
+                self.assertIsNone(self.passed(self.call(kind, model="opus", effort="xhigh")))
+
+    def test_the_exempt_types_in_any_case(self):
+        for kind in ("Statusline-Setup", "STATUSLINE-SETUP", " fork", "Fork"):
+            with self.subTest(kind):
+                self.assertIsNone(self.passed(self.call(kind)))
+
+
 class ScopeTests(Case):
     def test_off_unless_the_group_is_chosen_with_consent(self):
         for groups, consent in (([], True), ([GROUP], False), (["other"], True)):

@@ -40,7 +40,8 @@ same value that every run writes to the run log as `version`.
 - Agent gate `scripts/hook_agent.py` (PreToolUse on Agent and Task), active where the delegation group of the
   baseline is installed: a subagent call without `model` or `effort` is refused (statusline-setup and fork are
   exempt), and so is one whose values differ from what its definition pins (resolved as `agent-def` does). A call
-  it cannot judge passes with one `[devenv] Agent gate skipped:` line. The doctor line `replay-agent` replays it,
+  it cannot judge passes with one `[devenv] Agent gate skipped:` line. Type names, the plugin prefix and the
+  exempt types are compared without surrounding space and case, as Claude Code resolves them. The doctor line `replay-agent` replays it,
   and `rules/subagent-model-routing.md` names it as the enforcement.
 - Evidence guard in `hook_read.py`, lean mode on or off and in subagents: a Write or Edit of a session transcript
   (`.jsonl` under `~/.claude/projects/`) or of the review exemption file is refused, and so is a Bash command that

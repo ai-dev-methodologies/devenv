@@ -79,6 +79,12 @@ def load_sibling(name):
     return module
 
 
+def fold(name: str) -> str:
+    """A type name as Claude Code compares it: surrounding space dropped, case ignored (a call to `Worker-A`
+    runs the `worker-a` definition, measured on 2.1.321)."""
+    return name.strip().casefold()
+
+
 def scalar(value: str):
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
@@ -187,7 +193,7 @@ def install_entries(claude: Path) -> dict:
             plugins = json.load(fh)["plugins"]
         found = {}
         for key, value in plugins.items():
-            name = key.split("@", 1)[0]
+            name = fold(key.split("@", 1)[0])
             found.setdefault(name, []).extend(e for e in value if isinstance(e, dict))
         return found
     except FileNotFoundError:
@@ -258,22 +264,22 @@ def line(type_name, chosen=None, shadowed=(), source=None, reason=None, **extra)
 def resolve(type_name: str, local: list, claude: Path, entries_cache: dict) -> tuple:
     """(json line, exit code) for one type."""
     if ":" not in type_name:
-        same = [d for d in local if d.name == type_name]
+        same = [d for d in local if fold(d.name) == fold(type_name)]
         if not same:
             return line(type_name, source="builtin-unknown", reason=BUILTIN_REASON), NOT_FOUND
         return line(type_name, same[0], same[1:]), BROKEN if same[0].problem else FOUND
-    plugin = type_name.split(":", 1)[0]
+    plugin = fold(type_name.split(":", 1)[0])
     try:
         if "entries" not in entries_cache:
             entries_cache["entries"] = install_entries(claude)
         entries = entries_cache["entries"].get(plugin)
         if not entries:
             return line(type_name, source="plugin", reason=f"plugin {plugin} is not installed"), NOT_FOUND
-        same = [d for d in plugin_definitions(plugin, plugin_path(entries, plugin)) if d.name == type_name]
+        same = [d for d in plugin_definitions(plugin, plugin_path(entries, plugin)) if fold(d.name) == fold(type_name)]
     except RecordError as exc:
         return line(type_name, source="plugin", reason=str(exc)), RECORD
     if not same:
-        name = type_name.split(":", 1)[1]
+        name = type_name.split(":", 1)[1].strip()
         return line(type_name, source="plugin", reason=f"no agent {name} in plugin {plugin}"), NOT_FOUND
     return line(type_name, same[0], same[1:]), BROKEN if same[0].problem else FOUND
 
@@ -282,8 +288,8 @@ def every_definition(local: list, claude: Path) -> tuple:
     """(json lines, exit code) for --all."""
     lines, code, seen = [], FOUND, set()
     for d in local:
-        lines.append(line(d.name, d, active=d.name not in seen))
-        seen.add(d.name)
+        lines.append(line(d.name, d, active=fold(d.name) not in seen))
+        seen.add(fold(d.name))
         code = BROKEN if d.problem else code
     try:
         for plugin, entries in sorted(install_entries(claude).items()):
@@ -294,8 +300,8 @@ def every_definition(local: list, claude: Path) -> tuple:
                 code = code if code == BROKEN else RECORD
                 continue
             for d in defs:
-                lines.append(line(d.name, d, active=d.name not in seen))
-                seen.add(d.name)
+                lines.append(line(d.name, d, active=fold(d.name) not in seen))
+                seen.add(fold(d.name))
                 code = BROKEN if d.problem else code
     except RecordError as exc:
         print(f"agent_def: {exc}", file=sys.stderr)
@@ -315,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
         if bool(args.types) == args.all:
             raise SystemExit("agent_def: give one or more types, or --all")
+        args.types = [t.strip() for t in args.types]
         bad = [t for t in args.types if not TYPE_RE.fullmatch(t)]
         if bad:
             raise SystemExit(f"agent_def: not a subagent type: {bad[0]!r}")

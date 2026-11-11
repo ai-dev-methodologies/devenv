@@ -124,6 +124,23 @@ class SourceTests(Case):
         self.assertIn("no agent", self.one("kit:default", code=NONE)["reason"])
 
 
+class CaseTests(Case):
+    def test_types_match_whatever_their_case_and_surrounding_space(self):
+        path = self.user_agent("worker.md", definition("worker", "sonnet", "high"))
+        rescue = self.plugin_agent("rescue.md", definition("rescue"))
+        for asked in ("Worker", "WORKER", " worker ", "wOrKeR"):
+            with self.subTest(asked):
+                out = self.one(asked)
+                self.assertEqual((asked.strip(), str(path)), (out["type"], out["path"]))
+        for asked in ("KIT:rescue", "Kit:Rescue", " kit:rescue"):
+            with self.subTest(asked):
+                self.assertEqual(str(rescue), self.one(asked)["path"])
+        self.record({"Kit@market": [{"scope": "user", "installPath": str(self.plugin)}]})
+        self.assertEqual(str(rescue), self.one("kit:rescue")["path"], "the install record key in another case")
+        self.user_agent("upper.md", definition("Upper-Name"))
+        self.assertTrue(self.one("upper-name")["found"])
+
+
 class NotFoundTests(Case):
     def test_plain_name_without_a_file_is_builtin_or_unknown(self):
         out = self.one("general-purpose", code=NONE)
