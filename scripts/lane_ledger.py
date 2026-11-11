@@ -312,16 +312,38 @@ def is_end_turn(rec: dict) -> bool:
     return rec.get("type") == "assistant" and isinstance(msg, dict) and msg.get("stop_reason") == "end_turn"
 
 
+# Records of type user that nobody typed: a stop hook's feedback, a teammate's or another session's message.
+NOT_TYPED = ("<task-notification>", "Stop hook feedback:", "<teammate-message", "Another Claude session sent a message")
+
+
 def is_user_input(rec: dict) -> bool:
-    """A record of the user typing: not meta, not a sidechain, not a tool result, not a notification."""
+    """A record of the user typing: not meta, not a sidechain, not a tool result, not a notification, not a stop
+    hook's feedback, not a message from another agent or session."""
     if rec.get("type") != "user" or rec.get("isMeta") is True or rec.get("isSidechain") is True:
         return False
-    if origin_kind(rec) not in (None, "human"):
+    turn = rec.get("turnOrigin")
+    if origin_kind(rec) not in (None, "human") or (isinstance(turn, str) and turn not in ("", "human")):
         return False
     content = content_of(rec)
-    if isinstance(content, str):
-        return not content.lstrip().startswith("<task-notification>")
-    return isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in content)
+    if isinstance(content, list) and not any(isinstance(b, dict) and b.get("type") == "text" for b in content):
+        return False
+    text = text_of(content).lstrip()
+    return bool(text) and not text.startswith(NOT_TYPED)
+
+
+def is_turn_start(rec: dict) -> bool:
+    """A record that opens a main-thread turn: a user input, a task notification, a scheduled or peer prompt, a
+    teammate message (a `turnOrigin` field marks them on current versions). A stop hook's feedback continues the
+    turn it blocked."""
+    if rec.get("type") != "user" or rec.get("isSidechain") is True:
+        return False
+    text = text_of(content_of(rec)).lstrip()
+    if text.startswith("Stop hook feedback:"):
+        return False
+    if isinstance(rec.get("turnOrigin"), str) and rec["turnOrigin"]:
+        return True
+    return is_user_input(rec) or origin_kind(rec) in ("task-notification", "peer") or \
+        text.startswith(NOT_TYPED[:1] + NOT_TYPED[2:])
 
 
 def strings_in(value) -> list[str]:
@@ -344,17 +366,24 @@ def normalize(text: str) -> str:
 
 
 def turn_facts(transcript, last_message) -> dict:
-    """{"inputs": [user input times], "text": normalized main assistant text of this turn (after the last user
-    input), with the AskUserQuestion inputs and the last message}."""
+    """{"inputs": [user input times], "key": the turn start record's id or None, "texts": [raw main assistant texts
+    of this turn, the last message last], "text": those texts normalized with the AskUserQuestion inputs}. This
+    turn is everything after the last turn start record (is_turn_start)."""
     recs = tail_records(transcript, MAIN_TAIL_BYTES) if transcript else []
     inputs, last = [], -1
     for i, rec in enumerate(recs):
         if is_user_input(rec):
-            last = i
             ts = parse_ts(rec.get("timestamp"))
             if ts is not None:
                 inputs.append(ts)
-    texts = []
+        if is_turn_start(rec):
+            last = i
+    key = None
+    if last >= 0:
+        start = recs[last]
+        key = start.get("uuid") if isinstance(start.get("uuid"), str) and start["uuid"] else \
+            f"{start.get('timestamp')}:{hashlib.sha1(text_of(content_of(start)).encode('utf-8')).hexdigest()[:12]}"
+    texts, asked = [], []
     for rec in recs[last + 1:]:
         if rec.get("type") != "assistant" or rec.get("isSidechain") is True:
             continue
@@ -362,10 +391,10 @@ def turn_facts(transcript, last_message) -> dict:
         texts.append(text_of(content))
         for block in content if isinstance(content, list) else ():
             if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "AskUserQuestion":
-                texts += strings_in(block.get("input"))
+                asked += strings_in(block.get("input"))
     if isinstance(last_message, str):
         texts.append(last_message)
-    return {"inputs": inputs, "text": normalize("\n".join(texts))}
+    return {"inputs": inputs, "key": key, "texts": texts, "text": normalize("\n".join(texts + asked))}
 
 
 # --- lanes -----------------------------------------------------------------------------------------------
@@ -713,6 +742,20 @@ def footer_pattern(template: str):
                               for p in parts))
 
 
+def footer_lines(text, templates) -> list[str]:
+    """The table end lines of `text` (lines a footer template matches, outside code fences)."""
+    if not isinstance(text, str) or not text:
+        return []
+    patterns = [footer_pattern(t) for t in templates]
+    found, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and any(p.search(line) for p in patterns):
+            found.append(line)
+    return found
+
+
 def footer_problem(text, current: str, templates) -> str | None:
     """None, or why the table end line in `text` (outside code fences) is not the ledger's current output."""
     if not isinstance(text, str) or not text:
@@ -738,11 +781,13 @@ def footer_problem(text, current: str, templates) -> str | None:
 # --- the stop --------------------------------------------------------------------------------------------
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
     """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None,
-    "notices": [lines], "hash"}. Inactive (nothing read beyond the signals, nothing written) for a subagent stop,
+    "notices": [lines], "hash", "unresolved": [row and lane names, `table end line`], "turn": this turn's start
+    record id or None}. The table end line judged is the latest one in this turn's main text (the last message
+    included), so a table pasted after a blocked one clears it. Inactive (nothing read beyond the signals, nothing written) for a subagent stop,
     `off`, or when none of these holds: a SubagentStart marker of this session, a meta of a main-thread lane, a
     ledger event of this session, a table end line in the last message. `since` (the previous stop's time) picks
     the drops to show. Raises on unexpected input; the caller keeps its own output."""
-    out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None}
+    out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None}
     path = str(data.get("transcript_path") or "")
     if data.get("agent_id") or "/subagents/" in path.replace("\\", "/"):
         return out
@@ -782,14 +827,17 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     block = [f"waiting row {name}: {why}" for name, why in found["invalid"]]
     block += [f"returned lane {lane_label(l)}: not handled (`devenv_engine.py lanes done {lane_label(l)}` after "
               f"handling it)" for l in found["unhandled"]]
-    problem = footer_problem(last, current, settings["footers"])
+    unresolved = [name for name, _ in found["invalid"]] + [lane_label(l) for l in found["unhandled"]]
+    ends = [line for text in ctx.turn["texts"] for line in footer_lines(text, settings["footers"])]
+    problem = footer_problem(ends[-1], current, settings["footers"]) if ends else None  # the latest table counts
     if problem:
         block.append(problem)
+        unresolved.append("table end line")
     notices = found["notices"]
     if since is not None:
         notices += [f"lane dropped: {ev.get('name')} ({ev.get('note') or 'no note'})"
                     for ev in ctx.folded["drops"] if float(ev["ts"]) > since]
-    out.update(active=True, block=block, notices=notices, hash=current)
+    out.update(active=True, block=block, notices=notices, hash=current, unresolved=unresolved, turn=ctx.turn["key"])
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
                          + "\n".join(f"- {line}" for line in block) + "\n" + WAYS_OUT)

@@ -580,6 +580,23 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         out = self.stop(last="remaining 3 min · done by 09:00", background_tasks=running)
         self.assertEqual(1, len(out["block"]))
 
+    def test_the_latest_table_end_line_of_the_turn_is_judged(self):  # AC15 over the turn text
+        self.main_records(self.user_input(self.now - 100),
+                          self.assistant(self.now - 50, text="| 1 |\nremaining 3 min · done by 09:00"))
+        self.event("baseline", ago=200)
+        out = self.stop(last="no table in the last message")
+        self.assertEqual(1, len(out["block"]), out)
+        self.assertEqual(["table end line"], out["unresolved"])
+        h = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
+        out = self.stop(last=f"remaining 3 min · done by 09:00 · ledger {h}")
+        self.assertEqual([], out["block"], "a later pasted table replaces the hand-written one")
+        self.assertIsNotNone(out["turn"])
+
+    def test_unresolved_names(self):
+        self.add("one", {"kind": "none", "evidence": ""})
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        self.assertEqual(["one", "bg"], self.stop()["unresolved"])
+
     def test_unhandled_return_blocks(self):  # AC12 at the stop
         self.lane("a1111111111111111", name="bg", finished=True, age=30)
         out = self.stop()
@@ -792,6 +809,47 @@ class TableTests(CliCase):  # AC29, AC20
         self.assertIn("| 레인 |", out[0])
         self.assertRegex(out[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · ledger [0-9a-f]{12}$")
         self.assertIsNone(self.ll.footer_problem(out[-1], out[-1][-12:], ["남은 시간 {N}분 · 예상 완료 {HH:MM}"]))
+
+
+class TurnTests(Case):  # turn starts for the per-turn block count and the turn text (WU-4)
+    FEEDBACK = {"type": "user", "message": {"content": "Stop hook feedback:\n[devenv] lane check: 1 problem"}}
+
+    def key(self):
+        return self.ll.turn_facts(self.transcript, None)["key"]
+
+    def test_a_stop_feedback_record_is_neither_input_nor_a_turn_start(self):
+        self.main_records(self.user_input(self.now - 100))
+        first = self.key()
+        self.assertIsNotNone(first)
+        self.main_records(dict(self.FEEDBACK, timestamp=iso(self.now - 50)),
+                          {"type": "user", "timestamp": iso(self.now - 40),
+                           "message": {"content": "<teammate-message from=x>hi</teammate-message>"}})
+        facts = self.ll.turn_facts(self.transcript, None)
+        self.assertEqual(1, len(facts["inputs"]), "feedback and teammate messages are not user input")
+        self.assertNotEqual(first, facts["key"], "a teammate message opens a new turn")
+        second = facts["key"]
+        self.main_records(dict(self.FEEDBACK, timestamp=iso(self.now - 30)))
+        self.assertEqual(second, self.key(), "a stop feedback record does not")
+
+    def test_task_notification_and_turn_origin_start_a_turn(self):
+        self.main_records(self.user_input(self.now - 100))
+        first = self.key()
+        self.main_records({"type": "user", "timestamp": iso(self.now - 50), "origin": {"kind": "task-notification"},
+                           "message": {"content": "<task-notification>x</task-notification>"}})
+        self.assertNotEqual(first, self.key())
+        second = self.key()
+        self.main_records({"type": "user", "isMeta": True, "turnOrigin": "scheduled", "timestamp": iso(self.now - 40),
+                           "message": {"content": "wake up"}})
+        self.assertNotEqual(second, self.key())
+
+    def test_no_turn_start_is_no_key(self):
+        self.main_records(self.assistant(self.now - 10, text="hello"))
+        self.assertIsNone(self.key())
+
+    def test_non_human_turn_origin_is_not_user_input(self):
+        rec = dict(self.user_input(self.now - 10), origin=None, turnOrigin="scheduled")
+        self.assertFalse(self.ll.is_user_input(rec))
+        self.assertTrue(self.ll.is_user_input(self.user_input(self.now - 10)))
 
 
 class SourceTests(unittest.TestCase):
