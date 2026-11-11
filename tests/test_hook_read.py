@@ -731,5 +731,99 @@ class GuardSettingsTests(HookReadCase):
                 self.assertAllowed(self.bash(cmd))
 
 
+class LaneLedgerGuardTests(HookReadCase):
+    """The lane ledger folder (<claude>/state/lanes: ledger, start markers, stop counts), subagent meta files, and
+    lane ledger changes from a subagent, lean mode on or off."""
+
+    SESSION = "00000000-0000-4000-8000-0000000000aa"
+
+    def setUp(self):
+        super().setUp()
+        self.lanes = self.root / "state" / "lanes"
+        self.ledger = self.lanes / "proj-12345678.jsonl"
+        self.marker = self.lanes / "started" / self.SESSION
+        self.count = self.lanes / "stop" / f"{self.SESSION}.json"
+        self.meta = self.root / "projects" / "-tmp-proj" / self.SESSION / "subagents" / "agent-a1.meta.json"
+
+    def write(self, path, content="x\n"):
+        return self.payload("write", file_path=str(path), content=content)
+
+    def edit(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old\n", encoding="utf-8")
+        return self.payload("edit", file_path=str(path), old_string="old", new_string="new")
+
+    def sub(self, data):
+        data["agent_id"] = "a0123456789abcdef"
+        return data
+
+    def test_write_and_edit_in_the_ledger_folder_are_denied(self):  # AC23
+        for data in (self.write(self.ledger), self.edit(self.ledger), self.write(self.marker), self.edit(self.count),
+                     self.sub(self.write(self.ledger))):
+            with self.subTest(data["tool_input"]["file_path"]):
+                self.assertIn("lane ledger", self.assertDenied(data))
+
+    def test_bash_writes_removals_and_moves_are_denied(self):  # AC23
+        led, lanes = str(self.ledger), str(self.lanes)
+        for cmd in (f"echo '{{}}' >> {led}", f"printf x | tee -a {self.marker}", f"cp /tmp/forged.jsonl {led}",
+                    f"rm {led}", f"rm -rf {lanes}", "rm -rf ~/.claude/state/lanes", f"mv {lanes} /tmp/away",
+                    "truncate -s 0 ~/.claude/state/lanes/proj-12345678.jsonl", f"sed -i '' '$d' {led}",
+                    f"python3 -c \"open('{led}', 'a').write('x')\"", "find ~/.claude/state/lanes -delete",
+                    "rm -rf ~/.claude/state"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_the_lanes_command_and_reads_pass(self):  # AC23
+        led = str(self.ledger)
+        for cmd in ("python3 ~/.claude/scripts/devenv_engine.py lanes add wu-2 --blocker lane --evidence wu-1",
+                    "python3 ~/.claude/scripts/devenv_engine.py lanes table > /tmp/table.md",
+                    "python3 ~/.claude/scripts/devenv_engine.py lanes drop wu-2 --note 'merged'",
+                    f"cat {led}", f"tail -n 3 {led} | jq .", f"cp {led} /tmp/copy.jsonl", "ls ~/.claude/state/lanes"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+    def test_subagent_meta_files_are_guarded(self):  # AC23
+        for data in (self.write(self.meta), self.edit(self.meta), self.bash(f"echo '{{}}' > {self.meta}"),
+                     self.bash("rm ~/.claude/projects/-tmp-proj/s/subagents/agent-a1.meta.json")):
+            with self.subTest(data["tool_input"]):
+                self.assertDenied(data)
+        self.assertAllowed(self.bash(f"cat {self.meta}"))
+
+    def test_a_subagent_cannot_change_the_ledger_but_can_read_it(self):  # AC24
+        entry = "python3 ~/.claude/scripts/devenv_engine.py lanes"
+        for cmd in (f"{entry} add wu-2 --blocker lane --evidence wu-1", f"{entry} defer wu-2 --blocker user "
+                    "--evidence 'q'", f"{entry} done wu-1", f"{entry} drop wu-2 --note x", f"{entry} baseline",
+                    "uv run python /p/scripts/lane_ledger.py add x --blocker none", f"cd /tmp && {entry} done wu-1"):
+            with self.subTest(cmd):
+                self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
+                self.assertAllowed(self.bash(cmd))
+        for cmd in (f"{entry} table", f"{entry} check", "grep -n 'def add' /p/scripts/lane_ledger.py"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.sub(self.bash(cmd)))
+
+
+class LaneSettingsGuardTests(HookReadCase):  # AC25
+    def setUp(self):
+        super().setUp()
+        self.layer = self.root / "devenv.local.md"
+
+    def test_the_lane_ledger_section_is_the_users(self):
+        write = lambda text: self.payload("write", file_path=str(self.layer), content=text)
+        reason = self.assertDenied(write("## lane-ledger\noff: true\n"))
+        self.assertIn("## lane-ledger", reason)
+        self.layer.write_text("## paths\nimprove_root: .improve\n\n## lane-ledger\ndeclared-minutes: 60\n",
+                              encoding="utf-8")
+        self.assertDenied(self.payload("edit", file_path=str(self.layer), old_string="declared-minutes: 60",
+                                       new_string="declared-minutes: 240"))
+        self.assertDenied(write("## paths\nimprove_root: .improve\n"))  # removing it
+        self.assertAllowed(self.payload("edit", file_path=str(self.layer), old_string="improve_root: .improve",
+                                        new_string="improve_root: .work"))
+        for cmd in ("printf '## lane-ledger\\noff: true\\n' >> ~/.claude/devenv.local.md",
+                    "echo 'declared-minutes: 240' >> ~/.claude/devenv.local.md",
+                    "echo 'stale-minutes: 120' >> ~/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+
 if __name__ == "__main__":
     unittest.main()

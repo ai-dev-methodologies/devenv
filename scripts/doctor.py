@@ -55,7 +55,8 @@ Checks:
            without the ledger hash block (the user layer's `## lane-ledger` `off: true` replaces these cases with
            one line). The PreToolUse replay (replay-read) also checks,
            with lean off, that a Write of a session transcript under --root and of the review exemption file is
-           denied and that an exempt-record command passes. The Agent gate replay (replay-agent) turns the
+           denied and that an exempt-record command passes; and that a Write of the lane ledger and a removal of
+           its folder are denied, the lanes command passes, and a lanes change from a subagent is denied. The Agent gate replay (replay-agent) turns the
            gate on under --root with a made-up type that pins opus and xhigh: a call without effort and a cheaper
            call are denied, the pinned call and a fork pass. A replay line proves the script, the interpreter
            and the registered command line only.
@@ -994,6 +995,16 @@ def replay_read(ctx, handler, base, matcher):
     r.case("pass exempt-record", tool("Bash", command=f"{ctx.python} ~/.claude/scripts/devenv_engine.py exempt-record "
                                                       f"{r.proj} --key k --round 4 --quote yes --session {SESSION}"),
            expect_pass)
+    lanes = f"{ctx.python} ~/.claude/scripts/devenv_engine.py lanes"
+    r.case("deny Write of the lane ledger", tool("Write", file_path=str(r.root / "state" / "lanes" / "doctor.jsonl"),
+                                                   content="{}"), expect_deny)
+    r.case("deny removing the lane ledger folder", tool("Bash", command=f"rm -rf {r.root / 'state' / 'lanes'}"),
+           expect_deny)
+    r.case("pass the lanes command", tool("Bash", command=f"{lanes} add doctor-row --blocker lane --evidence x"),
+           expect_pass)
+    sub = tool("Bash", command=f"{lanes} done doctor-row")
+    sub["agent_id"] = "a0123456789abcdef"
+    r.case("deny a lanes change from a subagent", sub, expect_deny)
     r.events("record read_deny", lambda e: e.get("kind") == "read_deny" and e.get("guard") == 0)
     return r.cases
 

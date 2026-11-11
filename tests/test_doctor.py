@@ -618,6 +618,18 @@ class ReplayTests(DoctorCase):
                     path.write_text(original, encoding="utf-8")
                 self.assertReplay("PASS", cid)
 
+    def test_read_replay_names_the_lane_cases_and_a_guard_without_them_fails(self):  # AC27
+        cases = ("deny Write of the lane ledger", "deny removing the lane ledger folder", "pass the lanes command",
+                 "deny a lanes change from a subagent")
+        found = self.replay("replay-read")["replay-read"]
+        self.assertEqual("PASS", found.status, found.evidence)
+        for case in cases:
+            self.assertIn(case, found.evidence)
+        mutate(self.plugin / "scripts" / "hook_read.py", "    if hit == 6:\n", "    if False:\n")
+        mutate(self.plugin / "scripts" / "hook_read.py", "        return 6\n", "        return 0\n")
+        r = self.assertReplay("FAIL", "replay-read")["replay-read"]
+        self.assertIn(cases[0], r.evidence)
+
     def test_hook_read_blocking_everything_fails(self):
         mutate(self.plugin / "scripts" / "hook_read.py", "    raw = sys.stdin.read()\n",
                "    raw = sys.stdin.read()\n    print(json.dumps(deny('mutant')))\n    return 0\n")

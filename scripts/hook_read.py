@@ -29,18 +29,28 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   `window`, `max-blocks`). The user edits that section by hand; the hook never sees an editor. Not caught
   (accepted limit, like the lean-off guard): a shell that replaces the file without those words (`cp`, `mv`),
   names built at run time, and tools other than Write, Edit and Bash. Recorded with counter `guard` 2.
+  The `## lane-ledger` section (the lane check's `off` and its minutes) is guarded the same way: a Write or Edit
+  that changes it is denied, and so is a Bash command naming `devenv.local` with a word of that section
+  (`lane-ledger`, `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`,
+  `shared-files`, `footer`). Counter `guard` 2.
 
 - Evidence guard (lean mode on or off, main thread and subagents): session transcripts and the review exemption
   file are evidence the engine's checks rely on, so a tool call may not change them.
-  - Transcripts: a Write or Edit of a `.jsonl` file under the projects folder (~/.claude/projects/, subagent
-    transcripts included), judged on the real path so a link to a transcript counts, and a Bash command that
+  - Transcripts: a Write or Edit of a `.jsonl` file or a subagent `.meta.json` file under the projects folder
+    (~/.claude/projects/, subagent transcripts included), judged on the real path so a link to a transcript counts, and a Bash command that
     writes there: a redirection (`>`, `>>`) or `tee` onto it, `sed -i`, `mv` with it at either end,
     `cp`/`install`/`ln`/`rsync` with it as the target, `rm`, `truncate`, `shred`, `find ... -delete` or `-exec` with
     a write command, or a python, node, perl or ruby run whose code (the rest of the line, a heredoc included)
     names the folder and makes a write call. A Bash path counts when, with `//` and `/./` folded, it starts with
     `~/.claude/projects`, `$HOME/.claude/projects` or the folder's absolute path, and names a `.jsonl` file, a glob
-    or a folder (a path with no file extension); a memory note (`.md`) and a `.claude/projects` under another
-    folder pass. Reading passes, a copy out included.
+    or a folder (a path with no file extension) or a `.meta.json` file; a memory note (`.md`) and a
+    `.claude/projects` under another folder pass. Reading passes, a copy out included.
+  - Lane ledger folder: a Write or Edit of anything under ~/.claude/state/lanes/ (the ledger, the SubagentStart
+    markers, the stop counts), and a Bash command that writes there or removes or moves that folder or a folder
+    above it, in the ways above. The engine's `lanes` command names no such path, so it passes. Counter `guard` 6.
+  - Lane changes from a subagent: a Bash call with `agent_id` in the input (only a subagent's calls carry it; the
+    session id variable is the parent's) whose command runs `devenv_engine.py lanes <add|defer|done|drop|baseline>`
+    or `lane_ledger.py <that command>` is denied; `table` and `check` pass. Counter `guard` 7.
   - Exemption file: a Write or Edit of `<improve_root>/state/review-exemptions.tsv` (improve_root from `## paths`
     of the user layer and the main worktree's project layer, for the repository holding the path), and a Bash
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
@@ -210,24 +220,33 @@ def read_decision(tool_input, cwd, root):
 
 
 GUARD_SECTION = "context-guard"
+LANE_SECTION = "lane-ledger"
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
+LANE_WORDS = re.compile(r"(?<![\w-])(lane-ledger|declared-minutes|declared-renewals|busy-minutes|stale-minutes|"
+                        r"max-running|shared-files|footer)(?![\w-])")
 SETTINGS_REASON = ("[devenv] Denied: the `## context-guard` section of the user rules file ~/.claude/devenv.local.md "
                    "sets the context stop hook and belongs to the user, so a tool call may not create, change or "
                    "remove it. Ask the user to edit that section by hand. Other sections of the file can still be "
                    "edited.")
 BASH_SETTINGS_REASON = (SETTINGS_REASON + " This command was judged to edit it: it names devenv.local together with "
                         "a word of that section.")
+LANE_SETTINGS_REASON = ("[devenv] Denied: the `## lane-ledger` section of the user rules file ~/.claude/devenv.local.md "
+                        "sets the lane check (turning it off, loosening its minutes) and belongs to the user, so a tool "
+                        "call may not create, change or remove it. Ask the user to edit that section by hand. Other "
+                        "sections of the file can still be edited.")
+BASH_LANE_SETTINGS_REASON = (LANE_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
+                             "together with a word of that section.")
 
 
-def guard_section(text):
-    """The non-blank lines of the `## context-guard` section outside fences (stripped), or None when absent."""
+def guard_section(text, section=GUARD_SECTION):
+    """The non-blank lines of the `## <section>` section outside fences (stripped), or None when absent."""
     rules = load_sibling("rules_layer")
     found, fenced, current = None, False, None
     for ln in text.splitlines():
         if ln.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
         elif not fenced and ln.startswith("## "):
-            current = rules.section_id(ln[3:].strip(), (GUARD_SECTION,))
+            current = rules.section_id(ln[3:].strip(), (section,))
             if current is not None and found is None:
                 found = []
             continue
@@ -245,14 +264,19 @@ def file_text(path):
 
 
 def settings_hit(tool, tool_input, root):
-    """True when the call would create, change or remove the `## context-guard` section of the user layer."""
+    """The user-only section (`context-guard` or `lane-ledger`) the call would create, change or remove in the
+    user layer, else None. A Bash command is judged on its words: a lane-ledger word names that section."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
-        return "devenv.local" in text and GUARD_WORDS.search(text) is not None
+        if "devenv.local" not in text:
+            return None
+        if LANE_WORDS.search(text):
+            return LANE_SECTION
+        return GUARD_SECTION if GUARD_WORDS.search(text) else None
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not same_path(path, str(user_layer(root))):
-        return False
+        return None
     before = file_text(path)
     if tool == "Write":
         after = tool_input.get("content")
@@ -260,13 +284,16 @@ def settings_hit(tool, tool_input, root):
     else:
         old, new = tool_input.get("old_string"), tool_input.get("new_string")
         if not isinstance(old, str) or not isinstance(new, str) or not old or old not in before:
-            return False  # the edit itself fails
+            return None  # the edit itself fails
         after = before.replace(old, new) if tool_input.get("replace_all") is True else before.replace(old, new, 1)
-    return guard_section(before) != guard_section(after)
+    for section in (GUARD_SECTION, LANE_SECTION):
+        if guard_section(before, section) != guard_section(after, section):
+            return section
+    return None
 
 
 TRANSCRIPT_REASON = ("[devenv] Denied: Session transcripts are evidence; a tool call may not change them. Reading "
-                     "them is allowed.")
+                     "them is allowed. Subagent meta files (agent-<id>.meta.json) count as part of a transcript.")
 BASH_TRANSCRIPT_REASON = (TRANSCRIPT_REASON + " This command was judged to write under ~/.claude/projects/: it names "
                           "that folder with a write (a redirection, tee, sed -i, cp or mv onto it, rm, truncate, or a "
                           "script with a write word).")
@@ -438,7 +465,8 @@ def transcript_token(root):
         if not any(token == p or token.startswith(p + "/") for p in prefixes):
             return False
         tail = token.rstrip("/").rsplit("/", 1)[-1]
-        return ".jsonl" in token or "*" in token or not re.search(r"\.[a-z0-9]{1,8}$", tail)
+        return ".jsonl" in token or token.endswith(".meta.json") or "*" in token or \
+            not re.search(r"\.[a-z0-9]{1,8}$", tail)
     return matches
 
 
@@ -477,7 +505,8 @@ def ledger_files(path, root):
 
 
 JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session transcript, the review exemption "
-                    "file, the baseline state or an agent definition) and could not be judged, so it is refused. "
+                    "file, the baseline state, an agent definition or the lane ledger) and could not be judged, so it "
+                    "is refused. "
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
 GUARDED_NEEDLES = (".claude", "review-exemptions", "devenv-baseline")
 
@@ -539,13 +568,52 @@ def gate_token(root, names):
     return matches
 
 
+LANES_REASON = ("[devenv] Denied: the lane ledger folder ~/.claude/state/lanes (the ledger, the start markers and the "
+                "stop counts) is evidence the Stop hook's lane check reads, written only by the engine. Change rows "
+                "with `~/.claude/scripts/devenv_engine.py lanes add|defer|done|drop`.")
+SUBAGENT_LANES_REASON = ("[devenv] Denied: a subagent may not change the lane ledger; the main session adds, defers, "
+                         "drops, marks done and sets the baseline. `lanes table` and `lanes check` are allowed here.")
+
+
+def lanes_dir(root):
+    return claude_dir(root) / "state" / "lanes"
+
+
+def lanes_token(root):
+    """Accepts a normalized path token in the lane ledger folder (or the folder itself)."""
+    bases = {p + "/state/lanes" for p in claude_prefixes(root)}
+
+    def matches(token):
+        token = collapse(token).rstrip("/")
+        return any(token == b or token.startswith(b + "/") for b in bases)
+    return matches
+
+
+def lanes_change(command):
+    """True when a Bash command runs a lane ledger change (lane_ledger.MUTATING) through the fixed entry
+    (`devenv_engine.py lanes <command>`) or the script itself (`lane_ledger.py <command>`)."""
+    mutating = set(load_sibling("lane_ledger").MUTATING)
+    words = [w for w in WORD_BREAK.split(normalized(command)) if w]
+    for i, word in enumerate(words):
+        name = os.path.basename(word)
+        if name.startswith("lane_ledger") and words[i + 1:i + 2] and words[i + 1] in mutating:
+            return True
+        if name.startswith("devenv_engine") and words[i + 1:i + 2] == ["lanes"] and words[i + 2:i + 3] \
+                and words[i + 2] in mutating:
+            return True
+    return False
+
+
 def evidence_hit(tool, tool_input, root, cwd=None):
-    """3 for a change to a session transcript, 4 for a change to the review exemption file, 5 for a change to what
-    the Agent gate reads (the baseline state, the agent definitions the baseline placed), else 0."""
+    """3 for a change to a session transcript (a subagent meta file included), 4 for a change to the review exemption
+    file, 5 for a change to what the Agent gate reads (the baseline state, the agent definitions the baseline
+    placed), 6 for a change in the lane ledger folder, else 0."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects")):
             return 3
+        if writes_to(command, lanes_token(root), ancestors=ancestors_of(root, "state", "lanes")):
+            return 6
         if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)):
             return 4
         names = gate_agents(root)
@@ -555,8 +623,10 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     if not isinstance(path, str) or not path:
         return 0
     real = os.path.realpath(path)  # a link to a transcript is the transcript
-    if real.lower().endswith(".jsonl") and inside(real, str(projects_dir(root))):
+    if real.lower().endswith((".jsonl", ".meta.json")) and inside(real, str(projects_dir(root))):
         return 3
+    if inside(real, str(lanes_dir(root))):
+        return 6
     if LEDGER_NAME in (os.path.basename(path).lower(), os.path.basename(real).lower()) and any(
             same_path(real, f) for f in ledger_files(real, root)):
         return 4
@@ -640,8 +710,17 @@ def decide(data, root):
         return deny(LEDGER_REASON), {"guard": 4, "unknown": 0}, None
     if hit == 5:
         return deny(GATE_FILES_REASON), {"guard": 5, "unknown": 0}, None
+    if hit == 6:
+        return deny(LANES_REASON), {"guard": 6, "unknown": 0}, None
+    # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
+    if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
+        return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
-    if tool != "Read" and settings_hit(tool, tool_input, root):
+    section = settings_hit(tool, tool_input, root) if tool != "Read" else None
+    if section == LANE_SECTION:
+        return deny(BASH_LANE_SETTINGS_REASON if tool == "Bash" else LANE_SETTINGS_REASON), \
+            {"guard": 2, "unknown": 0}, None
+    if section is not None:
         return deny(BASH_SETTINGS_REASON if tool == "Bash" else SETTINGS_REASON), {"guard": 2, "unknown": 0}, None
     if tool != "Read" and not guard_hit(tool, tool_input, root):
         return None, None, None
