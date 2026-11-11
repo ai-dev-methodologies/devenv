@@ -786,6 +786,7 @@ class ReviewRoundTests(Case):
     def test_two_verdict_lines_or_a_name_that_is_no_key_are_denied(self):
         self.assertIn("2 `Verdict file:` lines", self.denied(self.review(extra=f"Verdict file: {self.verdict}\n")))
         self.assertIn("key", self.denied(self.review(self.proj / "work" / "plan review.md")))
+        self.assertIn("tab", self.denied(self.review(self.proj / "work\tx" / "plan-review-verdict.md")))
 
     def test_outside_git_rounds_are_not_counted_and_the_call_passes_with_a_notice(self):
         plain = self.tmp / "plain"

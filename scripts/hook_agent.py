@@ -352,6 +352,9 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str 
     if not verdicts[0] or not rr.KEY_RE.fullmatch(key):
         return (f"[devenv] Denied: the verdict file `{verdicts[0]}` does not name a review key (letters, digits and "
                 f"._:/@+-, at most 200 characters, from the file name without .md and -verdict).")
+    if any(c in str(path) for c in "\t\r\n"):
+        return (f"[devenv] Denied: the verdict file path {str(path)!r} holds a tab or a line break; the running "
+                f"rounds file keeps one path per cell. Use a path without them.")
     if load_sibling("rules_layer").git_layers(cwd)[0] is None:
         notices.append(f"[devenv] Agent gate: {cwd} is not in a git repository, so the review round ledger has no "
                        f"place there and the rounds of {key} are not counted.")
