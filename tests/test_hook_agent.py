@@ -344,6 +344,22 @@ class DefinitionReadTests(Case):
         self.assertIn("cannot judge", reason)
         self.assertIn("install record", reason)
 
+    def test_a_plugin_manifest_it_cannot_read_is_a_refusal(self):
+        plugin = self.tmp / "kit"
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / "custom").mkdir()
+        (plugin / "custom" / "worker.md").write_text(definition("worker", "opus", "high"), encoding="utf-8")
+        (self.root / "plugins").mkdir()
+        (self.root / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"kit@market": [{"scope": "user", "installPath": str(plugin)}]}}), encoding="utf-8")
+        manifest = plugin / ".claude-plugin" / "plugin.json"
+        manifest.write_text(json.dumps({"name": "kit", "agents": ["custom/worker.md"]}), encoding="utf-8")
+        self.assertIn("model opus", self.denied(self.call("kit:worker", model="haiku", effort="low")))
+        manifest.write_text("{bad json", encoding="utf-8")
+        reason = self.denied(self.call("kit:worker", model="haiku", effort="low"))
+        self.assertIn("cannot judge", reason)
+        self.assertIn("plugin.json", reason)
+
 
 class CaseTests(Case):
     def test_a_type_in_another_case_or_with_spaces_is_still_checked(self):

@@ -36,7 +36,8 @@ Exit codes (one stderr line for 2, 3 and 5):
   1  some asked type was not found
   2  usage: no type, a type with characters a type cannot hold, `--all` with types, an unknown argument
   3  a definition that would answer an asked type, or a file ranked above it, has frontmatter that cannot be read
-  5  the install record cannot be read, or a plugin has several entries and none can be chosen
+  5  the install record or a plugin manifest (.claude-plugin/plugin.json, when it is there) cannot be read, or a
+     plugin has several entries and none can be chosen
 When several apply, 3 comes before 5 and 5 before 1. Exit 4 is left out: the fixed entry script
 ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
 """
@@ -453,13 +454,24 @@ def plugin_path(entries: list, plugin: str) -> Path:
 
 
 def plugin_definitions(plugin: str, root: Path) -> list:
-    """Definitions of one installed plugin, each named `<plugin>:<subfolders>:<name>`."""
+    """Definitions of one installed plugin, each named `<plugin>:<subfolders>:<name>`. A missing manifest means the
+    default `agents/` folder; a manifest that is there but cannot be read, is not an object, or has an `agents`
+    value that is neither a string nor a list raises RecordError: the definitions it may list are unknown, never
+    absent."""
     files, base = None, root / "agents"
+    manifest = root / ".claude-plugin" / "plugin.json"
     try:
-        with open(root / ".claude-plugin" / "plugin.json", "r", encoding="utf-8") as fh:
-            listed = json.load(fh).get("agents")
-    except (OSError, ValueError, AttributeError):
+        with open(manifest, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise TypeError("not an object")
+        listed = data.get("agents")
+        if listed is not None and not isinstance(listed, (str, list)):
+            raise TypeError("agents is neither a string nor a list")
+    except FileNotFoundError:
         listed = None
+    except (OSError, ValueError, TypeError) as exc:  # UnicodeDecodeError is a ValueError
+        raise RecordError(f"plugin manifest unreadable: {manifest} ({type(exc).__name__}: {exc})")
     if isinstance(listed, str):
         listed = [listed]
     if isinstance(listed, list):

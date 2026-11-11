@@ -123,6 +123,22 @@ class SourceTests(Case):
         self.assertEqual(str(listed), self.one("kit:listed")["path"])
         self.assertIn("no agent", self.one("kit:default", code=NONE)["reason"])
 
+    def test_a_manifest_it_cannot_read_is_an_install_record_error_not_an_absent_definition(self):
+        listed = self.put(self.plugin, "custom/listed.md", definition("listed", "opus", "high"))
+        manifest = self.plugin / ".claude-plugin" / "plugin.json"
+        for raw in ("{bad json", "[1, 2]", json.dumps({"name": "kit", "agents": 7}), "\udcff"):
+            with self.subTest(raw=raw):
+                if raw == "\udcff":
+                    manifest.write_bytes(b"\xff\xfe{")
+                else:
+                    manifest.write_text(raw, encoding="utf-8")
+                out = self.one("kit:listed", code=RECORD)
+                self.assertFalse(out["found"])
+                self.assertIn("plugin.json", out["reason"])
+        manifest.unlink()  # no manifest at all: the default folder, as before
+        self.assertIn("no agent", self.one("kit:listed", code=NONE)["reason"])
+        self.assertTrue(listed.is_file())
+
 
 class CaseTests(Case):
     def test_types_match_whatever_their_case_and_surrounding_space(self):
