@@ -550,6 +550,7 @@ The project layer overrides only the points below, each with a `## <identifier>`
 | `paths` | `key: relative path` lines for the project's improvement folders. See [Project Paths](#project-paths) | Tools that read `rules_layer.py paths` · `/devenv:doctor` line `work-paths` |
 | The 14 cycle points | `plan-lane`, `critic-lanes`, `review-rounds`, `grading`, and the others listed in `skills/cycle/SKILL.md` | `/devenv:cycle` |
 
+- The four handoff points and the 14 cycle points are applied by the model that reads the skill documents; no code checks what they hold. The `values` size cap does not reach the checker: `check_handoff.py` warns above a fixed 24 KiB.
 - A `lean-limits` value can raise a limit to at most 4 times its default. Example: 1600 for `read_lines`, 120 for `return_lines`.
 - A larger value is cut to that cap with a warning. `/devenv:doctor` reports it as WARN on the `rules-limits` line.
 - Why the cap exists: the model can write the rules files while lean mode is on. Without a bound, one large value would turn the limits off.
