@@ -29,7 +29,9 @@ Checks:
            (devenv `hook_non_blocking_error` lines in the newest three transcripts of this project),
            context-guard (the Stop hook hook_context.py is registered; FAIL when not; WARN for a bad
            `## context-guard` value in the user layer, for `off: true`, and for that section in a project file,
-           where it is not applied), worker-rules (the SubagentStart hook hook_subagent_start.py is
+           where it is not applied), lane-ledger (the `## lane-ledger` values in effect; WARN for `off: true` in the
+           user layer, for a bad value, and for a project value that would loosen the check, which is not
+           applied), worker-rules (the SubagentStart hook hook_subagent_start.py is
            registered; WARN when the `## worker-rules` sections of both layers are over the 4000-character cap),
            priority (the `## priority` section that applies, its layer and classes; WARN for dropped lines or
            a section over 2000 characters), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
@@ -636,6 +638,21 @@ def check_context_guard(ctx):
     return "PASS", f"Stop hook registered; {shown}"
 
 
+def check_lane_ledger(ctx):
+    rl = sibling("rules_layer")
+    user, project, _ = rule_files(ctx)
+    values, warns = rl.lane_ledger(user, project)
+    problems = [ctx.shown(w) for w in warns]
+    if values["off"]:
+        problems.append(f"turned off by `off: true` in {ctx.shown(user)}")
+    shown = " ".join(f"{k}={values[k]}" for k in rl.LANE_LEDGER_DEFAULTS if k != "off")
+    if values["shared-files"]:
+        shown += f"; shared-files {len(values['shared-files'])}"
+    if problems:
+        return "WARN", "; ".join(problems) + f" ({shown})"
+    return "PASS", shown
+
+
 def check_work_paths(ctx):
     rl = sibling("rules_layer")
     top, values, warns = rl.resolve_paths(ctx.cwd, ctx.home)
@@ -745,6 +762,7 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("settings-names", check_settings_names), ("legacy-install", check_legacy_install),
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
           ("hook-errors", check_hook_errors), ("context-guard", check_context_guard),
+          ("lane-ledger", check_lane_ledger),
           ("baseline-drift", check_baseline_drift), ("worker-rules", check_worker_rules), ("priority", check_priority), ("work-paths", check_work_paths),
           ("project-hook-scripts", check_project_hook_scripts))
 

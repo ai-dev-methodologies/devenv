@@ -685,5 +685,88 @@ class PathsGateTests(Case):
         self.put(self.repo / NEW, "## paths\nimprove_root: work\nartifacts_root: workout\n")
         self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode, "a shared prefix is not nesting")
 
+
+class LaneLedgerTests(Case):
+    """`## lane-ledger` values (rules_layer.lane_ledger): the project layer only tightens, `off` is the user's."""
+
+    def values(self, user=None, project=None):
+        u = self.put(self.home / ".claude" / "devenv.local.md", user) if user is not None else None
+        p = self.put(self.repo / NEW, project) if project is not None else None
+        return self.rl.lane_ledger(u, p)
+
+    def test_engine_defaults_with_no_section(self):
+        values, warns = self.values()
+        self.assertEqual([], warns)
+        self.assertEqual((60, 2, 10, 30, 10), tuple(values[k] for k in (
+            "declared-minutes", "declared-renewals", "busy-minutes", "stale-minutes", "max-running")))
+        self.assertEqual(([], False, "remaining {N} min · done by {HH:MM}"),
+                         (values["shared-files"], values["off"], values["footer"]))
+        self.assertEqual(["remaining {N} min · done by {HH:MM}"], values["footers"])
+
+    def test_user_layer_sets_values_in_range_and_off(self):  # AC21
+        values, warns = self.values(user="## lane-ledger\ndeclared-minutes: 90\nbusy-minutes: 5\noff: true\n")
+        self.assertEqual([], warns)
+        self.assertEqual((90, 5, True), (values["declared-minutes"], values["busy-minutes"], values["off"]))
+
+    def test_user_layer_bad_values_warn_and_keep_the_default(self):
+        values, warns = self.values(user="## lane-ledger\ndeclared-minutes: 5\nstale-minutes: lots\noff: maybe\n")
+        self.assertEqual((60, 30, False), (values["declared-minutes"], values["stale-minutes"], values["off"]))
+        self.assertEqual(3, len(warns), warns)
+        self.assertTrue(all(w.startswith("WARNING: lane-ledger ") for w in warns), warns)
+
+    def test_context_guard_off_does_not_turn_the_lane_check_off(self):  # AC21
+        values, _ = self.values(user="## context-guard\noff: true\n")
+        self.assertFalse(values["off"])
+
+    def test_project_layer_only_tightens(self):  # AC22
+        values, warns = self.values(project=(
+            "## lane-ledger\ndeclared-minutes: 30\ndeclared-renewals: 1\nbusy-minutes: 5\nstale-minutes: 15\n"
+            "max-running: 12\n"))
+        self.assertEqual([], warns)
+        self.assertEqual((30, 1, 5, 15, 12), tuple(values[k] for k in (
+            "declared-minutes", "declared-renewals", "busy-minutes", "stale-minutes", "max-running")))
+        loosen = ("## lane-ledger\ndeclared-minutes: 90\ndeclared-renewals: 3\nbusy-minutes: 20\n"
+                  "stale-minutes: 60\nmax-running: 4\noff: true\nbogus: 1\n")
+        values, warns = self.values(project=loosen)
+        self.assertEqual((60, 2, 10, 30, 10, False), tuple(values[k] for k in (
+            "declared-minutes", "declared-renewals", "busy-minutes", "stale-minutes", "max-running", "off")))
+        self.assertEqual(7, len(warns), warns)
+        joined = "\n".join(warns)
+        for key in ("declared-minutes", "declared-renewals", "busy-minutes", "stale-minutes", "max-running", "off",
+                    "bogus"):
+            self.assertIn(key, joined)
+
+    def test_project_layer_compares_with_the_user_value_and_keeps_the_floor(self):  # AC22
+        values, warns = self.values(user="## lane-ledger\ndeclared-minutes: 20\n",
+                                    project="## lane-ledger\ndeclared-minutes: 40\nbusy-minutes: 1\n")
+        self.assertEqual((20, 10), (values["declared-minutes"], values["busy-minutes"]))
+        self.assertEqual(2, len(warns), warns)
+
+    def test_shared_files_add_from_both_layers(self):  # AC22
+        values, warns = self.values(user="## lane-ledger\nshared-files: docs/log.md\n",
+                                    project="## lane-ledger\nshared-files: notes/*.md\nshared-files: CHANGELOG.md\n")
+        self.assertEqual([], warns)
+        self.assertEqual(["docs/log.md", "notes/*.md", "CHANGELOG.md"], values["shared-files"])
+
+    def test_footer_user_replaces_project_adds_a_pattern(self):
+        values, warns = self.values(user="## lane-ledger\nfooter: 남은 시간 {N}분 · 예상 완료 {HH:MM}\n",
+                                    project="## lane-ledger\nfooter: left {N}m by {HH:MM}\nfooter: no fields\n")
+        self.assertEqual("남은 시간 {N}분 · 예상 완료 {HH:MM}", values["footer"])
+        self.assertEqual(["remaining {N} min · done by {HH:MM}", "남은 시간 {N}분 · 예상 완료 {HH:MM}",
+                          "left {N}m by {HH:MM}"], values["footers"])
+        self.assertEqual(1, len(warns), warns)
+
+    def test_labels_rename_columns_from_either_layer(self):
+        values, warns = self.values(user="## lane-ledger\nlabel-lane: 레인\n",
+                                    project="## lane-ledger\nlabel-state: 상태\nlabel-nope: x\n")
+        self.assertEqual({"lane": "레인", "state": "상태"}, values["labels"])
+        self.assertEqual(1, len(warns), warns)
+
+    def test_the_older_file_name_sets_nothing(self):
+        old = self.put(self.repo / LEGACY, "## lane-ledger\ndeclared-minutes: 20\n")
+        values, warns = self.rl.lane_ledger(None, old)
+        self.assertEqual((60, []), (values["declared-minutes"], warns))
+
+
 if __name__ == "__main__":
     unittest.main()

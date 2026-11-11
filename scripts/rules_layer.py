@@ -23,6 +23,13 @@ neither names nor defaults it. A key name is PATH_KEY ([a-z][a-z0-9_]*, at most 
 wins; a value that is not a relative path inside the project (empty, a leading / or ~, or a .. part) keeps the
 value from the layer below it and warns. A value never refers to another key.
 
+`## lane-ledger` (lane_ledger) holds `key: value` lines the lane ledger (lane_ledger.py) reads. The user layer
+sets each value within LANE_LEDGER_RANGES and may set `off: true`; the project layer may only make the check
+stricter (LANE_LEDGER_TIGHTER: lower the minutes and renewals down to the range floor, raise `max-running`), add
+`shared-files` globs and `footer` patterns to look for, and rename columns (`label-<column>`). A project value
+that loosens, `off` in a project file, and an unknown key warn and are not applied: the project file is in the
+repository the model edits every day.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) and
 `## doctor-settings` (USER_ONLY_IDS, read by doctor.py) are read from the user layer only. They are not
@@ -84,6 +91,19 @@ KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
 # in time. `max-blocks` 0 would be `off` in disguise, so `off: true` is the one visible way to turn it off.
 CONTEXT_GUARD_DEFAULTS = {"warn": 70, "block": 94, "max-blocks": 2, "off": False, "window": None}
 CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5), "window": (100_000, 2_000_000)}
+# `## lane-ledger`: values the lane ledger reads (lane_ledger.py). `footer` is the table's end line template
+# ({N} the remaining minutes, {HH:MM} the local finish time); `footers` lists every template the stop looks for.
+LANE_FOOTER = "remaining {N} min · done by {HH:MM}"
+LANE_LEDGER_DEFAULTS = {"declared-minutes": 60, "declared-renewals": 2, "busy-minutes": 10, "stale-minutes": 30,
+                        "max-running": 10, "off": False}
+LANE_LEDGER_RANGES = {"declared-minutes": (10, 240), "declared-renewals": (0, 5), "busy-minutes": (2, 60),
+                      "stale-minutes": (10, 120), "max-running": (1, 40)}
+# The direction a project value may move a value (stricter only): every key lowers except max-running, which a
+# capacity blocker compares against, so a lower cap would make that blocker easier to claim.
+LANE_LEDGER_TIGHTER = {"declared-minutes": "lower", "declared-renewals": "lower", "busy-minutes": "lower",
+                       "stale-minutes": "lower", "max-running": "higher"}
+LANE_COLUMNS = ("number", "lane", "state", "blocker", "evidence", "verdict", "started", "eta", "done-by")
+LANE_TEXT_CHARS = 120
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
 PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch"}
@@ -465,6 +485,65 @@ def context_guard(path) -> tuple[dict, list[str]]:
                      f"{values['block']}); using warn {CONTEXT_GUARD_DEFAULTS['warn']} and block "
                      f"{CONTEXT_GUARD_DEFAULTS['block']}")
         values["warn"], values["block"] = CONTEXT_GUARD_DEFAULTS["warn"], CONTEXT_GUARD_DEFAULTS["block"]
+    return values, warns
+
+
+def lane_ledger(user, project) -> tuple[dict, list[str]]:
+    """Lane ledger values from `## lane-ledger` in the user layer file, then the project layer file (None, a
+    missing file or the older file name: skipped). Returns ({the numeric keys, "off", "shared-files" [globs],
+    "footer" (output template), "footers" [templates to look for], "labels" {column: text}}, warnings)."""
+    values = dict(LANE_LEDGER_DEFAULTS)
+    values.update({"shared-files": [], "footer": LANE_FOOTER, "footers": [LANE_FOOTER], "labels": {}})
+    warns = []
+    for path, layer in ((user, "user"), (project, "project")):
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        try:
+            found = section_lines(path, "lane-ledger")
+        except (OSError, UnicodeDecodeError):
+            warns.append(f"WARNING: rules file unreadable: {path}")
+            continue
+        for key, raw, _ in found:
+            head = f"WARNING: lane-ledger {key} in {path}:"
+            if key == "shared-files":
+                if raw and len(raw) <= LANE_TEXT_CHARS:
+                    values["shared-files"].append(raw)
+                else:
+                    warns.append(f"{head} not a glob of 1 to {LANE_TEXT_CHARS} characters ({raw[:40]!r})")
+            elif key == "footer":
+                if "{N}" not in raw or "{HH:MM}" not in raw or "|" in raw or len(raw) > LANE_TEXT_CHARS:
+                    warns.append(f"{head} not a template with {{N}} and {{HH:MM}}, no |, at most "
+                                 f"{LANE_TEXT_CHARS} characters ({raw[:40]!r}); not used")
+                    continue
+                if layer == "user":
+                    values["footer"] = raw
+                if raw not in values["footers"]:
+                    values["footers"].append(raw)
+            elif key.startswith("label-") and key[6:] in LANE_COLUMNS:
+                if raw and "|" not in raw and len(raw) <= 30:
+                    values["labels"][key[6:]] = raw
+                else:
+                    warns.append(f"{head} not a label of 1 to 30 characters without | ({raw[:40]!r})")
+            elif key == "off":
+                if layer == "project":
+                    warns.append(f"{head} the project layer cannot turn the lane check off; not applied")
+                elif raw.lower() in ("true", "false"):
+                    values["off"] = raw.lower() == "true"
+                else:
+                    warns.append(f"{head} not true or false ({raw!r}); keeping {str(values['off']).lower()}")
+            elif key in LANE_LEDGER_RANGES:
+                low, high = LANE_LEDGER_RANGES[key]
+                current = values[key]
+                if not re.fullmatch(r"[0-9]+", raw) or not low <= int(raw) <= high:
+                    warns.append(f"{head} not an integer from {low} to {high} ({raw!r}); keeping {current}")
+                elif layer == "project" and LANE_LEDGER_TIGHTER[key] == "lower" and int(raw) > current:
+                    warns.append(f"{head} the project layer can only lower it ({raw} > {current}); keeping {current}")
+                elif layer == "project" and LANE_LEDGER_TIGHTER[key] == "higher" and int(raw) < current:
+                    warns.append(f"{head} the project layer can only raise it ({raw} < {current}); keeping {current}")
+                else:
+                    values[key] = int(raw)
+            else:
+                warns.append(f"WARNING: lane-ledger unknown key in {path}: {key}")
     return values, warns
 
 

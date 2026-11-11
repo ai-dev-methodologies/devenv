@@ -265,6 +265,31 @@ class ContextGuardCheckTests(DoctorCase):
         self.assertIn("hook_context.py", r.evidence)
 
 
+class LaneLedgerCheckTests(DoctorCase):
+    def test_default_values_pass(self):
+        r = self.static()["lane-ledger"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("declared-minutes=60 declared-renewals=2 busy-minutes=10 stale-minutes=30", r.evidence)
+
+    def test_user_values_are_shown_and_off_warns(self):
+        self.write(self.claude / "devenv.local.md", "## lane-ledger\ndeclared-minutes: 90\n")
+        r = self.static()["lane-ledger"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("declared-minutes=90", r.evidence)
+        self.write(self.claude / "devenv.local.md", "## lane-ledger\noff: true\n")
+        r = self.static()["lane-ledger"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("off: true", r.evidence)
+
+    def test_project_loosening_warns_as_not_applied(self):
+        self.git_init(self.proj)
+        self.write(self.proj / ".claude" / "devenv.local.md", "## lane-ledger\noff: true\nbusy-minutes: 30\n")
+        r = self.static()["lane-ledger"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("busy-minutes", r.evidence)
+        self.assertIn("busy-minutes=10", r.evidence)
+
+
 class RulesIgnoredTests(DoctorCase):
     def test_not_git_skips(self):
         self.write(self.proj / ".claude" / "devenv.local.md", "# p\n")
