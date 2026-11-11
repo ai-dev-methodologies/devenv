@@ -47,7 +47,8 @@ same value that every run writes to the run log as `version`.
   writes to them (a redirection, tee, sed -i, cp or mv onto them, rm, truncate, find -delete, or a script that
   names them with a write call). Paths are folded (`//`, `/./`), a Write or Edit is judged on the real path, `mv`
   counts at either end, and a `.claude/projects` folder under another home passes. Reading passes, and
-  `exempt-record` passes. The doctor replay checks both.
+  `exempt-record` passes. The doctor replay checks both. A `find` is judged by its -delete, -exec, -execdir,
+  -ok and -okdir actions; a judgement that fails refuses a call that names a guarded place.
 - `scripts/agent_def.py`, run by the fixed entry script as `agent-def <type>... [--cwd DIR]` or `agent-def --all`:
   the definition file a subagent type resolves to (project `.claude/agents/` folders from the working folder up to
   the git toplevel, then `~/.claude/agents/`, then a `<plugin>:<name>` in the plugin's install path), with its

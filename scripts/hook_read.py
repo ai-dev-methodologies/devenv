@@ -46,6 +46,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
     that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
     command names no such path, so it passes.
+  A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (`.claude`,
+  `review-exemptions`, `devenv-baseline`, the --root folder) and lets any other call go on with one stderr line.
   Not caught (accepted limit): paths built at run time, a shell that changes folder first and then writes to a
   relative name, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
   `guard` 3 (transcript) and 4 (exemption file).
@@ -327,8 +329,20 @@ def writes_to(command, matches, folder=None):
             return True
         if cmd == "dd" and any(w.startswith("of=") and matches(collapse(w)) for w in words[1:]):
             return True
-        if cmd == "find" and ("-delete" in args or any(a in FIND_WRITERS for a in args[args.index("-exec") + 1:]
-                                                      if "-exec" in args)):
+        if cmd == "find" and find_writes(args):
+            return True
+    return False
+
+
+FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
+
+
+def find_writes(args):
+    """True for `find ... -delete`, or an -exec/-execdir/-ok/-okdir whose command is a write command."""
+    if "-delete" in args:
+        return True
+    for i, a in enumerate(args):
+        if a in FIND_ACTIONS and i + 1 < len(args) and os.path.basename(args[i + 1]) in FIND_WRITERS:
             return True
     return False
 
@@ -385,6 +399,20 @@ def ledger_files(path, root):
     values, _ = rules.paths([user_layer(root), project])
     rel = Path(values["improve_root"][0]) / "state" / LEDGER_NAME
     return [str(base / rel), str(top / rel)]
+
+
+JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session transcript, the review exemption "
+                    "file, the baseline state or an agent definition) and could not be judged, so it is refused. "
+                    "Report the command to the user; a defect of the guard is not a reason to work around it.")
+GUARDED_NEEDLES = (".claude", "review-exemptions", "devenv-baseline")
+
+
+def guarded_text(tool, tool_input, root=None):
+    """True when the call's command or path names something the evidence guard watches: a refusal on a failed
+    judgement is kept to these, so a plain command elsewhere is never stopped by a defect of the guard."""
+    text = tool_input.get("command") if tool == "Bash" else tool_input.get("file_path")
+    text = text.lower() if isinstance(text, str) else ""
+    return any(n in text for n in GUARDED_NEEDLES + (str(claude_dir(root)).lower(),))
 
 
 def evidence_hit(tool, tool_input, root, cwd=None):
@@ -463,7 +491,14 @@ def decide(data, root):
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input is not an object")
     # transcripts and the exemption file are guarded whether lean mode is on or off, in subagents too
-    hit = evidence_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else 0
+    try:
+        hit = evidence_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else 0
+    except Exception as exc:  # a judgement that fails on a guarded path refuses; anything else goes on
+        if guarded_text(tool, tool_input, root):
+            return deny(JUDGEMENT_REASON + f" ({type(exc).__name__})"), {"guard": 3, "unknown": 0}, None
+        print(f"hook_read: evidence judgement failed ({type(exc).__name__}: {exc}); the call names no guarded "
+              f"path and goes on", file=sys.stderr)
+        hit = 0
     if hit == 3:
         return deny(BASH_TRANSCRIPT_REASON if tool == "Bash" else TRANSCRIPT_REASON), {"guard": 3, "unknown": 0}, None
     if hit == 4:

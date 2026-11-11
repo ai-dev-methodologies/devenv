@@ -437,6 +437,7 @@ The review round exemption check and the handoff checks rely on what the session
 - Not refused: a path built at run time (a variable, a glob the hook cannot read as the folder), a shell that changes folder and then writes to a relative name, a script file that writes, tools other than Write, Edit and Bash, and a session where this hook is not loaded. For a second layer, add deny rules for the same paths in your settings, for example `"Edit(~/.claude/projects/**/*.jsonl)"` and `"Write(~/.claude/projects/**/*.jsonl)"` under `permissions.deny`; a rule on the whole folder would also refuse the memory notes.
 - A Bash command that only reads but names the folder with a write command (`rm` of a `.jsonl` there, for example) is refused even when it would fail.
 - A cleanup you asked for is refused too, for example `rm -rf ~/.claude/projects/<slug>`. Run such a command yourself in a terminal.
+- When the guard cannot judge a call (a defect in its own code), it refuses the call if the command or path names a guarded place (`.claude`, `review-exemptions`, `devenv-baseline`), with the reason "could not be judged". Any other call goes on with one stderr line, so a defect never stops unrelated work.
 
 ### What the Hooks Do Not Stop
 - **Large output of tools whose output format is not documented** is not stopped. An agent listing is one example.

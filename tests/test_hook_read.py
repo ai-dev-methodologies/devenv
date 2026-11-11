@@ -497,6 +497,41 @@ class EvidenceGuardTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertAllowed(self.bash(cmd))
 
+    def test_find_without_a_write_action_does_not_break_the_guard(self):
+        t = str(self.transcript)
+        self.assertAllowed(self.bash("find ~/.claude/projects -name '*.jsonl'"))
+        self.assertAllowed(self.bash("find . -name review-exemptions.tsv"))
+        for cmd in (f"find ~/.claude/projects -maxdepth 0; rm {t}",
+                    f"find . -name review-exemptions.tsv; cp /tmp/x {self.ledger}",
+                    "find ~/.claude/projects -name '*.jsonl' -execdir rm {} +",
+                    "find ~/.claude/projects -name '*.jsonl' -ok rm {} ;",
+                    "find ~/.claude/projects -name '*.jsonl' -okdir rm {} ;"):
+            with self.subTest(cmd):
+                proc = self.run_hook(self.bash(cmd))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIn('"deny"', proc.stdout)
+
+    def test_odd_commands_never_crash_the_judgement(self):
+        for cmd in ("find", "find -exec", "find ~/.claude/projects -exec", "dd of=", ">", ">>", "| tee", "cp",
+                    "mv ~/.claude/projects", "sed -i", "x=1", "sudo", "env A=1", ";;", "&&", "python3 -c",
+                    "bash -c", "uv run", "tar -C", "unzip -d", "curl -o", "perl -i", "git -C", "rm -rf"):
+            with self.subTest(cmd):
+                proc = self.run_hook(self.bash(cmd))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertNotIn("unexpected input", proc.stderr)
+                self.assertNotIn("could not be judged", proc.stdout)
+                self.assertNotIn("judgement failed", proc.stderr)
+
+    def test_a_judgement_failure_on_a_guarded_path_is_a_denial(self):
+        hook = load("hook_read")
+        boom = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))  # noqa: E731
+        hook.writes_to = boom
+        out, counters, _ = hook.decide(self.bash(f"rm {self.transcript}"), str(self.root))
+        self.assertEqual("deny", out["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("could not be judged", out["hookSpecificOutput"]["permissionDecisionReason"])
+        out, _, _ = hook.decide(self.bash("ls /tmp"), str(self.root))
+        self.assertIsNone(out, "a command naming no guarded path is not refused")
+
     def test_exempt_record_command_passes(self):
         for cmd in ("python3 ~/.claude/scripts/devenv_engine.py exempt-record . --key k1 --round 4 "
                     "--quote 'Yes, once' --session " + self.SESSION,
