@@ -358,6 +358,30 @@ class DeclaredTests(Case):  # AC6
         self.assertEqual("ok", self.ll.judge_new(ctx, "fresh", [b])[0], "another name has its own count")
 
 
+class DeclaredCapAtJudgmentTests(Case):  # H2: the renewal cap holds at every judgment, whatever was paired with it
+    def test_a_declared_past_the_cap_holds_only_while_its_partner_does(self):
+        reason = {"kind": "declared", "evidence": DeclaredTests.REASON}
+        log = self.tmp / "runner.log"
+        log.write_text("x", encoding="utf-8")
+        self.add("row", reason, ago=30)
+        self.add("row", reason, op="defer", ago=20)
+        self.add("row", reason, op="defer", ago=10)  # 1 + 2 renewals
+        self.assertEqual("ok", self.verdict("row"))
+        self.add("row", reason, {"kind": "busy", "evidence": str(log)}, op="defer")  # the 4th declared rides on busy
+        self.assertEqual("ok", self.verdict("row"))
+        os.utime(log, (self.now - 3600, self.now - 3600))
+        self.assertEqual("invalid", self.verdict("row"))
+        self.assertIn("declared: renewal 3 is past declared-renewals 2", self.reason("row"))
+
+    def test_a_drop_and_add_keep_the_count_at_judgment(self):
+        reason = {"kind": "declared", "evidence": DeclaredTests.REASON}
+        for i, op in enumerate(("add", "defer", "defer")):
+            self.add("row", reason, op=op, ago=40 - i)
+        self.event("drop", "row", note="x", ago=20)
+        self.add("row", reason)
+        self.assertEqual("invalid", self.verdict("row"))
+
+
 class NoneTests(Case):  # AC7
     def test_none_and_no_blocker_never_hold(self):
         self.add("none", {"kind": "none", "evidence": ""})

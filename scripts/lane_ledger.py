@@ -58,7 +58,8 @@ Blockers (a row may carry several; it is blocked while one of them holds):
             running main-thread lanes. A larger max-running is the stricter value.
   declared  evidence: a sentence of at least MIN_TEXT characters. It holds for declared-minutes after the row's last
             add or defer. One session gives one name a declared blocker at most 1 + declared-renewals times, a drop
-            included; after that only the user kind keeps the row.
+            included; a declared event past that never holds (at add, check and the stop), even when another blocker
+            carried it into the ledger. After that only the user kind keeps the row.
   none      never holds.
 
 A return not handled: a background lane (teammates included) that returned after its last `done` and after the
@@ -214,6 +215,7 @@ def fold(events, sid: str) -> dict:
                 row["eta"] = ev["eta_min"] if isinstance(ev["eta_min"], int) else None
             if any(b.get("kind") == "declared" for b in blockers):
                 declared[name] = declared.get(name, 0) + 1
+                row["declared_n"] = declared[name]  # the order of this declared among the name's declared events
         elif op == "drop" and isinstance(name, str):
             rows.pop(name, None)
             drops.append(ev)
@@ -643,6 +645,10 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
     if kind == "declared":
         if len(normalize(ev)) < MIN_TEXT:
             return INVALID, f"declared: shorter than {MIN_TEXT} characters", None
+        nth = row.get("declared_n", 1)
+        if nth > 1 + s["declared-renewals"]:  # the cap holds at every judgment, whatever blocker came with it
+            return INVALID, (f"declared: renewal {nth - 1} is past declared-renewals {s['declared-renewals']}; ask "
+                             f"the user and use --blocker user"), None
         until = row["last"] + s["declared-minutes"] * 60
         if ctx.now > until:
             return INVALID, f"declared: expired at {clock(until)} ({s['declared-minutes']} min)", None
