@@ -19,7 +19,10 @@ Where it looks, in Claude Code's order (code.claude.com/docs/en/sub-agents.md, "
   1. project: every `.claude/agents/` from --cwd (default: the working folder) up to the git toplevel, the
      closest first (outside git, --cwd only)
   2. user: `~/.claude/agents/`
-  Both folders are scanned recursively and a definition is matched by its frontmatter `name`.
+  Both folders are scanned recursively and a definition is matched by its frontmatter `name`. A file Claude Code
+  skips (loader_keeps: a `name` with no `description`, starting with `-`, holding `:` or over 256 characters) is
+  skipped here too. The frontmatter is read as YAML for the forms definitions use (frontmatter()); a file it cannot
+  read that ranks above the match, or any such file when nothing matches, answers the type with exit 3.
   3. plugin: a type `<plugin>:<name>` (subfolders add `:<folder>`) is looked up in the plugin's install path from
      ~/.claude/plugins/installed_plugins.json (the `<plugin>@<marketplace>` entries: one entry, or the one
      user-scope entry among several). The plugin's `agents` list in .claude-plugin/plugin.json replaces the
@@ -32,7 +35,7 @@ Exit codes (one stderr line for 2, 3 and 5):
   0  every asked type was found (`--all`: every definition could be read)
   1  some asked type was not found
   2  usage: no type, a type with characters a type cannot hold, `--all` with types, an unknown argument
-  3  a definition that would answer an asked type has frontmatter that cannot be read
+  3  a definition that would answer an asked type, or a file ranked above it, has frontmatter that cannot be read
   5  the install record cannot be read, or a plugin has several entries and none can be chosen
 When several apply, 3 comes before 5 and 5 before 1. Exit 4 is left out: the fixed entry script
 ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
@@ -48,9 +51,9 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 TYPE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}")
-KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
-LIST_ITEM = re.compile(r"^\s*-\s+(.*)$")
+KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?=\s|$)(.*)$")  # YAML needs a space (or the line end) after it
 FIELDS = ("model", "effort", "tools", "omitClaudeMd")
+NAME_MAX = 256  # the longest `name` Claude Code loads
 FOUND, NOT_FOUND, USAGE, BROKEN, RECORD = 0, 1, 2, 3, 5
 BUILTIN_REASON = ("no definition file in the project or user agents folders: a built-in type or an unknown name")
 
@@ -85,22 +88,230 @@ def fold(name: str) -> str:
     return name.strip().casefold()
 
 
-def scalar(value: str):
-    value = value.strip()
-    if value[:1] in ("\"", "'"):
-        end = value.find(value[0], 1)
-        rest = value[end + 1:].strip() if end > 0 else None
-        if rest is not None and (not rest or rest.startswith("#")):  # a comment after the closing quote goes
-            return value[1:end]
+class Nested:
+    """A nested mapping under a key the engine does not read (`hooks:`, `mcpServers:`): kept, not interpreted."""
+
+    def __repr__(self):
+        return "<nested>"
+
+
+# Keys whose values the engine reads; a nested mapping under one of them cannot be read as a value.
+READ_KEYS = ("name", "description", "model", "effort", "tools", "omitClaudeMd", "devenv-requires-line")
+INDICATORS = "&*!{}?%@`|>"  # a plain value cannot start with these: anchors, aliases, tags, flow maps, reserved
+ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r",
+           "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0", "L": " ",
+           "P": " "}
+HEX_DIGITS = {"x": 2, "u": 4, "U": 8}
+NULLS = ("null", "Null", "NULL", "~")
+
+
+def folded(parts: list) -> str:
+    """Flow scalar line folding: a line break between two lines is one space, each empty line one line break."""
+    out, blanks = "", 0
+    for n, part in enumerate(parts):
+        if n == 0:
+            out = part
+        elif part == "":
+            blanks += 1
+        else:
+            out += ("\n" * blanks) if blanks else " "
+            out += part
+            blanks = 0
+    return out + "\n" * blanks if blanks and out else out
+
+
+def plain(text: str, key: str):
+    """A plain scalar on one line, its comment removed. Raises Broken for what a plain scalar cannot hold."""
+    text = re.sub(r"(^|\s)#.*$", "", text).strip()
+    if text[:1] and (text[0] in INDICATORS or text[:2] in ("- ", "-") and len(text) < 3 or text.startswith("- ")):
+        raise Broken(f"frontmatter {key}: a value starting with {text[0]!r} is not read here")
+    if ": " in text or text.endswith(":") or "\t#" in text:
+        raise Broken(f"frontmatter {key}: `: ` inside a plain value")
+    return text
+
+
+def quoted(text: str, key: str) -> tuple:
+    """(value, rest) for a single- or double-quoted scalar that starts `text` (it may span lines)."""
+    mark, out, i = text[0], [], 1
+    while i < len(text):
+        c = text[i]
+        if mark == "'" and c == "'":
+            if text[i + 1:i + 2] == "'":
+                out.append("'")
+                i += 2
+                continue
+            return out, text[i + 1:]
+        if mark == '"' and c == '"':
+            return out, text[i + 1:]
+        if mark == '"' and c == "\\":
+            nxt = text[i + 1:i + 2]
+            if nxt == "\n":  # an escaped line break joins the lines with nothing between them
+                i += 2
+                while i < len(text) and text[i] in " \t":
+                    i += 1
+                out.append("\0join")
+                continue
+            if nxt in ESCAPES:
+                out.append(ESCAPES[nxt])
+                i += 2
+                continue
+            if nxt in HEX_DIGITS:
+                digits = text[i + 2:i + 2 + HEX_DIGITS[nxt]]
+                if len(digits) == HEX_DIGITS[nxt] and re.fullmatch(r"[0-9A-Fa-f]+", digits):
+                    out.append(chr(int(digits, 16)))
+                    i += 2 + len(digits)
+                    continue
+            raise Broken(f"frontmatter {key}: `\\{nxt}` is not a YAML escape")
+        out.append(c)
+        i += 1
+    raise Broken(f"frontmatter {key}: a quoted value has no closing {mark}")
+
+
+def quoted_value(text: str, key: str) -> tuple:
+    """(value, rest): the quoted scalar with its line breaks folded."""
+    chars, rest = quoted(text, key)
+    raw = "".join(chars)
+    lines = raw.split("\n")
+    parts = [lines[0].rstrip(" \t")] + [ln.strip(" \t") for ln in lines[1:-1]] + \
+        ([lines[-1].lstrip(" \t")] if len(lines) > 1 else [])
+    value = folded(parts) if len(lines) > 1 else lines[0]
+    return value.replace("\0join ", "").replace("\0join", ""), rest
+
+
+def after_value(rest: str, key: str) -> None:
+    rest = rest.strip()
+    if rest and not rest.startswith("#"):
+        raise Broken(f"frontmatter {key}: text after a closed value")
+
+
+def flow_item(text: str, key: str):
+    text = text.strip()
+    if text[:1] in ("'", '"'):
+        value, rest = quoted_value(text, key)
+        after_value(rest, key)
         return value
-    value = re.sub(r"(^|\s+)#.*$", "", value).strip()  # a YAML comment after an unquoted value
-    if value.startswith("[") and value.endswith("]"):
-        return [scalar(v) for v in value[1:-1].split(",") if v.strip()]
-    return value
+    if text[:1] in ("[", "{"):
+        raise Broken(f"frontmatter {key}: a nested flow collection is not read here")
+    value = plain(text, key)
+    return None if value in NULLS else value
+
+
+def flow_list(text: str, key: str) -> list:
+    """A `[a, "b"]` list (it may span lines). Raises Broken for nesting or a missing `]`."""
+    items, current, i, closed = [], "", 1, False
+    while i < len(text):
+        c = text[i]
+        if c in ("'", '"'):
+            _, rest = quoted(text[i:], key)
+            end = len(text) - len(rest)
+            current += text[i:end]
+            i = end
+            continue
+        if c in "[{":
+            raise Broken(f"frontmatter {key}: a nested flow collection is not read here")
+        if c == "]":
+            closed = True
+            after_value(text[i + 1:], key)
+            break
+        if c == ",":
+            items.append(current)
+            current = ""
+        else:
+            current += c
+        i += 1
+    if not closed:
+        raise Broken(f"frontmatter {key}: a `[` list has no closing ]")
+    if current.strip():
+        items.append(current)
+    if any(not item.strip() for item in items):
+        raise Broken(f"frontmatter {key}: an empty item in a `[` list")
+    return [flow_item(item, key) for item in items]
+
+
+def block_scalar(header: str, lines: list, key: str) -> str:
+    m = re.fullmatch(r"([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(\s+#.*)?", header)
+    if m is None:
+        raise Broken(f"frontmatter {key}: block scalar header {header!r} is not read here")
+    style, chomp = m.group(1), m.group(2) or m.group(5) or ""
+    explicit = m.group(3) or m.group(4)
+    content = [ln for ln in lines if ln.strip()]
+    indent = int(explicit) if explicit else (len(content[0]) - len(content[0].lstrip(" ")) if content else 1)
+    body = []
+    for ln in lines:
+        if not ln.strip():
+            body.append("")
+        elif len(ln) - len(ln.lstrip(" ")) < indent:
+            raise Broken(f"frontmatter {key}: a block scalar line is less indented than its first line")
+        else:
+            body.append(ln[indent:])
+    trailing = 0
+    while body and body[-1] == "":
+        body.pop()
+        trailing += 1
+    if style == "|":
+        text = "\n".join(body)
+    else:
+        text, prev = "", None
+        for ln in body:
+            if ln == "":
+                text += "\n"
+                prev = "blank"
+            elif ln[0] in " \t":
+                text += ("\n" if prev in ("text", "more") else "") + ln
+                prev = "more"
+            else:
+                text += (" " if prev == "text" else "\n" if prev == "more" else "") + ln
+                prev = "text"
+    if not body:
+        return "\n" * trailing if chomp == "+" else ""
+    return text + ("" if chomp == "-" else "\n" + ("\n" * trailing if chomp == "+" else ""))
+
+
+def value_of(key: str, inline: str, lines: list):
+    """The value of one top-level key from the text after its colon and the lines that belong to it."""
+    head = inline.strip()
+    if head.startswith("#"):
+        head = ""
+    if head[:1] in ("|", ">"):
+        return block_scalar(head, lines, key)
+    if head[:1] in ("'", '"'):
+        value, rest = quoted_value("\n".join([head] + lines), key)
+        after_value(rest, key)
+        return value
+    if head[:1] == "[":
+        return flow_list("\n".join([head] + lines), key)
+    content = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    if head:
+        parts = [plain(head, key)] + [plain(ln, key) for ln in content]
+        value = folded(parts)
+        return None if value in NULLS else value
+    if not content:
+        return None
+    first = content[0]
+    indent = len(first) - len(first.lstrip(" "))
+    if first.lstrip().startswith("- ") or first.strip() == "-":
+        items = []
+        for ln in content:
+            if len(ln) - len(ln.lstrip(" ")) != indent or not (ln.lstrip().startswith("- ") or ln.strip() == "-"):
+                raise Broken(f"frontmatter {key}: a list item that is nested or out of line is not read here")
+            items.append(flow_item(ln.strip()[1:], key) if ln.strip() != "-" else None)
+        return items
+    if re.match(r"^\s+[^\s#][^:]*:(\s|$)", first):
+        if key in READ_KEYS:
+            raise Broken(f"frontmatter {key}: a nested mapping is not a value")
+        if any(len(ln) - len(ln.lstrip(" ")) < indent for ln in content):
+            raise Broken(f"frontmatter {key}: a nested line is less indented than the first")
+        return Nested()
+    value = folded([plain(ln, key) for ln in content])
+    return None if value in NULLS else value
 
 
 def frontmatter(path: Path) -> dict:
-    """The top-level keys of a definition's frontmatter. Raises Broken for a file it cannot read as one."""
+    """The top-level keys of a definition's YAML frontmatter, read for the forms definitions use: plain, quoted,
+    block (`|`, `>`) and multi-line values, `[a, b]` and `- a` lists, comments, and nested mappings under keys the
+    engine does not read. Anything else (anchors, aliases, tags, flow mappings, `key:value` without a space, tabs
+    in the indentation, a nested list, a mapping under a key the engine reads) raises Broken: the definition
+    cannot be read, which is not the same as absent. Raises NoFrontmatter for a file with no frontmatter."""
     try:
         with open(path, "r", encoding="utf-8") as fh:
             lines = [ln[:-1] if ln.endswith("\r") else ln for ln in fh.read().split("\n")]
@@ -111,24 +322,35 @@ def frontmatter(path: Path) -> dict:
     end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
     if end is None:
         raise Broken("frontmatter has no closing ---")
-    fields, last = {}, None
-    for n, ln in enumerate(lines[1:end], 2):
+    body = lines[1:end]
+    fields, i = {}, 0
+    while i < len(body):
+        ln = body[i]
         if not ln.strip() or ln.lstrip().startswith("#"):
+            i += 1
             continue
-        item = LIST_ITEM.match(ln)
-        if ln[0] in " \t" or item:  # a list item or a continuation of the key above
-            if item and last is not None and isinstance(fields[last], list):
-                fields[last].append(scalar(item.group(1)))
-            continue
+        if ln[:1] in (" ", "\t") or "\t" in ln[:len(ln) - len(ln.lstrip())]:
+            raise Broken(f"frontmatter line {i + 2} is indented with no key above it, or indented with a tab")
         m = KEY_RE.match(ln)
         if not m:
-            raise Broken(f"frontmatter line {n} is not `key: value`")
-        key, value = m.group(1), m.group(2).strip()
+            raise Broken(f"frontmatter line {i + 2} is not `key: value`")
+        key, inline = m.group(1), m.group(2)
+        own, i = [], i + 1
+        sequence = not inline.strip() or inline.strip().startswith("#")
+        while i < len(body):
+            nxt = body[i]
+            if nxt.strip() and not nxt[:1] in (" ", "\t") and not (sequence and (nxt.startswith("- ") or nxt == "-")):
+                break
+            if "\t" in nxt[:len(nxt) - len(nxt.lstrip())]:
+                raise Broken(f"frontmatter line {i + 2} is indented with a tab")
+            own.append(nxt)
+            i += 1
+        while own and not own[-1].strip():
+            own.pop()
         if key in fields:
             raise Broken(f"frontmatter key {key} is given twice")
-        fields[key] = [] if value == "" else scalar(value)
-        last = key
-    return {k: (v if v != [] else None) for k, v in fields.items()}
+        fields[key] = value_of(key, inline, own)
+    return fields
 
 
 def describe(fields: dict) -> dict:
@@ -162,9 +384,19 @@ def scan_folder(folder: Path, source: str) -> list:
             found.append(Definition(path.stem, source, path, problem=str(exc)))
             continue
         name = fields.get("name")
-        if isinstance(name, str) and name:
+        if isinstance(name, str) and name and loader_keeps(fields):
             found.append(Definition(name, source, path, fields))
     return found
+
+
+def loader_keeps(fields: dict) -> bool:
+    """False for a project or user file Claude Code skips (code.claude.com/docs/en/sub-agents, "Subagent files
+    Claude Code skips"): a `name` that starts with `-`, holds `:` or is over 256 characters, or no `description`
+    (absent or null; an empty string is kept, UNVERIFIED how the loader reads it)."""
+    name = fields.get("name")
+    if name.startswith("-") or ":" in name or len(name) > NAME_MAX:
+        return False
+    return fields.get("description") is not None
 
 
 def project_folders(cwd: Path) -> list:
@@ -193,10 +425,14 @@ def install_entries(claude: Path) -> dict:
     try:
         with open(record, "r", encoding="utf-8") as fh:
             plugins = json.load(fh)["plugins"]
+        if not isinstance(plugins, dict):
+            raise TypeError("plugins is not an object")
         found = {}
         for key, value in plugins.items():
+            if not isinstance(value, list) or not all(isinstance(e, dict) for e in value):
+                raise RecordError(f"install record unreadable: {record} (the entry {key} is not a list of objects)")
             name = fold(key.split("@", 1)[0])
-            found.setdefault(name, []).extend(e for e in value if isinstance(e, dict))
+            found.setdefault(name, []).extend(value)
         return found
     except FileNotFoundError:
         return {}
@@ -267,6 +503,12 @@ def resolve(type_name: str, local: list, claude: Path, entries_cache: dict) -> t
     """(json line, exit code) for one type."""
     if ":" not in type_name:
         same = [d for d in local if fold(d.name) == fold(type_name)]
+        # a file that cannot be read may define this type: one ranked above the match (or any, with no match)
+        # leaves the answer unknown, never "absent"
+        ahead = local[:local.index(same[0])] if same else local
+        unread = [d for d in ahead if d.problem]
+        if unread:
+            return line(type_name, unread[0], same), BROKEN
         if not same:
             return line(type_name, source="builtin-unknown", reason=BUILTIN_REASON), NOT_FOUND
         return line(type_name, same[0], same[1:]), BROKEN if same[0].problem else FOUND

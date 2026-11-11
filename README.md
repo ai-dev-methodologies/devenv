@@ -898,7 +898,8 @@ A spawn gate needs to know whether a subagent type has a definition and which mo
 <python> ~/.claude/scripts/devenv_engine.py agent-def --all [--cwd <dir>]
 ```
 
-- It looks where Claude Code does, highest first: every `.claude/agents/` from `--cwd` up to the git toplevel (the closest first), then `~/.claude/agents/`. Both are scanned with subfolders, and a definition is matched by its frontmatter `name`. A file there with no frontmatter or no `name` is documentation and skipped, as Claude Code skips it. A YAML comment after a value (`model: opus # pinned`, `model: "opus" # pinned`) is not part of it.
+- It looks where Claude Code does, highest first: every `.claude/agents/` from `--cwd` up to the git toplevel (the closest first), then `~/.claude/agents/`. Both are scanned with subfolders, and a definition is matched by its frontmatter `name`. A file there with no frontmatter or no `name` is documentation and skipped, as Claude Code skips it. A file whose `name` has no `description`, starts with `-`, holds `:` or is over 256 characters is skipped too, because Claude Code skips it ([Subagent files Claude Code skips](https://code.claude.com/docs/en/sub-agents#subagent-files-claude-code-skips)), so it hides nothing. A YAML comment after a value (`model: opus # pinned`, `model: "opus" # pinned`) is not part of it.
+- The frontmatter is read as YAML for the forms definitions use: plain, quoted and multi-line values, block values (`name: >-` on one line and the value indented on the next), `[a, b]` and `- a` lists, and nested mappings under keys the engine does not read (`hooks:`). Anything else (an anchor, alias or tag, a flow mapping, `key:value` without a space, a tab in the indentation, a nested list) makes the file unreadable, never absent: a file that cannot be read and ranks above the match, or any such file when there is no match, answers the type with exit 3, because it may define that type.
 - A type `<plugin>:<name>` is looked up in that plugin's install path from `~/.claude/plugins/installed_plugins.json`: its `agents/` folder (a subfolder adds `:<folder>` to the name), or the `agents` list of its `plugin.json`, which replaces that folder. A plain name never matches a plugin agent.
 - One JSON line per type, in the order asked. `--all` prints every definition it can see, with `"active": false` for one that a closer definition of the same name hides. Example:
 
@@ -913,7 +914,7 @@ A spawn gate needs to know whether a subagent type has a definition and which mo
 | 0 | Every asked type was found |
 | 1 | Some asked type was not found: `reason` says no file, plugin not installed, or no such agent in the plugin |
 | 2 | Usage error |
-| 3 | A definition that would answer an asked type has frontmatter that cannot be read |
+| 3 | A definition that would answer an asked type, or a file ranked above it that may define it, has frontmatter that cannot be read |
 | 5 | The install record cannot be read, or a plugin has several install entries and none can be chosen |
 
 - When several apply, 3 comes before 5 and 5 before 1. Exit 4 stays the entry script's "engine not found".

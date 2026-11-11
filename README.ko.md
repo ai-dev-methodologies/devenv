@@ -1000,6 +1000,8 @@ doctor 줄 두 개가 결과를 검사한다.
 - Claude Code와 같은 순서로 찾는다. `--cwd`에서 git toplevel까지의 `.claude/agents/`(가까운 것 먼저), 그다음 `~/.claude/agents/`다.
   - 두 곳 모두 하위 폴더까지 훑는다. 정의는 frontmatter의 `name`으로 맞춘다.
   - frontmatter나 `name`이 없는 파일은 문서로 보고 건너뛴다. Claude Code도 건너뛴다.
+  - `name`은 있는데 `description`이 없거나, `name`이 `-`로 시작하거나 `:`를 담거나 256자를 넘는 파일도 건너뛴다. Claude Code가 건너뛰는 파일이므로([Subagent files Claude Code skips](https://code.claude.com/docs/en/sub-agents#subagent-files-claude-code-skips)) 다른 정의를 가리지 않는다.
+  - frontmatter는 정의가 쓰는 형식만 YAML로 읽는다. 일반·따옴표·여러 줄 값, 블록 값(`name: >-` 다음 줄에 들여 쓴 값), `[a, b]`와 `- a` 목록, 엔진이 읽지 않는 키(`hooks:`) 아래의 중첩 매핑이다. 그 밖의 것(앵커·별칭·태그, 흐름 매핑, 공백 없는 `key:value`, 탭 들여쓰기, 중첩 목록)이 있으면 그 파일은 「없음」이 아니라 「읽을 수 없음」이다. 읽을 수 없는 파일이 맞는 정의보다 우선하거나, 맞는 정의가 없을 때 그런 파일이 하나라도 있으면, 그 파일이 그 타입을 정의할 수 있으므로 exit 3으로 답한다.
   - 값 뒤의 YAML 주석(`model: opus # pinned`·`model: "opus" # pinned`)은 값에 넣지 않는다.
 - `<plugin>:<name>` 타입은 `~/.claude/plugins/installed_plugins.json`에서 그 플러그인의 설치 경로를 찾아 본다.
   - 기본은 `agents/` 폴더다. 하위 폴더는 이름에 `:<folder>`를 더한다.
@@ -1020,7 +1022,7 @@ doctor 줄 두 개가 결과를 검사한다.
 | 0 | 물은 타입을 모두 찾았다 |
 | 1 | 찾지 못한 타입이 있다. `reason`이 파일 없음·플러그인 미설치·플러그인 안에 그 에이전트 없음을 구분한다 |
 | 2 | 사용법 오류 |
-| 3 | 물은 타입에 답할 정의의 frontmatter를 읽지 못한다 |
+| 3 | 물은 타입에 답할 정의나 그보다 우선해 그 타입을 정의할 수 있는 파일의 frontmatter를 읽지 못한다 |
 | 5 | 설치 기록을 읽지 못하거나, 한 플러그인에 설치 항목이 여럿이라 고를 수 없다 |
 
 - 여럿이 겹치면 3이 5보다, 5가 1보다 앞선다. 4는 진입 스크립트의 「엔진을 찾지 못함」으로 남는다.

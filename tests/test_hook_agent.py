@@ -272,9 +272,42 @@ class RequiredLineTests(Case):
                       if ": " in ln)
         (self.proj / ".claude" / "agents").mkdir(parents=True)
         (self.proj / ".claude" / "agents" / "copy.md").write_text(
-            f"---\nname: {tier}\nmodel: {fields['model']}\neffort: {fields['effort']}\n---\n", encoding="utf-8")
+            f"---\nname: {tier}\ndescription: copy\nmodel: {fields['model']}\neffort: {fields['effort']}\n---\n", encoding="utf-8")
         call = self.call(tier, model=fields["model"], effort=fields["effort"], prompt="Work.")
         self.denied(call)
+
+
+class DefinitionReadTests(Case):
+    """The gate reads a definition as Claude Code loads it: YAML values, the files the loader skips, and an install
+    record of the wrong shape (cases from a cross review)."""
+
+    def test_a_folded_name_is_the_name_and_its_pins_hold(self):
+        (self.root / "agents" / "folded.md").write_text(
+            "---\nname: >-\n  folded-agent\ndescription: d\nmodel: opus\neffort: high\n---\n", encoding="utf-8")
+        self.assertIn("model opus", self.denied(self.call("folded-agent", model="haiku", effort="low")))
+        self.assertIsNone(self.passed(self.call("folded-agent", model="opus", effort="high")))
+
+    def test_a_definition_it_cannot_read_is_a_refusal_not_an_absent_one(self):
+        (self.root / "agents" / "odd.md").write_text("---\nname: &x odd-agent\ndescription: d\n---\n",
+                                                     encoding="utf-8")
+        reason = self.denied(self.call("odd-agent", model="haiku", effort="low"))
+        self.assertIn("cannot judge", reason)
+        self.assertIn("odd.md", reason)
+
+    def test_a_project_file_the_loader_skips_does_not_hide_the_user_pins(self):
+        (self.proj / ".claude" / "agents").mkdir(parents=True)
+        (self.proj / ".claude" / "agents" / "pinned-agent.md").write_text(
+            "---\nname: pinned-agent\nmodel: haiku\neffort: low\n---\n", encoding="utf-8")
+        self.denied(self.call(model="haiku", effort="low"))
+        self.assertIsNone(self.passed(self.call(model="opus", effort="xhigh")))
+
+    def test_an_install_record_of_the_wrong_shape_is_a_refusal(self):
+        (self.root / "plugins").mkdir()
+        (self.root / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"kit@market": {"scope": "user", "installPath": "/plugin"}}}), encoding="utf-8")
+        reason = self.denied(self.call("kit:worker", model="haiku", effort="low"))
+        self.assertIn("cannot judge", reason)
+        self.assertIn("install record", reason)
 
 
 class CaseTests(Case):
@@ -311,7 +344,7 @@ class ShadowTests(Case):
 
     def test_a_project_definition_without_pins_is_judged_on_the_placed_pins(self):
         (self.proj / ".claude" / "agents").mkdir(parents=True)
-        (self.proj / ".claude" / "agents" / "notes.md").write_text(f"---\nname: {self.tier}\n---\n", encoding="utf-8")
+        (self.proj / ".claude" / "agents" / "notes.md").write_text(f"---\nname: {self.tier}\ndescription: notes\n---\n", encoding="utf-8")
         out = self.run_hook(self.call(self.tier, model="haiku", effort="low"))
         self.assertEqual("deny", out["hookSpecificOutput"]["permissionDecision"])
         self.assertIn("model opus", out["hookSpecificOutput"]["permissionDecisionReason"])
@@ -321,7 +354,7 @@ class ShadowTests(Case):
 
     def test_a_name_is_judged_on_the_placed_pins(self):
         (self.proj / ".claude" / "agents").mkdir(parents=True)
-        (self.proj / ".claude" / "agents" / "notes.md").write_text(f"---\nname: {self.tier}\n---\n", encoding="utf-8")
+        (self.proj / ".claude" / "agents" / "notes.md").write_text(f"---\nname: {self.tier}\ndescription: notes\n---\n", encoding="utf-8")
         self.passed(self.call(self.tier, model="opus", effort="xhigh", name="w-opus-xhigh"))
         self.denied(self.call(self.tier, model="opus", effort="xhigh", name="w-haiku-low"))
 
