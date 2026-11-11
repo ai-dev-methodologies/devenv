@@ -73,6 +73,7 @@ import json
 import math
 import os
 import re
+import shlex
 import sys
 import time
 from datetime import datetime
@@ -91,10 +92,23 @@ MAX_DEPTH = 10
 MIN_TEXT = 15
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 RUNNING, STALE, RETURNED, UNJUDGED = "running", "stale", "returned", "unjudged"
-WAYS_OUT = ("Ways out: dispatch the row now; `devenv_engine.py lanes defer <name> --blocker <kind> --evidence <...>` "
-            "with evidence that holds; or `devenv_engine.py lanes drop <name> --note <why>`. A returned lane: handle "
-            "its result, then `devenv_engine.py lanes done <lane>`. A table: paste the `devenv_engine.py lanes table` "
-            "output.")
+
+
+def lanes_command(home) -> str:
+    """The command a block message names, ready to run: the fixed entry script when the baseline placed it
+    (`<python> ~/.claude/scripts/devenv_engine.py lanes`), else this script with the interpreter that runs it
+    (`<python> <engine>/scripts/lane_ledger.py`), so an install without the entry script still has a way out."""
+    entry = Path(home) / ".claude" / "scripts" / "devenv_engine.py"
+    if entry.is_file():
+        return f"{shlex.quote(sys.executable)} {shlex.quote(str(entry))} lanes"
+    return f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))}"
+
+
+def ways_out(cmd: str) -> str:
+    return (f"Ways out: dispatch the row now; `{cmd} defer <name> --blocker <kind> --evidence <...>` with evidence "
+            f"that holds; or `{cmd} drop <name> --note <why>`. A returned lane: handle its result, then "
+            f"`{cmd} done <agent id>`, or `{cmd} baseline` to mark every return so far handled. A table: paste the "
+            f"`{cmd} table` output.")
 
 
 def sibling(name):
@@ -891,13 +905,14 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
                   last_message=last, events=events)
     found = evaluate(ctx)
     current = ledger_hash(events, sid)
+    cmd = lanes_command(home)
     block = [f"waiting row {name}: {why}" for name, why in found["invalid"]]
-    block += [f"returned lane {lane_label(l)}: not handled (`devenv_engine.py lanes done {lane_label(l)}` after "
+    block += [f"returned lane {lane_label(l)} ({l['agent_id']}): not handled (`{cmd} done {l['agent_id']}` after "
               f"handling it)" for l in found["unhandled"]]
     unresolved = [name for name, _ in found["invalid"]] + [lane_label(l) for l in found["unhandled"]]
     hand = settings.get("hand-footers", ())
     with_ends = [text for text in ctx.turn["texts"] if end_lines(text, settings["footers"], hand)[1]]
-    problem = footer_problem(with_ends[-1], current, settings["footers"], hand) if with_ends else None  # the latest
+    problem = footer_problem(with_ends[-1], current, settings["footers"], hand, cmd) if with_ends else None
     if problem:
         block.append(problem)
         unresolved.append("table end line")
@@ -908,7 +923,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     out.update(active=True, block=block, notices=notices, hash=current, unresolved=unresolved, turn=ctx.turn["key"])
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
-                         + "\n".join(f"- {line}" for line in block) + "\n" + WAYS_OUT)
+                         + "\n".join(f"- {line}" for line in block) + "\n" + ways_out(cmd))
     return out
 
 
@@ -948,7 +963,7 @@ def render_table(ctx) -> str:
         started = clock(lane["started"]) if lane["started"] else "-"
         done_by = "-"
         if lane["state"] == RETURNED:
-            verdict = f"NOT DONE: lanes done {label}"
+            verdict = f"NOT DONE: lanes done {lane['agent_id']}"
         else:
             verdict = f"stale: {lane['reason']}" if lane["state"] == STALE else "-"
             if eta is not None and lane["started"]:

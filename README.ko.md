@@ -644,6 +644,9 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
   - 이 세션의 대기 행에 맞는 차단 사유가 없다.
   - 백그라운드 레인이 마지막 `lanes done` 뒤에 반환했다.
   - 이번 턴의 마지막 표 끝 줄에 장부의 현재 확인값이 없다.
+- 반환한 레인은 agent id로 적는다(`done <agent id>`). 지금까지의 반환을 한 번에 처리하려면 `baseline`을 쓴다.
+- 나가는 길은 그대로 실행되는 명령으로 적는다. 기본 묶음이 진입 스크립트를 놓았으면 `<python> ~/.claude/scripts/devenv_engine.py lanes …`이다. 없으면 훅이 쓰는 인터프리터로 `<python> <engine>/scripts/lane_ledger.py …`를 적는다.
+- 그래서 `/devenv:setup`이 진입 스크립트를 놓지 않은 설치에서도 같은 규칙으로 막고, 실행되는 명령을 보인다. 그런 설치에서 끄려면 사용자 층의 `## lane-ledger` `off: true`나 `## project-off`를 쓴다.
 - 표 끝 줄은 `remaining N min · done by HH:MM · rows R · ledger <hash>`이고 시각은 현지 시각이다.
 - 확인값은 세션 id, 이 세션의 장부 줄 수, 그 줄들을 섞어 만든다. 그래서 빈 장부도 세션마다 값이 다르다.
 - Stop은 이번 턴의 마지막 끝 줄을 판정한다. 확인값이 없거나 옛것이면 막는다. 바로 위 표의 행 수가 `rows R`와 다르면 손으로 더한 행으로 보고 막는다. 행 내용은 비교하지 않는다.

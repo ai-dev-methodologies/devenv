@@ -1602,10 +1602,11 @@ class LaneLedgerDocTests(unittest.TestCase):
               "`lane-ledger`", "`replay-context`", "`replay-read`", "`stop_hook_active`")
     HEADINGS = {README: ("## Lane Ledger", "### Lane Check at the End of a Turn", "### lane-ledger Settings",
                          "### What the Lane Check Does Not Catch", "### Moving From Your Own Lane Tool",
-                         "The running background lanes reach `max-running`", "the seven kinds"),
+                         "The running background lanes reach `max-running`", "the seven kinds",
+                         "`<python> <engine>/scripts/lane_ledger.py …`", "by its agent id"),
                 README_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
                             "### 자체 레인 도구에서 옮기기", "실행 중인 백그라운드 레인 수가 `max-running`",
-                            "일곱 종류")}
+                            "일곱 종류", "`<python> <engine>/scripts/lane_ledger.py …`", "agent id로")}
     GONE = ("Its first table blocks until the open rows are added again", "첫 표가 막힌다",
             "The hash covers this session's ledger lines only, so a hand-written table",
             "No hook or checker enforces these table rules yet", "이 표 규칙을 강제하는 훅이나 검사기는 아직 없다",

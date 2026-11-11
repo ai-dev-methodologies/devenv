@@ -632,7 +632,7 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.add("two", lane("nobody"))
         out = self.stop()
         self.assertEqual(2, len(out["block"]), out)
-        for text in ("2", "one", "two", "no lane or waiting row", "dispatch", "lanes defer", "lanes drop"):
+        for text in ("2", "one", "two", "no lane or waiting row", "dispatch", "lane_ledger.py defer", "lane_ledger.py drop"):
             self.assertIn(text, out["reason"])
 
     def test_valid_rows_and_a_current_footer_pass(self):
@@ -666,7 +666,28 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.lane("a1111111111111111", name="bg", finished=True, age=30)
         out = self.stop()
         self.assertEqual(1, len(out["block"]))
-        self.assertIn("lanes done bg", out["reason"])
+        self.assertIn("lane_ledger.py done a1111111111111111", out["reason"])
+
+    def test_the_block_names_a_command_that_runs_as_written(self):  # H4, M2
+        self.lane("a1111111111111111", description="Explore codebase", finished=True, age=30)
+        self.lane("a2222222222222222", description="Explore codebase", finished=True, age=30)
+        out = self.stop()
+        prefix = f"{sys.executable} {SCRIPT}"
+        for aid in ("a1111111111111111", "a2222222222222222"):
+            self.assertIn(f"`{prefix} done {aid}`", out["reason"], "each return by its own agent id")
+        self.assertIn(f"`{prefix} baseline`", out["reason"])
+        cmd = re.search(r"`([^`]* done a1111111111111111)`", out["reason"]).group(1)
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), CLAUDE_CODE_SESSION_ID=SID)
+        proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual(["a2222222222222222"], [l["agent_id"] for l in self.ll.unhandled(self.ctx())])
+
+    def test_the_entry_script_is_named_when_it_is_placed(self):  # H4
+        entry = self.home / ".claude" / "scripts" / "devenv_engine.py"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("", encoding="utf-8")
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        self.assertIn(f"`{sys.executable} {entry} lanes done a1111111111111111`", self.stop()["reason"])
 
     def test_drops_since_the_last_stop_are_shown(self):  # AC19
         self.add("row", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
@@ -891,7 +912,7 @@ class TableTests(CliCase):  # AC29, AC20
         body = [ln for ln in out[2:] if ln.startswith("|")]
         self.assertEqual(3, len(body), out)
         self.assertTrue(any("| wu-1 | running |" in ln and "a1111111111111111" in ln for ln in body), body)
-        self.assertTrue(any("| bg | returned |" in ln and "lanes done bg" in ln for ln in body), body)
+        self.assertTrue(any("| bg | returned |" in ln and "lanes done a3333333333333333" in ln for ln in body), body)
         self.assertTrue(any("| wu-2 | waiting | lane | wu-1 | ok |" in ln and "| 15 min | - |" in ln for ln in body),
                         body)
         m = self.FOOT.match(out[-1])

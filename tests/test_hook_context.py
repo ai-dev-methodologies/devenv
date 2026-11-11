@@ -622,7 +622,7 @@ class LaneStopTests(LaneCase):
     def test_a_row_without_a_holding_blocker_blocks(self):  # AC14
         self.row("wu-3")
         reason = self.assert_blocked(*self.stop())
-        for text in ("1 problem", "wu-3", "never a blocker", "dispatch", "lanes defer", "lanes drop",
+        for text in ("1 problem", "wu-3", "never a blocker", "dispatch", "lane_ledger.py defer", "lane_ledger.py drop",
                      "lane block 1 of 3"):
             self.assertIn(text, reason)
 
@@ -633,7 +633,7 @@ class LaneStopTests(LaneCase):
     def test_a_hand_written_table_blocks_and_the_ledger_output_passes(self):  # AC15
         self.row("wu-3", "declared", REASON)
         reason = self.assert_blocked(*self.stop(last_assistant_message="| 1 |\nremaining 5 min · done by 10:00"))
-        self.assertIn("lanes table", reason)
+        self.assertIn("lane_ledger.py table", reason)
         h = lane_ledger.ledger_hash(lane_ledger.read_events(self.ledger()), SESSION)
         self.assert_silent(*self.stop(last_assistant_message=f"remaining 5 min · done by 10:00 · rows 0 · ledger {h}"))
         self.assert_silent(*self.stop(last_assistant_message="```\nremaining 5 min · done by 10:00\n```"))
@@ -641,7 +641,7 @@ class LaneStopTests(LaneCase):
 
     def test_a_return_not_handled_blocks(self):  # AC12 at the stop
         self.lane("a1111111111111111", "bg", finished=True)
-        self.assertIn("lanes done bg", self.assert_blocked(*self.stop()))
+        self.assertIn("lane_ledger.py done a1111111111111111", self.assert_blocked(*self.stop()))
 
     def test_three_blocks_per_turn_then_a_notice_and_again_next_turn(self):  # AC16
         self.user_input()
@@ -770,7 +770,7 @@ class LaneLabelTests(LaneCase):
         lines = out.splitlines()
         hand = "\n".join(lines[:-1] + ["| 2 | merge | waiting | none | - | ok | - | - | - |", lines[-1]])
         self.assertIn("2 rows", self.assert_blocked(*self.stop(last_assistant_message=hand)))
-        self.assertIn("lanes table", self.assert_blocked(*self.stop(last_assistant_message="남은 시간: 대략 30분")))
+        self.assertIn("lane_ledger.py table", self.assert_blocked(*self.stop(last_assistant_message="남은 시간: 대략 30분")))
 
 
 class LaneProjectOffTests(LaneCase):

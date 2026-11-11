@@ -1195,7 +1195,7 @@ def replay_lanes(ctx, handler, base, payload, transcript):
     t.case("block a table end line without the ledger hash",
            dict(payload, cwd=str(t.proj), transcript_path=str(t.base / "transcript.jsonl"),
                 last_assistant_message="| 1 | x |\nremaining 1 min · done by 00:00"),
-           expect_lane_block("lanes table"), extra)
+           expect_lane_block(" table` output"), extra)
     return r.cases + t.cases
 
 
