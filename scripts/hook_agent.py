@@ -41,8 +41,10 @@ Denied:
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
-is never read) lists the main worktree of the call's cwd with `agent-gate`, every call there passes with no output.
-The SessionStart notice and the doctor line `project-off` say so; the call itself is silent.
+is never read) lists the main worktree of the call's cwd with `agent-gate`, every call there passes unjudged. The first such call of
+a session shows one `systemMessage` saying the gate is off there; a marker <root>/state/agent-gate-off/<session id>
+remembers it. With no usable session id, or a marker that cannot be written, the notice shows on every call. The
+SessionStart notice and the doctor line `project-off` say so too.
 
 Fail-closed: where the gate is on, a call it cannot judge (input that is not a PreToolUse object, unknown
 arguments, an unreadable or malformed baseline state, an unreadable manifest, definition, install record, rules
@@ -74,6 +76,8 @@ FORK = "fork"
 EXEMPT = ("statusline-setup",)
 FORK_LINE = "FORK_REASON: conversation-context"  # the one prompt line a fork is called with
 DEFAULT_TYPE = "general-purpose"
+OFF_NOTICE_PARTS = ("state", "agent-gate-off")  # one empty-ish marker per session that has seen the off notice
+SESSION_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 LINE_KEY = "devenv-requires-line"  # a definition key: the label of one prompt line every call of that type carries
 CRITERION = re.compile(r"[\u2460-\u2473]|[0-9]")  # the line's value starts with a criterion number (① or 1)
 NAME_MAX = 64
@@ -150,13 +154,39 @@ def placed_reference(kind: str, claude: Path, ad):
     return None
 
 
-def project_off(data: dict, claude: Path) -> bool:
-    """True when the user layer's `## project-off` lists the repository of the call's cwd with `agent-gate`."""
+def project_off(data: dict, claude: Path) -> str | None:
+    """The repository key when the user layer's `## project-off` lists the repository of the call's cwd with
+    `agent-gate`, else None."""
     cwd = data.get("cwd")
     cwd = cwd if isinstance(cwd, str) and Path(cwd).is_dir() else str(Path.cwd())
     rules = load_sibling("rules_layer")
-    devices, _, _ = rules.project_off_here(claude / rules.NEW_NAME, cwd)
-    return "agent-gate" in devices
+    devices, key, _ = rules.project_off_here(claude / rules.NEW_NAME, cwd)
+    return (key or cwd) if "agent-gate" in devices else None
+
+
+def off_notice(data: dict, claude: Path, repo: str):
+    """One systemMessage the first time a session's call is skipped for `## project-off`, then None. A session that
+    cannot be remembered (no usable session id, or a marker that cannot be written) gets the notice on every call."""
+    text = (f"[devenv] Agent gate off in this repository ({repo}): `## project-off` in ~/.claude/devenv.local.md "
+            f"lists it with agent-gate, so subagent calls here are not checked.")
+    session = data.get("session_id")
+    if not isinstance(session, str) or not SESSION_KEY.fullmatch(session):
+        return {"systemMessage": text + " No session id to remember this notice by, so it shows on every call."}
+    marker = claude.joinpath(*OFF_NOTICE_PARTS, session)
+    try:
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)  # a file in the folder's place raises here, not below
+        except FileExistsError as exc:
+            raise OSError(f"not a folder: {marker.parent}") from exc
+        with open(marker, "x", encoding="utf-8", newline="\n") as fh:
+            fh.write(repo + "\n")
+    except FileExistsError:
+        return None if marker.is_file() else {"systemMessage": text + " Could not remember this notice (the marker "
+                                                                      "is not a file), so it shows on every call."}
+    except OSError as exc:
+        return {"systemMessage": text + f" Could not remember this notice in {marker.parent} ({type(exc).__name__}), "
+                                        f"so it shows on every call."}
+    return {"systemMessage": text + " Shown once per session."}
 
 
 def model_matches(pinned: str, given: str) -> bool:
@@ -385,8 +415,9 @@ def decide(data: dict, claude: Path):
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
         raise Skip("tool_input is not an object")
-    if project_off(data, claude):
-        return None
+    repo = project_off(data, claude)
+    if repo is not None:
+        return off_notice(data, claude, repo)
     kind = tool_input.get("subagent_type")
     kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
     if kind.casefold() == FORK:  # Claude Code ignores the case of a type name

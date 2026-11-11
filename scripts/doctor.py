@@ -1257,7 +1257,7 @@ def replay_agent(ctx, handler, base, matcher):
            call(subagent_type="general-purpose", model="opus"), expect_deny)
     user.write_text(f"## project-off\n{r.proj}: agent-gate\n", encoding="utf-8")
     r.case("pass a denied call in a repository on the project-off list",
-           call(subagent_type="general-purpose", model="opus"), expect_silent)
+           call(subagent_type="general-purpose", model="opus"), expect_pass)
     return r.cases
 
 

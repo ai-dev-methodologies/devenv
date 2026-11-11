@@ -406,11 +406,36 @@ class ProjectOffTests(Case):
         bad = self.call("pinned-agent", model="haiku", effort="low")
         self.denied(bad)
         self.user(f"## project-off\n{self.proj}: agent-gate\n")
+        self.assertIn("Agent gate off", self.passed(bad)["systemMessage"])
         self.assertIsNone(self.run_hook(bad))
         self.user(f"## project-off\n{self.proj}: lane-check\n")
         self.denied(bad)
         self.user(f"## project-off\n{self.tmp / 'elsewhere'}: agent-gate\n")
         self.denied(bad)
+
+    def test_the_first_skipped_call_of_a_session_shows_one_notice(self):
+        self.user(f"## project-off\n{self.proj}: agent-gate\n")
+        bad = self.call("pinned-agent", model="haiku", effort="low")
+        out = self.passed(bad)
+        self.assertEqual(["systemMessage"], list(out))
+        for needle in ("Agent gate off", str(self.proj), "## project-off", "once per session"):
+            self.assertIn(needle, out["systemMessage"])
+        self.assertIsNone(self.run_hook(bad))
+        self.assertIsNone(self.run_hook(self.call("general-purpose")))
+        other = dict(bad, session_id="00000000-0000-4000-8000-0000000000b2")
+        self.assertIn("Agent gate off", self.passed(other)["systemMessage"])
+        self.assertIsNone(self.run_hook(other))
+
+    def test_without_a_place_to_remember_it_the_notice_shows_every_time(self):
+        self.user(f"## project-off\n{self.proj}: agent-gate\n")
+        bad = self.call("pinned-agent", model="haiku", effort="low")
+        no_session = dict(bad)
+        no_session.pop("session_id")
+        for _ in range(2):
+            self.assertIn("every call", self.passed(no_session)["systemMessage"])
+        (self.root / "state" / "agent-gate-off").write_text("not a folder", encoding="utf-8")
+        for _ in range(2):
+            self.assertIn("every call", self.passed(bad)["systemMessage"])
 
     def test_the_project_layer_section_is_not_applied(self):
         (self.proj / ".claude").mkdir()

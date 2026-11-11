@@ -686,7 +686,7 @@ class ReplayTests(DoctorCase):
                           ("replay-context", "pass a row without a blocker in a repository on the project-off list")):
             self.assertEqual("PASS", found[cid].status, found[cid].evidence)
             self.assertIn(case, found[cid].evidence)
-        mutate(self.plugin / "scripts" / "hook_agent.py", "    if project_off(data, claude):\n        return None\n", "")
+        mutate(self.plugin / "scripts" / "hook_agent.py", "    if repo is not None:\n        return off_notice(data, claude, repo)\n", "")
         self.assertIn("pass a denied call in a repository on the project-off list",
                       self.assertReplay("FAIL", "replay-agent")["replay-agent"].evidence)
         mutate(self.plugin / "scripts" / "lane_ledger.py",
