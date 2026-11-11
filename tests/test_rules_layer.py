@@ -263,6 +263,10 @@ class IgnoreStateTests(Case):
 
 
 class InitProjectTests(Case):
+    def test_sample_heads_every_project_point(self):
+        heads = [ln[3:].strip() for ln in self.rl.SAMPLE.splitlines() if ln.startswith("## ")]
+        self.assertEqual(sorted(heads), sorted(self.rl.KNOWN_SECTIONS))
+
     def test_init_project_suggests_gitignore(self):
         self.init_repo(exclude_claude=False)
         proc = self.run_cli("init-project", str(self.repo))

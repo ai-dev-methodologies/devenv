@@ -116,6 +116,8 @@ Override points (copy a heading out of the block to use it):
 ## naming
 ## adapters
 ## doctor-settings
+## worker-rules
+## priority
 ## paths
 improve_root: .improve
 artifacts_root: scratch
