@@ -433,5 +433,101 @@ class PathsTests(Case):
         self.assertEqual((proc.returncode, proc.stdout), (0, f"{plain / 'here'}\n"))
 
 
+
+class PathsStrictTests(Case):
+    """`paths --strict`: any bad value in the asked range, in either layer, ends in exit 2 with no path printed."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_repo()
+
+    def strict(self, *extra):
+        return self.run_cli("paths", str(self.repo), "--strict", *extra)
+
+    def test_each_bad_value_in_either_layer_exits_2_with_no_output(self):
+        cases = {"empty": "ledger:", "leading slash": "ledger: /abs", "tilde": "ledger: ~/l.tsv",
+                 "dot dot": "ledger: a/../b", "key name": "Ledger_X: l.tsv", "twice": "ledger: a\nledger: b",
+                 "not a key line": "just some words"}
+        for name, line in cases.items():
+            for layer in ("user", "project"):
+                with self.subTest(name, layer=layer):
+                    target = self.home / NEW if layer == "user" else self.repo / NEW
+                    other = self.repo / NEW if layer == "user" else self.home / NEW
+                    self.put(target, f"## paths\n{line}\n")
+                    if other.exists():
+                        other.unlink()
+                    proc = self.strict()
+                    self.assertEqual((2, ""), (proc.returncode, proc.stdout), proc.stderr)
+                    self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+                    self.assertIn(f"{layer} layer", proc.stderr)
+                    self.assertEqual(0, self.run_cli("paths", str(self.repo)).returncode, "default mode still works")
+
+    def test_unreadable_layer_file_exits_2(self):
+        self.put(self.repo / NEW, "## paths\nledger: l.tsv\n")
+        (self.repo / NEW).write_bytes(b"## paths\nledger: \xff\n")
+        proc = self.strict("--key", "improve_root")
+        self.assertEqual((2, ""), (proc.returncode, proc.stdout))
+        self.assertIn("unreadable", proc.stderr)
+
+    def test_strict_with_key_judges_only_that_key(self):
+        self.put(self.repo / NEW, "## paths\nledger: l.tsv\nbacklog: /abs\n")
+        proc = self.strict("--key", "ledger")
+        self.assertEqual((0, f"{self.repo / 'l.tsv'}\n"), (proc.returncode, proc.stdout), proc.stderr)
+        proc = self.strict("--key", "backlog")
+        self.assertEqual((2, ""), (proc.returncode, proc.stdout))
+        proc = self.strict()
+        self.assertEqual(2, proc.returncode)
+
+    def test_clean_layers_pass_strict(self):
+        self.put(self.repo / NEW, "## paths\nledger: .improve/state/ledger.tsv\n")
+        proc = self.strict()
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn(f"ledger: {self.repo / '.improve' / 'state' / 'ledger.tsv'} (project)", proc.stdout)
+
+    def test_strict_missing_key_still_exits_1(self):
+        proc = self.strict("--key", "backlog")
+        self.assertEqual((1, ""), (proc.returncode, proc.stdout))
+
+
+class PathsWorktreeAndHomeTests(Case):
+    def test_main_worktree_puts_paths_under_the_main_tree(self):
+        self.init_repo()
+        tree = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(tree))
+        self.put(self.repo / NEW, "## paths\nledger: .improve/state/ledger.tsv\n")
+        plain = self.run_cli("paths", str(tree), "--key", "ledger")
+        main = self.run_cli("paths", str(tree), "--key", "ledger", "--main-worktree")
+        self.assertEqual(f"{tree / '.improve' / 'state' / 'ledger.tsv'}\n", plain.stdout)
+        self.assertEqual(f"{self.repo / '.improve' / 'state' / 'ledger.tsv'}\n", main.stdout)
+        full = self.run_cli("paths", str(tree), "--main-worktree")
+        self.assertEqual(f"toplevel: {self.repo}", full.stdout.splitlines()[0])
+        here = self.run_cli("paths", str(self.repo), "--main-worktree")
+        self.assertEqual(self.run_cli("paths", str(self.repo)).stdout, here.stdout, "same result in the main tree")
+
+    def test_main_worktree_outside_git(self):
+        plain = self.tmp / "plain"
+        self.put(plain / NEW, "## paths\nledger: l.tsv\n")
+        proc = self.run_cli("paths", str(plain), "--main-worktree", "--key", "ledger")
+        self.assertEqual((0, f"{plain / 'l.tsv'}\n"), (proc.returncode, proc.stdout))
+        proc = self.run_cli("paths", str(plain), "--main-worktree", "--strict", "--key", "ledger")
+        self.assertEqual((2, ""), (proc.returncode, proc.stdout))
+        self.assertIn("not a git repository", proc.stderr)
+
+    def test_home_replaces_the_user_layer(self):
+        self.init_repo()
+        other = self.tmp / "other-home"
+        self.put(other / NEW, "## paths\nimprove_root: from_other\n")
+        self.put(self.home / NEW, "## paths\nimprove_root: from_env_home\n")
+        proc = self.run_cli("paths", str(self.repo), "--home", str(other), "--key", "improve_root")
+        self.assertEqual(f"{self.repo / 'from_other'}\n", proc.stdout)
+        proc = self.run_cli("paths", str(self.repo), "--key", "improve_root")
+        self.assertEqual(f"{self.repo / 'from_env_home'}\n", proc.stdout)
+
+    def test_bad_arguments_are_usage_errors(self):
+        self.init_repo()
+        for args in (("--home",), ("--bogus",), ("--key",), (str(self.tmp), "extra")):
+            with self.subTest(args):
+                self.assertEqual(2, self.run_cli("paths", str(self.repo), *args).returncode)
+
 if __name__ == "__main__":
     unittest.main()

@@ -590,11 +590,18 @@ flowchart TD
 경로는 플러그인 스크립트 `scripts/rules_layer.py`로 구한다. 설치 때 지정한 인터프리터로 실행한다.
 
 ```
-rules_layer.py paths <dir> [--key <key>]
+rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]
 ```
 
 - `--key`가 없으면 `toplevel: <경로>`를 먼저 출력한다. 이어서 엔진 키 2개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다.
 - `--key`가 있으면 절대 경로 한 줄만 출력한다. 어느 층도 적지 않은 키는 1, 키 이름 형식이 아니면 2로 끝난다. 경고는 stderr로 낸다.
+- `--strict`는 묻는 범위의 경고를 모두 멈춤으로 바꾼다. 대상은 두 층 어디에든 있는 다음 문제다.
+  - 빈 값, `/`나 `~`로 시작하거나 `..`이 든 값
+  - 이름 형식이 틀린 키, 두 번 적은 키, `key: value`가 아닌 줄
+  - 읽을 수 없는 층 파일
+- 이때 exit 2로 끝나고 stderr에 층·파일·키를 적은 1줄을 낸다. 경로는 출력하지 않는다. `--key`가 있으면 그 키만 판정한다(읽을 수 없는 파일과 `key: value`가 아닌 줄은 언제나 센다). 없으면 모든 키를 판정한다.
+- `--main-worktree`는 연결된 worktree에서 불러도 경로와 `toplevel:` 줄을 main worktree의 toplevel 기준으로 낸다. main worktree에서 부르면 결과가 같다. git 밖에서는 바뀌는 것이 없고, `--strict`와 함께면 exit 2다.
+- `--home <dir>`는 사용자 층의 홈 폴더를 바꾼다(시험용). 환경 변수로는 바꿀 수 없다. 게이트 도구가 말없이 다른 층을 읽는 경로를 만들지 않기 위해서다. 해석기 위치는 호출자가 스크립트 경로로 정한다.
 - toplevel은 `<dir>`의 git toplevel이고, git 밖이면 `<dir>` 자체다. 연결된 worktree는 자기 toplevel을 쓰고 프로젝트 파일은 다른 명령과 같은 순서로 찾는다.
 
 doctor 줄 두 개가 결과를 검사한다.

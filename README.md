@@ -546,11 +546,14 @@ A `## paths` section names where a project keeps the files of its improvement wo
 Resolve the paths with the plugin script `scripts/rules_layer.py`, run by the interpreter you named at install time:
 
 ```
-rules_layer.py paths <dir> [--key <key>]
+rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]
 ```
 
 - Without `--key`, it prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)` for the two engine keys and every key a layer wrote.
 - With `--key`, it prints the absolute path only. A key no layer sets exits 1, and a name that is not a key name exits 2. Warnings go to stderr.
+- `--strict` turns every warning in the asked range into a stop: an empty value, a value that starts with `/` or `~` or has a `..` part, a bad key name, a key given twice, or a line that is not `key: value`, in either layer, and a layer file that cannot be read. The command exits 2 with one stderr line naming the layer, the file and the key, and prints no path. With `--key`, only that key is judged (an unreadable file and a line that is not `key: value` always count); without it, every key.
+- `--main-worktree` puts the paths and the `toplevel:` line under the main worktree's toplevel, also when called from a linked worktree. In the main worktree the result is the same as without it. Outside git it changes nothing, and with `--strict` it exits 2.
+- `--home <dir>` replaces the home folder of the user layer, for tests. No environment variable changes it, so a gate tool never reads another layer without saying so. The resolver itself is found by the path the caller runs.
 - The toplevel is the git toplevel of `<dir>`, else `<dir>` itself. A linked worktree uses its own toplevel and finds the project file as the other commands do.
 
 Two doctor lines check the result:

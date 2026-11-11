@@ -33,11 +33,16 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
     Creates <toplevel>/.claude/devenv.local.md as a sample with no live section, never over an existing
     file. When git does not ignore the file, prints the .gitignore line and a `git check-ignore -v`
     command to confirm it; `--append-gitignore` appends the line instead.
-  rules_layer.py paths <dir> [--key <key>]
+  rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]
     Resolves `## paths` for the project holding <dir> (the git toplevel, else <dir> itself; the project
     layer as project_file finds it) and prints `toplevel: <path>`, then `<key>: <absolute path> (<layer>)`
     per key (the two built-in keys, then the keys the layers wrote). With --key it prints the one absolute path
     only, exits 1 when no layer sets that key, and 2 when the name is not a key name. Warnings go to stderr.
+    --strict: a problem in the asked range (the --key key, else every key; an unreadable layer file or a line
+    that is not `key: value` always counts), in either layer, exits 2 with one stderr line naming the layer,
+    file and key, and prints no path. --main-worktree: paths and `toplevel:` are under the main worktree's
+    toplevel even from a linked worktree (outside git: as without it; with --strict: exit 2). --home <dir>
+    replaces the home folder of the user layer (tests); no environment variable changes it.
 """
 from __future__ import annotations
 
@@ -249,30 +254,54 @@ def relative_path(raw: str) -> str | None:
     return "/".join(parts)
 
 
-def paths(layer_files) -> tuple[dict, list[str]]:
+def stray_lines(path, section):
+    """Non-blank lines outside fences in the `## <section>` sections that are not `key: value` lines."""
+    out = []
+    for title, body in sections(path):
+        if section_id(title, (section,)) is None:
+            continue
+        fenced = False
+        for ln in body:
+            if ln.lstrip().startswith(("```", "~~~")):
+                fenced = not fenced
+            elif not fenced and ln.strip() and not KEY_LINE.match(ln.strip()):
+                out.append(ln.strip())
+    return out
+
+
+def paths(layer_files, issues=None) -> tuple[dict, list[str]]:
     """{key: (relative path or None, "engine" | "user" | "project")} from `## paths` in the given files
-    (user layer first, then project layer; None, missing files and the older file name are skipped)."""
+    (user layer first, then project layer; None, missing files and the older file name are skipped).
+    `issues`, when a list, receives (layer, file, key or None, reason) for every problem, the ones the default
+    mode only warns about and lines that are not `key: value` lines (`paths --strict` stops on them)."""
     values = {key: (value, "engine") for key, value in PATH_DEFAULTS.items()}
     warns = []
+    issues = [] if issues is None else issues
     for path, layer in zip(layer_files, ("user", "project")):
         if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
             continue
         try:
             found = section_lines(path, "paths")
+            stray = stray_lines(path, "paths")
         except (OSError, UnicodeDecodeError):
             warns.append(f"WARNING: rules file unreadable: {path}")
+            issues.append((layer, path, None, "rules file unreadable"))
             continue
+        issues += [(layer, path, None, f"not a key: value line ({ln[:40]!r})") for ln in stray]
         seen = set()
         for key, raw, _ in found:
             if not PATH_KEY.fullmatch(key):
                 warns.append(f"WARNING: paths {key} in {path}: not a key name ([a-z][a-z0-9_]*, at most 40 "
                              f"characters)")
+                issues.append((layer, path, key, "not a key name ([a-z][a-z0-9_]*, at most 40 characters)"))
                 continue
             if key in seen:
                 warns.append(f"WARNING: paths {key} given twice in {path}; the last one is used")
+                issues.append((layer, path, key, "given twice"))
             seen.add(key)
             value = relative_path(raw)
             if value is None:
+                issues.append((layer, path, key, f"not a relative path inside the project ({raw!r})"))
                 kept = values[key][0] if key in values else None
                 warns.append(f"WARNING: paths {key} in {path}: not a relative path inside the project (no "
                              f"leading / or ~, no ..) ({raw!r}); keeping {kept or 'not set'}")
@@ -438,14 +467,18 @@ def git_layers(cwd: Path):
     return top, (common.parent if git_dir != common else None)
 
 
-def resolve_paths(folder: Path, home: Path | None = None) -> tuple[Path, dict, list[str]]:
-    """(toplevel, {key: (absolute path or None, layer)}, warnings) for the project holding `folder`."""
+def resolve_paths(folder: Path, home: Path | None = None, main_worktree: bool = False,
+                  issues=None) -> tuple[Path, dict, list[str]]:
+    """(toplevel, {key: (absolute path, layer)}, warnings) for the project holding `folder`. With
+    `main_worktree`, paths are under the main worktree's toplevel even when `folder` is in a linked one."""
     folder = Path(folder).resolve()
     top, main_tree = git_layers(folder)
+    project, pw = project_file(top or folder, main_tree) if top else project_file(folder)
     top = top or folder
+    if main_worktree and main_tree is not None:
+        top = main_tree
     user, warns = user_file(home)
-    project, pw = project_file(top, main_tree)
-    values, vw = paths([user, project])
+    values, vw = paths([user, project], issues)
     return top, {k: (top / v, layer) for k, (v, layer) in values.items()}, warns + pw + vw
 
 
@@ -512,13 +545,38 @@ def init_project(top: Path, append_gitignore: bool = False) -> tuple[int, list[s
     return 0, lines
 
 
+PATHS_USAGE = "usage: rules_layer.py paths <dir> [--key <key>] [--strict] [--main-worktree] [--home <dir>]\n"
+
+
 def paths_command(args: list[str]) -> int:
-    key = None
-    if len(args) == 3 and args[1] == "--key":
-        key = args[2]
-    elif len(args) != 1:
-        sys.stderr.write("usage: rules_layer.py paths <dir> [--key <key>]\n")
+    key, home, strict, main_worktree, positional = None, None, False, False, []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--key", "--home"):
+            if i + 1 >= len(args):
+                sys.stderr.write(PATHS_USAGE)
+                return EXIT_USAGE
+            if arg == "--key":
+                key = args[i + 1]
+            else:
+                home = Path(args[i + 1]).expanduser()
+            i += 2
+            continue
+        if arg == "--strict":
+            strict = True
+        elif arg == "--main-worktree":
+            main_worktree = True
+        elif arg.startswith("--"):
+            sys.stderr.write(PATHS_USAGE)
+            return EXIT_USAGE
+        else:
+            positional.append(arg)
+        i += 1
+    if len(positional) != 1:
+        sys.stderr.write(PATHS_USAGE)
         return EXIT_USAGE
+    args = positional
     if key is not None and not PATH_KEY.fullmatch(key):
         sys.stderr.write(f"rules_layer: not a key name {key!r} ([a-z][a-z0-9_]*, at most 40 characters)\n")
         return EXIT_USAGE
@@ -526,7 +584,19 @@ def paths_command(args: list[str]) -> int:
     if not folder.is_dir():
         sys.stderr.write(f"rules_layer: not a folder: {folder}\n")
         return EXIT_USAGE
-    top, values, warns = resolve_paths(folder)
+    issues = []
+    if strict and main_worktree and git_layers(folder.resolve())[0] is None:
+        sys.stderr.write(f"rules_layer: --main-worktree: not a git repository: {folder}\n")
+        return EXIT_USAGE
+    top, values, warns = resolve_paths(folder, home, main_worktree, issues)
+    if strict:
+        hits = [x for x in issues if key is None or x[2] in (None, key)]
+        if hits:
+            layer, path, name, reason = hits[0]
+            more = f" (and {len(hits) - 1} more)" if len(hits) > 1 else ""
+            sys.stderr.write(f"rules_layer: --strict: {layer} layer {path}: "
+                             f"{name + ': ' if name else ''}{reason}{more}\n")
+            return EXIT_USAGE
     for w in warns:
         sys.stderr.write(w + "\n")
     if key is not None:

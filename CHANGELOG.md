@@ -57,6 +57,9 @@ same value that every run writes to the run log as `version`.
 - The doctor replays every registered hook: `replay-context` (Stop), `replay-prompt` (UserPromptSubmit) and
   `replay-subagent-start` (SubagentStart) join the five earlier replays. `--take` and `--take-all` together are
   a usage error.
+- `rules_layer.py paths` takes `--strict` (a problem in the asked range exits 2 with one stderr line and no
+  path), `--main-worktree` (paths under the main worktree from a linked one) and `--home <dir>` (the user layer's
+  home, for tests).
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.
