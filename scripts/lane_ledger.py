@@ -826,8 +826,8 @@ def evaluate(ctx) -> dict:
 GAP = r"[\W_]*(?:\w{1,4}[\W_]+)?"  # separators, and at most one short word, between two words of an end line
 
 
-NUMBER = r"~?\s*\d+"
-TIME = r"\d{1,2}:\d{2}"
+NUMBER = r"(?:~?\s*\d+\+?|\?)"  # `30`, `~30`, `30+` (at least: some rows have no eta), `?` (no row has one)
+TIME = r"(?:\d{1,2}:\d{2}\+?|\?)"
 
 
 def footer_pattern(template: str):
@@ -1011,12 +1011,14 @@ def cell(text) -> str:
     return text if len(text) <= CELL_CHARS else text[:CELL_CHARS - 1] + "…"
 
 
-def verdict_text(status, why, until) -> str:
+def verdict_text(status, why, until, labels=None) -> str:
+    """The verdict cell; `labels` (`## lane-ledger` `label-<value>`) may rename ok, ok-until, unjudged, no-blocker."""
+    say_ = (labels or {}).get
     if status == OK:
-        return f"ok until {clock(until)}" if until is not None else "ok"
+        return f"{say_('ok-until', 'ok until')} {clock(until)}" if until is not None else say_("ok", "ok")
     if status == UNJUDGED:
-        return f"unjudged: {why}"
-    return f"NO BLOCKER: {why}"
+        return f"{say_('unjudged', 'unjudged')}: {why}"
+    return f"{say_('no-blocker', 'NO BLOCKER')}: {why}"
 
 
 def render_table(ctx) -> str:
@@ -1026,7 +1028,7 @@ def render_table(ctx) -> str:
     lines = ["| " + " | ".join(labels[c] for c in DEFAULT_LABELS) + " |", "|" + "---|" * len(DEFAULT_LABELS)]
     left = unhandled(ctx)
     by_lane = {lane["agent_id"]: name for name, lane in ctx.bound.items()}
-    remaining, n = [0.0], 0
+    remaining, n, unknown = [0.0], 0, False  # unknown: an open row without an eta
     for lane in sorted(ctx.lanes, key=lambda l: l["started"] or 0.0):
         if lane["state"] == UNJUDGED or (lane["state"] == RETURNED and lane not in left):
             continue
@@ -1036,15 +1038,18 @@ def render_table(ctx) -> str:
         started = clock(lane["started"]) if lane["started"] else "-"
         done_by = "-"
         if lane["state"] == RETURNED:
-            verdict = f"NOT DONE: lanes done {lane['agent_id']}"
+            verdict = f"{labels.get('not-done', 'NOT DONE')}: lanes done {lane['agent_id']}"
         else:
-            verdict = f"stale: {lane['reason']}" if lane["state"] == STALE else "-"
+            verdict = f"{labels.get('stale', 'stale')}: {lane['reason']}" if lane["state"] == STALE else "-"
             if eta is not None and lane["started"]:
                 end = lane["started"] + eta * 60
                 done_by = clock(end)
                 remaining.append(max(0.0, end - ctx.now))
+            else:
+                unknown = True
         n += 1
-        lines.append("| " + " | ".join(cell(x) for x in (n, label, lane["state"], "-", lane["agent_id"], verdict,
+        lines.append("| " + " | ".join(cell(x) for x in (n, label, labels.get(lane["state"], lane["state"]), "-",
+                                                           lane["agent_id"], verdict,
                                                            started, f"{eta} min" if eta is not None else "-",
                                                            done_by)) + " |")
     for name, row in ctx.waiting.items():
@@ -1055,16 +1060,21 @@ def render_table(ctx) -> str:
             + (f" files {len(row.get('files') or [])}" if b.get("kind") == "files" else "") for b in blockers) or "-"
         if row["eta"] is not None:
             remaining.append(row["eta"] * 60.0)
+        else:
+            unknown = True
         n += 1
         lines.append("| " + " | ".join(cell(x) for x in (
-            n, name, "waiting", kinds, evidence, verdict_text(*judge_row(ctx, row)), "-",
+            n, name, labels.get("waiting", "waiting"), kinds, evidence, verdict_text(*judge_row(ctx, row), labels), "-",
             f"{row['eta']} min" if row["eta"] is not None else "-", "-")) + " |")
     lines += ctx.notices
     others = other_open_rows(ctx.events, ctx.sid)
     if others:
         lines.append(f"other sessions: {others} open rows")
     minutes = math.ceil(max(remaining) / 60)
-    foot = ctx.settings["footer"].replace("{N}", str(minutes)).replace("{HH:MM}", clock(ctx.now + minutes * 60))
+    count, finish = str(minutes), clock(ctx.now + minutes * 60)
+    if unknown:  # a row without an eta: never print 0 as if nothing were left
+        count, finish = (f"{count}+", f"{finish}+") if len(remaining) > 1 else ("?", "?")
+    foot = ctx.settings["footer"].replace("{N}", count).replace("{HH:MM}", finish)
     lines.append(f"{foot} · rows {n} · ledger {ledger_hash(ctx.events, ctx.sid)}")
     return "\n".join(lines)
 

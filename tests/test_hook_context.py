@@ -765,7 +765,7 @@ class LaneLabelTests(LaneCase):
         self.row("wu-3", "declared", REASON)
         out = self.table()
         self.assertIn("| # | 레인 | 상태 |", out)
-        self.assertRegex(out.splitlines()[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · rows 1 · ledger [0-9a-f]{12}$")
+        self.assertRegex(out.splitlines()[-1], r"^남은 시간 \?분 · 예상 완료 \? · rows 1 · ledger [0-9a-f]{12}$")
         self.assert_silent(*self.stop(last_assistant_message=out))
         lines = out.splitlines()
         hand = "\n".join(lines[:-1] + ["| 2 | merge | waiting | none | - | ok | - | - | - |", lines[-1]])

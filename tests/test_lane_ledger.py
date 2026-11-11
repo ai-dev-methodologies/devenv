@@ -1010,7 +1010,7 @@ class CliRowTests(CliCase):
 
 
 class TableTests(CliCase):  # AC29, AC20
-    FOOT = re.compile(r"^remaining (\d+) min · done by \d{2}:\d{2} · rows \d+ · ledger ([0-9a-f]{12})$")
+    FOOT = re.compile(r"^remaining (\d+\+?|\?) min · done by (?:\d{2}:\d{2}\+?|\?) · rows \d+ · ledger ([0-9a-f]{12})$")
 
     def table(self):
         proc = self.cli("table")
@@ -1032,7 +1032,7 @@ class TableTests(CliCase):  # AC29, AC20
                         body)
         m = self.FOOT.match(out[-1])
         self.assertIsNotNone(m, out[-1])
-        self.assertEqual("15", m.group(1))
+        self.assertEqual("15+", m.group(1), "wu-1 runs without an eta: at least 15")
         self.assertEqual(self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID), m.group(2))
 
     def test_a_dispatched_row_is_one_row_with_its_lane(self):  # R4
@@ -1066,6 +1066,27 @@ class TableTests(CliCase):  # AC29, AC20
         self.assertIn("| 레인 |", out[0])
         self.assertRegex(out[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · rows 0 · ledger [0-9a-f]{12}$")
         self.assertIsNone(self.ll.footer_problem(out[-1], out[-1][-12:], ["남은 시간 {N}분 · 예상 완료 {HH:MM}"]))
+
+    def test_an_unknown_duration_is_not_zero(self):  # engine D1
+        self.cli("add", "row", "--blocker", "declared", "--evidence", DeclaredTests.REASON)
+        self.assertRegex(self.table()[-1], r"^remaining \? min · done by \? · rows 1 · ledger [0-9a-f]{12}$")
+        self.assertIsNotNone(self.ll.footer_problem(self.table()[-1].replace("ledger ", "ledger x"), "abcdef012345",
+                                                    self.settings["footers"]), "a `?` end line is still an end line")
+
+    def test_state_and_verdict_labels(self):  # engine D2
+        (self.home / ".claude").mkdir(parents=True, exist_ok=True)
+        (self.home / ".claude" / "devenv.local.md").write_text(
+            "## lane-ledger\nlabel-waiting: 대기\nlabel-running: 실행 중\nlabel-ok-until: 유효 기한\n"
+            "label-no-blocker: 근거 없음\n", encoding="utf-8")
+        self.lane("a1111111111111111", name="w")
+        self.cli("add", "held", "--blocker", "declared", "--evidence", DeclaredTests.REASON)
+        log = self.tmp / "x.log"
+        log.write_text("x", encoding="utf-8")
+        self.cli("add", "stale-log", "--blocker", "busy", "--evidence", str(log))
+        os.utime(log, (self.now - 3600, self.now - 3600))
+        body = "\n".join(self.table())
+        for text in ("| w | 실행 중 |", "| held | 대기 |", "유효 기한 ", "근거 없음: busy"):
+            self.assertIn(text, body)
 
 
 class TurnTests(Case):  # turn starts for the per-turn block count and the turn text (WU-4)

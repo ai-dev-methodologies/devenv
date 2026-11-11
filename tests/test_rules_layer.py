@@ -786,6 +786,10 @@ class LaneLedgerTests(Case):
         self.assertEqual({"lane": "레인", "state": "상태"}, values["labels"])
         self.assertEqual(1, len(warns), warns)
 
+    def test_state_and_verdict_values_take_labels_too(self):  # engine D2
+        values, warns = self.values(user="## lane-ledger\nlabel-waiting: 대기\nlabel-not-done: 미처리\n")
+        self.assertEqual(({"waiting": "대기", "not-done": "미처리"}, []), (values["labels"], warns))
+
     def test_the_older_file_name_sets_nothing(self):
         old = self.put(self.repo / LEGACY, "## lane-ledger\ndeclared-minutes: 20\n")
         values, warns = self.rl.lane_ledger(None, old)

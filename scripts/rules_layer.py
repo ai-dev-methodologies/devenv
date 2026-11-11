@@ -112,6 +112,8 @@ LANE_LEDGER_RANGES = {"declared-minutes": (10, 240), "declared-renewals": (0, 5)
 LANE_LEDGER_TIGHTER = {"declared-minutes": "lower", "declared-renewals": "lower", "busy-minutes": "lower",
                        "stale-minutes": "lower", "max-running": "higher"}
 LANE_COLUMNS = ("number", "lane", "state", "blocker", "evidence", "verdict", "started", "eta", "done-by")
+# Values in the table cells a `label-<value>` line may rename too (display only, never judged).
+LANE_VALUES = ("waiting", "running", "stale", "returned", "ok", "ok-until", "no-blocker", "not-done", "unjudged")
 LANE_TEXT_CHARS = 120
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
@@ -222,7 +224,9 @@ def sections(path: Path) -> list[tuple[str, list[str]]]:
 
 
 def section_warnings(path: Path) -> list[str]:
-    """One warning per `## ` section that is not an override point of this file (not capped)."""
+    """One warning per `## ` section that is not an override point of this file (not capped). For a project layer file
+    only: the user layer has no section limit, and its engine-read sections (`project-off`, `context-guard`, ...)
+    would be reported here as outside the override points."""
     try:
         found = sections(path)
     except (OSError, UnicodeDecodeError):
@@ -540,7 +544,7 @@ def lane_ledger(user, project) -> tuple[dict, list[str]]:
                     values["footer"] = raw
                 if raw not in values["footers"]:
                     values["footers"].append(raw)
-            elif key.startswith("label-") and key[6:] in LANE_COLUMNS:
+            elif key.startswith("label-") and key[6:] in LANE_COLUMNS + LANE_VALUES:
                 if raw and "|" not in raw and len(raw) <= 30:
                     values["labels"][key[6:]] = raw
                 else:
