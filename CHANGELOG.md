@@ -61,7 +61,8 @@ same value that every run writes to the run log as `version`.
   answer among the user's messages in the session transcript. Exit codes 0, 1, 2, 3, 5, 6 and 7. The fixed entry
   script runs them as `exempt-record` and `exempt-check`, and `/devenv:cycle` asks the user before writing a row.
   `--require-key-in-question` accepts only an answer in a question dialog whose question text names the key as a
-  whole word and `round <N>`. The quote must equal the whole message or answer, a row keeps the matched record's
+  whole word and `round <N>`. The yes is the engine's fixed accept label `Run round <N> once`: with a transcript
+  check `--quote` must be exactly that label and the answer must equal it whole, a row keeps the matched record's
   uuid as its evidence, one record backs one row, and `--home` is refused together with a transcript check.
 - The seven tier agent definitions of the baseline set `omitClaudeMd: true`, so those subagents load no CLAUDE.md
   and no user rules files, and carry a `## Worker rules` section with the rules their role needs. The routing

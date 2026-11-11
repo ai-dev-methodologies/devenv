@@ -19,11 +19,13 @@ over 1000 characters. `check` exempts the round only when exactly one row has th
 exempts one round. Any line that does not parse makes the whole file an error (fail-closed), and so do two or
 more rows for the asked key and round.
 
-`--verify-transcript` looks for the quote among the user's own messages in the session transcript
-(~/.claude/projects/*/<session>.jsonl, found as check_handoff.py finds it): a typed message, a queued message, or
-an answer to a question dialog. The quote must equal the whole message or the whole answer (runs of whitespace
-count as one space); a part of one does not count, so the caller passes the accepting answer it offered and the
-engine never reads the meaning of an answer. The model's own text and meta records do not count. One record backs
+`--verify-transcript` looks for the engine's accept label `Run round <N> once` (ACCEPT_LABEL, N the round of the
+row) among the user's own messages in the session transcript (~/.claude/projects/*/<session>.jsonl, found as
+check_handoff.py finds it): a typed message, a queued message, or an answer to a question dialog, chosen or typed
+(a typed answer that is exactly the label is the user's own words too). It must equal the whole message or the
+whole answer (runs of whitespace count as one space). With a transcript check `--quote` must be that label
+exactly (else exit 2), so a decline can never back a row and the engine never reads the meaning of an answer;
+without one, `--quote` holds any answer, for rows moved from older records. The model's own text and meta records do not count. One record backs
 one row: a record that is already another row's evidence is not used again. With `record`, nothing is written
 unless the quote is found; with `check`, the row's session is read and the match must be the row's evidence.
 `--require-key-in-question` (it reads the transcript by itself) narrows that to an answer in a question dialog
@@ -61,6 +63,7 @@ HEADER = "# devenv review exemptions: key, round, quote (JSON string), session i
 KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 ROUND_RE = re.compile(r"[1-9][0-9]{0,5}")
 UTC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+ACCEPT_LABEL = "Run round {round} once"
 EVIDENCE_RE = re.compile(r"-|[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
 KEY_EDGE = r"A-Za-z0-9_\-"  # a key must not touch a letter, digit, `_` or `-`; punctuation after it is a boundary
 QUOTE_MAX = 1000
@@ -103,6 +106,10 @@ def parse(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command and args.home and (args.verify_transcript or args.require_key_in_question):
         raise Stop(USAGE, "--home cannot go with a transcript check: a transcript is read from the real home only")
+    if args.command == "record" and (args.verify_transcript or args.require_key_in_question) \
+            and args.quote != accept_label(args.round):
+        raise Stop(USAGE, f"with a transcript check the quote is the accept label {accept_label(args.round)!r} "
+                          f"exactly, the option the question offered")
     if args.command is None:
         raise Stop(USAGE, "usage: review_exempt.py <record|check> <dir> --key K --round N ...")
     if not KEY_RE.fullmatch(args.key):
@@ -157,6 +164,11 @@ def read_rows(path: Path) -> list[tuple]:
                                    f"session id, UTC time and evidence, tab-separated)")
         rows.append((cells[0], cells[1], quote, cells[3], cells[4], cells[5]))
     return rows
+
+
+def accept_label(rnd: str) -> str:
+    """The accept option every round exemption question offers; its text, round number included, is the evidence."""
+    return ACCEPT_LABEL.format(round=rnd)
 
 
 def names_key(question: str, key: str) -> bool:
@@ -287,6 +299,9 @@ def check(args, path: Path, home: Path | None) -> str:
                                f"one round, so none is used")
     row = rows[0]
     if args.verify_transcript or args.require_key_in_question:
+        if row[2] != accept_label(args.round):
+            raise Stop(NOT_FOUND, f"the row's quote is not the accept label {accept_label(args.round)!r}, so no "
+                                  f"transcript answer can back it")
         strict = args.require_key_in_question
         matches = transcript_matches(row[2], row[3], args.key if strict else None, args.round)
         others = {r[5] for r in every if r is not row and r[5] != "-"}

@@ -729,7 +729,9 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 - `exempt-record` refuses a second row for the same key and round, an empty answer, and an answer over 1000 characters.
 - `exempt-check` exempts the round only when exactly one row has that key and that round. A row for another round or another key exempts nothing. Any line that does not parse makes the whole file an error, and so do two rows for the asked key and round.
 - `--verify-transcript` looks for the answer among the user's own messages in the session transcript (`~/.claude/projects/*/<session id>.jsonl`): a typed or queued message, or an answer to a question dialog. The quote must equal the whole message or the whole answer; part of one does not count. Runs of whitespace count as one space. The model's own text does not count.
-  - The engine never reads what an answer means. The caller passes, as `--quote`, the accepting answer it offered; a decline is a different answer and does not match.
+  - The engine fixes the yes: the accept label `Run round <N> once`, with the round of the row. With a transcript check, `--quote` must be exactly that label (exit 2 otherwise), and only a message or answer that is exactly the label matches. A decline, or the label of another round, never backs a row; the engine never reads what an answer means.
+  - An answer the user typed into the dialog's own text field counts when it is exactly the label: it is the user's words, and the transcript does not tell a typed answer from a chosen option apart.
+  - Without a transcript check, `--quote` holds any answer, for rows moved from older records (see "Moving Older Exemption Evidence"); such a row is never backed by a later transcript check.
   - One transcript record backs one row: a record that already backs another row is not used again.
   - `exempt-record` writes nothing unless the answer is found. `exempt-check` reads the row's session, and the match must be the row's evidence. Whether a gate requires the check is the caller's choice.
 - `--require-key-in-question` reads the transcript by itself and accepts only a whole answer in a question dialog whose question text holds the key as a whole word (`t-1` is not found in `t-12` or `pre-t-1`; punctuation after it is a boundary) and `round <N>`. A typed message no longer counts. In the transcript a dialog answer carries `toolUseResult.answers` as `{question text: answer}`.
@@ -758,7 +760,7 @@ A project that recorded round exemptions some other way, for example as decision
 4. Only then switch the gate to `exempt-check`, and remove its older path (the hash lookup).
 5. Keep the older rows as history: do not delete or move them.
 
-Doing step 4 before step 2 refuses every exemption in between.
+Doing step 4 before step 2 refuses every exemption in between. A moved row has `-` as its evidence and an answer that is not the accept label, so a check with `--verify-transcript` or `--require-key-in-question` refuses it (exit 6). Whether the gate checks such rows without those options, and until when, is the project's decision.
 
 ## Developer Mode and the Run Log
 Developer mode is off by default. While it is off, devenv writes no run log line to the default path and no event line. Turn it on with `/devenv:doctor dev on`, off with `/devenv:doctor dev off`, and read it with `/devenv:doctor dev status`. The state is kept in `~/.claude/state/devenv-dev.json`.

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "review_exempt.py"
 SESSION = "00000000-0000-4000-8000-0000000000e5"
 QUOTE = "3. allow one more round"
+LABEL4 = "Run round 4 once"  # the engine's accept label for round 4
 LEDGER = Path(".improve") / "state" / "review-exemptions.tsv"
 OK, NONE, USAGE, CONFIG, FILE_ERROR, NOT_FOUND, UNREADABLE = 0, 1, 2, 3, 5, 6, 7
 
@@ -216,39 +217,53 @@ class TranscriptTests(ExemptCase):
     def human(self, text):
         return {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
 
-    def test_quote_equal_to_a_whole_user_message_or_a_dialog_answer_is_found(self):
-        self.transcript(dict(self.human(f"  {QUOTE}\n"), uuid="u-typed"))
-        self.assertEqual(OK, self.record("k1-review", "4", QUOTE, SESSION, "--verify-transcript").returncode)
+    def test_the_accept_label_as_a_whole_user_message_or_a_dialog_answer_is_found(self):
+        self.transcript(dict(self.human(f"  {LABEL4}\n"), uuid="u-typed"))
+        self.assertEqual(OK, self.record("k1-review", "4", LABEL4, SESSION, "--verify-transcript").returncode)
         self.assertEqual("u-typed", self.rows()[0].split("\t")[5], "the matched record is the row's evidence")
         self.assertEqual(OK, self.check("k1-review", "4", "--verify-transcript").returncode)
-        answer = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]},
-                  "toolUseResult": {"answers": {"Run one more round?": "Yes, once"}}}
-        self.transcript(self.human("hello"), answer)
-        self.assertEqual(NOT_FOUND, self.record("k2-review", "4", "Yes", SESSION, "--verify-transcript").returncode,
-                         "part of an answer is not the answer")
-        self.assertEqual(OK, self.record("k2-review", "4", "Yes, once", SESSION, "--verify-transcript").returncode)
+        def answer(text):
+            return {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]},
+                    "toolUseResult": {"answers": {"Run one more round?": text}}}
+        self.transcript(self.human("hello"), answer(LABEL4 + ", then stop"))
+        self.assertEqual(NOT_FOUND, self.record("k2-review", "4", LABEL4, SESSION, "--verify-transcript").returncode,
+                         "an answer holding the label is not the label")
+        self.transcript(self.human("hello"), answer(LABEL4))
+        self.assertEqual(OK, self.record("k2-review", "4", LABEL4, SESSION, "--verify-transcript").returncode)
+
+    def test_with_a_transcript_check_the_quote_is_the_accept_label(self):
+        self.transcript(self.human(QUOTE), self.human("Run round 5 once"))
+        for quote in (QUOTE, "Run round 5 once", "run round 4 once", "Run round 4 once."):
+            with self.subTest(quote):
+                proc = self.record("k1-review", "4", quote, SESSION, "--verify-transcript")
+                self.assertEqual(USAGE, proc.returncode)
+                self.assertIn("Run round 4 once", proc.stderr)
+        self.assertEqual(OK, self.record("k1-review", "4", QUOTE, SESSION).returncode, "without a check, any quote")
+        proc = self.check("k1-review", "4", "--verify-transcript")
+        self.assertEqual(NOT_FOUND, proc.returncode, "a row whose quote is not the label is never backed")
+        self.assertIn("accept label", proc.stderr)
 
     def test_quote_not_in_the_transcript_is_refused(self):
-        self.transcript(self.human("something else"), self.human(f"ok, {QUOTE}."),
-                        {"type": "assistant", "message": {"role": "assistant", "content": QUOTE}},
+        self.transcript(self.human("something else"), self.human(f"ok, {LABEL4}."),
+                        {"type": "assistant", "message": {"role": "assistant", "content": LABEL4}},
                         {"type": "user", "isMeta": True, "origin": {"kind": "human"},
-                         "message": {"role": "user", "content": QUOTE}})
-        proc = self.record("k1-review", "4", QUOTE, SESSION, "--verify-transcript")
+                         "message": {"role": "user", "content": LABEL4}})
+        proc = self.record("k1-review", "4", LABEL4, SESSION, "--verify-transcript")
         self.assertEqual(NOT_FOUND, proc.returncode)
         self.one_reason_line(proc)
         self.assertIn("not found", proc.stderr)
         self.assertFalse(self.ledger.exists())
-        self.assertEqual(OK, self.record().returncode)
+        self.assertEqual(OK, self.record("k1-review", "4", LABEL4).returncode)
         self.assertEqual(OK, self.check().returncode, "the check reads the transcript only when asked")
         self.assertEqual(NOT_FOUND, self.check("k1-review", "4", "--verify-transcript").returncode)
 
     def test_unreadable_transcript_is_could_not_check(self):
-        proc = self.record("k1-review", "4", QUOTE, SESSION, "--verify-transcript")
+        proc = self.record("k1-review", "4", LABEL4, SESSION, "--verify-transcript")
         self.assertEqual(UNREADABLE, proc.returncode)
         self.one_reason_line(proc)
         self.assertIn("could not check", proc.stderr)
         self.assertFalse(self.ledger.exists())
-        self.record()
+        self.record("k1-review", "4", LABEL4)
         self.assertEqual(UNREADABLE, self.check("k1-review", "4", "--verify-transcript").returncode)
         self.transcript({"type": "summary", "summary": QUOTE})
         proc = self.check("k1-review", "4", "--verify-transcript")
@@ -261,7 +276,7 @@ class KeyInQuestionTests(ExemptCase):
     round. The record shape is the one a real transcript holds for a question dialog answer (toolUseResult.questions
     and .answers, the question text as the answers key, no origin field)."""
 
-    YES = "Yes, run round 4 once"
+    YES = LABEL4
 
     def dialog(self, question, answer, uuid="u-1"):
         return {"type": "user", "uuid": uuid, "sourceToolAssistantUUID": "a1",
@@ -300,15 +315,26 @@ class KeyInQuestionTests(ExemptCase):
         self.transcript(self.dialog(self.question(rnd="4"), self.YES))
         for rnd in ("5", "9", "3", "40"):
             with self.subTest(rnd):
-                self.assertEqual(NOT_FOUND, self.strict("T-12", rnd, self.YES).returncode)
+                self.assertEqual(NOT_FOUND, self.strict("T-12", rnd, f"Run round {rnd} once").returncode)
         self.assertFalse(self.ledger.exists())
 
+    def test_the_accept_label_of_another_round_is_refused(self):
+        self.transcript(self.dialog(self.question(rnd="4"), "Run round 5 once"))
+        self.assertEqual(NOT_FOUND, self.strict("T-12", "4", LABEL4).returncode)
+        self.assertEqual(NOT_FOUND, self.strict("T-12", "5", "Run round 5 once").returncode,
+                         "the question asks about round 4")
+        self.transcript(self.dialog(self.question(rnd="4"), LABEL4))
+        self.assertEqual(OK, self.strict("T-12", "4", LABEL4).returncode)
+
     def test_a_decline_or_part_of_an_answer_is_refused(self):
-        self.transcript(self.dialog(self.question(), "No, stop here and list the open findings"))
+        decline = "Stop here and list the open findings"
+        self.transcript(self.dialog(self.question(), decline))
         self.assertEqual(NOT_FOUND, self.strict("T-12", "4", self.YES).returncode)
-        self.assertEqual(NOT_FOUND, self.strict("T-12", "4", "No, stop here").returncode, "part of an answer")
+        proc = self.strict("T-12", "4", decline)
+        self.assertEqual(USAGE, proc.returncode, "a whole decline is not the accept label")
+        self.assertFalse(self.ledger.exists())
         self.transcript(self.dialog(self.question(), self.YES))
-        self.assertEqual(NOT_FOUND, self.strict("T-12", "4", "Yes").returncode, "part of an answer")
+        self.assertEqual(USAGE, self.strict("T-12", "4", "Run round 4").returncode, "part of the label")
 
     def test_one_dialog_answer_backs_one_row(self):
         self.transcript(self.dialog(self.question(), self.YES, "u-same"),
@@ -351,7 +377,7 @@ class KeyInQuestionTests(ExemptCase):
                          "without the flag a whole typed answer counts")
 
     def test_the_flag_reads_the_transcript_by_itself(self):
-        proc = self.strict("T-12", "4", QUOTE)
+        proc = self.strict("T-12", "4", LABEL4)
         self.assertEqual(UNREADABLE, proc.returncode)
 
 if __name__ == "__main__":

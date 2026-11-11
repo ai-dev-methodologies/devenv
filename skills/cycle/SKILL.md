@@ -113,19 +113,23 @@ A review target runs at most the rounds `review-rounds` sets. One more round nee
 exemption record for that target and that round number; without the record, stop at the cap and carry the open
 findings to the user.
 
-1. Ask the user in a question dialog, never in passing:
+1. Ask the user in a question dialog, never in passing. The question names the key and the round, and the first
+   option's label is exactly `Run round <N+1> once`: the engine accepts only that label, round number included,
+   as the yes. Do not reword it or add to it.
 
 ```text
 Review target <key> has used its <N> review rounds and still has blocking findings.
 Run round <N+1> once more?
-1. Yes, run round <N+1> once
-2. No, stop here and list the open findings
+1. Run round <N+1> once
+2. Stop here and list the open findings
 ```
 
-2. Only on a yes, record the answer as the user gave it:
-   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py record <toplevel> --key <key> --round <N+1> --quote "<the user's answer>" --session ${CLAUDE_SESSION_ID} --require-key-in-question --py ${user_config.python}`.
-   Exit 0 means recorded. Exit 6 (the answer is not a dialog answer to a question that names the key) or 7 (the
-   transcript could not be read) wrote nothing: say so and stop at the cap. Never write the record any other way.
+2. Only when the answer is that label, record it:
+   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py record <toplevel> --key <key> --round <N+1> --quote "Run round <N+1> once" --session ${CLAUDE_SESSION_ID} --require-key-in-question --py ${user_config.python}`.
+   Exit 0 means recorded. Any other answer, including one typed in the dialog's own text field, is not a yes
+   unless it is exactly the label. Exit 6 (no dialog answer to a question naming the key and the round is exactly
+   the label) or 7 (the transcript could not be read) wrote nothing: say so and stop at the cap. Never write the
+   record any other way.
 3. Before round <N+1>, a gate (or the main session) runs
    `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py check <toplevel> --key <key> --round <N+1> --require-key-in-question --py ${user_config.python}`.
    Only exit 0 runs the round. One record exempts one round: a further round needs a new question and a new
