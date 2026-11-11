@@ -343,12 +343,26 @@ def check_both_files(ctx):
 
 
 def check_sections(ctx):
-    _, project, _ = rule_files(ctx)
+    rl = sibling("rules_layer")
+    user, project, _ = rule_files(ctx)
+    problems = []
+    if user is not None and user.name == rl.LEGACY_NAME:
+        try:
+            titles = [title for title, _ in rl.sections(user)]
+        except (OSError, UnicodeDecodeError):
+            titles = []
+        later = [t for t in titles if rl.section_id(t, rl.HANDOFF_IDS) is None]
+        if later:  # the user layer has no section limit, but only devenv.local.md applies the later sections
+            problems.append(f"{ctx.shown(user)}: sections read from {rl.NEW_NAME} only, not applied here: "
+                            + ", ".join(later))
+    if project is not None:
+        warns = rl.section_warnings(project)
+        if warns:
+            problems.append(f"{ctx.shown(project)}: " + "; ".join(warns))
+    if problems:
+        return "WARN", "; ".join(problems)
     if project is None:
         return "PASS", "no project rules file"
-    warns = sibling("rules_layer").section_warnings(project)
-    if warns:
-        return "WARN", f"{ctx.shown(project)}: " + "; ".join(warns)
     return "PASS", f"{ctx.shown(project)}: every section is an override point"
 
 

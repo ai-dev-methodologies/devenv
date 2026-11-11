@@ -320,6 +320,22 @@ class WorkPathsTests(DoctorCase):
         self.assertIn("paths improve_root", r.evidence)
 
 
+class LegacyFileSectionTests(DoctorCase):
+    def test_new_sections_in_the_older_user_file_warn(self):
+        self.write(self.claude / "handoff-rules.local.md", "## values\nx\n\n## worker-rules\n- rule\n\n## paths\nledger: l\n")
+        r = self.static()["rules-sections"]
+        self.assertEqual("WARN", r.status, r.evidence)
+        self.assertIn("handoff-rules.local.md", r.evidence)
+        self.assertIn("read from devenv.local.md only, not applied here: worker-rules, paths", r.evidence)
+
+    def test_new_sections_in_the_older_project_file_warn(self):
+        self.git_init(self.proj)
+        self.write(self.proj / ".claude" / "handoff-rules.local.md", "## worker-rules\n- rule\n")
+        r = self.static()["rules-sections"]
+        self.assertEqual("WARN", r.status, r.evidence)
+        self.assertIn("worker-rules", r.evidence)
+
+
 class WorkerRulesCheckTests(DoctorCase):
     def test_no_section_passes(self):
         r = self.static()["worker-rules"]

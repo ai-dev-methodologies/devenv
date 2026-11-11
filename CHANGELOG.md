@@ -60,6 +60,8 @@ same value that every run writes to the run log as `version`.
 - `rules_layer.py paths` takes `--strict` (a problem in the asked range exits 2 with one stderr line and no
   path), `--main-worktree` (paths under the main worktree from a linked one) and `--home <dir>` (the user layer's
   home, for tests).
+- The doctor line `rules-sections` warns when the older user file `~/.claude/handoff-rules.local.md` holds a
+  section only `devenv.local.md` applies (`worker-rules`, `paths` and the other later sections).
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.
