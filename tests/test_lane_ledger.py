@@ -621,6 +621,54 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.assertFalse(self.stop()["active"])
 
 
+class CapacityTests(Case):
+    """`capacity`: holds while the running background lanes reach max-running (stop: background_tasks; CLI: lanes)."""
+
+    def cap(self, n):
+        return dict(self.settings, **{"max-running": n})
+
+    def test_the_command_line_counts_running_lanes_from_the_session_folder(self):
+        self.add("row", {"kind": "capacity", "evidence": ""})
+        self.lane("a1111111111111111")
+        self.lane("a2222222222222222", age=31 * 60)  # stale: not counted
+        self.lane("a3333333333333333", finished=True)  # returned: not counted
+        self.assertEqual("invalid", self.verdict("row", settings=self.cap(2)))
+        self.assertIn("1 running, under max-running 2", self.reason("row", settings=self.cap(2)))
+        self.lane("a4444444444444444")
+        self.assertEqual("ok", self.verdict("row", settings=self.cap(2)))
+
+    def test_a_stop_counts_running_background_tasks(self):
+        self.add("row", {"kind": "capacity", "evidence": ""})
+        self.lane("a1111111111111111")
+        self.lane("a2222222222222222")
+        tasks = [{"id": "a1111111111111111", "status": "running"}, {"id": "x", "status": "running"},
+                 {"id": "y", "status": "completed"}]
+        self.assertEqual("ok", self.verdict("row", at_stop=True, background_tasks=tasks, settings=self.cap(2)))
+        self.assertEqual("invalid", self.verdict("row", at_stop=True, background_tasks=[], settings=self.cap(2)),
+                         "at a stop the lanes the folder shows running do not count, the stop input does")
+        self.assertEqual("invalid", self.verdict("row", at_stop=True, background_tasks=tasks, settings=self.cap(3)))
+
+    def test_a_larger_project_value_is_stricter(self):
+        values, warns = load_rules().lane_ledger(None, self.project_rules("## lane-ledger\nmax-running: 12\n"))
+        self.assertEqual((12, []), (values["max-running"], warns))
+        values, warns = load_rules().lane_ledger(None, self.project_rules("## lane-ledger\nmax-running: 9\n"))
+        self.assertEqual(10, values["max-running"], "a smaller value would let one running lane hold every row")
+        self.assertEqual(1, len(warns))
+
+    def project_rules(self, text):
+        path = self.repo / ".claude" / "devenv.local.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+def load_rules():
+    spec = importlib.util.spec_from_file_location("rules_layer_for_capacity", ROOT / "scripts" / "rules_layer.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class CliCase(Case):
     def cli(self, *args, sid=SID, cwd=None):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
@@ -654,6 +702,14 @@ class CliUsageTests(CliCase):  # AC8, the session id, usage errors write nothing
         self.assertEqual(0, self.cli("add", "review and merge", "--blocker", "declared", "--evidence",
                                      DeclaredTests.REASON).returncode, "L2: only the arrows are checked")
         self.assertEqual(1, len(self.lines()))
+
+    def test_capacity_needs_no_evidence(self):
+        (self.home / ".claude").mkdir(parents=True, exist_ok=True)
+        (self.home / ".claude" / "devenv.local.md").write_text("## lane-ledger\nmax-running: 1\n", encoding="utf-8")
+        self.assertEqual(6, self.cli("add", "row", "--blocker", "capacity").returncode)
+        self.lane("a1111111111111111")
+        proc = self.cli("add", "row", "--blocker", "capacity")
+        self.assertEqual(0, proc.returncode, proc.stderr)
 
     def test_bad_arguments_are_usage_errors(self):
         for args in (("add",), ("add", "x"), ("add", "x", "--blocker", "lane"), ("add", "x", "--evidence", "y"),

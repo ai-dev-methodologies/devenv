@@ -1593,15 +1593,17 @@ class LaneLedgerDocTests(unittest.TestCase):
     """Both READMEs document the lane ledger: commands, blockers, the turn-end check, settings, the guard, limits."""
 
     COMMON = ("devenv_engine.py lanes add", "lanes defer", "lanes done", "lanes drop", "lanes baseline", "lanes table",
-              "lanes check", "`lane`", "`files`", "`user`", "`busy`", "`declared`", "`none`",
+              "lanes check", "`lane`", "`files`", "`user`", "`busy`", "`declared`", "`capacity`", "`none`",
               "lane check blocked 3 times this turn; unresolved: <names>", "remaining N min · done by HH:MM · ledger <hash>",
               "~/.claude/state/lanes/", "`declared-minutes`", "`declared-renewals`", "`busy-minutes`", "`stale-minutes`",
               "`max-running`", "`shared-files: <glob>`", "`footer`", "`off: true`", "`agent_id`", "`lane_ledger.py`",
               "`lane-ledger`", "`replay-context`", "`replay-read`", "`stop_hook_active`")
     HEADINGS = {README: ("## Lane Ledger", "### Lane Check at the End of a Turn", "### lane-ledger Settings",
-                         "### What the Lane Check Does Not Catch", "### Moving From Your Own Lane Tool"),
+                         "### What the Lane Check Does Not Catch", "### Moving From Your Own Lane Tool",
+                         "The running background lanes reach `max-running`", "the seven kinds"),
                 README_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
-                            "### 자체 레인 도구에서 옮기기")}
+                            "### 자체 레인 도구에서 옮기기", "실행 중인 백그라운드 레인 수가 `max-running`",
+                            "일곱 종류")}
     GONE = ("No hook or checker enforces these table rules yet", "이 표 규칙을 강제하는 훅이나 검사기는 아직 없다",
             "When the lane ledger has a table command", "레인 장부에 표 명령이 있으면")
 

@@ -53,6 +53,9 @@ Blockers (a row may carry several; it is blocked while one of them holds):
             leading list numbers dropped). A user input after the row's last add or defer ends it. At a stop it also
             needs the question in this turn's main assistant text, the last message, or an AskUserQuestion input.
   busy      evidence: a log file that changed within busy-minutes.
+  capacity  no evidence needed. Holds while the running background lanes reach max-running: at a stop, the stop input's
+            background_tasks entries with status running; in the commands (no stop input), the session folder's
+            running main-thread lanes. A larger max-running is the stricter value.
   declared  evidence: a sentence of at least MIN_TEXT characters. It holds for declared-minutes after the row's last
             add or defer. One session gives one name a declared blocker at most 1 + declared-renewals times, a drop
             included; after that only the user kind keeps the row.
@@ -76,7 +79,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
-KINDS = ("lane", "files", "user", "busy", "declared", "none")
+KINDS = ("lane", "files", "user", "busy", "declared", "capacity", "none")
 MUTATING = ("add", "defer", "done", "drop", "baseline")
 COMMANDS = MUTATING + ("table", "check")
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
@@ -526,6 +529,7 @@ class Context:
             else:
                 self.waiting[name] = row
         self.transcript, self.last_message = transcript, last_message
+        self.background_tasks = background_tasks
         self._turn = None
         self._prompts = {}
 
@@ -651,6 +655,11 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
         if ctx.now > until:
             return INVALID, f"busy: {ev} unchanged for {int((ctx.now - changed) // 60)} min", None
         return OK, "", until
+    if kind == "capacity":
+        running = running_count(ctx)
+        if running < s["max-running"]:
+            return INVALID, f"capacity: {running} running, under max-running {s['max-running']}", None
+        return OK, "", None
     if kind == "user":
         if len(normalize(ev)) < MIN_TEXT:
             return INVALID, f"user: the question is shorter than {MIN_TEXT} characters", None
@@ -693,6 +702,15 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
     if not met:
         return INVALID, f"files: none of the row's files meets {ev}'s files (shared files left out)", None
     return OK, "", None
+
+
+def running_count(ctx) -> int:
+    """Running background lanes: at a stop with a background_tasks list, its entries with status running (teammates
+    included when the harness lists them); elsewhere (the commands have no stop input), the main-thread lanes of the
+    session folder whose state is running (stale and returned lanes are not counted)."""
+    if ctx.at_stop and isinstance(ctx.background_tasks, list):
+        return sum(1 for t in ctx.background_tasks if isinstance(t, dict) and t.get("status") == "running")
+    return sum(1 for lane in ctx.lanes if lane["state"] == RUNNING)
 
 
 def judge_new(ctx, name: str, blockers, files=None) -> tuple[str, str]:
@@ -979,7 +997,7 @@ def parse_row(args) -> tuple:
     if not blockers:
         raise Usage("give at least one --blocker")
     for b in blockers:
-        if b["kind"] == "none":
+        if b["kind"] in ("none", "capacity"):
             b.setdefault("evidence", "")
         elif not b.get("evidence", "").strip():
             raise Usage(f"--blocker {b['kind']} needs --evidence")

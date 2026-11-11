@@ -550,6 +550,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 | `user` | The question | The question (15 characters or more) is in this turn's report or an AskUserQuestion input, and the user has not answered since the row was added or deferred |
 | `busy` | A log file | The file changed within `busy-minutes` (10) |
 | `declared` | A sentence of 15 characters or more | For `declared-minutes` (60) after the last add or defer. One name gets it 1 + `declared-renewals` (2) times per session, a drop included; after that only `user` keeps the row |
+| `capacity` | None needed | The running background lanes reach `max-running` (10). At a stop they are the stop input's `background_tasks` entries with status running; `add`, `table` and `check` have no stop input and count the running lanes of the session folder |
 | `none` | | Never |
 
 - The main session being busy is no blocker. A row whose blockers do not hold is dispatched, deferred with evidence that holds, or dropped.
@@ -587,7 +588,7 @@ off: false
 | `declared-renewals` | 0 to 5 | Lower only |
 | `busy-minutes` | 2 to 60 | Lower only, not below 2 |
 | `stale-minutes` | 10 to 120 | Lower only, not below 10 |
-| `max-running` | 1 to 40, default 10 (read for a later concurrency blocker; no blocker uses it yet) | Raise only |
+| `max-running` | 1 to 40, default 10: the number of running background lanes at which `capacity` holds | Raise only: a smaller value would let one running lane hold every waiting row |
 | `shared-files: <glob>` | Adds a file every lane may touch (a log, a changelog) | Adds |
 | `footer` | Replaces the end line; it must hold `{N}` and `{HH:MM}` | Adds a form the stop looks for |
 | `label-<column>` | Renames a table column | Renames a table column |
@@ -608,7 +609,7 @@ off: false
 A project with its own lane tool and its own Stop hook moves like this:
 
 1. Install the version, then run `/devenv:doctor`: `lane-ledger`, `replay-context` and `replay-read` must pass.
-2. Put the project's shared files and any stricter values into the project layer's `## lane-ledger`. Map the project's own blocker names to the six kinds in the project's documents.
+2. Put the project's shared files and any stricter values into the project layer's `## lane-ledger`. Map the project's own blocker names to the seven kinds in the project's documents.
 3. Switch at a session boundary. Keep the old table; in the new session, add every open waiting row with `lanes add` and its evidence, and run `lanes baseline` once if the older returns were handled.
 4. Remove the project's own Stop hook line for the same check in the same step, so one stop is not blocked twice.
 5. To go back, put that hook line back and `lanes drop` the rows, or set `off: true` in the user layer.
