@@ -50,7 +50,10 @@ Checks:
            `stop_hook_active: true`, and the Bash replacement object is checked key by key here. The Stop
            (replay-context), UserPromptSubmit (replay-prompt) and SubagentStart (replay-subagent-start)
            replays must exit 0 with no output on a low-usage transcript, with lean off, and for a type that is
-           not a baseline tier or a tier with no worker-rules. The PreToolUse replay (replay-read) also checks,
+           not a baseline tier or a tier with no worker-rules. The Stop replay also writes a lane ledger under
+           --root: a waiting row whose blocker holds passes, a row without a holding blocker and a table end line
+           without the ledger hash block (the user layer's `## lane-ledger` `off: true` replaces these cases with
+           one line). The PreToolUse replay (replay-read) also checks,
            with lean off, that a Write of a session transcript under --root and of the review exemption file is
            denied and that an exempt-record command passes. The Agent gate replay (replay-agent) turns the
            gate on under --root with a made-up type that pins opus and xhigh: a call without effort and a cheaper
@@ -78,6 +81,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import namedtuple
 from pathlib import Path
 
@@ -1110,7 +1114,43 @@ def replay_context(ctx, handler, base, matcher):
     payload = r.payload("Stop", stop_hook_active=False, last_assistant_message="done", background_tasks=[],
                         session_crons=[])
     r.case("pass low usage", payload, expect_silent)
+    r.cases += replay_lanes(ctx, handler, base, payload, transcript)
     return r.cases
+
+
+def expect_lane_block(text):
+    def expect(out):
+        if (out or {}).get("decision") != "block" or text not in str(out.get("reason")):
+            return f"no lane block naming {text!r} ({json.dumps(out)[:120] if out else 'no output'})"
+        return None
+    return expect
+
+
+def replay_lanes(ctx, handler, base, payload, transcript):
+    """The Stop lane check under --root: a waiting row whose declared blocker holds passes, a row without a holding
+    blocker blocks, and (in a second state folder) a table end line without the ledger hash blocks. The hook reads
+    the user layer of this process's home, so `off: true` there replaces the cases with one line saying so."""
+    rl, ll = sibling("rules_layer"), sibling("lane_ledger")
+    names = ("pass a waiting row whose blocker holds", "block a waiting row without a holding blocker",
+             "block a table end line without the ledger hash")
+    if rl.lane_ledger(rl.user_file()[0], None)[0]["off"]:
+        return [(f"lane cases not run: lane check off in the user layer ({' · '.join(names)})", None)]
+    r = Replay(ctx, handler, base / "lanes-rows")
+    shutil.copyfile(transcript, r.base / "transcript.jsonl")
+    ledger = ll.ledger_file(r.root, ll.project_key(r.proj))
+    row = {"op": "add", "session": SESSION, "ts": time.time(), "name": "replay-held",
+           "blockers": [{"kind": "declared", "evidence": "waiting for an outside reply in the replay"}]}
+    ll.append_event(ledger, row)
+    lane_payload = dict(payload, cwd=str(r.proj), transcript_path=str(r.base / "transcript.jsonl"))
+    r.case(names[0], lane_payload, expect_silent)
+    ll.append_event(ledger, dict(row, name="replay-open", blockers=[{"kind": "none", "evidence": ""}]))
+    r.case(names[1], lane_payload, expect_lane_block("replay-open"))
+    t = Replay(ctx, handler, base / "lanes-table")
+    shutil.copyfile(transcript, t.base / "transcript.jsonl")
+    t.case(names[2], dict(payload, cwd=str(t.proj), transcript_path=str(t.base / "transcript.jsonl"),
+                          last_assistant_message="| 1 | x |\nremaining 1 min · done by 00:00"),
+           expect_lane_block("lanes table"))
+    return r.cases + t.cases
 
 
 def replay_prompt(ctx, handler, base, matcher):

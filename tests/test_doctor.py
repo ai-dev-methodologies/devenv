@@ -592,6 +592,19 @@ class ReplayTests(DoctorCase):
         self.assertIn("pass a type that is not a tier", found["replay-subagent-start"].evidence)
         self.assertIn("pass a tier without worker-rules", found["replay-subagent-start"].evidence)
 
+    def test_context_replay_names_the_lane_cases_and_a_hook_without_them_fails(self):  # AC27
+        found = self.replay("replay-context")
+        self.assertEqual("PASS", found["replay-context"].status, found["replay-context"].evidence)
+        cases = ("block a waiting row without a holding blocker", "pass a waiting row whose blocker holds",
+                 "block a table end line without the ledger hash")
+        for case in cases:
+            self.assertIn(case, found["replay-context"].evidence)
+        mutate(self.plugin / "scripts" / "hook_context.py", "        lane = lane_part(data, root)\n",
+               "        lane = None\n")
+        r = self.assertReplay("FAIL", "replay-context")["replay-context"]
+        self.assertIn(cases[0], r.evidence)
+        self.assertIn(cases[2], r.evidence)
+
     def test_a_broken_new_hook_script_fails_its_replay(self):
         for script, cid in (("hook_context.py", "replay-context"), ("hook_prompt.py", "replay-prompt"),
                             ("hook_subagent_start.py", "replay-subagent-start")):

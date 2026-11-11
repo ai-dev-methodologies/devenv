@@ -842,6 +842,12 @@ class TurnTests(Case):  # turn starts for the per-turn block count and the turn 
                            "message": {"content": "wake up"}})
         self.assertNotEqual(second, self.key())
 
+    def test_a_stop_feedback_record_with_a_turn_origin_still_continues_the_turn(self):
+        self.main_records(self.user_input(self.now - 100))
+        first = self.key()
+        self.main_records(dict(self.FEEDBACK, timestamp=iso(self.now - 50), turnOrigin="stop_hook"))
+        self.assertEqual(first, self.key())
+
     def test_no_turn_start_is_no_key(self):
         self.main_records(self.assistant(self.now - 10, text="hello"))
         self.assertIsNone(self.key())

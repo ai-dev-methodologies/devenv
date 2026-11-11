@@ -661,6 +661,16 @@ class LaneStopTests(ContextCase):
         self.assertNotIn("decision", out or {})
         self.assertIn("blocked 3 times", out["systemMessage"])
 
+    def test_a_passing_stop_resets_the_count(self):  # AC16: "nothing to block" puts the count back to 0
+        self.row("wu-3")
+        self.assert_blocked(*self.stop())
+        self.assert_blocked(*self.stop())
+        self.row("wu-3", "declared", REASON, op="defer")
+        self.assert_silent(*self.stop())
+        self.row("wu-4")
+        for _ in range(3):
+            self.assert_blocked(*self.stop())
+
     def test_context_warning_and_lane_block_are_one_object(self):  # AC17
         self.at(75)
         self.row("wu-3")
