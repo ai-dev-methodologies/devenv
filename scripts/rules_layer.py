@@ -68,7 +68,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
 import subprocess
 import sys
@@ -620,7 +619,7 @@ def project_off(user) -> tuple[dict, list[str]]:
             path, devices = path.strip(), [d.strip() for d in listed.split(",") if d.strip()]
             if path.startswith("/") and "\x00" not in path and ".." not in PurePosixPath(path).parts:
                 # a link (/tmp on macOS) names its real folder; a `..` path stays refused below
-                path = os.path.realpath(path)
+                path = str(Path(path).resolve())
             key = ds.usable_key(path) if ABSOLUTE.match(path) else None
             if key is None:
                 warns.append(f"{head} {path[:60]!r} is not an absolute path (no ~, no ..); dropped")
