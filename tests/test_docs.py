@@ -1603,14 +1603,16 @@ class LaneLedgerDocTests(unittest.TestCase):
     HEADINGS = {README: ("## Lane Ledger", "### Lane Check at the End of a Turn", "### lane-ledger Settings",
                          "### What the Lane Check Does Not Catch", "### Moving From Your Own Lane Tool",
                          "The running background lanes reach `max-running`", "the seven kinds",
-                         "`<python> <engine>/scripts/lane_ledger.py …`", "by its agent id", "is not an end line",
+                         "`<python> <engine>/scripts/lane_ledger.py …`", "by its agent id", "is not an end line", "lanes watch",
+                         "the project's other session folders",
                          "of type `subagent`", "installed_plugins.json",
                          "a row that names it by its agent id", "the session's working folder",
                          "a whole command held in a variable", "the names of the lanes it marked",
                          "For two minutes after a subagent starts"),
                 README_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
                             "### 자체 레인 도구에서 옮기기", "실행 중인 백그라운드 레인 수가 `max-running`",
-                            "일곱 종류", "`<python> <engine>/scripts/lane_ledger.py …`", "agent id로", "끝 줄이 아니다",
+                            "일곱 종류", "`<python> <engine>/scripts/lane_ledger.py …`", "agent id로", "끝 줄이 아니다", "lanes watch",
+                            "다른 세션 폴더에서도",
                             "종류가 `subagent`", "installed_plugins.json",
                             "agent id로 적은 행", "세션의 작업 폴더", "변수에 통째로 담은 명령", "처리로 친 레인 이름", "서브에이전트가 시작한 뒤 2분 동안")}
     GONE = ("Its first table blocks until the open rows are added again", "첫 표가 막힌다",
@@ -1649,9 +1651,9 @@ class LaneLedgerDocTests(unittest.TestCase):
         self.assertNotIn("No hook or checker enforces these yet", pending)
     def test_the_gate_table_has_the_lanes_row(self):
         self.assertIn("| `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), "
-                      "no blocker holds or `check` found a problem (6) |", read(README))
+                      "no blocker holds or `check` found a problem (6), `watch` timed out (7) |", read(README))
         self.assertIn("| `lanes` | 0 | 차단: 장부를 쓰지 못함(1), 사용법(2), 세션 id 없음(3), 행이나 레인 없음(5), "
-                      "맞는 차단 사유 없음이나 `check`가 찾은 문제(6) |", read(README_KO))
+                      "맞는 차단 사유 없음이나 `check`가 찾은 문제(6), `watch` 시간 초과(7) |", read(README_KO))
 
 
 

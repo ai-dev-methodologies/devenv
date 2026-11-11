@@ -18,10 +18,13 @@ session folder.
                    done by HH:MM` in local time unless the user layer sets one). A stop compares that hash with the
                    ledger, so a table is pasted from this output, not written by hand.
   check            the stop's row and return judgment without this turn's text
+  watch [--timeout-min N]   wait for a background lane of this session to return (default 40 min); prints each
+                   as `<label> (<agent id>)`; exit 7 when none returned in time. Run it in the background.
 The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
 its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
 Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
-lane that has not returned · 6 no blocker holds (add, defer), or check found a row or a return to fix.
+lane that has not returned · 6 no blocker holds (add, defer), or check found a row or a return to fix · 7 watch
+timed out.
 
 Ledger: <state folder>/lanes/<project folder>-<sha1(project key)[:8]>.jsonl (state folder ~/.claude/state), one
 JSON event per line, each appended with one write. The project key is devenv_state.git_project's (the main
@@ -86,7 +89,8 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 KINDS = ("lane", "files", "user", "busy", "declared", "capacity", "none")
 MUTATING = ("add", "defer", "done", "drop", "baseline")
-COMMANDS = MUTATING + ("table", "check")
+COMMANDS = MUTATING + ("table", "check", "watch")
+WATCH_TIMEOUT_MIN, WATCH_POLL_SECONDS = 40, 15
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 START_GRACE = 120          # seconds a SubagentStart marker may wait for its meta (meta comes before the first tool call)
 TAIL_BYTES = 256 * 1024    # a lane transcript is read as its first record and this tail
@@ -437,15 +441,40 @@ def mtime(path) -> float | None:
         return None
 
 
+AGENT_ID = re.compile(r"a(?:[A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*-)?[0-9a-f]{16}")
+
+
+def transcript_state(transcript) -> tuple[str, float | None]:
+    """(running or returned, the return time) from a lane transcript's tail: returned when an assistant record with
+    stop_reason end_turn follows the last prompt record (a wake-up reopens the lane)."""
+    state, returned_at = RUNNING, None
+    for rec in tail_records(transcript):
+        if is_prompt(rec):
+            state, returned_at = RUNNING, None
+        elif is_end_turn(rec):
+            state, returned_at = RETURNED, parse_ts(rec.get("timestamp"))
+    return state, returned_at
+
+
 def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_stop=False,
-               background_tasks=None) -> tuple[list[dict], list[str]]:
+               background_tasks=None, adopted=()) -> tuple[list[dict], list[str]]:
     """(lanes of this session's main thread, notices). Each lane: agent_id, name, description, teammate, shape,
-    state (running, stale, returned, unjudged), reason, started, returned_at, transcript."""
-    lanes, notices, metas = [], [], {}
+    state (running, stale, returned, unjudged), reason, started, returned_at, transcript, other_session.
+    `adopted` agent ids (named by this session's ledger) not in this session's folder are looked up in the other
+    session folders of the same project, so a lane that outlived a session change is still judged."""
+    lanes, notices, metas, others = [], [], {}, set()
     folder = Path(session_dir) if session_dir else None
     if folder is not None and folder.is_dir():
         for meta_path in sorted(folder.glob("agent-*.meta.json")):
             metas[meta_path.name[len("agent-"):-len(".meta.json")]] = meta_path
+    if folder is not None:
+        for aid in sorted(set(adopted) - set(metas)):
+            if not AGENT_ID.fullmatch(aid):
+                continue
+            found = sorted(folder.parent.parent.glob(f"*/subagents/agent-{aid}.meta.json"))
+            if found:
+                metas[aid] = found[0]
+                others.add(aid)
     running_ids = None
     if at_stop:
         if isinstance(background_tasks, list):
@@ -456,7 +485,8 @@ def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_
     for aid, meta_path in metas.items():
         transcript = meta_path.with_name(f"agent-{aid}.jsonl")
         lane = {"agent_id": aid, "name": None, "description": None, "teammate": False, "shape": None,
-                "state": UNJUDGED, "reason": "", "started": None, "returned_at": None, "transcript": transcript}
+                "state": UNJUDGED, "reason": "", "started": None, "returned_at": None, "transcript": transcript,
+                "other_session": aid in others}
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, UnicodeDecodeError):
@@ -475,14 +505,8 @@ def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_
         lane["shape"] = meta.get("requestShape")
         first = first_record(transcript)
         lane["started"] = parse_ts(first.get("timestamp")) if first else None
-        if lane["teammate"]:
-            state, returned_at = RUNNING, None
-            for rec in tail_records(transcript):
-                if is_prompt(rec):
-                    state, returned_at = RUNNING, None
-                elif is_end_turn(rec):
-                    state, returned_at = RETURNED, parse_ts(rec.get("timestamp"))
-            lane["state"], lane["returned_at"] = state, returned_at
+        if lane["teammate"] or "finished" not in meta:  # no `finished` key: the transcript decides
+            lane["state"], lane["returned_at"] = transcript_state(transcript)
         elif meta.get("finished") is True:
             lane["state"], lane["returned_at"] = RETURNED, mtime(meta_path)
         else:
@@ -546,9 +570,13 @@ class Context:
         self.folded = fold(self.events, sid)
         self.rows = self.folded["rows"]
         self.markers = read_markers(self.root, sid)
+        adopted = set(self.folded["done"]) | {a for ev in self.folded["baselines"] for a in ev.get("agent_ids") or []
+                                              if isinstance(a, str)}
+        adopted |= {b.get("evidence") for row in self.rows.values() for b in row.get("blockers") or []
+                    if isinstance(b.get("evidence"), str) and AGENT_ID.fullmatch(b["evidence"])}
         self.lanes, self.notices = read_lanes(session_dir, now=self.now, stale_minutes=settings["stale-minutes"],
                                               markers=self.markers, at_stop=at_stop,
-                                              background_tasks=background_tasks)
+                                              background_tasks=background_tasks, adopted=adopted)
         self.bound, self.waiting = {}, {}
         for name, row in self.rows.items():
             lane = find_lane(self.lanes, name, after=row["created"] - 1)
@@ -776,7 +804,7 @@ def unhandled(ctx) -> list[dict]:
     """Background lanes that returned after their last done and the last baseline."""
     out = []
     for lane in ctx.lanes:
-        if lane["state"] != RETURNED or lane["shape"] != "background" or lane["returned_at"] is None:
+        if lane["state"] != RETURNED or lane["shape"] == "foreground" or lane["returned_at"] is None:
             continue
         handled = max(ctx.folded["done"].get(lane["agent_id"], 0.0), ctx.folded["baseline"])
         if lane["returned_at"] > handled:
@@ -1046,7 +1074,7 @@ USAGE = ("usage: lane_ledger.py add|defer <name> --blocker <kind> --evidence <te
          "[--files <path>...] [--eta-min N]\n"
          "       lane_ledger.py done <lane> | drop <name> --note <text> | baseline | table | check\n"
          f"       kinds: {', '.join(KINDS)}")
-EXIT_WRITE, EXIT_USAGE, EXIT_SESSION, EXIT_NOT_FOUND, EXIT_INVALID = 1, 2, 3, 5, 6
+EXIT_WRITE, EXIT_USAGE, EXIT_SESSION, EXIT_NOT_FOUND, EXIT_INVALID, EXIT_TIMEOUT = 1, 2, 3, 5, 6, 7
 NAME_CHARS, EVIDENCE_CHARS, NOTE_CHARS = 80, 500, 300
 BUNDLE_MARKS = ("→", "->", "=>")
 
@@ -1122,6 +1150,12 @@ def parse(cmd: str, args: list) -> tuple:
         if len(args) != 1:
             raise Usage("done takes one lane")
         return (args[0],)
+    if cmd == "watch":
+        if not args:
+            return (WATCH_TIMEOUT_MIN,)
+        if len(args) != 2 or args[0] != "--timeout-min" or not re.fullmatch(r"[0-9]{1,4}", args[1]):
+            raise Usage("watch [--timeout-min N] (whole minutes)")
+        return (int(args[1]),)
     if cmd == "drop":
         if len(args) != 3 or args[1] != "--note" or not args[2].strip() or len(args[2]) > NOTE_CHARS:
             raise Usage(f"drop <name> --note <why, 1 to {NOTE_CHARS} characters>")
@@ -1238,6 +1272,23 @@ def cmd_baseline(ctx) -> int:
     return 0
 
 
+def cmd_watch(make_ctx, timeout_min: int) -> int:
+    """Wait until a background lane of this session returns and is not handled yet; print each as `<label>
+    (<agent id>)`. Exit 0 on a return, EXIT_TIMEOUT after `timeout_min` minutes with none. Polls every
+    WATCH_POLL_SECONDS; run it in the background."""
+    deadline = time.monotonic() + timeout_min * 60
+    while True:
+        left = unhandled(make_ctx())
+        if left:
+            for lane in left:
+                say(f"{lane_label(lane)} ({lane['agent_id']})")
+            return 0
+        if time.monotonic() >= deadline:
+            say(f"lanes: watch: no return within {timeout_min} min", err=True)
+            return EXIT_TIMEOUT
+        time.sleep(min(WATCH_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+
+
 def cmd_check(ctx) -> int:
     found = evaluate(ctx)
     for name, why in found["invalid"]:
@@ -1274,6 +1325,9 @@ def main(argv=None) -> int:
     settings, warns = load_settings(cwd, home)
     for w in warns:
         say(w, err=True)
+    if cmd == "watch":
+        return cmd_watch(lambda: Context(sid, cwd=cwd, root=home / ".claude" / "state", home=home, settings=settings,
+                                         session_dir=session_dir, transcript=transcript), *parsed)
     ctx = Context(sid, cwd=cwd, root=home / ".claude" / "state", home=home, settings=settings,
                   session_dir=session_dir, transcript=transcript)
     if cmd in ("add", "defer"):

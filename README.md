@@ -527,6 +527,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 <python> ~/.claude/scripts/devenv_engine.py lanes baseline
 <python> ~/.claude/scripts/devenv_engine.py lanes table
 <python> ~/.claude/scripts/devenv_engine.py lanes check
+<python> ~/.claude/scripts/devenv_engine.py lanes watch [--timeout-min N]
 ```
 
 | Command | What it does |
@@ -538,12 +539,15 @@ Every command goes through the fixed entry script and acts for the session in `C
 | `baseline` | Marks every return so far as handled, for a session that ran lanes before it used the ledger. It prints the names of the lanes it marked, and the next stop shows them to you |
 | `table` | Prints the remaining-work table and its end line |
 | `check` | Runs the stop's row and return judgment now |
+| `watch` | Waits until a background lane of this session returns (40 minutes by default) and prints it as `<label> (<agent id>)`; run it in the background |
 
 - Every command works on the session's working folder (the newest `cwd` in the session transcript, the folder the Stop hook judges), wherever it is run from, so `(cd <other> && …)` still writes the ledger the stop reads.
 - Running and returned lanes are not added by hand. The table reads them from the session folder (`subagents/agent-<id>.meta.json`), one row per agent id.
 - A waiting row whose name matches a lane dispatched after the row was added becomes that lane's row.
+- A lane has returned when its meta carries `finished: true`. Without that key (a teammate, or a version that does not write it) the transcript decides: an `end_turn` record after the last prompt is a return, and a wake-up reopens the lane. A meta without `requestShape` counts as a background lane.
+- A lane this session's ledger names by agent id (a `done`, a `baseline`, or an agent id as evidence) is also read from the project's other session folders, so a lane that outlived a session change is still judged.
 - The ledger is `~/.claude/state/lanes/<project folder>-<hash>.jsonl`, one file for every worktree of a repository. Each line carries its session, and a session judges only its own rows. No setting moves the file.
-- Exit codes: 0 done, 1 the ledger could not be written, 2 usage, 3 no session id, 5 no such row or lane (or `done` on a lane that has not returned), 6 no blocker holds or `check` found a problem.
+- Exit codes: 0 done, 1 the ledger could not be written, 2 usage, 3 no session id, 5 no such row or lane (or `done` on a lane that has not returned), 6 no blocker holds or `check` found a problem, 7 `watch` timed out.
 
 ### Blockers
 | Kind | Evidence | Holds while |
@@ -832,7 +836,7 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def` and `lanes`, 6 from the exemption commands and `lanes`, 7 from the exemption commands) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def` and `lanes`, 6 from the exemption commands and `lanes`, 7 from the exemption commands and `lanes watch`) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
 
@@ -849,7 +853,7 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `exempt-check` | 0 | Block: no exemption (1), configuration or file error (3, 5), transcript (6, 7) |
 | `exempt-record` | 0 | Block: nothing was written |
 | `agent-def` | 0 | Block, or judge 1 (no definition) by its own rule first and call without `--gate` |
-| `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6) |
+| `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6), `watch` timed out (7) |
 | Any, engine not found | - | Exit 4: block |
 
 - A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.

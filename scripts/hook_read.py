@@ -704,7 +704,7 @@ def lanes_token(root):
     return matches
 
 
-LANES_READS = {"table", "check"}
+LANES_READS = {"table", "check", "watch"}
 RUNS_CODE = re.compile(r"^(python[0-9.]*|uv|uvx|pipx|poetry|pipenv)$")
 
 

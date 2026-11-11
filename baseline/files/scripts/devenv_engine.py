@@ -20,7 +20,7 @@ Finding the engine: the entries under `devenv@<marketplace>` keys. One entry is 
 user-scope entry is used; anything else is ambiguous. The cache folders are never scanned.
 
 Exit codes: the engine script's own (paths 0 to 3; exempt-record and exempt-check 0 to 3 and 5 to 7; agent-def 0 to
-3 and 5; lanes 0 to 3, 5 and 6), or
+3 and 5; lanes 0 to 3, 5 to 7), or
   2  a command outside the list, or no command
   4  the engine was not found: no install record, an install record that cannot be read, no devenv entry,
      more than one devenv entry, or no engine script at the entry's installPath. One stderr line says which.

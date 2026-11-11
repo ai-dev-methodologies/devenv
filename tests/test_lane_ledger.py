@@ -524,6 +524,43 @@ class ReturnTests(Case):  # AC12
         self.assertEqual(["a1111111111111111"], self.unhandled())
 
 
+class ReturnSignalTests(Case):  # parity M4: the transcript decides when meta keys are missing
+    def test_no_finished_key_and_an_end_turn_after_the_prompt_is_a_return(self):
+        self.lane("a1111111111111111", name="w", records=[self.end_turn(self.now - 20)])
+        ctx = self.ctx()
+        self.assertEqual("returned", ctx.lanes[0]["state"])
+        self.assertEqual(["a1111111111111111"], [l["agent_id"] for l in self.ll.unhandled(ctx)])
+        self.lane("a1111111111111111", name="w", records=[self.end_turn(self.now - 20), self.wake(self.now - 10)])
+        self.assertEqual("running", self.ctx().lanes[0]["state"], "woken again")
+
+    def test_no_request_shape_counts_as_background(self):
+        self.lane("a1111111111111111", finished=True, age=30, meta_extra={"requestShape": None})
+        self.assertEqual(1, len(self.ll.unhandled(self.ctx())))
+
+
+class OtherSessionLaneTests(Case):  # parity M5 / LR7: a lane this session's ledger names, kept in another session folder
+    def other_lane(self, agent_id, **kw):
+        folder = self.project / OTHER / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        saved, self.subagents = self.subagents, folder
+        try:
+            return self.lane(agent_id, **kw)
+        finally:
+            self.subagents = saved
+
+    def test_a_named_lane_in_another_session_folder_is_read(self):
+        self.other_lane("a1111111111111111", name="carried", finished=True, age=60)
+        self.assertEqual([], self.ctx().lanes, "not named by this session: not read")
+        self.event("done", "carried", agent_id="a1111111111111111", ago=120)
+        self.assertEqual(["a1111111111111111"], [l["agent_id"] for l in self.ll.unhandled(self.ctx())],
+                         "returned again after this session's done")
+
+    def test_a_running_lane_named_by_agent_id_is_evidence(self):
+        self.other_lane("a2222222222222222", name="carried")
+        self.add("row", lane("a2222222222222222"))
+        self.assertEqual("ok", self.verdict("row"))
+
+
 class BindingTests(Case):  # R4: a waiting row becomes the lane dispatched for it
     def test_row_binds_to_a_lane_started_after_it(self):
         self.add("wu", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
@@ -951,6 +988,15 @@ class CliRowTests(CliCase):
         ev = json.loads(self.lines()[-1])
         self.assertEqual(["one", "two"], ev["names"])
         self.assertEqual(0, self.cli("check").returncode)
+
+    def test_watch_waits_for_a_return(self):  # parity LR15: the lane that returned, or a timeout
+        proc = self.cli("watch", "--timeout-min", "0")
+        self.assertEqual(7, proc.returncode, proc.stderr)
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        proc = self.cli("watch", "--timeout-min", "0")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("bg (a1111111111111111)", proc.stdout)
+        self.assertEqual(2, self.cli("watch", "--timeout-min", "soon").returncode)
 
     def test_check_names_each_problem(self):
         self.lane("a1111111111111111", name="runner")
