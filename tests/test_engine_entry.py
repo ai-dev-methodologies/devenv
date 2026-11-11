@@ -53,12 +53,19 @@ class DelegationTests(EntryCase):
         out = json.loads(proc.stdout)
         self.assertEqual("rules_layer.py", out["script"])
         self.assertEqual(["paths", "/some dir", "--key", "a b", "--note", "it's \"quoted\""], out["args"])
-        self.assertEqual(sys.executable, out["exe"])
+        same = os.path.samefile
+        self.assertTrue(same(sys.executable, out["exe"]), (sys.executable, out["exe"]))
+        # Through a symbolic link: some builds (a macOS framework Python such as Homebrew's) report the link's
+        # target in sys.executable, others the link, so the check is on the file, not the path text.
         link = self.tmp / "bin" / "python-under-test"
         link.parent.mkdir()
         link.symlink_to(sys.executable)
         out = json.loads(self.run_entry("paths", ".", python=str(link)).stdout)
-        self.assertEqual(str(link), out["exe"], "the engine runs with the interpreter that ran the entry script")
+        self.assertTrue(same(link, out["exe"]), f"the engine runs with the interpreter that ran the entry script: "
+                                                  f"{out['exe']} is not {link}")
+        other = self.tmp / "bin" / "not-python"
+        other.write_text("", encoding="utf-8")
+        self.assertFalse(same(other, out["exe"]), "the file check tells two files apart")
         self.assertEqual("stub stderr\n", proc.stderr)
 
     def test_exemption_commands_run_the_exemption_script(self):
