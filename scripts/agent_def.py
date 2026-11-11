@@ -161,17 +161,17 @@ def project_folders(cwd: Path) -> list:
     return folders
 
 
-def local_definitions(cwd: Path, home: Path) -> list:
+def local_definitions(cwd: Path, claude: Path) -> list:
     """Project definitions (closest folder first), then user ones."""
     found = []
     for folder in project_folders(cwd):
         found += scan_folder(folder, "project")
-    return found + scan_folder(home / ".claude" / "agents", "user")
+    return found + scan_folder(claude / "agents", "user")
 
 
-def install_entries(home: Path) -> dict:
+def install_entries(claude: Path) -> dict:
     """{plugin name: [entry, ...]} from the install record. Raises RecordError."""
-    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record = claude / "plugins" / "installed_plugins.json"
     try:
         with open(record, "r", encoding="utf-8") as fh:
             plugins = json.load(fh)["plugins"]
@@ -243,7 +243,7 @@ def line(type_name, chosen=None, shadowed=(), source=None, reason=None, **extra)
     return out
 
 
-def resolve(type_name: str, local: list, home: Path, entries_cache: dict) -> tuple:
+def resolve(type_name: str, local: list, claude: Path, entries_cache: dict) -> tuple:
     """(json line, exit code) for one type."""
     if ":" not in type_name:
         same = [d for d in local if d.name == type_name]
@@ -253,7 +253,7 @@ def resolve(type_name: str, local: list, home: Path, entries_cache: dict) -> tup
     plugin = type_name.split(":", 1)[0]
     try:
         if "entries" not in entries_cache:
-            entries_cache["entries"] = install_entries(home)
+            entries_cache["entries"] = install_entries(claude)
         entries = entries_cache["entries"].get(plugin)
         if not entries:
             return line(type_name, source="plugin", reason=f"plugin {plugin} is not installed"), NOT_FOUND
@@ -266,7 +266,7 @@ def resolve(type_name: str, local: list, home: Path, entries_cache: dict) -> tup
     return line(type_name, same[0], same[1:]), BROKEN if same[0].problem else FOUND
 
 
-def every_definition(local: list, home: Path) -> tuple:
+def every_definition(local: list, claude: Path) -> tuple:
     """(json lines, exit code) for --all."""
     lines, code, seen = [], FOUND, set()
     for d in local:
@@ -274,7 +274,7 @@ def every_definition(local: list, home: Path) -> tuple:
         seen.add(d.name)
         code = BROKEN if d.problem else code
     try:
-        for plugin, entries in sorted(install_entries(home).items()):
+        for plugin, entries in sorted(install_entries(claude).items()):
             try:
                 defs = plugin_definitions(plugin, plugin_path(entries, plugin))
             except RecordError as exc:
@@ -312,14 +312,14 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         print(exc.code if isinstance(exc.code, str) else "agent_def: usage error", file=sys.stderr)
         return USAGE
-    home = Path(args.home).expanduser() if args.home else Path.home()
-    local = local_definitions(cwd.resolve(), home)
+    claude = (Path(args.home).expanduser() if args.home else Path.home()) / ".claude"
+    local = local_definitions(cwd.resolve(), claude)
     if args.all:
-        lines, code = every_definition(local, home)
+        lines, code = every_definition(local, claude)
     else:
         lines, codes, cache = [], [], {}
         for t in args.types:
-            out, c = resolve(t, local, home, cache)
+            out, c = resolve(t, local, claude, cache)
             lines.append(out)
             codes.append(c)
         code = next((c for c in (BROKEN, RECORD, NOT_FOUND) if c in codes), FOUND)

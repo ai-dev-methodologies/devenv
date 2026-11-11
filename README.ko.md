@@ -28,7 +28,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다. devenv가 왜 이렇게 동작하는지는 [docs/article.ko.md](docs/article.ko.md)가 설명한다.
 
 ## devenv란
-devenv는 스킬 7개와 훅 등록 8개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
+devenv는 스킬 7개와 훅 등록 9개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다.
@@ -112,7 +112,7 @@ flowchart TD
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
 | `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
 | `scripts/agent_def.py` | 서브에이전트 타입이 어느 정의 파일로 풀리는지와 그 정의가 고정한 값을 찾는다(「에이전트 정의 조회」 참고) |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」 참고) |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
@@ -434,12 +434,28 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 30줄을 넘는 서브에이전트 반환을 한 번 돌려보내 줄이게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
 | `hook_prompt.py` | UserPromptSubmit | 사용자 메시지에 전체 응답 키워드가 있거나 질문이면 그 턴의 줄 수 제한을 푸는 안내를 넣는다(「전체 응답 키워드」 참고) |
+| `hook_agent.py` | PreToolUse(Agent, Task) | lean 모드와 관계없다. 위임 구조 묶음을 설치한 곳에서 `model`·`effort`가 없거나 정의가 고정한 값과 다른 서브에이전트 호출을 거부한다(「Agent 게이트」 참고) |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
 - 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다.
 - 기준값은 규칙 층의 `## lean-limits` 절에서 온다(「규칙 층」 참고).
 - 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. 호출은 보이는 경고와 함께 진행한다.
 - 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다.
+
+### Agent 게이트
+`hook_agent.py`는 서브에이전트 호출(`Agent` 도구와 옛 이름 `Task`)을 검사한다. `/devenv:setup`에서 위임 구조 묶음을 고른 설치에서만 동작한다. 그 선택은 `~/.claude/state/devenv-baseline.json`에서, 에이전트 정의가 속한 묶음은 묶음 manifest에서 실행 때 읽는다. 그 밖에서는 아무것도 하지 않는다. lean 모드와 관계없다.
+
+| 거부 | 사유에 보이는 것 |
+|---|---|
+| `model`이나 `effort`를 적지 않은 호출. `statusline-setup`과 `fork`는 예외다. `subagent_type`이 없으면 `general-purpose`로 본다 | 빠진 인자와 타입 |
+| 타입이 풀리는 정의(`agent-def`와 같은 방식)가 `model`이나 `effort`를 고정했는데 호출 값이 다름 | 고정값, 정의 경로, 호출 값 |
+
+- 고정한 전체 모델 id(`claude-opus-5-5`)는 별칭(`opus`)과 맞는다. `model: inherit`는 아무것도 고정하지 않는다. 정의가 없거나 고정값이 없는 타입은 두 인자만 본다.
+- 서브에이전트 안의 호출도 검사한다. 그때 훅 입력에는 `agent_id`가 들어 있다. Claude Code는 깊이 한도까지 서브에이전트가 서브에이전트를 띄우게 한다.
+- 판정할 수 없으면 통과시킨다. 상태 파일·manifest·정의·설치 기록을 읽지 못하거나, 입력이 틀리거나, 훅에 오류가 나면 호출을 진행하고 `[devenv] Agent gate skipped: <사유>` 1줄을 보인다.
+  - 게이트 결함이 모든 발주를 멈추지 않고 매 호출에 드러나게 하기 위해서다.
+  - 대가는 깨진 설치가 고쳐질 때까지 강제되지 않는다는 점이다. doctor의 `replay-agent` 줄이 게이트를 확인한다.
+- 보지 않는 것: managed 설정과 `--agents` 플래그의 정의, 호출이 적은 모델이 실제로 돌았는지.
 
 ### 증거 보호
 검토 회차 면제 판정과 핸드오프 검사는 사용자가 쓴 말이 세션 전사에 있는지에 기댄다. 그래서 `hook_read.py`는 이 증거를 바꾸는 호출을 거부한다. lean 모드와 관계없고, 메인 세션과 서브에이전트 모두에 적용한다.

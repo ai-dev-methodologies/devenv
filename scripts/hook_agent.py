@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""PreToolUse hook for Agent (and its older name Task): the subagent call gate.
+
+Reads one PreToolUse input (JSON) on stdin. It acts only on an install where the user chose, in /devenv:setup,
+the baseline group that installs the tier agent definitions: the group of the `agents/*.md` targets of
+baseline/manifest, read at run time, found in `groups` of ~/.claude/state/devenv-baseline.json with consent true.
+Elsewhere every call passes with no output. Lean mode does not matter. A call made inside a subagent (the input
+carries agent_id) is checked the same way: Claude Code lets a subagent spawn subagents up to its depth limit.
+
+Denied:
+  1. A call that does not name `model` or `effort` (empty counts as not named). Exempt: subagent_type
+     `statusline-setup`, and `fork`, which inherits the session's model. A call without subagent_type is the
+     `general-purpose` type.
+  2. A call whose subagent_type resolves (agent_def.py: project, user, then plugin definitions) to a definition
+     that pins `model` or `effort` in its frontmatter, with a different value in the call. A pinned full model id
+     (`claude-opus-5-5`) matches its alias (`opus`); `inherit` pins nothing. A type with no definition, or with
+     no pinned value, is checked by rule 1 only.
+The reason names the missing argument, or the pinned and the given values.
+
+Fail-open: when the hook cannot judge (input that is not a PreToolUse object, an unreadable baseline state or
+manifest, a definition it cannot read, an install record it cannot read, or an internal error), the call
+passes and the output is one `systemMessage` line starting `[devenv] Agent gate skipped:`. A defect of the gate
+then shows on every call instead of stopping every dispatch.
+
+`--root DIR` (tests and replay only; no environment variable changes it) replaces ~/.claude: the baseline state,
+the user agents folder and the install record are read under it. Exit code: always 0.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+TOOLS = ("Agent", "Task")
+EXEMPT = ("statusline-setup", "fork")
+DEFAULT_TYPE = "general-purpose"
+SKIPPED = "[devenv] Agent gate skipped: "
+
+
+class Skip(Exception):
+    """The gate cannot judge this call; it passes with a warning."""
+
+
+def load_sibling(name):
+    spec = importlib.util.spec_from_file_location(f"devenv_hook_agent_{name}", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def deny(reason):
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def gate_on(claude: Path) -> bool:
+    """True when the tier definitions' group is chosen with consent. Raises Skip when that cannot be read."""
+    path = claude / "state" / "devenv-baseline.json"
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        raise Skip(f"baseline state unreadable: {path} ({type(exc).__name__})")
+    if not isinstance(state, dict) or state.get("consent") is not True:
+        return False
+    chosen = state.get("groups")
+    if not isinstance(chosen, list):
+        return False
+    try:
+        _, groups = load_sibling("baseline_sync").read_manifest(SCRIPTS.parent / "baseline")
+    except Exception as exc:  # the manifest decides which group is the tier group
+        raise Skip(f"baseline manifest unreadable ({type(exc).__name__}: {exc})")
+    tier_groups = {g for target, g in groups.items() if target.startswith("agents/")}
+    return bool(tier_groups & set(chosen))
+
+
+def model_matches(pinned: str, given: str) -> bool:
+    pinned, given = pinned.strip().lower(), given.strip().lower()
+    return pinned == given or given in re.split(r"[-_.:@\s]+", pinned)
+
+
+def decide(data: dict, claude: Path):
+    if data.get("tool_name") not in TOOLS:
+        return None
+    tool_input = data.get("tool_input")
+    if not isinstance(tool_input, dict):
+        raise Skip("tool_input is not an object")
+    if not gate_on(claude):
+        return None
+    kind = tool_input.get("subagent_type")
+    kind = kind if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
+    if kind in EXEMPT:
+        return None
+    given = {k: tool_input.get(k) for k in ("model", "effort")}
+    missing = [k for k, v in given.items() if not isinstance(v, str) or not v.strip()]
+    if missing:
+        names = " and ".join(f"`{k}`" for k in missing)
+        return deny(f"[devenv] Denied: this Agent call (subagent_type {kind}) does not name {names}. Every Agent "
+                    f"call names a model and an effort, the values the type's definition pins when it has them. "
+                    f"Exempt: statusline-setup and fork.")
+    ad = load_sibling("agent_def")
+    cwd = data.get("cwd")
+    cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
+    found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
+    if code in (ad.BROKEN, ad.RECORD):
+        raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
+    if not found.get("found"):
+        return None
+    pinned_model, pinned_effort = found.get("model"), found.get("effort")
+    bad = []
+    if isinstance(pinned_model, str) and pinned_model.strip() and pinned_model.strip().lower() != "inherit" \
+            and not model_matches(pinned_model, given["model"]):
+        bad.append("model")
+    if isinstance(pinned_effort, str) and pinned_effort.strip() \
+            and pinned_effort.strip().lower() != given["effort"].strip().lower():
+        bad.append("effort")
+    if not bad:
+        return None
+    pins = " and ".join(f"{k} {found.get(k)}" for k in ("model", "effort") if isinstance(found.get(k), str))
+    return deny(f"[devenv] Denied: subagent_type {kind} pins {pins} in {found.get('path')}; this call gives model "
+                f"{given['model']}, effort {given['effort']}. Call it with the pinned values, or use another type.")
+
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    claude = Path.home() / ".claude"
+    if len(args) == 2 and args[0] == "--root":
+        claude = Path(args[1])
+    elif args:
+        print(json.dumps({"systemMessage": SKIPPED + f"unknown arguments {args!r}"}))
+        return 0
+    try:
+        data = json.loads(sys.stdin.read())
+        if not isinstance(data, dict):
+            raise Skip("stdin is not a JSON object")
+        out = decide(data, claude)
+    except Skip as exc:
+        out = {"systemMessage": SKIPPED + str(exc).replace("\n", " ")}
+    except Exception as exc:  # fail-open: a gate defect must not stop every dispatch
+        out = {"systemMessage": SKIPPED + f"{type(exc).__name__}: {exc}".replace("\n", " ")}
+    if out is not None:
+        print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

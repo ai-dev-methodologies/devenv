@@ -50,7 +50,9 @@ Checks:
            replays must exit 0 with no output on a low-usage transcript, with lean off, and for a type that is
            not a baseline tier or a tier with no worker-rules. The PreToolUse replay (replay-read) also checks,
            with lean off, that a Write of a session transcript under --root and of the review exemption file is
-           denied and that an exempt-record command passes. A replay line proves the script, the interpreter
+           denied and that an exempt-record command passes. The Agent gate replay (replay-agent) turns the
+           gate on under --root with a made-up type that pins opus and xhigh: a call without effort and a cheaper
+           call are denied, the pinned call and a fork pass. A replay line proves the script, the interpreter
            and the registered command line only.
   live     One line per hook: a firing of the current version in the developer mode record
            (events.jsonl), else `SKIP (no live firing recorded)`.
@@ -90,13 +92,15 @@ TIMEOUT = 30
 LEGACY_SCRIPTS = ("handoff_state.py", "check_handoff.py", "run_log.py", "run_report.py")
 CONTEXT_HOOK = "hook_context.py"
 WORKER_HOOK = "hook_subagent_start.py"
-HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py", CONTEXT_HOOK, WORKER_HOOK)
+AGENT_HOOK = "hook_agent.py"
+HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py", CONTEXT_HOOK, WORKER_HOOK,
+                AGENT_HOOK)
 HANDBACK_TOOL = "SubagentHandback"
 READ_TOOLS = ("Read", "Write", "Edit", "Bash")
 # The Bash output shape the harness accepts (measured): these keys with these types, every original key kept.
 BASH_KEYS = {"stdout": str, "stderr": str, "interrupted": bool, "isImage": bool}
 REPLAYS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
-           "replay-prompt", "replay-subagent-start")
+           "replay-prompt", "replay-subagent-start", "replay-agent")
 LIVE = (("live-session-start", "session_start"), ("live-read", "read_deny"), ("live-handback", "handback_deny"),
         ("live-bash", "bash_replace"), ("live-stop", "return_block"))
 PATH_RE = re.compile(r"~/\.claude(?:/[A-Za-z0-9._\-*?<>{}$@+=%~/]*)?")
@@ -790,6 +794,8 @@ def replay_of(event, matcher):
         return "replay-stop"
     if event == "PostToolUse" and matches(matcher, "Bash"):
         return "replay-bash"
+    if event == "PreToolUse" and matches(matcher, "Agent"):
+        return "replay-agent"
     if event == "PreToolUse" and matches(matcher, "Read"):
         return "replay-read"
     if event == "PreToolUse" and matches(matcher, HANDBACK_TOOL):
@@ -1112,10 +1118,40 @@ def replay_subagent_start(ctx, handler, base, matcher):
     return r.cases
 
 
+def replay_agent(ctx, handler, base, matcher):
+    """The Agent gate under --root: on with the tier group of the manifest chosen, a made-up type that pins its
+    model and effort, a call without effort and a cheaper call denied, the pinned call and a fork passed."""
+    uncovered = [t for t in ("Agent", "Task") if not matches(matcher, t)]
+    if uncovered:
+        return [("matcher covers Agent and Task", f"matcher {matcher!r} misses " + ", ".join(uncovered))]
+    r = Replay(ctx, handler, base)
+    _, groups = sibling("baseline_sync").read_manifest(ctx.plugin_root / "baseline")
+    tier = sorted({g for t, g in groups.items() if t.startswith("agents/")})
+    state = r.root / "state"
+    state.mkdir(exist_ok=True)
+    (state / "devenv-baseline.json").write_text(json.dumps({"consent": True, "groups": tier}), encoding="utf-8")
+    agents = r.root / "agents"
+    agents.mkdir(exist_ok=True)
+    (agents / "doctor-replay-agent.md").write_text("---\nname: doctor-replay-agent\ndescription: replay\nmodel: opus\n"
+                                                   "effort: xhigh\n---\nReplay.\n", encoding="utf-8")
+
+    def call(**tool_input):
+        return r.payload("PreToolUse", tool_name="Agent", tool_use_id="toolu_doctor",
+                         tool_input=dict({"description": "d", "prompt": "p"}, **tool_input))
+
+    r.case("deny a call without effort", call(subagent_type="general-purpose", model="opus"), expect_deny)
+    r.case("deny a call below the pinned model and effort",
+           call(subagent_type="doctor-replay-agent", model="haiku", effort="low"), expect_deny)
+    r.case("pass the pinned model and effort", call(subagent_type="doctor-replay-agent", model="opus",
+                                                    effort="xhigh"), expect_silent)
+    r.case("pass a fork", call(subagent_type="fork"), expect_silent)
+    return r.cases
+
+
 REPLAY_FN = {"replay-session-start": replay_session_start, "replay-read": replay_read,
              "replay-handback": replay_handback, "replay-bash": replay_bash, "replay-stop": replay_stop,
              "replay-context": replay_context, "replay-prompt": replay_prompt,
-             "replay-subagent-start": replay_subagent_start}
+             "replay-subagent-start": replay_subagent_start, "replay-agent": replay_agent}
 
 
 def replay_checks(ctx, only=None):

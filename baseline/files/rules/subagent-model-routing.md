@@ -28,4 +28,4 @@ Model names in agent definitions and rules are family aliases (haiku, sonnet, op
    - **Delegate only to types whose definition fixes the effort.** Whether a call's `effort` applies to an unnamed spawn has not been measured; if you passed one, confirm the actual value with the check after the return.
 
 ## Enforcement
-This rule file has no hook of its own. If the delegate-first skill is installed, its hook enforces these fields in sessions that invoke that skill. In any other session, the principles above are a convention the model keeps.
+devenv's Agent gate (`hook_agent.py`, PreToolUse on `Agent`) enforces principle 2 wherever this rule's group is installed, in every session and in subagents: a call without `model` or `effort` is refused (`statusline-setup` and `fork` are exempt), and so is a call whose values differ from those its definition pins. A call the gate cannot judge passes with a one-line warning. The other principles are a convention the model keeps.

@@ -26,7 +26,7 @@ SCOPE = "(proves: script, interpreter, registered command line)"
 LINE = re.compile(r"^DOCTOR (\S+) (PASS|WARN|FAIL|SKIP) (.*)$")
 SUMMARY = re.compile(r"^DOCTOR summary pass=(\d+) warn=(\d+) fail=(\d+) skip=(\d+)$")
 REPLAY_IDS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
-              "replay-prompt", "replay-subagent-start")
+              "replay-prompt", "replay-subagent-start", "replay-agent")
 LIVE_IDS = ("live-session-start", "live-read", "live-handback", "live-bash", "live-stop")
 
 
@@ -557,7 +557,7 @@ class ReplayTests(DoctorCase):
 
     def test_one_replay_line_per_registered_hook(self):
         found = self.replay()
-        self.assertEqual(8, len(doctor.registrations(self.plugin)))
+        self.assertEqual(9, len(doctor.registrations(self.plugin)))
         self.assertEqual(sorted(REPLAY_IDS), sorted(found))
 
     def test_new_hook_replays_name_their_cases(self):
@@ -598,6 +598,17 @@ class ReplayTests(DoctorCase):
         r = self.assertReplay("FAIL", "replay-read")["replay-read"]
         self.assertIn("deny Write of a session transcript with lean off", r.evidence)
         self.assertIn("deny Write of the review exemption file with lean off", r.evidence)
+
+    def test_agent_replay_names_its_cases_and_a_gate_that_denies_nothing_fails(self):
+        found = self.replay("replay-agent")
+        self.assertEqual("PASS", found["replay-agent"].status, found["replay-agent"].evidence)
+        for case in ("deny a call without effort", "deny a call below the pinned model and effort",
+                     "pass the pinned model and effort", "pass a fork"):
+            self.assertIn(case, found["replay-agent"].evidence)
+        mutate(self.plugin / "scripts" / "hook_agent.py", "    if not gate_on(claude):\n        return None\n",
+               "    return None\n")
+        r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
+        self.assertIn("deny a call without effort", r.evidence)
 
     def test_hook_bash_replacing_everything_fails(self):
         mutate(self.plugin / "scripts" / "hook_bash.py", "    if lines <= limits[\"bash_lines\"] and size <= limits[\"bash_bytes\"]:\n        return None\n", "")

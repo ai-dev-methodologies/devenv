@@ -1478,7 +1478,6 @@ CROSS_CRITIC_FILES = ("baseline/files/scripts/" + "co" + "dex_quota.py", "baseli
                       "skills/setup/SKILL.md", "skills/cycle/SKILL.md", "README.md", "README.ko.md", "CHANGELOG.md")
 BUNDLE_FILE_LABELS = {
     **{name: {"co" + "dex"} for name in CROSS_CRITIC_FILES},
-    "baseline/files/rules/subagent-model-routing.md": {"delegate" + "-first"},
 }
 # One credit line per README: the context stop hook names the plugin whose Stop hook its design follows (the
 # line that holds the needle).

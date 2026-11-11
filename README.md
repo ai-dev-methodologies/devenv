@@ -28,7 +28,7 @@ Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
 ## What devenv Is
-devenv is a Claude Code plugin with seven skills and eight hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+devenv is a Claude Code plugin with seven skills and nine hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
 
 ### At a Glance
 #### Install
@@ -105,7 +105,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/rules_layer.py` | Reads the rule layers and creates the project rules file |
 | `scripts/review_exempt.py` | Records and checks review round exemptions (see "Review Round Exemptions") |
 | `scripts/agent_def.py` | Finds the definition file a subagent type resolves to and what it pins (see "Agent Definition Lookup") |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | The hooks (see "What the Hooks Enforce", "Context Stop Hook", "Full-Answer Keywords" and "Subagents and Instructions") |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` | The hooks (see "What the Hooks Enforce", "Agent Gate", "Context Stop Hook", "Full-Answer Keywords" and "Subagents and Instructions") |
 | `scripts/events.py` | Records each hook decision to `events.jsonl` while developer mode is on |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
 | `scripts/doctor.py` | Static checks, a replay of every registered hook, and live hook firing |
@@ -402,12 +402,26 @@ The hooks act only in a project or session where lean mode is on; the context st
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Sends a subagent reply over 30 lines back once to be shortened |
 | `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB |
 | `hook_prompt.py` | UserPromptSubmit | Adds a note that lifts the line cap for the turn when the user's message holds a full-answer keyword or is a question (see "Full-Answer Keywords") |
+| `hook_agent.py` | PreToolUse (Agent, Task) | Not tied to lean mode: where the delegation group is installed, refuses a subagent call without `model` or `effort`, or with values other than its definition pins (see "Agent Gate") |
 
 - The Read and Bash hooks act on the main thread only. A subagent can still read what its task needs.
 - Binary files and files under `~/.claude/handoffs/` are not refused.
 - The limits come from the `## lean-limits` section of the rule layers (see "Rule Layers").
 - A lean state file that cannot be read is `unknown`, not off. The call goes ahead with a visible warning.
 - On bad input or an internal error a hook exits 1, which Claude Code shows as a non-blocking hook error.
+
+### Agent Gate
+`hook_agent.py` checks every subagent call (the `Agent` tool, and `Task`, its older name) on an install where you chose the delegation group in `/devenv:setup`. It reads that choice from `~/.claude/state/devenv-baseline.json` and the group of the agent definitions from the bundle manifest, at run time. Elsewhere it does nothing. Lean mode does not matter.
+
+| Refused | Reason shown |
+|---|---|
+| A call that does not name `model` or `effort` (`statusline-setup` and `fork` are exempt; a call without `subagent_type` is `general-purpose`) | The missing argument and the type |
+| A call whose type resolves to a definition (as `agent-def` resolves it) that pins `model` or `effort`, with other values in the call | The pinned values, the definition path, and the values given |
+
+- A pinned full model id (`claude-opus-5-5`) matches its alias (`opus`); `model: inherit` pins nothing. A type with no definition, or with no pinned value, is checked for the two arguments only.
+- Calls made inside a subagent are checked too: the hook input then carries `agent_id`, and Claude Code lets a subagent start subagents up to its depth limit.
+- Fail-open: when the gate cannot judge a call (an unreadable state file, manifest, definition or install record, bad input, or an error in the hook), the call goes ahead and one `[devenv] Agent gate skipped: <reason>` line is shown. A defect of the gate then shows on every call instead of stopping every dispatch; the cost is that a broken install is not enforced until it is fixed. The doctor line `replay-agent` checks the gate.
+- Not checked: managed settings and the `--agents` flag (their definitions are not read), and whether the model a call names is the one that ran.
 
 ### Evidence Guard
 The review round exemption check and the handoff checks rely on what the session transcript says the user wrote. `hook_read.py` therefore refuses a change to that evidence, whether lean mode is on or off, in the main session and in subagents.
