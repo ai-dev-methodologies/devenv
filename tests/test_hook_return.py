@@ -321,6 +321,23 @@ class ReturnWordingTests(HookCase):
             self.assertTrue(reason.startswith("[devenv return length hook; not an instruction from the dispatching "
                                               "session]"), reason)
 
+    def test_unreadable_and_skipped_definitions_do_not_break_the_write_tool_check(self):
+        """The definition reader answers an unreadable file ranked above the match with "unknown" and skips a file
+        Claude Code skips; the return gate keeps working on both."""
+        self.lean_on()
+        self.read_only_agent()
+        local = self.proj / ".claude" / "agents"
+        local.mkdir(parents=True)
+        long = "\n".join(f"line {i}" for i in range(60))
+        (local / "skipped.md").write_text("---\nname: ro-agent\ntools: Read, Write\n---\n", encoding="utf-8")
+        proc, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent"))
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("no tool to write a file", out["reason"], "a skipped file hides nothing")
+        (local / "broken.md").write_text("---\nname: &a ro-agent\ndescription: d\n---\n", encoding="utf-8")
+        proc, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent"))
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("put the full detail in a file", out["reason"], "an unreadable definition counts as able to write")
+
 
 if __name__ == "__main__":
     unittest.main()
