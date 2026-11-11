@@ -7,6 +7,21 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- Guard judgement fixes from the second cross review. Agent gate: the `fork` and `statusline-setup` exemption covers
+  model and effort only, so their review rounds and order checks still run; a call that passes reserves its review
+  round in `<improve_root>/state/review-running.tsv` under the ledger's lock, and a second call of the same key is
+  refused until that verdict file changes, the round is recorded, or an hour passes; a verdict counts as recorded
+  only under its own key; a plugin manifest that is there but cannot be read is a refusal. Review ledgers: no link
+  below the repository toplevel is followed, the same bytes under another key are that key's round, counts above
+  999999 are refused, and a kept copy is named by a hash of its key. Rules files and the lane check share one fence
+  scanner (a fence closes only with its own character and length), and a bad repeated `## context-guard` value takes
+  the default its warning names. Lane check: a pipe table without its outer pipes is a table, a question dialog's
+  answer and a queued message of the user end a user blocker, a queued task notification starts a turn, a `busy`
+  path under `~/.claude` in another case is still refused, a start marker line that does not parse is reported, the
+  engine's damage notice may sit between the table and its end line, and loose end lines are scanned without
+  backtracking. A lane count file with fields of the wrong kind is damaged. The evidence guard covers the fixed
+  entry script, `~/.claude/state/context-guard/`, `~/.claude/state/agent-gate-off/` and the plugin data folder's
+  `handback/`, and the return gate's once-only marker names its session and agent.
 - Agent definitions are read as YAML for the forms they use (block, quoted, multi-line values, lists, nested
   mappings under other keys); any other form makes the file unreadable, and an unreadable file ranked above the
   match, or any with no match, answers the type with exit 3 instead of "absent". A project or user file whose `name`

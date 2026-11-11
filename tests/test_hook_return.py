@@ -208,7 +208,7 @@ class HandbackGateTests(HookCase):
         # another subagent gets its own single denial
         self.assert_denied(*self.run_hook("handback", self.handback_input(body(31), agent_id="a99")))
 
-    def test_a_marker_the_gate_did_not_write_for_this_session_and_agent_does_not_pass(self):  # codex round 2 ④-2
+    def test_a_marker_the_gate_did_not_write_for_this_session_and_agent_does_not_pass(self):  # cross review round 2 ④-2
         self.lean_on()
         marker = self.data / "handback" / "a0123456789abcdef"
         marker.parent.mkdir(parents=True)

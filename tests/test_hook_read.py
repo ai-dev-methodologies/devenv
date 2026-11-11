@@ -715,7 +715,7 @@ class GuardSettingsTests(HookReadCase):
         self.layer.write_text("## notes\n```\n## context-guard\nblock: 94\n```\n", encoding="utf-8")
         self.assertAllowed(self.write("## notes\n```\n## context-guard\nblock: 50\n```\n"))
 
-    def test_the_guard_reads_fences_as_the_rules_reader_does(self):  # codex round 2 ③-2
+    def test_the_guard_reads_fences_as_the_rules_reader_does(self):  # cross review round 2 ③-2
         """A tilde line does not close a backtick fence: the section after the closed fence is real and guarded."""
         self.layer.write_text("## notes\n", encoding="utf-8")
         self.assertDenied(self.write("## notes\n```\n~~~\n```\n## context-guard\noff: true\n"))
@@ -1104,7 +1104,7 @@ class LinkAliasTests(HookReadCase):
 
 class HookStateGuardTests(HookReadCase):
     """The fixed entry script and the hooks' own state (context stop counts, Agent gate off-notice markers, return
-    gate once-only markers) are written only by the engine (codex round 2 ③-1, ④-1, ④-2)."""
+    gate once-only markers) are written only by the engine (cross review round 2 ③-1, ④-1, ④-2)."""
 
     SESSION = "00000000-0000-4000-8000-0000000000aa"
 

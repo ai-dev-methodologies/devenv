@@ -808,7 +808,7 @@ class LaneCountFileTests(LaneCase):
         self.assertIn("could not read its block count", out["systemMessage"])
 
 
-    def test_a_count_file_with_fields_of_the_wrong_kind_is_damaged_too(self):  # codex round 2 (first ③-9)
+    def test_a_count_file_with_fields_of_the_wrong_kind_is_damaged_too(self):  # cross review round 2 (first ③-9)
         folder = self.root / "lanes" / "stop"
         folder.mkdir(parents=True)
         for state in ({"turn": "u", "count": "3", "last_stop": 1.0}, {"turn": 5, "count": 1, "last_stop": 1.0},
@@ -861,7 +861,7 @@ class SectionReaderTests(unittest.TestCase):
         self.assertEqual(values["block"], 94)
         self.assertEqual(warns, [f"WARNING: context-guard unknown key in {self.path}: speed"])
 
-    def test_a_fence_closes_only_with_its_own_character_and_length(self):  # codex round 2 ③-2
+    def test_a_fence_closes_only_with_its_own_character_and_length(self):  # cross review round 2 ③-2
         for text in ("```markdown\n~~~\n## context-guard\noff: true\n```\n",
                      "````\n```\n## context-guard\noff: true\n````\n",
                      "~~~~\n~~~\n## context-guard\noff: true\n",  # an unclosed fence runs to the end
@@ -871,7 +871,7 @@ class SectionReaderTests(unittest.TestCase):
         self.assertTrue(self.read("```\n~~~\n```\n## context-guard\noff: true\n")[0]["off"])
         self.assertTrue(self.read("```py`\n## context-guard\noff: true\n")[0]["off"])  # backtick info: no fence
 
-    def test_a_bad_repeated_value_falls_back_to_the_default_it_names(self):  # codex round 2 ③-9
+    def test_a_bad_repeated_value_falls_back_to_the_default_it_names(self):  # cross review round 2 ③-9
         values, warns = self.read("## context-guard\noff: true\noff: typo\nblock: 80\nblock: typo\n")
         self.assertEqual((False, 94), (values["off"], values["block"]))
         self.assertTrue(any("using false" in w for w in warns), warns)

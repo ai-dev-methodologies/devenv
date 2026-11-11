@@ -327,7 +327,7 @@ class UserTests(Case):  # AC4
             "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": {"kind": kind},
             "timestamp": iso(ts)}}
 
-    def test_an_answer_in_a_question_dialog_ends_it(self):  # codex round 2 ③-4
+    def test_an_answer_in_a_question_dialog_ends_it(self):  # cross review round 2 ③-4
         self.main_records(self.user_input(self.now - 100), self.assistant(self.now - 60, ask=QUESTION))
         self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
         self.assertEqual("ok", self.verdict("row", at_stop=True))
@@ -335,14 +335,14 @@ class UserTests(Case):  # AC4
         self.assertEqual("invalid", self.verdict("row", at_stop=True))
         self.assertIn("answered", self.reason("row", at_stop=True))
 
-    def test_a_queued_message_of_the_user_ends_it_and_a_queued_notification_does_not(self):  # codex round 2 ③-4
+    def test_a_queued_message_of_the_user_ends_it_and_a_queued_notification_does_not(self):  # cross review round 2 ③-4
         self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
         self.main_records(self.queued(self.now - 30, "<task-notification>x</task-notification>", "task-notification"))
         self.assertEqual("ok", self.verdict("row"))
         self.main_records(self.queued(self.now - 20, "use plan B", "human"))
         self.assertEqual("invalid", self.verdict("row"))
 
-    def test_a_queued_task_notification_starts_a_turn(self):  # codex round 2 ③-6
+    def test_a_queued_task_notification_starts_a_turn(self):  # cross review round 2 ③-6
         self.main_records(self.user_input(self.now - 100), self.assistant(self.now - 90, text="working"))
         before = self.ll.turn_facts(self.transcript, None)["key"]
         self.main_records(self.queued(self.now - 50, "<task-notification>done</task-notification>",
@@ -710,13 +710,13 @@ class FooterTests(Case):  # AC15 (the check the stop hook calls), H3 (rows, wide
         self.assertIsNone(self.ll.footer_problem(line, "abcdef012345", self.settings["footers"]))
         self.assertIsNotNone(self.ll.footer_problem(line, "abcdef012345", self.settings["footers"], ["남은 시간"]))
 
-    def test_the_engine_damage_notice_between_table_and_end_line_is_part_of_the_output(self):  # codex round 2 ③-7
+    def test_the_engine_damage_notice_between_table_and_end_line_is_part_of_the_output(self):  # cross review round 2 ③-7
         temps = self.settings["footers"]
         foot = "remaining 5 min · done by 10:20 · rows 2 · ledger abcdef012345"
         notice = "lane check: 1 damaged ledger line(s) in /x/ledger.jsonl skipped (line 3)\n"
         self.assertIsNone(self.ll.footer_problem(self.TABLE + notice + foot, "abcdef012345", temps))
 
-    def test_a_loose_end_line_template_with_many_words_is_judged_quickly(self):  # codex round 2 (first ③-14)
+    def test_a_loose_end_line_template_with_many_words_is_judged_quickly(self):  # cross review round 2 (first ③-14)
         code = ("import importlib.util, sys\n"
                 f"s = importlib.util.spec_from_file_location('ll', {str(ROOT / 'scripts' / 'lane_ledger.py')!r})\n"
                 "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
@@ -744,7 +744,7 @@ class BusyPathTests(Case):  # H3 3
                 self.assertIn("~/.claude", self.reason(path.name))
 
 
-    def test_the_claude_folder_in_another_case_is_still_the_claude_folder(self):  # codex round 2 ③-5
+    def test_the_claude_folder_in_another_case_is_still_the_claude_folder(self):  # cross review round 2 ③-5
         log = self.home / ".claude" / "runner.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("x", encoding="utf-8")
@@ -791,13 +791,13 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
             with self.subTest(last[:20]):
                 self.assertFalse(self.stop(last=last)["active"])
 
-    def test_a_fence_of_another_length_does_not_hide_the_table_after_it(self):  # codex round 2 ③-2
+    def test_a_fence_of_another_length_does_not_hide_the_table_after_it(self):  # cross review round 2 ③-2
         for opening in ("````markdown\n```\n````\n", "~~~\n```\n~~~\n", "```\n~~~\n```\n"):
             with self.subTest(opening=opening):
                 self.assertEqual(1, len(self.stop(last=opening + self.HAND)["block"]))
         self.assertFalse(self.stop(last="````\n```\n" + self.HAND + "````\n")["active"])
 
-    def test_a_table_without_the_outer_pipes_is_a_table(self):  # codex round 2 ③-3
+    def test_a_table_without_the_outer_pipes_is_a_table(self):  # cross review round 2 ③-3
         for hand in ("state | blocker\n--- | ---\nwaiting | none\n",
                      "# | lane | state | blocker |\n---|---|---|---|\n1 | docs | waiting | later |\n",
                      "| state | blocker\n| :-- | --:\n| waiting | none\n"):
@@ -827,7 +827,7 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.lane("a3333333333333333", name="x")
         self.assertTrue(self.stop(background_tasks=[{"id": "a3333333333333333", "status": "running"}])["active"])
 
-    def test_a_start_marker_line_that_does_not_parse_is_reported(self):  # codex round 2 ③-8
+    def test_a_start_marker_line_that_does_not_parse_is_reported(self):  # cross review round 2 ③-8
         marker = self.ll.marker_file(self.root, SID)
         marker.parent.mkdir(parents=True, exist_ok=True)
         for text in ("{broken\n", '{"agent_id": 5, "ts": 1}\n', '["a1", 1]\n'):
