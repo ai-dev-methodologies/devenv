@@ -684,8 +684,8 @@ A spawn gate needs to know whether a subagent type has a definition and which mo
 A review target runs at most the rounds `review-rounds` sets. When the user approves one more round, that approval is kept as a row a gate can check, and the gate exempts that one round only when the row matches exactly. `/devenv:cycle` asks the question and writes the row (see its "Review rounds past the cap" section).
 
 ```
-<python> ~/.claude/scripts/devenv_engine.py exempt-record <dir> --key <key> --round <N> --quote "<the user's answer>" --session <session id> [--verify-transcript]
-<python> ~/.claude/scripts/devenv_engine.py exempt-check <dir> --key <key> --round <N> [--verify-transcript]
+<python> ~/.claude/scripts/devenv_engine.py exempt-record <dir> --key <key> --round <N> --quote "<the user's answer>" --session <session id> [--verify-transcript] [--require-key-in-question]
+<python> ~/.claude/scripts/devenv_engine.py exempt-check <dir> --key <key> --round <N> [--verify-transcript] [--require-key-in-question]
 ```
 
 - The file is `<improve_root>/state/review-exemptions.tsv`. `improve_root` comes from `paths` in strict mode, read from the main worktree, so a linked worktree reads and writes the same file.
@@ -699,6 +699,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 - `exempt-record` refuses a second row for the same key and round, an empty answer, and an answer over 1000 characters.
 - `exempt-check` exempts the round only when exactly one row has that key and that round. A row for another round or another key exempts nothing. Any line that does not parse makes the whole file an error, and so do two rows for the asked key and round.
 - `--verify-transcript` looks for the answer among the user's own messages in the session transcript (`~/.claude/projects/*/<session id>.jsonl`): a typed or queued message, or an answer to a question dialog. Runs of whitespace count as one space. The model's own text does not count. `exempt-record` writes nothing unless the answer is found; `exempt-check` reads the row's session. Whether a gate requires it is the caller's choice.
+- `--require-key-in-question` reads the transcript by itself and accepts only an answer in a question dialog whose question text holds the key. A typed message no longer counts. In the transcript a dialog answer carries `toolUseResult.answers` as `{question text: answer}`.
 - `--home <dir>` replaces the home folder of the user layer and the transcripts, for tests.
 
 | Exit | `exempt-record` | `exempt-check` |
@@ -708,7 +709,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 | 2 | Usage error: a missing or unknown argument, a bad key, round, answer or session id, a missing folder | The same |
 | 3 | Configuration error: the paths do not resolve, or the folder is not in git | The same |
 | 5 | The file cannot be read or holds a line that does not parse | The same, or two or more rows for this key and round |
-| 6 | `--verify-transcript`: the answer is not among the user's messages; nothing written | The same, for the row's answer |
+| 6 | `--verify-transcript`: the answer is not among the user's messages (with `--require-key-in-question`: not in a dialog answer whose question names the key); nothing written | The same, for the row's answer |
 | 7 | `--verify-transcript`: could not check: no transcript, unreadable, too large, or no user record in it; nothing written | The same |
 
 Every exit but 0 prints one `review_exempt: <reason>` line on stderr. Exit 4 is not used, because the entry script uses it for "engine not found".

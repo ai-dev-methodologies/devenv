@@ -236,5 +236,44 @@ class TranscriptTests(ExemptCase):
         self.assertIn("could not check", proc.stderr)
 
 
+class KeyInQuestionTests(ExemptCase):
+    """--require-key-in-question: the answer must be a dialog answer whose question names the key. The record shape
+    is the one a real transcript holds for a question dialog answer (toolUseResult.questions and .answers, the
+    question text as the answers key, no origin field)."""
+
+    def dialog(self, question, answer):
+        return {"type": "user", "sourceToolAssistantUUID": "a1",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                                         "content": f'The user answered: "{question}"="{answer}".'}]},
+                "toolUseResult": {"questions": [{"question": question, "header": "Rounds", "multiSelect": False,
+                                                 "options": [{"label": answer, "description": ""}]}],
+                                  "answers": {question: answer}, "annotations": {}}}
+
+    def human(self, text):
+        return {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
+
+    def test_answer_to_a_question_that_names_the_key(self):
+        self.transcript(self.human("hi"), self.dialog("Review target k1-review has used its 3 rounds. Run round 4?",
+                                                      "Yes, run round 4 once"))
+        proc = self.record("k1-review", "4", "Yes, run round 4 once", SESSION, "--require-key-in-question")
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(OK, self.check("k1-review", "4", "--require-key-in-question").returncode)
+
+    def test_question_without_the_key_or_a_typed_answer_is_not_enough(self):
+        self.transcript(self.human("Yes, run round 4 once"),
+                        self.dialog("Run one more round?", "Yes, run round 4 once"))
+        proc = self.record("k1-review", "4", "Yes, run round 4 once", SESSION, "--require-key-in-question")
+        self.assertEqual(NOT_FOUND, proc.returncode)
+        self.assertIn("names k1-review", proc.stderr)
+        self.assertFalse(self.ledger.exists())
+        self.assertEqual(OK, self.record("k1-review", "4", "Yes, run round 4 once", SESSION,
+                                         "--verify-transcript").returncode, "without the flag a typed answer counts")
+        self.assertEqual(NOT_FOUND, self.check("k1-review", "4", "--require-key-in-question").returncode)
+
+    def test_the_flag_reads_the_transcript_by_itself(self):
+        proc = self.record("k1-review", "4", QUOTE, SESSION, "--require-key-in-question")
+        self.assertEqual(UNREADABLE, proc.returncode)
+
+
 if __name__ == "__main__":
     unittest.main()

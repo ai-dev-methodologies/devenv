@@ -748,8 +748,8 @@ doctor 줄 두 개가 결과를 검사한다.
 검토 대상 하나는 `review-rounds`가 정한 회차까지만 돈다. 사용자가 한 회차를 더 허용하면 그 승인을 게이트가 읽는 기록 한 행으로 남긴다. 게이트는 그 행이 정확히 맞을 때만 그 한 회차를 면제한다. 질문과 기록은 `/devenv:cycle`의 「Review rounds past the cap」 절이 한다.
 
 ```
-<python> ~/.claude/scripts/devenv_engine.py exempt-record <dir> --key <key> --round <N> --quote "<사용자 답>" --session <session id> [--verify-transcript]
-<python> ~/.claude/scripts/devenv_engine.py exempt-check <dir> --key <key> --round <N> [--verify-transcript]
+<python> ~/.claude/scripts/devenv_engine.py exempt-record <dir> --key <key> --round <N> --quote "<사용자 답>" --session <session id> [--verify-transcript] [--require-key-in-question]
+<python> ~/.claude/scripts/devenv_engine.py exempt-check <dir> --key <key> --round <N> [--verify-transcript] [--require-key-in-question]
 ```
 
 - 파일은 `<improve_root>/state/review-exemptions.tsv`다.
@@ -779,6 +779,8 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
   - 연속 공백은 공백 하나로 본다.
   - `exempt-record`는 답을 찾을 때만 쓴다. `exempt-check`는 그 행의 세션을 읽는다.
   - 게이트에서 필수로 할지는 호출자가 정한다.
+- `--require-key-in-question`은 스스로 전사를 읽는다. 질문 글에 key가 든 질문 창의 답만 받고, 입력한 메시지는 세지 않는다.
+  - 전사에서 질문 창 답은 `toolUseResult.answers`에 `{질문 글: 답}`으로 남는다.
 - `--home <dir>`는 사용자 층과 전사를 찾을 홈 폴더를 바꾼다. 시험용이다.
 
 | 종료 코드 | `exempt-record` | `exempt-check` |
@@ -788,7 +790,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 | 2 | 사용법 오류: 인자 누락·모르는 인자, 잘못된 key·round·답·session id, 없는 폴더 | 같다 |
 | 3 | 설정 오류: 경로를 해석하지 못하거나 git 밖이다 | 같다 |
 | 5 | 파일을 읽지 못하거나 읽지 못하는 줄이 있다 | 같다. 이 key·round의 행이 2개 이상일 때도 5다 |
-| 6 | `--verify-transcript`: 사용자 메시지에 답이 없다. 아무것도 쓰지 않는다 | 같다. 그 행의 답을 찾는다 |
+| 6 | `--verify-transcript`: 사용자 메시지에 답이 없다. `--require-key-in-question`이면 key를 담은 질문의 답이 아니다. 아무것도 쓰지 않는다 | 같다. 그 행의 답을 찾는다 |
 | 7 | `--verify-transcript`: 확인하지 못했다. 전사가 없거나 읽지 못하거나 너무 크거나 사용자 기록이 없다. 아무것도 쓰지 않는다 | 같다 |
 
 0이 아니면 stderr에 `review_exempt: <사유>` 1줄을 낸다. 4는 쓰지 않는다. 고정 진입 스크립트가 「엔진을 찾지 못함」에 쓰기 때문이다.

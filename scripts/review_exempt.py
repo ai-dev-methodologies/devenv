@@ -2,8 +2,8 @@
 """Review round exemptions: the user's approval of one review round past `review-rounds`, as a row a gate can check.
 
   review_exempt.py record <dir> --key K --round N --quote "<the user's answer>" --session <id>
-                          [--verify-transcript] [--home DIR]
-  review_exempt.py check  <dir> --key K --round N [--verify-transcript] [--home DIR]
+                          [--verify-transcript] [--require-key-in-question] [--home DIR]
+  review_exempt.py check  <dir> --key K --round N [--verify-transcript] [--require-key-in-question] [--home DIR]
 
 The ledger is `<improve_root>/state/review-exemptions.tsv`, with improve_root from `rules_layer.py paths` in
 strict mode and from the main worktree, so a linked worktree reads and writes the same file. One row per
@@ -22,6 +22,9 @@ more rows for the asked key and round.
 (~/.claude/projects/*/<session>.jsonl, found as check_handoff.py finds it): a typed message, a queued message, or
 an answer to a question dialog. Whitespace runs count as one space. The model's own text and meta records do not
 count. With `record`, nothing is written unless the quote is found; with `check`, the row's session is read.
+`--require-key-in-question` (it reads the transcript by itself) narrows that to an answer in a question dialog
+whose question text holds the key: in the transcript the answer record carries toolUseResult.answers as
+{question text: answer}.
 
 Exit codes (one `review_exempt: <reason>` line on stderr for every code but 0):
   0  record: written · check: exactly one row exempts this round (and its quote was found when asked)
@@ -29,7 +32,8 @@ Exit codes (one `review_exempt: <reason>` line on stderr for every code but 0):
   2  usage: a missing or unknown argument, a bad key, round, quote or session id, a folder that does not exist
   3  configuration: the paths do not resolve (rules_layer.py paths --strict --main-worktree), or not in git
   5  ledger file: unreadable, a line that does not parse, or (check) two or more rows for this key and round
-  6  --verify-transcript: the quote is not among the user's messages of that session
+  6  --verify-transcript: the quote is not among the user's messages of that session (with
+     --require-key-in-question: not in a dialog answer whose question names the key)
   7  --verify-transcript: could not check: no transcript, unreadable, too large, or no user record in it
 Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
 """
@@ -84,6 +88,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
             p.add_argument("--quote", required=True)
             p.add_argument("--session", required=True)
         p.add_argument("--verify-transcript", action="store_true")
+        p.add_argument("--require-key-in-question", action="store_true")
         p.add_argument("--home", default=None)
     args = parser.parse_args(argv)
     if args.command is None:
@@ -153,8 +158,22 @@ def find_transcript(ch, session: str, home: Path | None) -> Path | None:
     return max(found, key=lambda p: p.stat().st_mtime if p.exists() else 0.0, default=None)
 
 
-def quote_in_transcript(quote: str, session: str, home: Path | None) -> None:
-    """Returns when the quote is among the user's messages of the session. Raises Stop(NOT_FOUND | UNREADABLE)."""
+def dialog_answers(rec: dict) -> list:
+    """[(question text, answer text)] of a question dialog answer record."""
+    result = rec.get("toolUseResult")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    pairs = []
+    for question, value in (answers.items() if isinstance(answers, dict) else ()):
+        if isinstance(value, list):
+            value = ", ".join(v for v in value if isinstance(v, str))
+        if isinstance(question, str) and isinstance(value, str):
+            pairs.append((question, value))
+    return pairs
+
+
+def quote_in_transcript(quote: str, session: str, home: Path | None, key: str | None = None) -> None:
+    """Returns when the quote is among the user's messages of the session; with `key`, only an answer to a question
+    dialog whose question text holds the key counts. Raises Stop(NOT_FOUND | UNREADABLE)."""
     ch = load_sibling("check_handoff")
     path = find_transcript(ch, session, home)
     if path is None:
@@ -174,19 +193,28 @@ def quote_in_transcript(quote: str, session: str, home: Path | None) -> None:
                     continue
                 if not isinstance(rec, dict):
                     continue
-                user_records = user_records or (rec.get("type") == "user" and isinstance(rec.get("origin"), dict))
-                if ch.classify_record(rec) == "message" and wanted in ch.normalize(ch.record_text(rec)):
+                pairs = dialog_answers(rec)
+                user_records = user_records or (rec.get("type") == "user" and (isinstance(rec.get("origin"), dict)
+                                                                                  or bool(pairs)))
+                if ch.classify_record(rec) != "message":
+                    continue
+                if key is None and wanted in ch.normalize(ch.record_text(rec)):
+                    return
+                if key is not None and any(key in q and wanted in ch.normalize(a) for q, a in pairs):
                     return
     except OSError as exc:
         raise Stop(UNREADABLE, f"could not check the transcript: unreadable: {path} ({type(exc).__name__})")
     if not user_records:
         raise Stop(UNREADABLE, f"could not check the transcript: no user record in {path}")
+    if key is not None:
+        raise Stop(NOT_FOUND, f"quote not found in a question dialog answer whose question names {key} "
+                              f"(session {session})")
     raise Stop(NOT_FOUND, f"quote not found among the user's messages of session {session}")
 
 
 def record(args, path: Path, home: Path | None) -> str:
-    if args.verify_transcript:
-        quote_in_transcript(args.quote, args.session, home)
+    if args.verify_transcript or args.require_key_in_question:
+        quote_in_transcript(args.quote, args.session, home, args.key if args.require_key_in_question else None)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8", newline="\n") as fh:
         try:
@@ -210,8 +238,8 @@ def check(args, path: Path, home: Path | None) -> str:
     if len(rows) > 1:
         raise Stop(FILE_ERROR, f"{len(rows)} rows for {args.key} round {args.round} in {path}; one row exempts "
                                f"one round, so none is used")
-    if args.verify_transcript:
-        quote_in_transcript(rows[0][2], rows[0][3], home)
+    if args.verify_transcript or args.require_key_in_question:
+        quote_in_transcript(rows[0][2], rows[0][3], home, args.key if args.require_key_in_question else None)
     return f"exempt: {args.key} round {args.round} (session {rows[0][3]}, {rows[0][4]})"
 
 

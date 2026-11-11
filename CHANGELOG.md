@@ -42,6 +42,7 @@ same value that every run writes to the run log as `version`.
   `check` exempts the round only when exactly one row has that key and round. `--verify-transcript` looks for the
   answer among the user's messages in the session transcript. Exit codes 0, 1, 2, 3, 5, 6 and 7. The fixed entry
   script runs them as `exempt-record` and `exempt-check`, and `/devenv:cycle` asks the user before writing a row.
+  `--require-key-in-question` accepts only an answer in a question dialog whose question text names the key.
 - The seven tier agent definitions of the baseline set `omitClaudeMd: true`, so those subagents load no CLAUDE.md
   and no user rules files, and carry a `## Worker rules` section with the rules their role needs. The routing
   and main-session-scope rules say that an order states every project fact the task needs.
