@@ -4,48 +4,17 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are dates (`YYYY.MM.DD-N`), the
 same value that every run writes to the run log as `version`.
 
-## Next: the version after the pending release
-
-These entries ship in the version after the one under `Unreleased`; that version's entries are unchanged.
-
-### Added
-- Lane ledger `scripts/lane_ledger.py`, run as `~/.claude/scripts/devenv_engine.py lanes add|defer|done|drop|baseline|table|check`
-  (the fixed entry script's closed list gains `lanes`). A waiting row names one or more blockers (`lane`, `files`,
-  `user`, `busy`, `declared`, `none`) whose evidence the engine checks; `add` and `defer` write only when one holds,
-  and a name with `→`, `->` or `=>` is refused. Running and returned lanes come from the session folder, one table
-  row per agent id. The ledger is `~/.claude/state/lanes/<project folder>-<hash>.jsonl`, shared by the worktrees of
-  a repository; each line carries its session.
-- `table` prints the remaining-work table with the end line `remaining N min · done by HH:MM · ledger <hash>`; the
-  hash covers this session's ledger lines.
-- The Stop hook `hook_context.py` runs a lane check after the context check: it blocks the end of a turn while a
-  waiting row has no holding blocker, a background lane returned after its last `lanes done`, or the turn's latest
-  table end line lacks the current hash. At most three blocks per turn, counted from the transcript's last turn start;
-  the fourth stop passes with `lane check blocked 3 times this turn; unresolved: <names>`. The context block always
-  comes first, and a context notice and a lane block go out as one answer.
-- The SubagentStart hook leaves one marker line per started subagent under `~/.claude/state/lanes/started/`; a lane
-  whose meta file does not appear within two minutes is reported as `lane check could not judge` and never blocks.
-- The evidence guard refuses changes to `~/.claude/state/lanes/` and to subagent meta files (`agent-<id>.meta.json`),
-  lane ledger changes from a subagent (a call with `agent_id`), and changes to the user layer's `## lane-ledger`
-  section.
-- `/devenv:doctor`: the `lane-ledger` line, lane cases in `replay-context` (a holding row passes, a row without a
-  blocker and a hand-written table end line block) and in `replay-read` (ledger writes refused, the `lanes`
-  command passes, a subagent change refused).
+## Unreleased
 
 ### Changed
 - `## lane-ledger` holds values the engine reads (`declared-minutes`, `declared-renewals`, `busy-minutes`,
   `stale-minutes`, `max-running`, `shared-files`, `footer`, `label-<column>`, `off`). The project layer only makes
   them stricter; `off: true` is read from the user layer only.
-- `rules/parallel-first-main-role.md`: waiting rows go into the ledger with `lanes add`, the table is the
-  `lanes table` output, and the rule names what the Stop hook enforces and what it does not check.
-
-## Unreleased
-
-### Changed
-- `rules/parallel-first-main-role.md`: one row of the remaining-work table is one dispatch; when the lane ledger has a
-  table command, the table is its output; a waiting row names its blocker with one of five kinds of evidence (the
-  running lane, the files shared with it, the user question, the concurrency cap, or an outside reason stated in a
-  sentence); the main session being busy is not a blocker. No hook or checker enforces these yet. The `lane-ledger`
-  point names the table command.
+- `rules/parallel-first-main-role.md`: one row of the remaining-work table is one dispatch; waiting rows go into the
+  lane ledger with `lanes add` and the table is the `lanes table` output; a waiting row names its blocker with one of
+  five kinds of evidence (the running lane, the files shared with it, the user question, the concurrency cap, or an
+  outside reason stated in a sentence); the main session being busy is not a blocker. The rule names what the Stop
+  hook enforces and what it does not check.
 - The review and adjudication tier definitions: when the order names a verdict or report file, the whole verdict
   (line 1, line 2, the verdict line for the judge, every finding with its evidence, then every section the order
   asks for) goes into that file with Bash, and the return holds only those first lines and the path.
@@ -71,6 +40,35 @@ These entries ship in the version after the one under `Unreleased`; that version
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- Lane ledger `scripts/lane_ledger.py`, run as `~/.claude/scripts/devenv_engine.py lanes add|defer|done|drop|baseline|table|check`
+  (the fixed entry script's closed list gains `lanes`). A waiting row names one or more blockers (`lane`, `files`,
+  `user`, `busy`, `declared`, `capacity`, `none`) whose evidence the engine checks; `add` and `defer` write only when one holds,
+  and a name with `→`, `->` or `=>` is refused. Running and returned lanes come from the session folder, one table
+  row per agent id. The ledger is `~/.claude/state/lanes/<project folder>-<hash>.jsonl`, shared by the worktrees of
+  a repository; each line carries its session.
+- `table` prints the remaining-work table with the end line `remaining N min · done by HH:MM · ledger <hash>`; the
+  hash covers this session's ledger lines.
+- The Stop hook `hook_context.py` runs a lane check after the context check: it blocks the end of a turn while a
+  waiting row has no holding blocker, a background lane returned after its last `lanes done`, or the turn's latest
+  table end line lacks the current hash. At most three blocks per turn, counted from the transcript's last turn start;
+  the fourth stop passes with `lane check blocked 3 times this turn; unresolved: <names>`. The context block always
+  comes first, and a context notice and a lane block go out as one answer.
+- The SubagentStart hook leaves one marker line per started subagent under `~/.claude/state/lanes/started/`; a lane
+  whose meta file does not appear within two minutes is reported as `lane check could not judge` and never blocks.
+- The evidence guard refuses changes to `~/.claude/state/lanes/` and to subagent meta files (`agent-<id>.meta.json`),
+  lane ledger changes from a subagent (a call with `agent_id`), and changes to the user layer's `## lane-ledger`
+  section.
+- `/devenv:doctor`: the `lane-ledger` line, lane cases in `replay-context` (a holding row passes, a row without a
+  blocker and a hand-written table end line block) and in `replay-read` (ledger writes refused, the `lanes`
+  command passes, a subagent change refused).
+- `capacity` blocker: it holds while the running background lanes reach `max-running` (default 10). At a stop
+  they are the stop input's `background_tasks` entries with status running; `add`, `table` and `check` have no
+  stop input and count the session folder's running lanes. The project layer can only raise `max-running`.
+- `## project-off` in the user layer: `<main worktree absolute path>: agent-gate, lane-check` turns the Agent gate
+  or the Stop hook's lane check off for that repository (its linked worktrees and subfolders included). Read from
+  the user layer only; a project file's section is not applied. The evidence guard refuses changes to it, the
+  session start names the devices that are off, and the doctor line `project-off` lists the repositories (WARN for
+  the current one). The evidence guard itself can never be listed.
 - Agent gate `scripts/hook_agent.py` (PreToolUse on Agent and Task), active where the delegation group of the
   baseline is installed: a subagent call without `model` or `effort` is refused (statusline-setup and fork are
   exempt), and so is one whose values differ from what its definition pins (resolved as `agent-def` does). A call

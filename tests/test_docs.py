@@ -1628,12 +1628,14 @@ class LaneLedgerDocTests(unittest.TestCase):
         self.assertIn("and `lanes` (`lane_ledger.py`, see \"Lane Ledger\")", read(README))
         self.assertIn("  - `lanes`: `lane_ledger.py`(「레인 장부」 참고)", read(README_KO))
 
-    def test_changelog_keeps_the_lane_ledger_out_of_the_pending_release(self):
+    def test_changelog_ships_the_lane_ledger_with_the_pending_release(self):
         text = read(CHANGELOG)
-        nxt, rest = text.split("\n## Unreleased\n", 1)
-        self.assertIn("## Next: the version after the pending release", nxt)
-        self.assertIn("scripts/lane_ledger.py", nxt)
-        self.assertNotIn("lane_ledger.py", rest.split("\n## [", 1)[0], "the pending release's entries stay as they are")
+        self.assertNotIn("## Next", text)
+        pending = text.split("\n## Unreleased\n", 1)[1].split("\n## [", 1)[0]
+        for needle in ("scripts/lane_ledger.py", "`capacity` blocker", "`## project-off` in the user layer",
+                       "waiting rows go into the\n  lane ledger with `lanes add`"):
+            self.assertIn(needle, pending)
+        self.assertNotIn("No hook or checker enforces these yet", pending)
 
 
 class ProjectOffDocTests(unittest.TestCase):
