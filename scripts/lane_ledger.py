@@ -187,11 +187,12 @@ def read_events(path) -> list[tuple[dict, bytes]]:
 
 
 def ledger_hash(events, sid: str) -> str:
-    """12 hex characters over this session's event lines only, so other sessions and returning lanes never move it."""
-    h = hashlib.sha256()
-    for ev, raw in events:
-        if ev["session"] == sid:
-            h.update(raw + b"\n")
+    """12 hex characters over the session id, the number of this session's events and their lines: other sessions and
+    returning lanes never move it, and an empty ledger gives each session its own value, never one fixed string."""
+    mine = [raw for ev, raw in events if ev["session"] == sid]
+    h = hashlib.sha256(f"{sid}\n{len(mine)}\n".encode("utf-8"))
+    for raw in mine:
+        h.update(raw + b"\n")
     return h.hexdigest()[:12]
 
 
@@ -654,6 +655,9 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
             return INVALID, f"declared: expired at {clock(until)} ({s['declared-minutes']} min)", None
         return OK, "", until
     if kind == "busy":
+        claude = os.path.realpath(str(ctx.home / ".claude"))
+        if ev and inside(claude, os.path.realpath(ev)):
+            return INVALID, f"busy: files under ~/.claude are session records, not a runner log ({ev})", None
         changed = mtime(ev) if ev else None
         if changed is None or not Path(ev).is_file():
             return INVALID, f"busy: no such log file {ev!r}", None
@@ -761,45 +765,79 @@ def evaluate(ctx) -> dict:
 
 
 # --- the table's end line ----------------------------------------------------------------------------------
+GAP = r"[\W_]*(?:\w{1,4}[\W_]+)?"  # separators, and at most one short word, between two words of an end line
+
+
 def footer_pattern(template: str):
-    parts = re.split(r"(\{N\}|\{HH:MM\})", template)
-    return re.compile("".join(r"\d+" if p == "{N}" else r"\d{1,2}:\d{2}" if p == "{HH:MM}" else re.escape(p)
-                              for p in parts))
+    """A template as a loose pattern: its words in order, each allowed a suffix (min, mins), with any separators and
+    at most one short word between them, `{N}` as a number (`~30` too), `{HH:MM}` as a time, case ignored. So an end
+    line written by hand with small changes is still an end line."""
+    parts = re.findall(r"\{N\}|\{HH:MM\}|\w+", template)
+    rx = [r"~?\s*\d+" if p == "{N}" else r"\d{1,2}:\d{2}" if p == "{HH:MM}" else re.escape(p) + r"\w*" for p in parts]
+    return re.compile(GAP.join(rx), re.IGNORECASE)
 
 
-def footer_lines(text, templates) -> list[str]:
-    """The table end lines of `text` (lines a footer template matches, outside code fences)."""
+def end_lines(text, templates, hand=()) -> tuple[list[str], list[int]]:
+    """(the lines of `text`, the indexes of its table end lines): lines a footer template matches or that hold a
+    `hand-footer` phrase, outside code fences."""
     if not isinstance(text, str) or not text:
-        return []
+        return [], []
     patterns = [footer_pattern(t) for t in templates]
-    found, fenced = [], False
-    for line in text.splitlines():
+    lines, found, fenced = text.splitlines(), [], False
+    for i, line in enumerate(lines):
         if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
-        elif not fenced and any(p.search(line) for p in patterns):
-            found.append(line)
-    return found
+        elif not fenced and (any(p.search(line) for p in patterns) or any(h in line for h in hand)):
+            found.append(i)
+    return lines, found
 
 
-def footer_problem(text, current: str, templates) -> str | None:
-    """None, or why the table end line in `text` (outside code fences) is not the ledger's current output."""
-    if not isinstance(text, str) or not text:
+def footer_lines(text, templates, hand=()) -> list[str]:
+    lines, found = end_lines(text, templates, hand)
+    return [lines[i] for i in found]
+
+
+SEPARATOR = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+")
+
+
+def rows_above(lines, i) -> int:
+    """Rows of the table right above line `i` (header and separator not counted). Blank lines and the table's own
+    notice lines may sit between; any other line means no table."""
+    j = i - 1
+    while j >= 0 and not lines[j].lstrip().startswith("|"):
+        text = lines[j].strip()
+        if text and not text.startswith(("lane check could not judge", "other sessions:")):
+            return 0
+        j -= 1
+    k = j
+    while k >= 0 and lines[k].lstrip().startswith("|"):
+        k -= 1
+    block = [ln.strip() for ln in lines[k + 1:j + 1]]
+    has_header = len(block) >= 2 and SEPARATOR.fullmatch(block[1]) is not None
+    return len(block) - 2 if has_header else len(block)
+
+
+def footer_problem(text, current: str, templates, hand=(), command="devenv_engine.py lanes") -> str | None:
+    """None, or why the latest table end line in `text` (outside code fences) is not the ledger's current output: no
+    or another `ledger <hash>`, no `rows N`, or a table above it with another number of rows."""
+    lines, found = end_lines(text, templates, hand)
+    if not found:
         return None
-    patterns = [footer_pattern(t) for t in templates]
-    fenced = False
-    for line in text.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-            continue
-        if fenced or not any(p.search(line) for p in patterns):
-            continue
-        m = re.search(r"\bledger ([0-9a-f]{12})\b", line)
-        if not m:
-            return ("the remaining-work table end line has no `ledger <hash>`: paste the `devenv_engine.py lanes "
-                    "table` output instead of a hand-written table")
-        if m.group(1) != current:
-            return (f"the table end line's ledger {m.group(1)} is not the current {current}: run "
-                    f"`devenv_engine.py lanes table` again and paste it")
+    i = found[-1]
+    line = lines[i]
+    m = re.search(r"\bledger ([0-9a-f]{12})\b", line)
+    if not m:
+        return (f"the remaining-work table end line has no `ledger <hash>`: paste the `{command} table` output "
+                f"instead of a hand-written table")
+    if m.group(1) != current:
+        return f"the table end line's ledger {m.group(1)} is not the current {current}: run `{command} table` again and paste it"
+    r = re.search(r"\brows (\d+)\b", line)
+    seen = rows_above(lines, i)
+    if not r:
+        return f"the table end line has no `rows N`: paste the `{command} table` output unchanged"
+    if seen != int(r.group(1)):
+        return (f"the table above the end line has {seen} rows and the end line says {r.group(1)}: paste the "
+                f"`{command} table` output unchanged (a row added by hand is not in the ledger)")
     return None
 
 
@@ -845,7 +883,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
             if not (isinstance(meta, dict) and meta.get("parentAgentId")):
                 lane_meta = True
                 break
-    footer_seen = footer_problem(last, "", settings["footers"]) is not None
+    footer_seen = bool(end_lines(last, settings["footers"], settings.get("hand-footers", ()))[1])
     if not (read_markers(root, sid) or lane_meta or mine or footer_seen):
         return out
     ctx = Context(sid, cwd=cwd, root=root, home=home, settings=settings, now=now, session_dir=session_dir,
@@ -857,8 +895,9 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     block += [f"returned lane {lane_label(l)}: not handled (`devenv_engine.py lanes done {lane_label(l)}` after "
               f"handling it)" for l in found["unhandled"]]
     unresolved = [name for name, _ in found["invalid"]] + [lane_label(l) for l in found["unhandled"]]
-    ends = [line for text in ctx.turn["texts"] for line in footer_lines(text, settings["footers"])]
-    problem = footer_problem(ends[-1], current, settings["footers"]) if ends else None  # the latest table counts
+    hand = settings.get("hand-footers", ())
+    with_ends = [text for text in ctx.turn["texts"] if end_lines(text, settings["footers"], hand)[1]]
+    problem = footer_problem(with_ends[-1], current, settings["footers"], hand) if with_ends else None  # the latest
     if problem:
         block.append(problem)
         unresolved.append("table end line")
@@ -938,7 +977,7 @@ def render_table(ctx) -> str:
         lines.append(f"other sessions: {others} open rows")
     minutes = math.ceil(max(remaining) / 60)
     foot = ctx.settings["footer"].replace("{N}", str(minutes)).replace("{HH:MM}", clock(ctx.now + minutes * 60))
-    lines.append(f"{foot} · ledger {ledger_hash(ctx.events, ctx.sid)}")
+    lines.append(f"{foot} · rows {n} · ledger {ledger_hash(ctx.events, ctx.sid)}")
     return "\n".join(lines)
 
 

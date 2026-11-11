@@ -549,7 +549,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 | `lane` | A lane or a waiting row, and optionally `--needs <path>` | The lane runs and is not stale, or the waiting row's own blockers hold (at most 10 steps, no cycle, not the row itself). With `--needs`, the path must be in the lane's first prompt |
 | `files` | A lane, plus the row's `--files` | The lane runs, and the row's files meet the lane's files: paths in its first prompt and in its Write and Edit calls, a folder covering what is under it, less `shared-files` |
 | `user` | The question | The question (15 characters or more) is in this turn's report or an AskUserQuestion input, and the user has not answered since the row was added or deferred |
-| `busy` | A log file | The file changed within `busy-minutes` (10) |
+| `busy` | A log file outside `~/.claude` (a session transcript there changes all the time) | The file changed within `busy-minutes` (10) |
 | `declared` | A sentence of 15 characters or more | For `declared-minutes` (60) after the last add or defer. One name gets it 1 + `declared-renewals` (2) times per session, a drop included; after that only `user` keeps the row |
 | `capacity` | None needed | The running background lanes reach `max-running` (10). At a stop they are the stop input's `background_tasks` entries with status running; `add`, `table` and `check` have no stop input and count the running lanes of the session folder |
 | `none` | | Never |
@@ -563,7 +563,9 @@ Every command goes through the fixed entry script and acts for the session in `C
 
 - It is on when the session started a subagent, has a lane meta file or a ledger line of its own, or ends with a table end line. Otherwise it reads nothing more and writes nothing.
 - It blocks the end of the turn when a waiting row of this session has no holding blocker, when a background lane returned after its last `lanes done`, or when the latest table end line of the turn lacks the ledger's current hash. The reason names each problem and the ways out.
-- The table end line is `remaining N min · done by HH:MM · ledger <hash>` in local time. The hash covers this session's ledger lines only, so a hand-written table, or a table printed before a later change, is caught. A line inside a code block is not judged.
+- The table end line is `remaining N min · done by HH:MM · rows R · ledger <hash>` in local time. The hash mixes the session id and the number of this session's ledger lines with the lines themselves, so even an empty ledger gives each session its own value.
+- The stop judges the latest end line of the turn. It blocks when the line has no hash or an old one, or when the table right above it has another number of rows than `rows R` (a row added by hand). It does not compare the rows' text.
+- An end line is any line that matches the end line form loosely (the same words in order, other separators, `mins`, `~30`, other case) or holds a `hand-footer` phrase of the settings. A line inside a code block is not judged.
 - It blocks at most three times per turn. The fourth stop passes and shows the user `lane check blocked 3 times this turn; unresolved: <names>`, and the next turn blocks again. The turn starts at the transcript's last user message, task notification or other turn start, so the count holds whatever `stop_hook_active` says.
 - The context block comes first: at the context block level the lane check stays out. A context notice and a lane block go out as one answer.
 - It does not run in a subagent, on a user abort or on a context-limit end.
@@ -593,6 +595,7 @@ off: false
 | `max-running` | 1 to 40, default 10: the number of running background lanes at which `capacity` holds | Raise only: a smaller value would let one running lane hold every waiting row |
 | `shared-files: <glob>` | Adds a file every lane may touch (a log, a changelog) | Adds |
 | `footer` | Replaces the end line; it must hold `{N}` and `{HH:MM}` | Adds a form the stop looks for |
+| `hand-footer: <phrase>` | Adds a phrase that marks a hand-written end line (for example the words your own report rule uses) | Adds |
 | `label-<column>` | Renames a table column | Renames a table column |
 | `off: true` | Turns the lane check off | Not applied |
 
@@ -603,9 +606,12 @@ off: false
 
 ### What the Lane Check Does Not Catch
 - Work written nowhere: a dispatch nobody put into the ledger or into a table.
-- A false outside reason: `declared` holds for its minutes whatever the truth, and only its renewals are capped. A log can be touched to look busy, and `--needs` can name any path in a lane's prompt. All of this shows in the evidence column of the table.
+- A false outside reason: `declared` holds for its minutes whatever the truth; only its renewals are capped, also when another blocker is paired with it.
+- Evidence that holds but is not the real reason: `lane` accepts any running lane, an unrelated one too (only `--needs` ties the row to that lane's work); a log outside `~/.claude` can be touched to look busy; `--needs` can name any path in a lane's prompt. All of this shows in the evidence column of the table.
+- A hand-written table that keeps the row count and pastes a current end line, with rows changed in place.
+- An end line written in a form that neither the loose form nor a `hand-footer` phrase covers. Add the phrase you use.
 - A report that quotes the end line outside a code block is read as a table and blocked. Put the quote in a code block, or paste the `lanes table` output.
-- A new session does not take over the rows of an earlier one. Its first table blocks until the open rows are added again.
+- A new session does not take over the rows of an earlier one: they are not judged and not blocked, and its table shows only `other sessions: N open rows`. Add them again with `lanes add` to carry them.
 
 ### Moving From Your Own Lane Tool
 A project with its own lane tool and its own Stop hook moves like this:

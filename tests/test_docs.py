@@ -1594,7 +1594,9 @@ class LaneLedgerDocTests(unittest.TestCase):
 
     COMMON = ("devenv_engine.py lanes add", "lanes defer", "lanes done", "lanes drop", "lanes baseline", "lanes table",
               "lanes check", "`lane`", "`files`", "`user`", "`busy`", "`declared`", "`capacity`", "`none`",
-              "lane check blocked 3 times this turn; unresolved: <names>", "remaining N min · done by HH:MM · ledger <hash>",
+              "lane check blocked 3 times this turn; unresolved: <names>",
+              "remaining N min · done by HH:MM · rows R · ledger <hash>", "`hand-footer: <phrase>`",
+              "other sessions: N open rows",
               "~/.claude/state/lanes/", "`declared-minutes`", "`declared-renewals`", "`busy-minutes`", "`stale-minutes`",
               "`max-running`", "`shared-files: <glob>`", "`footer`", "`off: true`", "`agent_id`", "`lane_ledger.py`",
               "`lane-ledger`", "`replay-context`", "`replay-read`", "`stop_hook_active`")
@@ -1604,7 +1606,9 @@ class LaneLedgerDocTests(unittest.TestCase):
                 README_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
                             "### 자체 레인 도구에서 옮기기", "실행 중인 백그라운드 레인 수가 `max-running`",
                             "일곱 종류")}
-    GONE = ("No hook or checker enforces these table rules yet", "이 표 규칙을 강제하는 훅이나 검사기는 아직 없다",
+    GONE = ("Its first table blocks until the open rows are added again", "첫 표가 막힌다",
+            "The hash covers this session's ledger lines only, so a hand-written table",
+            "No hook or checker enforces these table rules yet", "이 표 규칙을 강제하는 훅이나 검사기는 아직 없다",
             "When the lane ledger has a table command", "레인 장부에 표 명령이 있으면")
 
     def test_both_readmes_cover_the_lane_ledger(self):

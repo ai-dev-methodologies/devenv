@@ -635,7 +635,7 @@ class LaneStopTests(LaneCase):
         reason = self.assert_blocked(*self.stop(last_assistant_message="| 1 |\nremaining 5 min · done by 10:00"))
         self.assertIn("lanes table", reason)
         h = lane_ledger.ledger_hash(lane_ledger.read_events(self.ledger()), SESSION)
-        self.assert_silent(*self.stop(last_assistant_message=f"remaining 5 min · done by 10:00 · ledger {h}"))
+        self.assert_silent(*self.stop(last_assistant_message=f"remaining 5 min · done by 10:00 · rows 0 · ledger {h}"))
         self.assert_silent(*self.stop(last_assistant_message="```\nremaining 5 min · done by 10:00\n```"))
         self.assert_blocked(*self.stop(last_assistant_message="remaining 5 min · done by 10:00 · ledger 000000000000"))
 
@@ -743,6 +743,34 @@ class LaneStopTests(LaneCase):
             self.assertNotIn("decision", out or {})
             self.assertIn("[devenv] lane check could not record its block count", out["systemMessage"])
             self.assertIn("unresolved: wu-3", out["systemMessage"])
+
+
+class LaneLabelTests(LaneCase):
+    """H3: a user layer that turns the end line and the column names Korean is followed by the table and the stop."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.home / ".claude" / "state"  # the command reads the home's state folder; the hook gets it too
+
+    def table(self):
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), CLAUDE_CODE_SESSION_ID=SESSION)
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "lane_ledger.py"), "table"], capture_output=True,
+                              text=True, encoding="utf-8", env=env, cwd=str(self.proj), timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return proc.stdout
+
+    def test_korean_end_line_and_labels(self):
+        self.user_rules("## lane-ledger\nfooter: 남은 시간 {N}분 · 예상 완료 {HH:MM}\nlabel-lane: 레인\n"
+                        "label-state: 상태\nhand-footer: 남은 시간\n")
+        self.row("wu-3", "declared", REASON)
+        out = self.table()
+        self.assertIn("| # | 레인 | 상태 |", out)
+        self.assertRegex(out.splitlines()[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · rows 1 · ledger [0-9a-f]{12}$")
+        self.assert_silent(*self.stop(last_assistant_message=out))
+        lines = out.splitlines()
+        hand = "\n".join(lines[:-1] + ["| 2 | merge | waiting | none | - | ok | - | - | - |", lines[-1]])
+        self.assertIn("2 rows", self.assert_blocked(*self.stop(last_assistant_message=hand)))
+        self.assertIn("lanes table", self.assert_blocked(*self.stop(last_assistant_message="남은 시간: 대략 30분")))
 
 
 class LaneProjectOffTests(LaneCase):

@@ -541,21 +541,62 @@ class HashTests(Case):
         self.assertEqual(self.root / "lanes", self.ledger().parent)
 
 
-class FooterTests(Case):  # AC15 (the check the stop hook calls)
+class FooterTests(Case):  # AC15 (the check the stop hook calls), H3 (rows, wider forms, hand-footer)
+    TABLE = ("| # | lane | state |\n|---|---|---|\n| 1 | wu-1 | running |\n| 2 | wu-2 | waiting |\n"
+             "other sessions: 1 open rows\n")
+
     def test_footer_line_needs_the_current_hash(self):
         temps = self.settings["footers"]
         self.assertIsNone(self.ll.footer_problem("no table here", "abcdef012345", temps))
         bare = "| 1 | a |\nremaining 5 min · done by 10:20"
         self.assertIn("lanes table", self.ll.footer_problem(bare, "abcdef012345", temps))
-        good = "remaining 5 min · done by 10:20 · ledger abcdef012345"
+        good = "remaining 5 min · done by 10:20 · rows 0 · ledger abcdef012345"
         self.assertIsNone(self.ll.footer_problem(good, "abcdef012345", temps))
         self.assertIn("not the current", self.ll.footer_problem(good, "000000000000", temps))
         fenced = "```\nremaining 5 min · done by 10:20\n```"
         self.assertIsNone(self.ll.footer_problem(fenced, "abcdef012345", temps))
 
+    def test_the_row_count_must_match_the_table_above(self):  # H3 1: a hand-added row is caught
+        temps = self.settings["footers"]
+        foot = "remaining 5 min · done by 10:20 · rows 2 · ledger abcdef012345"
+        self.assertIsNone(self.ll.footer_problem(self.TABLE + foot, "abcdef012345", temps))
+        added = self.TABLE.replace("| 2 | wu-2 | waiting |\n", "| 2 | wu-2 | waiting |\n| 3 | merge | waiting |\n")
+        self.assertIn("3 rows", self.ll.footer_problem(added + foot, "abcdef012345", temps))
+        self.assertIn("rows", self.ll.footer_problem(self.TABLE + foot.replace(" · rows 2", ""), "abcdef012345", temps))
+
+    def test_slightly_changed_end_lines_are_end_lines(self):  # H3 2
+        temps = self.settings["footers"]
+        for line in ("remaining 30 min - done by 18:30", "Remaining 30 min · done by 18:30",
+                     "remaining 30 mins · done by 18:30", "remaining ~30 min · done by 18:30",
+                     "**remaining 30 minutes, done by 18:30**"):
+            with self.subTest(line):
+                self.assertIsNotNone(self.ll.footer_problem(line, "abcdef012345", temps))
+        self.assertIsNone(self.ll.footer_problem("the remaining work is done by the end", "abcdef012345", temps))
+
     def test_user_footer_template_is_looked_for(self):
         temps = self.settings["footers"] + ["남은 시간 {N}분 · 예상 완료 {HH:MM}"]
         self.assertIsNotNone(self.ll.footer_problem("**남은 시간 30분 · 예상 완료 14:05**", "abcdef012345", temps))
+        self.assertIsNotNone(self.ll.footer_problem("남은 시간 약 30분 - 예상 완료 14:05", "abcdef012345", temps))
+
+    def test_hand_footer_phrases_mark_end_lines(self):  # H3 2: `hand-footer`
+        line = "남은 시간: 대략 반 시간"
+        self.assertIsNone(self.ll.footer_problem(line, "abcdef012345", self.settings["footers"]))
+        self.assertIsNotNone(self.ll.footer_problem(line, "abcdef012345", self.settings["footers"], ["남은 시간"]))
+
+    def test_an_empty_ledger_hash_differs_per_session(self):  # H3 1
+        empty = self.ll.read_events(self.ledger())
+        self.assertNotEqual(self.ll.ledger_hash(empty, SID), self.ll.ledger_hash(empty, OTHER))
+
+
+class BusyPathTests(Case):  # H3 3
+    def test_files_under_the_claude_folder_are_no_runner_log(self):
+        for path in (self.transcript, self.root / "x.log"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+            with self.subTest(path.name):
+                self.add(path.name, {"kind": "busy", "evidence": str(path)})
+                self.assertEqual("invalid", self.verdict(path.name))
+                self.assertIn("~/.claude", self.reason(path.name))
 
 
 class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC13, AC14, AC19, AC20
@@ -599,7 +640,7 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.add("row", lane("runner"))
         running = [{"id": "a1111111111111111", "status": "running"}]
         h = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
-        out = self.stop(last=f"remaining 3 min · done by 09:00 · ledger {h}", background_tasks=running)
+        out = self.stop(last=f"remaining 3 min · done by 09:00 · rows 0 · ledger {h}", background_tasks=running)
         self.assertEqual(([], None), (out["block"], out["reason"]), out)
         out = self.stop(last="remaining 3 min · done by 09:00", background_tasks=running)
         self.assertEqual(1, len(out["block"]))
@@ -612,7 +653,7 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.assertEqual(1, len(out["block"]), out)
         self.assertEqual(["table end line"], out["unresolved"])
         h = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
-        out = self.stop(last=f"remaining 3 min · done by 09:00 · ledger {h}")
+        out = self.stop(last=f"remaining 3 min · done by 09:00 · rows 0 · ledger {h}")
         self.assertEqual([], out["block"], "a later pasted table replaces the hand-written one")
         self.assertIsNotNone(out["turn"])
 
@@ -833,7 +874,7 @@ class CliRowTests(CliCase):
 
 
 class TableTests(CliCase):  # AC29, AC20
-    FOOT = re.compile(r"^remaining (\d+) min · done by \d{2}:\d{2} · ledger ([0-9a-f]{12})$")
+    FOOT = re.compile(r"^remaining (\d+) min · done by \d{2}:\d{2} · rows \d+ · ledger ([0-9a-f]{12})$")
 
     def table(self):
         proc = self.cli("table")
@@ -887,7 +928,7 @@ class TableTests(CliCase):  # AC29, AC20
             "## lane-ledger\nfooter: 남은 시간 {N}분 · 예상 완료 {HH:MM}\nlabel-lane: 레인\n", encoding="utf-8")
         out = self.table()
         self.assertIn("| 레인 |", out[0])
-        self.assertRegex(out[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · ledger [0-9a-f]{12}$")
+        self.assertRegex(out[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · rows 0 · ledger [0-9a-f]{12}$")
         self.assertIsNone(self.ll.footer_problem(out[-1], out[-1][-12:], ["남은 시간 {N}분 · 예상 완료 {HH:MM}"]))
 
 

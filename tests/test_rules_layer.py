@@ -774,6 +774,12 @@ class LaneLedgerTests(Case):
                           "left {N}m by {HH:MM}"], values["footers"])
         self.assertEqual(1, len(warns), warns)
 
+    def test_hand_footer_phrases_add_from_both_layers(self):  # H3: stricter, so the project layer may add one
+        values, warns = self.values(user="## lane-ledger\nhand-footer: 남은 시간\n",
+                                    project="## lane-ledger\nhand-footer: time left\nhand-footer: x\n")
+        self.assertEqual(["남은 시간", "time left"], values["hand-footers"])
+        self.assertEqual(1, len(warns), warns)
+
     def test_labels_rename_columns_from_either_layer(self):
         values, warns = self.values(user="## lane-ledger\nlabel-lane: 레인\n",
                                     project="## lane-ledger\nlabel-state: 상태\nlabel-nope: x\n")

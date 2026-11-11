@@ -26,7 +26,8 @@ value from the layer below it and warns. A value never refers to another key.
 `## lane-ledger` (lane_ledger) holds `key: value` lines the lane ledger (lane_ledger.py) reads. The user layer
 sets each value within LANE_LEDGER_RANGES and may set `off: true`; the project layer may only make the check
 stricter (LANE_LEDGER_TIGHTER: lower the minutes and renewals down to the range floor, raise `max-running`), add
-`shared-files` globs and `footer` patterns to look for, and rename columns (`label-<column>`). A project value
+`shared-files` globs, `footer` patterns and `hand-footer` phrases to look for, and rename columns
+(`label-<column>`). A project value
 that loosens, `off` in a project file, and an unknown key warn and are not applied: the project file is in the
 repository the model edits every day.
 
@@ -506,7 +507,8 @@ def lane_ledger(user, project) -> tuple[dict, list[str]]:
     missing file or the older file name: skipped). Returns ({the numeric keys, "off", "shared-files" [globs],
     "footer" (output template), "footers" [templates to look for], "labels" {column: text}}, warnings)."""
     values = dict(LANE_LEDGER_DEFAULTS)
-    values.update({"shared-files": [], "footer": LANE_FOOTER, "footers": [LANE_FOOTER], "labels": {}})
+    values.update({"shared-files": [], "footer": LANE_FOOTER, "footers": [LANE_FOOTER], "labels": {},
+                   "hand-footers": []})
     warns = []
     for path, layer in ((user, "user"), (project, "project")):
         if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
@@ -523,6 +525,12 @@ def lane_ledger(user, project) -> tuple[dict, list[str]]:
                     values["shared-files"].append(raw)
                 else:
                     warns.append(f"{head} not a glob of 1 to {LANE_TEXT_CHARS} characters ({raw[:40]!r})")
+            elif key == "hand-footer":  # a phrase that marks a hand-written end line: stricter, both layers add
+                if 2 <= len(raw) <= 80 and "|" not in raw:
+                    if raw not in values["hand-footers"]:
+                        values["hand-footers"].append(raw)
+                else:
+                    warns.append(f"{head} not a phrase of 2 to 80 characters without | ({raw[:40]!r})")
             elif key == "footer":
                 if "{N}" not in raw or "{HH:MM}" not in raw or "|" in raw or len(raw) > LANE_TEXT_CHARS:
                     warns.append(f"{head} not a template with {{N}} and {{HH:MM}}, no |, at most "

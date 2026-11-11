@@ -160,7 +160,7 @@ the line that keeps it out of git: put `.claude/devenv.local.md` in `.gitignore`
 | `ledger` | a work ledger and its commands | none |
 | `dispatch-check` | a command that checks an order before it is dispatched | none |
 | `priority-queue` | the values of the priority column in the remaining-work table | none |
-| `lane-ledger` | values the engine's lane ledger reads (`devenv_engine.py lanes`, the Stop hook's lane check): `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`, `shared-files`, `footer`, `label-<column>`; the project layer only makes them stricter, and `off: true` is read from the user layer only | 60, 2, 10, 30, 10, none |
+| `lane-ledger` | values the engine's lane ledger reads (`devenv_engine.py lanes`, the Stop hook's lane check): `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`, `shared-files`, `footer`, `hand-footer`, `label-<column>`; the project layer only makes them stricter, and `off: true` is read from the user layer only | 60, 2, 10, 30, 10, none |
 | `limits` | concurrent agents, and iterations without improvement before stopping | 10, 2 |
 | `naming` | the agent naming rule and whether it is checked | not checked |
 | `adapters` | optional tools the project plugs into the cycle | none |
