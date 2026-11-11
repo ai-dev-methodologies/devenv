@@ -692,7 +692,7 @@ RUNS_CODE = re.compile(r"^(python[0-9.]*|uv|uvx|pipx|poetry|pipenv)$")
 
 def lanes_change(command):
     """True when a Bash command may run a lane ledger change. Through the fixed entry
-    (`devenv_engine.py lanes <command>`) only a literal `table` or `check` passes, so a variable, a command
+    (`devenv_engine.py [--gate ...] lanes <command>`, its flags skipped) only a literal `table` or `check` passes, so a variable, a command
     substitution or an xargs placeholder in that place is refused. The script itself (`lane_ledger.py`) is refused
     with a change command after it, or whenever an interpreter runs in the command and no read command follows it
     (`runpy.run_path`). Not caught: a whole command held in a variable or built in a script file."""
@@ -702,8 +702,11 @@ def lanes_change(command):
     for i, word in enumerate(words):
         name = os.path.basename(word)
         after = words[i + 1] if i + 1 < len(words) else ""
-        if name.startswith("devenv_engine") and after == "lanes":
-            if (words[i + 2] if i + 2 < len(words) else "") not in LANES_READS:
+        if name.startswith("devenv_engine"):
+            j = i + 1
+            while j < len(words) and words[j].startswith("-"):  # the entry's own flags (`--gate`) come first
+                j += 1
+            if words[j:j + 1] == ["lanes"] and (words[j + 1] if j + 1 < len(words) else "") not in LANES_READS:
                 return True
         elif "lane_ledger" in name and (after in mutating or (runs_code and after not in LANES_READS)):
             return True

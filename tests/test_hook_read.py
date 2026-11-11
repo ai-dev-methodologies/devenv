@@ -808,7 +808,11 @@ class LaneLedgerGuardTests(HookReadCase):
                     "runpy.run_path('/p/scripts/lane_ledger.py', run_name='__main__')\""):  # M4
             with self.subTest(cmd):
                 self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
-        for cmd in (f"{entry} table", f"{entry} check", "grep -n 'def add' /p/scripts/lane_ledger.py",
+        gate = "python3 ~/.claude/scripts/devenv_engine.py --gate lanes"
+        for cmd in (f"{gate} baseline", f"{gate} done a123", "python3 ~/.claude/scripts/devenv_engine.py --gate --x lanes drop y"):
+            with self.subTest(cmd):  # final review H3: a flag before `lanes`
+                self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
+        for cmd in (f"{gate} table", f"{entry} table", f"{entry} check", "grep -n 'def add' /p/scripts/lane_ledger.py",
                     "cat /p/scripts/lane_ledger.py | head -5", "python3 ~/.claude/scripts/devenv_engine.py lanes check"):
             with self.subTest(cmd):
                 self.assertAllowed(self.sub(self.bash(cmd)))
