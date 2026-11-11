@@ -15,6 +15,7 @@ Commands (a closed list; no other script can be run through it):
   exempt-check   scripts/review_exempt.py check ...
   agent-def      scripts/agent_def.py ...
   lanes          scripts/lane_ledger.py ...
+  review         scripts/review_rounds.py ...
 
 Finding the engine: the entries under `devenv@<marketplace>` keys. One entry is used; with several, the one
 user-scope entry is used; anything else is ambiguous. The cache folders are never scanned.
@@ -39,7 +40,7 @@ from pathlib import Path
 
 COMMANDS = {"paths": ("rules_layer.py", ["paths"]), "exempt-record": ("review_exempt.py", ["record"]),
             "exempt-check": ("review_exempt.py", ["check"]), "agent-def": ("agent_def.py", []),
-            "lanes": ("lane_ledger.py", [])}
+            "lanes": ("lane_ledger.py", []), "review": ("review_rounds.py", [])}
 EXIT_USAGE, EXIT_NO_ENGINE = 2, 4
 
 

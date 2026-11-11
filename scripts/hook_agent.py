@@ -19,7 +19,12 @@ Denied:
      (no definition, one pin, or `model: inherit`): such a type is spawned without a name. With both pins, a name
      that is not `<task>-<model>-<effort>` (NAME_RE, at most NAME_MAX characters) or whose tokens are not the pinned
      values (the model token is the alias, `opus` for `claude-opus-5-5`).
-  4. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
+  4. Review rounds: a call whose prompt has a `Verdict file: <path>` line (relative to the call's folder) is a round
+     of the review key that file names (review_rounds.key_of). Denied: two such lines, a name that is no key, a
+     verdict already at that path whose bytes have no row in the round ledger (review_rounds.py; record it first),
+     and a round past the cap of `## review-rounds` unless review_exempt.py check --require-key-in-question exempts
+     that round number.
+  5. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
      then the project layer's devenv.local.md; every layer's commands run, so the project layer adds a check and cannot
      drop the user's) and the prompt has an `Order file: <path>` line (a `- ` marker and backticks allowed), a call
      whose prompt has two such lines, a path that is not absolute or not a file, or any command that exits other than
@@ -44,7 +49,10 @@ the user agents folder and the install record are read under it. Exit code: alwa
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import importlib.util
+import io
 import json
 import re
 import shlex
@@ -63,6 +71,8 @@ ORDER_FIELD = "Order file"  # the prompt line naming the order a `## dispatch-ch
 DISPATCH_SECTION = "dispatch-check"
 CHECK_SECONDS = 300  # for all the commands of one call together
 CHECK_LINES = 3  # output lines of a failing check shown in the reason
+VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
+ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it from the account database (tests set it)
 # `<task>-<model>-<effort>`: the model token is a family word (checked against the pin), the effort one of Claude
 # Code's levels. The task is lower-case words joined by single hyphens.
 NAME_RE = re.compile(r"(?P<task>[a-z0-9]+(?:-[a-z0-9]+)*)-(?P<model>[a-z]+)-(?P<effort>low|medium|high|xhigh|max)")
@@ -249,8 +259,64 @@ def run_checks(commands, order: Path, top: Path) -> str | None:
     return None
 
 
+def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
+    """None when review_exempt.py check (with --require-key-in-question) exempts this round, else its reason."""
+    ex = load_sibling("review_exempt")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = ex.main(["check", str(top), "--key", key, "--round", str(rnd), "--require-key-in-question"],
+                       account_home=ACCOUNT_HOME)
+    return None if code == 0 else (err.getvalue().strip().replace("\n", " ") or f"exit {code}") + f" (exit {code})"
+
+
+def review_problem(prompt, claude: Path, cwd: Path) -> str | None:
+    """The refusal reason for a review round (a prompt with a `Verdict file:` line), or None. Raises Skip when the
+    round ledger or the paths cannot be read."""
+    verdicts = field_values(prompt, VERDICT_FIELD)
+    if not verdicts:
+        return None
+    if len(verdicts) != 1:
+        return (f"[devenv] Denied: the prompt has {len(verdicts)} `{VERDICT_FIELD}:` lines; one review round writes "
+                f"one verdict file.")
+    rr = load_sibling("review_rounds")
+    path = Path(verdicts[0]).expanduser()
+    path = path if path.is_absolute() else cwd / path
+    key = rr.key_of(path)
+    if not verdicts[0] or not rr.KEY_RE.fullmatch(key):
+        return (f"[devenv] Denied: the verdict file `{verdicts[0]}` does not name a review key (letters, digits and "
+                f"._:/@+-, at most 200 characters, from the file name without .md and -verdict).")
+    try:
+        state = rr.state_folder(cwd)
+        rows = rr.read_rows(state / rr.LEDGER_NAME)
+    except rr.Stop as exc:
+        raise Skip(f"review round ledger: {exc.reason}")
+    entry = "<python> ~/.claude/scripts/devenv_engine.py review record"
+    if path.is_file():
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise Skip(f"verdict file unreadable: {path} ({type(exc).__name__})")
+        if digest not in {r[5] for r in rows}:
+            return (f"[devenv] Denied: the verdict file {path} is not recorded in the review round ledger, so the "
+                    f"rounds of {key} cannot be counted. Record it first: `{entry} {cwd} {path}`, then call again.")
+    done = sum(1 for r in rows if r[0] == key)
+    _, top, layers = layer_files(claude, cwd)
+    cap, _ = rr.rounds_cap(layers[0][1], layers[1][1])
+    if done < cap:
+        return None
+    why = exempt_problem(top, key, done + 1)
+    if why is None:
+        return None
+    return (f"[devenv] Denied: review target {key} has used its {cap} review round{'s' if cap != 1 else ''} "
+            f"(`## review-rounds`); round {done + 1} runs only with the user's exemption for that round "
+            f"(/devenv:cycle \"Review rounds past the cap\"), and the exempt check says: {why}")
+
+
 def prompt_problem(prompt, claude: Path, cwd: Path) -> str | None:
-    """The refusal reason from the order check (`## dispatch-check`), or None."""
+    """The refusal reason from the review round count or the order check (`## dispatch-check`), or None."""
+    problem = review_problem(prompt, claude, cwd)
+    if problem:
+        return problem
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None

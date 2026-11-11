@@ -22,6 +22,7 @@ SCRIPTS = {
     "baseline_sync.py": ROOT / "scripts" / "baseline_sync.py",
     "cross_critic.py": ROOT / "scripts" / "cross_critic.py",
     "review_exempt.py": ROOT / "scripts" / "review_exempt.py",
+    "review_rounds.py": ROOT / "scripts" / "review_rounds.py",
     "agent_def.py": ROOT / "scripts" / "agent_def.py",
     "hook_agent.py": ROOT / "scripts" / "hook_agent.py",
     "quota script": ROOT / "baseline" / "files" / "scripts" / ("co" + "dex_quota.py"),

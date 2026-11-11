@@ -1,0 +1,188 @@
+"""Tests for scripts/review_rounds.py: one ledger row per review verdict, read from the verdict's second line,
+idempotent by the verdict's content hash, with a kept copy per round.
+
+Every run uses a temporary git project and a temporary home (`--home`, user rules layer); nothing here reads the real
+home folder.
+"""
+import contextlib
+import importlib.util
+import io
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "review_rounds.py"
+STATE = Path(".improve") / "state"
+OK, USAGE, CONFIG, FILE_ERROR = 0, 2, 3, 5
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+
+def verdict(h=0, m=0, l=0, body="finding one"):
+    return f"Received follow-up instructions: 0\nH {h} · M {m} · L {l}\n{body}\n"
+
+
+class RoundsCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        self.ledger = self.repo / STATE / "review-rounds.tsv"
+        self.file = self.repo / "work" / "plan-review-verdict.md"
+        self.file.parent.mkdir()
+
+    def run_tool(self, *args):
+        spec = importlib.util.spec_from_file_location("review_rounds_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main([str(a) for a in args] + ["--home", str(self.home)])
+        return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+    def record(self, text=None, *extra, path=None):
+        path = path or self.file
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        return self.run_tool("record", self.repo, path, *extra)
+
+    def rows(self):
+        if not self.ledger.exists():
+            return []
+        return [ln.split("\t") for ln in self.ledger.read_text(encoding="utf-8").split("\n")
+                if ln and not ln.startswith("#")]
+
+    def user(self, text):
+        (self.home / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def project(self, text):
+        (self.repo / ".claude").mkdir(exist_ok=True)
+        (self.repo / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+
+class RecordTests(RoundsCase):
+    def test_a_verdict_is_one_row_with_its_counts_and_a_kept_copy(self):
+        proc = self.record(verdict(1, 2, 3))
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("recorded: plan-review round 1: H 1 · M 2 · L 3", proc.stdout)
+        rows = self.rows()
+        self.assertEqual(1, len(rows))
+        key, rnd, h, m, l, digest, _, kept = rows[0]
+        self.assertEqual(("plan-review", "1", "1", "2", "3"), (key, rnd, h, m, l))
+        self.assertEqual(64, len(digest))
+        self.assertEqual(verdict(1, 2, 3), (self.repo / STATE / kept).read_text(encoding="utf-8"))
+
+    def test_the_same_bytes_again_write_nothing(self):
+        self.record(verdict(1))
+        before = self.ledger.read_bytes()
+        proc = self.record()
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("already recorded: plan-review round 1", proc.stdout)
+        self.assertEqual(before, self.ledger.read_bytes())
+
+    def test_an_overwritten_verdict_is_the_next_round_and_both_copies_stay(self):
+        self.record(verdict(1, body="first"))
+        proc = self.record(verdict(0, body="second"))
+        self.assertIn("plan-review round 2", proc.stdout)
+        rows = self.rows()
+        self.assertEqual(["1", "2"], [r[1] for r in rows])
+        self.assertIn("first", (self.repo / STATE / rows[0][7]).read_text(encoding="utf-8"))
+        self.assertIn("second", (self.repo / STATE / rows[1][7]).read_text(encoding="utf-8"))
+
+    def test_keys_count_apart(self):
+        self.record(verdict(1))
+        other = self.file.with_name("code-review-verdict.md")
+        proc = self.record(verdict(1, body="x"), path=other)
+        self.assertIn("code-review round 1", proc.stdout)
+        proc = self.record(verdict(1, body="y"), "--key", "plan-review", path=other)
+        self.assertIn("plan-review round 2", proc.stdout)
+
+    def test_a_verdict_without_the_count_line_is_refused_and_nothing_is_written(self):
+        for text in ("one line only\n", "line 1\nH 1, M 0, L 0\n", "line 1\nH x · M 0 · L 0\n", ""):
+            with self.subTest(text=text):
+                proc = self.record(text)
+                self.assertEqual(USAGE, proc.returncode)
+                self.assertIn("H <n> · M <n> · L <n>", proc.stderr)
+                self.assertFalse(self.ledger.exists())
+
+    def test_a_missing_verdict_or_a_name_that_is_not_a_key_is_refused(self):
+        self.assertEqual(USAGE, self.run_tool("record", self.repo, self.repo / "none.md").returncode)
+        odd = self.file.with_name("plan review.md")
+        proc = self.record(verdict(), path=odd)
+        self.assertEqual(USAGE, proc.returncode)
+        self.assertIn("--key", proc.stderr)
+        self.assertEqual(OK, self.record(verdict(), "--key", "plan-review", path=odd).returncode)
+
+    def test_a_kept_copy_with_other_bytes_is_never_overwritten(self):
+        kept = self.repo / STATE / "review-archive" / "plan-review-r1.md"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("older\n", encoding="utf-8")
+        proc = self.record(verdict(1))
+        self.assertEqual(FILE_ERROR, proc.returncode)
+        self.assertEqual("older\n", kept.read_text(encoding="utf-8"))
+        self.assertEqual([], self.rows())
+
+    def test_a_ledger_line_that_does_not_parse_stops_the_count(self):
+        self.record(verdict(1))
+        with open(self.ledger, "a", encoding="utf-8") as fh:
+            fh.write("garbage line\n")
+        proc = self.record(verdict(1, body="z"))
+        self.assertEqual(FILE_ERROR, proc.returncode)
+        self.assertIn("line", proc.stderr)
+
+    def test_outside_git_is_a_configuration_error(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.file.write_text(verdict(), encoding="utf-8")
+        self.assertEqual(CONFIG, self.run_tool("record", plain, self.file).returncode)
+
+
+class NextStepTests(RoundsCase):
+    def test_the_next_step_follows_the_cap(self):
+        self.assertIn("next: proceed", self.record(verdict(0)).stdout)
+        self.assertIn("cap of 1 round is reached", self.record(verdict(2, body="b")).stdout)
+        self.user("## review-rounds\nrounds: 3\n")
+        other = self.file.with_name("code-review-verdict.md")
+        self.assertIn("next: fix pass, then review round 2 of 3", self.record(verdict(1), path=other).stdout)
+        self.assertIn("next: fix pass, then review round 3 of 3", self.record(verdict(1, body="c"), path=other).stdout)
+        self.assertIn("cap of 3 rounds is reached", self.record(verdict(1, body="d"), path=other).stdout)
+
+    def test_the_project_layer_only_lowers_the_cap(self):
+        self.user("## review-rounds\nrounds: 3\n")
+        self.project("## review-rounds\nrounds: 5\n")
+        proc = self.record(verdict(1))
+        self.assertIn("round 2 of 3", proc.stdout)
+        self.assertIn("can only lower", proc.stderr)
+        self.project("## review-rounds\nrounds: 1\n")
+        self.assertIn("cap of 1 round", self.record(verdict(1, body="d")).stdout)
+
+    def test_a_bad_cap_keeps_the_layer_below(self):
+        self.user("## review-rounds\nrounds: 0\n")
+        proc = self.record(verdict(1))
+        self.assertIn("cap of 1 round", proc.stdout)
+        self.assertIn("rounds", proc.stderr)
+
+
+class StatusTests(RoundsCase):
+    def test_status_lists_each_key_with_its_rounds(self):
+        self.record(verdict(1, 1, 0))
+        self.record(verdict(0, 0, 2, body="b"))
+        proc = self.run_tool("status", self.repo)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("plan-review\t2\tr1 H 1 · M 1 · L 0, r2 H 0 · M 0 · L 2", proc.stdout)
+        self.assertIn("cap: 1", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

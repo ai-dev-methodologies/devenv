@@ -5,9 +5,12 @@ The hook runs with `--root <tmp>` standing in for ~/.claude (baseline state, use
 pointed at a temporary folder, so the real home is never read. The group that installs the tier definitions is
 read from the shipped manifest, so no tier name is written here.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
+from unittest import mock
 import subprocess
 import sys
 import tempfile
@@ -435,6 +438,111 @@ class DispatchCheckTests(Case):
         problem = module.run_checks([("project", self.proj, f"{sys.executable} {slow}")], self.good, self.proj)
         self.assertIn("could not run", problem)
         self.assertIn("1 s", problem)
+
+
+SESSION = "00000000-0000-4000-8000-0000000000e5"
+
+
+def review_verdict(h, body="x"):
+    return f"Received follow-up instructions: 0\nH {h} · M 0 · L 0\n{body}\n"
+
+
+class ReviewRoundTests(Case):
+    """A call whose prompt has a `Verdict file:` line is a review round of the key that file names: an unrecorded
+    verdict there is refused, and a round past `## review-rounds` runs only with an exemption for that round."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        self.verdict = self.proj / "work" / "plan-review-verdict.md"
+        self.verdict.parent.mkdir()
+        self.ledger = self.proj / ".improve" / "state" / "review-rounds.tsv"
+
+    def review(self, path=None, extra=""):
+        line = f"Verdict file: {path if path is not None else self.verdict}\n"
+        return self.call("pinned-agent", model="opus", effort="xhigh", prompt="Review the plan.\n" + line + extra)
+
+    def record(self, text=None):
+        if text is not None:
+            self.verdict.write_text(text, encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "review_rounds.py"), "record", str(self.proj),
+                               str(self.verdict), "--home", str(self.home)], capture_output=True, text=True,
+                              encoding="utf-8", timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return proc.stdout
+
+    def user(self, text):
+        (self.root / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def project(self, text):
+        (self.proj / ".claude").mkdir(exist_ok=True)
+        (self.proj / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def test_the_first_round_passes_and_an_unrecorded_verdict_is_denied(self):
+        self.assertIsNone(self.passed(self.review()))
+        self.verdict.write_text(review_verdict(1), encoding="utf-8")
+        reason = self.denied(self.review())
+        for needle in ("not recorded", "devenv_engine.py review record", str(self.verdict)):
+            self.assertIn(needle, reason)
+        self.assertIsNone(self.passed(self.call("pinned-agent", model="opus", effort="xhigh", prompt="no verdict")))
+
+    def test_a_round_past_the_cap_needs_an_exemption(self):
+        self.record(review_verdict(1))
+        reason = self.denied(self.review())
+        for needle in ("plan-review", "round 2", "1 review round", "exempt"):
+            self.assertIn(needle, reason)
+
+    def test_the_user_layer_raises_the_cap_and_the_project_layer_only_lowers_it(self):
+        self.user("## review-rounds\nrounds: 2\n")
+        self.record(review_verdict(1))
+        self.assertIsNone(self.passed(self.review()))
+        self.project("## review-rounds\nrounds: 1\n")
+        self.denied(self.review())
+        self.project("## review-rounds\nrounds: 5\n")
+        self.assertIsNone(self.passed(self.review()))
+        self.record(review_verdict(1, "second"))
+        self.denied(self.review())
+
+    def test_a_relative_verdict_path_is_read_from_the_call_folder(self):
+        self.verdict.write_text(review_verdict(0), encoding="utf-8")
+        self.assertIn("not recorded", self.denied(self.review("work/plan-review-verdict.md")))
+
+    def test_two_verdict_lines_or_a_name_that_is_no_key_are_denied(self):
+        self.assertIn("2 `Verdict file:` lines", self.denied(self.review(extra=f"Verdict file: {self.verdict}\n")))
+        self.assertIn("key", self.denied(self.review(self.proj / "work" / "plan review.md")))
+
+    def test_the_exemption_for_the_next_round_lets_it_run(self):
+        """In process: the exemption check reads the session transcript from the account's home, which the test
+        points at its temporary home."""
+        self.record(review_verdict(1))
+        question = "Review target plan-review has used its 1 review rounds. Run round 2 once more?"
+        folder = self.home / ".claude" / "projects" / "-proj"
+        folder.mkdir(parents=True)
+        (folder / f"{SESSION}.jsonl").write_text(json.dumps(
+            {"type": "user", "uuid": "u-round-2", "sourceToolAssistantUUID": "a1",
+             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                                      "content": f'The user answered: "{question}"="Run round 2 once".'}]},
+             "toolUseResult": {"questions": [{"question": question, "header": "Rounds", "multiSelect": False,
+                                              "options": [{"label": "Run round 2 once", "description": ""}]}],
+                               "answers": {question: "Run round 2 once"}, "annotations": {}}}) + "\n",
+            encoding="utf-8")
+        module = load_hook()
+        module.ACCOUNT_HOME = self.home
+        env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+        with mock.patch.dict(os.environ, env):
+            out = module.decide(self.review(), self.root)
+            self.assertEqual("deny", out["hookSpecificOutput"]["permissionDecision"])
+            ex = module.load_sibling("review_exempt")
+            with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+                code = ex.main(["record", str(self.proj), "--key", "plan-review", "--round", "2", "--quote",
+                                "Run round 2 once", "--session", SESSION, "--require-key-in-question"],
+                               account_home=self.home)
+            self.assertEqual(0, code, err.getvalue())
+            self.assertIsNone(module.decide(self.review(), self.root))
+            self.verdict.write_text(review_verdict(1, "round two"), encoding="utf-8")
+            self.assertIn("not recorded", module.decide(self.review(), self.root)["hookSpecificOutput"][
+                "permissionDecisionReason"])
 
 
 if __name__ == "__main__":

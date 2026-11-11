@@ -31,7 +31,7 @@ class EntryCase(unittest.TestCase):
         (self.home / ".claude" / "plugins").mkdir(parents=True)
         self.engine = self.tmp / "engine"
         (self.engine / "scripts").mkdir(parents=True)
-        for name in ("rules_layer.py", "review_exempt.py", "agent_def.py", "lane_ledger.py"):
+        for name in ("rules_layer.py", "review_exempt.py", "agent_def.py", "lane_ledger.py", "review_rounds.py"):
             (self.engine / "scripts" / name).write_text(STUB, encoding="utf-8")
         self.record({"devenv@devenv": [{"scope": "user", "installPath": str(self.engine), "version": "x"}]})
 
@@ -67,6 +67,15 @@ class DelegationTests(EntryCase):
         other.write_text("", encoding="utf-8")
         self.assertFalse(same(other, out["exe"]), "the file check tells two files apart")
         self.assertEqual("stub stderr\n", proc.stderr)
+
+    def test_review_runs_the_round_ledger_script(self):
+        proc = self.run_entry("review", "record", "/repo", "/repo/plan-review-verdict.md")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual("review_rounds.py", out["script"])
+        self.assertEqual(["record", "/repo", "/repo/plan-review-verdict.md"], out["args"])
+        for code in (2, 3, 5):
+            self.assertEqual(code, self.run_entry("review", "status", ".", "--exit", str(code)).returncode)
 
     def test_exemption_commands_run_the_exemption_script(self):
         for command, lead in (("exempt-record", "record"), ("exempt-check", "check")):
