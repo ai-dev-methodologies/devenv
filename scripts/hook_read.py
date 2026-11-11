@@ -24,9 +24,10 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
 
 - Context stop hook settings guard (lean mode on or off, main thread and subagents): a Write or Edit of the
   user layer devenv.local.md that would create, change or remove its `## context-guard` section is denied
-  (the section is compared before and after; other sections pass), and so is a Bash command whose normalized
-  text names `devenv.local` and holds a word of that section (`context-guard`, `block`, `warn`, `off`,
-  `window`, `max-blocks`). The user edits that section by hand; the hook never sees an editor. Not caught
+  (the section is compared before and after; other sections pass), and so is a Bash command that names the user
+  layer file (`~/.claude/devenv.local…`, `$HOME/.claude/…`, its absolute path, or a relative name the session's
+  folder turns into it) and holds a word of that section (`context-guard`, `block`, `warn`, `off`, `window`,
+  `max-blocks`). A project's own `.claude/devenv.local.md` is not guarded. The user edits that section by hand; the hook never sees an editor. Not caught
   (accepted limit, like the lean-off guard): a shell that replaces the file without those words (`cp`, `mv`),
   names built at run time, and tools other than Write, Edit and Bash. Recorded with counter `guard` 2.
 
@@ -244,12 +245,36 @@ def file_text(path):
         return ""
 
 
-def settings_hit(tool, tool_input, root):
+def names_user_layer(text, root, cwd):
+    """True when a command (lower case, commas as spaces, quotes, `$` and braces dropped) names the user layer file: `~/.claude/devenv.local…`, `$HOME/.claude/…`
+    (normalized to `home/.claude/…`), its absolute path, or a relative name that the working folder turns into it.
+    A project's own `.claude/devenv.local.md` (relative from a project, or another absolute path) does not count.
+    A relative name after a `cd` inside the command is read from the session's folder (accepted limit)."""
+    user = str(user_layer(root)).lower()
+    users = {user, os.path.realpath(user_layer(root)).lower()}
+    for token in re.split(r"[\s()\[\],;=+<>|&]+", text):
+        if "devenv.local" not in token:
+            continue
+        token = collapse(token).rstrip("/")
+        if token.startswith(("~/.claude/", "home/.claude/")) or any(token.startswith(u) for u in users):
+            return True
+        if token.startswith("/") or token.startswith("~"):
+            continue  # another absolute path or another home spelling: not the user layer
+        if not isinstance(cwd, str) or not cwd:
+            return True  # a relative name with no known working folder: judged as the user layer
+        joined = os.path.normpath(os.path.join(cwd, token)).lower()
+        if joined in users or os.path.realpath(joined).lower() in users:
+            return True
+    return False
+
+
+def settings_hit(tool, tool_input, root, cwd=None):
     """True when the call would create, change or remove the `## context-guard` section of the user layer."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
-        return "devenv.local" in text and GUARD_WORDS.search(text) is not None
+        spaced = re.sub(r"[\"'`${}\\]", "", command.replace("\\\n", "").lower().replace(",", " "))
+        return GUARD_WORDS.search(text) is not None and names_user_layer(spaced, root, cwd)
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not same_path(path, str(user_layer(root))):
         return False
@@ -641,7 +666,7 @@ def decide(data, root):
     if hit == 5:
         return deny(GATE_FILES_REASON), {"guard": 5, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
-    if tool != "Read" and settings_hit(tool, tool_input, root):
+    if tool != "Read" and settings_hit(tool, tool_input, root, data.get("cwd")):
         return deny(BASH_SETTINGS_REASON if tool == "Bash" else SETTINGS_REASON), {"guard": 2, "unknown": 0}, None
     if tool != "Read" and not guard_hit(tool, tool_input, root):
         return None, None, None

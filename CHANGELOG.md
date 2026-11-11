@@ -7,6 +7,9 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- The context stop settings guard judges a Bash command only when it names the user layer file (`~/.claude/…`,
+  `$HOME/.claude/…`, its absolute path, or a relative name from `~/.claude`); a project's own
+  `.claude/devenv.local.md` can be written with any words.
 - The After Handoff, Before Handoff and Reviews gates do not judge a session with two or more transcript copies under
   `~/.claude/projects/`: they print `WARNING: after-handoff messages not checked: more than one transcript for the
   session` (and the reviews line), and `continue:` does not change. The exemption check counts copies the same way.

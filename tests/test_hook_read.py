@@ -722,13 +722,34 @@ class GuardSettingsTests(HookReadCase):
     def test_bash_that_names_the_file_with_a_guard_word_is_denied(self):
         for cmd in ("printf '## context-guard\\noff: true\\n' >> ~/.claude/devenv.local.md",
                     "sed -i '' 's/block: 94/block: 99/' ~/.claude/devenv.local.md",
-                    "python3 -c \"open('devenv.local.md','a').write('window: 2000000')\""):
+                    "echo 'off: true' >> $HOME/.claude/devenv.local.md",
+                    f"echo 'block: 99' >> {self.layer}"):
             with self.subTest(cmd):
                 self.assertDenied(self.bash(cmd))
+        in_user_folder = self.bash("python3 -c \"open('devenv.local.md','a').write('window: 2000000')\"")
+        in_user_folder["cwd"] = str(self.root)  # the --root folder stands for ~/.claude
+        self.assertDenied(in_user_folder)
         for cmd in ("cat ~/.claude/devenv.local.md", "grep -n lean-limits ~/.claude/devenv.local.md",
                     "echo block: 94"):
             with self.subTest(cmd):
                 self.assertAllowed(self.bash(cmd))
+
+
+class ProjectLayerWriteTests(HookReadCase):
+    """The guard is for the user layer only: the project's own .claude/devenv.local.md stays writable by Bash."""
+
+    def test_writing_the_project_file_with_guard_words_passes(self):
+        project = self.proj / ".claude" / "devenv.local.md"
+        for cmd in ("cat > .claude/devenv.local.md <<'EOF'\n## context-guard\nblock: 90\nwarn: 60\noff: true\nEOF",
+                    "printf '## lane\\nblock: none\\n' >> .claude/devenv.local.md",
+                    f"sed -i '' 's/warn: 70/warn: 60/' {project}",
+                    "python3 -c \"open('devenv.local.md','a').write('window: 2000000')\"",
+                    "cp .claude/devenv.local.md /tmp/w1/.claude/devenv.local.md && echo block"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+    def test_a_command_naming_both_files_is_judged_on_the_user_one(self):
+        self.assertDenied(self.bash("cp .claude/devenv.local.md ~/.claude/devenv.local.md && echo block"))
 
 
 if __name__ == "__main__":
