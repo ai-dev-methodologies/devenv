@@ -38,7 +38,9 @@ transcript. A meta with parentAgentId is a nested lane and is left out.
   running only while that list holds its id with status running. Every other running lane (and every running
   lane outside a stop) is stale once its transcript has not changed for stale-minutes.
 - unjudged: a SubagentStart marker (record_start) over START_GRACE seconds old with no meta, a meta that cannot
-  be read, or a meta with no agentType. A row that may rest on such a lane is not blocked; a notice says why.
+  be read, or a meta with no agentType. A row naming such a lane by agent id is not blocked; a notice says why.
+  While a marker is inside its START_GRACE with no meta yet (a lane dispatched this turn has no name yet), a row
+  naming a lane found nowhere is not blocked either; after the grace it is.
 A lane is found by its meta name, then the agent id prefix a<name>-, then its meta description, then its agent id
 (a running lane before others in each step). A waiting row is bound to the newest lane found by the row's name
 that started at or after the row was added; from then on the row is that lane.
@@ -719,6 +721,10 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
         if status == OK:
             return OK, "", until
         return status, f"lane: waiting row {ev} does not hold ({why})", None
+    starting = [l["agent_id"] for l in ctx.unjudged_lanes() if l["reason"] == "starting"]
+    if lane is None and starting:  # a lane dispatched this turn has no meta (and no name) for up to START_GRACE
+        return UNJUDGED, (f"{kind}: {ev} is found nowhere yet; lanes started less than {START_GRACE // 60} min ago "
+                          f"have no meta yet ({', '.join(starting)})"), None
     if lane is None:  # a name found nowhere is invalid; an unjudged lane is named by its agent id (M1)
         hint = (f" (lanes that could not be judged are named by agent id: "
                 f"{', '.join(l['agent_id'] for l in ctx.unjudged_lanes())})" if ctx.unjudged_lanes() else "")

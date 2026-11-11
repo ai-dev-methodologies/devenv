@@ -660,7 +660,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 서브에이전트, 사용자 중단, 컨텍스트 한계 종료에서는 하지 않는다.
 - 레인 검사 안의 오류나 쓰지 못한 차단 횟수는 조용히 넘어가지 않는다. 끝없이 막는 것보다 나으므로 Stop은 통과시키되, 컨텍스트 출력은 그대로 두고 고칠 때까지 Stop마다 `[devenv] lane check error …`나 `[devenv] lane check could not record its block count …`를 보인다.
 - 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고).
-- SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인을 agent id로 적은 행은 막지 않는다. 어디에서도 찾지 못한 이름을 적은 행은 이때도 막는다.
+- SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인을 agent id로 적은 행은 막지 않는다. 어디에서도 찾지 못한 이름을 적은 행은 이때도 막는다. 다만 2분 안에 시작해 아직 meta가 없는 레인이 있으면 그 레인은 아직 이름이 없으므로 막지 않고 판정 불가로 알린다.
 
 ### lane-ledger 설정
 값은 `devenv.local.md`의 `## lane-ledger` 절에 적는다. 기본값은 다음과 같다.
@@ -704,6 +704,7 @@ off: false
 - 행 수를 그대로 두고 행 내용만 바꾼 손 표에 현재 끝 줄을 붙이면 잡지 못한다.
 - 느슨한 형식에도 `hand-footer` 문구에도 맞지 않는 끝 줄은 잡지 못한다. 쓰는 문구를 `hand-footer`로 더한다.
 - 끝 줄 형식을 코드 블록 밖에서 인용한 보고는 표로 읽혀 막힌다. 인용은 코드 블록에 넣거나 `lanes table` 출력을 붙인다.
+- 서브에이전트가 시작한 뒤 2분 동안, meta 파일이 생기기 전에는 어디에서도 찾지 못한 이름을 적은 행이 판정 불가로 통과한다. 지어낸 이름도 마찬가지다. 알림은 시작 중인 레인을 적는다.
 - 새 세션은 앞 세션의 행을 넘겨받지 않는다. 그 행은 판정하지도 막지도 않고, 표에는 `other sessions: N open rows` 한 줄로만 보인다. 이어 가려면 `lanes add`로 다시 올린다.
 
 ### 자체 레인 도구에서 옮기기

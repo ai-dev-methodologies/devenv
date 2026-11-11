@@ -456,6 +456,19 @@ class UnjudgedTests(Case):  # AC11
         self.assertTrue(any("lane check could not judge" in n and "a1111111111111111" in n for n in ctx.notices),
                         ctx.notices)
 
+    def test_a_name_found_nowhere_waits_out_the_grace_of_a_starting_lane(self):  # N1
+        self.add("row", lane("just-dispatched"))
+        self.assertEqual("invalid", self.verdict("row", at_stop=True, background_tasks=[]), "no marker: blocked")
+        self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now - 60)
+        ctx = self.ctx(at_stop=True, background_tasks=[])
+        status, why, _ = self.ll.judge_row(ctx, ctx.rows["row"])
+        self.assertEqual("unjudged", status, "inside the 2-minute grace: not blocked")
+        self.assertIn("a1111111111111111", why)
+        self.assertIn("unjudged", self.ll.render_table(ctx))  # the table says so instead of blocking
+        self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now - 60)
+        self.assertEqual("invalid", self.verdict("row", now=self.now + 90, at_stop=True, background_tasks=[]),
+                         "after the grace: blocked")
+
     def test_marker_inside_the_grace_has_no_notice(self):
         self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now - 60)
         ctx = self.ctx(at_stop=True, background_tasks=[])

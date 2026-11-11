@@ -572,7 +572,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 - The context block comes first: at the context block level the lane check stays out. A context notice and a lane block go out as one answer.
 - It does not run in a subagent, on a user abort or on a context-limit end.
 - An error inside it, or a block count it cannot write, never passes silently: the stop goes ahead (an endless block would be worse), the context output stays, and you see `[devenv] lane check error …` or `[devenv] lane check could not record its block count …` on every stop until it is fixed.
-- The SubagentStart hook leaves one marker line per started subagent. A lane whose meta file does not appear within two minutes shows as `lane check could not judge: <reason>`, and a row that names it by its agent id is not blocked. A row naming a lane found nowhere is blocked even then.
+- The SubagentStart hook leaves one marker line per started subagent. A lane whose meta file does not appear within two minutes shows as `lane check could not judge: <reason>`, and a row that names it by its agent id is not blocked. A row naming a lane found nowhere is blocked even then, except while a lane started less than two minutes ago has no meta yet (it has no name until then): such a row is reported as unjudged instead.
 - Off for one repository with `## project-off` in the user layer (see "project-off").
 
 ### lane-ledger Settings
@@ -613,6 +613,7 @@ off: false
 - A hand-written table that keeps the row count and pastes a current end line, with rows changed in place.
 - An end line written in a form that neither the loose form nor a `hand-footer` phrase covers. Add the phrase you use.
 - A report that quotes the end line outside a code block is read as a table and blocked. Put the quote in a code block, or paste the `lanes table` output.
+- For two minutes after a subagent starts, before its meta file exists, a row naming any lane found nowhere passes as unjudged, a made-up name included. The notice names the starting lanes.
 - A new session does not take over the rows of an earlier one: they are not judged and not blocked, and its table shows only `other sessions: N open rows`. Add them again with `lanes add` to carry them.
 
 ### Moving From Your Own Lane Tool
