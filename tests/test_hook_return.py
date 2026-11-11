@@ -208,6 +208,19 @@ class HandbackGateTests(HookCase):
         # another subagent gets its own single denial
         self.assert_denied(*self.run_hook("handback", self.handback_input(body(31), agent_id="a99")))
 
+    def test_a_marker_the_gate_did_not_write_for_this_session_and_agent_does_not_pass(self):  # codex round 2 ④-2
+        self.lean_on()
+        marker = self.data / "handback" / "a0123456789abcdef"
+        marker.parent.mkdir(parents=True)
+        for planted in ("", "x", json.dumps({"session_id": "another-session", "agent_id": "a0123456789abcdef"}),
+                        json.dumps({"session_id": "fixture-session", "agent_id": "a99"})):
+            with self.subTest(planted=planted):
+                marker.write_text(planted, encoding="utf-8")
+                self.assert_denied(*self.run_hook("handback", self.handback_input(body(31))))
+                self.assertEqual({"session_id": "fixture-session", "agent_id": "a0123456789abcdef"},
+                                 json.loads(marker.read_text(encoding="utf-8")))
+                self.assert_passed(*self.run_hook("handback", self.handback_input(body(31))))
+
     def test_handback_30_lines_pass(self):
         self.lean_on()
         self.assert_passed(*self.run_hook("handback", self.handback_input(body(30))))
