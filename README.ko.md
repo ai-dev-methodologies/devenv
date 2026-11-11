@@ -111,6 +111,7 @@ flowchart TD
 | `scripts/devenv_state.py` | lean 모드와 개발자 모드 상태 파일을 쓰는 유일한 도구다 |
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
 | `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
+| `scripts/agent_def.py` | 서브에이전트 타입이 어느 정의 파일로 풀리는지와 그 정의가 고정한 값을 찾는다(「에이전트 정의 조회」 참고) |
 | `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
@@ -698,14 +699,50 @@ doctor 줄 두 개가 결과를 검사한다.
 - 명령은 닫힌 목록이다. 다른 명령은 exit 2다.
   - `paths`: `rules_layer.py paths`
   - `exempt-record`·`exempt-check`: `review_exempt.py record`·`check`(「검토 회차 면제」 참고)
+  - `agent-def`: `agent_def.py`(「에이전트 정의 조회」 참고)
 - 찾는 위치는 `HOME`만 정한다. 시험은 가짜 홈에 가짜 `installed_plugins.json`과 스텁 엔진을 둔다. 시험 전용 인자는 없다.
 - 자체 규칙을 담지 않으므로 옛 사본도 설치된 엔진을 실행한다. 놓인 사본이 묶음보다 옛것이면 doctor의 `baseline-drift` 줄이 경고한다.
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5~7은 면제 명령만 낸다 |
+| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령과 `agent-def`가, 6·7은 면제 명령만 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음. stderr 1줄이 어느 경우인지 적는다 |
+
+### 에이전트 정의 조회
+스폰 게이트는 서브에이전트 타입에 정의가 있는지와 정의가 고정한 model·effort를 알아야 한다. 게이트는 설치 기록을 직접 읽지 않고 엔진에 프로세스당 한 번 묻는다.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py agent-def <type> [<type> ...] [--cwd <dir>]
+<python> ~/.claude/scripts/devenv_engine.py agent-def --all [--cwd <dir>]
+```
+
+- Claude Code와 같은 순서로 찾는다. `--cwd`에서 git toplevel까지의 `.claude/agents/`(가까운 것 먼저), 그다음 `~/.claude/agents/`다.
+  - 두 곳 모두 하위 폴더까지 훑는다. 정의는 frontmatter의 `name`으로 맞춘다.
+- `<plugin>:<name>` 타입은 `~/.claude/plugins/installed_plugins.json`에서 그 플러그인의 설치 경로를 찾아 본다.
+  - 기본은 `agents/` 폴더다. 하위 폴더는 이름에 `:<folder>`를 더한다.
+  - `plugin.json`의 `agents` 목록이 있으면 그 폴더 대신 목록을 쓴다.
+  - 접두가 없는 이름은 플러그인 에이전트와 맞지 않는다.
+- 물은 순서대로 타입마다 JSON 한 줄을 낸다. `--all`은 보이는 정의를 모두 내고, 더 가까운 같은 이름 정의에 가려진 것은 `"active": false`로 표시한다. 예:
+
+```json
+{"found": true, "type": "worker", "source": "project", "path": "/work/repo/.claude/agents/worker.md", "model": "opus", "effort": "high", "tools": "Read, Grep", "omitClaudeMd": true, "shadowed": [{"source": "user", "path": "/home/me/.claude/agents/worker.md"}], "reason": null}
+```
+
+- `source`는 `project`·`user`·`plugin`·`builtin-unknown` 가운데 하나다.
+- `model`·`effort`·`tools`·`omitClaudeMd`는 frontmatter에서 읽고, 없으면 `null`이다.
+- 파일이 없는 접두 없는 이름은 `builtin-unknown`이다. `general-purpose` 같은 내장 타입인지 모르는 이름인지는 엔진이 가리지 못한다.
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 물은 타입을 모두 찾았다 |
+| 1 | 찾지 못한 타입이 있다. `reason`이 파일 없음·플러그인 미설치·플러그인 안에 그 에이전트 없음을 구분한다 |
+| 2 | 사용법 오류 |
+| 3 | 물은 타입에 답할 정의의 frontmatter를 읽지 못한다 |
+| 5 | 설치 기록을 읽지 못하거나, 한 플러그인에 설치 항목이 여럿이라 고를 수 없다 |
+
+- 여럿이 겹치면 3이 5보다, 5가 1보다 앞선다. 4는 진입 스크립트의 「엔진을 찾지 못함」으로 남는다.
+- 보지 않는 곳: managed 설정과 `--agents` 플래그(둘 다 프로젝트보다 우선한다), `--add-dir`로 더한 폴더, 플러그인이 켜져 있는지 여부.
 
 ### 검토 회차 면제
 검토 대상 하나는 `review-rounds`가 정한 회차까지만 돈다. 사용자가 한 회차를 더 허용하면 그 승인을 게이트가 읽는 기록 한 행으로 남긴다. 게이트는 그 행이 정확히 맞을 때만 그 한 회차를 면제한다. 질문과 기록은 `/devenv:cycle`의 「Review rounds past the cap」 절이 한다.

@@ -104,6 +104,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/devenv_state.py` | The only writer of the lean mode and developer mode state files |
 | `scripts/rules_layer.py` | Reads the rule layers and creates the project rules file |
 | `scripts/review_exempt.py` | Records and checks review round exemptions (see "Review Round Exemptions") |
+| `scripts/agent_def.py` | Finds the definition file a subagent type resolves to and what it pins (see "Agent Definition Lookup") |
 | `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | The hooks (see "What the Hooks Enforce", "Context Stop Hook", "Full-Answer Keywords" and "Subagents and Instructions") |
 | `scripts/events.py` | Records each hook decision to `events.jsonl` while developer mode is on |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
@@ -640,15 +641,44 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), and `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), and `agent-def` (`agent_def.py`, see "Agent Definition Lookup"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 to 7 come only from the exemption commands) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands and `agent-def`, 6 and 7 from the exemption commands) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
+
+### Agent Definition Lookup
+A spawn gate needs to know whether a subagent type has a definition and which model and effort it pins. It asks the engine once per process instead of reading the install record itself:
+
+```
+<python> ~/.claude/scripts/devenv_engine.py agent-def <type> [<type> ...] [--cwd <dir>]
+<python> ~/.claude/scripts/devenv_engine.py agent-def --all [--cwd <dir>]
+```
+
+- It looks where Claude Code does, highest first: every `.claude/agents/` from `--cwd` up to the git toplevel (the closest first), then `~/.claude/agents/`. Both are scanned with subfolders, and a definition is matched by its frontmatter `name`.
+- A type `<plugin>:<name>` is looked up in that plugin's install path from `~/.claude/plugins/installed_plugins.json`: its `agents/` folder (a subfolder adds `:<folder>` to the name), or the `agents` list of its `plugin.json`, which replaces that folder. A plain name never matches a plugin agent.
+- One JSON line per type, in the order asked. `--all` prints every definition it can see, with `"active": false` for one that a closer definition of the same name hides. Example:
+
+```json
+{"found": true, "type": "worker", "source": "project", "path": "/work/repo/.claude/agents/worker.md", "model": "opus", "effort": "high", "tools": "Read, Grep", "omitClaudeMd": true, "shadowed": [{"source": "user", "path": "/home/me/.claude/agents/worker.md"}], "reason": null}
+```
+
+- `source` is `project`, `user`, `plugin` or `builtin-unknown`. `model`, `effort`, `tools` and `omitClaudeMd` come from the frontmatter and are `null` when absent. A plain name with no file is `builtin-unknown`: a built-in type such as `general-purpose`, or an unknown name; the engine cannot tell which.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every asked type was found |
+| 1 | Some asked type was not found: `reason` says no file, plugin not installed, or no such agent in the plugin |
+| 2 | Usage error |
+| 3 | A definition that would answer an asked type has frontmatter that cannot be read |
+| 5 | The install record cannot be read, or a plugin has several install entries and none can be chosen |
+
+- When several apply, 3 comes before 5 and 5 before 1. Exit 4 stays the entry script's "engine not found".
+- Not looked at: managed settings and the `--agents` flag (both rank above the project), folders added with `--add-dir`, and whether a plugin is enabled.
 
 ### Review Round Exemptions
 A review target runs at most the rounds `review-rounds` sets. When the user approves one more round, that approval is kept as a row a gate can check, and the gate exempts that one round only when the row matches exactly. `/devenv:cycle` asks the question and writes the row (see its "Review rounds past the cap" section).

@@ -31,7 +31,7 @@ class EntryCase(unittest.TestCase):
         (self.home / ".claude" / "plugins").mkdir(parents=True)
         self.engine = self.tmp / "engine"
         (self.engine / "scripts").mkdir(parents=True)
-        for name in ("rules_layer.py", "review_exempt.py"):
+        for name in ("rules_layer.py", "review_exempt.py", "agent_def.py"):
             (self.engine / "scripts" / name).write_text(STUB, encoding="utf-8")
         self.record({"devenv@devenv": [{"scope": "user", "installPath": str(self.engine), "version": "x"}]})
 
@@ -71,6 +71,13 @@ class DelegationTests(EntryCase):
                 self.assertEqual([lead, "/repo", "--key", "k", "--round", "4"], out["args"])
         for code in (1, 3, 5, 6, 7):
             self.assertEqual(code, self.run_entry("exempt-check", ".", "--exit", str(code)).returncode)
+
+    def test_agent_def_runs_the_definition_lookup(self):
+        proc = self.run_entry("agent-def", "a", "kit:b", "--cwd", "/repo")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(("agent_def.py", ["a", "kit:b", "--cwd", "/repo"]), (out["script"], out["args"]))
+        self.assertEqual(5, self.run_entry("agent-def", "--all", "--exit", "5").returncode)
 
     def test_exit_code_and_streams_pass_through(self):
         for code in (0, 1, 2, 3):
