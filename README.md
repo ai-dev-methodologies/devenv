@@ -420,6 +420,7 @@ The review round exemption check and the handoff checks rely on what the session
 - The reasons say what to do instead: "Session transcripts are evidence; a tool call may not change them." and "Write exemption rows with the exempt-record command."
 - Not refused: a path built at run time (a variable, a glob the hook cannot read as the folder), a shell that changes folder and then writes to a relative name, a script file that writes, tools other than Write, Edit and Bash, and a session where this hook is not loaded. For a second layer, add deny rules for the same paths in your settings, for example `"Edit(~/.claude/projects/**)"` and `"Write(~/.claude/projects/**)"` under `permissions.deny`.
 - A Bash command that only reads but names the folder with a write command (`rm` of a `.jsonl` there, for example) is refused even when it would fail.
+- A cleanup you asked for is refused too, for example `rm -rf ~/.claude/projects/<slug>`. Run such a command yourself in a terminal.
 
 ### What the Hooks Do Not Stop
 - **Large output of tools whose output format is not documented** is not stopped. An agent listing is one example.
