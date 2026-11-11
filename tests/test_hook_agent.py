@@ -32,6 +32,8 @@ def tier_group():
 
 
 GROUP = tier_group()
+FORK_PROMPT = "FORK_REASON: conversation-context\nCarry on from here."
+MARK = "devenv-requires-line"  # the definition key that asks the gate for one prompt line
 
 
 def definition(name, model=None, effort=None):
@@ -92,6 +94,12 @@ class Case(unittest.TestCase):
         self.assertEqual("deny", spec.get("permissionDecision"), out)
         return spec["permissionDecisionReason"]
 
+    def denied_raw(self, raw):
+        out = self.run_hook(raw=raw)
+        spec = (out or {}).get("hookSpecificOutput") or {}
+        self.assertEqual("deny", spec.get("permissionDecision"), out)
+        return spec["permissionDecisionReason"]
+
     def passed(self, data):
         out = self.run_hook(data)
         self.assertNotEqual("deny", ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), out)
@@ -115,8 +123,15 @@ class MissingFieldTests(Case):
 
     def test_statusline_setup_and_fork_need_neither(self):
         self.assertIsNone(self.passed(self.call("statusline-setup")))
-        self.assertIsNone(self.passed(self.call("fork")))
-        self.assertIsNone(self.passed(self.call("fork", effort="high")))
+        self.assertIsNone(self.passed(self.call("fork", prompt=FORK_PROMPT)))
+        self.assertIsNone(self.passed(self.call("fork", effort="high", prompt=FORK_PROMPT)))
+
+    def test_a_fork_without_its_reason_line_is_denied(self):
+        for prompt in ("Go on.", "FORK_REASON: bigger model", "Say FORK_REASON: conversation-context here"):
+            with self.subTest(prompt=prompt):
+                reason = self.denied(self.call("fork", prompt=prompt))
+                self.assertIn("FORK_REASON: conversation-context", reason)
+        self.assertIsNone(self.passed(self.call("fork", prompt="  FORK_REASON: conversation-context  \nGo on.")))
 
     def test_other_tools_pass(self):
         data = self.call()
@@ -207,6 +222,61 @@ class NameTests(Case):
         self.assertIsNone(self.passed(self.call("general-purpose", model="opus", effort="low", name="t-opus-low")))
 
 
+class RequiredLineTests(Case):
+    """A definition with `devenv-requires-line: <label>` is called only with one prompt line `<label>: <number>`."""
+
+    def setUp(self):
+        super().setUp()
+        path = self.agent("upper-agent", "opus", "high")
+        path.write_text(path.read_text(encoding="utf-8").replace("effort: high\n",
+                                                                  f"effort: high\n{MARK}: Upgrade basis\n"),
+                        encoding="utf-8")
+
+    def upper(self, prompt):
+        return self.call("upper-agent", model="opus", effort="high", prompt=prompt)
+
+    def test_the_line_with_a_criterion_number_passes(self):
+        for prompt in ("- Upgrade basis: \u2462 a fix after a design finding\nWork.", "Upgrade basis: 1",
+                       "Do it.\n* Upgrade basis: \u2460"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(self.passed(self.upper(prompt)))
+
+    def test_no_line_a_value_without_a_number_or_two_lines_are_denied(self):
+        for prompt in ("Work.", "- Upgrade basis: none", "- Upgrade basis: <number>", "- Upgrade basis:",
+                       "- Upgrade basis: \u2460\n- Upgrade basis: \u2461", "Upgrade-basis: 1"):
+            with self.subTest(prompt=prompt):
+                reason = self.denied(self.upper(prompt))
+                self.assertIn("Upgrade basis: <number>", reason)
+                self.assertIn("upper-agent", reason)
+
+    def test_types_without_the_key_need_no_line(self):
+        self.assertIsNone(self.passed(self.call(model="opus", effort="xhigh", prompt="Work.")))
+
+    def test_the_bundle_marks_one_tier_and_its_rule_asks_for_that_line(self):
+        marked = []
+        for path in sorted((ROOT / "baseline" / "files" / "agents").glob("*.md")):
+            for line in path.read_text(encoding="utf-8").split("\n---\n", 1)[0].splitlines():
+                if line.startswith(MARK + ":"):
+                    marked.append((path.stem, line.split(":", 1)[1].strip()))
+        self.assertEqual(1, len(marked), marked)
+        rule = (ROOT / "baseline" / "files" / "rules" / "subagent-model-routing.md").read_text(encoding="utf-8")
+        self.assertIn(f"`- {marked[0][1]}: <number>`", rule)
+        self.assertIn(f"`{marked[0][0]}`", rule)
+
+    def test_a_placed_tier_keeps_its_line_when_another_definition_hides_it(self):
+        tier = next(p.stem for p in sorted((ROOT / "baseline" / "files" / "agents").glob("*.md"))
+                    if f"\n{MARK}:" in p.read_text(encoding="utf-8"))
+        placed = ROOT / "baseline" / "files" / "agents" / f"{tier}.md"
+        (self.root / "agents" / f"{tier}.md").write_text(placed.read_text(encoding="utf-8"), encoding="utf-8")
+        fields = dict(ln.split(": ", 1) for ln in placed.read_text(encoding="utf-8").split("\n---\n")[0].splitlines()
+                      if ": " in ln)
+        (self.proj / ".claude" / "agents").mkdir(parents=True)
+        (self.proj / ".claude" / "agents" / "copy.md").write_text(
+            f"---\nname: {tier}\nmodel: {fields['model']}\neffort: {fields['effort']}\n---\n", encoding="utf-8")
+        call = self.call(tier, model=fields["model"], effort=fields["effort"], prompt="Work.")
+        self.denied(call)
+
+
 class CaseTests(Case):
     def test_a_type_in_another_case_or_with_spaces_is_still_checked(self):
         for kind in ("Pinned-Agent", "PINNED-AGENT", "pinned-agent ", " Pinned-agent"):
@@ -218,7 +288,8 @@ class CaseTests(Case):
     def test_the_exempt_types_in_any_case(self):
         for kind in ("Statusline-Setup", "STATUSLINE-SETUP", " fork", "Fork"):
             with self.subTest(kind):
-                self.assertIsNone(self.passed(self.call(kind)))
+                self.assertIsNone(self.passed(self.call(kind, prompt=FORK_PROMPT)))
+        self.denied(self.call("Fork"))
 
 
 def placed_tier():
@@ -263,13 +334,14 @@ class ShadowTests(Case):
         self.assertIsNone(self.passed(self.call(self.tier, model="sonnet", effort="high")))
         self.denied(self.call(self.tier, model="opus", effort="xhigh"))
 
-    def test_a_malformed_state_is_a_warning_not_a_silent_off(self):
+    def test_a_malformed_state_is_a_refusal_not_a_silent_off(self):
         for state in ({"consent": "true", "groups": [GROUP]}, {"consent": True, "groups": GROUP},
-                      {"consent": True, "groups": [1]}):
+                      {"consent": True, "groups": [1]}, ["not", "an", "object"]):
             with self.subTest(state):
                 (self.root / "state" / "devenv-baseline.json").write_text(json.dumps(state), encoding="utf-8")
-                out = self.passed(self.call("general-purpose"))
-                self.assertIn("Agent gate skipped", out["systemMessage"])
+                reason = self.denied(self.call("general-purpose", model="opus", effort="high"))
+                self.assertIn("cannot judge", reason)
+                self.assertIn("devenv-baseline.json", reason)
 
 
 class ScopeTests(Case):
@@ -282,22 +354,46 @@ class ScopeTests(Case):
         (self.root / "state" / "devenv-baseline.json").unlink()
         self.assertIsNone(self.passed(self.call("general-purpose")), "no baseline set up: silent")
 
-    def test_unreadable_state_or_definition_passes_with_one_warning(self):
+    def test_an_unreadable_state_or_definition_is_a_refusal_naming_what_broke(self):
         (self.root / "state" / "devenv-baseline.json").write_text("{nope", encoding="utf-8")
-        out = self.passed(self.call("general-purpose"))
-        self.assertIn("[devenv] Agent gate skipped", out["systemMessage"])
+        reason = self.denied(self.call("general-purpose", model="opus", effort="high"))
+        self.assertIn("cannot judge", reason)
+        self.assertIn("baseline state unreadable", reason)
         self.chosen()
         (self.root / "agents" / "pinned-agent.md").write_text("---\nbroken\n---\n", encoding="utf-8")
-        out = self.passed(self.call(model="haiku", effort="low"))
-        self.assertIn("[devenv] Agent gate skipped", out["systemMessage"])
-        self.assertEqual(1, len(out["systemMessage"].splitlines()))
+        reason = self.denied(self.call(model="opus", effort="xhigh"))
+        self.assertIn("cannot judge", reason)
+        self.assertIn("pinned-agent", reason)
+        self.assertEqual(1, len(reason.splitlines()))
 
-    def test_bad_input_passes_with_a_warning(self):
-        out = self.run_hook(raw="{not json")
-        self.assertIn("Agent gate skipped", out["systemMessage"])
+    def test_bad_input_is_a_refusal_where_the_gate_is_on(self):
+        for raw in ("{not json", "[1, 2]", json.dumps({"tool_input": {}}), ""):
+            with self.subTest(raw=raw):
+                self.assertIn("cannot judge", self.denied_raw(raw))
         data = self.call()
         data["tool_input"] = "x"
-        self.assertIn("Agent gate skipped", self.run_hook(data)["systemMessage"])
+        self.assertIn("tool_input is not an object", self.denied(data))
+        bash = self.call()
+        bash["tool_name"] = "Bash"
+        bash["tool_input"] = "x"
+        self.assertIsNone(self.passed(bash))
+
+    def test_bad_input_or_arguments_pass_without_a_state_file(self):
+        (self.root / "state" / "devenv-baseline.json").unlink()
+        self.assertIsNone(self.run_hook(raw="{not json"))
+        self.assertIsNone(self.run_hook(raw=json.dumps({"tool_input": {}})))
+        self.chosen([], True)
+        self.assertIsNone(self.run_hook(raw="{not json"))
+
+    def test_unknown_arguments_are_a_refusal_where_the_gate_is_on(self):
+        env = dict(os.environ, HOME=str(self.tmp / "home"), USERPROFILE=str(self.tmp / "home"))
+        proc = subprocess.run([sys.executable, str(HOOK), "--root", str(self.root), "--extra"],
+                              input=json.dumps(self.call(model="opus", effort="xhigh")), capture_output=True,
+                              text=True, encoding="utf-8", cwd=str(self.proj), env=env, timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual("deny", out["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("unknown arguments", out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
 class ProjectOffTests(Case):

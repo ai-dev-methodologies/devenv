@@ -1248,7 +1248,9 @@ def replay_agent(ctx, handler, base, matcher):
            call(subagent_type="doctor-replay-agent", model="haiku", effort="low"), expect_deny)
     r.case("pass the pinned model and effort", call(subagent_type="doctor-replay-agent", model="opus",
                                                     effort="xhigh"), expect_silent)
-    r.case("pass a fork", call(subagent_type="fork"), expect_silent)
+    r.case("pass a fork with its reason line", call(subagent_type="fork",
+                                                    prompt="FORK_REASON: conversation-context\nGo on."), expect_silent)
+    r.case("deny a fork without its reason line", call(subagent_type="fork"), expect_deny)
     user = r.root / "devenv.local.md"  # the user layer under --root
     user.write_text(f"## project-off\n{base / 'elsewhere'}: agent-gate\n", encoding="utf-8")
     r.case("deny when the project-off list names another repository",

@@ -3,6 +3,7 @@ name: executor-max
 description: Upgrade-tier implementation specialist (opus). Use only when the order cites an upgrade criterion from subagent-model-routing.md — multi-module driver or gate state-transition changes, a re-fix after a failed fix pass, a fix after a review H that exposed a design defect, or implementation touching money, permissions, concurrency, or security (rule principle 3's opus row). The default implementation tier is executor-high.
 model: opus
 effort: high
+devenv-requires-line: Upgrade basis
 omitClaudeMd: true
 ---
 

@@ -8,9 +8,10 @@ Elsewhere every call passes with no output. Lean mode does not matter. A call ma
 carries agent_id) is checked the same way: Claude Code lets a subagent spawn subagents up to its depth limit.
 
 Denied:
+  0. A `fork` call (it inherits the session's model and the conversation) whose prompt has no line that is exactly
+     FORK_LINE once stripped. A fork needs no `model` or `effort`.
   1. A call that does not name `model` or `effort` (empty counts as not named). Exempt: subagent_type
-     `statusline-setup`, and `fork`, which inherits the session's model. A call without subagent_type is the
-     `general-purpose` type.
+     `statusline-setup`, and `fork` (rule 0). A call without subagent_type is the `general-purpose` type.
   2. A call whose subagent_type resolves (agent_def.py: project, user, then plugin definitions) to a definition
      that pins `model` or `effort` in its frontmatter, with a different value in the call. A pinned full model id
      (`claude-opus-5-5`) matches its alias (`opus`); `inherit` pins nothing. A type with no definition, or with
@@ -19,6 +20,10 @@ Denied:
      (no definition, one pin, or `model: inherit`): such a type is spawned without a name. With both pins, a name
      that is not `<task>-<model>-<effort>` (NAME_RE, at most NAME_MAX characters) or whose tokens are not the pinned
      values (the model token is the alias, `opus` for `claude-opus-5-5`).
+  3b. A call of a type whose definition sets `devenv-requires-line: <label>` (LINE_KEY; for a placed tier the placed
+     file is read, so another definition of that name cannot drop it) without exactly one prompt line
+     `<label>: <value>` (a `- ` or `* ` marker allowed) whose value starts with a criterion number (CRITERION: ① to
+     ⑳ or a digit). The baseline sets it on the upgrade tier, whose routing rule asks for that line.
   4. Review rounds: a call whose prompt has a `Verdict file: <path>` line (relative to the call's folder) is a round
      of the review key that file names (review_rounds.key_of). Denied: two such lines, a name that is no key, a
      verdict already at that path whose bytes have no row in the round ledger (review_rounds.py; record it first),
@@ -39,10 +44,12 @@ Off for one repository: when `## project-off` of the user layer (~/.claude/deven
 is never read) lists the main worktree of the call's cwd with `agent-gate`, every call there passes with no output.
 The SessionStart notice and the doctor line `project-off` say so; the call itself is silent.
 
-Fail-open: when the hook cannot judge (input that is not a PreToolUse object, an unreadable baseline state or
-manifest, a definition it cannot read, an install record it cannot read, or an internal error), the call
-passes and the output is one `systemMessage` line starting `[devenv] Agent gate skipped:`. A defect of the gate
-then shows on every call instead of stopping every dispatch.
+Fail-closed: where the gate is on, a call it cannot judge (input that is not a PreToolUse object, unknown
+arguments, an unreadable or malformed baseline state, an unreadable manifest, definition, install record, rules
+file, round ledger or verdict, or an internal error) is denied with a reason that starts `[devenv] Denied: the Agent
+gate cannot judge this call:` and names what broke. A call another tool's input names passes. Only where the gate is
+known to be off, or cannot be known to be on because the baseline state file does not exist, does such a call pass,
+with no output: an install without the state file never chose the group.
 
 `--root DIR` (tests and replay only; no environment variable changes it) replaces ~/.claude: the baseline state,
 the user agents folder and the install record are read under it. Exit code: always 0.
@@ -63,9 +70,12 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 TOOLS = ("Agent", "Task")
-EXEMPT = ("statusline-setup", "fork")
+FORK = "fork"
+EXEMPT = ("statusline-setup",)
+FORK_LINE = "FORK_REASON: conversation-context"  # the one prompt line a fork is called with
 DEFAULT_TYPE = "general-purpose"
-SKIPPED = "[devenv] Agent gate skipped: "
+LINE_KEY = "devenv-requires-line"  # a definition key: the label of one prompt line every call of that type carries
+CRITERION = re.compile(r"[\u2460-\u2473]|[0-9]")  # the line's value starts with a criterion number (① or 1)
 NAME_MAX = 64
 ORDER_FIELD = "Order file"  # the prompt line naming the order a `## dispatch-check` command checks
 DISPATCH_SECTION = "dispatch-check"
@@ -79,7 +89,7 @@ NAME_RE = re.compile(r"(?P<task>[a-z0-9]+(?:-[a-z0-9]+)*)-(?P<model>[a-z]+)-(?P<
 
 
 class Skip(Exception):
-    """The gate cannot judge this call; it passes with a warning."""
+    """The gate cannot judge this call; where the gate is on, it is refused with the reason."""
 
 
 def load_sibling(name):
@@ -122,7 +132,7 @@ def gate_on(claude: Path) -> bool:
 
 
 def placed_reference(kind: str, claude: Path, ad):
-    """(path, {"model", "effort"}) the baseline placed for this type name, or None when the baseline places no agent
+    """(path, {"model", "effort"}, frontmatter) the baseline placed for this type name, or None when the baseline places no agent
     of that name. The placed file under ~/.claude/agents/ is the reference (the evidence guard keeps tool calls
     from changing it); when it is missing or unreadable, the bundle's own copy is."""
     _, groups = load_sibling("baseline_sync").read_manifest(SCRIPTS.parent / "baseline")
@@ -136,7 +146,7 @@ def placed_reference(kind: str, claude: Path, ad):
             fields = ad.frontmatter(path)
         except ad.Broken:
             continue
-        return path, ad.describe(fields)
+        return path, ad.describe(fields), fields
     return None
 
 
@@ -336,19 +346,57 @@ def prompt_problem(prompt, claude: Path, cwd: Path) -> str | None:
     return run_checks(commands, order, top)
 
 
-def decide(data: dict, claude: Path):
-    if data.get("tool_name") not in TOOLS:
+def required_line(kind: str, found: dict, reference, ad) -> str | None:
+    """The label of the prompt line the definition asks for (`devenv-requires-line: <label>`), or None. A placed
+    tier is read from the placed file, so another definition of that name cannot drop the key."""
+    if reference is not None:
+        fields = reference[2]
+    elif found.get("found") and found.get("path"):
+        try:
+            fields = ad.frontmatter(Path(found["path"]))
+        except Exception as exc:  # resolve() read it a moment ago; a file that changed since cannot be judged
+            raise Skip(f"definition of {kind} unreadable: {found['path']} ({type(exc).__name__})")
+    else:
         return None
+    label = fields.get(LINE_KEY)
+    return label.strip() if isinstance(label, str) and label.strip() else None
+
+
+def line_problem(prompt, kind: str, label: str, where) -> str | None:
+    values = field_values(prompt, label)
+    if len(values) == 1 and CRITERION.match(values[0]):
+        return None
+    found = "none" if not values else (f"{len(values)} lines" if len(values) > 1 else f"`{values[0]}`")
+    return (f"[devenv] Denied: subagent_type {kind} is called with one prompt line `- {label}: <number>` naming the "
+            f"criterion that sends the work to it ({where} sets `{LINE_KEY}: {label}`); this call has {found}. "
+            f"Add the line, or use the default type.")
+
+
+def decide(data: dict, claude: Path):
+    """The hook output for one PreToolUse input, or None. Raises Skip (or any error) when the call cannot be
+    judged; main() turns that into a refusal."""
+    tool = data.get("tool_name")
+    if isinstance(tool, str) and tool not in TOOLS:
+        return None
+    if not gate_on(claude):
+        return None
+    if tool not in TOOLS:
+        raise Skip("the input names no tool")
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
         raise Skip("tool_input is not an object")
-    if not gate_on(claude):
-        return None
     if project_off(data, claude):
         return None
     kind = tool_input.get("subagent_type")
     kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
-    if kind.casefold() in EXEMPT:  # Claude Code ignores the case of a type name
+    if kind.casefold() == FORK:  # Claude Code ignores the case of a type name
+        lines = tool_input.get("prompt").splitlines() if isinstance(tool_input.get("prompt"), str) else []
+        if any(ln.strip() == FORK_LINE for ln in lines):
+            return None
+        return deny(f"[devenv] Denied: a fork inherits the whole conversation and the session's model; it is used "
+                    f"only when the conversation itself is the input, with one prompt line `{FORK_LINE}`. Add the "
+                    f"line, or call a type with its own model and effort.")
+    if kind.casefold() in EXEMPT:
         return None
     given = {k: tool_input.get(k) for k in ("model", "effort")}
     missing = [k for k, v in given.items() if not isinstance(v, str) or not v.strip()]
@@ -363,7 +411,7 @@ def decide(data: dict, claude: Path):
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
-    warn = None
+    warn, reference = None, None
     if found.get("found"):
         reference = placed_reference(kind, claude, ad)
         if reference is not None and Path(found["path"]).resolve() != reference[0].resolve() \
@@ -385,6 +433,10 @@ def decide(data: dict, claude: Path):
                    f"type.")
     else:
         problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"))
+        label = None if problem else required_line(kind, found, reference, ad)
+        if label:
+            problem = line_problem(tool_input.get("prompt"), kind, label,
+                                   reference[0] if reference is not None else found.get("path"))
         problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve())
         out = deny(problem) if problem else None
     if warn:
@@ -392,23 +444,35 @@ def decide(data: dict, claude: Path):
     return out
 
 
+def cannot(what: str) -> dict:
+    return deny(f"[devenv] Denied: the Agent gate cannot judge this call: {what}. Where the gate is on, a call it "
+                f"cannot judge does not go ahead; fix the cause, or list this repository with agent-gate under "
+                f"`## project-off` in ~/.claude/devenv.local.md.")
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     claude = Path.home() / ".claude"
-    if len(args) == 2 and args[0] == "--root":
-        claude = Path(args[1])
-    elif args:
-        print(json.dumps({"systemMessage": SKIPPED + f"unknown arguments {args!r}"}))
-        return 0
+    if args[:1] == ["--root"] and len(args) >= 2:
+        claude, args = Path(args[1]), args[2:]
+    bad_args = f"unknown arguments {args!r}" if args else None
     try:
-        data = json.loads(sys.stdin.read())
-        if not isinstance(data, dict):
-            raise Skip("stdin is not a JSON object")
-        out = decide(data, claude)
+        try:
+            data = json.loads(sys.stdin.read())
+        except (ValueError, UnicodeDecodeError, OSError):
+            data = None
+        tool = data.get("tool_name") if isinstance(data, dict) else None
+        if isinstance(tool, str) and tool not in TOOLS:
+            out = None  # another tool: never this gate's call
+        elif bad_args or not isinstance(data, dict):
+            # only a missing state file (or a gate that is off) lets a call it cannot read go ahead
+            out = cannot(bad_args or "stdin is not a JSON object") if gate_on(claude) else None
+        else:
+            out = decide(data, claude)
     except Skip as exc:
-        out = {"systemMessage": SKIPPED + str(exc).replace("\n", " ")}
-    except Exception as exc:  # fail-open: a gate defect must not stop every dispatch
-        out = {"systemMessage": SKIPPED + f"{type(exc).__name__}: {exc}".replace("\n", " ")}
+        out = cannot(str(exc).replace("\n", " "))
+    except Exception as exc:  # fail-closed where the gate is on: a defect stops the call and says what broke
+        out = cannot(f"{type(exc).__name__}: {exc}".replace("\n", " "))
     if out is not None:
         print(json.dumps(out, ensure_ascii=False))
     return 0
