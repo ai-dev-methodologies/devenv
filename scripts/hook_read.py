@@ -74,6 +74,7 @@ import re
 import sys
 from pathlib import Path
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
 STATE_STEM = "devenv_stat"  # the state tool's name without its last letter, so `devenv_stat?.py` matches too
 BRACE_LIST = re.compile(r"(\S*?)\{([^{}\s]*,[^{}\s]*)\}(\S*)")  # an innermost `{a,b}` list and its word
 BRACE_ROUNDS = 64  # expansions per command; a command with more lists keeps the rest unexpanded
@@ -275,10 +276,10 @@ LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written on
                  "after the user's yes.")
 WRITE_COMMANDS = {"rm", "truncate", "shred", "unlink", "tee"}
 MOVE_COMMANDS = {"mv"}  # either end counts: moving a file away removes it
-TARGET_COMMANDS = {"cp", "install", "ln", "rsync"}  # only the target counts: copying out is a read
+TARGET_COMMANDS = {"cp", "install", "ln", "rsync", "ditto"}  # only the target counts: copying out is a read
 FIND_WRITERS = WRITE_COMMANDS | MOVE_COMMANDS | TARGET_COMMANDS | {"sed", "dd"}
 INTERPRETERS = re.compile(r"^(python[0-9.]*|node|perl|ruby)$")
-WRITE_CALLS = re.compile(r"\.write\b|write_text|write_bytes|writefile|appendfile|\bunlink|os\.remove|os\.rename|"
+WRITE_CALLS = re.compile(r"(?<!sys\.stdout)(?<!sys\.stderr)\.write\b|write_text|write_bytes|writefile|appendfile|\bunlink|os\.remove|os\.rename|"
                          r"os\.replace|shutil\.|\.rename\(|\.truncate|\bopen\([^)]*\s(?:w|a|x|r\+|w\+|a\+)b?\)|"
                          r"\bprint\s*\{|\bsyswrite")
 REDIRECT = re.compile(r"(?:^|[^<>-])>>?\|?\s*([^\s;&|<>()]+)")
@@ -294,42 +295,116 @@ def collapse(token):
     return token
 
 
-def writes_to(command, matches, folder=None):
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+RUNNERS = {"uv": "run", "poetry": "run", "pipenv": "run", "uvx": None, "pipx": "run"}
+# lower case: the judged text is normalized to lower case (`tar -C` reads as `-c`, `wget -O` as `-o`)
+VALUE_FLAGS = {"tar": ("-c", "--directory"), "unzip": ("-d",), "curl": ("-o", "--output"),
+               "wget": ("-o", "--output-document")}
+INLINE_SCRIPT = re.compile(r"""(?<![\w-])(?:python[0-9.]*|node|perl|ruby)(?:\s+-[^\s'"]+)*?\s+-[a-z]*[ce]\s+"""
+                           r"""("(?:[^"\\]|\\.)*"|'[^']*'|\S+)""")
+GIT_WRITERS = {"checkout", "reset", "restore", "clean", "rm", "mv", "stash", "apply", "am", "pull", "merge",
+               "switch", "init", "clone"}
+HEREDOC = re.compile(r"<<-?\s*([A-Za-z_][\w-]*)")
+
+
+def flag_values(cmd, args):
+    """The values given to the flags in VALUE_FLAGS for `cmd` (`-C dir`, `--directory=dir`, `-ddir`)."""
+    found = []
+    for i, a in enumerate(args):
+        for flag in VALUE_FLAGS.get(cmd, ()):
+            if a == flag and i + 1 < len(args):
+                found.append(args[i + 1])
+            elif a.startswith(flag + "="):
+                found.append(a[len(flag) + 1:])
+            elif len(flag) == 2 and a.startswith(flag) and len(a) > 2:
+                found.append(a[2:])
+    return found
+
+
+def segment_writes(words, matches, folder, ancestors, depth):
+    """True when one simple command (its words, normalized) writes to a path `matches` accepts."""
+    while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0])):
+        words = words[1:]
+    if not words:
+        return False
+    cmd, args = os.path.basename(words[0]), [collapse(w) for w in words[1:]]
+    if depth < 3 and cmd in SHELLS and "-c" in args:  # judge the script a shell is given
+        return writes_to(" ".join(words[words.index("-c") + 1:]), matches, folder, ancestors, depth + 1)
+    if depth < 3 and cmd in RUNNERS:  # `uv run [options] <command>`: judge the command
+        rest = args[1:] if RUNNERS[cmd] and args[:1] == [RUNNERS[cmd]] else args
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+        return bool(rest) and writes_to(" ".join(rest), matches, folder, ancestors, depth + 1)
+    plain = [a for a in args if not a.startswith("-")]
+    if cmd in WRITE_COMMANDS | MOVE_COMMANDS and any(a.rstrip("/") in ancestors for a in plain):
+        return True  # removing or moving a folder that holds what is guarded
+    if folder is not None and cmd in MOVE_COMMANDS | TARGET_COMMANDS and len(plain) >= 2 and folder(plain[-1]) \
+            and any(matches(a) for a in plain[:-1]):
+        return True
+    if any(matches(v) for v in flag_values(cmd, args)):
+        return True
+    if not any(matches(a) for a in args):
+        return False
+    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | {"touch"}:
+        return True
+    if cmd in TARGET_COMMANDS and plain and matches(plain[-1]):
+        return True
+    if cmd == "sed" and any(a.startswith("-i") or a.startswith("--in-place") for a in args):
+        return True
+    if cmd in ("perl", "ruby") and any(re.fullmatch(r"-[a-z]*i\S*", a) for a in args):
+        return True
+    if cmd == "dd" and any(w.startswith("of=") and matches(collapse(w)) for w in words[1:]):
+        return True
+    if cmd == "find" and find_writes(args):
+        return True
+    if cmd == "git" and "-c" in args and any(a in GIT_WRITERS for a in args):
+        return True
+    return False
+
+
+def script_writes(code, matches):
+    """True when script text makes a write call and names a path `matches` accepts."""
+    return WRITE_CALLS.search(code) is not None and any(
+        matches(collapse(w)) for w in re.split(r"[\s()\[\],;=+]+", code) if w)
+
+
+def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0):
     """True when a Bash command writes to a path `matches(token)` accepts (the text is normalized first).
     `folder(token)`, when given, also accepts a cp/mv/install target folder holding a source with the file name
-    `matches` looks for."""
-    text = normalized(re.sub(r"\\[ntr]", " ", command))
+    `matches` looks for; `ancestors` are folders whose removal or move removes what is guarded."""
+    text = normalized(re.sub(r"\\[ntr]", " ", command)) if depth == 0 else command
     if any(matches(collapse(m.group(1))) for m in REDIRECT.finditer(text)):
         return True
-    segments = SEGMENT_BREAK.split(text)
-    for i, seg in enumerate(segments):
-        words = seg.split()
-        while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0])):
-            words = words[1:]
-        if not words:
-            continue
-        cmd, args = os.path.basename(words[0]), [collapse(w) for w in words[1:]]
-        if INTERPRETERS.match(cmd):
-            rest = " ".join(segments[i:])  # a heredoc body follows the interpreter line
-            if WRITE_CALLS.search(rest) and any(matches(collapse(w)) for w in re.split(r"[\s()\[\]=+]+", rest)):
+    if depth == 0:  # an inline script (`python -c "..."`, `node -e '...'`) is judged on its own text only
+        for m in INLINE_SCRIPT.finditer(command):
+            if script_writes(normalized(m.group(1)), matches):
                 return True
+    segments = SEGMENT_BREAK.split(text)
+    skip_until = None
+    for i, seg in enumerate(segments):
+        if skip_until is not None:  # inside a heredoc body that an interpreter line already judged
+            if seg.strip() == skip_until:
+                skip_until = None
             continue
-        hits = [a for a in args if matches(a)]
-        plain = [a for a in args if not a.startswith("-")]
-        if folder is not None and cmd in MOVE_COMMANDS | TARGET_COMMANDS and len(plain) >= 2 and folder(plain[-1]) \
-                and any(matches(a) for a in plain[:-1]):
-            return True
-        if not hits:
+        words = seg.split()
+        lead = [w for w in words if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
+        if lead and INTERPRETERS.match(os.path.basename(lead[0])):
+            args = [collapse(w) for w in lead[1:]]
+            if os.path.basename(lead[0]) in ("perl", "ruby") and any(re.fullmatch(r"-[a-z]*i\S*", a) for a in args) \
+                    and any(matches(a) for a in args):
+                return True  # an in-place edit of a named file
+            marker = HEREDOC.search(seg)
+            if marker:  # the script is the heredoc body, up to its terminator line
+                body = []
+                for later in segments[i + 1:]:
+                    if later.strip() == marker.group(1):
+                        break
+                    body.append(later)
+                skip_until = marker.group(1)
+                if script_writes(" ".join(body), matches):
+                    return True
             continue
-        if cmd in WRITE_COMMANDS or cmd in MOVE_COMMANDS:
-            return True
-        if cmd in TARGET_COMMANDS and plain and matches(plain[-1]):
-            return True
-        if cmd == "sed" and any(a.startswith("-i") or a.startswith("--in-place") for a in args):
-            return True
-        if cmd == "dd" and any(w.startswith("of=") and matches(collapse(w)) for w in words[1:]):
-            return True
-        if cmd == "find" and find_writes(args):
+        if segment_writes(words, matches, folder, ancestors, depth):
             return True
     return False
 
@@ -415,13 +490,67 @@ def guarded_text(tool, tool_input, root=None):
     return any(n in text for n in GUARDED_NEEDLES + (str(claude_dir(root)).lower(),))
 
 
+GATE_FILES_REASON = ("[devenv] Denied: the Agent gate reads the baseline state and the agent definitions the "
+                     "baseline placed, so a tool call may not change them. Change them with /devenv:setup, or by "
+                     "hand outside the session.")
+BASELINE_STATE = "devenv-baseline.json"
+
+
+def claude_prefixes(root):
+    claude = claude_dir(root)
+    return {"~/.claude", "home/.claude", str(claude).lower(), os.path.realpath(claude).lower()}
+
+
+def ancestors_of(root, *parts):
+    """Folder spellings whose removal or move takes `<claude>/<parts>` with it: the home, the claude folder and
+    the folders down to it."""
+    found = {"~", "home", str(Path.home()).lower()}
+    for prefix in claude_prefixes(root):
+        found.add(prefix)
+        here = prefix
+        for part in parts:
+            here = here + "/" + part
+            found.add(here)
+    return frozenset(found)
+
+
+def gate_agents(root):
+    """The file names of the agent definitions the baseline placed, when the Agent gate is on (an unreadable
+    state counts as on); else an empty set."""
+    hook_agent = load_sibling("hook_agent")
+    try:
+        on = hook_agent.gate_on(claude_dir(root))
+    except hook_agent.Skip:
+        on = True
+    if not on:
+        return set()
+    _, groups = load_sibling("baseline_sync").read_manifest(SCRIPTS_DIR.parent / "baseline")
+    return {t.split("/", 1)[1].lower() for t in groups if t.startswith("agents/") and t.endswith(".md")}
+
+
+def gate_token(root, names):
+    prefixes = claude_prefixes(root)
+
+    def matches(token):
+        token = collapse(token).rstrip("/")
+        if BASELINE_STATE in token:
+            return True
+        return any(token == f"{p}/agents/{n}" for p in prefixes for n in names)
+    return matches
+
+
 def evidence_hit(tool, tool_input, root, cwd=None):
-    """3 for a change to a session transcript, 4 for a change to the review exemption file, else 0."""
+    """3 for a change to a session transcript, 4 for a change to the review exemption file, 5 for a change to what
+    the Agent gate reads (the baseline state, the agent definitions the baseline placed), else 0."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
-        if writes_to(command, transcript_token(root)):
+        if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects")):
             return 3
-        return 4 if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)) else 0
+        if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)):
+            return 4
+        names = gate_agents(root)
+        anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
+        return 5 if writes_to(command, gate_token(root, names), ancestors=anc) else 0
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not path:
         return 0
@@ -431,6 +560,12 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     if LEDGER_NAME in (os.path.basename(path).lower(), os.path.basename(real).lower()) and any(
             same_path(real, f) for f in ledger_files(real, root)):
         return 4
+    claude = claude_dir(root)
+    if same_path(real, str(claude / "state" / BASELINE_STATE)):
+        return 5
+    if inside(real, str(claude / "agents")) and os.path.basename(real).lower() in gate_agents(root) \
+            and same_path(os.path.dirname(real), str(claude / "agents")):
+        return 5
     return 0
 
 
@@ -503,6 +638,8 @@ def decide(data, root):
         return deny(BASH_TRANSCRIPT_REASON if tool == "Bash" else TRANSCRIPT_REASON), {"guard": 3, "unknown": 0}, None
     if hit == 4:
         return deny(LEDGER_REASON), {"guard": 4, "unknown": 0}, None
+    if hit == 5:
+        return deny(GATE_FILES_REASON), {"guard": 5, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
     if tool != "Read" and settings_hit(tool, tool_input, root):
         return deny(BASH_SETTINGS_REASON if tool == "Bash" else SETTINGS_REASON), {"guard": 2, "unknown": 0}, None

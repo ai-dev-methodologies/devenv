@@ -41,7 +41,9 @@ same value that every run writes to the run log as `version`.
   baseline is installed: a subagent call without `model` or `effort` is refused (statusline-setup and fork are
   exempt), and so is one whose values differ from what its definition pins (resolved as `agent-def` does). A call
   it cannot judge passes with one `[devenv] Agent gate skipped:` line. Type names, the plugin prefix and the
-  exempt types are compared without surrounding space and case, as Claude Code resolves them. The doctor line `replay-agent` replays it,
+  exempt types are compared without surrounding space and case, as Claude Code resolves them. A definition that hides
+  one the baseline placed is judged on the placed pins with a warning, and a malformed state warns instead of
+  turning the gate off. The doctor line `replay-agent` replays it,
   and `rules/subagent-model-routing.md` names it as the enforcement.
 - Evidence guard in `hook_read.py`, lean mode on or off and in subagents: a Write or Edit of a session transcript
   (`.jsonl` under `~/.claude/projects/`) or of the review exemption file is refused, and so is a Bash command that
@@ -50,6 +52,10 @@ same value that every run writes to the run log as `version`.
   counts at either end, and a `.claude/projects` folder under another home passes. Reading passes, and
   `exempt-record` passes. The doctor replay checks both. A `find` is judged by its -delete, -exec, -execdir,
   -ok and -okdir actions; a judgement that fails refuses a call that names a guarded place.
+  It also refuses writes through `bash -c` and `uv run`, `perl -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`,
+  `ditto`, `touch`, `git -C`, removing or moving a folder above the guarded files, and changes to the baseline
+  state and the placed agent definitions the Agent gate reads; inline scripts and heredocs are judged on their own
+  text.
 - `scripts/agent_def.py`, run by the fixed entry script as `agent-def <type>... [--cwd DIR]` or `agent-def --all`:
   the definition file a subagent type resolves to (project `.claude/agents/` folders from the working folder up to
   the git toplevel, then `~/.claude/agents/`, then a `<plugin>:<name>` in the plugin's install path), with its

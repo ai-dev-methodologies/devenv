@@ -324,7 +324,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 항상 설치 | devenv Stop 훅이 컨텍스트 때문에 막을 때의 규칙 `context-stop-handoff.md` | `~/.claude/rules/` |
 | 항상 설치 | 고정 진입 스크립트 `devenv_engine.py`(「고정 진입 스크립트」 참고) | `~/.claude/scripts/` |
 | 항상 설치 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
-| 묻는 것 1. 위임 구조(묶음 `delegation`, 권장) | 에이전트 정의 7개, 규칙 `subagent-model-routing.md`·`main-session-scope.md`, 블록 항목 3개. 정의는 탐색 1·구현 3·검토 2·판정 1단계이고 각각 모델 계열 별칭과 effort를 고정한다. 블록 항목은 위임 구조·동시 실행 상한·실행 중 서브에이전트에 보낸 메시지다 | `~/.claude/agents/`, `~/.claude/rules/`, 블록 |
+| 묻는 것 1. 위임 구조(묶음 `delegation`, 권장) | 에이전트 정의 7개, 규칙 `subagent-model-routing.md`·`main-session-scope.md`, 블록 항목 3개. 정의는 탐색 1·구현 3·검토 2·판정 1단계이고 각각 모델 계열 별칭과 effort를 고정한다. 블록 항목은 위임 구조·동시 실행 상한·실행 중 서브에이전트에 보낸 메시지다. 고르면 Agent 게이트(「Agent 게이트」 참고)도 켜진다. 모든 세션의 서브에이전트 호출은 model·effort를 적어야 하고 정의의 고정값과 맞아야 한다 | `~/.claude/agents/`, `~/.claude/rules/`, 블록 |
 | 묻는 것 2. 메인 세션 운영 방식(묶음 `main-session`, 권장) | 규칙 `parallel-first-main-role.md`(작업 순서 포함)·`user-input-visibility.md` | `~/.claude/rules/` |
 | 묻는 것 3. 블록 절 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이 블록의 절. 10개 절에 항목 49개다. 권장은 Operating rules·Git hygiene·Coding guidelines다. 항목 id로 하나씩 더하거나 뺄 수 있다. 아무것도 고르지 않으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
 | 묻는 것 4. 교차 비판 | 교차 비판 선택(「교차 비판」 참고). Codex를 고를 때만 한도 확인 스크립트 `codex_quota.py`를 놓는다(묶음 `codex`) | `## cross-critic`, `~/.claude/scripts/` |
@@ -464,6 +464,8 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 고정한 전체 모델 id(`claude-opus-5-5`)는 별칭(`opus`)과 맞는다. `model: inherit`는 아무것도 고정하지 않는다. 정의가 없거나 고정값이 없는 타입은 두 인자만 본다.
 - 서브에이전트 안의 호출도 검사한다. 그때 훅 입력에는 `agent_id`가 들어 있다. Claude Code는 깊이 한도까지 서브에이전트가 서브에이전트를 띄우게 한다.
 - 판정할 수 없으면 통과시킨다. 상태 파일·manifest·정의·설치 기록을 읽지 못하거나, 입력이 틀리거나, 훅에 오류가 나면 호출을 진행하고 `[devenv] Agent gate skipped: <사유>` 1줄을 보인다.
+- 상태 파일의 `consent`가 참·거짓이 아니거나 `groups`가 이름 목록이 아니면, 조용히 꺼지지 않고 판정 실패로 같은 경고를 낸다. 상태 파일과 기본 묶음이 놓은 에이전트 정의를 바꾸는 도구 호출은 증거 보호가 거부한다(「증거 보호」 참고).
+- 기본 묶음이 놓은 정의와 이름이 같은 다른 정의(프로젝트 `.claude/agents/`나 `~/.claude/agents/` 아래 다른 파일)가 고정값을 빼거나 바꿔도 게이트는 느슨해지지 않는다. 놓인 정의의 고정값으로 판정하고, 가린 파일을 적은 경고 1줄을 낸다. 손으로 고친 놓인 파일 자체는 기준이다.
   - 게이트 결함이 모든 발주를 멈추지 않고 매 호출에 드러나게 하기 위해서다.
   - 대가는 깨진 설치가 고쳐질 때까지 강제되지 않는다는 점이다. doctor의 `replay-agent` 줄이 게이트를 확인한다.
 - 보지 않는 것: managed 설정과 `--agents` 플래그의 정의, 호출이 적은 모델이 실제로 돌았는지.
@@ -475,9 +477,11 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 |---|---|---|
 | 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
 | 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
+| Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
-- 거부하지 않는 것: 실행 중에 만든 경로(변수, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
+- 더 거부하는 것: 스크립트를 받은 셸(`bash -c`·`sh -c`·`zsh -c`), `uv run`·`uvx`·`poetry run`·`pipenv run`으로 돌린 명령, `perl -i`·`ruby -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`, `ditto`, `touch`, 쓰는 하위 명령을 단 `git -C`, 보호 파일 위 폴더를 지우거나 옮기는 명령(`rm -rf ~/.claude`·`mv ~/.claude …`·`rm -rf ~`). 한 줄 스크립트(`python -c`·`node -e`)와 heredoc은 그 글만 보고, 뒤의 명령은 합쳐 읽지 않는다.
+- 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), python·node·perl·ruby 밖의 인터프리터, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
 - 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**/*.jsonl)"`, `"Write(~/.claude/projects/**/*.jsonl)"`. 폴더 전체에 걸면 메모 파일 쓰기도 막힌다.
 - 그 폴더의 `.jsonl`을 `rm`처럼 쓰기 명령과 함께 적은 Bash는 실패할 명령이어도 거부한다.
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.

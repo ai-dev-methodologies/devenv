@@ -39,7 +39,7 @@ bundle since that choice, `-` is not chosen. A stored choice is the default for 
 four questions, each with its recommendation first and the reason in one line:
 
 ```text
-1. Delegation: install the seven tier agent definitions, rules/subagent-model-routing.md and rules/main-session-scope.md, with the three CLAUDE.md block items that depend on them (delegation structure, the cap on concurrent agents, messages sent to a running subagent)?
+1. Delegation: install the seven tier agent definitions, rules/subagent-model-routing.md and rules/main-session-scope.md, with the three CLAUDE.md block items that depend on them (delegation structure, the cap on concurrent agents, messages sent to a running subagent)? It also turns on the Agent gate: in every session, a subagent call without a model and an effort is refused, and so is one whose values differ from what the type's definition pins.
    Recommended: yes. The main session then plans and checks while tier subagents with a pinned model and effort do the work; without it, the main session works directly and the three items stay out of the block.
 2. Main session: install rules/parallel-first-main-role.md (with its work order) and rules/user-input-visibility.md?
    Recommended: yes. Questions get a report before action, independent work runs in parallel, and items that wait for your answer stay visible until you answer.

@@ -166,6 +166,51 @@ class CaseTests(Case):
                 self.assertIsNone(self.passed(self.call(kind)))
 
 
+def placed_tier():
+    """One agent name the baseline places, read from the shipped manifest (no tier name is written here)."""
+    spec = importlib.util.spec_from_file_location("baseline_sync_for_shadow", ROOT / "scripts" / "baseline_sync.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _, groups = module.read_manifest(ROOT / "baseline")
+    return sorted(t for t in groups if t.startswith("agents/"))[0][len("agents/"):-len(".md")]
+
+
+class ShadowTests(Case):
+    """A definition with the name of one the baseline placed cannot drop or change its pins unnoticed."""
+
+    def setUp(self):
+        super().setUp()
+        self.tier = placed_tier()
+        self.placed = self.agent(self.tier, "opus", "xhigh")
+
+    def test_a_project_definition_without_pins_is_judged_on_the_placed_pins(self):
+        (self.proj / ".claude" / "agents").mkdir(parents=True)
+        (self.proj / ".claude" / "agents" / "notes.md").write_text(f"---\nname: {self.tier}\n---\n", encoding="utf-8")
+        out = self.run_hook(self.call(self.tier, model="haiku", effort="low"))
+        self.assertEqual("deny", out["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("model opus", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("hides the definition the baseline placed", out["systemMessage"])
+        out = self.passed(self.call(self.tier, model="opus", effort="xhigh"))
+        self.assertIn("hides the definition the baseline placed", out["systemMessage"])
+
+    def test_a_user_duplicate_in_a_subfolder_is_judged_on_the_placed_pins(self):
+        self.agent(self.tier, "inherit", None, folder=self.root / "agents" / "a")
+        self.denied(self.call(self.tier, model="haiku", effort="low"))
+
+    def test_the_placed_file_itself_is_the_reference(self):
+        self.agent(self.tier, "sonnet", "high")  # changed by hand: the guard stops tool calls from doing this
+        self.assertIsNone(self.passed(self.call(self.tier, model="sonnet", effort="high")))
+        self.denied(self.call(self.tier, model="opus", effort="xhigh"))
+
+    def test_a_malformed_state_is_a_warning_not_a_silent_off(self):
+        for state in ({"consent": "true", "groups": [GROUP]}, {"consent": True, "groups": GROUP},
+                      {"consent": True, "groups": [1]}):
+            with self.subTest(state):
+                (self.root / "state" / "devenv-baseline.json").write_text(json.dumps(state), encoding="utf-8")
+                out = self.passed(self.call("general-purpose"))
+                self.assertIn("Agent gate skipped", out["systemMessage"])
+
+
 class ScopeTests(Case):
     def test_off_unless_the_group_is_chosen_with_consent(self):
         for groups, consent in (([], True), ([GROUP], False), (["other"], True)):
