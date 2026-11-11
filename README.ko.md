@@ -43,7 +43,7 @@ devenv는 스킬 7개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 flowchart TD
     subgraph REPO["이 저장소 (플러그인·마켓플레이스)"]
         M[".claude-plugin/<br/>plugin.json · marketplace.json"]
-        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · doctor"]
+        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · doctor · setup"]
         HK["hooks/hooks.json"]
         SC["scripts/ · bin/devenv-py"]
     end
@@ -103,7 +103,7 @@ flowchart TD
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
-| `hooks/hooks.json` | 훅 8개를 `${user_config.python}` 명령으로 등록한다 |
+| `hooks/hooks.json` | 훅 스크립트 8개의 등록 9개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을 함께 맡는다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸다. `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
@@ -133,6 +133,7 @@ flowchart TD
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | 프로젝트·세션별 lean 모드와 개발자 모드 |
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
+| `<플러그인 데이터>/handback/<agent id>` | 반환 길이 훅 | 보고를 한 번 돌려보낸 서브에이전트마다 빈 표지 하나 |
 | `~/.claude/state/lanes/<프로젝트 폴더>-<해시>.jsonl` · `~/.claude/state/lanes/started/<세션 id>` · `~/.claude/state/lanes/stop/<세션 id>.json` | `lane_ledger.py`, SubagentStart 훅, Stop 훅 | 레인 장부 줄, 시작한 서브에이전트마다 표지 1줄, 이번 턴의 레인 차단 횟수 |
 | `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | 반영한 기본 묶음 버전, 사용자 동의, 고른 묶음과 블록 항목, 이 도구가 쓴 파일과 블록의 해시 |
 | `~/.claude/backups/devenv-baseline/<UTC 시각>/` | `baseline_sync.py` | 기본 묶음 실행이 덮어쓴 파일의 사본 |

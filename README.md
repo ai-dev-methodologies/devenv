@@ -36,7 +36,7 @@ devenv is a Claude Code plugin with seven skills and nine hook registrations. It
 flowchart TD
     subgraph REPO["This repository (plugin and marketplace)"]
         M[".claude-plugin/<br/>plugin.json · marketplace.json"]
-        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · doctor"]
+        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · doctor · setup"]
         HK["hooks/hooks.json"]
         SC["scripts/ · bin/devenv-py"]
     end
@@ -96,7 +96,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |
 | `skills/doctor/SKILL.md` | Runs `scripts/doctor.py`: install checks, developer mode, and the project rules file |
 | `skills/setup/SKILL.md` | The `/devenv:setup` skill. It reviews the baseline with you and applies it after your consent |
-| `hooks/hooks.json` | Registers the eight hooks with `${user_config.python}` as the command |
+| `hooks/hooks.json` | Registers the 9 hook entries of the 8 hook scripts (`hook_return.py` serves SubagentStop and SubagentHandback) with `${user_config.python}` as the command |
 | `bin/devenv-py` | Runs a plugin script with the interpreter given after `--py`. Skills call scripts through it |
 | `scripts/handoff_state.py` | Run once in Step 0 of both handoff skills. It prints the git state, the rules file paths, and the status file path; `--resume` also prints the chosen handoff, the `continue:` line, subagent states, and the check result |
 | `scripts/check_handoff.py` | Checks that a handoff file follows the format. `/devenv:handoff` Step 6 and `handoff_state.py` call it |
@@ -126,6 +126,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | Lean mode per project or session, and developer mode |
 | `~/.claude/logs/context-budget.log` | The SessionStart hook, every session | One line with the start load of instruction files |
 | `<plugin data>/bash-out/` | The Bash hook | Full outputs that were replaced, the newest 50 |
+| `<plugin data>/handback/<agent id>` | The return length hook | An empty marker per subagent whose report was sent back once |
 | `~/.claude/state/lanes/<project folder>-<hash>.jsonl` · `~/.claude/state/lanes/started/<session id>` · `~/.claude/state/lanes/stop/<session id>.json` | `lane_ledger.py`, the SubagentStart hook, the Stop hook | The lane ledger events, one marker line per started subagent, and the lane block count of the current turn |
 | `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | The applied baseline version, your consent, your chosen groups and block items, and the hash of each file and of the block it wrote |
 | `~/.claude/backups/devenv-baseline/<UTC time>/` | `baseline_sync.py` | Copies of the files a baseline run overwrote |

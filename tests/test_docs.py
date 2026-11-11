@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import re
 import subprocess
 import unittest
@@ -1709,6 +1710,24 @@ class ChangelogFormatTests(unittest.TestCase):  # verify L-2
     def test_the_exemption_table_says_the_transcript_is_read_first(self):  # verify L-4
         self.assertIn("read before the row's evidence", read(README))
         self.assertIn("행의 근거보다 먼저 읽는다", read(README_KO))
+
+
+class ReadmeFactsTests(unittest.TestCase):  # blueprint review: the README says what the repository holds
+    def test_hook_count_diagram_and_marker_file(self):
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        entries = sum(len(g["hooks"]) for v in hooks["hooks"].values() for g in v)
+        scripts = {a.rsplit("/", 1)[-1] for v in hooks["hooks"].values() for g in v for h in g["hooks"]
+                   for a in h.get("args", []) if a.endswith(".py")}
+        skills = sorted(p.name for p in (ROOT / "skills").iterdir() if (p / "SKILL.md").is_file())
+        for path, needle in ((README, f"Registers the {entries} hook entries of the {len(scripts)} hook scripts"),
+                             (README_KO, f"훅 스크립트 {len(scripts)}개의 등록 {entries}개")):
+            self.assertIn(needle, read(path))
+        for path in (README, README_KO):
+            box = next(ln for ln in read(path).splitlines() if 'SK["skills/<br/>' in ln)
+            for skill in skills:
+                self.assertIn(skill, box, f"{path.name}: {skill}")
+        self.assertIn("`<plugin data>/handback/<agent id>`", read(README))
+        self.assertIn("`<플러그인 데이터>/handback/<agent id>`", read(README_KO))
 
 
 if __name__ == "__main__":
