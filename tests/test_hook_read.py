@@ -715,6 +715,12 @@ class GuardSettingsTests(HookReadCase):
         self.layer.write_text("## notes\n```\n## context-guard\nblock: 94\n```\n", encoding="utf-8")
         self.assertAllowed(self.write("## notes\n```\n## context-guard\nblock: 50\n```\n"))
 
+    def test_the_guard_reads_fences_as_the_rules_reader_does(self):  # codex round 2 ③-2
+        """A tilde line does not close a backtick fence: the section after the closed fence is real and guarded."""
+        self.layer.write_text("## notes\n", encoding="utf-8")
+        self.assertDenied(self.write("## notes\n```\n~~~\n```\n## context-guard\noff: true\n"))
+        self.assertAllowed(self.write("## notes\n````\n```\n## context-guard\noff: true\n````\n"))
+
     def test_project_layer_file_is_not_guarded(self):
         self.assertAllowed(self.payload("write", file_path=str(self.proj / ".claude" / "devenv.local.md"),
                                         content="## context-guard\noff: true\n"))

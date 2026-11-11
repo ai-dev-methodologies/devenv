@@ -301,11 +301,9 @@ USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROU
 def guard_section(text, section=GUARD_SECTION):
     """The non-blank lines of the `## <section>` section outside fences (stripped), or None when absent."""
     rules = load_sibling("rules_layer")
-    found, fenced, current = None, False, None
-    for ln in text.splitlines():
-        if ln.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and ln.startswith("## "):
+    found, current = None, None
+    for ln, fenced in rules.unfenced(text.splitlines()):  # the rules reader's own fence scanner
+        if not fenced and ln.startswith("## "):
             current = rules.section_id(ln[3:].strip(), (section,))
             if current is not None and found is None:
                 found = []

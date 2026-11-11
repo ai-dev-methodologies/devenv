@@ -208,17 +208,44 @@ def section_id(title: str, ids: tuple) -> str | None:
     return m.group(1) if m else None
 
 
+FENCE_OPEN = re.compile(r"(`{3,})[^`]*|(~{3,}).*")
+
+
+def fence_flags(lines) -> list[bool]:
+    """flags[i] is True for a fence line or a line inside a fenced code block. A fence opens with three or more
+    backticks or tildes after any indent (a backtick fence's info text holds no backtick) and closes only with a
+    line of the same character, at least as long, with nothing after it; a fence never closed runs to the end.
+    The one scanner for the rules files (sections, their key lines) and for the tables of a report (lane_ledger)."""
+    flags, opener = [], None
+    for ln in lines:
+        text = ln.strip()
+        if opener is None:
+            m = FENCE_OPEN.fullmatch(text)
+            opener = (m.group(1) or m.group(2)) if m else None
+            flags.append(opener is not None)
+        else:
+            flags.append(True)
+            if text and set(text) == {opener[0]} and len(text) >= len(opener):
+                opener = None
+    return flags
+
+
+def unfenced(lines):
+    """(line, inside a fence) for each line (fence_flags)."""
+    return zip(lines, fence_flags(lines))
+
+
 def sections(path: Path) -> list[tuple[str, list[str]]]:
-    """[(title, body lines)] for every `## ` section outside fences. Raises OSError or UnicodeDecodeError."""
+    """[(title, body lines)] for every `## ` section outside fences (fence_flags). Raises OSError or
+    UnicodeDecodeError."""
     with Path(path).open("r", encoding="utf-8") as fh:
         text = fh.read()
-    out, fenced = [], False
-    for ln in text.splitlines():
-        if ln.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
+    out = []
+    for ln, fenced in unfenced(text.splitlines()):
+        if fenced:
             if out:
                 out[-1][1].append(ln)
-        elif not fenced and ln.startswith("## "):
+        elif ln.startswith("## "):
             out.append((ln[3:].strip(), []))
         elif out:
             out[-1][1].append(ln)
@@ -252,11 +279,7 @@ def limits(paths) -> tuple[dict, list[str]]:
         for title, body in found:
             if section_id(title, ("lean-limits",)) is None:
                 continue
-            fenced = False
-            for ln in body:
-                if ln.lstrip().startswith(("```", "~~~")):
-                    fenced = not fenced
-                    continue
+            for ln, fenced in unfenced(body):
                 m = None if fenced else LIMIT_LINE.match(ln.strip())
                 if not m:
                     continue
@@ -282,11 +305,7 @@ def section_lines(path, section):
     for title, body in sections(path):
         if section_id(title, (section,)) is None:
             continue
-        fenced = False
-        for ln in body:
-            if ln.lstrip().startswith(("```", "~~~")):
-                fenced = not fenced
-                continue
+        for ln, fenced in unfenced(body):
             m = None if fenced else KEY_LINE.match(ln.strip())
             if m:
                 out.append((m.group(1), m.group(2), ln))
@@ -309,11 +328,8 @@ def stray_lines(path, section):
     for title, body in sections(path):
         if section_id(title, (section,)) is None:
             continue
-        fenced = False
-        for ln in body:
-            if ln.lstrip().startswith(("```", "~~~")):
-                fenced = not fenced
-            elif not fenced and ln.strip() and not KEY_LINE.match(ln.strip()):
+        for ln, fenced in unfenced(body):
+            if not fenced and ln.strip() and not KEY_LINE.match(ln.strip()):
                 out.append(ln.strip())
     return out
 
@@ -377,11 +393,9 @@ def priority(user, project) -> tuple:
             return layer, [], [f"WARNING: rules file unreadable: {path}"]
         if not found:
             continue
-        lines, fenced = [], False
-        for ln in (ln for body in found for ln in body):
-            if ln.lstrip().startswith(("```", "~~~")):
-                fenced = not fenced
-            elif not fenced and ln.strip():
+        lines = []
+        for ln, fenced in unfenced([ln for body in found for ln in body]):
+            if not fenced and ln.strip():
                 lines.append(ln.strip())
         if len("\n".join(lines)) > PRIORITY_CHARS:
             return layer, [], [f"WARNING: priority in {path}: over {PRIORITY_CHARS} characters; not used"]
@@ -491,12 +505,14 @@ def context_guard(path) -> tuple[dict, list[str]]:
             if raw.lower() in ("true", "false"):
                 values["off"] = raw.lower() == "true"
             else:
-                warns.append(f"WARNING: context-guard off in {path}: not true or false ({raw!r}); keeping false")
+                values["off"] = CONTEXT_GUARD_DEFAULTS["off"]  # the default the warning names, not an earlier line's
+                warns.append(f"WARNING: context-guard off in {path}: not true or false ({raw!r}); using false")
         else:
             low, high = CONTEXT_GUARD_RANGES[key]
             if re.fullmatch(r"[0-9]{1,9}", raw) and low <= int(raw) <= high:
                 values[key] = int(raw)
             else:
+                values[key] = CONTEXT_GUARD_DEFAULTS[key]  # the default the warning names, not an earlier line's
                 shown = "automatic" if CONTEXT_GUARD_DEFAULTS[key] is None else CONTEXT_GUARD_DEFAULTS[key]
                 warns.append(f"WARNING: context-guard {key} in {path}: not an integer from {low} to {high} "
                              f"({raw!r}); using {shown}")
@@ -602,12 +618,8 @@ def project_off(user) -> tuple[dict, list[str]]:
     for title, body in found:
         if section_id(title, ("project-off",)) is None:
             continue
-        fenced = False
-        for ln in body:
+        for ln, fenced in unfenced(body):
             text = ln.strip()
-            if text.startswith(("```", "~~~")):
-                fenced = not fenced
-                continue
             if fenced or not text:
                 continue
             text = re.sub(r"^[-*]\s+", "", text)
@@ -656,12 +668,8 @@ def lean_full_keywords(path) -> tuple[list[str], bool, list[str]]:
     for title, body in found:
         if section_id(title, ("lean-full-keywords",)) is None:
             continue
-        fenced = False
-        for ln in body:
+        for ln, fenced in unfenced(body):
             text = ln.strip()
-            if text.startswith(("```", "~~~")):
-                fenced = not fenced
-                continue
             if fenced or not text:
                 continue
             m = re.fullmatch(r"defaults\s*:\s*(\S+)", text)

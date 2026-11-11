@@ -494,21 +494,25 @@ def context_part(data, root, settings, home=None):
 
 
 def load_lane_state(folder, key):
-    """The lane block count of this session; a missing file is no count yet. A file that cannot be read or holds no
-    object sets "damaged", so the stop says so instead of starting the count again."""
-    damaged = False
+    """The lane block count of this session; a missing file is no count yet. A file that cannot be read, holds no
+    object, or holds one whose fields are not what the stop writes (`turn` text or null, `count` a whole number 0 or
+    more, `last_stop` a number) sets "damaged", so the stop says so instead of starting the count again."""
+    damaged, found = False, True
     try:
         data = json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, NotADirectoryError):  # no count yet (a save that fails then says so)
-        data = {}
+        data, found = {}, False
     except (OSError, ValueError):
         data, damaged = {}, True
     damaged = damaged or not isinstance(data, dict)
     data = data if isinstance(data, dict) else {}
-    count, last = data.get("count"), data.get("last_stop")
-    return {"turn": data.get("turn") if isinstance(data.get("turn"), str) else None,
-            "count": count if isinstance(count, int) and count >= 0 else 0,
-            "last_stop": last if isinstance(last, (int, float)) else None, "damaged": damaged}
+    count, last, turn = data.get("count"), data.get("last_stop"), data.get("turn")
+    good_count = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    good_last = isinstance(last, (int, float)) and not isinstance(last, bool)
+    if found and not damaged and (not good_count or not good_last or not (turn is None or isinstance(turn, str))):
+        damaged = True
+    return {"turn": turn if isinstance(turn, str) else None, "count": count if good_count else 0,
+            "last_stop": last if good_last else None, "damaged": damaged}
 
 
 def lane_part(data, root, home=None):
