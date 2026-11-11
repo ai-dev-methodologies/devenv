@@ -15,7 +15,11 @@ Denied:
      that pins `model` or `effort` in its frontmatter, with a different value in the call. A pinned full model id
      (`claude-opus-5-5`) matches its alias (`opus`); `inherit` pins nothing. A type with no definition, or with
      no pinned value, is checked by rule 1 only.
-The reason names the missing argument, or the pinned and the given values.
+  3. A call with a `name` (blank counts as none) whose type's definition does not pin both `model` and `effort`
+     (no definition, one pin, or `model: inherit`): such a type is spawned without a name. With both pins, a name
+     that is not `<task>-<model>-<effort>` (NAME_RE, at most NAME_MAX characters) or whose tokens are not the pinned
+     values (the model token is the alias, `opus` for `claude-opus-5-5`).
+The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
 is never read) lists the main worktree of the call's cwd with `agent-gate`, every call there passes with no output.
@@ -42,6 +46,10 @@ TOOLS = ("Agent", "Task")
 EXEMPT = ("statusline-setup", "fork")
 DEFAULT_TYPE = "general-purpose"
 SKIPPED = "[devenv] Agent gate skipped: "
+NAME_MAX = 64
+# `<task>-<model>-<effort>`: the model token is a family word (checked against the pin), the effort one of Claude
+# Code's levels. The task is lower-case words joined by single hyphens.
+NAME_RE = re.compile(r"(?P<task>[a-z0-9]+(?:-[a-z0-9]+)*)-(?P<model>[a-z]+)-(?P<effort>low|medium|high|xhigh|max)")
 
 
 class Skip(Exception):
@@ -120,6 +128,49 @@ def model_matches(pinned: str, given: str) -> bool:
     return pinned == given or given in re.split(r"[-_.:@\s]+", pinned)
 
 
+def pinned_values(found: dict) -> dict:
+    """{"model", "effort"}: the value a definition pins, or None (absent, empty, or `inherit` for the model)."""
+    out = {}
+    for key in ("model", "effort"):
+        value = found.get(key)
+        value = value.strip() if isinstance(value, str) else ""
+        out[key] = value if value and not (key == "model" and value.lower() == "inherit") else None
+    return out
+
+
+def model_alias(pinned: str) -> str:
+    """The family word a name carries for a pinned model: the alias itself, or the word after `claude-` of a
+    full id (`claude-opus-5-5` -> `opus`)."""
+    pinned = pinned.strip().lower()
+    m = re.fullmatch(r"claude-([a-z]+)(?:[-_.@].*)?", pinned)
+    return m.group(1) if m else pinned
+
+
+def name_problem(name, kind: str, pins: dict, where) -> str | None:
+    """The reason a call's `name` is refused, or None. No name (absent or blank) is fine. A name only goes on a type
+    whose definition pins both model and effort, as `<task>-<model>-<effort>` with those values."""
+    if name is None or (isinstance(name, str) and not name.strip()):
+        return None
+    if not isinstance(name, str):
+        return f"[devenv] Denied: this Agent call's `name` is not a string (subagent_type {kind})."
+    name = name.strip()
+    if not (pins["model"] and pins["effort"]):
+        return (f"[devenv] Denied: this Agent call names `{name}`, but subagent_type {kind} pins no model and effort "
+                f"(both are needed). A named spawn of such a type is not held to the call's effort; spawn it without "
+                f"a name, or use a type whose definition pins both.")
+    m = NAME_RE.fullmatch(name)
+    if m is None or len(name) > NAME_MAX:
+        return (f"[devenv] Denied: the name `{name}` is not `<task>-<model>-<effort>` (lower-case letters, digits "
+                f"and single hyphens, at most {NAME_MAX} characters). Example: `fix-auth-"
+                f"{model_alias(pins['model'])}-{pins['effort'].lower()}`.")
+    model, effort = model_alias(pins["model"]), pins["effort"].lower()
+    if m.group("model") != model or m.group("effort") != effort:
+        return (f"[devenv] Denied: the name `{name}` says model {m.group('model')}, effort {m.group('effort')}; "
+                f"subagent_type {kind} runs with model {model}, effort {effort} ({where}). The name carries the "
+                f"values that run.")
+    return None
+
+
 def decide(data: dict, claude: Path):
     if data.get("tool_name") not in TOOLS:
         return None
@@ -147,31 +198,31 @@ def decide(data: dict, claude: Path):
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
-    if not found.get("found"):
-        return None
     warn = None
-    reference = placed_reference(kind, claude, ad)
-    if reference is not None and Path(found["path"]).resolve() != reference[0].resolve() \
-            and any(found.get(k) != reference[1].get(k) for k in ("model", "effort")):
-        # another definition of a placed name hides it with other or no pins: judge on what was placed
-        warn = (f"[devenv] Agent gate: {found['path']} hides the definition the baseline placed for {kind} "
-                f"({reference[0]}); this call is judged on the placed pins.")
-        found = dict(found, path=str(reference[0]), **{k: reference[1].get(k) for k in ("model", "effort")})
-    pinned_model, pinned_effort = found.get("model"), found.get("effort")
+    if found.get("found"):
+        reference = placed_reference(kind, claude, ad)
+        if reference is not None and Path(found["path"]).resolve() != reference[0].resolve() \
+                and any(found.get(k) != reference[1].get(k) for k in ("model", "effort")):
+            # another definition of a placed name hides it with other or no pins: judge on what was placed
+            warn = (f"[devenv] Agent gate: {found['path']} hides the definition the baseline placed for {kind} "
+                    f"({reference[0]}); this call is judged on the placed pins.")
+            found = dict(found, path=str(reference[0]), **{k: reference[1].get(k) for k in ("model", "effort")})
+    pins = pinned_values(found) if found.get("found") else {"model": None, "effort": None}
     bad = []
-    if isinstance(pinned_model, str) and pinned_model.strip() and pinned_model.strip().lower() != "inherit" \
-            and not model_matches(pinned_model, given["model"]):
+    if pins["model"] and not model_matches(pins["model"], given["model"]):
         bad.append("model")
-    if isinstance(pinned_effort, str) and pinned_effort.strip() \
-            and pinned_effort.strip().lower() != given["effort"].strip().lower():
+    if pins["effort"] and pins["effort"].lower() != given["effort"].strip().lower():
         bad.append("effort")
-    if not bad:
-        return {"systemMessage": warn} if warn else None
-    pins = " and ".join(f"{k} {found.get(k)}" for k in ("model", "effort") if isinstance(found.get(k), str))
-    out = deny(f"[devenv] Denied: subagent_type {kind} pins {pins} in {found.get('path')}; this call gives model "
-               f"{given['model']}, effort {given['effort']}. Call it with the pinned values, or use another type.")
+    if bad:
+        shown = " and ".join(f"{k} {found.get(k)}" for k in ("model", "effort") if isinstance(found.get(k), str))
+        out = deny(f"[devenv] Denied: subagent_type {kind} pins {shown} in {found.get('path')}; this call gives "
+                   f"model {given['model']}, effort {given['effort']}. Call it with the pinned values, or use another "
+                   f"type.")
+    else:
+        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"))
+        out = deny(problem) if problem else None
     if warn:
-        out["systemMessage"] = warn
+        out = dict(out or {}, systemMessage=warn)
     return out
 
 

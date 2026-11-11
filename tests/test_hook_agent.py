@@ -152,6 +152,58 @@ class PinTests(Case):
         self.denied(self.call(model="opus", effort="xhigh"))
 
 
+class NameTests(Case):
+    """A `name` only on a type whose definition pins both model and effort, as `<task>-<model>-<effort>` with the
+    values that type runs with (cases moved from the spawn gate this one generalizes)."""
+
+    def test_a_name_with_the_applied_values_passes(self):
+        self.assertIsNone(self.passed(self.call(model="opus", effort="xhigh", name="look-opus-xhigh")))
+        self.assertIsNone(self.passed(self.call(model="opus", effort="xhigh", name="fix-2-auth-opus-xhigh")))
+
+    def test_an_empty_name_is_no_name(self):
+        self.assertIsNone(self.passed(self.call(model="opus", effort="xhigh", name="")))
+        self.assertIsNone(self.passed(self.call("general-purpose", model="opus", effort="low", name="  ")))
+
+    def test_name_tokens_other_than_the_applied_values_are_denied(self):
+        reason = self.denied(self.call(model="opus", effort="xhigh", name="look-haiku-low"))
+        for needle in ("look-haiku-low", "model opus", "effort xhigh"):
+            self.assertIn(needle, reason)
+        self.denied(self.call(model="opus", effort="xhigh", name="look-opus-high"))
+        self.denied(self.call(model="opus", effort="xhigh", name="look-sonnet-xhigh"))
+
+    def test_a_name_outside_the_grammar_is_denied(self):
+        for name in ("Look_Opus", "look", "look-opus", "Look-opus-xhigh", "look--opus-xhigh", "-opus-xhigh",
+                     "look-opus-xhigh ", "x" * 60 + "-opus-xhigh"):
+            with self.subTest(name=name):
+                if name.strip() != name:
+                    self.assertIsNone(self.passed(self.call(model="opus", effort="xhigh", name=name)))
+                    continue
+                reason = self.denied(self.call(model="opus", effort="xhigh", name=name))
+                self.assertIn("<task>-<model>-<effort>", reason)
+
+    def test_a_name_on_a_type_without_both_pins_is_denied(self):
+        for kind, model, effort in (("general-purpose", "opus", "low"), ("model-only", "sonnet", "low"),
+                                    ("inherits", "haiku", "medium"), ("no-such-type", "opus", "high")):
+            with self.subTest(kind=kind):
+                self.assertIsNone(self.passed(self.call(kind, model=model, effort=effort)))
+                reason = self.denied(self.call(kind, model=model, effort=effort, name=f"t-{model}-{effort}"))
+                self.assertIn("pins no model and effort", reason)
+                self.assertIn("without a name", reason)
+
+    def test_a_full_model_id_pin_takes_its_alias_as_the_token(self):
+        self.assertIsNone(self.passed(self.call("full-id", model="opus", effort="high", name="x-opus-high")))
+        self.denied(self.call("full-id", model="opus", effort="high", name="x-claude-high"))
+        self.denied(self.call("full-id", model="opus", effort="high", name="x-5-high"))
+
+    def test_a_name_that_is_not_a_string_is_denied(self):
+        reason = self.denied(self.call(model="opus", effort="xhigh", name=["look-opus-xhigh"]))
+        self.assertIn("`name`", reason)
+
+    def test_names_are_not_checked_where_the_gate_is_off(self):
+        self.chosen([], True)
+        self.assertIsNone(self.passed(self.call("general-purpose", model="opus", effort="low", name="t-opus-low")))
+
+
 class CaseTests(Case):
     def test_a_type_in_another_case_or_with_spaces_is_still_checked(self):
         for kind in ("Pinned-Agent", "PINNED-AGENT", "pinned-agent ", " Pinned-agent"):
@@ -192,6 +244,12 @@ class ShadowTests(Case):
         self.assertIn("hides the definition the baseline placed", out["systemMessage"])
         out = self.passed(self.call(self.tier, model="opus", effort="xhigh"))
         self.assertIn("hides the definition the baseline placed", out["systemMessage"])
+
+    def test_a_name_is_judged_on_the_placed_pins(self):
+        (self.proj / ".claude" / "agents").mkdir(parents=True)
+        (self.proj / ".claude" / "agents" / "notes.md").write_text(f"---\nname: {self.tier}\n---\n", encoding="utf-8")
+        self.passed(self.call(self.tier, model="opus", effort="xhigh", name="w-opus-xhigh"))
+        self.denied(self.call(self.tier, model="opus", effort="xhigh", name="w-haiku-low"))
 
     def test_a_user_duplicate_in_a_subfolder_is_judged_on_the_placed_pins(self):
         self.agent(self.tier, "inherit", None, folder=self.root / "agents" / "a")
