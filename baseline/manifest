@@ -1,22 +1,27 @@
 # devenv baseline manifest: the files scripts/baseline_sync.py writes under ~/.claude.
-# One file per line: `<source under baseline/> -> <target under ~/.claude>`.
+# One file per line: `<source under baseline/> -> <target under ~/.claude> [<group>]`.
+# A line without `[<group>]` is always installed. A line with one is installed only while the user has chosen
+# that group in /devenv:setup (`baseline_sync.py --groups`):
+#   delegation    the tier agent definitions and the rules that route work to them
+#   main-session  the rules for how the main session runs its work
+#   codex         the quota check script, chosen with Codex as the cross critic
 # A target may not be CLAUDE.md (the block owns it) or under state/ or backups/.
 # Lines starting with `#` and blank lines are ignored.
-files/rules/subagent-model-routing.md -> rules/subagent-model-routing.md
-files/rules/main-session-scope.md -> rules/main-session-scope.md
-files/rules/parallel-first-main-role.md -> rules/parallel-first-main-role.md
-files/rules/user-input-visibility.md -> rules/user-input-visibility.md
+files/rules/subagent-model-routing.md -> rules/subagent-model-routing.md [delegation]
+files/rules/main-session-scope.md -> rules/main-session-scope.md [delegation]
+files/rules/parallel-first-main-role.md -> rules/parallel-first-main-role.md [main-session]
+files/rules/user-input-visibility.md -> rules/user-input-visibility.md [main-session]
 files/rules/context-stop-handoff.md -> rules/context-stop-handoff.md
-files/agents/explorer-low.md -> agents/explorer-low.md
-files/agents/executor-med.md -> agents/executor-med.md
-files/agents/executor-high.md -> agents/executor-high.md
-files/agents/executor-max.md -> agents/executor-max.md
-files/agents/reviewer-high.md -> agents/reviewer-high.md
-files/agents/reviewer-xhigh.md -> agents/reviewer-xhigh.md
-files/agents/judge-max.md -> agents/judge-max.md
+files/agents/explorer-low.md -> agents/explorer-low.md [delegation]
+files/agents/executor-med.md -> agents/executor-med.md [delegation]
+files/agents/executor-high.md -> agents/executor-high.md [delegation]
+files/agents/executor-max.md -> agents/executor-max.md [delegation]
+files/agents/reviewer-high.md -> agents/reviewer-high.md [delegation]
+files/agents/reviewer-xhigh.md -> agents/reviewer-xhigh.md [delegation]
+files/agents/judge-max.md -> agents/judge-max.md [delegation]
 files/commands/handoff.md -> commands/handoff.md
 files/commands/resume-handoff.md -> commands/resume-handoff.md
 files/commands/lean.md -> commands/lean.md
 files/devenv.local.md -> devenv.local.md
-files/scripts/codex_quota.py -> scripts/codex_quota.py
+files/scripts/codex_quota.py -> scripts/codex_quota.py [codex]
 files/scripts/devenv_engine.py -> scripts/devenv_engine.py

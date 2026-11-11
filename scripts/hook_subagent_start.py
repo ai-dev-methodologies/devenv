@@ -69,8 +69,9 @@ def tier_names(manifest=MANIFEST):
     with open(manifest, "r", encoding="utf-8") as fh:
         for line in fh:
             parts = line.strip().split(" -> ")
-            if len(parts) == 2 and parts[1].startswith("agents/") and parts[1].endswith(".md"):
-                names.add(parts[1][len("agents/"):-len(".md")])
+            target = parts[1].split()[0] if len(parts) == 2 and parts[1].split() else ""  # `[group]` may follow
+            if target.startswith("agents/") and target.endswith(".md"):
+                names.add(target[len("agents/"):-len(".md")])
     return names
 
 

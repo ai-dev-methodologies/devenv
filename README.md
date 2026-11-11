@@ -103,6 +103,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/run_log.py` · `scripts/run_report.py` | Write one line per handoff script run to `runs.jsonl` (developer mode), and summarize it read-only |
 | `scripts/devenv_state.py` | The only writer of the lean mode and developer mode state files |
 | `scripts/rules_layer.py` | Reads the rule layers and creates the project rules file |
+| `scripts/review_exempt.py` | Records and checks review round exemptions (see "Review Round Exemptions") |
 | `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | The hooks (see "What the Hooks Enforce", "Context Stop Hook", "Full-Answer Keywords" and "Subagents and Instructions") |
 | `scripts/events.py` | Records each hook decision to `events.jsonl` while developer mode is on |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
@@ -123,7 +124,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | Lean mode per project or session, and developer mode |
 | `~/.claude/logs/context-budget.log` | The SessionStart hook, every session | One line with the start load of instruction files |
 | `<plugin data>/bash-out/` | The Bash hook | Full outputs that were replaced, the newest 50 |
-| `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | The applied baseline version, your consent, and the hash of each file and of the block it wrote |
+| `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | The applied baseline version, your consent, your chosen groups and block items, and the hash of each file and of the block it wrote |
 | `~/.claude/backups/devenv-baseline/<UTC time>/` | `baseline_sync.py` | Copies of the files a baseline run overwrote |
 
 The hash of the status file is made from the top-level folder path. The hash of the history file is made from the `project key:` value, so linked worktrees share one history file. `<plugin data>` is the folder Claude Code gives the plugin as `${CLAUDE_PLUGIN_DATA}`.
@@ -303,22 +304,30 @@ These are the exit codes of `check_handoff.py`.
 ## Baseline
 devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`. Nothing is written until you consent once with `/devenv:setup`.
 
-| What | Placed at |
-|---|---|
-| Five rules files: subagent model routing, main session scope, parallel-first main role, user input visibility, and handoff when a session must stop for context | `~/.claude/rules/` |
-| Seven agent definitions: one exploration tier, three implementation tiers, two review tiers, and one adjudication tier, each pinning a model family alias and an effort (see `baseline/files/agents/`) | `~/.claude/agents/` |
-| Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
-| The user rules file with the handoff additions and `## doctor-settings`, placed only when missing | `~/.claude/devenv.local.md` |
-| The quota check script for the Codex CLI, `codex_quota.py`, used by the cross critic (see "Cross Critic") | `~/.claude/scripts/` |
-| A block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` holding only the items you choose in `/devenv:setup`, grouped under their section titles (52 items in 11 sections). With none chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
+Setup installs what the engine itself relies on without a question, and asks only about claims on how you work:
+
+| Kind | What | Placed at |
+|---|---|---|
+| Always installed | Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
+| Always installed | The rule for when devenv's Stop hook blocks for context, `context-stop-handoff.md` | `~/.claude/rules/` |
+| Always installed | The fixed entry script `devenv_engine.py` (see "Fixed Entry Script") | `~/.claude/scripts/` |
+| Always installed | The user rules file with the handoff additions and `## doctor-settings`, placed only when missing | `~/.claude/devenv.local.md` |
+| Asked: 1. delegation (group `delegation`, recommended) | Seven agent definitions (one exploration tier, three implementation tiers, two review tiers, one adjudication tier, each pinning a model family alias and an effort; see `baseline/files/agents/`), the rules `subagent-model-routing.md` and `main-session-scope.md`, and three block items: delegation structure, the cap on concurrent agents, and messages sent to a running subagent | `~/.claude/agents/`, `~/.claude/rules/`, the block |
+| Asked: 2. main session (group `main-session`, recommended) | The rules `parallel-first-main-role.md` (with the work order) and `user-input-visibility.md` | `~/.claude/rules/` |
+| Asked: 3. block sections | The sections of the block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` (49 items in 10 sections; recommended: Operating rules, Git hygiene, Coding guidelines). Single items can be added or dropped by id. With nothing chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
+| Asked: 4. cross critic | The cross critic choice (see "Cross Critic"). Only with Codex is the quota check script `codex_quota.py` placed (group `codex`) | `## cross-critic`, `~/.claude/scripts/` |
+| Asked when there is one | A file of the same name that already exists, and a line outside the block that says the same as a chosen item | - |
+| Defaults, not asked | Context stop levels (`## context-guard`), lean keywords and limits, `## paths`, `## priority`, `## worker-rules`. Change them in those sections of `devenv.local.md` | - |
+| Not shipped | Three personal policy lines (no AI attribution trailer, the self-learning log, the progress report format), kept in `baseline-candidates/claude-md-candidates.md` | - |
 
 - First apply: `/devenv:setup` runs in this order, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
-  1. A dry-run.
-  2. Files of the same name that already exist: one question for all of them, with all to the bundle version (recommended, after a backup), choose per file, or keep mine.
-  3. The block items to keep.
-  4. Bringing `CLAUDE.md` up to date: the lines outside the block that say the same as a chosen item, as one table of line number, line and item id, with remove all, choose lines, or keep them. `baseline_sync.py --outside-lines` lists the lines; the session proposes the matches and you decide.
-  5. Apply or decline, then the cross critic choice.
-  6. A reminder that other sessions need a new session to read the changed files, and that `/devenv:doctor` checks the result.
+  1. The four questions, each with its recommendation and the reason in one line.
+  2. A dry-run with your answers (`baseline_sync.py --groups … --sections …`).
+  3. Files of the same name that already exist, only when there are any: one question for all of them, with all to the bundle version (recommended, after a backup), choose per file, or keep mine.
+  4. Bringing `CLAUDE.md` up to date, only when a line outside the block says the same as a chosen item: one table of line number, line and item id, with remove all, choose lines, or keep them. `baseline_sync.py --outside-lines` lists the lines; the session proposes the matches and you decide.
+  5. Apply or decline, then the cross critic answer is saved.
+  6. A reminder that other sessions need a new session to read the changed files, that `/devenv:doctor` checks the result, and which `devenv.local.md` sections hold the defaults.
+- Groups: a manifest line ending in `[<group>]` belongs to a group; a line without one is always installed. A block item with `requires: <group>` is in the block exactly while that group is chosen. The chosen groups are stored with the item choice and reused on every update, so their files and items follow the bundle. A group you leave out is never written; a file of it placed earlier stays where it is (the dry-run says `unchosen … placed earlier, left as it is`). A group the bundle adds later is never chosen for you: the SessionStart line and the doctor point at `/devenv:setup`.
 - Updates: after consent, the SessionStart hook compares the applied version with the plugin version. When they differ, it applies only the writes that conflict with nothing and names them in one line. When any conflict is open, it writes nothing and points at `/devenv:setup`. The line is shown to you and names the files it wrote. It never removes a line outside the block.
 - Your files win: a file you changed after devenv wrote it, and a file that existed before without a record, are reported as conflicts. They are overwritten only when you pick "take the baseline" in `/devenv:setup`. A file you delete after devenv placed it stays deleted (reported as `user-removed`) until you ask for it again in `/devenv:setup`.
 - The block is replaced whole on every write, rebuilt from your stored choice. Lines you edit by hand inside it are overwritten (the backup keeps them). An item that leaves the bundle is dropped with one line; an item the bundle adds is never chosen for you. A block you delete by hand comes back from the stored choice; to remove it for good, choose no item in `/devenv:setup`.
@@ -333,7 +342,7 @@ devenv ships a baseline that `scripts/baseline_sync.py` places under `~/.claude`
 ### Cross Critic
 A cross critic is a second reviewer from another tool or model that reviews plans next to the critic lane of `/devenv:cycle`. Whether a project calls it is that project's `external-critic` override point (off by default). Which one runs is your choice, asked once and kept in `## cross-critic` of `~/.claude/devenv.local.md` (user layer only).
 
-- When you are asked: in `/devenv:setup` Step 6, and the first time a cycle calls the cross critic while no valid choice is stored. devenv picks no model and no effort; you name them.
+- When you are asked: in `/devenv:setup` (question 4 of Step 1, saved in Step 6), and the first time a cycle calls the cross critic while no valid choice is stored. devenv picks no model and no effort; you name them.
 - The choices:
   - `provider: codex`: the Codex model and effort, plus the Claude `fallback-model` and `fallback-effort` used when the quota check fails, or `fallback-model: none` for no lane then.
   - `provider: claude`: a model alias and an effort (`low`, `medium`, `high`, `xhigh` or `max`).

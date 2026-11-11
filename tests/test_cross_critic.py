@@ -251,13 +251,17 @@ class SkillTests(unittest.TestCase):
                 with self.subTest(skill=name, line=line[:30]):
                     self.assertIn(line, text)
 
-    def test_setup_step_6_detects_reads_then_saves(self):
-        self.assertLess(self.setup.index("## Step 5: apply or decline"), self.setup.index("## Step 6: cross critic"))
-        step = self.setup.split("## Step 6: cross critic", 1)[1].split("## What the script guarantees", 1)[0]
-        for needle in ("cross_critic.py detect", "cross_critic.py get", "cross_critic.py set", UNSET,
-                       "Never pick for the user", "--fallback-model"):
-            self.assertIn(needle, step)
-        self.assertLess(step.index("cross_critic.py detect"), step.index("cross_critic.py set"))
+    def test_setup_asks_in_step_1_and_saves_in_step_6(self):
+        self.assertLess(self.setup.index("## Step 5: apply or decline"),
+                        self.setup.index("## Step 6: save the cross critic"))
+        ask = self.setup.split("## Step 1: the four choices", 1)[1].split("## Step 2: dry-run", 1)[0]
+        for needle in ("cross_critic.py detect", "cross_critic.py get", UNSET, f"{TOOL}=missing"):
+            self.assertIn(needle, ask)
+        self.assertLess(ask.index("cross_critic.py detect"), ask.index("cross_critic.py get"))
+        save = self.setup.split("## Step 6: save the cross critic", 1)[1].split("## After setup", 1)[0]
+        for needle in ("cross_critic.py set", "--fallback-model", "whatever the answer there was"):
+            self.assertIn(needle, save)
+        self.assertIn("Never pick for the user", self.setup)
 
     def test_cycle_asks_on_the_first_call_and_checks_the_quota_first(self):
         part = self.cycle.split("## External critic", 1)[1]

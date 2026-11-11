@@ -6,7 +6,10 @@ section in the order below; every write replaces the whole block.
 
 One entry per item:
   id: <lower-case id>          names the item (`--select id,id,...` chooses items)
-  section: <section title>     the title the item is grouped under in the block
+  section: <section title>     the title the item is grouped under in the block (`--sections` chooses
+                               every item of a section); no comma in a title
+  requires: <group>            optional: the item follows that file group of baseline/manifest and is in
+                               the block exactly while the group is chosen (`--groups`)
   text: <the line as written>  exactly one per entry
 
 Lines starting with `#`, blank lines and comments are ignored.
@@ -72,10 +75,6 @@ id: cm-17a
 section: Git hygiene
 text: - Merge is the user's call. Commit and push only when asked.
 
-id: cm-17b
-section: Git hygiene
-text: - Commit messages the user runs carry no AI attribution trailer: never write `Co-Authored-By: Claude …` (any model name) into a message file or proposal. The developer is the author of record.
-
 id: cm-19
 section: Environment preflight
 text: - Long builds and installs: check free disk first (`df -h .`); a full disk kills a build mid-run with no error line.
@@ -118,6 +117,7 @@ text: - For coding tasks: a worker's "done" is a claim: run the tests yourself a
 
 id: cm-29
 section: Delegation
+requires: delegation
 text: - The session model orchestrates, verifies, and polishes; it is never the bulk implementer. Tier choice (implementation, review lanes, `judge-max`, `executor-max` upgrade criteria) and name·model·effort on every Agent call: `~/.claude/rules/subagent-model-routing.md`.
 
 id: cm-30
@@ -126,11 +126,8 @@ text: - Every diff gets an adversarial review before merge: a pass whose job is 
 
 id: cm-31
 section: Delegation
+requires: delegation
 text: - Caps: at most 10 concurrent subagents; every loop has an explicit stop condition; stop after 2 consecutive no-improvement iterations; a partial run still writes its log.
-
-id: cm-32
-section: Self-learning
-text: - First occurrence of a mistake: one dated line in `~/.claude/lessons-log.md`. Second occurrence of the same mistake: one line under Lessons below, with both dates. Every quarter: any Lessons line with no recurrence since it was added moves back to `lessons-log.md`. Never let this file bloat: new guidance goes to `~/.claude/rules/<topic>.md`; only single-line rules land here.
 
 id: cm-33
 section: Lessons: Shell
@@ -204,16 +201,13 @@ id: cm-53
 section: Lessons: Scope
 text: - "Show me X" means output X and stop: no framing, no trailing note, no reinterpreting it into a different deliverable.
 
-id: cm-56
-section: Lessons: Scope
-text: - Every progress report (including the first briefing after a resume, heartbeats and replies to completion notices) ends with the remaining-work table (number, step, state, start time, elapsed, expected finish), one line `Remaining N min · expected finish HH:MM`, and a delay-risk table. Only running steps carry a start time and an expected finish; waiting steps carry an expected duration only (the expected-finish cell is `-`). A single ETA line is a violation.
-
 id: cm-57
 section: Lessons: Scope
 text: - Times in a progress report come from the system clock read just before the report (`date +%H:%M`), never from notification timestamps or estimates. An expected finish is that value plus the expected duration. Read the clock again after waiting for the user's answer.
 
 id: cm-58
 section: Lessons: Scope
+requires: delegation
 text: - A message sent to a running subagent is not guaranteed to arrive before it returns. Send follow-up instructions and replies after the return, to the same name, and compare the count on line 1 of the return (`Additional instructions received: n`) with the number sent.
 
 id: cm-59

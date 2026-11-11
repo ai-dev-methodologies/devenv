@@ -110,6 +110,7 @@ flowchart TD
 | `scripts/run_log.py` · `scripts/run_report.py` | 핸드오프 스크립트 실행마다 `runs.jsonl`에 1줄을 쓰고(개발자 모드), 그 기록을 읽기 전용으로 요약한다 |
 | `scripts/devenv_state.py` | lean 모드와 개발자 모드 상태 파일을 쓰는 유일한 도구다 |
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
+| `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
 | `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` | 훅이다(「훅이 강제하는 것」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
@@ -130,7 +131,7 @@ flowchart TD
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | 프로젝트·세션별 lean 모드와 개발자 모드 |
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
-| `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | 반영한 기본 묶음 버전, 사용자 동의, 이 도구가 쓴 파일과 블록의 해시 |
+| `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | 반영한 기본 묶음 버전, 사용자 동의, 고른 묶음과 블록 항목, 이 도구가 쓴 파일과 블록의 해시 |
 | `~/.claude/backups/devenv-baseline/<UTC 시각>/` | `baseline_sync.py` | 기본 묶음 실행이 덮어쓴 파일의 사본 |
 
 상태 목록 파일의 해시는 최상위 폴더 경로에서 만든다. 이력 파일의 해시는 `project key:` 값에서 만들므로 연결 작업 트리끼리 같은 이력 파일을 쓴다. `<플러그인 데이터>`는 Claude Code가 플러그인에 `${CLAUDE_PLUGIN_DATA}`로 주는 폴더다.
@@ -314,22 +315,34 @@ Run the devenv:handoff skill with these arguments, unchanged: $ARGUMENTS
 ## 기본 묶음
 devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 이 묶음을 `~/.claude` 아래에 놓는다. `/devenv:setup`으로 한 번 동의하기 전에는 아무것도 쓰지 않는다.
 
-| 무엇 | 놓는 곳 |
-|---|---|
-| 규칙 파일 5개: 서브에이전트 모델 라우팅·메인 세션 범위·병렬 우선 메인 역할·사용자 입력 표시·컨텍스트 정지 때 핸드오프 | `~/.claude/rules/` |
-| 에이전트 정의 7개: 탐색 1단계·구현 3단계·검토 2단계·판정 1단계. 각각 모델 계열 별칭과 effort를 고정한다. 정의는 `baseline/files/agents/`에 있다 | `~/.claude/agents/` |
-| 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
-| 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
-| Codex CLI 한도 확인 스크립트 `codex_quota.py`. 교차 비판이 쓴다(「교차 비판」 참고) | `~/.claude/scripts/` |
-| `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이의 블록. `/devenv:setup`에서 고른 항목만 절 제목 아래에 묶어 담는다(11개 절, 항목 52개). 고른 항목이 없으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
+setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하는 방식에 대한 주장만 묻는다.
+
+| 분류 | 무엇 | 놓는 곳 |
+|---|---|---|
+| 항상 설치 | 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
+| 항상 설치 | devenv Stop 훅이 컨텍스트 때문에 막을 때의 규칙 `context-stop-handoff.md` | `~/.claude/rules/` |
+| 항상 설치 | 고정 진입 스크립트 `devenv_engine.py`(「고정 진입 스크립트」 참고) | `~/.claude/scripts/` |
+| 항상 설치 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
+| 묻는 것 1. 위임 구조(묶음 `delegation`, 권장) | 에이전트 정의 7개, 규칙 `subagent-model-routing.md`·`main-session-scope.md`, 블록 항목 3개. 정의는 탐색 1·구현 3·검토 2·판정 1단계이고 각각 모델 계열 별칭과 effort를 고정한다. 블록 항목은 위임 구조·동시 실행 상한·실행 중 서브에이전트에 보낸 메시지다 | `~/.claude/agents/`, `~/.claude/rules/`, 블록 |
+| 묻는 것 2. 메인 세션 운영 방식(묶음 `main-session`, 권장) | 규칙 `parallel-first-main-role.md`(작업 순서 포함)·`user-input-visibility.md` | `~/.claude/rules/` |
+| 묻는 것 3. 블록 절 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이 블록의 절. 10개 절에 항목 49개다. 권장은 Operating rules·Git hygiene·Coding guidelines다. 항목 id로 하나씩 더하거나 뺄 수 있다. 아무것도 고르지 않으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
+| 묻는 것 4. 교차 비판 | 교차 비판 선택(「교차 비판」 참고). Codex를 고를 때만 한도 확인 스크립트 `codex_quota.py`를 놓는다(묶음 `codex`) | `## cross-critic`, `~/.claude/scripts/` |
+| 상황이 있을 때만 묻는 것 | 이미 있는 같은 이름 파일, 블록 밖에서 고른 항목과 뜻이 같은 줄 | - |
+| 묻지 않고 기본값 | 컨텍스트 가드 수준, lean 키워드·상한, `## paths`, `## priority`, `## worker-rules`. `devenv.local.md`의 해당 절에서 바꾼다 | - |
+| 싣지 않음 | 개인 정책 3줄(AI 표기 금지, 자기 학습 기록, 진행 보고 형식). `baseline-candidates/claude-md-candidates.md`에 둔다 | - |
 
 - 첫 반영: `/devenv:setup`은 다음 순서로 진행하고, 사용자가 동의한 뒤에만 쓴다. 이 동의는 `~/.claude/state/devenv-baseline.json`에 남는다.
-  1. dry-run
-  2. 이미 있는 같은 이름 파일: 한 번에 묻는다. 선택지는 전부 묶음으로(권장, 백업 뒤), 골라서, 그대로다.
-  3. 남길 블록 항목 고르기
-  4. `CLAUDE.md` 현행화: 블록 밖 줄 가운데 고른 항목과 뜻이 같은 줄을 「줄 번호·줄·항목 id」 표 하나로 보여 준다. 선택지는 전부 제거, 골라서 제거, 그대로 둠이다. 줄 목록은 `baseline_sync.py --outside-lines`가 내고, 뜻이 같은지는 세션이 제안하고 사용자가 정한다.
-  5. 적용 또는 거절, 이어서 교차 비판 선택
-  6. 바뀐 파일은 다른 세션을 새로 시작해야 읽힌다는 안내와 `/devenv:doctor` 실행 안내
+  1. 질문 4개. 질문마다 권장과 이유 한 줄을 붙인다.
+  2. 답을 넣은 dry-run(`baseline_sync.py --groups … --sections …`)
+  3. 이미 있는 같은 이름 파일: 있을 때만 한 번에 묻는다. 선택지는 전부 묶음으로(권장, 백업 뒤), 골라서, 그대로다.
+  4. `CLAUDE.md` 현행화: 블록 밖에 고른 항목과 뜻이 같은 줄이 있을 때만 묻는다. 그 줄을 「줄 번호·줄·항목 id」 표 하나로 보여 준다. 선택지는 전부 제거, 골라서 제거, 그대로 둠이다. 줄 목록은 `baseline_sync.py --outside-lines`가 낸다. 뜻이 같은지는 세션이 제안하고 사용자가 정한다.
+  5. 적용 또는 거절. 이어서 교차 비판 답을 저장한다.
+  6. 세 가지를 안내한다. 바뀐 파일은 다른 세션을 새로 시작해야 읽힌다. `/devenv:doctor`로 결과를 확인한다. 기본값은 `devenv.local.md`의 어느 절에 있는지 알린다.
+- 묶음: manifest 줄 끝에 `[<group>]`이 있으면 그 묶음에 속한다. 표시가 없는 줄은 항상 설치한다.
+  - 블록 항목에 `requires: <group>`이 있으면 그 묶음을 고른 동안에만 블록에 들어간다.
+  - 고른 묶음은 항목 선택과 함께 저장되고 갱신마다 다시 쓰인다. 그래서 그 파일과 항목은 묶음 내용을 따라간다.
+  - 고르지 않은 묶음의 파일은 쓰지 않는다. 전에 놓은 파일은 그대로 둔다. dry-run은 `unchosen … placed earlier, left as it is`로 알린다.
+  - 묶음에 나중에 생긴 그룹은 자동으로 고르지 않는다. SessionStart 알림과 doctor가 `/devenv:setup`을 안내한다.
 - 갱신: 동의 뒤에는 SessionStart 훅이 반영한 버전과 플러그인 버전을 비교한다. 버전이 다르면 충돌 없는 쓰기만 적용하고, 바뀐 것을 1줄로 알린다. 충돌이 하나라도 있으면 아무것도 쓰지 않고 `/devenv:setup`을 안내한다. 이 알림은 사용자에게도 보이고, 쓴 파일 이름을 담는다. 블록 밖 줄은 지우지 않는다.
 - 사용자 파일 우선: devenv가 쓴 뒤 사용자가 고친 파일은 충돌로 보고한다. 기록 없이 이미 있던 파일도 충돌이다. `/devenv:setup`에서 「기본 묶음으로 바꾸기」를 고를 때만 덮어쓴다. devenv가 놓은 뒤 사용자가 지운 파일은 `user-removed`로 보고하고 되살리지 않는다. `/devenv:setup`에서 다시 고르면 놓는다.
 - 블록 대체: 쓸 때마다 저장된 선택으로 블록 전체를 다시 만든다. 블록 안을 손으로 고친 줄은 덮인다(백업에 남는다). 묶음에서 빠진 항목은 1줄로 알리고 뺀다. 묶음에 새로 생긴 항목은 자동으로 고르지 않는다. 손으로 지운 블록은 저장된 선택으로 다시 만든다. 블록을 아주 없애려면 `/devenv:setup`에서 항목을 하나도 고르지 않는다.
@@ -346,7 +359,7 @@ devenv는 기본 묶음(baseline)을 담는다. `scripts/baseline_sync.py`가 �
 
 무엇을 쓸지는 사용자가 고른다. 한 번 묻고 `~/.claude/devenv.local.md`의 `## cross-critic` 절에 남긴다(사용자 층 전용).
 
-- 묻는 때: `/devenv:setup` Step 6에서 묻는다. 유효한 선택이 없는 채로 cycle이 교차 비판을 처음 부를 때도 묻는다. devenv는 모델과 effort를 고르지 않는다.
+- 묻는 때: `/devenv:setup` Step 1의 넷째 질문에서 묻고 Step 6에서 저장한다. 유효한 선택이 없는 채로 cycle이 교차 비판을 처음 부를 때도 묻는다. devenv는 모델과 effort를 고르지 않는다.
 - 선택지:
   - `provider: codex`: Codex 모델과 effort를 적는다. 한도 확인이 실패할 때 쓸 Claude `fallback-model`과 `fallback-effort`도 적는다. 그때 레인을 두지 않으려면 `fallback-model: none`을 적는다.
   - `provider: claude`: 모델 별칭과 effort를 적는다. effort는 `low`·`medium`·`high`·`xhigh`·`max` 가운데 하나다.

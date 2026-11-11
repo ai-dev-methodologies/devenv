@@ -111,7 +111,7 @@ class WorkerRulesTests(SubagentStartCase):
     def test_every_baseline_tier_gets_the_rules(self):
         self.user("## worker-rules\n- User rule.\n")
         manifest = (ROOT / "baseline" / "manifest").read_text(encoding="utf-8")
-        tiers = [line.split(" -> ")[1].strip()[len("agents/"):-3] for line in manifest.splitlines()
+        tiers = [line.split(" -> ")[1].split()[0][len("agents/"):-3] for line in manifest.splitlines()
                  if " -> agents/" in line]
         self.assertEqual(7, len(tiers))
         for tier in tiers:

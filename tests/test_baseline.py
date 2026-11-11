@@ -22,10 +22,13 @@ DOCTOR = ROOT / "scripts" / "doctor.py"
 BUNDLE = ROOT / "baseline"
 CANDIDATES = ROOT / "baseline-candidates"
 SID = "00000000-0000-4000-8000-0000000000bb"
+TOOL = "co" + "dex"  # the cross critic tool and its group name, split as test_docs requires
+ALL_GROUPS = f"delegation,main-session,{TOOL}"
 SUMMARY = re.compile(r"^baseline (?P<mode>dry-run|apply) version=(?P<version>\S+) new=(?P<new>\d+) "
                      r"update=(?P<update>\d+) same=(?P<same>\d+) conflict-modified=(?P<cm>\d+) "
                      r"conflict-unrecorded=(?P<cu>\d+) skipped=(?P<skipped>\d+) user-removed=(?P<ur>\d+) "
-                     r"kept-user-file=(?P<kuf>\d+) block=(?P<block>\S+) remove-lines=(?P<rl>\d+) "
+                     r"kept-user-file=(?P<kuf>\d+) unchosen=(?P<unchosen>\d+) block=(?P<block>\S+) "
+                     r"remove-lines=(?P<rl>\d+) "
                      r"writes=(?P<writes>\d+)$")
 
 
@@ -939,6 +942,182 @@ class HookTests(Fixture):
         self.assertIn("devenv baseline", self.context(out) or out.get("systemMessage", ""))
 
 
+def grouped_entry(line_id, text, section, group):
+    """One block item that comes with a group."""
+    return f"id: {line_id}\nsection: {section}\nrequires: {group}\ntext: {text}\n"
+
+
+class GroupTests(Fixture):
+    """Groups of files the user chooses in setup (`[group]` after a manifest line), block items that come with a
+    group (`requires:`), and whole block sections (`--sections`)."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("always.md", "agent.md", "main.md", "quota.py"):
+            self.bundle_file(f"files/{name}", f"{name} v1\n".encode("utf-8"))
+        self.set_manifest([("files/always.md", "commands/always.md"),
+                           ("files/agent.md", "agents/agent.md [delegation]"),
+                           ("files/main.md", "rules/main.md [main-session]"),
+                           ("files/quota.py", f"scripts/quota.py [{TOOL}]")])
+        self.set_block(block_entry("plain", "- Plain rule.", "Operating rules")
+                       + block_entry("git", "- Git rule.", "Git hygiene")
+                       + grouped_entry("deleg", "- Delegate.", "Delegation", "delegation")
+                       + block_entry("review", "- Review rule.", "Delegation")
+                       + block_entry("code", "- Code rule.", "Coding guidelines (coding tasks only)"))
+
+    def placed(self):
+        return {t for t in ("commands/always.md", "agents/agent.md", "rules/main.md", "scripts/quota.py")
+                if (self.claude / t).exists()}
+
+    def block_text(self):
+        return BlockTests.block_text(self)
+
+    def test_no_group_installs_only_the_files_without_one(self):
+        proc = self.ok("--apply")
+        s = self.summary(proc)
+        self.assertEqual((1, 3, 1), (s["new"], s["unchosen"], s["writes"]))
+        self.assertEqual({"commands/always.md"}, self.placed())
+        self.assertIn("unchosen agents/agent.md (group delegation not chosen)", proc.stdout)
+        self.assertIn("groups (none)", proc.stdout)
+        self.assertEqual([], self.state()["groups"])
+
+    def test_one_group(self):
+        proc = self.ok("--apply", "--groups", "delegation")
+        self.assertEqual({"commands/always.md", "agents/agent.md"}, self.placed())
+        self.assertIn("groups delegation", proc.stdout)
+        self.assertEqual(["delegation"], self.state()["groups"])
+        self.assertEqual(["delegation", "main-session", TOOL], self.state()["groups_offered"])
+
+    def test_two_groups_and_no_quota_script_without_the_cross_critic_tool(self):
+        self.ok("--apply", "--groups", "main-session,delegation")
+        self.assertEqual({"commands/always.md", "agents/agent.md", "rules/main.md"}, self.placed())
+        self.assertEqual(["delegation", "main-session"], self.state()["groups"], "bundle order")
+
+    def test_cross_critic_tool_group_places_the_quota_script(self):
+        self.ok("--apply", "--groups", TOOL)
+        self.assertEqual({"commands/always.md", "scripts/quota.py"}, self.placed())
+
+    def test_groups_none_unknown_and_empty(self):
+        self.ok("--apply", "--groups", "delegation")
+        self.ok("--apply", "--groups", "none")
+        self.assertEqual([], self.state()["groups"])
+        self.refused("--groups", "bogus")
+        self.assertEqual(2, self.sync("--groups", "").returncode)
+        self.assertEqual(2, self.sync("--groups", "none,delegation").returncode)
+
+    def test_dry_run_with_groups_stores_nothing(self):
+        self.ok("--apply")
+        self.ok("--groups", "delegation")
+        self.assertEqual([], self.state()["groups"])
+        self.assertFalse((self.claude / "agents" / "agent.md").exists())
+
+    def test_stored_groups_are_reused_and_their_files_follow_the_bundle(self):
+        self.ok("--apply", "--groups", "delegation")
+        self.bundle_file("files/agent.md", b"agent v2\n")
+        self.bundle_file("files/main.md", b"main v2\n")
+        self.set_version("2030.01.02-1")
+        s = self.summary(self.ok("--apply"))
+        self.assertEqual((1, 2), (s["update"], s["unchosen"]))
+        self.assertEqual(b"agent v2\n", (self.claude / "agents" / "agent.md").read_bytes())
+        self.assertFalse((self.claude / "rules" / "main.md").exists())
+        self.assertEqual(["delegation"], self.state()["groups"])
+
+    def test_a_group_left_out_later_keeps_its_placed_files(self):
+        self.ok("--apply", "--groups", "delegation")
+        proc = self.ok("--apply", "--groups", "none")
+        self.assertIn("unchosen agents/agent.md (group delegation not chosen; placed earlier, left as it is)",
+                      proc.stdout)
+        self.assertTrue((self.claude / "agents" / "agent.md").exists())
+        s = self.summary(self.ok("--apply", "--groups", "delegation"))
+        self.assertEqual((2, 0, 0), (s["same"], s["conflict-unrecorded"], s["conflict-modified"]),
+                         "the record was kept")
+
+    def test_take_of_an_unchosen_group_file_is_refused(self):
+        self.refused("--take", "agents/agent.md")
+        self.ok("--take", "agents/agent.md", "--groups", "delegation")
+
+    def test_new_group_is_named_not_chosen(self):
+        self.set_manifest([("files/always.md", "commands/always.md"),
+                           ("files/agent.md", "agents/agent.md [delegation]")])
+        self.ok("--apply", "--groups", "delegation")
+        self.set_manifest([("files/always.md", "commands/always.md"),
+                           ("files/agent.md", "agents/agent.md [delegation]"),
+                           ("files/main.md", "rules/main.md [main-session]")])
+        self.set_version("2030.01.02-1")
+        self.assertIn("new-groups main-session (not chosen; review them with /devenv:setup)", self.ok().stdout)
+        ctx = HookTests.context(HookTests.run_hook(self))
+        self.assertIn("1 new group(s) not chosen: main-session", ctx)
+        self.assertIn("/devenv:setup", ctx)
+        self.assertFalse((self.claude / "rules" / "main.md").exists())
+        self.assertEqual(["delegation"], self.state()["groups"])
+        self.assertEqual("2030.01.02-1", self.state()["version"])
+
+    def test_hook_updates_only_the_chosen_groups(self):
+        self.ok("--apply", "--groups", "delegation", "--sections", "Operating rules")
+        for name in ("agent.md", "main.md", "always.md"):
+            self.bundle_file(f"files/{name}", f"{name} v2\n".encode("utf-8"))
+        self.set_block(block_entry("plain", "- Plain rule, new.", "Operating rules")
+                       + grouped_entry("deleg", "- Delegate, new.", "Delegation", "delegation"))
+        self.set_version("2030.01.02-1")
+        ctx = HookTests.context(HookTests.run_hook(self))
+        self.assertIn("update=2", ctx)
+        self.assertEqual(b"agent.md v2\n", (self.claude / "agents" / "agent.md").read_bytes())
+        self.assertFalse((self.claude / "rules" / "main.md").exists())
+        self.assertIn("- Plain rule, new.", self.block_text())
+        self.assertIn("- Delegate, new.", self.block_text())
+
+    def test_sections_choose_whole_sections_by_title_or_short_title(self):
+        proc = self.ok("--apply", "--sections", "Operating rules,coding guidelines")
+        self.assertEqual(f"<!-- DEVENV:START version={self.version} -->\n## Operating rules\n- Plain rule.\n\n"
+                         f"## Coding guidelines (coding tasks only)\n- Code rule.\n<!-- DEVENV:END -->",
+                         self.block_text())
+        self.assertIn("selection plain,code", proc.stdout)
+        self.assertEqual(["plain", "code"], self.state()["selection"])
+        self.refused("--sections", "No such section")
+
+    def test_sections_and_select_add_up(self):
+        self.ok("--apply", "--sections", "Git hygiene", "--select", "plain")
+        self.assertEqual(["plain", "git"], self.state()["selection"])
+        self.assertEqual(2, self.sync("--sections", "Git hygiene", "--select-all").returncode)
+        self.assertEqual(2, self.sync("--sections", "Git hygiene", "--select-none").returncode)
+
+    def test_delegation_items_follow_the_delegation_group(self):
+        self.ok("--apply", "--sections", "Delegation")
+        self.assertIn("- Review rule.", self.block_text())
+        self.assertNotIn("- Delegate.", self.block_text(), "no delegation group, no delegation item")
+        self.ok("--apply", "--groups", "delegation", "--sections", "Operating rules")
+        self.assertIn("## Delegation\n- Delegate.\n", self.block_text(), "it comes with the group")
+        self.assertNotIn("- Review rule.", self.block_text())
+        self.ok("--apply", "--groups", "none")
+        self.assertNotIn("- Delegate.", self.block_text(), "it leaves with the group")
+        self.assertIn("- Plain rule.", self.block_text())
+        proc = self.refused("--select", "deleg")
+        self.assertIn("--groups delegation", proc.stderr)
+
+    def test_select_all_leaves_out_items_of_an_unchosen_group(self):
+        self.ok("--apply", "--select-all")
+        self.assertEqual(["plain", "git", "review", "code"], self.state()["selection"])
+
+    def test_items_list_shows_the_groups(self):
+        self.ok("--apply", "--groups", "delegation")
+        lines = self.ok("--items").stdout.splitlines()
+        self.assertIn("group delegation x files=agents/agent.md items=deleg", lines)
+        self.assertIn("group main-session - files=rules/main.md items=-", lines)
+        self.assertIn(f"group {TOOL} - files=scripts/quota.py items=-", lines)
+        self.assertIn("item deleg x - Delegate.", lines)
+
+    def test_requires_and_group_marks_are_checked(self):
+        for manifest in ("files/agent.md -> agents/agent.md [Bad]\n", "files/agent.md -> agents/agent.md []\n"):
+            with self.subTest(manifest):
+                (self.bundle / "manifest").write_bytes(manifest.encode("utf-8"))
+                self.refused()
+        self.set_manifest([("files/always.md", "commands/always.md")])
+        for entry in (grouped_entry("x", "- X.", "S", "Bad group"), block_entry("y", "- Y.", "A, B")):
+            with self.subTest(entry):
+                self.set_block(entry)
+                self.refused()
+
+
 class DoctorTests(Fixture):
     def check(self):
         doctor = load(DOCTOR, "doctor_for_baseline")
@@ -996,6 +1175,18 @@ class DoctorTests(Fixture):
         self.assertEqual("WARN", status)
         self.assertIn("new-items=1", evidence)
 
+    def test_new_groups_warn(self):
+        self.bundle_file("files/agent.md", b"agent\n")
+        self.set_manifest([("files/agent.md", "agents/agent.md [delegation]")])
+        self.ok("--apply", "--groups", "none")
+        self.assertEqual("PASS", self.check()[0])
+        self.bundle_file("files/main.md", b"main\n")
+        self.set_manifest([("files/agent.md", "agents/agent.md [delegation]"),
+                           ("files/main.md", "rules/main.md [main-session]")])
+        status, evidence = self.check()
+        self.assertEqual("WARN", status)
+        self.assertIn("new-groups=1", evidence)
+
     def test_the_check_is_registered(self):
         doctor = load(DOCTOR, "doctor_for_baseline_ids")
         self.assertIn("baseline-drift", [cid for cid, _ in doctor.STATIC])
@@ -1017,21 +1208,47 @@ class SetupSkillTests(unittest.TestCase):
                           "Bash(" + self.test_docs.SCRIPT_PREFIX + "cross_critic.py *)"],
                          self.test_docs.allowed_rules(fields["allowed-tools"]))
 
-    def test_dry_run_first_then_questions_then_apply_or_decline(self):
+    def test_choices_first_then_dry_run_then_situational_questions_then_apply(self):
         flat = " ".join(self.text.split())
-        steps = [flat.index(s) for s in ("## Step 1: dry-run", "## Step 2: files that already exist",
-                                         "## Step 3: choose the block items", "## Step 4: bring CLAUDE.md up to date",
-                                         "## Step 5: apply or decline", "## Step 6: cross critic", "## After setup")]
+        steps = [flat.index(s) for s in ("## Step 1: the four choices", "## Step 2: dry-run",
+                                         "## Step 3: files that already exist", "## Step 4: bring CLAUDE.md up to date",
+                                         "## Step 5: apply or decline", "## Step 6: save the cross critic",
+                                         "## After setup")]
         self.assertEqual(sorted(steps), steps)
         for needle in ("--take <target>", "--items", "--select <ids>", "--select-none", "--drop N:HASH",
                        "--apply", "--decline", "## baseline-skip", "Never pick for the user",
                        "never remove a line the user did not choose", "replaces the whole block",
                        "also lets the SessionStart hook apply", "withdraws that consent", "user-removed",
-                       "skip Steps 2 to 5 and go to Step 6", "Step 6 runs even when",
+                       "skip Steps 3 to 5 and go to Step 6", "Step 6 runs even when",
                        "ask once for all of them", "All to the bundle version (recommended)", "Choose per file",
                        "Keep mine", "--take-all", "--outside-lines", "Remove all", "Choose lines", "Keep them",
-                       "line number · line · item id", "start a new session", "/devenv:doctor"):
+                       "line number · line · item id", "start a new session", "/devenv:doctor",
+                       "--groups <names>", "--groups none", '--sections "<title>,<title>"', "unchosen=N",
+                       f"add `{TOOL}` to `--groups`", "placed earlier, left as it is",
+                       "Ask this only when the dry-run shows"):
             self.assertIn(needle, flat)
+
+    def test_four_questions_in_order_each_with_a_recommendation_and_a_reason(self):
+        block = self.text.split("## Step 1: the four choices", 1)[1].split("```text", 1)[1].split("```", 1)[0]
+        lines = [ln.strip() for ln in block.strip().splitlines()]
+        questions = [ln for ln in lines if re.match(r"^[1-4]\. ", ln)]
+        self.assertEqual(["1. Delegation:", "2. Main session:", "3. CLAUDE.md block:", "4. Cross critic:"],
+                         [q.split(" ", 1)[0] + " " + q.split(" ", 1)[1].split(":", 1)[0] + ":" for q in questions])
+        recommended = [ln for ln in lines if ln.startswith("Recommended: ")]
+        self.assertEqual(4, len(recommended))
+        self.assertIn("Recommended: Operating rules, Git hygiene, Coding guidelines.", recommended[2])
+        for ln in recommended:
+            self.assertGreaterEqual(len(ln.split(". ")), 2, f"a reason after the recommendation: {ln}")
+
+    def test_defaults_are_named_not_asked(self):
+        after = " ".join(self.text.split("## After setup", 1)[1].split("## What the script", 1)[0].split())
+        for section in ("## context-guard", "## lean-limits", "## lean-full-keywords", "## paths", "## priority",
+                        "## worker-rules"):
+            self.assertIn(section, after)
+        table = " ".join(self.text.split("| Kind | What | Asked |", 1)[1].split("\n\n", 1)[0].split())
+        for needle in ("Always installed", "rules/context-stop-handoff.md", "scripts/devenv_engine.py",
+                       "Defaults, not asked", "Asked when there is one"):
+            self.assertIn(needle, table)
 
     def test_no_personal_traces(self):
         for n, line in enumerate(self.text.splitlines(), 1):
@@ -1065,7 +1282,7 @@ HANGUL = re.compile("[가-힣]")
 TARGET_ROOTS = ("rules/", "agents/", "commands/", "scripts/")
 SECTIONS = ["Hard constraints (check every proposed approach against these BEFORE proposing it)", "Operating rules",
             "Git hygiene", "Environment preflight", "Coding guidelines (coding tasks only)", "Delegation",
-            "Self-learning", "Lessons: Shell", "Lessons: Git", "Lessons: Evidence", "Lessons: Scope"]
+            "Lessons: Shell", "Lessons: Git", "Lessons: Evidence", "Lessons: Scope"]
 ALIASES = {"haiku", "sonnet", "opus", "fa" + "ble"}
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 BUILTIN_COMMANDS = {"compact"}
@@ -1167,8 +1384,32 @@ class ShippedBundleTests(unittest.TestCase):
         on_disk = {p.resolve() for p in (BUNDLE / "files").rglob("*") if p.is_file()}
         self.assertEqual(set(), on_disk - listed, "a bundle file the manifest does not list")
 
+    def test_groups_of_the_shipped_bundle(self):
+        groups = {}
+        for _, target in self.bundle.files:
+            groups.setdefault(self.bundle.file_groups.get(target), []).append(target)
+        self.assertEqual(["delegation", "main-session", TOOL], self.bundle.groups)
+        self.assertEqual(sorted([t for _, t in self.bundle.files if t.startswith("agents/")]
+                                + ["rules/subagent-model-routing.md", "rules/main-session-scope.md"]),
+                         sorted(groups["delegation"]))
+        self.assertEqual(["rules/parallel-first-main-role.md", "rules/user-input-visibility.md"],
+                         sorted(groups["main-session"]))
+        self.assertEqual([f"scripts/{TOOL}_quota.py"], groups[TOOL])
+        self.assertEqual(sorted(["commands/handoff.md", "commands/resume-handoff.md", "commands/lean.md",
+                                 "rules/context-stop-handoff.md", "scripts/devenv_engine.py", "devenv.local.md"]),
+                         sorted(groups[None]), "always installed")
+        self.assertEqual({"cm-29": "delegation", "cm-31": "delegation", "cm-58": "delegation"},
+                         {ln.id: ln.group for ln in self.bundle.lines if ln.group})
+
+    def test_personal_policy_lines_are_candidates_not_items(self):
+        ids = {ln.id for ln in self.bundle.lines}
+        text = (CANDIDATES / "claude-md-candidates.md").read_text(encoding="utf-8")
+        for line_id in ("cm-17b", "cm-32", "cm-56"):
+            self.assertNotIn(line_id, ids)
+            self.assertIn(f"id: {line_id}\n", text)
+
     def test_block_items_carry_ids_sections_and_one_line_each(self):
-        self.assertEqual(52, len(self.bundle.lines))
+        self.assertEqual(49, len(self.bundle.lines))
         self.assertEqual(SECTIONS, list(dict.fromkeys(ln.section for ln in self.bundle.lines)))
         for ln in self.bundle.lines:
             self.assertTrue(ln.text.startswith("- "), ln.id)
@@ -1335,14 +1576,23 @@ class ShippedApplyTests(unittest.TestCase):
         self.assertIsNotNone(m, proc.stdout)
         return m, proc.stdout
 
-    def test_empty_home_gets_all_files_and_no_claude_md(self):
+    def test_empty_home_without_groups_gets_the_always_installed_files_only(self):
         m, _ = self.sync("--apply")
-        self.assertEqual(("18", "18", "none"), (m["new"], m["writes"], m["block"]))
+        self.assertEqual(("6", "12", "6", "none"), (m["new"], m["unchosen"], m["writes"], m["block"]))
+        self.assertFalse((self.home / ".claude" / "agents").exists())
+        self.assertFalse((self.home / ".claude" / "scripts" / f"{TOOL}_quota.py").exists())
+        self.assertTrue((self.home / ".claude" / "scripts" / "devenv_engine.py").exists())
+
+    def test_empty_home_with_every_group_gets_all_files_and_the_delegation_items(self):
+        m, _ = self.sync("--apply", "--groups", ALL_GROUPS)
+        self.assertEqual(("18", "19", "new"), (m["new"], m["writes"], m["block"]))
         for src, target in self.files:
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
-        self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
+        block = (self.home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertEqual(["## Delegation", "## Lessons: Scope"], re.findall(r"(?m)^## .*$", block))
+        self.assertEqual(3, len(re.findall(r"(?m)^- ", block)), "the three items that come with the group")
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "17", "1", "0"), (m["new"], m["same"], m["kuf"], m["writes"]))
+        self.assertEqual(("0", "17", "1", "0", "same"), (m["new"], m["same"], m["kuf"], m["writes"], m["block"]))
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -1352,14 +1602,17 @@ class ShippedApplyTests(unittest.TestCase):
             path = self.home / ".claude" / target
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
-        m, out = self.sync("--apply")
-        self.assertEqual(("0", "17", "1", "0"), (m["new"], m["cu"], m["kuf"], m["writes"]))
+        m, out = self.sync("--apply", "--groups", ALL_GROUPS)
+        self.assertEqual(("0", "17", "1", "1", "new"), (m["new"], m["cu"], m["kuf"], m["writes"], m["block"]),
+                         "only the block of the delegation items is written")
         self.assertIn("kept-user-file devenv.local.md", out)
         for _, target in self.files:
             if target != "devenv.local.md":
                 self.assertIn(f"conflict-unrecorded {target}", out)
             self.assertEqual(f"# {target} 개인 한글 판\n".encode("utf-8"), (self.home / ".claude" / target).read_bytes())
-        self.assertEqual(before, claude_md.stat().st_mtime_ns)
+        self.assertTrue(claude_md.read_text(encoding="utf-8").startswith("# 사용자 전역 규칙\n- 기존 줄\n\n"),
+                        "the lines outside the block are kept")
+        self.assertNotEqual(before, claude_md.stat().st_mtime_ns)
 
 
 class CandidatesAreNeverReadTests(Fixture):

@@ -2,7 +2,8 @@
 """Apply the devenv baseline bundle (files and one CLAUDE.md block) to ~/.claude.
 
   baseline_sync.py [--apply | --decline | --items | --outside-lines]
-                   [--select ID,ID,... | --select-all | --select-none]
+                   [--groups NAME,NAME,... | --groups none]
+                   [--select ID,ID,... | --select-all | --select-none] [--sections TITLE,TITLE,...]
                    [--take PATH ... | --take-all] [--drop N[:HASH] ...] [--home DIR] [--bundle DIR]
 
 Without --apply nothing is written (dry-run). `--apply` writes and records the user's consent; `--decline`
@@ -13,12 +14,16 @@ user-removed file). `--home` (tests) replaces the home folder; `--bundle` (tests
 bundle folder, whose parent is the plugin root that holds `.claude-plugin/plugin.json` (the bundle version).
 
 Bundle (`baseline/`; `baseline-candidates/` is never read):
-  manifest             `<source under baseline/> -> <target under ~/.claude>` per line; `#` lines and blank
-                       lines are ignored. A target may not be CLAUDE.md, the older user rules file name
-                       handoff-rules.local.md, or under state/ or backups/. devenv.local.md may be a target:
-                       like any file, an existing one without a record is a conflict and is not written.
-  claude-md-block.md   The block items the user may choose. Each entry is `id: <id>`, `section: <title>` and
-                       `text: <line>`. `#` lines, blank lines and `<!-- ... -->` comments are ignored.
+  manifest             `<source under baseline/> -> <target under ~/.claude> [<group>]` per line; `#` lines
+                       and blank lines are ignored. A target may not be CLAUDE.md, the older user rules file
+                       name handoff-rules.local.md, or under state/ or backups/. devenv.local.md may be a target:
+                       like any file, an existing one without a record is a conflict and is not written. A line
+                       without `[<group>]` is always installed; a line with one is installed only while the user
+                       has chosen that group (`--groups`).
+  claude-md-block.md   The block items the user may choose. Each entry is `id: <id>`, `section: <title>`,
+                       optionally `requires: <group>`, and `text: <line>`. `#` lines, blank lines and
+                       `<!-- ... -->` comments are ignored. An item with `requires:` follows its group: it is in
+                       the block exactly while that group is chosen, whatever the item choice says.
 
 User layer (`~/.claude/devenv.local.md`, rules_layer.user_file): `## baseline-skip` lists `- file: <target>`;
 the baseline never writes that file.
@@ -27,8 +32,14 @@ Files are classified as new (no target), update (the target is what this tool wr
 bytes; the hash is recorded), conflict-modified (recorded, then changed), conflict-unrecorded (exists, no
 record), skipped, user-removed (placed by this tool, then deleted: not placed again), kept-user-file (a
 SEED_ONCE file such as devenv.local.md that already exists: the user's own settings, never tracked, never a
-conflict). A SEED_ONCE file is placed only when missing and never by hash after that. Conflicts and
-user-removed files are written only when named with `--take <target>`.
+conflict), unchosen (its group is not chosen: never written; a copy placed earlier is left as it is). A
+SEED_ONCE file is placed only when missing and never by hash after that. Conflicts and user-removed files are
+written only when named with `--take <target>`.
+
+Groups: `--groups a,b` (or `none`) with --apply stores the chosen groups; later runs, the SessionStart step
+included, reuse them, so a chosen group's files follow the bundle on every update. A group the bundle added
+since the last choice is never chosen automatically (`new-groups` line). `--sections` chooses every item of
+the named block sections (the title, or the title before ` (`, any case), added to `--select`.
 
 CLAUDE.md block, `<!-- DEVENV:START version=<v> -->` ... `<!-- DEVENV:END -->`: it holds only the items the
 user chose (`--select` with --apply stores the choice; later runs reuse it), grouped under `## <section>`
@@ -47,11 +58,12 @@ Writes: a lock (`~/.claude/state/devenv-baseline.lock`), a backup of every file 
 `~/.claude/backups/devenv-baseline/<UTC time>/` (a failed backup writes nothing), then the writes; a failed
 write restores what this run changed. A symbolic link at a target, at a folder on its way, or at CLAUDE.md
 is refused. State `~/.claude/state/devenv-baseline.json`: {"version", "consent", "consent_at",
-"applied_at", "files": {target: sha256}, "selection": [id], "offered": [id], "block_hash"}.
+"applied_at", "files": {target: sha256}, "selection": [id], "offered": [id], "groups": [group],
+"groups_offered": [group], "block_hash"}.
 
 Output: one summary line `baseline <dry-run|apply> version=… new=N update=N same=N conflict-modified=N
-conflict-unrecorded=N skipped=N block=<none|new|update|same|remove> remove-lines=N writes=N`, then one
-line per item.
+conflict-unrecorded=N skipped=N user-removed=N kept-user-file=N unchosen=N
+block=<none|new|update|same|remove> remove-lines=N writes=N`, then one line per item.
 Exit: 0 done (conflicts are reported, not errors) · 1 refused or failed, `baseline_sync: <reason>` on stderr,
 nothing changed · 2 usage error.
 """
@@ -80,6 +92,9 @@ END_PREFIX = "<!-- DEVENV:END"
 START_RE = re.compile(r"^<!-- DEVENV:START version=(\S+) -->$")
 END_LINE = "<!-- DEVENV:END -->"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+GROUP_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+GROUP_MARK = re.compile(r"^(.*?)\s+\[([^\]]*)\]$")
+NO_GROUPS = "none"
 FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 HR_RE = re.compile(r"^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
 ITEM_RE = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])(?:\s|$)")
@@ -87,7 +102,7 @@ RESERVED = ("CLAUDE.md", "handoff-rules.local.md")
 RESERVED_DIRS = ("state", "backups")
 HASH_CHARS = 12
 FILE_KINDS = ("new", "update", "same", "conflict-modified", "conflict-unrecorded", "skipped", "user-removed",
-              "kept-user-file")
+              "kept-user-file", "unchosen")
 # Files the user writes sections into: placed once when missing, never tracked or overwritten after that.
 SEED_ONCE = ("devenv.local.md",)
 BOM = b"\xef\xbb\xbf"
@@ -104,14 +119,21 @@ class UsageError(Exception):
 
 class Line:
     def __init__(self, line_id):
-        self.id, self.section, self.text = line_id, None, None
+        self.id, self.section, self.text, self.group = line_id, None, None, None
 
 
 class Bundle:
-    def __init__(self, root, version, files, lines):
+    def __init__(self, root, version, files, lines, file_groups=None):
         self.root, self.version = root, version
         self.files = files  # [(source Path, target str)]
         self.lines = lines  # [Line]
+        self.file_groups = file_groups or {}  # {target: group} for the files that belong to a group
+
+    @property
+    def groups(self) -> list:
+        """Every group the manifest or a block item names, in the order they first appear."""
+        names = [self.file_groups[t] for _, t in self.files if t in self.file_groups]
+        return list(dict.fromkeys(names + [ln.group for ln in self.lines if ln.group]))
 
     @property
     def empty(self) -> bool:
@@ -119,8 +141,9 @@ class Bundle:
 
 
 class Item:
-    def __init__(self, kind, target, source=None, content=b"", take=False):
+    def __init__(self, kind, target, source=None, content=b"", take=False, note=""):
         self.kind, self.target, self.source, self.content, self.take = kind, target, source, content, take
+        self.note = note
 
 
 # --- small helpers -----------------------------------------------------------------------------------------
@@ -179,15 +202,22 @@ def read_manifest(bundle_dir: Path) -> list:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise SyncError(f"bundle manifest unreadable: {path} ({type(exc).__name__})")
-    pairs, seen = [], set()
+    pairs, groups, seen = [], {}, set()
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split(" -> ")
         if len(parts) != 2:
-            raise SyncError(f"bundle manifest line {n}: expected `<source> -> <target>`")
-        src_rel, target = safe_rel(parts[0].strip(), "source"), safe_rel(parts[1].strip(), "target")
+            raise SyncError(f"bundle manifest line {n}: expected `<source> -> <target> [<group>]`")
+        target_part, group = parts[1].strip(), None
+        marked = GROUP_MARK.match(target_part)
+        if marked:
+            target_part, group = marked.group(1), marked.group(2)
+            if not GROUP_RE.match(group):
+                raise SyncError(f"bundle manifest line {n}: group must be lower-case letters, digits and `-`: "
+                                f"{group!r}")
+        src_rel, target = safe_rel(parts[0].strip(), "source"), safe_rel(target_part, "target")
         if target.lower() in {r.lower() for r in RESERVED} or target.split("/")[0].lower() in RESERVED_DIRS:
             raise SyncError(f"bundle manifest line {n}: {target} is owned by the engine, not a bundle target")
         if target in seen:
@@ -197,7 +227,9 @@ def read_manifest(bundle_dir: Path) -> list:
         if src.is_symlink() or not src.is_file():
             raise SyncError(f"bundle manifest line {n}: source is not a file in the bundle: {src_rel}")
         pairs.append((src, target))
-    return pairs
+        if group:
+            groups[target] = group
+    return pairs, groups
 
 
 def read_block_source(bundle_dir: Path) -> list:
@@ -240,11 +272,15 @@ def read_block_source(bundle_dir: Path) -> list:
         elif key == "section":
             if current.section is not None:
                 raise SyncError(f"{where}: a second `section:` for {current.id}")
-            if not value.strip() or value.lstrip().startswith(("#", START_PREFIX, END_PREFIX)):
-                raise SyncError(f"{where}: `section:` is empty, a heading mark or a block marker")
+            if not value.strip() or value.lstrip().startswith(("#", START_PREFIX, END_PREFIX)) or "," in value:
+                raise SyncError(f"{where}: `section:` is empty, a heading mark, a block marker or holds a comma")
             current.section = value.strip()
+        elif key == "requires":
+            if current.group is not None or not GROUP_RE.match(value):
+                raise SyncError(f"{where}: `requires:` must name one group (lower-case letters, digits and `-`)")
+            current.group = value
         else:
-            raise SyncError(f"{where}: unknown key {key!r} (id, section, text)")
+            raise SyncError(f"{where}: unknown key {key!r} (id, section, requires, text)")
     missing = [ln.id for ln in lines if ln.text is None or ln.section is None]
     if missing:
         raise SyncError(f"block source: no `text:` or `section:` for {', '.join(missing)}")
@@ -255,7 +291,8 @@ def load_bundle(bundle_dir) -> Bundle:
     bundle_dir = Path(bundle_dir)
     if not bundle_dir.is_dir():
         raise SyncError(f"bundle folder missing: {bundle_dir}")
-    return Bundle(bundle_dir, plugin_version(bundle_dir), read_manifest(bundle_dir), read_block_source(bundle_dir))
+    files, groups = read_manifest(bundle_dir)
+    return Bundle(bundle_dir, plugin_version(bundle_dir), files, read_block_source(bundle_dir), groups)
 
 
 # --- the user layer ----------------------------------------------------------------------------------------
@@ -340,7 +377,8 @@ def read_state(home: Path) -> dict:
         return {}
     except (OSError, ValueError) as exc:
         raise SyncError(f"state file unreadable: {path} ({type(exc).__name__})")
-    lists = [data.get(key, []) for key in ("selection", "offered", "seeded")] if isinstance(data, dict) else []
+    lists = ([data.get(key, []) for key in ("selection", "offered", "seeded", "groups", "groups_offered")]
+             if isinstance(data, dict) else [])
     if (not isinstance(data, dict) or not isinstance(data.get("files", {}), dict)
             or not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in lists)):
         raise SyncError(f"state file has an unexpected shape: {path}")
@@ -380,13 +418,19 @@ def refuse_links(claude: Path, target: str) -> Path:
     return path
 
 
-def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take=(), take_all=False) -> list:
+def classify_files(home: Path, bundle: Bundle, state: dict, layer: UserLayer, take=(), take_all=False,
+                   groups=()) -> list:
     claude, recorded, items = claude_dir(home), state.get("files", {}), []
     for src, target in bundle.files:
         if target in layer.files:
             items.append(Item("skipped", target, src))
             continue
         path = refuse_links(claude, target)
+        group = bundle.file_groups.get(target)
+        if group is not None and group not in groups:
+            earlier = "; placed earlier, left as it is" if target in recorded and path.exists() else ""
+            items.append(Item("unchosen", target, src, note=f"group {group} not chosen{earlier}"))
+            continue
         content = src.read_bytes()
         if target in SEED_ONCE:
             if path.exists():
@@ -643,11 +687,13 @@ def plan_block(home: Path, bundle: Bundle, state: dict, chosen: list, drops=(), 
 
 # --- the plan ----------------------------------------------------------------------------------------------
 class Plan:
-    def __init__(self, bundle, state, layer, items, block, selection, gone, unseen):
+    def __init__(self, bundle, state, layer, items, block, selection, gone, unseen, groups=(), new_groups=()):
         self.bundle, self.state, self.layer, self.items, self.block = bundle, state, layer, items, block
         self.selection = selection  # the chosen ids, bundle order
         self.gone = gone  # chosen ids the bundle no longer has
         self.unseen = unseen  # bundle ids never offered in a setup run, not chosen
+        self.groups = list(groups)  # the chosen groups, bundle order
+        self.new_groups = list(new_groups)  # bundle groups never offered in a setup run, not chosen
 
     def count(self, kind) -> int:
         return sum(1 for it in self.items if it.kind == kind)
@@ -665,13 +711,33 @@ class Plan:
         return sum(1 for it in self.items if it.kind.startswith("conflict") and not it.take)
 
 
-def resolve_selection(bundle: Bundle, state: dict, select) -> tuple:
-    """(chosen ids in bundle order, gone ids, unseen ids). `select` is None (use the stored choice) or a list."""
+def resolve_groups(bundle: Bundle, state: dict, groups) -> tuple:
+    """(chosen groups in bundle order, new groups). `groups` is None (use the stored choice) or a list."""
+    names = bundle.groups
+    if groups is not None:
+        unknown = [g for g in groups if g not in names]
+        if unknown:
+            raise SyncError(f"--groups names no bundle group: {', '.join(unknown)} (groups: {', '.join(names) or 'none'})")
+        stored, offered = list(groups), set(names)
+    else:
+        stored, offered = state.get("groups") or [], set(state.get("groups_offered") or [])
+    chosen = [g for g in names if g in stored]
+    return chosen, [g for g in names if g not in offered and g not in chosen]
+
+
+def resolve_selection(bundle: Bundle, state: dict, select, groups=()) -> tuple:
+    """(chosen ids in bundle order, gone ids, unseen ids). `select` is None (use the stored choice) or a list.
+    An item that requires a group is chosen exactly while that group is in `groups`."""
     ids = [ln.id for ln in bundle.lines]
+    grouped = {ln.id: ln.group for ln in bundle.lines if ln.group}
     if select is not None:
         unknown = [i for i in select if i not in ids]
         if unknown:
             raise SyncError(f"--select names no block item: {', '.join(unknown)}")
+        blocked = [i for i in select if i in grouped and grouped[i] not in groups]
+        if blocked:
+            raise SyncError(f"--select: {blocked[0]} comes with the {grouped[blocked[0]]} group; choose it with "
+                            f"--groups {grouped[blocked[0]]}")
         stored = list(select)
         offered = set(ids)
     else:
@@ -679,27 +745,50 @@ def resolve_selection(bundle: Bundle, state: dict, select) -> tuple:
         offered = set(state.get("offered") or [])
         if not isinstance(stored, list) or not all(isinstance(i, str) for i in stored):
             raise SyncError("state file selection has an unexpected shape")
-    chosen = [i for i in ids if i in stored]
+    chosen = [i for i in ids if (grouped[i] in groups if i in grouped else i in stored)]
     gone = [i for i in stored if i not in ids]
-    unseen = [i for i in ids if i not in offered and i not in stored]
+    unseen = [i for i in ids if i not in grouped and i not in offered and i not in stored]
     return chosen, gone, unseen
 
 
-def make_plan(home: Path, bundle_dir: Path, take=(), drops=(), select=None, apply=False, take_all=False) -> Plan:
+def section_ids(bundle: Bundle, names) -> list:
+    """The ids of every item without a group in the named sections: a title, or the title before ` (`, any case."""
+    titles = list(dict.fromkeys(ln.section for ln in bundle.lines))
+    picked = set()
+    for name in names:
+        key = name.strip().lower()
+        hits = [t for t in titles if key in (t.lower(), t.split(" (", 1)[0].lower())]
+        if not hits:
+            raise SyncError(f"--sections names no block section: {name.strip()}")
+        picked.update(hits)
+    return [ln.id for ln in bundle.lines if ln.section in picked and not ln.group]
+
+
+def make_plan(home: Path, bundle_dir: Path, take=(), drops=(), select=None, apply=False, take_all=False,
+              groups=None, sections=None) -> Plan:
     bundle = load_bundle(bundle_dir)
     state = read_state(home)
-    chosen, gone, unseen = resolve_selection(bundle, state, select)
+    chosen_groups, new_groups = resolve_groups(bundle, state, groups)
+    if select == "all":
+        select = [ln.id for ln in bundle.lines if not ln.group]
+    if sections is not None:
+        select = list(dict.fromkeys(section_ids(bundle, sections) + list(select or [])))
+    chosen, gone, unseen = resolve_selection(bundle, state, select, chosen_groups)
     if bundle.empty:
-        return Plan(bundle, state, UserLayer(), [], BlockPlan(), chosen, gone, unseen)
+        return Plan(bundle, state, UserLayer(), [], BlockPlan(), chosen, gone, unseen, chosen_groups, new_groups)
     layer = read_user_layer(home)
     targets = {t for _, t in bundle.files}
     unknown = [t for t in take if t not in targets]
     if unknown:
         raise SyncError(f"--take names no bundle target: {', '.join(unknown)}")
-    items = classify_files(home, bundle, state, layer, take=take, take_all=take_all)
+    outside = [t for t in take if t in bundle.file_groups and bundle.file_groups[t] not in chosen_groups]
+    if outside:
+        group = bundle.file_groups[outside[0]]
+        raise SyncError(f"--take {outside[0]}: its group {group} is not chosen; choose it with --groups {group}")
+    items = classify_files(home, bundle, state, layer, take=take, take_all=take_all, groups=chosen_groups)
     lines = [ln for ln in bundle.lines if ln.id in chosen]
     block = plan_block(home, bundle, state, lines, drops=drops, apply=apply)
-    return Plan(bundle, state, layer, items, block, chosen, gone, unseen)
+    return Plan(bundle, state, layer, items, block, chosen, gone, unseen, chosen_groups, new_groups)
 
 
 # --- writing -----------------------------------------------------------------------------------------------
@@ -773,7 +862,7 @@ class Lock:
         return False
 
 
-def apply_plan(home: Path, plan: Plan, consent=True, select_given=False) -> Path | None:
+def apply_plan(home: Path, plan: Plan, consent=True, select_given=False, groups_given=False) -> Path | None:
     """Write the plan; returns the backup folder (None when nothing needed one). Raises SyncError."""
     claude = claude_dir(home)
     writes = [(claude / it.target, it.content, it.source) for it in plan.file_writes]
@@ -815,9 +904,11 @@ def apply_plan(home: Path, plan: Plan, consent=True, select_given=False) -> Path
                 files[it.target] = sha(it.content)
         new_state = dict(plan.state)
         new_state.update(version=plan.bundle.version, files=files, seeded=seeded, applied_at=now_utc(),
-                         selection=plan.selection)
+                         selection=plan.selection, groups=plan.groups)
         if select_given:
             new_state["offered"] = [ln.id for ln in plan.bundle.lines]
+        if groups_given:
+            new_state["groups_offered"] = plan.bundle.groups
         if consent and plan.state.get("consent") is not True:
             new_state.update(consent=True, consent_at=now_utc())
         if plan.block.state in ("new", "update", "same"):
@@ -842,8 +933,12 @@ def summary(plan: Plan, mode: str) -> str:
 def report(plan: Plan, mode: str) -> list:
     lines = [summary(plan, mode)]
     for it in plan.items:
-        lines.append(f"{it.kind}{' (take)' if it.take else ''} {it.target}")
+        lines.append(f"{it.kind}{' (take)' if it.take else ''} {it.target}{f' ({it.note})' if it.note else ''}")
     b = plan.block
+    if plan.bundle.groups:
+        lines.append(f"groups {','.join(plan.groups) if plan.groups else '(none)'}")
+    if plan.new_groups:
+        lines.append(f"new-groups {','.join(plan.new_groups)} (not chosen; review them with /devenv:setup)")
     lines.append(f"selection {','.join(plan.selection) if plan.selection else '(none)'}")
     lines += [f"gone-item {i} (no longer in the bundle; dropped from the selection)" for i in plan.gone]
     if plan.unseen:
@@ -887,8 +982,15 @@ def outside_lines(home: Path) -> list:
 def items_report(home: Path, bundle_dir: Path) -> list:
     """The block items by section, `x` before the ones the stored selection holds."""
     bundle = load_bundle(bundle_dir)
-    chosen, _, unseen = resolve_selection(bundle, read_state(home), None)
+    state = read_state(home)
+    groups, _ = resolve_groups(bundle, state, None)
+    chosen, _, unseen = resolve_selection(bundle, state, None, groups)
     lines, current = [f"baseline items version={bundle.version} total={len(bundle.lines)} chosen={len(chosen)}"], None
+    for group in bundle.groups:
+        files = [t for _, t in bundle.files if bundle.file_groups.get(t) == group]
+        items = [ln.id for ln in bundle.lines if ln.group == group]
+        lines.append(f"group {group} {'x' if group in groups else '-'} files={','.join(files) or '-'} "
+                     f"items={','.join(items) or '-'}")
     for ln in bundle.lines:
         if ln.section != current:
             lines.append(f"section {ln.section}")
@@ -919,7 +1021,8 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
         backup = apply_plan(home, plan, consent=False) if plan.writes else None
         if not plan.writes:
             new_state = dict(plan.state)
-            new_state.update(version=bundle.version, applied_at=now_utc(), selection=plan.selection)
+            new_state.update(version=bundle.version, applied_at=now_utc(), selection=plan.selection,
+                             groups=plan.groups)
             write_state(home, new_state)
     parts = []
     if plan.writes:
@@ -937,6 +1040,9 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
         parts.append(f"{len(plan.gone)} chosen block item(s) left the bundle: {','.join(plan.gone)}")
     if plan.unseen:
         parts.append(f"{len(plan.unseen)} new block item(s) not chosen; the user can review them with /devenv:setup")
+    if plan.new_groups:
+        parts.append(f"{len(plan.new_groups)} new group(s) not chosen: {','.join(plan.new_groups)}; the user can "
+                     f"review them with /devenv:setup")
     if not parts:
         return None
     where = f"; backup {shown(backup, home)}" if backup else ""
@@ -954,8 +1060,9 @@ def drift(home: Path, bundle_dir: Path) -> tuple:
         said = "declined" if state.get("consent") is False else "not set up"
         return "WARN", f"baseline {said} (plugin={bundle.version}); review it with /devenv:setup"
     head = (f"applied={state.get('version')} plugin={bundle.version} conflicts={plan.conflicts} "
-            f"writes={plan.writes} chosen={len(plan.selection)} new-items={len(plan.unseen)}")
-    if state.get("version") != bundle.version or plan.conflicts or plan.unseen or plan.writes:
+            f"writes={plan.writes} chosen={len(plan.selection)} new-items={len(plan.unseen)} "
+            f"groups={','.join(plan.groups) or 'none'} new-groups={len(plan.new_groups)}")
+    if state.get("version") != bundle.version or plan.conflicts or plan.unseen or plan.new_groups or plan.writes:
         return "WARN", f"{head}; review it with /devenv:setup"
     return "PASS", head
 
@@ -964,6 +1071,28 @@ def drift(home: Path, bundle_dir: Path) -> tuple:
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise UsageError(message)
+
+
+def groups_arg(args) -> list | None:
+    if args.groups is None:
+        return None
+    names = [g.strip() for g in args.groups.split(",") if g.strip()]
+    if names == [NO_GROUPS]:
+        return []
+    if not names or NO_GROUPS in names:
+        raise UsageError(f"--groups needs group names, or `{NO_GROUPS}` alone")
+    return names
+
+
+def sections_arg(args) -> list | None:
+    if args.sections is None:
+        return None
+    names = [n.strip() for n in args.sections.split(",") if n.strip()]
+    if not names:
+        raise UsageError("--sections needs at least one section title")
+    if args.select_all or args.select_none:
+        raise UsageError("--sections adds to --select; it cannot go with --select-all or --select-none")
+    return names
 
 
 def selection_arg(args) -> list | None:
@@ -993,6 +1122,8 @@ def main(argv=None) -> int:
     pick.add_argument("--select", default=None, help="the block item ids to keep in the block, comma-separated")
     pick.add_argument("--select-all", action="store_true", help="every block item")
     pick.add_argument("--select-none", action="store_true", help="no block item (the block is removed)")
+    parser.add_argument("--sections", default=None, help="every item of these block sections, comma-separated")
+    parser.add_argument("--groups", default=None, help="the file groups to install, comma-separated, or none")
     parser.add_argument("--take", action="append", default=[], help="overwrite this conflict target")
     parser.add_argument("--take-all", action="store_true", help="overwrite every conflict target (after a backup)")
     parser.add_argument("--drop", action="append", default=[], help="remove CLAUDE.md line N (N:HASH with --apply)")
@@ -1003,14 +1134,13 @@ def main(argv=None) -> int:
         if args.take and args.take_all:
             raise UsageError("--take and --take-all cannot be given together")
         select = selection_arg(args)
+        groups, sections = groups_arg(args), sections_arg(args)
     except UsageError as exc:
         print(f"baseline_sync: {exc}", file=sys.stderr)
         return EXIT_USAGE
     home = Path(args.home) if args.home else Path.home()
     bundle_dir = Path(args.bundle) if args.bundle else DEFAULT_BUNDLE
     try:
-        if select == "all":
-            select = [ln.id for ln in load_bundle(bundle_dir).lines]
         if args.items:
             print("\n".join(items_report(home, bundle_dir)))
             return 0
@@ -1028,13 +1158,15 @@ def main(argv=None) -> int:
             print(f"baseline declined version={bundle.version}; nothing written")
             return 0
         if not args.apply:
-            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, take_all=args.take_all)
+            plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, take_all=args.take_all,
+                             groups=groups, sections=sections)
             print("\n".join(report(plan, "dry-run")))
             return 0
         with Lock(home):
             plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, apply=True,
-                             take_all=args.take_all)
-            backup = None if plan.bundle.empty else apply_plan(home, plan, select_given=select is not None)
+                             take_all=args.take_all, groups=groups, sections=sections)
+            backup = None if plan.bundle.empty else apply_plan(
+                home, plan, select_given=select is not None or sections is not None, groups_given=groups is not None)
         lines = report(plan, "apply")
         if plan.bundle.empty:
             lines.append("the bundle is empty; nothing to consent to, nothing recorded")

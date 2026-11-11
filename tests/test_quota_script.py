@@ -214,7 +214,9 @@ class TimeZoneTests(Base):
 class BundlePlacementTests(unittest.TestCase):
     def test_manifest_installs_it_where_project_rules_call_it(self):
         lines = (ROOT / "baseline" / "manifest").read_text(encoding="utf-8").splitlines()
-        self.assertIn(f"files/scripts/{SCRIPT_NAME} -> scripts/{SCRIPT_NAME}", lines)
+        group = SCRIPT_NAME.split("_", 1)[0]
+        self.assertIn(f"files/scripts/{SCRIPT_NAME} -> scripts/{SCRIPT_NAME} [{group}]", lines,
+                      "placed only with the cross critic tool's group")
         self.assertFalse((ROOT / "baseline-candidates" / "scripts" / SCRIPT_NAME).exists())
 
     def test_apply_to_a_temporary_home_places_the_same_bytes(self):
@@ -223,6 +225,12 @@ class BundlePlacementTests(unittest.TestCase):
             (home / ".claude").mkdir()
             proc = subprocess.run([sys.executable, str(SYNC), "--home", str(home), "--apply"], capture_output=True,
                                   text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            self.assertIn(f"unchosen scripts/{SCRIPT_NAME}", proc.stdout, "not placed without its group")
+            self.assertFalse((home / ".claude" / "scripts" / SCRIPT_NAME).exists())
+            proc = subprocess.run([sys.executable, str(SYNC), "--home", str(home), "--apply", "--groups",
+                                   SCRIPT_NAME.split("_", 1)[0]], capture_output=True, text=True, encoding="utf-8",
+                                  timeout=60)
             self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
             self.assertIn(f"new scripts/{SCRIPT_NAME}", proc.stdout)
             placed = home / ".claude" / "scripts" / SCRIPT_NAME
@@ -234,8 +242,9 @@ class BundlePlacementTests(unittest.TestCase):
             mine = home / ".claude" / "scripts" / SCRIPT_NAME
             mine.parent.mkdir(parents=True)
             mine.write_bytes(b"# my own copy\n")
-            proc = subprocess.run([sys.executable, str(SYNC), "--home", str(home), "--apply"], capture_output=True,
-                                  text=True, encoding="utf-8", timeout=60)
+            proc = subprocess.run([sys.executable, str(SYNC), "--home", str(home), "--apply", "--groups",
+                                   SCRIPT_NAME.split("_", 1)[0]], capture_output=True, text=True, encoding="utf-8",
+                                  timeout=60)
             self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
             self.assertIn(f"conflict-unrecorded scripts/{SCRIPT_NAME}", proc.stdout)
             self.assertEqual(b"# my own copy\n", mine.read_bytes())

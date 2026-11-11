@@ -7,6 +7,21 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- `/devenv:setup` installs what the engine relies on without a question (the three link commands,
+  `rules/context-stop-handoff.md`, the fixed entry script, and `devenv.local.md` when missing) and asks four
+  choices first, each with a recommendation and its reason: the delegation group (the seven tier agent
+  definitions, the routing and main-session-scope rules, and three block items that follow the group), the
+  main-session group (the parallel-first and user-input-visibility rules), the CLAUDE.md block by section, and
+  the cross critic (the quota check script is placed only with Codex). Existing files and overlapping lines are
+  asked about only when there are any; the other settings keep their defaults and setup names their sections.
+- `scripts/baseline_sync.py`: a manifest line may end in `[<group>]` and a block item may carry
+  `requires: <group>`; `--groups a,b` (or `none`) and `--sections "<title>,..."` choose them, and the chosen
+  groups are stored and reused, the SessionStart step included. A file of a group that is not chosen is never
+  written and one placed earlier is left in place (`unchosen`, a new summary count). A group the bundle adds is
+  never chosen automatically (`new-groups`, the SessionStart line and the doctor point at `/devenv:setup`).
+- The block items drop three personal policy lines (no AI attribution trailer, the self-learning log, the
+  progress report format); they move to `baseline-candidates/claude-md-candidates.md`. The block offers 49
+  items in 10 sections.
 - `/devenv:lean`: what the user must be told (items that need the user's input, answers to the user's
   questions, the progress table the user's rules require) is never capped; a progress question asks for the
   table; report lines read `lane · result · next · expected completion`, with
