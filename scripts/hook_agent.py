@@ -28,13 +28,16 @@ Denied:
      of the review key that file names (review_rounds.key_of). Denied: two such lines, a name that is no key, a
      verdict already at that path whose bytes have no row in the round ledger (review_rounds.py; record it first),
      and a round past the cap of `## review-rounds` unless review_exempt.py check --require-key-in-question exempts
-     that round number.
+     that round number. Outside a git repository the ledger has no place: the round is not counted, the call
+     passes this rule, and one `systemMessage` line says so (the other rules still apply).
   5. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
      then the project layer's devenv.local.md; every layer's commands run, so the project layer adds a check and cannot
      drop the user's) and the prompt has an `Order file: <path>` line (a `- ` marker and backticks allowed), a call
      whose prompt has two such lines, a path that is not absolute or not a file, or any command that exits other than
      0 is denied. Each command is split like a POSIX shell line (no shell runs it), gets the order path as its last
-     argument, runs in the project toplevel with no stdin, and all of them together get CHECK_SECONDS; a command that
+     argument, runs in the project toplevel with no stdin, and all of them end within CHECK_SECONDS of the hook's
+     start (hooks.json gives this hook a longer `timeout`: Claude Code lets the call through when a PreToolUse hook
+     itself times out, so the gate must refuse first); a command that
      cannot start or does not finish in time is a refusal too. The reason quotes the first CHECK_LINES output lines.
      A prompt without the line runs no check (the engine owns no order format, so it cannot tell an order from any
      other prompt).
@@ -83,7 +86,8 @@ CRITERION = re.compile(r"[\u2460-\u2473]|[0-9]")  # the line's value starts with
 NAME_MAX = 64
 ORDER_FIELD = "Order file"  # the prompt line naming the order a `## dispatch-check` command checks
 DISPATCH_SECTION = "dispatch-check"
-CHECK_SECONDS = 300  # for all the commands of one call together
+CHECK_SECONDS = 300  # from the hook's start, for all the commands of one call; below the hook's `timeout` in hooks.json
+STARTED = time.monotonic()
 CHECK_LINES = 3  # output lines of a failing check shown in the reason
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
 ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it from the account database (tests set it)
@@ -273,7 +277,7 @@ def dispatch_commands(rules, layers) -> list:
 def run_checks(commands, order: Path, top: Path) -> str | None:
     """Runs each command (split like a POSIX shell line, no shell) with the order path as its last argument in the
     project toplevel, within CHECK_SECONDS for all of them. The refusal reason, or None when every one exits 0."""
-    deadline = time.monotonic() + CHECK_SECONDS
+    deadline = STARTED + CHECK_SECONDS  # Claude Code lets a call through when the hook itself times out
     for layer, path, raw in commands:
         where = f"`## {DISPATCH_SECTION}` of the {layer} layer ({path})"
         try:
@@ -309,8 +313,9 @@ def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
     return None if code == 0 else (err.getvalue().strip().replace("\n", " ") or f"exit {code}") + f" (exit {code})"
 
 
-def review_problem(prompt, claude: Path, cwd: Path) -> str | None:
-    """The refusal reason for a review round (a prompt with a `Verdict file:` line), or None. Raises Skip when the
+def review_problem(prompt, claude: Path, cwd: Path, notices: list) -> str | None:
+    """The refusal reason for a review round (a prompt with a `Verdict file:` line), or None. Outside a git
+    repository the ledger has no place: the round is not counted and `notices` gets one line. Raises Skip when the
     round ledger or the paths cannot be read."""
     verdicts = field_values(prompt, VERDICT_FIELD)
     if not verdicts:
@@ -325,6 +330,10 @@ def review_problem(prompt, claude: Path, cwd: Path) -> str | None:
     if not verdicts[0] or not rr.KEY_RE.fullmatch(key):
         return (f"[devenv] Denied: the verdict file `{verdicts[0]}` does not name a review key (letters, digits and "
                 f"._:/@+-, at most 200 characters, from the file name without .md and -verdict).")
+    if load_sibling("rules_layer").git_layers(cwd)[0] is None:
+        notices.append(f"[devenv] Agent gate: {cwd} is not in a git repository, so the review round ledger has no "
+                       f"place there and the rounds of {key} are not counted.")
+        return None
     try:
         state = rr.state_folder(cwd)
         rows = rr.read_rows(state / rr.LEDGER_NAME)
@@ -352,9 +361,9 @@ def review_problem(prompt, claude: Path, cwd: Path) -> str | None:
             f"(/devenv:cycle \"Review rounds past the cap\"), and the exempt check says: {why}")
 
 
-def prompt_problem(prompt, claude: Path, cwd: Path) -> str | None:
+def prompt_problem(prompt, claude: Path, cwd: Path, notices: list) -> str | None:
     """The refusal reason from the review round count or the order check (`## dispatch-check`), or None."""
-    problem = review_problem(prompt, claude, cwd)
+    problem = review_problem(prompt, claude, cwd, notices)
     if problem:
         return problem
     orders = field_values(prompt, ORDER_FIELD)
@@ -442,7 +451,7 @@ def decide(data: dict, claude: Path):
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
-    warn, reference = None, None
+    warn, reference, notices = None, None, []
     if found.get("found"):
         reference = placed_reference(kind, claude, ad)
         if reference is not None and Path(found["path"]).resolve() != reference[0].resolve() \
@@ -468,10 +477,11 @@ def decide(data: dict, claude: Path):
         if label:
             problem = line_problem(tool_input.get("prompt"), kind, label,
                                    reference[0] if reference is not None else found.get("path"))
-        problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve())
+        problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices)
         out = deny(problem) if problem else None
-    if warn:
-        out = dict(out or {}, systemMessage=warn)
+    shown = [warn] if warn else []
+    if shown or notices:
+        out = dict(out or {}, systemMessage="\n".join(shown + notices))
     return out
 
 

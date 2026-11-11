@@ -551,6 +551,13 @@ class DispatchCheckTests(Case):
         self.denied(self.with_order(self.good))
         self.assertTrue(marker.exists())
 
+    def test_the_check_time_limit_is_shorter_than_the_hook_timeout(self):
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        handler = next(h for g in hooks if g.get("matcher") == "Agent|Task" for h in g["hooks"])
+        module = load_hook()
+        self.assertIsInstance(handler.get("timeout"), int)
+        self.assertLessEqual(module.CHECK_SECONDS + 30, handler["timeout"])
+
     def test_a_check_over_the_time_limit_is_denied(self):
         slow = self.tmp / "slow.py"
         slow.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
@@ -632,6 +639,20 @@ class ReviewRoundTests(Case):
     def test_two_verdict_lines_or_a_name_that_is_no_key_are_denied(self):
         self.assertIn("2 `Verdict file:` lines", self.denied(self.review(extra=f"Verdict file: {self.verdict}\n")))
         self.assertIn("key", self.denied(self.review(self.proj / "work" / "plan review.md")))
+
+    def test_outside_git_rounds_are_not_counted_and_the_call_passes_with_a_notice(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        verdict = plain / "plan-review-verdict.md"
+        verdict.write_text(review_verdict(1), encoding="utf-8")
+        call = self.call("pinned-agent", model="opus", effort="xhigh", prompt=f"Verdict file: {verdict}\n")
+        call["cwd"] = str(plain)
+        out = self.passed(call)
+        self.assertNotIn("hookSpecificOutput", out)
+        self.assertIn("not in a git repository", out["systemMessage"])
+        self.assertIn("not counted", out["systemMessage"])
+        call["tool_input"]["name"] = "look-haiku-low"  # the other rules still hold there
+        self.assertIn("look-haiku-low", self.denied(call))
 
     def test_the_exemption_for_the_next_round_lets_it_run(self):
         """In process: the exemption check reads the session transcript from the account's home, which the test

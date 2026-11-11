@@ -70,7 +70,9 @@ same value that every run writes to the run log as `version`.
   --require-key-in-question` exempts that round.
 - `## dispatch-check` takes `command:` lines: on a call with one `Order file: <absolute path>` prompt line the
   Agent gate runs every layer's commands with the order path as the last argument and refuses on any other exit
-  than 0, on a command that cannot run, and after 300 seconds.
+  than 0, on a command that cannot run, and when they have not ended 300 seconds after the hook started (the hook is
+  registered with `timeout: 360`; a PreToolUse hook that times out lets the call through). Outside a git
+  repository review rounds are not counted: the call passes that rule with one notice.
 - Agent gate with `## project-off`: the first skipped call of a session shows one notice that the gate is off in
   that repository; without a session id or a writable marker it shows on every call.
 - Lane ledger `scripts/lane_ledger.py`, run as `~/.claude/scripts/devenv_engine.py lanes add|defer|done|drop|baseline|table|check`

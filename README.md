@@ -451,7 +451,7 @@ A call whose prompt has one line `Verdict file: <path>` (the field the review ag
 
 - Record each verdict before the next review call with the same file: the gate refuses the call while the verdict at that path has no row. `review record` reads `H n · M n · L n` from the verdict's second line, writes one row to `<improve_root>/state/review-rounds.tsv` (key, round, H, M, L, sha256, UTC time, kept copy), keeps a copy of the verdict under `<improve_root>/state/review-archive/`, and prints the next step. The same bytes recorded again write nothing. `review status` lists each key with its rounds.
 - The cap is `rounds: <n>` in `## review-rounds` (1 to 10; the engine default is 1). The user layer sets it; the project layer may only lower it. Past the cap the gate runs `exempt-check --require-key-in-question` for the next round number and lets the call through only on exit 0 (see "Review Round Exemptions").
-- The ledger sits next to the exemption file and, like it, is read from the main worktree. In a folder that is not in git the ledger has no place, so a review call there is refused as one the gate cannot judge.
+- The ledger sits next to the exemption file and, like it, is read from the main worktree. In a folder that is not in git the ledger has no place: the gate does not count rounds there and lets the review call through with one line saying so. The model, effort and name rules still apply there.
 - Limit: the evidence guard does not cover the round ledger or its copies yet; a tool call that edits the ledger can reset a count.
 
 | Exit | `review record` and `review status` |
@@ -464,7 +464,7 @@ A call whose prompt has one line `Verdict file: <path>` (the field the review ag
 #### Order Check
 `## dispatch-check` holds `command: <command line>` lines, in the user layer, the project layer or both. Every layer's commands run: the project layer adds a check and cannot drop the user's.
 
-- On a call whose prompt has one line `Order file: <absolute path>` (a `- ` marker and backticks allowed), the gate runs each command split like a shell line (no shell runs it), with the order path as its last argument, in the project toplevel, without stdin, and with 300 seconds for all of them together.
+- On a call whose prompt has one line `Order file: <absolute path>` (a `- ` marker and backticks allowed), the gate runs each command split like a shell line (no shell runs it), with the order path as its last argument, in the project toplevel, without stdin. All of them must end within 300 seconds of the hook's start. The hook is registered with a 360-second `timeout`, because Claude Code lets a call through when a PreToolUse hook itself times out; the gate refuses before that.
 - Any exit other than 0 refuses the call, and so do a command that cannot start or does not finish in time, two `Order file:` lines, and a path that is not absolute or not a file. The reason quotes the first 3 output lines.
 - A prompt without the line runs no check: the engine owns no order format, so the project's check decides what an order is, and the order line is what asks for it.
 - Limit: a command in the project layer file changes with that file, which the model can edit like any file in the repository; a check written there can be replaced by one that passes everything, or removed. The user layer's `## dispatch-check` is not yet guarded the way `## project-off` is. A check that must hold belongs in the user layer once that guard exists.
