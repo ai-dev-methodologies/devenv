@@ -290,6 +290,36 @@ class LaneLedgerCheckTests(DoctorCase):
         self.assertIn("busy-minutes=10", r.evidence)
 
 
+class ProjectOffCheckTests(DoctorCase):
+    def test_no_section_passes(self):
+        r = self.static()["project-off"]
+        self.assertEqual(("PASS", "no repository listed"), (r.status, r.evidence))
+
+    def test_listed_repositories_are_shown_and_this_one_warns(self):
+        self.git_init(self.proj)
+        other = self.tmp / "other"
+        self.write(self.claude / "devenv.local.md", f"## project-off\n{other}: agent-gate\n")
+        r = self.static()["project-off"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("1 repository listed", r.evidence)
+        self.assertIn("other (agent-gate)", r.evidence)
+        self.write(self.claude / "devenv.local.md",
+                   f"## project-off\n{other}: agent-gate\n{self.proj.resolve()}: lane-check, agent-gate\n")
+        r = self.static()["project-off"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("this repository: agent-gate, lane-check off", r.evidence)
+
+    def test_bad_lines_and_a_project_section_warn(self):
+        self.git_init(self.proj)
+        self.write(self.claude / "devenv.local.md", "## project-off\nrel: agent-gate\n")
+        self.assertEqual("WARN", self.static()["project-off"].status)
+        self.write(self.claude / "devenv.local.md", "# user\n")
+        self.write(self.proj / ".claude" / "devenv.local.md", f"## project-off\n{self.proj.resolve()}: lane-check\n")
+        r = self.static()["project-off"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("not applied", r.evidence)
+
+
 class RulesIgnoredTests(DoctorCase):
     def test_not_git_skips(self):
         self.write(self.proj / ".claude" / "devenv.local.md", "# p\n")
@@ -599,7 +629,7 @@ class ReplayTests(DoctorCase):
                  "block a table end line without the ledger hash")
         for case in cases:
             self.assertIn(case, found["replay-context"].evidence)
-        mutate(self.plugin / "scripts" / "hook_context.py", "        lane = lane_part(data, root)\n",
+        mutate(self.plugin / "scripts" / "hook_context.py", "        lane = lane_part(data, root, home)\n",
                "        lane = None\n")
         r = self.assertReplay("FAIL", "replay-context")["replay-context"]
         self.assertIn(cases[0], r.evidence)
@@ -648,6 +678,21 @@ class ReplayTests(DoctorCase):
         r = self.assertReplay("FAIL", "replay-read")["replay-read"]
         self.assertIn("deny Write of a session transcript with lean off", r.evidence)
         self.assertIn("deny Write of the review exemption file with lean off", r.evidence)
+
+    def test_project_off_replay_cases_and_a_hook_that_ignores_the_list_fails(self):
+        found = self.replay("replay-agent", "replay-context")
+        for cid, case in (("replay-agent", "deny when the project-off list names another repository"),
+                          ("replay-agent", "pass a denied call in a repository on the project-off list"),
+                          ("replay-context", "pass a row without a blocker in a repository on the project-off list")):
+            self.assertEqual("PASS", found[cid].status, found[cid].evidence)
+            self.assertIn(case, found[cid].evidence)
+        mutate(self.plugin / "scripts" / "hook_agent.py", "    if project_off(data, claude):\n        return None\n", "")
+        self.assertIn("pass a denied call in a repository on the project-off list",
+                      self.assertReplay("FAIL", "replay-agent")["replay-agent"].evidence)
+        mutate(self.plugin / "scripts" / "lane_ledger.py",
+               '    if "lane-check" in rl.project_off_here(rl.user_file(home)[0], cwd)[0]:', "    if False:")
+        self.assertIn("pass a row without a blocker in a repository on the project-off list",
+                      self.assertReplay("FAIL", "replay-context")["replay-context"].evidence)
 
     def test_agent_replay_names_its_cases_and_a_gate_that_denies_nothing_fails(self):
         found = self.replay("replay-agent")

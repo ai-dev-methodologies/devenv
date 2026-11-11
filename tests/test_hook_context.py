@@ -568,9 +568,8 @@ lane_ledger = load("lane_ledger")
 REASON = "waiting for the reply from the outside reviewer"
 
 
-class LaneStopTests(ContextCase):
-    """The lane check inside the Stop hook (lane_ledger.stop_verdict): blocks, the per-turn cap, the merge with the
-    context output, and the cases where it stays out."""
+class LaneCase(ContextCase):
+    """Helpers for the lane check inside the Stop hook: a low-usage transcript, ledger rows and lane files."""
 
     def setUp(self):
         super().setUp()
@@ -610,6 +609,11 @@ class LaneStopTests(ContextCase):
 
     def stop(self, **changes):
         return self.run_hook(self.payload(**changes))
+
+
+class LaneStopTests(LaneCase):
+    """The lane check inside the Stop hook (lane_ledger.stop_verdict): blocks, the per-turn cap, the merge with the
+    context output, and the cases where it stays out."""
 
     def test_no_signal_no_output_and_no_lane_file(self):  # AC13
         self.assert_silent(*self.stop())
@@ -733,6 +737,27 @@ class LaneStopTests(ContextCase):
         proc, out = self.stop()
         self.assert_silent(proc, out)
         self.assertIn("state not written", proc.stderr)
+
+
+class LaneProjectOffTests(LaneCase):
+    """`## project-off` with lane-check in the user layer turns the lane check off for one repository only."""
+
+    def test_lane_check_off_for_this_repository(self):
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.row("wu-3")
+        self.assert_blocked(*self.stop())
+        self.user_rules(f"## project-off\n{self.proj}: lane-check\n")
+        self.assert_silent(*self.stop())
+        self.user_rules(f"## project-off\n{self.proj}: agent-gate\n")
+        self.assert_blocked(*self.stop())
+
+    def test_the_project_layer_section_is_not_applied(self):
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        (self.proj / ".claude").mkdir()
+        (self.proj / ".claude" / "devenv.local.md").write_text(f"## project-off\n{self.proj}: lane-check\n",
+                                                                encoding="utf-8")
+        self.row("wu-3")
+        self.assert_blocked(*self.stop())
 
 
 class SectionReaderTests(unittest.TestCase):

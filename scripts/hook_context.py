@@ -66,6 +66,8 @@ LANE_TURN_SECONDS of a counted block is the same turn. Count file: <state folder
 stop and the lane check's own `lane check could not judge: ...` lines are notices. An error inside the lane
 check prints one `hook_context: lane check error ...` line on stderr and keeps the context output.
 
+`--home DIR` (tests and replay only) replaces the home folder for the user rules layer, the handoffs folder,
+settings.json and the lane check (its `## lane-ledger` and `## project-off` values and the session folder search).
 `--root DIR` (tests and replay only; no environment variable changes it) replaces the state folder
 ~/.claude/state. The user rules layer and the handoffs folder follow the home folder.
 Exit codes: 0 with no output (pass) or one JSON object. Input that is not a JSON object or an internal error
@@ -396,11 +398,11 @@ def save_state(folder, key, state):
     return True
 
 
-def handoff_written(session, since):
+def handoff_written(session, since, home=None):
     """True when ~/.claude/handoffs holds a handoff of this session modified at or after `since`."""
     if not isinstance(session, str) or not session:
         return False
-    folder = Path.home() / ".claude" / "handoffs"
+    folder = (Path(home) if home is not None else Path.home()) / ".claude" / "handoffs"
     try:
         candidates = [p for p in folder.glob("*-session.tmp") if p.stat().st_mtime >= since]
     except OSError:
@@ -433,7 +435,7 @@ def block_reason(pct, window, block, count, limit, configured, compact):
             f"handoff. This is block {count} of {limit} for this session.")
 
 
-def context_part(data, root, settings):
+def context_part(data, root, settings, home=None):
     """(output or None, usage at or over the block level). Usage is read even when `stop_hook_active` is true, so
     the lane check stays out at that level; the context output itself passes such a stop."""
     if settings["off"]:
@@ -451,7 +453,7 @@ def context_part(data, root, settings):
         return None, False
     tokens, model, largest = usage
     window = window_for(model, largest, settings["window"])
-    warn_level, block, compact, problem = levels(settings, window, model)
+    warn_level, block, compact, problem = levels(settings, window, model, home=home)
     pct = percent(tokens, window)
     if data.get("stop_hook_active") is True:
         return None, pct >= block
@@ -464,10 +466,10 @@ def context_part(data, root, settings):
             return None, True
         now = time.time()
         if state["blocked_at"] is None:  # no block yet: a handoff of the last minutes counts
-            handed_off = handoff_written(data.get("session_id"), now - FRESH_SECONDS)
+            handed_off = handoff_written(data.get("session_id"), now - FRESH_SECONDS, home)
         else:  # after a block: a later handoff counts until usage rises RISE_POINTS above the blocked level
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
-            handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"])
+            handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home)
         if handed_off:
             return None, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
@@ -501,7 +503,7 @@ def load_lane_state(folder, key):
             "last_stop": last if isinstance(last, (int, float)) else None}
 
 
-def lane_part(data, root):
+def lane_part(data, root, home=None):
     """The lane check's output (a block and/or notices) or None. See the docstring's `Lane check` part."""
     state_root = Path(root) if root is not None else Path.home() / ".claude" / "state"
     lanes = load_sibling("lane_ledger")
@@ -510,7 +512,8 @@ def lane_part(data, root):
         return None
     folder = state_root / "lanes" / "stop"
     state = load_lane_state(folder, session)
-    verdict = lanes.stop_verdict(data, root=state_root, home=Path.home(), since=state["last_stop"] or 0.0)
+    verdict = lanes.stop_verdict(data, root=state_root, home=Path(home) if home is not None else Path.home(),
+                                 since=state["last_stop"] or 0.0)
     if not verdict["active"]:
         return None
     now, notices, out = time.time(), list(verdict["notices"]), None
@@ -538,20 +541,20 @@ def lane_part(data, root):
     return out
 
 
-def decide(data, root):
+def decide(data, root, home=None):
     """One output object, or None to pass."""
     rules = load_sibling("rules_layer")
-    settings, warns = rules.context_guard(rules.user_file()[0])
+    settings, warns = rules.context_guard(rules.user_file(home)[0])
     for line in warns:
         warn(line)
     agent = data.get("agent_id")
     if (isinstance(agent, str) and agent) or user_abort(data) or context_limit_stop(data):
         return None
-    out, high = context_part(data, root, settings)
+    out, high = context_part(data, root, settings, home)
     if high or (out is not None and out.get("decision") == "block"):
         return out
     try:
-        lane = lane_part(data, root)
+        lane = lane_part(data, root, home)
     except Exception as exc:  # a lane check failure never removes the context output
         warn(f"lane check error ({type(exc).__name__}: {exc}); context output kept")
         return out
@@ -568,6 +571,7 @@ def main(argv=None):
     try:
         parser = Parser(prog="hook_context.py", description="devenv Stop hook (context usage)")
         parser.add_argument("--root", default=None, help="state folder for tests and replay only")
+        parser.add_argument("--home", default=None, help="home folder for tests and replay only")
         args = parser.parse_args(argv)
     except ArgumentError as exc:
         warn(str(exc))
@@ -581,7 +585,7 @@ def main(argv=None):
         warn("stdin is not a JSON object; stop not blocked")
         return 1
     try:
-        out = decide(data, args.root)
+        out = decide(data, args.root, args.home)
     except Exception as exc:  # report every engine error; never exit 0 over it, never 2
         warn(f"internal error ({type(exc).__name__}: {exc}); stop not blocked")
         return 1

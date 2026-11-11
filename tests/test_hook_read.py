@@ -825,5 +825,27 @@ class LaneSettingsGuardTests(HookReadCase):  # AC25
                 self.assertDenied(self.bash(cmd))
 
 
+class ProjectOffGuardTests(HookReadCase):
+    """`## project-off` of the user layer belongs to the user, like `## context-guard`."""
+
+    def setUp(self):
+        super().setUp()
+        self.layer = self.root / "devenv.local.md"
+
+    def test_adding_or_changing_the_section_is_denied(self):
+        write = lambda text: self.payload("write", file_path=str(self.layer), content=text)
+        self.assertIn("## project-off", self.assertDenied(write("## project-off\n/r: agent-gate\n")))
+        self.layer.write_text("## paths\nimprove_root: .improve\n\n## project-off\n/r: lane-check\n",
+                              encoding="utf-8")
+        self.assertDenied(self.payload("edit", file_path=str(self.layer), old_string="/r: lane-check",
+                                       new_string="/r: lane-check, agent-gate"))
+        self.assertAllowed(self.payload("edit", file_path=str(self.layer), old_string="improve_root: .improve",
+                                        new_string="improve_root: .work"))
+        for cmd in ("printf '## project-off\\n/r: agent-gate\\n' >> ~/.claude/devenv.local.md",
+                    "echo '/r: lane-check' >> ~/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertIn("## project-off", self.assertDenied(self.bash(cmd)))
+
+
 if __name__ == "__main__":
     unittest.main()

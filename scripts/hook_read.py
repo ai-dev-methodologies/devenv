@@ -33,6 +33,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   that changes it is denied, and so is a Bash command naming `devenv.local` with a word of that section
   (`lane-ledger`, `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`,
   `shared-files`, `footer`). Counter `guard` 2.
+  The `## project-off` section (repositories where the Agent gate or the lane check is off) is guarded the same way;
+  its Bash words are `project-off`, `agent-gate` and `lane-check`. Counter `guard` 2.
 
 - Evidence guard (lean mode on or off, main thread and subagents): session transcripts and the review exemption
   file are evidence the engine's checks rely on, so a tool call may not change them.
@@ -221,6 +223,8 @@ def read_decision(tool_input, cwd, root):
 
 GUARD_SECTION = "context-guard"
 LANE_SECTION = "lane-ledger"
+OFF_SECTION = "project-off"
+OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check)(?![\w-])")
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
 LANE_WORDS = re.compile(r"(?<![\w-])(lane-ledger|declared-minutes|declared-renewals|busy-minutes|stale-minutes|"
                         r"max-running|shared-files|footer)(?![\w-])")
@@ -236,6 +240,15 @@ LANE_SETTINGS_REASON = ("[devenv] Denied: the `## lane-ledger` section of the us
                         "sections of the file can still be edited.")
 BASH_LANE_SETTINGS_REASON = (LANE_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
                              "together with a word of that section.")
+OFF_SETTINGS_REASON = ("[devenv] Denied: the `## project-off` section of the user rules file ~/.claude/devenv.local.md "
+                       "turns the Agent gate or the lane check off for a repository and belongs to the user, so a tool "
+                       "call may not create, change or remove it. Ask the user to edit that section by hand. Other "
+                       "sections of the file can still be edited.")
+BASH_OFF_SETTINGS_REASON = (OFF_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local together "
+                            "with a word of that section.")
+SECTION_REASONS = {GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
+                   LANE_SECTION: (LANE_SETTINGS_REASON, BASH_LANE_SETTINGS_REASON),
+                   OFF_SECTION: (OFF_SETTINGS_REASON, BASH_OFF_SETTINGS_REASON)}
 
 
 def guard_section(text, section=GUARD_SECTION):
@@ -271,6 +284,8 @@ def settings_hit(tool, tool_input, root):
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
         if "devenv.local" not in text:
             return None
+        if OFF_WORDS.search(text):
+            return OFF_SECTION
         if LANE_WORDS.search(text):
             return LANE_SECTION
         return GUARD_SECTION if GUARD_WORDS.search(text) else None
@@ -286,7 +301,7 @@ def settings_hit(tool, tool_input, root):
         if not isinstance(old, str) or not isinstance(new, str) or not old or old not in before:
             return None  # the edit itself fails
         after = before.replace(old, new) if tool_input.get("replace_all") is True else before.replace(old, new, 1)
-    for section in (GUARD_SECTION, LANE_SECTION):
+    for section in (GUARD_SECTION, LANE_SECTION, OFF_SECTION):
         if guard_section(before, section) != guard_section(after, section):
             return section
     return None
@@ -717,11 +732,9 @@ def decide(data, root):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
     section = settings_hit(tool, tool_input, root) if tool != "Read" else None
-    if section == LANE_SECTION:
-        return deny(BASH_LANE_SETTINGS_REASON if tool == "Bash" else LANE_SETTINGS_REASON), \
-            {"guard": 2, "unknown": 0}, None
     if section is not None:
-        return deny(BASH_SETTINGS_REASON if tool == "Bash" else SETTINGS_REASON), {"guard": 2, "unknown": 0}, None
+        plain, bash = SECTION_REASONS[section]
+        return deny(bash if tool == "Bash" else plain), {"guard": 2, "unknown": 0}, None
     if tool != "Read" and not guard_hit(tool, tool_input, root):
         return None, None, None
     cwd, session = data.get("cwd"), data.get("session_id")

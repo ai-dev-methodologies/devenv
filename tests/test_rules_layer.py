@@ -768,5 +768,49 @@ class LaneLedgerTests(Case):
         self.assertEqual((60, []), (values["declared-minutes"], warns))
 
 
+class ProjectOffTests(Case):
+    """`## project-off` (user layer only): repositories where the Agent gate or the lane check is off."""
+
+    def user(self, text):
+        return self.put(self.home / ".claude" / "devenv.local.md", text)
+
+    def test_lines_and_their_normal_form(self):
+        off, warns = self.rl.project_off(self.user(
+            "## project-off\n/work/b/: agent-gate, lane-check\n- /srv/d: lane-check\n/srv/d: agent-gate\n"
+            "C:\\Work\\Repo: lane-check\n"))
+        self.assertEqual([], warns)
+        self.assertEqual({"/work/b": {"agent-gate", "lane-check"}, "/srv/d": {"agent-gate", "lane-check"},
+                          "c:/work/repo": {"lane-check"}}, off)
+
+    def test_bad_lines_warn_and_are_dropped(self):
+        off, warns = self.rl.project_off(self.user(
+            "## project-off\nrel/path: agent-gate\n~/repo: agent-gate\n/srv/f: agent-gate, evidence-guard\n"
+            "/srv/h:\n/srv/../j: lane-check\nno colon here\n/opt/k: lane-check\n"))
+        self.assertEqual({"/opt/k": {"lane-check"}}, off)
+        self.assertEqual(6, len(warns), warns)
+        self.assertTrue(all(w.startswith("WARNING: project-off ") for w in warns), warns)
+
+    def test_the_project_layer_cannot_hold_it(self):
+        self.init_repo()
+        project = self.put(self.repo / NEW, f"## project-off\n{self.repo}: agent-gate, lane-check\n")
+        self.assertIn(f"{OUTSIDE} project-off", self.rl.section_warnings(project))
+        devices, _, _ = self.rl.project_off_here(None, self.repo)
+        self.assertEqual(set(), devices)
+
+    def test_a_linked_worktree_and_a_subfolder_count_as_the_repository(self):
+        self.init_repo()
+        linked = self.tmp / "linked"
+        self.git("worktree", "add", "-q", str(linked))
+        (self.repo / "sub").mkdir()
+        user = self.user(f"## project-off\n{self.repo}: agent-gate\n")
+        for cwd in (self.repo, linked, self.repo / "sub"):
+            with self.subTest(cwd=cwd.name):
+                devices, key, _ = self.rl.project_off_here(user, cwd)
+                self.assertEqual(({"agent-gate"}, self.repo.as_posix()), (devices, key))
+        other = self.tmp / "other"
+        other.mkdir()
+        self.assertEqual(set(), self.rl.project_off_here(user, other)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

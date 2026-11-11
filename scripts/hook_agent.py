@@ -17,6 +17,10 @@ Denied:
      no pinned value, is checked by rule 1 only.
 The reason names the missing argument, or the pinned and the given values.
 
+Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
+is never read) lists the main worktree of the call's cwd with `agent-gate`, every call there passes with no output.
+The SessionStart notice and the doctor line `project-off` say so; the call itself is silent.
+
 Fail-open: when the hook cannot judge (input that is not a PreToolUse object, an unreadable baseline state or
 manifest, a definition it cannot read, an install record it cannot read, or an internal error), the call
 passes and the output is one `systemMessage` line starting `[devenv] Agent gate skipped:`. A defect of the gate
@@ -102,6 +106,15 @@ def placed_reference(kind: str, claude: Path, ad):
     return None
 
 
+def project_off(data: dict, claude: Path) -> bool:
+    """True when the user layer's `## project-off` lists the repository of the call's cwd with `agent-gate`."""
+    cwd = data.get("cwd")
+    cwd = cwd if isinstance(cwd, str) and Path(cwd).is_dir() else str(Path.cwd())
+    rules = load_sibling("rules_layer")
+    devices, _, _ = rules.project_off_here(claude / rules.NEW_NAME, cwd)
+    return "agent-gate" in devices
+
+
 def model_matches(pinned: str, given: str) -> bool:
     pinned, given = pinned.strip().lower(), given.strip().lower()
     return pinned == given or given in re.split(r"[-_.:@\s]+", pinned)
@@ -114,6 +127,8 @@ def decide(data: dict, claude: Path):
     if not isinstance(tool_input, dict):
         raise Skip("tool_input is not an object")
     if not gate_on(claude):
+        return None
+    if project_off(data, claude):
         return None
     kind = tool_input.get("subagent_type")
     kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE

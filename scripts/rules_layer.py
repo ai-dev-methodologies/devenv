@@ -30,11 +30,18 @@ stricter (LANE_LEDGER_TIGHTER: lower the minutes and renewals down to the range 
 that loosens, `off` in a project file, and an unknown key warn and are not applied: the project file is in the
 repository the model edits every day.
 
+`## project-off` (project_off, project_off_here; user layer only) holds `<absolute path>: <device>, ...` lines: the
+repository whose main worktree is that path (its linked worktrees and subfolders included) runs without the listed
+devices. Devices are a closed list (PROJECT_OFF_DEVICES: `agent-gate`, the Agent call gate; `lane-check`, the Stop
+hook's lane check). The evidence guard and the user layer's guarded sections are never devices. A path that is not
+absolute (a relative path, a leading ~, a .. part), a line without devices, and a line naming an unknown device warn
+and are dropped whole. Paths are compared in devenv_state.path_key form (`/` separators, no trailing slash, Windows
+forms lower-cased), the same form as the project key.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
-`## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`) and
-`## doctor-settings` (USER_ONLY_IDS, read by doctor.py) are read from the user layer only. They are not
-override points, so a project file that holds them gets the outside-override-points warning and the section
-is not applied.
+`## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
+(USER_ONLY_IDS, read by doctor.py) and `## project-off` are read from the user layer only. They are not override
+points, so a project file that holds them gets the outside-override-points warning and the section is not applied.
 
 CLI (exit 0 done, 1 write failure or the line was appended but the file is still not ignored, 2 usage):
   rules_layer.py init-project <top> [--append-gitignore]
@@ -58,6 +65,7 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -72,7 +80,7 @@ CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", 
              "limits", "naming", "adapters")
 ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority")
 # Read from the user layer only (doctor.py); not an override point, so a project file gets the warning.
-USER_ONLY_IDS = ("doctor-settings",)
+USER_ONLY_IDS = ("doctor-settings", "project-off")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30}
@@ -545,6 +553,67 @@ def lane_ledger(user, project) -> tuple[dict, list[str]]:
             else:
                 warns.append(f"WARNING: lane-ledger unknown key in {path}: {key}")
     return values, warns
+
+
+PROJECT_OFF_DEVICES = ("agent-gate", "lane-check")
+ABSOLUTE = re.compile(r"^(?:/|[A-Za-z]:[\\/])")
+
+
+def devenv_state():
+    spec = importlib.util.spec_from_file_location("rules_layer_devenv_state", Path(__file__).with_name("devenv_state.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def project_off(user) -> tuple[dict, list[str]]:
+    """({repository key: {devices}}, warnings) from `## project-off` in the user layer file `user` (None, a missing
+    file or the older file name: nothing). A project file is never read here."""
+    off, warns = {}, []
+    if user is None or not Path(user).is_file() or Path(user).name != NEW_NAME:
+        return off, warns
+    try:
+        found = sections(user)
+    except (OSError, UnicodeDecodeError):
+        return off, [f"WARNING: rules file unreadable: {user}"]
+    ds = devenv_state()
+    for title, body in found:
+        if section_id(title, ("project-off",)) is None:
+            continue
+        fenced = False
+        for ln in body:
+            text = ln.strip()
+            if text.startswith(("```", "~~~")):
+                fenced = not fenced
+                continue
+            if fenced or not text:
+                continue
+            text = re.sub(r"^[-*]\s+", "", text)
+            head = f"WARNING: project-off line in {user}:"
+            if ":" not in text:
+                warns.append(f"{head} not `<absolute path>: <device>, ...` ({text[:60]!r}); dropped")
+                continue
+            path, _, listed = text.rpartition(":")
+            path, devices = path.strip(), [d.strip() for d in listed.split(",") if d.strip()]
+            key = ds.usable_key(path) if ABSOLUTE.match(path) else None
+            if key is None:
+                warns.append(f"{head} {path[:60]!r} is not an absolute path (no ~, no ..); dropped")
+            elif not devices:
+                warns.append(f"{head} {path[:60]!r} names no device ({', '.join(PROJECT_OFF_DEVICES)}); dropped")
+            elif any(d not in PROJECT_OFF_DEVICES for d in devices):
+                bad = ", ".join(d for d in devices if d not in PROJECT_OFF_DEVICES)
+                warns.append(f"{head} unknown device {bad} (devices: {', '.join(PROJECT_OFF_DEVICES)}); dropped")
+            else:
+                off.setdefault(key, set()).update(devices)
+    return off, warns
+
+
+def project_off_here(user, cwd) -> tuple[set, str | None, list[str]]:
+    """(devices off, the repository key, warnings) for the repository holding `cwd` (its main worktree)."""
+    off, warns = project_off(user)
+    ds = devenv_state()
+    key = ds.usable_key(ds.git_project(str(cwd))["project"]) if cwd is not None else None
+    return (set(off.get(key, set())) if key else set()), key, warns
 
 
 def lean_full_keywords(path) -> tuple[list[str], bool, list[str]]:

@@ -32,6 +32,10 @@ pure check the doctor shares: total over the cap is FAIL.
    project layer's section wins whole), one block follows on its own lines: PRIORITY_HEAD, the classes
    highest first, PRIORITY_TAIL. No section, no block. A failure here is one stderr line; the start goes on.
 
+6. Project-off: when the user layer's `## project-off` lists this repository (rules_layer.project_off_here), one
+   `[devenv] project-off: <devices> off for this repository ...` line joins the additionalContext and the
+   `systemMessage`, so a device turned off there never goes unnoticed. Skipped with --root and no --home.
+
 `--root DIR` (tests and replay only) replaces the state folder for devenv_state and events.record. With
 `--root` and no `--home`, the baseline step is skipped, so a replay never writes into the real home folder.
 `--home DIR` and `--bundle DIR` (tests only) replace the home folder and the bundle of the baseline step.
@@ -153,6 +157,25 @@ def priority_block(args, cwd, home: Path):
     return "\n".join(lines + [PRIORITY_TAIL])
 
 
+def project_off_line(args, cwd, home: Path):
+    """The `[devenv] project-off: ...` line when the user layer's `## project-off` lists this repository, else None.
+    Skipped with --root and no --home (replay). A failure here is one stderr line."""
+    if args.root is not None and args.home is None:
+        return None
+    try:
+        rules = load_sibling("rules_layer")
+        user = rules.user_file(Path(args.home) if args.home else home)[0]
+        devices, _, _ = rules.project_off_here(user, str(cwd))
+    except Exception as exc:  # a broken rules file or engine file never stops the session start
+        print(f"hook_session_start: project-off not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+    if not devices:
+        return None
+    names = ", ".join(d for d in rules.PROJECT_OFF_DEVICES if d in devices)
+    return (f"[devenv] project-off: {names} off for this repository (`## project-off` in "
+            f"~/.claude/devenv.local.md)")
+
+
 def run(args, data) -> int:
     budget = load_sibling("context_budget")
     raw_cwd = data.get("cwd")
@@ -182,6 +205,9 @@ def run(args, data) -> int:
     baseline, baseline_error = baseline_step(args, budget.home_dir())
     if baseline is not None:
         parts.append(baseline)
+    off_line = project_off_line(args, given, budget.home_dir())
+    if off_line is not None:
+        parts.append(off_line)
     block = priority_block(args, cwd, budget.home_dir())
     context = "\n".join(p for p in (" · ".join(parts), block) if p)
     if context:
@@ -191,6 +217,8 @@ def run(args, data) -> int:
         messages.append(baseline)  # the user sees what the baseline step did to their files
     if baseline_error:
         messages.append(baseline_error)
+    if off_line is not None:
+        messages.append(off_line)  # the user sees which devices are off here
     if messages:
         out["systemMessage"] = " · ".join(messages)
     if out:

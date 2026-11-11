@@ -219,6 +219,26 @@ class PriorityBlockTests(SessionStartTestCase):
         self.assertIsNone(self.context(self.run_hook()))
 
 
+class ProjectOffNoticeTests(SessionStartTestCase):
+    """A repository on the user layer's `## project-off` list is named at session start, so nothing is off silently."""
+
+    LINE = "[devenv] project-off: agent-gate, lane-check off for this repository"
+
+    def test_a_listed_repository_is_named_to_the_session_and_the_user(self):
+        rules = self.home / ".claude" / "devenv.local.md"
+        rules.write_text(f"## project-off\n{self.proj}: lane-check, agent-gate\n", encoding="utf-8")
+        proc = self.run_hook("--home", str(self.home))
+        self.assertIn(self.LINE, self.context(proc))
+        self.assertIn(self.LINE, json.loads(proc.stdout)["systemMessage"])
+
+    def test_an_unlisted_repository_and_a_replay_say_nothing(self):
+        rules = self.home / ".claude" / "devenv.local.md"
+        rules.write_text(f"## project-off\n{self.tmp / 'other'}: agent-gate\n", encoding="utf-8")
+        self.assertNotIn("project-off", self.run_hook("--home", str(self.home)).stdout)
+        rules.write_text(f"## project-off\n{self.proj}: agent-gate\n", encoding="utf-8")
+        self.assertNotIn("project-off", self.run_hook().stdout)
+
+
 class StartVerdictTests(unittest.TestCase):
     def test_start_verdict_is_pure_and_names_three_largest(self):
         hook = load_hook()

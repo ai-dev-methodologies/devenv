@@ -239,5 +239,28 @@ class ScopeTests(Case):
         self.assertIn("Agent gate skipped", self.run_hook(data)["systemMessage"])
 
 
+class ProjectOffTests(Case):
+    """`## project-off` in the user layer (under --root) turns the gate off for one repository."""
+
+    def user(self, text):
+        (self.root / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def test_agent_gate_off_for_this_repository_passes_and_other_entries_do_not(self):
+        bad = self.call("pinned-agent", model="haiku", effort="low")
+        self.denied(bad)
+        self.user(f"## project-off\n{self.proj}: agent-gate\n")
+        self.assertIsNone(self.run_hook(bad))
+        self.user(f"## project-off\n{self.proj}: lane-check\n")
+        self.denied(bad)
+        self.user(f"## project-off\n{self.tmp / 'elsewhere'}: agent-gate\n")
+        self.denied(bad)
+
+    def test_the_project_layer_section_is_not_applied(self):
+        (self.proj / ".claude").mkdir()
+        (self.proj / ".claude" / "devenv.local.md").write_text(f"## project-off\n{self.proj}: agent-gate\n",
+                                                                encoding="utf-8")
+        self.denied(self.call("pinned-agent", model="haiku", effort="low"))
+
+
 if __name__ == "__main__":
     unittest.main()

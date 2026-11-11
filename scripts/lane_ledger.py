@@ -781,13 +781,14 @@ def footer_problem(text, current: str, templates) -> str | None:
 
 # --- the stop --------------------------------------------------------------------------------------------
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
-    """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None,
-    "notices": [lines], "hash", "unresolved": [row and lane names, `table end line`], "turn": this turn's start
-    record id or None}. The table end line judged is the latest one in this turn's main text (the last message
-    included), so a table pasted after a blocked one clears it. Inactive (nothing read beyond the signals, nothing written) for a subagent stop,
-    `off`, or when none of these holds: a SubagentStart marker of this session, a meta of a main-thread lane, a
-    ledger event of this session, a table end line in the last message. `since` (the previous stop's time) picks
-    the drops to show. Raises on unexpected input; the caller keeps its own output."""
+    """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None, "notices":
+    [lines], "hash", "unresolved": [row and lane names, `table end line`], "turn": this turn's start record id or
+    None}. The table end line judged is the latest one in this turn's main text (the last message included), so a
+    table pasted after a blocked one clears it. Inactive (nothing read beyond the signals, nothing written) for a
+    subagent stop, `off`, a repository the user layer's `## project-off` lists with `lane-check`, or when none of
+    these holds: a SubagentStart marker of this session, a meta of a main-thread lane, a ledger event of this
+    session, a table end line in the last message. `since` (the previous stop's time) picks the drops to show.
+    Raises on unexpected input; the caller keeps its own output."""
     out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None}
     path = str(data.get("transcript_path") or "")
     if data.get("agent_id") or "/subagents/" in path.replace("\\", "/"):
@@ -799,6 +800,9 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if settings is None:
         settings = load_settings(cwd, home)[0]
     if settings["off"]:
+        return out
+    rl = sibling("rules_layer")
+    if "lane-check" in rl.project_off_here(rl.user_file(home)[0], cwd)[0]:  # `## project-off`, user layer only
         return out
     now = time.time() if now is None else now
     last = data.get("last_assistant_message") if isinstance(data.get("last_assistant_message"), str) else ""

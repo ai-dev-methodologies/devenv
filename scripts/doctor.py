@@ -31,7 +31,9 @@ Checks:
            `## context-guard` value in the user layer, for `off: true`, and for that section in a project file,
            where it is not applied), lane-ledger (the `## lane-ledger` values in effect; WARN for `off: true` in the
            user layer, for a bad value, and for a project value that would loosen the check, which is not
-           applied), worker-rules (the SubagentStart hook hook_subagent_start.py is
+           applied), project-off (the repositories the user layer's `## project-off` lists with their devices;
+           WARN when this repository is listed, for a dropped line, and for that section in a project file, where it
+           is not applied), worker-rules (the SubagentStart hook hook_subagent_start.py is
            registered; WARN when the `## worker-rules` sections of both layers are over the 4000-character cap),
            priority (the `## priority` section that applies, its layer and classes; WARN for dropped lines or
            a section over 2000 characters), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
@@ -52,8 +54,9 @@ Checks:
            replays must exit 0 with no output on a low-usage transcript, with lean off, and for a type that is
            not a baseline tier or a tier with no worker-rules. The Stop replay also writes a lane ledger under
            --root: a waiting row whose blocker holds passes, a row without a holding blocker and a table end line
-           without the ledger hash block (the user layer's `## lane-ledger` `off: true` replaces these cases with
-           one line). The PreToolUse replay (replay-read) also checks,
+           without the ledger hash block, and the blocking row passes once `## project-off` in a temporary home
+           (`--home`) lists the repository with lane-check. The Agent gate replay also checks that a list naming
+           another repository still denies and one naming this repository passes. The PreToolUse replay (replay-read) also checks,
            with lean off, that a Write of a session transcript under --root and of the review exemption file is
            denied and that an exempt-record command passes; and that a Write of the lane ledger and a removal of
            its folder are denied, the lanes command passes, and a lanes change from a subagent is denied. The Agent gate replay (replay-agent) turns the
@@ -658,6 +661,35 @@ def check_lane_ledger(ctx):
     return "PASS", shown
 
 
+def check_project_off(ctx):
+    """`## project-off` of the user layer: the repositories listed and their devices; WARN when this repository is
+    listed, for a dropped line, and for the section in a project file (not applied)."""
+    rl = sibling("rules_layer")
+    user, project, _ = rule_files(ctx)
+    off, _ = rl.project_off(user)
+    devices, _, warns = rl.project_off_here(user, ctx.cwd)
+    problems = [ctx.shown(w) for w in warns]
+    if devices:
+        problems.insert(0, f"this repository: {', '.join(d for d in rl.PROJECT_OFF_DEVICES if d in devices)} off")
+    if project is not None and project.name == rl.NEW_NAME:
+        try:
+            titles = [title for title, _ in rl.sections(project)]
+        except (OSError, UnicodeDecodeError):
+            titles = []
+        if any(rl.section_id(title, ("project-off",)) for title in titles):
+            problems.append(f"{ctx.shown(project)}: `## project-off` is read from the user layer only; this section is "
+                            "not applied")
+    if off:
+        shown = (f"{len(off)} repositor{'y' if len(off) == 1 else 'ies'} listed: "
+                 + "; ".join(f"{ctx.shown(k)} ({', '.join(d for d in rl.PROJECT_OFF_DEVICES if d in v)})"
+                             for k, v in sorted(off.items())))
+    else:
+        shown = "no repository listed"
+    if problems:
+        return "WARN", "; ".join(problems) + f" ({shown})"
+    return "PASS", shown
+
+
 def check_work_paths(ctx):
     rl = sibling("rules_layer")
     top, values, warns = rl.resolve_paths(ctx.cwd, ctx.home)
@@ -767,7 +799,7 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("settings-names", check_settings_names), ("legacy-install", check_legacy_install),
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
           ("hook-errors", check_hook_errors), ("context-guard", check_context_guard),
-          ("lane-ledger", check_lane_ledger),
+          ("lane-ledger", check_lane_ledger), ("project-off", check_project_off),
           ("baseline-drift", check_baseline_drift), ("worker-rules", check_worker_rules), ("priority", check_priority), ("work-paths", check_work_paths),
           ("project-hook-scripts", check_project_hook_scripts))
 
@@ -1138,14 +1170,13 @@ def expect_lane_block(text):
 
 
 def replay_lanes(ctx, handler, base, payload, transcript):
-    """The Stop lane check under --root: a waiting row whose declared blocker holds passes, a row without a holding
-    blocker blocks, and (in a second state folder) a table end line without the ledger hash blocks. The hook reads
-    the user layer of this process's home, so `off: true` there replaces the cases with one line saying so."""
-    rl, ll = sibling("rules_layer"), sibling("lane_ledger")
-    names = ("pass a waiting row whose blocker holds", "block a waiting row without a holding blocker",
-             "block a table end line without the ledger hash")
-    if rl.lane_ledger(rl.user_file()[0], None)[0]["off"]:
-        return [(f"lane cases not run: lane check off in the user layer ({' · '.join(names)})", None)]
+    """The Stop lane check under --root and --home <temporary folder>: a waiting row whose declared blocker holds
+    passes, a row without a holding blocker blocks, the same row passes once the user layer's `## project-off` lists
+    the repository with lane-check, and (in a second state folder) a table end line without the ledger hash blocks."""
+    ll = sibling("lane_ledger")
+    home = base / "lanes-home"
+    (home / ".claude").mkdir(parents=True)
+    extra = ("--home", str(home))
     r = Replay(ctx, handler, base / "lanes-rows")
     shutil.copyfile(transcript, r.base / "transcript.jsonl")
     ledger = ll.ledger_file(r.root, ll.project_key(r.proj))
@@ -1153,14 +1184,18 @@ def replay_lanes(ctx, handler, base, payload, transcript):
            "blockers": [{"kind": "declared", "evidence": "waiting for an outside reply in the replay"}]}
     ll.append_event(ledger, row)
     lane_payload = dict(payload, cwd=str(r.proj), transcript_path=str(r.base / "transcript.jsonl"))
-    r.case(names[0], lane_payload, expect_silent)
+    r.case("pass a waiting row whose blocker holds", lane_payload, expect_silent, extra)
     ll.append_event(ledger, dict(row, name="replay-open", blockers=[{"kind": "none", "evidence": ""}]))
-    r.case(names[1], lane_payload, expect_lane_block("replay-open"))
+    r.case("block a waiting row without a holding blocker", lane_payload, expect_lane_block("replay-open"), extra)
+    (home / ".claude" / "devenv.local.md").write_text(f"## project-off\n{r.proj}: lane-check\n", encoding="utf-8")
+    r.case("pass a row without a blocker in a repository on the project-off list", lane_payload, expect_silent,
+           extra)
     t = Replay(ctx, handler, base / "lanes-table")
     shutil.copyfile(transcript, t.base / "transcript.jsonl")
-    t.case(names[2], dict(payload, cwd=str(t.proj), transcript_path=str(t.base / "transcript.jsonl"),
-                          last_assistant_message="| 1 | x |\nremaining 1 min · done by 00:00"),
-           expect_lane_block("lanes table"))
+    t.case("block a table end line without the ledger hash",
+           dict(payload, cwd=str(t.proj), transcript_path=str(t.base / "transcript.jsonl"),
+                last_assistant_message="| 1 | x |\nremaining 1 min · done by 00:00"),
+           expect_lane_block("lanes table"), extra)
     return r.cases + t.cases
 
 
@@ -1214,6 +1249,13 @@ def replay_agent(ctx, handler, base, matcher):
     r.case("pass the pinned model and effort", call(subagent_type="doctor-replay-agent", model="opus",
                                                     effort="xhigh"), expect_silent)
     r.case("pass a fork", call(subagent_type="fork"), expect_silent)
+    user = r.root / "devenv.local.md"  # the user layer under --root
+    user.write_text(f"## project-off\n{base / 'elsewhere'}: agent-gate\n", encoding="utf-8")
+    r.case("deny when the project-off list names another repository",
+           call(subagent_type="general-purpose", model="opus"), expect_deny)
+    user.write_text(f"## project-off\n{r.proj}: agent-gate\n", encoding="utf-8")
+    r.case("pass a denied call in a repository on the project-off list",
+           call(subagent_type="general-purpose", model="opus"), expect_silent)
     return r.cases
 
 
