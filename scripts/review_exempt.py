@@ -57,7 +57,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 LEDGER_PARTS = ("state", "review-exemptions.tsv")
-HEADER = "# devenv review exemptions: key, round, quote (JSON string), session id, UTC time; one round per row\n"
+HEADER = "# devenv review exemptions: key, round, quote (JSON string), session id, UTC time, evidence; one round per row\n"
 KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 ROUND_RE = re.compile(r"[1-9][0-9]{0,5}")
 UTC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
