@@ -803,7 +803,7 @@ class SourceTests(unittest.TestCase):
         self.assertNotIn("getenv", text)
 
     def test_no_names_from_the_source_project(self):  # AC28
-        banned = ["lanes" + ".py", "signal" + "-table.md", ".omc/state/" + "lanes.jsonl", "grade" + "-declaration.md",
+        banned = ["lanes" + ".py", "signal" + "-table.md", "." + "omc/state/" + "lanes.jsonl", "grade" + "-declaration.md",
                   "executor" + "-max", "executor" + "-high", "executor" + "-med", "reviewer" + "-high",
                   "reviewer" + "-xhigh", "judge" + "-max", "explorer" + "-low"]
         for path in (SCRIPT, Path(__file__)):
