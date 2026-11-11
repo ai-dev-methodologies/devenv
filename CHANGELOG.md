@@ -29,9 +29,10 @@ same value that every run writes to the run log as `version`.
 - The fixed entry script takes `--gate`: exit 0 stays 0 and every other exit becomes 2 (the only code a PreToolUse
   hook blocks on) after one `refused` line. The README's "Calling the Engine from Hooks" sets the caller rules:
   pass codes per command, exit 4 always a block in a gate, and a Stop hook that passes and shows a missing engine.
-- The settings guard of the user layer (`## context-guard`, `## lane-ledger` and `## project-off`) judges a Bash
-  command only when it names the user layer file (`~/.claude/…`, `$HOME/.claude/…`, its absolute path, or a
-  relative name from `~/.claude`); a project's own `.claude/devenv.local.md` can be written with any words.
+- The settings guard of the user layer (`## context-guard`, `## lane-ledger`, `## project-off`, `## dispatch-check`
+  and `## review-rounds`) judges a Bash command only when it names the user layer file (`~/.claude/…`,
+  `$HOME/.claude/…`, its absolute path, or a relative name from `~/.claude`); a project's own
+  `.claude/devenv.local.md` can be written with any words.
 - The evidence guard covers the review round ledger (`review-rounds.tsv`) and its kept copies (`review-archive/`)
   the way it covers the exemption file, and a subagent may run `review status` but not `review record`. The user
   layer's `## dispatch-check` and `## review-rounds` are guarded like `## project-off`. The doctor line `replay-read`

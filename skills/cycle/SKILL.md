@@ -81,7 +81,9 @@ verdict is there, and before the next review call with the same `Verdict file:` 
 It reads `H n · M n · L n` from line 2, counts the round and prints the next step: proceed, a fix pass, or the
 cap. Where the delegation group is installed, the Agent gate refuses a review call while the verdict at its
 `Verdict file:` path is not recorded, and refuses a round past the `review-rounds` cap without an exemption (see
-"Review rounds past the cap"). Outside a git repository the rounds are not counted.
+"Review rounds past the cap"). Outside a git repository the rounds are not counted. The main session records the
+rounds: the evidence guard refuses `review record` from a subagent and any direct change to the ledger or its
+kept copies.
 
 The return gate hook limits the length of returns only while lean mode is on, and never checks their
 format; these rules cover both in every project.

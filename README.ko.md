@@ -803,7 +803,7 @@ off: false
 - 이 절로 끌 수 있는 것은 두 장치뿐이다. 증거 보호(전사, 면제 파일, 회차 장부, 설치 상태, 레인 장부 폴더)와 사용자 층의 보호 절은 그대로 켜져 있다.
 - 사용자 층에서만 읽는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있어서, 거기 적은 목록이 게이트를 끌 수 있기 때문이다. 프로젝트 파일의 `## project-off`는 허용 밖 절 경고를 받고 적용하지 않는다.
 - 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `project-off`·`agent-gate`·`lane-check` 가운데 하나를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다.
-- 조용히 꺼지지 않는다. 세션 시작 때 `[devenv] project-off: <devices> off for this repository`를 사용자와 세션에 보인다. 레인 검사가 꺼진 저장소에서는 Stop마다 `[devenv] project-off: lane-check off for this repository …`를 보인다. `/devenv:doctor`의 `project-off` 줄이 목록을 보이고, 현재 저장소가 목록에 있으면 WARN이다.
+- 조용히 꺼지지 않는다. 세션 시작 때 `[devenv] project-off: <devices> off for this repository`를 사용자와 세션에 보인다. 레인 검사가 꺼진 저장소에서는 Stop마다 `[devenv] project-off: lane-check off for this repository …`를 보인다. 게이트가 세션에서 처음 건너뛴 Agent 호출은 알림을 보인다(「Agent 게이트」 참고). `/devenv:doctor`의 `project-off` 줄이 목록을 보이고, 현재 저장소가 목록에 있으면 WARN이다.
 - 저장소를 엔진의 게이트와 레인 검사로 옮길 때는 그 줄을 지우고, 같은 단계에서 저장소 자체의 훅도 지운다.
 
 ## lean 모드 끄기
@@ -1277,7 +1277,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - `context N%` 알림은 사용자에게 보인다. 모델이 보는지는 재지 않았다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - `## context-guard` 절을 바꾸는 Write·Edit·Bash 호출은 거부된다. 그래도 `~/.claude/devenv.local.md`를 바꿔치는 `cp`·`mv`로는 `off: true`를 넣을 수 있다. doctor가 이를 보여 준다.
-- 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행이나 전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).
+- 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행·회차 장부 행·전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).
 
 ## 라이선스
 MIT다. [LICENSE](LICENSE)를 본다.

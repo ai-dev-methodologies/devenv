@@ -699,7 +699,7 @@ A project with its own lane tool and its own Stop hook moves like this:
 - Nothing else can be turned off here. The evidence guard (transcripts, the exemption file, the round ledger, the baseline state, the lane ledger folder) and the guarded sections of the user layer stay on.
 - User layer only: a project file sits in the repository the model edits every day, so a list there could switch the gate off. A project file's `## project-off` gets the outside-override-points warning and is not applied.
 - Only you edit it. A Write or Edit that changes it, and a Bash command that names the user layer file (`~/.claude/devenv.local.md`) with `project-off`, `agent-gate` or `lane-check`, are refused, in subagents too.
-- It never switches off silently. The session start shows `[devenv] project-off: <devices> off for this repository` to you and to the session, every stop in that repository shows `[devenv] project-off: lane-check off for this repository …` while the lane check is off, and `/devenv:doctor` lists the repositories on the `project-off` line, with WARN when the current repository is listed.
+- It never switches off silently. The session start shows `[devenv] project-off: <devices> off for this repository` to you and to the session, every stop in that repository shows `[devenv] project-off: lane-check off for this repository …` while the lane check is off, the first Agent call the gate skips in a session shows a notice (see "Agent Gate"), and `/devenv:doctor` lists the repositories on the `project-off` line, with WARN when the current repository is listed.
 - To move a repository onto the engine's gate and lane check, remove its line and, in the same step, the repository's own hook.
 
 ## Turning Lean Mode Off
@@ -1113,7 +1113,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - The `context N%` notice is shown to the user. Whether the model sees it was not measured.
 - The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.
 - A Write, Edit or Bash call that changes the `## context-guard` section is refused, but a `cp` or `mv` that replaces `~/.claude/devenv.local.md` can still put `off: true` there. The doctor shows it.
-- A review round exemption row or a transcript line can still be written by a path the evidence guard does not read (a path built at run time, a script file). `--verify-transcript` and settings deny rules narrow this; see "Evidence Guard".
+- A review round exemption row, a round ledger row or a transcript line can still be written by a path the evidence guard does not read (a path built at run time, a script file). `--verify-transcript` and settings deny rules narrow this; see "Evidence Guard".
 
 ## License
 MIT. See [LICENSE](LICENSE).
