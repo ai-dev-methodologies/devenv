@@ -35,6 +35,9 @@ whose question text holds the key as a whole word (`t-1` is not found in `t-12`,
 character next to it makes another key) and `round <N>`: in the transcript the answer record carries
 toolUseResult.answers as {question text: answer}. A row written without a transcript check is never backed by a
 check with one. One record backs one row within one exemption file only (each repository has its own file).
+The file is opened below the repository's toplevel one folder at a time without following a link
+(review_rounds.open_nofollow): a link anywhere in `<improve_root>/state/review-exemptions.tsv` is a ledger error
+(exit 5), and nothing is read or written through it.
 `--home` replaces the home folder for the user rules layer only; it is refused together with a transcript check,
 and a transcript check refuses to run (exit 7) when HOME is not the account's own home (the account database),
 so a transcript is only ever read from the account's home.
@@ -142,18 +145,37 @@ def ledger_path(folder: Path, home: Path | None) -> Path:
     problem = rl.strict_problem(found, folder, "improve_root", main_worktree=True)
     if problem:
         raise Stop(CONFIG, f"paths: {problem}")
-    return Path(found["toplevel"]) / found["values"]["improve_root"][0] / Path(*LEDGER_PARTS)
+    path = Path(found["toplevel"]) / found["values"]["improve_root"][0] / Path(*LEDGER_PARTS)
+    TOPS[path] = Path(found["toplevel"])
+    return path
+
+
+TOPS = {}  # ledger path -> its repository toplevel, the folder no link below which is followed (review_rounds)
+
+
+def nofollow(path: Path, flags: int, make_dirs: bool = False) -> int:
+    """review_rounds.open_nofollow from the ledger's toplevel: no link below the toplevel is followed. Raises
+    Stop(FILE_ERROR) for a link on the way, FileNotFoundError for a missing part."""
+    rr = load_sibling("review_rounds")
+    try:
+        return rr.open_nofollow(path, flags, TOPS[path], make_dirs=make_dirs)
+    except rr.Stop as exc:
+        raise Stop(FILE_ERROR, exc.reason)
 
 
 def read_rows(path: Path) -> list[tuple]:
     """[(key, round, quote, session, utc, evidence)]; [] when the file is missing. Raises Stop(FILE_ERROR)."""
     try:
-        with open(path, "r", encoding="utf-8", newline="") as fh:
+        with os.fdopen(nofollow(path, os.O_RDONLY), "r", encoding="utf-8", newline="") as fh:
             text = fh.read()
     except FileNotFoundError:
         return []
     except (OSError, UnicodeDecodeError) as exc:
         raise Stop(FILE_ERROR, f"ledger unreadable: {path} ({type(exc).__name__})")
+    return parse_rows(text, path)
+
+
+def parse_rows(text: str, path: Path) -> list[tuple]:
     session_re = load_sibling("check_handoff").SESSION_ID
     rows = []
     for n, line in enumerate(text.split("\n"), 1):
@@ -287,14 +309,21 @@ def record(args, path: Path, home: Path | None) -> str:
         matches = transcript_matches(args.quote, args.session, args.key if strict else None, args.round)
         if not free(rows, matches):
             raise not_found(args.key, args.round, args.session, strict, used=bool(matches))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+", encoding="utf-8", newline="\n") as fh:
+    try:
+        fd = nofollow(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, make_dirs=True)
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"ledger unreadable: {path} ({type(exc).__name__})")
+    with os.fdopen(fd, "a+", encoding="utf-8", newline="\n") as fh:
         try:
             import fcntl
             fcntl.flock(fh, fcntl.LOCK_EX)  # two records at once: the second sees the first row
         except ImportError:  # no lock on Windows (not supported by devenv)
             pass
-        rows = read_rows(path)
+        fh.seek(0)
+        try:
+            rows = parse_rows(fh.read(), path)
+        except UnicodeDecodeError as exc:
+            raise Stop(FILE_ERROR, f"ledger unreadable: {path} ({type(exc).__name__})")
         duplicate(rows)
         if checked:  # picked again under the lock: another record may have taken the first match meanwhile
             left = free(rows, matches)

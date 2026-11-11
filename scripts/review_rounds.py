@@ -14,10 +14,24 @@ One row per recorded verdict, tab-separated, after a `#` header line:
 returns), and refuses a verdict without it. The key is the verdict file's name without `.md` and without a
 `-verdict` ending (`plan-review-verdict.md` is `plan-review`), or `--key`; it uses the exemption keys' characters
 (letters, digits and `._:/@+-`, at most 200). The round is the number of rows with that key plus one. A verdict whose
-bytes already have a row (any key) writes nothing: the same file recorded twice is one round. Each new row keeps a
-copy of the verdict bytes at `<improve_root>/state/review-archive/<key>-r<round>.md` (the key percent-encoded; the
-row's last cell is that path under the state folder), so the next round overwriting the verdict file loses nothing;
-a copy that is already there with other bytes is never overwritten (exit 5, no row).
+bytes already have a row of the same key writes nothing: the same file recorded twice is one round (the same bytes
+under another key are that key's round). Counts above 999999 are refused (exit 2): the ledger holds at most six
+digits. Each new row keeps a copy of the verdict bytes at `<improve_root>/state/review-archive/<h>-r<round>.md`, where
+<h> is the first 32 hex digits of the key's sha256 (a fixed length that fits a file name, and keys that differ only in
+case stay apart on a file system that ignores case; the row's last cell is that path under the state folder), so the
+next round overwriting the verdict file loses nothing; a copy that is already there with other bytes is never
+overwritten (exit 5, no row).
+
+Every file here is opened below the repository's toplevel one folder at a time without following a link: a link (or
+a file where a folder belongs) anywhere in `<improve_root>/state/...` is an error (exit 5) and nothing is read or
+written through it, so the ledger cannot be pointed at a file outside the repository.
+
+Running rounds: the Agent gate reserves the round it lets through in `<improve_root>/state/review-running.tsv`
+(RUNNING_NAME), under the same lock as the ledger, so a second call of the same key cannot run the same round
+alongside it. A reservation lapses when the key's recorded rounds reach it, when the verdict file it names changes
+(the reviewer wrote it: the gate's "record it first" rule takes over), or RESERVE_SECONDS after it was made (a
+reviewer that ended without writing). The user may delete the file by hand outside the session to lift a reservation
+sooner.
 
 After recording it prints the next step: `next: proceed` (H 0), `next: fix pass, then review round <r+1> of <cap>`
 (H above 0, rounds left), or the cap line (H above 0, the cap reached): another round needs the user's yes, kept with
@@ -39,18 +53,26 @@ Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py us
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import importlib.util
+import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 
 SCRIPTS = Path(__file__).resolve().parent
 STATE_PART = "state"
 LEDGER_NAME = "review-rounds.tsv"
 ARCHIVE_NAME = "review-archive"
+RUNNING_NAME = "review-running.tsv"
+RUNNING_HEADER = "# devenv running review rounds: key, round, verdict path, sha256 of the verdict then or -, session, epoch\n"
+RESERVE_SECONDS = 3600  # a reserved round lapses after this; provisional value, listed for the user to confirm
+COUNT_MAX = 999999  # NUMBER_RE holds six digits
+COPY_HASH = 32  # hex digits of the key's sha256 in a kept copy's name
 HEADER = "# devenv review rounds: key, round, H, M, L, sha256 of the verdict, UTC time, kept copy; one row per verdict\n"
 KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")  # the exemption keys (review_exempt.KEY_RE)
 COUNT_RE = re.compile(r"H (\d+) · M (\d+) · L (\d+)")
@@ -84,26 +106,97 @@ def key_of(verdict: Path) -> str:
     return stem[:-len(VERDICT_SUFFIX)] if stem.endswith(VERDICT_SUFFIX) and len(stem) > len(VERDICT_SUFFIX) else stem
 
 
-def state_folder(folder: Path, home: Path | None = None) -> Path:
-    """`<improve_root>/state` of the repository holding `folder`, from its main worktree. Raises Stop(CONFIG)."""
+def state_location(folder: Path, home: Path | None = None) -> tuple:
+    """(toplevel, `<improve_root>/state`) of the repository holding `folder`, from its main worktree. Raises
+    Stop(CONFIG)."""
     rl = load_sibling("rules_layer")
     found = rl.describe_paths(folder, home, main_worktree=True)
     problem = rl.strict_problem(found, folder, "improve_root", main_worktree=True)
     if problem:
         raise Stop(CONFIG, f"paths: {problem}")
-    return Path(found["toplevel"]) / found["values"]["improve_root"][0] / STATE_PART
+    top = Path(found["toplevel"])
+    return top, top / found["values"]["improve_root"][0] / STATE_PART
 
 
-def read_rows(path: Path) -> list:
-    """[(key, round, h, m, l, sha256, utc, copy)] with the numbers as int; [] when the file is missing.
-    Raises Stop(FILE_ERROR)."""
+def state_folder(folder: Path, home: Path | None = None) -> Path:
+    """`<improve_root>/state` of the repository holding `folder` (state_location)."""
+    return state_location(folder, home)[1]
+
+
+def open_nofollow(path: Path, flags: int, top: Path, make_dirs: bool = False, mode: int = 0o644) -> int:
+    """A file descriptor for `path`, opened from the repository toplevel `top` one folder at a time with O_NOFOLLOW, so no link below the toplevel is followed; missing folders are made with
+    `make_dirs`. Raises Stop(FILE_ERROR) for a link or a non-folder on the way, FileNotFoundError for a missing
+    part, and OSError for the rest."""
+    path, top = Path(path), Path(top)
     try:
-        with open(path, "r", encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        parts = path.relative_to(top).parts
+    except ValueError:
+        raise Stop(FILE_ERROR, f"not under the repository toplevel {top}: {path}")
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        raise Stop(FILE_ERROR, f"not a path under the repository toplevel: {path}")
+    if os.open not in os.supports_dir_fd:  # no dir_fd here (Windows, not supported by devenv): a plain open
+        return os.open(path, flags, mode)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    folder = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+
+    def linked(exc, at):
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+            return Stop(FILE_ERROR, f"a link or a file where a folder belongs: {at}; the review ledgers are never "
+                                    f"read or written through a link")
+        return exc
+
+    dfd = os.open(top, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for i, part in enumerate(parts[:-1]):
+            at = top.joinpath(*parts[:i + 1])
+            try:
+                nfd = os.open(part, folder, dir_fd=dfd)
+            except FileNotFoundError:
+                if not make_dirs:
+                    raise
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o777, dir_fd=dfd)
+                try:
+                    nfd = os.open(part, folder, dir_fd=dfd)
+                except OSError as exc:
+                    raise linked(exc, at)
+            except OSError as exc:
+                raise linked(exc, at)
+            os.close(dfd)
+            dfd = nfd
+        try:
+            return os.open(parts[-1], flags | nofollow | getattr(os, "O_CLOEXEC", 0), mode, dir_fd=dfd)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise linked(exc, path)
+    finally:
+        os.close(dfd)
+
+
+def read_text(path: Path, top: Path) -> str | None:
+    """The file's text, None when it (or a folder above it) is missing. Raises Stop(FILE_ERROR)."""
+    try:
+        fd = open_nofollow(path, os.O_RDONLY, top)
     except FileNotFoundError:
-        return []
+        return None
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"ledger unreadable: {path} ({type(exc).__name__})")
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8", newline="") as fh:
+            return fh.read()
     except (OSError, UnicodeDecodeError) as exc:
         raise Stop(FILE_ERROR, f"ledger unreadable: {path} ({type(exc).__name__})")
+
+
+def read_rows(path: Path, top: Path) -> list:
+    """[(key, round, h, m, l, sha256, utc, copy)] with the numbers as int; [] when the file is missing.
+    Raises Stop(FILE_ERROR)."""
+    text = read_text(path, top)
+    return [] if text is None else parse_rows(text, path)
+
+
+def parse_rows(text: str, path: Path) -> list:
     rows = []
     for n, line in enumerate(text.split("\n"), 1):
         line = line[:-1] if line.endswith("\r") else line
@@ -174,22 +267,115 @@ def read_verdict(path: Path) -> tuple:
     m = COUNT_RE.fullmatch(lines[1].strip()) if len(lines) >= 2 else None
     if m is None:
         raise Stop(USAGE, f"the verdict's second line is not `H <n> · M <n> · L <n>`: {path}")
-    return data, int(m.group(1)), int(m.group(2)), int(m.group(3))
+    counts = tuple(int(m.group(i)) for i in (1, 2, 3))
+    if max(counts) > COUNT_MAX:
+        raise Stop(USAGE, f"a count on the verdict's second line is above {COUNT_MAX}, more than the ledger holds: "
+                          f"{path}")
+    return (data,) + counts
 
 
-def keep_copy(target: Path, data: bytes) -> None:
+def copy_name(key: str, rnd: int) -> str:
+    """The kept copy's path under the state folder: a fixed-length hash of the key, so any key fits a file name and
+    keys that differ only in case do not meet on a file system that ignores case."""
+    return f"{ARCHIVE_NAME}/{hashlib.sha256(key.encode('utf-8')).hexdigest()[:COPY_HASH]}-r{rnd}.md"
+
+
+def keep_copy(target: Path, data: bytes, top: Path) -> None:
     """Writes the round's copy once; an existing copy with the same bytes stays, other bytes are an error."""
-    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with open(target, "xb") as fh:
-            fh.write(data)
+        fd = open_nofollow(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, top, make_dirs=True)
     except FileExistsError:
-        if target.read_bytes() != data:
+        try:
+            with os.fdopen(open_nofollow(target, os.O_RDONLY, top), "rb") as fh:
+                same = fh.read() == data
+        except OSError as exc:
+            raise Stop(FILE_ERROR, f"kept copy unreadable: {target} ({type(exc).__name__})")
+        if not same:
             raise Stop(FILE_ERROR, f"a kept copy with other bytes is already there: {target}; it is never "
                                    f"overwritten")
+        return
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"kept copy not written: {target} ({type(exc).__name__})")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
 
 
-def record(args, state: Path) -> str:
+@contextlib.contextmanager
+def locked_ledger(state: Path, top: Path):
+    """The ledger opened for appending (made when missing) and locked, with its rows: (file, rows). Every writer of
+    the ledger or of the running rounds holds this lock. Raises Stop(FILE_ERROR)."""
+    ledger = state / LEDGER_NAME
+    try:
+        fd = open_nofollow(ledger, os.O_RDWR | os.O_CREAT | os.O_APPEND, top, make_dirs=True)
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"ledger unreadable: {ledger} ({type(exc).__name__})")
+    with os.fdopen(fd, "a+", encoding="utf-8", newline="\n") as fh:
+        try:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX)  # two writers at once: the second sees the first one's rows
+        except ImportError:  # no lock on Windows (not supported by devenv)
+            pass
+        fh.seek(0)
+        try:
+            text = fh.read()
+        except UnicodeDecodeError as exc:
+            raise Stop(FILE_ERROR, f"ledger unreadable: {ledger} ({type(exc).__name__})")
+        yield fh, parse_rows(text, ledger)
+
+
+def read_running(state: Path, top: Path) -> list:
+    """[(key, round, verdict path, sha256 or -, session, epoch)] of the running rounds file; [] when missing.
+    Raises Stop(FILE_ERROR) for a line that does not parse."""
+    path = state / RUNNING_NAME
+    text = read_text(path, top)
+    rows = []
+    for n, line in enumerate((text or "").split("\n"), 1):
+        if not line or line.startswith("#"):
+            continue
+        c = line.split("\t")
+        if (len(c) != 6 or not KEY_RE.fullmatch(c[0]) or not ROUND_RE.fullmatch(c[1]) or not c[2]
+                or not (c[3] == "-" or SHA_RE.fullmatch(c[3])) or not re.fullmatch(r"[0-9]{1,12}", c[5])):
+            raise Stop(FILE_ERROR, f"running rounds line {n} does not parse: {path}")
+        rows.append((c[0], int(c[1]), c[2], c[3], c[4], int(c[5])))
+    return rows
+
+
+def file_digest(path: Path) -> str:
+    """The sha256 of a verdict file's bytes, `-` when there is none."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "-"
+
+
+def live_running(running: list, rows: list, now: float) -> list:
+    """The reservations that still hold: not yet recorded, the verdict file unchanged, and younger than
+    RESERVE_SECONDS. A verdict file that cannot be read keeps its reservation."""
+    live = []
+    for r in running:
+        if sum(1 for row in rows if row[0] == r[0]) >= r[1] or not 0 <= now - r[5] < RESERVE_SECONDS:
+            continue
+        try:
+            if file_digest(Path(r[2])) != r[3]:
+                continue
+        except OSError:
+            pass
+        live.append(r)
+    return live
+
+
+def write_running(state: Path, top: Path, running: list) -> None:
+    """Replaces the running rounds file (called under locked_ledger). Raises Stop(FILE_ERROR)."""
+    path = state / RUNNING_NAME
+    try:
+        fd = open_nofollow(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, top, make_dirs=True)
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"running rounds not written: {path} ({type(exc).__name__})")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(RUNNING_HEADER + "".join("\t".join(str(x) for x in r) + "\n" for r in running))
+
+
+def record(args, state: Path, top: Path) -> str:
     data, h, m, l = read_verdict(Path(args.verdict))
     key = args.key if args.key is not None else key_of(Path(args.verdict))
     if not KEY_RE.fullmatch(key):
@@ -201,21 +387,14 @@ def record(args, state: Path) -> str:
     cap, warns = rounds_cap(user, project)
     for w in warns:
         print(w, file=sys.stderr)
-    state.mkdir(parents=True, exist_ok=True)
-    with open(ledger, "a+", encoding="utf-8", newline="\n") as fh:
-        try:
-            import fcntl
-            fcntl.flock(fh, fcntl.LOCK_EX)  # two records at once: the second counts the first row
-        except ImportError:  # no lock on Windows (not supported by devenv)
-            pass
-        rows = read_rows(ledger)
-        same = next((r for r in rows if r[5] == digest), None)
+    with locked_ledger(state, top) as (fh, rows):
+        same = next((r for r in rows if r[0] == key and r[5] == digest), None)
         if same is not None:
             return (f"already recorded: {same[0]} round {same[1]}: H {same[2]} · M {same[3]} · L {same[4]}\n"
                     + next_step(same[2], same[1], cap))
         rnd = sum(1 for r in rows if r[0] == key) + 1
-        copy = f"{ARCHIVE_NAME}/{quote(key, safe='')}-r{rnd}.md"
-        keep_copy(state / copy, data)
+        copy = copy_name(key, rnd)
+        keep_copy(state / copy, data, top)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         fh.seek(0)
         current = fh.read()  # text, not a byte offset: a last line that ends in a wide character stays whole
@@ -225,8 +404,8 @@ def record(args, state: Path) -> str:
     return f"recorded: {key} round {rnd}: H {h} · M {m} · L {l} in {ledger}\n" + next_step(h, rnd, cap)
 
 
-def status(args, state: Path) -> str:
-    rows = [r for r in read_rows(state / LEDGER_NAME) if args.key is None or r[0] == args.key]
+def status(args, state: Path, top: Path) -> str:
+    rows = [r for r in read_rows(state / LEDGER_NAME, top) if args.key is None or r[0] == args.key]
     user, project = layer_files(Path(args.dir), args.home)
     cap, warns = rounds_cap(user, project)
     for w in warns:
@@ -269,8 +448,8 @@ def main(argv: list | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         args = parse(list(sys.argv[1:] if argv is None else argv))
-        state = state_folder(Path(args.dir).expanduser(), args.home)
-        print((record if args.command == "record" else status)(args, state))
+        top, state = state_location(Path(args.dir).expanduser(), args.home)
+        print((record if args.command == "record" else status)(args, state, top))
         return OK
     except Stop as exc:
         print(f"review_rounds: {exc.reason}", file=sys.stderr)

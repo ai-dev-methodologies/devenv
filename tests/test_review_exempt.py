@@ -96,6 +96,23 @@ class RecordTests(ExemptCase):
         self.assertRegex(utc, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertTrue(self.ledger.read_text(encoding="utf-8").startswith("# "), "a header line names the columns")
 
+    def test_a_link_in_the_ledger_path_is_refused_and_nothing_is_written_outside(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        for name, link, target in (("state", self.ledger.parent, outside),
+                                   ("file", self.ledger, outside / "new.tsv")):
+            with self.subTest(name=name):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(target, link)
+                try:
+                    proc = self.record()
+                    self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout)
+                    self.assertIn("link", proc.stderr)
+                    self.assertEqual([], sorted(outside.iterdir()))
+                    self.assertEqual(FILE_ERROR, self.check().returncode)
+                finally:
+                    os.unlink(link)
+
     def test_duplicate_key_and_round_is_refused(self):
         self.assertEqual(OK, self.record().returncode)
         proc = self.record(quote="another answer")
