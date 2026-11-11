@@ -1076,5 +1076,25 @@ class FalseRefusalTests(HookReadCase):
         self.assertDenied(self.bash("grep -n x build.sh && chmod 000 ~/.claude/devenv.local.md"))
 
 
+class LinkAliasTests(HookReadCase):
+    """Codex 2-4: a hard (or symbolic) link to a guarded file is refused, and an existing hard link is the file."""
+
+    def test_making_a_link_to_a_guarded_file_is_denied(self):
+        for cmd in ("ln ~/.claude/state/devenv-baseline.json ~/.claude/x.json",
+                    "ln -s ~/.claude/projects/-p/s.jsonl /tmp/alias.jsonl", "ln ~/.claude/state/lanes/l.jsonl /tmp/l"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+        self.assertAllowed(self.bash("ln -s build/out.txt latest.txt"))
+
+    def test_writing_through_an_existing_hard_link_is_denied(self):
+        ledger = self.root / "state" / "lanes" / "proj-12345678.jsonl"  # only the inode check sees this one
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text("{}\n", encoding="utf-8")
+        alias = self.tmp / "alias.json"
+        os.link(ledger, alias)
+        self.assertDenied(self.payload("write", file_path=str(alias), content="{}"))
+        self.assertDenied(self.bash(f"echo x > {alias}"))
+
+
 if __name__ == "__main__":
     unittest.main()

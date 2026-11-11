@@ -116,6 +116,7 @@ LANE_COLUMNS = ("number", "lane", "state", "blocker", "evidence", "verdict", "st
 LANE_VALUES = ("waiting", "running", "stale", "returned", "pending", "ok", "ok-until", "no-blocker", "not-done",
                "unjudged")
 LANE_TEXT_CHARS = 120
+LANE_FOOTER_WORDS = 10  # the stop matches a footer loosely; more words would let one line take seconds to judge
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
 PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch"}
@@ -262,7 +263,7 @@ def limits(paths) -> tuple[dict, list[str]]:
                 key, raw = m.group(1), m.group(2)
                 if key not in DEFAULT_LIMITS:
                     warns.append(f"WARNING: lean-limits unknown key in {path}: {key}")
-                elif re.fullmatch(r"[0-9]+", raw) and int(raw) > 0:
+                elif re.fullmatch(r"[0-9]{1,9}", raw) and int(raw) > 0:
                     cap = LIMIT_CAP_FACTOR * DEFAULT_LIMITS[key]
                     if int(raw) > cap:
                         warns.append(f"WARNING: lean-limits {key} in {path}: {int(raw)} is over the cap {cap} "
@@ -493,7 +494,7 @@ def context_guard(path) -> tuple[dict, list[str]]:
                 warns.append(f"WARNING: context-guard off in {path}: not true or false ({raw!r}); keeping false")
         else:
             low, high = CONTEXT_GUARD_RANGES[key]
-            if re.fullmatch(r"[0-9]+", raw) and low <= int(raw) <= high:
+            if re.fullmatch(r"[0-9]{1,9}", raw) and low <= int(raw) <= high:
                 values[key] = int(raw)
             else:
                 shown = "automatic" if CONTEXT_GUARD_DEFAULTS[key] is None else CONTEXT_GUARD_DEFAULTS[key]
@@ -537,9 +538,12 @@ def lane_ledger(user, project) -> tuple[dict, list[str]]:
                 else:
                     warns.append(f"{head} not a phrase of 2 to 80 characters without | ({raw[:40]!r})")
             elif key == "footer":
-                if "{N}" not in raw or "{HH:MM}" not in raw or "|" in raw or len(raw) > LANE_TEXT_CHARS:
-                    warns.append(f"{head} not a template with {{N}} and {{HH:MM}}, no |, at most "
-                                 f"{LANE_TEXT_CHARS} characters ({raw[:40]!r}); not used")
+                words = re.findall(r"\w+", raw.replace("{N}", " ").replace("{HH:MM}", " "))
+                if raw.count("{N}") != 1 or raw.count("{HH:MM}") != 1 or "|" in raw or len(raw) > LANE_TEXT_CHARS \
+                        or len(words) > LANE_FOOTER_WORDS:
+                    warns.append(f"{head} not a template with {{N}} and {{HH:MM}} once each, at most "
+                                 f"{LANE_FOOTER_WORDS} words, no |, at most {LANE_TEXT_CHARS} characters "
+                                 f"({raw[:40]!r}); not used")
                     continue
                 if layer == "user":
                     values["footer"] = raw
@@ -560,7 +564,7 @@ def lane_ledger(user, project) -> tuple[dict, list[str]]:
             elif key in LANE_LEDGER_RANGES:
                 low, high = LANE_LEDGER_RANGES[key]
                 current = values[key]
-                if not re.fullmatch(r"[0-9]+", raw) or not low <= int(raw) <= high:
+                if not re.fullmatch(r"[0-9]{1,9}", raw) or not low <= int(raw) <= high:
                     warns.append(f"{head} not an integer from {low} to {high} ({raw!r}); keeping {current}")
                 elif layer == "project" and LANE_LEDGER_TIGHTER[key] == "lower" and int(raw) > current:
                     warns.append(f"{head} the project layer can only lower it ({raw} > {current}); keeping {current}")

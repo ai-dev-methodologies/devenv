@@ -88,6 +88,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -463,6 +464,8 @@ def segment_writes(words, matches, folder, ancestors, depth):
         return True
     if any(matches(v) for v in flag_values(cmd, args)):
         return True
+    if cmd == "ln" and len(plain) >= 2 and any(matches(a) for a in plain[:-1]):
+        return True  # a link to a guarded file (hard or symbolic) would let a later write reach it by another name
     if not any(matches(a) for a in args):
         return False
     if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS | {"touch", "mkdir"}:
@@ -667,6 +670,49 @@ def gate_token(root, names):
     return matches
 
 
+LINK_REASON = ("[devenv] Denied: this path is a hard link to a guarded file (the baseline state, an agent definition "
+               "the baseline placed, the plugin install record, the user rules file or the lane ledger), so writing "
+               "it changes that file. Remove the link outside the session.")
+
+
+def guarded_inodes(root) -> set:
+    """(device, inode) of the small guarded files a hard link could reach: the baseline state, the agent definitions
+    the baseline placed, the plugin install record, the user rules file, and the lane ledger folder's files."""
+    claude = claude_dir(root)
+    files = [claude / "state" / BASELINE_STATE, claude / "plugins" / "installed_plugins.json", user_layer(root)]
+    lanes = lanes_dir(root)
+    if lanes.is_dir():
+        files += [p for p in lanes.rglob("*") if p.is_file()]
+    try:
+        files += [claude / "agents" / name for name in gate_agents(root)]
+    except Exception:  # the gate's state cannot be read: the other files still count
+        pass
+    found = set()
+    for path in files:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        found.add((st.st_dev, st.st_ino))
+    return found
+
+
+def linked_to_guarded(path, root, cache) -> bool:
+    """True when `path` is an existing regular file with more than one name whose inode is a guarded file's: a
+    hard link made before the guard saw it. `cache` keeps the guarded set for one call."""
+    if not isinstance(path, str) or not path or "\x00" in path:
+        return False
+    try:
+        st = os.stat(os.path.expanduser(collapse(path)))
+    except (OSError, ValueError):
+        return False
+    if st.st_nlink < 2 or not stat.S_ISREG(st.st_mode):
+        return False
+    if "inodes" not in cache:
+        cache["inodes"] = guarded_inodes(root)
+    return (st.st_dev, st.st_ino) in cache["inodes"]
+
+
 PLUGINS_REASON = ("[devenv] Denied: the plugin install record ~/.claude/plugins/installed_plugins.json and the "
                   "installed plugin code under ~/.claude/plugins/cache/ are what every hook and the entry script run, "
                   "so a tool call may not change them. Use `claude plugin install`, `update` or `uninstall`.")
@@ -745,6 +791,9 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 6
         if writes_to(command, plugin_token(root), ancestors=ancestors_of(root, "plugins")):
             return 8
+        cache = {}
+        if writes_to(command, lambda token: linked_to_guarded(token, root, cache)):
+            return 9
         if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)):
             return 4
         names = gate_agents(root)
@@ -758,6 +807,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         return 3
     if inside(real, str(lanes_dir(root))):
         return 6
+    if linked_to_guarded(path, root, {}):
+        return 9
     plugins = claude_dir(root) / "plugins"
     if same_path(real, str(plugins / "installed_plugins.json")) or inside(real, str(plugins / "cache")):
         return 8
@@ -848,6 +899,8 @@ def decide(data, root):
         return deny(LANES_REASON), {"guard": 6, "unknown": 0}, None
     if hit == 8:
         return deny(PLUGINS_REASON), {"guard": 8, "unknown": 0}, None
+    if hit == 9:
+        return deny(LINK_REASON), {"guard": 9, "unknown": 0}, None
     # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
     if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None

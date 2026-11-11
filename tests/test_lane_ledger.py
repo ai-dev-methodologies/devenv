@@ -1206,5 +1206,101 @@ class SourceTests(unittest.TestCase):
                 self.assertNotIn(word, text, f"{path.name}: {word}")
 
 
+class CodexLaneTests(Case):
+    """Codex cross review, bundle 3: each reproduction from the review, now held by the engine."""
+
+    def stop(self, last="", transcript=None, **data):
+        payload = {"session_id": SID, "transcript_path": str(transcript or self.transcript), "cwd": str(self.repo),
+                   "last_assistant_message": last, "background_tasks": []}
+        payload.update(data)
+        return self.ll.stop_verdict(payload, root=self.root, home=self.home, settings=self.settings, now=self.now)
+
+    def test_3_1_a_damaged_ledger_line_is_reported(self):
+        self.add("row", {"kind": "declared", "evidence": DeclaredTests.REASON})
+        raw = self.ledger().read_bytes()
+        self.ledger().write_bytes(raw[:-3] + b"\n")
+        out = self.stop()
+        self.assertTrue(out["active"])
+        self.assertTrue(any("damaged ledger line" in n for n in out["notices"]), out["notices"])
+
+    def test_3_2_a_folder_named_subagents_above_the_main_transcript_is_still_the_main(self):
+        main = self.tmp / "subagents" / "alice" / f"{SID}.jsonl"
+        main.parent.mkdir(parents=True)
+        main.write_text("", encoding="utf-8")
+        self.add("row", {"kind": "none", "evidence": ""})
+        self.assertEqual(1, len(self.stop(transcript=main)["block"]))
+        sub = self.subagents / "agent-a1111111111111111.jsonl"
+        sub.write_text("", encoding="utf-8")
+        self.assertFalse(self.stop(transcript=sub)["active"], "a lane transcript is still skipped")
+
+    def test_3_3_a_user_answer_beyond_the_tail_still_ends_the_row(self):
+        self.add("row", {"kind": "user", "evidence": QUESTION}, ago=100)
+        self.main_records(self.user_input(self.now - 50, "the answer"))
+        self.main_records(*[self.assistant(self.now - 40 + i * 0.001, text="x" * 900) for i in range(40)])
+        self.ll.MAIN_TAIL_BYTES = 4096  # the answer now lies before the first tail read
+        try:
+            self.assertEqual("invalid", self.verdict("row"))
+            self.assertIsNotNone(self.ll.turn_facts(self.transcript, None)["key"], "3-8: the turn start is found")
+        finally:
+            self.ll.MAIN_TAIL_BYTES = 4 * 1024 * 1024
+
+    def test_3_4_a_lane_started_before_the_row_is_not_its_lane(self):
+        self.add("wu", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
+        self.lane("a1111111111111111", name="wu", started=self.now - 100.5)
+        self.assertIn("wu", self.ctx().waiting)
+
+    def test_3_5_needs_is_a_whole_path(self):
+        self.lane("a1111111111111111", name="maker", prompt=f"Edit src/a.py.bak only, then {self.repo}/src/b.py")
+        for needs, want in (("src/a.py", "invalid"), ("src/a.py.bak", "ok"), (f"{self.repo}/src/a.py.bak", "ok"),
+                            ("src/b.py", "ok")):
+            with self.subTest(needs):
+                self.add("row-" + needs[-8:], lane("maker", needs=needs))
+                self.assertEqual(want, self.verdict("row-" + needs[-8:]))
+
+    def test_3_7_aliases_meet_and_backslashes_do_not(self):
+        real = self.repo / "scripts"
+        real.mkdir()
+        (real / "a.py").write_text("x", encoding="utf-8")
+        alias = self.tmp / "alias"
+        alias.symlink_to(self.repo)
+        self.lane("a1111111111111111", name="holder", prompt=f"Change {alias}/scripts/a.py and scripts\\c.py")
+        self.add("same", {"kind": "files", "evidence": "holder"}, files=[real / "a.py"])
+        self.assertEqual("ok", self.verdict("same"))
+        if os.sep == "/":
+            self.add("slash", {"kind": "files", "evidence": "holder"}, files=[self.repo / "scripts" / "c.py"])
+            self.assertEqual("invalid", self.verdict("slash"))
+
+    def test_3_10_unreadable_markers_are_said_and_do_not_block_a_missing_name(self):
+        marker = self.root / "lanes" / "started" / SID
+        marker.mkdir(parents=True)  # reading it raises IsADirectoryError
+        self.add("row", lane("just-dispatched"))
+        ctx = self.ctx()
+        self.assertEqual("unjudged", self.ll.judge_row(ctx, ctx.rows["row"])[0])
+        self.assertTrue(any("start markers" in n for n in ctx.notices), ctx.notices)
+
+    def test_3_11_a_done_covers_the_return_it_saw(self):
+        self.lane("a1111111111111111", name="bg", finished=True, age=0)
+        returned = self.ctx().lanes[0]["returned_at"]
+        self.event("done", "bg", agent_id="a1111111111111111", ago=5, returned_at=returned)
+        self.assertEqual([], self.ll.unhandled(self.ctx()))
+
+    def test_3_12_the_command_line_capacity_counts_background_lanes_only(self):
+        self.lane("a1111111111111111", shape="foreground")
+        self.add("row", {"kind": "capacity", "evidence": ""})
+        self.assertEqual("invalid", self.verdict("row", settings=dict(self.settings, **{"max-running": 1})))
+
+    def test_3_13_a_quoted_path_with_spaces_is_one_path(self):
+        self.lane("a1111111111111111", name="holder", prompt="Edit `docs/My File.md` and \"notes/Two Words.md\"")
+        for f in ("docs/My File.md", "notes/Two Words.md"):
+            with self.subTest(f):
+                self.add(f, {"kind": "files", "evidence": "holder"}, files=[self.repo / f])
+                self.assertEqual("ok", self.verdict(f))
+
+    def test_3_14_a_long_line_is_judged_quickly(self):
+        start = time.monotonic()
+        self.ll.end_lines("| a |\n" + "1 " * 400, ["{N} a b c d e f g {HH:MM}"])
+        self.assertLess(time.monotonic() - start, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

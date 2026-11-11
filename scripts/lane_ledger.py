@@ -192,24 +192,27 @@ def append_event(path: Path, event: dict) -> None:
     append_line(Path(path), event)
 
 
-def read_events(path) -> list[tuple[dict, bytes]]:
-    """[(event, raw line)] in file order; lines that are not an event object with a session and an op are skipped.
-    A missing file is an empty ledger. Other OSErrors propagate."""
+def read_events(path, damaged=None) -> list[tuple[dict, bytes]]:
+    """[(event, raw line)] in file order; lines that are not an event object with a session and an op are skipped,
+    and their line numbers go to `damaged` (a list) so the caller can say so. A missing file is an empty ledger.
+    Other OSErrors propagate."""
     try:
         raw = Path(path).read_bytes()
     except FileNotFoundError:
         return []
     out = []
-    for line in raw.split(b"\n"):
+    for number, line in enumerate(raw.split(b"\n"), 1):
         if not line.strip():
             continue
         try:
             ev = json.loads(line.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            continue
+            ev = None
         if isinstance(ev, dict) and isinstance(ev.get("session"), str) and isinstance(ev.get("op"), str) \
                 and isinstance(ev.get("ts"), (int, float)):
             out.append((ev, line))
+        elif damaged is not None:
+            damaged.append(number)
     return out
 
 
@@ -278,12 +281,17 @@ def record_start(root, session_id: str, agent_id: str, now: float | None = None)
     append_line(marker_file(root, session_id), {"agent_id": agent_id, "ts": time.time() if now is None else now})
 
 
-def read_markers(root, sid: str) -> dict:
-    """{agent id: first start time} from this session's marker file (missing: empty)."""
+def read_markers(root, sid: str, errors=None) -> dict:
+    """{agent id: first start time} from this session's marker file. A missing file is no marker; another read error
+    goes to `errors` (a list) so the caller can say so instead of treating it as no marker."""
     out = {}
     try:
         lines = marker_file(root, sid).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except FileNotFoundError:
+        return out
+    except OSError as exc:
+        if errors is not None:
+            errors.append(f"{type(exc).__name__}: {exc}")
         return out
     for line in lines:
         try:
@@ -307,13 +315,22 @@ def first_record(path) -> dict | None:
 
 
 def tail_records(path, size: int = TAIL_BYTES) -> list[dict]:
+    return tail_window(path, size)[0]
+
+
+def tail_window(path, size: int) -> tuple[list[dict], bool]:
+    """(the records in the last `size` bytes, whether that was the whole file)."""
     try:
         with open(path, "rb") as fh:
             start = max(0, fh.seek(0, 2) - size)
             fh.seek(start)
             lines = fh.read().decode("utf-8", "replace").splitlines()
     except OSError:
-        return []
+        return [], True
+    return parse_lines(lines, start), start == 0
+
+
+def parse_lines(lines, start) -> list[dict]:
     out = []
     for line in lines[1:] if start else lines:  # a cut first line is not a record
         try:
@@ -406,11 +423,20 @@ def normalize(text: str) -> str:
     return " ".join(" ".join(lines).split())
 
 
-def turn_facts(transcript, last_message) -> dict:
+def turn_facts(transcript, last_message, since=None) -> dict:
     """{"inputs": [user input times], "key": the turn start record's id or None, "texts": [raw main assistant texts
     of this turn, the last message last], "text": those texts normalized with the AskUserQuestion inputs}. This
-    turn is everything after the last turn start record (is_turn_start)."""
-    recs = tail_records(transcript, MAIN_TAIL_BYTES) if transcript else []
+    turn is everything after the last turn start record (is_turn_start). The transcript is read from its end, a
+    larger window each time, until the window holds a turn start and reaches back to `since` (the oldest time the
+    caller needs user inputs from), or the whole file is read."""
+    recs, size = [], MAIN_TAIL_BYTES
+    while transcript:
+        recs, whole = tail_window(transcript, size)
+        times = [parse_ts(r.get("timestamp")) for r in recs]
+        oldest = min((x for x in times if x is not None), default=None)
+        if whole or (any(is_turn_start(r) for r in recs) and (since is None or (oldest is not None and oldest <= since))):
+            break
+        size *= 4
     inputs, last = [], -1
     for i, rec in enumerate(recs):
         if is_user_input(rec):
@@ -561,7 +587,7 @@ class Context:
     main transcript facts."""
 
     def __init__(self, sid, *, cwd, root, home, settings, now=None, session_dir=None, transcript=None,
-                 at_stop=False, background_tasks=None, last_message=None, events=None):
+                 at_stop=False, background_tasks=None, last_message=None, events=None, damaged=None):
         self.sid, self.root, self.home = sid, Path(root), Path(home)
         self.settings = settings
         self.now = time.time() if now is None else now
@@ -571,10 +597,13 @@ class Context:
         self.top = Path(top) if top else Path(cwd)
         self.key = project_key(cwd)
         self.ledger = ledger_file(self.root, self.key)
-        self.events = read_events(self.ledger) if events is None else events
+        self.damaged = [] if damaged is None else damaged
+        self.events = read_events(self.ledger, self.damaged) if events is None else events
         self.folded = fold(self.events, sid)
         self.rows = self.folded["rows"]
-        self.markers = read_markers(self.root, sid)
+        marker_errors = []
+        self.markers = read_markers(self.root, sid, marker_errors)
+        self.markers_unreadable = bool(marker_errors)
         adopted = set(self.folded["done"]) | {a for ev in self.folded["baselines"] for a in ev.get("agent_ids") or []
                                               if isinstance(a, str)}
         adopted |= {b.get("evidence") for row in self.rows.values() for b in row.get("blockers") or []
@@ -582,6 +611,11 @@ class Context:
         self.lanes, self.notices = read_lanes(session_dir, now=self.now, stale_minutes=settings["stale-minutes"],
                                               markers=self.markers, at_stop=at_stop,
                                               background_tasks=background_tasks, adopted=adopted)
+        if self.damaged:
+            self.notices.append(f"lane check: {len(self.damaged)} damaged ledger line(s) in {self.ledger} skipped "
+                                f"(line {', '.join(map(str, self.damaged[:5]))})")
+        if marker_errors:
+            self.notices.append(f"lane check could not judge: start markers unreadable ({marker_errors[0]})")
         for lane in self.lanes:  # a return marked pending (`lanes pending`) waits to be woken: running for blockers
             at = self.folded["pending"].get(lane["agent_id"])
             if lane["state"] == RETURNED and at is not None and lane["returned_at"] is not None \
@@ -591,7 +625,7 @@ class Context:
                 lane["reason"] = "pending, not woken again" if lane["state"] == STALE else ""
         self.bound, self.waiting = {}, {}
         for name, row in self.rows.items():
-            lane = find_lane(self.lanes, name, after=row["created"] - 1)
+            lane = find_lane(self.lanes, name, after=row["created"])  # dispatched after the row, never before
             if lane is not None:
                 self.bound[name] = lane
             else:
@@ -604,7 +638,9 @@ class Context:
     @property
     def turn(self) -> dict:
         if self._turn is None:
-            self._turn = turn_facts(self.transcript, self.last_message)
+            users = [row["last"] for row in self.rows.values()
+                     if any(b.get("kind") == "user" for b in row.get("blockers") or [])]
+            self._turn = turn_facts(self.transcript, self.last_message, min(users) if users else None)
         return self._turn
 
     def lane_files(self, lane) -> tuple[str, list[str]]:
@@ -620,8 +656,8 @@ class Context:
                     if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in WRITE_TOOLS:
                         inp = block.get("input") if isinstance(block.get("input"), dict) else {}
                         path = inp.get("file_path") or inp.get("notebook_path")
-                        if isinstance(path, str):
-                            written.append(path)
+                        if isinstance(path, str) and "\x00" not in path:
+                            written.append(canon(path))
             self._prompts[aid] = (prompt, written)
         return self._prompts[aid]
 
@@ -634,6 +670,17 @@ PATH_TOKEN = re.compile(r"[^\s`'\"()<>\[\]{},;|*]+")
 BARE_FILE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z][A-Za-z0-9]{0,7}")
 
 
+FOLD_CASE = sys.platform in ("darwin", "win32")  # the default file systems there ignore case
+
+
+def canon(path: str) -> str:
+    """One form per file: links resolved (`/tmp` and `/private/tmp` meet), case folded where the system ignores it.
+    On POSIX a backslash stays part of a name."""
+    path = os.path.realpath(path)
+    path = path.replace("\\", "/") if os.sep == "\\" else path
+    return path.lower() if FOLD_CASE else path
+
+
 def absolute(ctx, text: str) -> str:
     text = text.strip()
     if text.startswith("~/"):
@@ -642,12 +689,23 @@ def absolute(ctx, text: str) -> str:
         p = Path(text)
         if not p.is_absolute():
             p = ctx.top / p
-    return os.path.normpath(str(p)).replace("\\", "/")
+    return canon(str(p))
+
+
+QUOTED = re.compile(r"`([^`\n]+)`|\"([^\"\n]+)\"|'([^'\n]+)'")
 
 
 def prompt_paths(ctx, prompt: str) -> list[str]:
-    out = []
-    for tok in PATH_TOKEN.findall(prompt):
+    """Paths a prompt names: a quoted or backticked span that looks like a path is one path, spaces included; the
+    rest is split into words and a word with `/` or a file extension is a path."""
+    out, rest = [], prompt
+    for m in QUOTED.finditer(prompt):
+        span = next(g for g in m.groups() if g is not None).strip()
+        if "://" not in span and ("/" in span or BARE_FILE.fullmatch(span) or BARE_FILE.search(span)) \
+                and " " in span:
+            out.append(absolute(ctx, span))
+            rest = rest.replace(m.group(0), " ")
+    for tok in PATH_TOKEN.findall(rest):
         tok = tok.rstrip(".:!?")
         if "://" in tok or not tok:
             continue
@@ -660,15 +718,20 @@ def inside(outer: str, inner: str) -> bool:
     return inner == outer or inner.startswith(outer.rstrip("/") + "/")
 
 
+def needs_met(ctx, needs: str, prompt: str) -> bool:
+    """True when the lane's prompt names the --needs path itself, or a folder that holds it (whole paths compared)."""
+    want = absolute(ctx, needs)
+    return any(p == want or (inside(p, want) and not too_broad(ctx, p)) for p in prompt_paths(ctx, prompt))
+
+
 def too_broad(ctx, path: str) -> bool:
     """The project toplevel, a folder above it, the home folder or the root: no path at all."""
-    top = os.path.normpath(str(ctx.top)).replace("\\", "/")
-    home = os.path.normpath(str(ctx.home)).replace("\\", "/")
+    top, home = canon(str(ctx.top)), canon(str(ctx.home))
     return inside(path, top) or path in (home, "/")
 
 
 def shared(ctx, path: str) -> bool:
-    top = os.path.normpath(str(ctx.top)).replace("\\", "/")
+    top = canon(str(ctx.top))
     rel = path[len(top) + 1:] if inside(top, path) and path != top else path
     return any(fnmatch(rel, glob) or fnmatch(path, glob) for glob in ctx.settings["shared-files"])
 
@@ -761,6 +824,8 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
             return OK, "", until
         return status, f"lane: waiting row {ev} does not hold ({why})", None
     starting = [l["agent_id"] for l in ctx.unjudged_lanes() if l["reason"] == "starting"]
+    if lane is None and ctx.markers_unreadable:  # a starting lane may be there, unseen
+        return UNJUDGED, f"{kind}: {ev} is found nowhere and the start markers cannot be read", None
     if lane is None and starting:  # a lane dispatched this turn has no meta (and no name) for up to START_GRACE
         return UNJUDGED, (f"{kind}: {ev} is found nowhere yet; lanes started less than {START_GRACE // 60} min ago "
                           f"have no meta yet ({', '.join(starting)})"), None
@@ -776,7 +841,7 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
     prompt, written = ctx.lane_files(lane)
     if kind == "lane":
         needs = b.get("needs")
-        if needs and needs not in prompt:
+        if needs and not needs_met(ctx, needs, prompt):
             return INVALID, f"lane: --needs {needs} is not in {ev}'s prompt", None
         return OK, "", None
     met = overlap(ctx, row.get("files") or [], prompt_paths(ctx, prompt) + written)
@@ -792,7 +857,7 @@ def running_count(ctx) -> int:
     if ctx.at_stop and isinstance(ctx.background_tasks, list):
         return sum(1 for t in ctx.background_tasks if isinstance(t, dict) and t.get("type") == "subagent"
                    and t.get("status") == "running")  # subagents only: a background shell is no lane
-    return sum(1 for lane in ctx.lanes if lane["state"] == RUNNING)
+    return sum(1 for lane in ctx.lanes if lane["state"] == RUNNING and lane["shape"] != "foreground")
 
 
 def judge_new(ctx, name: str, blockers, files=None) -> tuple[str, str]:
@@ -992,7 +1057,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     Raises on unexpected input; the caller keeps its own output."""
     out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None}
     path = str(data.get("transcript_path") or "")
-    if data.get("agent_id") or "/subagents/" in path.replace("\\", "/"):
+    if data.get("agent_id") or re.search(r"/subagents/agent-[^/]+\.jsonl$", path.replace("\\", "/")):
         return out
     sid = data.get("session_id")
     cwd = data.get("cwd")
@@ -1011,7 +1076,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     last = data.get("last_assistant_message") if isinstance(data.get("last_assistant_message"), str) else ""
     transcript = Path(path)
     session_dir = transcript.with_suffix("") / "subagents"
-    events = read_events(ledger_file(root, project_key(cwd)))
+    damaged = []
+    events = read_events(ledger_file(root, project_key(cwd)), damaged)
     mine = any(ev["session"] == sid for ev, _ in events)
     lane_meta = False
     if session_dir.is_dir():
@@ -1026,11 +1092,12 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
                 break
     footer_seen = bool(end_lines(last, settings["footers"], settings.get("hand-footers", ()))[1]
                        or ledger_headers(last, settings)[1])  # an end line, or a remaining-work table, turns it on
-    if not (read_markers(root, sid) or lane_meta or mine or footer_seen):
+    marker_errors = []
+    if not (read_markers(root, sid, marker_errors) or marker_errors or lane_meta or mine or footer_seen or damaged):
         return out
     ctx = Context(sid, cwd=cwd, root=root, home=home, settings=settings, now=now, session_dir=session_dir,
                   transcript=transcript, at_stop=True, background_tasks=data.get("background_tasks"),
-                  last_message=last, events=events)
+                  last_message=last, events=events, damaged=damaged)
     found = evaluate(ctx)
     current = ledger_hash(events, sid)
     cmd = lanes_command(home)

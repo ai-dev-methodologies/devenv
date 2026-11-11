@@ -494,15 +494,21 @@ def context_part(data, root, settings, home=None):
 
 
 def load_lane_state(folder, key):
+    """The lane block count of this session; a missing file is no count yet. A file that cannot be read or holds no
+    object sets "damaged", so the stop says so instead of starting the count again."""
+    damaged = False
     try:
         data = json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):  # no count yet (a save that fails then says so)
+        data = {}
     except (OSError, ValueError):
-        data = None
+        data, damaged = {}, True
+    damaged = damaged or not isinstance(data, dict)
     data = data if isinstance(data, dict) else {}
     count, last = data.get("count"), data.get("last_stop")
     return {"turn": data.get("turn") if isinstance(data.get("turn"), str) else None,
             "count": count if isinstance(count, int) and count >= 0 else 0,
-            "last_stop": last if isinstance(last, (int, float)) else None}
+            "last_stop": last if isinstance(last, (int, float)) else None, "damaged": damaged}
 
 
 def lane_part(data, root, home=None):
@@ -528,6 +534,11 @@ def lane_part(data, root, home=None):
                 state["turn"] is None and state["count"] > 0 and state["last_stop"] is not None
                 and now - state["last_stop"] < LANE_TURN_SECONDS)
         count = (state["count"] if same else 0) + 1
+        if state["damaged"]:  # a broken count cannot cap the blocks: pass, say so, and start a clean file
+            save_state(folder, session, {"turn": key, "count": 0, "last_stop": now})
+            notices.append(f"[devenv] lane check could not read its block count in {folder}; this stop passes. "
+                           f"unresolved: {', '.join(verdict['unresolved'])}")
+            return {"systemMessage": "\n".join(notices)}
         if not save_state(folder, session, {"turn": key, "count": count, "last_stop": now}):
             # never a silent pass: without a count the stop cannot be capped, so it passes and says so every turn
             notices.append(f"[devenv] lane check could not record its block count in {folder}; this stop passes. "

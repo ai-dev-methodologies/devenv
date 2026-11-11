@@ -135,6 +135,12 @@ class GateModeTests(EntryCase):
         self.assertEqual(2, proc.returncode, proc.stderr)
         self.assertIn("refused", proc.stderr)
 
+    def test_a_path_error_of_the_entry_is_a_refusal(self):  # codex 4-1: an OSError in the path check
+        self.record({"devenv@devenv": [{"scope": "user", "installPath": "/" + "x" * 300}]})
+        proc = self.run_entry("--gate", "paths", ".")
+        self.assertEqual(2, proc.returncode, proc.stderr)
+        self.assertIn("refused", proc.stderr)
+
     def test_lanes_exits_but_0_become_2(self):
         for code in (1, 2, 3, 5, 6):
             with self.subTest(lanes=code):

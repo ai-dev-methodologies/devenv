@@ -797,6 +797,16 @@ class LaneProjectOffTests(LaneCase):
         self.assert_blocked(*self.stop())
 
 
+class LaneCountFileTests(LaneCase):
+    def test_3_9_a_damaged_count_file_passes_and_says_so(self):  # codex 3-9
+        self.row("wu-3")
+        (self.root / "lanes" / "stop").mkdir(parents=True)
+        (self.root / "lanes" / "stop" / f"{SESSION}.json").write_text("{corrupt", encoding="utf-8")
+        proc, out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("could not read its block count", out["systemMessage"])
+
+
 class SectionReaderTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

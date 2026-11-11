@@ -490,6 +490,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
 - 더 거부하는 것: 스크립트를 받은 셸(`bash -c`·`sh -c`·`zsh -c`), `uv run`·`uvx`·`poetry run`·`pipenv run`으로 돌린 명령, `perl -i`·`ruby -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`, `ditto`, `touch`, 쓰는 하위 명령을 단 `git -C`, 보호 파일 위 폴더를 지우거나 옮기는 명령(`rm -rf ~/.claude`·`mv ~/.claude …`·`rm -rf ~`).
 - 보호 경로·그 위 폴더·사용자 규칙 파일의 권한이나 속성을 바꾸는 명령(`chmod`·`chown`·`chgrp`·`chflags`·`xattr`·`setfacl`·`chattr`)과 보호 경로에 폴더를 만드는 `mkdir`도 거부한다. 잠긴 파일은 지운 파일과 같이 검사를 끈다.
+- 보호 파일로 가는 링크(`ln`, 하드·심볼릭)를 만드는 명령도 거부한다. 이미 있는 하드 링크로 기본 묶음 상태·놓인 에이전트 정의·플러그인 설치 기록·사용자 규칙 파일·레인 장부 파일에 쓰는 것도 거부한다. 이름이 아니라 파일 자체로 판정한다.
 - 한 줄 스크립트(`python -c`·`node -e`)와 heredoc은 그 글만 보고, 뒤의 명령은 합쳐 읽지 않는다.
 - 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), python·node·perl·ruby 밖의 인터프리터, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
 - 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**/*.jsonl)"`, `"Write(~/.claude/projects/**/*.jsonl)"`. 폴더 전체에 걸면 메모 파일 쓰기도 막힌다.
@@ -633,7 +634,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 ### 차단 사유
 | 종류 | 근거 | 유효한 동안 |
 |---|---|---|
-| `lane` | 레인이나 대기 행, 선택으로 `--needs <경로>` | 레인이 실행 중이고 stale이 아니다. 또는 대기 행의 차단 사유가 맞다(10단계까지, 순환과 자기 자신 제외). `--needs`를 주면 그 경로가 레인의 첫 프롬프트에 있어야 한다 |
+| `lane` | 레인이나 대기 행, 선택으로 `--needs <경로>` | 레인이 실행 중이고 stale이 아니다. 또는 대기 행의 차단 사유가 맞다(10단계까지, 순환과 자기 자신 제외). `--needs`를 주면 그 경로 자체(또는 그것을 담은 폴더)가 레인의 첫 프롬프트에 있어야 한다. `a.py.bak`처럼 더 긴 이름은 치지 않는다 |
 | `files` | 레인과 행의 `--files` | 레인이 실행 중이고, 행의 파일이 레인의 파일과 겹친다. 레인의 파일은 첫 프롬프트의 경로와 Write·Edit 호출의 경로다. 폴더는 그 아래를 덮고, `shared-files`는 뺀다 |
 | `user` | 질문 문장 | 질문(15자 이상)이 이번 턴의 보고나 AskUserQuestion 입력에 있다. 행을 더하거나 미룬 뒤 사용자가 답하지 않았다 |
 | `busy` | `~/.claude` 밖의 로그 파일. 그 안의 세션 전사는 늘 바뀌기 때문이다 | 그 파일이 `busy-minutes`(10) 안에 바뀌었다 |
@@ -674,7 +675,9 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 한 턴에 최대 3회 막는다. 4번째 Stop은 통과하고 `lane check blocked 3 times this turn; unresolved: <names>`를 사용자에게 보인다. 다음 턴에는 다시 막는다.
 - 턴은 전사의 마지막 사용자 메시지·작업 알림 같은 턴 시작 기록부터 센다. 그래서 `stop_hook_active` 값과 관계없이 횟수가 지켜진다.
 - 컨텍스트 차단이 먼저다. 사용률이 차단 수준이면 레인 검사를 하지 않는다. 컨텍스트 알림과 레인 차단은 한 출력으로 나간다.
-- 서브에이전트, 사용자 중단, 컨텍스트 한계 종료에서는 하지 않는다.
+- 서브에이전트(`agent_id`가 있는 입력, `…/subagents/agent-<id>.jsonl` 전사), 사용자 중단, 컨텍스트 한계 종료에서는 하지 않는다.
+- 손상된 장부 줄, 읽을 수 없는 시작 표지와 차단 횟수는 알림으로 보인다. 빈 것으로 조용히 치지 않는다.
+- 경로는 링크를 풀어 비교하고, macOS·Windows에서는 대소문자를 가리지 않는다. 따옴표나 백틱으로 감싼, 공백이 든 경로는 경로 하나로 본다.
 - 레인 검사 안의 오류나 쓰지 못한 차단 횟수는 조용히 넘어가지 않는다. 끝없이 막는 것보다 나으므로 Stop은 통과시키되, 컨텍스트 출력은 그대로 두고 고칠 때까지 Stop마다 `[devenv] lane check error …`나 `[devenv] lane check could not record its block count …`를 보인다.
 - 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고).
 - SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인을 agent id로 적은 행은 막지 않는다. 어디에서도 찾지 못한 이름을 적은 행은 이때도 막는다. 다만 2분 안에 시작해 아직 meta가 없는 레인이 있으면 그 레인은 아직 이름이 없으므로 막지 않고 판정 불가로 알린다.
@@ -700,7 +703,7 @@ off: false
 | `stale-minutes` | 10~120 | 내리기만 한다. 10 아래로는 내리지 않는다 |
 | `max-running` | 1~40, 기본 10. `capacity`가 유효해지는 실행 중 백그라운드 레인 수다 | 올리기만 한다. 작은 값은 실행 레인 하나로 모든 대기 행을 유효로 만든다 |
 | `shared-files: <glob>` | 모든 레인이 건드려도 되는 파일을 더한다. 예: 작업 기록, 변경 기록 | 더한다 |
-| `footer` | 끝 줄을 바꾼다. `{N}`과 `{HH:MM}`이 있어야 한다 | Stop이 찾을 형식을 더한다 |
+| `footer` | 끝 줄을 바꾼다. `{N}`과 `{HH:MM}`이 한 번씩 있어야 하고, 낱말은 10개까지다 | Stop이 찾을 형식을 더한다 |
 | `hand-footer: <phrase>` | 손으로 쓴 끝 줄로 볼 문구를 더한다. 예: 자기 보고 규칙이 쓰는 낱말 | 더한다 |
 | `label-<열>` | 표 열 이름을 바꾼다 | 표 열 이름을 바꾼다 |
 | `label-<값>` | 칸의 값을 바꾼다: `waiting`·`running`·`stale`·`returned`·`ok`·`ok-until`·`no-blocker`·`not-done`·`unjudged`. 보이는 글만 바뀐다 | 같다 |

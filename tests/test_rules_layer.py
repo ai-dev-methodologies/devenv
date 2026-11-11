@@ -790,6 +790,24 @@ class LaneLedgerTests(Case):
         values, warns = self.values(user="## lane-ledger\nlabel-waiting: 대기\nlabel-not-done: 미처리\n")
         self.assertEqual(({"waiting": "대기", "not-done": "미처리"}, []), (values["labels"], warns))
 
+    def test_3_6_a_very_long_number_is_a_bad_value(self):  # codex 3-6
+        long = "9" * 5000
+        values, warns = self.values(project=f"## lane-ledger\ndeclared-minutes: {long}\n",
+                                    user=f"## lane-ledger\nbusy-minutes: {long}\n## context-guard\nblock: {long}\n"
+                                         f"## lean-limits\nread_lines: {long}\n")
+        self.assertEqual((60, 10), (values["declared-minutes"], values["busy-minutes"]))
+        self.assertEqual(2, len(warns), warns)
+        guard, _ = self.rl.context_guard(self.home / ".claude" / "devenv.local.md")
+        limits, _ = self.rl.limits([self.home / ".claude" / "devenv.local.md"])
+        self.assertEqual((94, 400), (guard["block"], limits["read_lines"]))
+
+    def test_3_14_a_footer_with_a_repeated_field_or_many_words_is_refused(self):  # codex 3-14
+        for footer in (("{N} " * 12) + "{HH:MM}", "a b c d e f g h i j k l {N} {HH:MM}"):
+            with self.subTest(footer):
+                values, warns = self.values(user=f"## lane-ledger\nfooter: {footer}\n")
+                self.assertEqual("remaining {N} min · done by {HH:MM}", values["footer"])
+                self.assertEqual(1, len(warns), warns)
+
     def test_the_older_file_name_sets_nothing(self):
         old = self.put(self.repo / LEGACY, "## lane-ledger\ndeclared-minutes: 20\n")
         values, warns = self.rl.lane_ledger(None, old)
