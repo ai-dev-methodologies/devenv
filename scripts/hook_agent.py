@@ -12,6 +12,9 @@ Denied:
      FORK_LINE once stripped. A fork needs no `model` or `effort`.
   1. A call that does not name `model` or `effort` (empty counts as not named). Exempt: subagent_type
      `statusline-setup`, and `fork` (rule 0). A call without subagent_type is the `general-purpose` type.
+     With Claude Code's CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, a call cannot pass a model and definition models are
+     ignored: only `effort` is required, rule 2 compares the effort pin only, and a name's model token is
+     CLAUDE_CODE_SUBAGENT_MODEL (with that variable unset the main model runs, which a name cannot carry).
   2. A call whose subagent_type resolves (agent_def.py: project, user, then plugin definitions) to a definition
      that pins `model` or `effort` in its frontmatter, with a different value in the call. A pinned full model id
      (`claude-opus-5-5`) matches its alias (`opus`); `inherit` pins nothing. A type with no definition, or with
@@ -66,6 +69,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -216,7 +220,16 @@ def model_alias(pinned: str) -> str:
     return m.group(1) if m else pinned
 
 
-def name_problem(name, kind: str, pins: dict, where) -> str | None:
+def forced_model():
+    """None when CLAUDE_CODE_SUBAGENT_MODEL_FORCE is off. When it is on ("1", "true", "yes" or "on"), the model every
+    subagent runs on: CLAUDE_CODE_SUBAGENT_MODEL, or "" for the main conversation's model, which the hook cannot
+    read (code.claude.com/docs/en/sub-agents, "Run every subagent on one model")."""
+    if os.environ.get("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
+    return os.environ.get("CLAUDE_CODE_SUBAGENT_MODEL", "").strip()
+
+
+def name_problem(name, kind: str, pins: dict, where, forced=None) -> str | None:
     """The reason a call's `name` is refused, or None. No name (absent or blank) is fine. A name only goes on a type
     whose definition pins both model and effort, as `<task>-<model>-<effort>` with those values."""
     if name is None or (isinstance(name, str) and not name.strip()):
@@ -224,6 +237,10 @@ def name_problem(name, kind: str, pins: dict, where) -> str | None:
     if not isinstance(name, str):
         return f"[devenv] Denied: this Agent call's `name` is not a string (subagent_type {kind})."
     name = name.strip()
+    if forced == "" and pins["effort"]:
+        return (f"[devenv] Denied: this Agent call names `{name}`, but with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on and no "
+                f"CLAUDE_CODE_SUBAGENT_MODEL, subagents run on the main conversation's model, which the gate cannot "
+                f"read, so a name cannot carry it. Spawn it without a name.")
     if not (pins["model"] and pins["effort"]):
         return (f"[devenv] Denied: this Agent call names `{name}`, but subagent_type {kind} pins no model and effort "
                 f"(both are needed). A named spawn of such a type is not held to the call's effort; spawn it without "
@@ -438,10 +455,16 @@ def decide(data: dict, claude: Path):
                     f"line, or call a type with its own model and effort.")
     if kind.casefold() in EXEMPT:
         return None
+    forced = forced_model()
     given = {k: tool_input.get(k) for k in ("model", "effort")}
-    missing = [k for k, v in given.items() if not isinstance(v, str) or not v.strip()]
+    missing = [k for k, v in given.items() if (not isinstance(v, str) or not v.strip())
+               and not (k == "model" and forced is not None)]
     if missing:
         names = " and ".join(f"`{k}`" for k in missing)
+        if forced is not None:
+            return deny(f"[devenv] Denied: this Agent call (subagent_type {kind}) does not name `effort`. With "
+                        f"CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, Claude Code sets the model and a call names the "
+                        f"effort, the value the type's definition pins when it has one.")
         return deny(f"[devenv] Denied: this Agent call (subagent_type {kind}) does not name {names}. Every Agent "
                     f"call names a model and an effort, the values the type's definition pins when it has them. "
                     f"Exempt: statusline-setup and fork.")
@@ -461,18 +484,21 @@ def decide(data: dict, claude: Path):
                     f"({reference[0]}); this call is judged on the placed pins.")
             found = dict(found, path=str(reference[0]), **{k: reference[1].get(k) for k in ("model", "effort")})
     pins = pinned_values(found) if found.get("found") else {"model": None, "effort": None}
+    if forced is not None:  # the definition's model is ignored: the forced one (or the main model, unknown) runs
+        pins["model"] = forced or None
     bad = []
-    if pins["model"] and not model_matches(pins["model"], given["model"]):
+    if pins["model"] and forced is None and not model_matches(pins["model"], given["model"]):
         bad.append("model")
     if pins["effort"] and pins["effort"].lower() != given["effort"].strip().lower():
         bad.append("effort")
     if bad:
         shown = " and ".join(f"{k} {found.get(k)}" for k in ("model", "effort") if isinstance(found.get(k), str))
         out = deny(f"[devenv] Denied: subagent_type {kind} pins {shown} in {found.get('path')}; this call gives "
-                   f"model {given['model']}, effort {given['effort']}. Call it with the pinned values, or use another "
+                   f"model {given['model'] or '(set by Claude Code)'}, effort {given['effort']}. Call it with the pinned "
+                   f"values, or use another "
                    f"type.")
     else:
-        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"))
+        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"), forced)
         label = None if problem else required_line(kind, found, reference, ad)
         if label:
             problem = line_problem(tool_input.get("prompt"), kind, label,

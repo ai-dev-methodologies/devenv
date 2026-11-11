@@ -32,6 +32,7 @@ def tier_group():
 
 
 GROUP = tier_group()
+FORCE_VARS = ("CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE")
 FORK_PROMPT = "FORK_REASON: conversation-context\nCarry on from here."
 MARK = "devenv-requires-line"  # the definition key that asks the gate for one prompt line
 
@@ -80,8 +81,11 @@ class Case(unittest.TestCase):
             data.update(agent_id=agent_id, agent_type="general-purpose")
         return data
 
-    def run_hook(self, data=None, raw=None):
+    def run_hook(self, data=None, raw=None, **extra_env):
         env = dict(os.environ, HOME=str(self.tmp / "home"), USERPROFILE=str(self.tmp / "home"))
+        for name in FORCE_VARS:  # this machine's own setting never reaches a test
+            env.pop(name, None)
+        env.update(extra_env)
         proc = subprocess.run([sys.executable, str(HOOK), "--root", str(self.root)],
                               input=raw if raw is not None else json.dumps(data), capture_output=True, text=True,
                               encoding="utf-8", cwd=str(self.proj), env=env, timeout=60)
@@ -275,6 +279,37 @@ class RequiredLineTests(Case):
             f"---\nname: {tier}\ndescription: copy\nmodel: {fields['model']}\neffort: {fields['effort']}\n---\n", encoding="utf-8")
         call = self.call(tier, model=fields["model"], effort=fields["effort"], prompt="Work.")
         self.denied(call)
+
+
+class ForcedModelTests(Case):
+    """With CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, Claude Code ignores definition models and a call cannot pass one
+    (code.claude.com/docs/en/sub-agents, "Run every subagent on one model"): the gate asks for effort only."""
+
+    def forced(self, data, model=None):
+        env = {"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}
+        if model:
+            env["CLAUDE_CODE_SUBAGENT_MODEL"] = model
+        return self.run_hook(data, **env)
+
+    def test_a_call_without_a_model_passes_and_effort_is_still_required(self):
+        self.assertIsNone(self.forced(self.call("general-purpose", effort="high"), "haiku"))
+        self.assertIsNone(self.forced(self.call(effort="xhigh"), "haiku"))
+        out = self.forced(self.call("general-purpose"), "haiku")
+        self.assertIn("`effort`", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertNotIn("`model`", out["hookSpecificOutput"]["permissionDecisionReason"])
+        out = self.forced(self.call(effort="low"), "haiku")
+        self.assertIn("effort xhigh", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_names_carry_the_forced_model(self):
+        self.assertIsNone(self.forced(self.call(effort="xhigh", name="w-haiku-xhigh"), "haiku"))
+        out = self.forced(self.call(effort="xhigh", name="w-opus-xhigh"), "haiku")
+        self.assertEqual("deny", out["hookSpecificOutput"]["permissionDecision"])
+        out = self.forced(self.call(effort="xhigh", name="w-opus-xhigh"))
+        self.assertIn("main conversation", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_without_force_the_default_variable_changes_nothing(self):
+        out = self.run_hook(self.call("general-purpose", effort="high"), CLAUDE_CODE_SUBAGENT_MODEL="haiku")
+        self.assertIn("`model`", out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
 class DefinitionReadTests(Case):
