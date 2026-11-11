@@ -11,7 +11,9 @@ Denied:
   0. A `fork` call (it inherits the session's model and the conversation) whose prompt has no line that is exactly
      FORK_LINE once stripped. A fork needs no `model` or `effort`.
   1. A call that does not name `model` or `effort` (empty counts as not named). Exempt: subagent_type
-     `statusline-setup`, and `fork` (rule 0). A call without subagent_type is the `general-purpose` type.
+     `statusline-setup`, and `fork` (rule 0). A call without subagent_type is the `general-purpose` type. The
+     exemption covers rules 1 to 3b only (model, effort, pins, name, required line): rules 4 and 5 judge an exempt
+     type's prompt like any other.
      With Claude Code's CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, a call cannot pass a model and definition models are
      ignored: only `effort` is required, rule 2 compares the effort pin only, and a name's model token is
      CLAUDE_CODE_SUBAGENT_MODEL (with that variable unset the main model runs, which a name cannot carry).
@@ -446,15 +448,20 @@ def decide(data: dict, claude: Path):
         return off_notice(data, claude, repo)
     kind = tool_input.get("subagent_type")
     kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
+    cwd = data.get("cwd")
+    cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
     if kind.casefold() == FORK:  # Claude Code ignores the case of a type name
         lines = tool_input.get("prompt").splitlines() if isinstance(tool_input.get("prompt"), str) else []
-        if any(ln.strip() == FORK_LINE for ln in lines):
-            return None
-        return deny(f"[devenv] Denied: a fork inherits the whole conversation and the session's model; it is used "
-                    f"only when the conversation itself is the input, with one prompt line `{FORK_LINE}`. Add the "
-                    f"line, or call a type with its own model and effort.")
-    if kind.casefold() in EXEMPT:
-        return None
+        if not any(ln.strip() == FORK_LINE for ln in lines):
+            return deny(f"[devenv] Denied: a fork inherits the whole conversation and the session's model; it is "
+                        f"used only when the conversation itself is the input, with one prompt line `{FORK_LINE}`. "
+                        f"Add the line, or call a type with its own model and effort.")
+    if kind.casefold() == FORK or kind.casefold() in EXEMPT:
+        # the exemption covers model and effort (and so the pins and the name); rounds and order checks still hold
+        notices = []
+        problem = prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices)
+        out = deny(problem) if problem else None
+        return dict(out or {}, systemMessage="\n".join(notices)) if notices else out
     forced = forced_model()
     given = {k: tool_input.get(k) for k in ("model", "effort")}
     missing = [k for k, v in given.items() if (not isinstance(v, str) or not v.strip())
@@ -469,8 +476,6 @@ def decide(data: dict, claude: Path):
                     f"call names a model and an effort, the values the type's definition pins when it has them. "
                     f"Exempt: statusline-setup and fork.")
     ad = load_sibling("agent_def")
-    cwd = data.get("cwd")
-    cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")

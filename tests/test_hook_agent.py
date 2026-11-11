@@ -603,6 +603,15 @@ class DispatchCheckTests(Case):
         self.project("## dispatch-check\ncommand: true\n")
         self.denied(self.with_order(self.bad))
 
+    def test_the_fork_and_statusline_exemption_covers_model_and_effort_only(self):
+        """A fork or statusline-setup call needs no model or effort, but its order is checked like any other."""
+        self.project("## dispatch-check\n" + self.command())
+        for kind, prompt in (("fork", FORK_PROMPT + "\n"), ("statusline-setup", ""), ("Fork", FORK_PROMPT + "\n")):
+            with self.subTest(kind=kind):
+                bad = self.call(kind, prompt=prompt + f"Order file: {self.bad}\n")
+                self.assertIn("exited 1", self.denied(bad))
+                self.assertIsNone(self.passed(self.call(kind, prompt=prompt + f"Order file: {self.good}\n")))
+
     def test_a_project_file_under_the_older_name_is_not_read(self):
         self.project("## dispatch-check\n" + self.command(), name="handoff-rules.local.md")
         self.assertIsNone(self.passed(self.with_order(self.bad)))
@@ -699,6 +708,13 @@ class ReviewRoundTests(Case):
         self.assertIsNone(self.passed(self.review()))
         self.record(review_verdict(1, "second"))
         self.denied(self.review())
+
+    def test_a_fork_or_statusline_review_round_is_counted_too(self):
+        self.verdict.write_text(review_verdict(1), encoding="utf-8")
+        for kind, prompt in (("fork", FORK_PROMPT + "\n"), ("statusline-setup", "")):
+            with self.subTest(kind=kind):
+                call = self.call(kind, prompt=prompt + f"Verdict file: {self.verdict}\n")
+                self.assertIn("not recorded", self.denied(call))
 
     def test_a_relative_verdict_path_is_read_from_the_call_folder(self):
         self.verdict.write_text(review_verdict(0), encoding="utf-8")
