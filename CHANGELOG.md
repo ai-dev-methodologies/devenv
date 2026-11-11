@@ -56,6 +56,11 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- `lanes pending <lane> --note <why>` marks a return that is not the end (the lane will be woken again); until it
+  returns again it holds blockers like a running lane. A remaining-work table (state and blocker columns) without the
+  ledger's end line blocks even in a session that never started a subagent.
+- The evidence guard refuses a link (`ln`, hard or symbolic) to a guarded file and a write through an existing hard
+  link to one. A damaged ledger line, unreadable start markers and an unreadable block count are shown, not skipped.
 - `lanes watch [--timeout-min N]` waits for a background lane of the session to return (exit 7 on timeout). A lane
   whose meta has no `finished` key is judged from its transcript (`end_turn` after the last prompt), and a lane the
   session's ledger names by agent id is read from the project's other session folders too.
