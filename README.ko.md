@@ -496,6 +496,8 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.
 - 서브에이전트는 레인 장부를 읽을 수만 있다. `lanes table`·`lanes check`는 통과한다.
 - `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
+- `devenv_engine.py lanes` 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
+- 인터프리터로 돌린 `lane_ledger.py`(`runpy` 포함)도 뒤에 `table`·`check`가 없으면 거부한다. 변수에 통째로 담은 명령과 스크립트 파일에 적은 명령은 잡지 못한다.
 - 서브에이전트를 가리는 표시는 `agent_id`뿐이다. 세션 id 환경 값은 부모 세션과 같다.
 - 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(사용자의 `~/.claude`를 `~/.claude`·`$HOME/.claude`·절대 경로로 적은 것, `review-exemptions`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 프로젝트의 `.claude/` 쓰기를 포함한 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
 
@@ -602,10 +604,11 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 | `defer` | 대기 행의 차단 사유를 새로 적는다. 판정은 `add`와 같다 |
 | `done` | 반환한 레인의 결과를 처리했다고 적는다 |
 | `drop` | 행을 뺀다. 다음 Stop이 메모를 보여 준다 |
-| `baseline` | 지금까지의 반환을 모두 처리한 것으로 적는다. 장부 없이 레인을 돌린 세션에 쓴다 |
+| `baseline` | 지금까지의 반환을 모두 처리한 것으로 적는다. 장부 없이 레인을 돌린 세션에 쓴다. 처리로 친 레인 이름을 출력하고, 다음 Stop이 사용자에게도 보인다 |
 | `table` | 남은 작업 표와 끝 줄을 출력한다 |
 | `check` | Stop의 행·반환 판정을 지금 돌린다 |
 
+- 모든 명령은 어디서 부르든 세션의 작업 폴더(세션 전사의 마지막 `cwd`, Stop 훅이 판정하는 폴더)를 기준으로 동작한다. 그래서 `(cd <other> && …)`로 불러도 Stop이 읽는 장부에 쓴다.
 - 실행 중인 레인과 반환한 레인은 손으로 더하지 않는다. 표는 세션 폴더의 `subagents/agent-<id>.meta.json`에서 읽고, agent id 하나에 행 하나를 낸다.
 - 대기 행 이름과 같은 레인이 그 행을 더한 뒤에 발주되면, 그 행은 그 레인의 행이 된다.
 - 장부는 `~/.claude/state/lanes/<프로젝트 폴더>-<해시>.jsonl`이다. 한 저장소의 작업 트리는 모두 이 파일 하나를 쓴다.
@@ -657,7 +660,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 서브에이전트, 사용자 중단, 컨텍스트 한계 종료에서는 하지 않는다.
 - 레인 검사 안의 오류나 쓰지 못한 차단 횟수는 조용히 넘어가지 않는다. 끝없이 막는 것보다 나으므로 Stop은 통과시키되, 컨텍스트 출력은 그대로 두고 고칠 때까지 Stop마다 `[devenv] lane check error …`나 `[devenv] lane check could not record its block count …`를 보인다.
 - 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고).
-- SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인에 기댈 수 있는 행은 막지 않는다.
+- SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인을 agent id로 적은 행은 막지 않는다. 어디에서도 찾지 못한 이름을 적은 행은 이때도 막는다.
 
 ### lane-ledger 설정
 값은 `devenv.local.md`의 `## lane-ledger` 절에 적는다. 기본값은 다음과 같다.

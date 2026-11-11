@@ -18,7 +18,8 @@ session folder.
                    done by HH:MM` in local time unless the user layer sets one). A stop compares that hash with the
                    ledger, so a table is pasted from this output, not written by hand.
   check            the stop's row and return judgment without this turn's text
-The session is CLAUDE_CODE_SESSION_ID (a UUID), the project is the working folder's, the home folder is HOME.
+The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
+its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
 Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
 lane that has not returned · 6 no blocker holds (add, defer), or check found a row or a return to fix.
 
@@ -167,6 +168,15 @@ def append_line(path: Path, obj: dict) -> None:
     """One JSON line with one O_APPEND write. Raises OSError."""
     data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:  # a cut last line (a full disk, a short write) would swallow this event: end it first
+        with open(path, "rb") as fh:
+            size = fh.seek(0, 2)
+            if size:
+                fh.seek(size - 1)
+                if fh.read(1) != b"\n":
+                    data = b"\n" + data
+    except FileNotFoundError:
+        pass
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
     try:
         if os.write(fd, data) != len(data):
@@ -213,7 +223,7 @@ def ledger_hash(events, sid: str) -> str:
 def fold(events, sid: str) -> dict:
     """This session's ledger: open rows by name, done times by agent id, the last baseline, declared counts by name,
     and the drop events."""
-    rows, done, declared, drops, baseline = {}, {}, {}, [], 0.0
+    rows, done, declared, drops, baselines, baseline = {}, {}, {}, [], [], 0.0
     for ev, _ in events:
         if ev["session"] != sid:
             continue
@@ -238,7 +248,9 @@ def fold(events, sid: str) -> dict:
             done[ev["agent_id"]] = max(done.get(ev["agent_id"], 0.0), ts)
         elif op == "baseline":
             baseline = max(baseline, ts)
-    return {"rows": rows, "done": done, "baseline": baseline, "declared": declared, "drops": drops}
+            baselines.append(ev)
+    return {"rows": rows, "done": done, "baseline": baseline, "declared": declared, "drops": drops,
+            "baselines": baselines}
 
 
 def other_open_rows(events, sid: str) -> int:
@@ -707,10 +719,10 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
         if status == OK:
             return OK, "", until
         return status, f"lane: waiting row {ev} does not hold ({why})", None
-    if lane is None:
-        if ctx.unjudged_lanes():
-            return UNJUDGED, f"{kind}: {ev} may be a lane that could not be judged", None
-        return INVALID, f"{kind}: no lane or waiting row named {ev!r} in this session", None
+    if lane is None:  # a name found nowhere is invalid; an unjudged lane is named by its agent id (M1)
+        hint = (f" (lanes that could not be judged are named by agent id: "
+                f"{', '.join(l['agent_id'] for l in ctx.unjudged_lanes())})" if ctx.unjudged_lanes() else "")
+        return INVALID, f"{kind}: no lane or waiting row named {ev!r} in this session{hint}", None
     if lane["state"] == UNJUDGED:
         return UNJUDGED, f"{kind}: {ev} could not be judged ({lane['reason']})", None
     if lane["state"] != RUNNING:
@@ -920,6 +932,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if since is not None:
         notices += [f"lane dropped: {ev.get('name')} ({ev.get('note') or 'no note'})"
                     for ev in ctx.folded["drops"] if float(ev["ts"]) > since]
+        notices += [baseline_text(ev) for ev in ctx.folded["baselines"] if float(ev["ts"]) > since]
     out.update(active=True, block=block, notices=notices, hash=current, unresolved=unresolved, turn=ctx.turn["key"])
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
@@ -1099,6 +1112,17 @@ def find_session(home: Path, sid: str):
     return (max(folders)[1], None) if folders else (None, None)
 
 
+def session_cwd(transcript):
+    """The session's working folder: the `cwd` of the newest record in the main transcript tail that names an
+    existing folder, or None. The Stop hook gets the same folder as its input `cwd`, so the command and the hook use
+    one project key (one ledger) even when the command runs from another folder."""
+    for rec in reversed(tail_records(transcript) if transcript else []):
+        cwd = rec.get("cwd")
+        if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
+            return Path(cwd)
+    return None
+
+
 def say(text: str, err: bool = False) -> None:
     (sys.stderr if err else sys.stdout).write(text + "\n")
 
@@ -1165,11 +1189,20 @@ def cmd_drop(ctx, name, note) -> int:
     return 0
 
 
+def baseline_text(ev) -> str:
+    """`lane baseline: N returned lane(s) marked handled: name (agent id), ...` for a baseline event."""
+    ids = [a for a in ev.get("agent_ids") or [] if isinstance(a, str)]
+    names = ev.get("names") if isinstance(ev.get("names"), list) else []
+    named = ", ".join(f"{names[i] if i < len(names) else a} ({a})" for i, a in enumerate(ids))
+    return f"lane baseline: {len(ids)} returned lane(s) marked handled" + (f": {named}" if named else "")
+
+
 def cmd_baseline(ctx) -> int:
     left = unhandled(ctx)
-    if not write(ctx, {"op": "baseline", "agent_ids": [l["agent_id"] for l in left]}):
+    event = {"op": "baseline", "agent_ids": [l["agent_id"] for l in left], "names": [lane_label(l) for l in left]}
+    if not write(ctx, event):
         return EXIT_WRITE
-    say(f"lanes: baseline: {len(left)} returned lane(s) marked handled")
+    say(f"lanes: {baseline_text(event)}")  # the next stop shows it to the user too
     return 0
 
 
@@ -1203,11 +1236,12 @@ def main(argv=None) -> int:
     except Usage as exc:
         say(f"lanes: {exc}\n{USAGE}", err=True)
         return EXIT_USAGE
-    cwd, home = Path.cwd(), Path.home()
+    home = Path.home()
+    session_dir, transcript = find_session(home, sid)
+    cwd = session_cwd(transcript) or Path.cwd()  # the folder the Stop hook judges, wherever the command runs
     settings, warns = load_settings(cwd, home)
     for w in warns:
         say(w, err=True)
-    session_dir, transcript = find_session(home, sid)
     ctx = Context(sid, cwd=cwd, root=home / ".claude" / "state", home=home, settings=settings,
                   session_dir=session_dir, transcript=transcript)
     if cmd in ("add", "defer"):

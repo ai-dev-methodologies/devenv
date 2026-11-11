@@ -449,7 +449,7 @@ The review round exemption check and the handoff checks rely on what the session
 - Not refused: a path built at run time (a variable, a command substitution, a glob the hook cannot read as the folder), a shell that changes folder and then writes to a relative name, a script file that writes, an archive or tool that writes into the working folder without naming it (`tar -x` with no `-C`), interpreters other than python, node, perl and ruby, tools other than Write, Edit and Bash, and a session where this hook is not loaded. For a second layer, add deny rules for the same paths in your settings, for example `"Edit(~/.claude/projects/**/*.jsonl)"` and `"Write(~/.claude/projects/**/*.jsonl)"` under `permissions.deny`; a rule on the whole folder would also refuse the memory notes.
 - A Bash command that only reads but names the folder with a write command (`rm` of a `.jsonl` there, for example) is refused even when it would fail.
 - A cleanup you asked for is refused too, for example `rm -rf ~/.claude/projects/<slug>`. Run such a command yourself in a terminal.
-- A subagent may read the lane ledger (`lanes table`, `lanes check`) but not change it: a Bash call that carries `agent_id` and runs `lanes add`, `defer`, `done`, `drop` or `baseline` (through the entry script or `lane_ledger.py`) is refused. `agent_id` is the only sign of a subagent call; the session id variable is the parent's.
+- A subagent may read the lane ledger (`lanes table`, `lanes check`) but not change it: a Bash call that carries `agent_id` and runs `lanes add`, `defer`, `done`, `drop` or `baseline` (through the entry script or `lane_ledger.py`) is refused. `agent_id` is the only sign of a subagent call; the session id variable is the parent's. After `devenv_engine.py lanes` only a literal `table` or `check` passes, so a variable, a command substitution or an xargs placeholder there is refused, and `lane_ledger.py` run by an interpreter (`runpy` included) is refused unless `table` or `check` follows it. Not caught: a whole command held in a variable or written into a script file.
 - When the guard cannot judge a call (a defect in its own code), it refuses the call if the command or path names a guarded place (the user's `~/.claude` as `~/.claude`, `$HOME/.claude` or its absolute path, `review-exemptions`, `devenv-baseline`), with the reason "could not be judged". Any other call, writes to a project's own `.claude/` folder included, goes on with one stderr line, so a defect never stops unrelated work.
 
 ### What the Hooks Do Not Stop
@@ -534,10 +534,11 @@ Every command goes through the fixed entry script and acts for the session in `C
 | `defer` | Gives a waiting row new blockers, judged the same way |
 | `done` | Marks a returned lane's result as handled |
 | `drop` | Removes a row. The next stop shows its note |
-| `baseline` | Marks every return so far as handled, for a session that ran lanes before it used the ledger |
+| `baseline` | Marks every return so far as handled, for a session that ran lanes before it used the ledger. It prints the names of the lanes it marked, and the next stop shows them to you |
 | `table` | Prints the remaining-work table and its end line |
 | `check` | Runs the stop's row and return judgment now |
 
+- Every command works on the session's working folder (the newest `cwd` in the session transcript, the folder the Stop hook judges), wherever it is run from, so `(cd <other> && …)` still writes the ledger the stop reads.
 - Running and returned lanes are not added by hand. The table reads them from the session folder (`subagents/agent-<id>.meta.json`), one row per agent id.
 - A waiting row whose name matches a lane dispatched after the row was added becomes that lane's row.
 - The ledger is `~/.claude/state/lanes/<project folder>-<hash>.jsonl`, one file for every worktree of a repository. Each line carries its session, and a session judges only its own rows. No setting moves the file.
@@ -571,7 +572,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 - The context block comes first: at the context block level the lane check stays out. A context notice and a lane block go out as one answer.
 - It does not run in a subagent, on a user abort or on a context-limit end.
 - An error inside it, or a block count it cannot write, never passes silently: the stop goes ahead (an endless block would be worse), the context output stays, and you see `[devenv] lane check error …` or `[devenv] lane check could not record its block count …` on every stop until it is fixed.
-- The SubagentStart hook leaves one marker line per started subagent. A lane whose meta file does not appear within two minutes shows as `lane check could not judge: <reason>`, and a row that may rest on it is not blocked.
+- The SubagentStart hook leaves one marker line per started subagent. A lane whose meta file does not appear within two minutes shows as `lane check could not judge: <reason>`, and a row that names it by its agent id is not blocked. A row naming a lane found nowhere is blocked even then.
 - Off for one repository with `## project-off` in the user layer (see "project-off").
 
 ### lane-ledger Settings

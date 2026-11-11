@@ -448,9 +448,11 @@ class LaneStateTests(Case):  # AC9, AC10
 class UnjudgedTests(Case):  # AC11
     def test_marker_without_meta_after_two_minutes_is_unjudged_and_does_not_block(self):
         self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now - 150)
-        self.add("row", lane("unknown-name"))
+        self.add("row", lane("a1111111111111111"))
+        self.add("made-up", lane("totally-made-up-lane"))  # M1: a name found nowhere is invalid, not unjudged
         ctx = self.ctx(at_stop=True, background_tasks=[])
         self.assertEqual("unjudged", self.ll.judge_row(ctx, ctx.rows["row"])[0])
+        self.assertEqual("invalid", self.ll.judge_row(ctx, ctx.rows["made-up"])[0])
         self.assertTrue(any("lane check could not judge" in n and "a1111111111111111" in n for n in ctx.notices),
                         ctx.notices)
 
@@ -519,6 +521,15 @@ class BindingTests(Case):  # R4: a waiting row becomes the lane dispatched for i
         ctx = self.ctx()
         self.assertNotIn("wu", ctx.waiting)
         self.assertEqual("a2222222222222222", ctx.bound["wu"]["agent_id"])
+
+
+class AppendTests(Case):  # M6
+    def test_an_event_after_a_cut_line_is_kept(self):
+        self.add("A", {"kind": "declared", "evidence": DeclaredTests.REASON})
+        with self.ledger().open("ab") as fh:
+            fh.write(b'{"op":"add","name":"B","sess')
+        self.add("C", {"kind": "declared", "evidence": DeclaredTests.REASON})
+        self.assertEqual({"A", "C"}, set(self.ctx().rows))
 
 
 class HashTests(Case):
@@ -689,6 +700,12 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.lane("a1111111111111111", name="bg", finished=True, age=30)
         self.assertIn(f"`{sys.executable} {entry} lanes done a1111111111111111`", self.stop()["reason"])
 
+    def test_a_baseline_since_the_last_stop_is_shown(self):  # M5
+        self.event("baseline", ago=10, agent_ids=["a1111111111111111"], names=["bg"])
+        self.event("baseline", ago=90, agent_ids=["a2222222222222222"], names=["old"])
+        notes = [n for n in self.stop(since=self.now - 50)["notices"] if "baseline" in n]
+        self.assertEqual(["lane baseline: 1 returned lane(s) marked handled: bg (a1111111111111111)"], notes)
+
     def test_drops_since_the_last_stop_are_shown(self):  # AC19
         self.add("row", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
         self.event("drop", "old", note="earlier", ago=90)
@@ -846,6 +863,23 @@ class CliRowTests(CliCase):
         self.assertEqual(6, proc.returncode)
         self.assertIn("--blocker user", proc.stderr)
 
+    def test_a_made_up_lane_name_is_refused_even_with_an_unjudged_lane(self):  # M1
+        self.ll.record_start(self.root, SID, "adeadbeefdeadbeef", now=time.time() - 300)
+        proc = self.cli("add", "merge draft", "--blocker", "lane", "--evidence", "totally-made-up-lane")
+        self.assertEqual(6, proc.returncode, proc.stderr)
+        self.assertIn("no lane or waiting row", proc.stderr)
+
+    def test_the_session_folder_decides_the_ledger_not_the_calling_folder(self):  # M3
+        other = self.tmp / "other"
+        other.mkdir()
+        subprocess.run(["git", *GIT_ID, "-C", str(other), "init", "-q", "-b", "main"], check=True, capture_output=True)
+        self.transcript.write_text(json.dumps({"type": "user", "cwd": str(self.repo), "message": {"content": "x"}})
+                                   + "\n", encoding="utf-8")
+        self.lane("a1111111111111111", name="w1", finished=True, age=30)
+        self.assertEqual(0, self.cli("done", "w1", cwd=other).returncode)
+        self.assertEqual(1, len(self.lines()), "written to the session's ledger")
+        self.assertEqual([], self.ll.unhandled(self.ctx()))
+
     def test_paths_are_stored_absolute(self):
         (self.repo / "run.log").write_text("x", encoding="utf-8")
         self.lane("a1111111111111111", name="holder", prompt=f"{self.repo}/src/a.py")
@@ -875,12 +909,15 @@ class CliRowTests(CliCase):
         self.assertEqual({}, self.ctx().rows)
 
     def test_baseline_marks_every_return_so_far(self):
-        self.lane("a1111111111111111", finished=True, age=30)
-        self.lane("a2222222222222222", finished=True, age=30)
+        self.lane("a1111111111111111", name="one", finished=True, age=30)
+        self.lane("a2222222222222222", description="two", finished=True, age=30)
         self.assertEqual(6, self.cli("check").returncode)
         proc = self.cli("baseline")
         self.assertEqual(0, proc.returncode)
-        self.assertIn("2", proc.stdout)
+        self.assertIn("2 returned lane(s) marked handled: one (a1111111111111111), two (a2222222222222222)",
+                      proc.stdout)  # M5: the names, not only the count
+        ev = json.loads(self.lines()[-1])
+        self.assertEqual(["one", "two"], ev["names"])
         self.assertEqual(0, self.cli("check").returncode)
 
     def test_check_names_each_problem(self):

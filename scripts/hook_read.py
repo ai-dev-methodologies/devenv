@@ -650,17 +650,26 @@ def lanes_token(root):
     return matches
 
 
+LANES_READS = {"table", "check"}
+RUNS_CODE = re.compile(r"^(python[0-9.]*|uv|uvx|pipx|poetry|pipenv)$")
+
+
 def lanes_change(command):
-    """True when a Bash command runs a lane ledger change (lane_ledger.MUTATING) through the fixed entry
-    (`devenv_engine.py lanes <command>`) or the script itself (`lane_ledger.py <command>`)."""
+    """True when a Bash command may run a lane ledger change. Through the fixed entry
+    (`devenv_engine.py lanes <command>`) only a literal `table` or `check` passes, so a variable, a command
+    substitution or an xargs placeholder in that place is refused. The script itself (`lane_ledger.py`) is refused
+    with a change command after it, or whenever an interpreter runs in the command and no read command follows it
+    (`runpy.run_path`). Not caught: a whole command held in a variable or built in a script file."""
     mutating = set(load_sibling("lane_ledger").MUTATING)
     words = [w for w in WORD_BREAK.split(normalized(command)) if w]
+    runs_code = any(RUNS_CODE.match(os.path.basename(w)) or "runpy" in w for w in words)
     for i, word in enumerate(words):
         name = os.path.basename(word)
-        if name.startswith("lane_ledger") and words[i + 1:i + 2] and words[i + 1] in mutating:
-            return True
-        if name.startswith("devenv_engine") and words[i + 1:i + 2] == ["lanes"] and words[i + 2:i + 3] \
-                and words[i + 2] in mutating:
+        after = words[i + 1] if i + 1 < len(words) else ""
+        if name.startswith("devenv_engine") and after == "lanes":
+            if (words[i + 2] if i + 2 < len(words) else "") not in LANES_READS:
+                return True
+        elif "lane_ledger" in name and (after in mutating or (runs_code and after not in LANES_READS)):
             return True
     return False
 

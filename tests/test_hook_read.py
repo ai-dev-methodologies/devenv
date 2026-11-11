@@ -801,7 +801,15 @@ class LaneLedgerGuardTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
                 self.assertAllowed(self.bash(cmd))
-        for cmd in (f"{entry} table", f"{entry} check", "grep -n 'def add' /p/scripts/lane_ledger.py"):
+        for cmd in ("C=drop; python3 ~/.claude/scripts/devenv_engine.py lanes $C X --note n",
+                    "python3 ~/.claude/scripts/devenv_engine.py lanes $(echo drop) X --note n",
+                    "echo drop | xargs -I% python3 ~/.claude/scripts/devenv_engine.py lanes % X --note n",
+                    "python3 -c \"import runpy,sys; sys.argv=['l','drop','X','--note','n']; "
+                    "runpy.run_path('/p/scripts/lane_ledger.py', run_name='__main__')\""):  # M4
+            with self.subTest(cmd):
+                self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
+        for cmd in (f"{entry} table", f"{entry} check", "grep -n 'def add' /p/scripts/lane_ledger.py",
+                    "cat /p/scripts/lane_ledger.py | head -5", "python3 ~/.claude/scripts/devenv_engine.py lanes check"):
             with self.subTest(cmd):
                 self.assertAllowed(self.sub(self.bash(cmd)))
 
