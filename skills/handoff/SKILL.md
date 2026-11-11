@@ -396,6 +396,8 @@ verdict and the last cell are filled. `contract-next-step-deps` fires when a num
 first 🔴 step of `## Exact Next Step` lacks `(independent)` or `(← n)`. When the transcript cannot be
 read, it prints `WARNING: after-handoff messages not checked: <reason>` and
 `WARNING: reviews not checked: <reason>` after the result block and the exit code does not change.
+One reason is `more than one transcript for the session`: two or more copies of the session's transcript
+under `~/.claude/projects/`, so none is trusted.
 A review launch whose result carries no `agentId` (`runId` for a Workflow) prints the same reviews
 WARNING; the runs that carry one are still checked. To run the checker by hand from another session on an older file, drop
 the session variable so the writing-side checks are skipped:

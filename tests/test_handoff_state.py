@@ -1975,6 +1975,17 @@ class ResumeGateTests(StateTestCase):
         self.assertNotIn("after the last /handoff", proc.stdout)
         self.assertNotIn("after-handoff", proc.stdout)
 
+    def test_AH23b_resume_with_two_transcript_copies_is_not_judged(self):
+        path = put_transcript(self.home, FULL, [m3_line()])
+        copy = self.home / ".claude" / "projects" / "zz-copy" / path.name
+        copy.parent.mkdir(parents=True)
+        copy.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        self.write_handoff("2026-11-01-work-session.tmp", self.text(M1, M2, A1))
+        proc = self.resume("--c")
+        self.assertEqual(self.continue_line(proc), "continue: yes (--c)", "an unjudged gate does not change continue")
+        self.assertEqual(self.gate_lines(proc)[0], [NOT_CHECKED + "more than one transcript for the session"],
+                         proc.stdout)
+
     def test_AH23_resume_degrade(self):
         self.write_handoff("2026-11-01-work-session.tmp", self.text(M1, M2, A1))
         proc = self.resume("--c")  # no transcript at all

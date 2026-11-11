@@ -282,7 +282,7 @@ Run the devenv:handoff skill with these arguments, unchanged: $ARGUMENTS
 - 핸드오프 파일에는 머리 줄 `**Session:** <id>`와 맨 끝 선택 절 `## After Handoff`가 있다. `<id>`는 Step 0에서 `handoff_state.py`가 출력하는 `session id:` 줄 값이고, 없으면 `none`이다. `/handoff`가 시작된 뒤 사용자 메시지는 입력했든 대기열에 있었든 질문 창 답이든 이 절에 1줄씩 적는다: `- 「<사용자 원문>」 → decision: <무엇을 어떻게 바꿨나>`. `→ decision: unchanged`도 1줄이다. 본문은 다시 쓰지 않으며, 본문과 어긋나면 이 절이 우선한다.
 - 쓰는 쪽 게이트: `CLAUDE_CODE_SESSION_ID`가 UUID이면 `check_handoff.py`가 이 세션의 전사를 읽는다. 마지막 `/handoff` 뒤 사용자 메시지가 절에 실려 있지 않으면 `after-handoff`로 exit 1이고, 빠진 메시지를 원문 그대로 최대 5줄 출력한다. `**Session:**`이 없거나 이 세션의 id가 아니면 `contract-session`으로 exit 1이다. 다른 세션에서 옛 파일을 손으로 검사할 때는 검사기 앞에 `env -u CLAUDE_CODE_SESSION_ID`를 붙인다.
 - 재개 게이트: 파일의 `**Session:**`이 UUID이면 `handoff_state.py --resume`이 그 전사를 다시 읽는다. 절에 실리지 않은 메시지가 있으면 `--c`여도 `continue: no (unrecorded messages after handoff)`가 된다. 이때 `WARNING: N user message(s) after the last /handoff are not in the handoff file`를 출력한다. 브리핑은 `AFTER HANDOFF:` 블록으로 시작한다.
-- 판독 실패 때: 전사가 없거나 읽을 수 없거나 너무 크거나 형식을 모르거나 `/handoff` 입력이 없으면 두 게이트 모두 `WARNING: after-handoff messages not checked: <이유>`를 출력한다. 종료 코드와 `continue:`는 바뀌지 않는다.
+- 판독 실패 때: 전사가 없거나 읽을 수 없거나 너무 크거나 형식을 모르거나 `/handoff` 입력이 없거나 `~/.claude/projects/` 아래 같은 세션 전사가 둘 이상이면(이유 `more than one transcript for the session`) 두 게이트 모두 `WARNING: after-handoff messages not checked: <이유>`를 출력한다. 종료 코드와 `continue:`는 바뀌지 않는다.
 - 세션 변수가 있으면 `handoff_state.py` 기본 모드가 `session id: <uuid>`와 `transcript: <경로 | none (not found)>` 2줄을 더 출력한다.
 - 받아들인 한계: 게이트는 사용자 메시지만 비교한다. 입력되지 않은 결정은 잡지 못한다.
 
@@ -386,6 +386,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 - 빠지는 것: 사용자의 `~/.claude/CLAUDE.md`, 프로젝트의 `CLAUDE.md`와 `CLAUDE.local.md`, 경로 한정이 없는 사용자 규칙 파일. 경로 한정 규칙 파일과 managed 정책 파일은 그대로 로드된다.
 - 대신 받는 것: 정의 안의 `## Worker rules` 절과 발주문. 발주문에는 작업에 필요한 프로젝트 사실(경로·결정·형식·금지 사항)을 다 적는다.
+- 검수·판정 정의는 발주문에 `Verdict file: <path>` 줄이 있을 때만 판정문 전체를 그 파일에 쓴다. 발주문의 다른 곳에 있는 경로(메인이 반환을 저장할 곳 등)는 촉발하지 않는다. 그 줄이 있으면 반환은 첫 줄들과 경로만 담고, 없으면 반환에 지적을 담는다.
 - 어느 작업자든 지켜야 하는 규칙은 `devenv.local.md`의 `## worker-rules` 절에 둔다. 사용자 층과 프로젝트 층 어느 쪽에든, 둘 다에도 둘 수 있다. SubagentStart 훅 `scripts/hook_subagent_start.py`가 서브에이전트의 첫 프롬프트 앞에 넣는다.
 - 주입문은 `User layer (takes precedence):`와 `Project layer:`로 층을 나눈다. 그 앞에 「발주문과 에이전트 정의가 먼저이고, 프로젝트 층 줄은 사용자 층 줄이나 정의의 규칙을 취소하지 못한다」는 줄을 둔다.
 - 절은 다음 `## ` 제목까지라서, 그 안의 `# ` 제목도 함께 들어간다.
@@ -494,14 +495,14 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 서브에이전트는 레인 장부를 읽을 수만 있다. `lanes table`·`lanes check`는 통과한다.
 - `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
 - 서브에이전트를 가리는 표시는 `agent_id`뿐이다. 세션 id 환경 값은 부모 세션과 같다.
-- 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(`.claude`·`review-exemptions`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
+- 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(사용자의 `~/.claude`를 `~/.claude`·`$HOME/.claude`·절대 경로로 적은 것, `review-exemptions`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 프로젝트의 `.claude/` 쓰기를 포함한 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
 
 ### 훅이 막지 못하는 것
 - **출력 형식이 문서에 없는 도구의 큰 출력**은 막지 못한다. 에이전트 목록이 한 예다.
 - 셸 명령으로 lean 상태 파일을 직접 바꾸는 것은 거부하지 않는다. 리다이렉션·`rm`·`mv`·`chmod`가 그 예다. 이렇게 읽을 수 없게 된 상태 파일은 `unknown`이고, 강제는 경고만 내고 멈춘다.
 - 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 끄기 명령이나 파일 변경을 만드는 것은 거부하지 않는다.
 - 증거 보호는 Write·Edit·Bash만 보고, Bash는 명령에 적힌 경로로 판정한다. 실행 중에 만든 경로, `cd` 뒤 상대 이름으로 쓰기, 셸을 한 번 더 거치거나 스크립트 파일로 쓰기는 거부하지 않는다(「증거 보호」 참고).
-- `## context-guard`·`## lane-ledger`·`## project-off` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. `devenv.local`과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
+- `## context-guard`·`## lane-ledger`·`## project-off` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일(`~/.claude/devenv.local.md`, `$HOME/.claude/…`, 그 절대 경로, `~/.claude`에서 쓴 상대 이름)과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐). 프로젝트의 `.claude/devenv.local.md`는 보호 대상이 아니라 Bash로 어떤 낱말이든 쓸 수 있다. 명령 안에서 `~/.claude`로 `cd`한 뒤의 상대 이름은 잡지 못한다.
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
 - 인터프리터가 없으면 모든 훅이 비차단 오류로 끝나고 도구 호출은 진행한다. doctor 재생이 이를 찾는다.
 
@@ -831,6 +832,7 @@ flowchart TD
 - 키 이름은 영문 소문자로 시작하고 영문 소문자·숫자·`_`로 이루어지며 40자를 넘지 않는다. 다른 이름은 경고하고 건너뛴다. 엔진이 모르는 키는 경고하지 않는다.
 - 값은 프로젝트 toplevel 기준 상대 경로를 그대로 적는다. 값이 다른 키를 가리키지 않는다.
 - 잘못된 값은 아래 층 값을 유지하고 경고한다. 빈 값·`/`나 `~`로 시작하는 값·`..`이 든 값이 잘못된 값이다.
+- `improve_root`와 `artifacts_root`는 `.git`·`.claude`이거나 그 안의 폴더일 수 없다. git 자체 폴더와 Claude Code 폴더에는 작업 파일을 두지 않는다. 기본 모드는 경고하고 `--strict`는 exit 3으로 멈춘다. 프로젝트 자기 키는 이렇게 판정하지 않는다.
 - 프로젝트 층에 엔진 기본값과 같은 값을 적으면 아무것도 적지 않았을 때와 같은 경로가 나온다.
 - 옛 이름 `handoff-rules.local.md` 파일의 `## paths`는 적용되지 않는다.
 
@@ -846,7 +848,7 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 | `--key <key>` | 그 키의 절대 경로만 출력한다 |
 | `--relative` | 위 두 형식에서 절대 경로 대신 루트 상대 값을 출력한다 |
 | `--json` | 한 번에 전부 출력한다: `toplevel`·`git`·`main_worktree`·`linked_worktree`·`keys`(각각 `value`·`path`·`layer`)·`warnings`. `--key`·`--relative`와 함께 쓰지 않는다 |
-| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침이다. `--key`가 있으면 그 키만 판정하되, 파일 단위 문제와 겹침은 언제나 센다. git 밖은 허용하고 표시만 한다 |
+| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침, 둘 가운데 하나가 `.git`·`.claude`이거나 그 안인 경우다. `--key`가 있으면 그 키만 판정하되, 파일 단위 문제와 겹침은 언제나 센다. git 밖은 허용하고 표시만 한다 |
 | `--require <keys>` | 나열한 키를 사용자 층이나 프로젝트 층이 정해야 한다. 엔진 기본값이나 값 없음이면 exit 3이다 |
 | `--main-worktree` | 연결된 worktree에서 불러도 기준 폴더와 프로젝트 규칙 파일을 모두 main worktree의 것으로 쓴다. git 밖에서 `--strict`와 함께면 exit 3이다 |
 | `--home <dir>` | 사용자 층의 홈 폴더를 바꾼다. `HOME`을 바꿀 수 없는 호출자용이고, 시험은 `HOME`을 바꾼다. 환경 변수로는 층을 바꿀 수 없다 |
@@ -916,6 +918,24 @@ doctor 줄 두 개가 결과를 검사한다.
 | 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`lanes`가, 6은 면제 명령과 `lanes`가, 7은 면제 명령만 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음. stderr 1줄이 어느 경우인지 적는다 |
+
+### 훅에서 엔진 부르기
+고정 진입 스크립트를 부르는 프로젝트 훅과 게이트 도구는 다음 규약을 따른다.
+
+- PreToolUse 훅은 exit 2일 때만 도구 호출을 막는다. 1을 포함한 다른 코드는 호출을 진행시킨다. 그래서 게이트는 명령의 합격 코드가 아닌 모든 종료 코드를 차단으로 바꾼다.
+- 게이트 호출에서 4(엔진을 찾지 못함)는 언제나 차단이다. 엔진이 없다고 게이트가 열리면 안 된다.
+- `--gate`가 이 일을 대신한다. `<python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]`는 exit 0을 그대로 두고, 그 밖의 종료 코드는 stderr 1줄 `devenv_engine: --gate: <command> exited N; refused`를 낸 뒤 2로 바꾼다. 엔진 자신의 stderr 줄이 먼저 나오므로 사유가 모델에 닿는다.
+
+| 명령 | 합격 코드 | 게이트가 나머지를 다루는 방법 |
+|---|---|---|
+| `paths` | 0 | 차단 |
+| `exempt-check` | 0 | 차단: 면제 없음(1), 설정·파일 오류(3·5), 전사(6·7) |
+| `exempt-record` | 0 | 차단: 아무것도 쓰지 않았다 |
+| `agent-def` | 0 | 차단. 1(정의 없음)을 자기 규칙으로 먼저 판정하려면 `--gate` 없이 부른다 |
+| 모든 명령, 엔진 없음 | - | exit 4: 차단 |
+
+- Stop 훅은 엔진이 없다고 막지 않는다. 막으면 모든 턴 종료가 막힌다. 통과시키고 사유를 사용자에게 보인다. 예: `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. 여기서는 `--gate`를 쓰지 않는다.
+- `--gate`는 상태를 두지 않고 다른 일은 하지 않는다. 다른 합격 코드가 필요한 훅(`agent-def`의 1)은 `--gate` 없이 부르고 종료 코드를 직접 접는다.
 
 ### 에이전트 정의 조회
 스폰 게이트는 서브에이전트 타입에 정의가 있는지와 정의가 고정한 model·effort를 알아야 한다. 게이트는 설치 기록을 직접 읽지 않고 엔진에 프로세스당 한 번 묻는다.

@@ -10,12 +10,28 @@ same value that every run writes to the run log as `version`.
 - `## lane-ledger` holds values the engine reads (`declared-minutes`, `declared-renewals`, `busy-minutes`,
   `stale-minutes`, `max-running`, `shared-files`, `footer`, `label-<column>`, `off`). The project layer only makes
   them stricter; `off: true` is read from the user layer only.
+- `paths`: `improve_root` and `artifacts_root` that are `.git` or `.claude` or inside one warn, and stop `--strict`
+  with exit 3.
+  Commands that resolve paths in strict mode stop too: `exempt-record` and `exempt-check` exit 3 when
+  `improve_root` is there.
+- `/devenv:cycle`: a critic or verifier writes its verdict to a file only for the order's `Verdict file: <path>`
+  line, the same field the review agent definitions read.
+- The fixed entry script takes `--gate`: exit 0 stays 0 and every other exit becomes 2 (the only code a PreToolUse
+  hook blocks on) after one `refused` line. The README's "Calling the Engine from Hooks" sets the caller rules:
+  pass codes per command, exit 4 always a block in a gate, and a Stop hook that passes and shows a missing engine.
+- The settings guard of the user layer (`## context-guard`, `## lane-ledger` and `## project-off`) judges a Bash
+  command only when it names the user layer file (`~/.claude/…`, `$HOME/.claude/…`, its absolute path, or a
+  relative name from `~/.claude`); a project's own `.claude/devenv.local.md` can be written with any words.
+- The After Handoff, Before Handoff and Reviews gates do not judge a session with two or more transcript copies under
+  `~/.claude/projects/`: they print `WARNING: after-handoff messages not checked: more than one transcript for the
+  session` (and the reviews line), and `continue:` does not change. The exemption check counts copies the same way.
 - `rules/parallel-first-main-role.md`: one row of the remaining-work table is one dispatch; waiting rows go into the
   lane ledger with `lanes add` and the table is the `lanes table` output; a waiting row names its blocker with one of
   five kinds of evidence (the running lane, the files shared with it, the user question, the concurrency cap, or an
   outside reason stated in a sentence); the main session being busy is not a blocker. The rule names what the Stop
   hook enforces and what it does not check.
-- The review and adjudication tier definitions: when the order names a verdict or report file, the whole verdict
+- The review and adjudication tier definitions: when the order has a `Verdict file: <path>` line (only that
+  field; a path elsewhere in the order does not count), the whole verdict
   (line 1, line 2, the verdict line for the judge, every finding with its evidence, then every section the order
   asks for) goes into that file with Bash, and the return holds only those first lines and the path.
 - `/devenv:setup` installs what the engine relies on without a question (the three link commands,
@@ -83,7 +99,8 @@ same value that every run writes to the run log as `version`.
   names them with a write call). Paths are folded (`//`, `/./`), a Write or Edit is judged on the real path, `mv`
   counts at either end, and a `.claude/projects` folder under another home passes. Reading passes, and
   `exempt-record` passes. The doctor replay checks both. A `find` is judged by its -delete, -exec, -execdir,
-  -ok and -okdir actions; a judgement that fails refuses a call that names a guarded place.
+  -ok and -okdir actions; a judgement that fails refuses a call that names a guarded place (the user's
+  `~/.claude`, not a project's own `.claude/`).
   It also refuses writes through `bash -c` and `uv run`, `perl -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`,
   `ditto`, `touch`, `git -C`, removing or moving a folder above the guarded files, and changes to the baseline
   state and the placed agent definitions the Agent gate reads; inline scripts and heredocs are judged on their own

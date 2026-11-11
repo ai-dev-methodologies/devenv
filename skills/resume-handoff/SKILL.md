@@ -67,7 +67,8 @@ WARNING: N user message(s) after the last /handoff are not in the handoff file
 
 One indented line per message, at most 5, then `  … and N more`. When the transcript cannot be
 judged, a single `WARNING: after-handoff messages not checked: <reason>` takes that place and
-`continue:` does not change. A file without the `**Session:**` line, or with `none`, prints neither.
+`continue:` does not change. One reason is `more than one transcript for the session`: two or more copies of
+the session's transcript under `~/.claude/projects/`, so none is trusted. A file without the `**Session:**` line, or with `none`, prints neither.
 The indented lines are the user's own words as the script prints them (whitespace folded, secrets
 masked; the time is shown when known): the briefing shows them as they are.
 

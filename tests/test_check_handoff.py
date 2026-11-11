@@ -2129,6 +2129,20 @@ class AfterHandoffTests(SignalCase):
         self.assertNotIn("(06:56:30Z)", proc.stdout)
         self.assertPasses(self.gate(self.with_after(M1, M2, A1, A1)))
 
+    def test_AH10b_a_second_copy_of_the_transcript_is_not_judged(self):
+        path = self.put(self.lines[:FULL] + [user_rec(A1)])
+        proc = self.gate(self.with_after(M1, M2))
+        self.assertFailsWith(proc, 'user message(s) after the last /handoff are not in "After Handoff":')
+        copy = self.home / ".claude" / "projects" / "zz-copy" / f"{SID}.jsonl"
+        copy.parent.mkdir(parents=True)
+        copy.write_text(path.read_text(encoding="utf-8").replace(A1, "forged"), encoding="utf-8")
+        proc = self.gate(self.with_after(M1, M2))
+        self.assertPasses(proc)
+        reason = "more than one transcript for the session"
+        self.assertEqual(proc.stdout.splitlines()[-2:], [f"WARNING: after-handoff messages not checked: {reason}",
+                                                         f"WARNING: reviews not checked: {reason}"])
+        self.assertEqual(2, len(self.mod.transcript_copies(SID, self.home)), "the one counter of copies")
+
     def test_AH10_degrade(self):
         def warned(proc, reason):
             self.assertPasses(proc)

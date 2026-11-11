@@ -111,6 +111,36 @@ class DelegationTests(EntryCase):
                 self.assertTrue(proc.stderr.startswith("devenv_engine: "), proc.stderr)
 
 
+class GateModeTests(EntryCase):
+    """`--gate`: a PreToolUse hook blocks only on exit 2, so every exit but 0 becomes 2 with a reason line."""
+
+    def test_zero_passes_unchanged(self):
+        proc = self.run_entry("--gate", "paths", ".")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("rules_layer.py", json.loads(proc.stdout)["script"])
+
+    def test_every_other_exit_becomes_2_with_a_reason(self):
+        for code in (1, 3, 5, 6, 7):
+            with self.subTest(code=code):
+                proc = self.run_entry("--gate", "exempt-check", ".", "--exit", str(code))
+                self.assertEqual(2, proc.returncode)
+                self.assertIn("stub stderr", proc.stderr)
+                self.assertIn(f"devenv_engine: --gate: exempt-check exited {code}; refused", proc.stderr)
+
+    def test_engine_not_found_and_usage_are_refusals(self):
+        (self.home / ".claude" / "plugins" / "installed_plugins.json").unlink()
+        proc = self.run_entry("--gate", "paths", ".")
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("engine not found", proc.stderr)
+        self.assertIn("exited 4; refused", proc.stderr)
+        for args in (("--gate",), ("--gate", "nope")):
+            with self.subTest(args):
+                self.assertEqual(2, self.run_entry(*args).returncode)
+
+    def test_without_the_flag_codes_pass_through(self):
+        self.assertEqual(5, self.run_entry("exempt-check", ".", "--exit", "5").returncode)
+
+
 class NotFoundTests(EntryCase):
     def assert_not_found(self, reason):
         proc = self.run_entry("paths", ".")

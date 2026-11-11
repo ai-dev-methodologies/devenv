@@ -271,7 +271,7 @@ A decision the user gives after `/handoff` starts is not in the file body. Two g
 - The handoff file has a header line `**Session:** <id>` (the `session id:` line that `handoff_state.py` prints in Step 0, or `none`) and an optional last section `## After Handoff`. Each user message after `/handoff` starts, whether typed, queued, or a dialog answer, gets one line there: `- 「<user message verbatim>」 → decision: <what changed and how>`. `→ decision: unchanged` is also a line. The body is not rewritten, and this section wins where it differs from the body.
 - Writing gate: when `CLAUDE_CODE_SESSION_ID` is a UUID, `check_handoff.py` reads this session's transcript. It exits 1 with `after-handoff` when a user message after the last `/handoff` is not quoted in the section, and prints the missing messages verbatim (at most 5). It exits 1 with `contract-session` when `**Session:**` is missing or is not this session's id. To check an older file by hand from another session, run the checker with `env -u CLAUDE_CODE_SESSION_ID` in front.
 - Resume gate: when the file's `**Session:**` is a UUID, `handoff_state.py --resume` reads that transcript again. Messages that the section does not quote make `continue: no (unrecorded messages after handoff)`, even with `--c`, and print `WARNING: N user message(s) after the last /handoff are not in the handoff file`. The briefing starts with an `AFTER HANDOFF:` block.
-- Degrade: when the transcript is missing, unreadable, too large, or in an unknown format, or has no `/handoff` input, both gates print `WARNING: after-handoff messages not checked: <reason>`. Exit codes and `continue:` do not change.
+- Degrade: when the transcript is missing, unreadable, too large, or in an unknown format, has no `/handoff` input, or has a second copy under `~/.claude/projects/` (reason `more than one transcript for the session`), both gates print `WARNING: after-handoff messages not checked: <reason>`. Exit codes and `continue:` do not change.
 - With the session variable, `handoff_state.py` in its default mode prints two more lines, `session id: <uuid>` and `transcript: <path | none (not found)>`.
 - Accepted limit: the gates compare user messages only. A decision that was reached but never typed is not caught.
 
@@ -361,6 +361,7 @@ The seven tier agent definitions of the baseline set `omitClaudeMd: true`. A sub
 
 - Left out: the user's `~/.claude/CLAUDE.md`, the project's `CLAUDE.md` and `CLAUDE.local.md`, and the user's rules files without a path scope. Path-scoped rules files and managed policy files still load.
 - Given instead: the definition's own `## Worker rules` section, and the order. The order states every project fact the task needs: paths, decisions, formats and prohibitions.
+- The review and adjudication definitions write their whole verdict to a file only when the order has a line `Verdict file: <path>`. A path elsewhere in the order, such as where the main session will save the return, does not trigger it. With that line, the return holds only the first lines and the path; without it, the return carries the findings.
 - Rules every worker must follow anyway go in a `## worker-rules` section of `devenv.local.md`, in the user layer, the project layer, or both. The SubagentStart hook `scripts/hook_subagent_start.py` adds them before the subagent's first prompt, marked `User layer (takes precedence):` and `Project layer:`, after a line saying that the order and the agent definition come first and that a project-layer line cannot cancel a user-layer line or a rule of the definition. A section runs to the next `## ` heading, so a `# ` heading inside it goes along.
 - The project layer can be committed to a repository and edited by the model, so in a repository you do not trust it is a prompt injection path. To turn it off, write `project: off` in the user layer's `## worker-rules` section; the switch is read from the user layer only.
 - The joined rules may hold 4000 characters. Over that, nothing is added (a cut rule would be half a rule), the hook prints one stderr line, and the doctor line `worker-rules` warns.
@@ -449,14 +450,14 @@ The review round exemption check and the handoff checks rely on what the session
 - A Bash command that only reads but names the folder with a write command (`rm` of a `.jsonl` there, for example) is refused even when it would fail.
 - A cleanup you asked for is refused too, for example `rm -rf ~/.claude/projects/<slug>`. Run such a command yourself in a terminal.
 - A subagent may read the lane ledger (`lanes table`, `lanes check`) but not change it: a Bash call that carries `agent_id` and runs `lanes add`, `defer`, `done`, `drop` or `baseline` (through the entry script or `lane_ledger.py`) is refused. `agent_id` is the only sign of a subagent call; the session id variable is the parent's.
-- When the guard cannot judge a call (a defect in its own code), it refuses the call if the command or path names a guarded place (`.claude`, `review-exemptions`, `devenv-baseline`), with the reason "could not be judged". Any other call goes on with one stderr line, so a defect never stops unrelated work.
+- When the guard cannot judge a call (a defect in its own code), it refuses the call if the command or path names a guarded place (the user's `~/.claude` as `~/.claude`, `$HOME/.claude` or its absolute path, `review-exemptions`, `devenv-baseline`), with the reason "could not be judged". Any other call, writes to a project's own `.claude/` folder included, goes on with one stderr line, so a defect never stops unrelated work.
 
 ### What the Hooks Do Not Stop
 - **Large output of tools whose output format is not documented** is not stopped. An agent listing is one example.
 - A shell command that changes the lean state file directly is not refused: a redirection, deleting (`rm`), moving (`mv`), or changing permissions (`chmod`). A state file made unreadable this way is `unknown`, and enforcement stops with a warning.
 - A run through one more shell or interpreter that builds the off command or the file change at run time is not refused.
 - The evidence guard sees Write, Edit and Bash only, and judges a Bash command by the paths it names: a path built at run time, a write to a relative name after `cd`, and a run through one more shell or a script file are not refused (see "Evidence Guard").
-- The `## context-guard`, `## lane-ledger` and `## project-off` sections are guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names `devenv.local` with such a word is refused even when it only reads (accepted false positive).
+- The `## context-guard`, `## lane-ledger` and `## project-off` sections are guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names the user layer file (`~/.claude/devenv.local.md`, `$HOME/.claude/…`, its absolute path, or a relative name from `~/.claude`) with such a word is refused even when it only reads (accepted false positive). The project's own `.claude/devenv.local.md` is not guarded, so Bash can write it with any words. A relative name after a `cd` into `~/.claude` within the command is not caught.
 - The length of the main session's own reports is a convention in the lean skill, not a hook.
 - When the interpreter is missing, every hook ends in a non-blocking error and the tool call goes ahead. The doctor replay finds this.
 
@@ -742,6 +743,7 @@ A `## paths` section names where a project keeps the files of its improvement wo
 - A project adds its own keys in its layer, for files only it decides on. For example, `ledger: .improve/state/ledger.tsv` and `backlog: docs/backlog.tsv`. These names are an example only: the engine does not know them and gives them no default.
 - A key name is lower-case letters, digits and `_`, starting with a letter, at most 40 characters. Another name is skipped with a warning. A key the engine does not know is not warned about.
 - Each value is a path relative to the project toplevel, written in full: a value never refers to another key. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
+- `improve_root` and `artifacts_root` may not be `.git` or `.claude` or a folder inside them: git's own folder and the Claude Code folder hold no work files. The default mode warns; `--strict` stops with exit 3. A project's own keys are not judged this way.
 - Writing the engine default values in the project layer resolves to the same paths as writing nothing.
 - A file with the older name `handoff-rules.local.md` does not apply `## paths`.
 
@@ -757,7 +759,7 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 | `--key <key>` | Prints that key's absolute path only |
 | `--relative` | Prints the root-relative values instead of absolute paths, in either form above |
 | `--json` | Prints everything in one call: `toplevel`, `git`, `main_worktree`, `linked_worktree`, `keys` (each `value`, `path`, `layer`) and `warnings`. Not with `--key` or `--relative` |
-| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, and `improve_root` and `artifacts_root` overlapping. With `--key`, only that key is judged, but the file-level problems and the overlap always count. Outside git is allowed and shown |
+| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, `improve_root` and `artifacts_root` overlapping, and either of them being `.git` or `.claude` or inside one. With `--key`, only that key is judged, but the file-level problems and the overlap always count. Outside git is allowed and shown |
 | `--require <keys>` | Each listed key must be set by the user layer or the project layer; an engine default or no value stops with exit 3 |
 | `--main-worktree` | Uses the main worktree for both the base folder and the project rules file, also from a linked worktree. With `--strict` outside git, exit 3 |
 | `--home <dir>` | Replaces the home folder of the user layer, for a caller that cannot change `HOME`. Tests change `HOME`. No environment variable changes the layers |
@@ -822,6 +824,24 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 | 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def` and `lanes`, 6 from the exemption commands and `lanes`, 7 from the exemption commands) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
+
+### Calling the Engine from Hooks
+A project hook or gate tool that calls the entry script follows these rules:
+
+- A PreToolUse hook blocks a tool call only on exit 2. Any other code, 1 included, lets the call go ahead. So a gate turns every exit but its command's pass code into a block.
+- Exit 4 (engine not found) is always a block in a gate: a missing engine must not open the gate.
+- `--gate` does this for you: `<python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]` keeps exit 0, and turns every other exit into 2 after one stderr line `devenv_engine: --gate: <command> exited N; refused`. The engine's own stderr line comes first, so the reason reaches the model.
+
+| Command | Pass code | What a gate does with the rest |
+|---|---|---|
+| `paths` | 0 | Block |
+| `exempt-check` | 0 | Block: no exemption (1), configuration or file error (3, 5), transcript (6, 7) |
+| `exempt-record` | 0 | Block: nothing was written |
+| `agent-def` | 0 | Block, or judge 1 (no definition) by its own rule first and call without `--gate` |
+| Any, engine not found | - | Exit 4: block |
+
+- A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.
+- `--gate` keeps no state and adds nothing else. A hook that needs another pass code (for `agent-def`, 1) calls without it and folds the codes itself.
 
 ### Agent Definition Lookup
 A spawn gate needs to know whether a subagent type has a definition and which model and effort it pins. It asks the engine once per process instead of reading the install record itself:

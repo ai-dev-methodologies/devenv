@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fixed entry to the devenv engine for project hooks and gate tools.
 
-  <python> ~/.claude/scripts/devenv_engine.py <command> [arguments...]
+  <python> ~/.claude/scripts/devenv_engine.py [--gate] <command> [arguments...]
 
 The baseline places this file at a fixed path, so a project hook line or a gate tool knows one path even in a
 session that has not loaded the plugin (project hooks get no ${CLAUDE_PLUGIN_ROOT}). It finds the installed
@@ -25,6 +25,12 @@ Exit codes: the engine script's own (paths 0 to 3; exempt-record and exempt-chec
   4  the engine was not found: no install record, an install record that cannot be read, no devenv entry,
      more than one devenv entry, or no engine script at the entry's installPath. One stderr line says which.
 Only HOME decides where it looks; there is no test argument and no environment variable for it.
+
+Calling it from a hook: a PreToolUse hook blocks a tool call only on exit 2, so a gate must turn every exit but
+its command's pass code into 2. `--gate` does that: exit 0 stays 0, and every other exit (the command's own codes,
+4 for engine not found, 2 for usage) becomes 2 after one stderr line `devenv_engine: --gate: <command> exited N;
+refused`. A Stop hook should not use `--gate`: blocking a turn end because the engine is missing would block every
+turn; it passes and shows the reason instead (see the README's "Calling the Engine from Hooks").
 """
 import json
 import subprocess
@@ -68,6 +74,17 @@ def install_path() -> Path:
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["--gate"]:
+        code = run(args[1:])
+        if code != 0:
+            name = args[1] if len(args) > 1 else "(none)"
+            print(f"devenv_engine: --gate: {name} exited {code}; refused", file=sys.stderr)
+            return EXIT_USAGE  # 2: the only code a PreToolUse hook blocks on
+        return 0
+    return run(args)
+
+
+def run(args) -> int:
     if not args or args[0] not in COMMANDS:
         print(f"devenv_engine: usage: devenv_engine.py <{'|'.join(COMMANDS)}> [arguments...]", file=sys.stderr)
         return EXIT_USAGE

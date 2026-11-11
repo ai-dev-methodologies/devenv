@@ -24,13 +24,14 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
 
 - Context stop hook settings guard (lean mode on or off, main thread and subagents): a Write or Edit of the
   user layer devenv.local.md that would create, change or remove its `## context-guard` section is denied
-  (the section is compared before and after; other sections pass), and so is a Bash command whose normalized
-  text names `devenv.local` and holds a word of that section (`context-guard`, `block`, `warn`, `off`,
-  `window`, `max-blocks`). The user edits that section by hand; the hook never sees an editor. Not caught
+  (the section is compared before and after; other sections pass), and so is a Bash command that names the user
+  layer file (`~/.claude/devenv.local…`, `$HOME/.claude/…`, its absolute path, or a relative name the session's
+  folder turns into it) and holds a word of that section (`context-guard`, `block`, `warn`, `off`, `window`,
+  `max-blocks`). A project's own `.claude/devenv.local.md` is not guarded. The user edits that section by hand; the hook never sees an editor. Not caught
   (accepted limit, like the lean-off guard): a shell that replaces the file without those words (`cp`, `mv`),
   names built at run time, and tools other than Write, Edit and Bash. Recorded with counter `guard` 2.
   The `## lane-ledger` section (the lane check's `off` and its minutes) is guarded the same way: a Write or Edit
-  that changes it is denied, and so is a Bash command naming `devenv.local` with a word of that section
+  that changes it is denied, and so is a Bash command that names the user layer file with a word of that section
   (`lane-ledger`, `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`,
   `shared-files`, `footer`). Counter `guard` 2.
   The `## project-off` section (repositories where the Agent gate or the lane check is off) is guarded the same way;
@@ -58,8 +59,9 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
     that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
     command names no such path, so it passes.
-  A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (`.claude`,
-  `review-exemptions`, `devenv-baseline`, the --root folder) and lets any other call go on with one stderr line.
+  A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
+  `~/.claude` as `~/`, `$HOME/` or its absolute path, `review-exemptions`, `devenv-baseline`, the --root folder)
+  and lets any other call, a project's own `.claude/` included, go on with one stderr line.
   Not caught (accepted limit): paths built at run time, a shell that changes folder first and then writes to a
   relative name, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
   `guard` 3 (transcript) and 4 (exemption file).
@@ -276,13 +278,39 @@ def file_text(path):
         return ""
 
 
-def settings_hit(tool, tool_input, root):
-    """The user-only section (`context-guard` or `lane-ledger`) the call would create, change or remove in the
-    user layer, else None. A Bash command is judged on its words: a lane-ledger word names that section."""
+def names_user_layer(text, root, cwd):
+    """True when a command (lower case, commas as spaces, quotes, `$` and braces dropped) names the user layer file: `~/.claude/devenv.local…`, `$HOME/.claude/…`
+    (normalized to `home/.claude/…`), its absolute path, or a relative name that the working folder turns into it.
+    A project's own `.claude/devenv.local.md` (relative from a project, or another absolute path) does not count.
+    A relative name after a `cd` inside the command is read from the session's folder (accepted limit)."""
+    user = str(user_layer(root)).lower()
+    users = {user, os.path.realpath(user_layer(root)).lower()}
+    for token in re.split(r"[\s()\[\],;=+<>|&]+", text):
+        if "devenv.local" not in token:
+            continue
+        token = collapse(token).rstrip("/")
+        if token.startswith(("~/.claude/", "home/.claude/")) or any(token.startswith(u) for u in users):
+            return True
+        if token.startswith("/") or token.startswith("~"):
+            continue  # another absolute path or another home spelling: not the user layer
+        if not isinstance(cwd, str) or not cwd:
+            return True  # a relative name with no known working folder: judged as the user layer
+        joined = os.path.normpath(os.path.join(cwd, token)).lower()
+        if joined in users or os.path.realpath(joined).lower() in users:
+            return True
+    return False
+
+
+def settings_hit(tool, tool_input, root, cwd=None):
+    """The user-only section (`context-guard`, `lane-ledger` or `project-off`) the call would create, change or
+    remove in the user layer, else None. A Bash command counts only when it names the user layer file
+    (names_user_layer); its words pick the section: a project-off word, then a lane-ledger word, then a
+    context-guard word."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
-        if "devenv.local" not in text:
+        spaced = re.sub(r"[\"'`${}\\]", "", command.replace("\\\n", "").lower().replace(",", " "))
+        if not names_user_layer(spaced, root, cwd):
             return None
         if OFF_WORDS.search(text):
             return OFF_SECTION
@@ -523,15 +551,19 @@ JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session 
                     "file, the baseline state, an agent definition or the lane ledger) and could not be judged, so it "
                     "is refused. "
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
-GUARDED_NEEDLES = (".claude", "review-exemptions", "devenv-baseline")
+# The user's ~/.claude spelled as a command may spell it, and the names of the guarded files that live elsewhere.
+GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline")
 
 
 def guarded_text(tool, tool_input, root=None):
-    """True when the call's command or path names something the evidence guard watches: a refusal on a failed
-    judgement is kept to these, so a plain command elsewhere is never stopped by a defect of the guard."""
+    """True when the call's command or path names something the evidence guard watches: the user's ~/.claude
+    (`~/`, `$HOME/`, its absolute path), the review exemption file or the baseline state. A refusal on a failed
+    judgement is kept to these, so a project's own `.claude/` folder and plain commands elsewhere are never stopped
+    by a defect of the guard."""
     text = tool_input.get("command") if tool == "Bash" else tool_input.get("file_path")
     text = text.lower() if isinstance(text, str) else ""
-    return any(n in text for n in GUARDED_NEEDLES + (str(claude_dir(root)).lower(),))
+    claude = claude_dir(root)
+    return any(n in text for n in GUARDED_NEEDLES + (str(claude).lower(), os.path.realpath(claude).lower()))
 
 
 GATE_FILES_REASON = ("[devenv] Denied: the Agent gate reads the baseline state and the agent definitions the "
@@ -731,7 +763,7 @@ def decide(data, root):
     if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
-    section = settings_hit(tool, tool_input, root) if tool != "Read" else None
+    section = settings_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else None
     if section is not None:
         plain, bash = SECTION_REASONS[section]
         return deny(bash if tool == "Bash" else plain), {"guard": 2, "unknown": 0}, None

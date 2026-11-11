@@ -682,6 +682,22 @@ def find_transcript(session_id: str) -> "Path | None":
     return best
 
 
+def transcript_copies(session_id: str, home: "Path | None" = None) -> "list[Path]":
+    """Every ~/.claude/projects/<folder>/<id>.jsonl of a session id, sorted. One session has one transcript: two or
+    more mean a copy was placed, so the checks that rest on the transcript do not judge (the handoff gates here,
+    and review_exempt.py, which uses this function too). `home` replaces the home folder."""
+    if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
+        return []
+    try:
+        base = (home or Path.home()) / ".claude" / "projects"
+        return sorted(p for p in base.glob(f"*/{session_id}.jsonl") if p.is_file())
+    except (OSError, RuntimeError, KeyError):  # no home
+        return []
+
+
+COPIES_REASON = "more than one transcript for the session"
+
+
 def content_text(content) -> str:
     """A message content as text: the string itself, or its text blocks joined; anything else is no text."""
     if isinstance(content, str):
@@ -1065,6 +1081,8 @@ def handoff_gates(session_id: str, lines: "list[str]") -> dict:
              "before_unrelated": None, "reviews_found": None, "reviews_recorded": None, "baseline_ts": None,
              "review_note": None}
     try:
+        if len(transcript_copies(session_id)) > 1:
+            return dict(empty, msg_reason=COPIES_REASON, review_reason=COPIES_REASON)
         got = read_session(find_transcript(session_id))
         out = dict(empty, msg_reason=got["msg_reason"], review_reason=got["review_reason"], baseline_ts=got["baseline_ts"],
                    review_note=got["review_note"])
