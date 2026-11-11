@@ -29,10 +29,13 @@ without one, `--quote` holds any answer, for rows moved from older records. The 
 one row: a record that is already another row's evidence is not used again. With `record`, nothing is written
 unless the quote is found; with `check`, the row's session is read and the match must be the row's evidence.
 `--require-key-in-question` (it reads the transcript by itself) narrows that to an answer in a question dialog
-whose question text holds the key as a whole word (`t-1` is not found in `t-12`) and `round <N>`: in the
-transcript the answer record carries toolUseResult.answers as {question text: answer}.
+whose question text holds the key as a whole word (`t-1` is not found in `t-12`, `pre.t-1` or `t-1.2`: a key
+character next to it makes another key) and `round <N>`: in the transcript the answer record carries
+toolUseResult.answers as {question text: answer}. A row written without a transcript check is never backed by a
+check with one. One record backs one row within one exemption file only (each repository has its own file).
 `--home` replaces the home folder for the user rules layer only; it is refused together with a transcript check,
-so a transcript is only ever read from the real home.
+and a transcript check refuses to run (exit 7) when HOME is not the account's own home (the account database),
+so a transcript is only ever read from the account's home.
 
 Exit codes (one `review_exempt: <reason>` line on stderr for every code but 0):
   0  record: written · check: exactly one row exempts this round (and its quote was found when asked)
@@ -53,6 +56,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -66,7 +70,8 @@ ROUND_RE = re.compile(r"[1-9][0-9]{0,5}")
 UTC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 ACCEPT_LABEL = "Run round {round} once"
 EVIDENCE_RE = re.compile(r"-|[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
-KEY_EDGE = r"A-Za-z0-9_\-"  # a key must not touch a letter, digit, `_` or `-`; punctuation after it is a boundary
+KEY_EDGE = r"A-Za-z0-9_\-"  # characters that continue a key
+KEY_PUNCT = r"._:/@+"  # key characters that also end a sentence: after the key only when no key character follows
 QUOTE_MAX = 1000
 OK, NO_ROW, USAGE, CONFIG, FILE_ERROR, NOT_FOUND, UNREADABLE = 0, 1, 2, 3, 5, 6, 7
 
@@ -174,7 +179,8 @@ def accept_label(rnd: str) -> str:
 
 def names_key(question: str, key: str) -> bool:
     """True when the key stands in the question as a whole word: no key character right before or after it."""
-    return re.search(rf"(?<![{KEY_EDGE}]){re.escape(key)}(?![{KEY_EDGE}])", question) is not None
+    after = rf"(?![{KEY_EDGE}]|[{KEY_PUNCT}]+[{KEY_EDGE}])"
+    return re.search(rf"(?<![{KEY_EDGE}{KEY_PUNCT}]){re.escape(key)}{after}", question) is not None
 
 
 def names_round(question: str, rnd: str) -> bool:
@@ -320,6 +326,8 @@ def check(args, path: Path, home: Path | None) -> str:
         strict = args.require_key_in_question
         matches = transcript_matches(row[2], row[3], args.key if strict else None, args.round)
         others = {r[5] for r in every if r is not row and r[5] != "-"}
+        if row[5] == "-":
+            raise Stop(NOT_FOUND, "the row was written without a transcript check, so no transcript answer backs it")
         if row[5] != "-":
             if row[5] in others:
                 raise not_found(args.key, args.round, row[3], strict, used=True)
@@ -331,11 +339,27 @@ def check(args, path: Path, home: Path | None) -> str:
     return f"exempt: {args.key} round {args.round} (session {row[3]}, {row[4]})"
 
 
-def main(argv: list[str] | None = None) -> int:
+def account_home() -> Path | None:
+    """The home folder of the account running this process, from the account database (not the HOME variable)."""
+    try:
+        import pwd
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError):
+        return None
+
+
+def main(argv: list[str] | None = None, account_home: Path | None = None) -> int:
+    """`account_home` is for tests run in process; the command line has no way to set it."""
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         args = parse(list(sys.argv[1:] if argv is None else argv))
+        if args.verify_transcript or args.require_key_in_question:
+            real = account_home if account_home is not None else globals()["account_home"]()
+            if real is None or Path.home().resolve() != Path(real).resolve():
+                raise Stop(UNREADABLE, "could not check the transcript: HOME is not this account's home folder; a "
+                                       "transcript is read from the account's own home only")
         home = Path(args.home).expanduser() if args.home else None
         path = ledger_path(Path(args.dir).expanduser(), home)
         print((record if args.command == "record" else check)(args, path, home))

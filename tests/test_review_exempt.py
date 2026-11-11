@@ -3,8 +3,13 @@
 Every run uses a temporary git project and a temporary HOME (user rules layer, session transcripts); nothing here
 reads the real home folder. `--home` is refused together with a transcript check, so the tests set HOME.
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
+import types
+from unittest import mock
 import subprocess
 import sys
 import tempfile
@@ -37,9 +42,21 @@ class ExemptCase(unittest.TestCase):
         self.ledger = self.repo / LEDGER
 
     def run_tool(self, *args, cwd=None):
-        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        """In process, with HOME set to the temporary home and the account home given to main() the same: the CLI
+        has no argument for it (a transcript check reads the account's own home only)."""
+        spec = importlib.util.spec_from_file_location("review_exempt_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main([str(a) for a in args], account_home=self.home)
+        return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+    def run_cli(self, *args, home=None):
+        env = dict(os.environ, HOME=str(home or self.home), USERPROFILE=str(home or self.home))
         return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              encoding="utf-8", env=env, cwd=str(cwd or self.tmp), timeout=60)
+                              encoding="utf-8", env=env, cwd=str(self.tmp), timeout=60)
 
     def record(self, key="k1-review", rnd="4", quote=QUOTE, session=SESSION, *extra, where=None):
         return self.run_tool("record", str(where or self.repo), "--key", key, "--round", rnd, "--quote", quote,
@@ -388,6 +405,38 @@ class KeyInQuestionTests(ExemptCase):
         self.assertIn("2 transcripts", proc.stderr)
         self.assertEqual(UNREADABLE, self.check("T-12", "4", "--require-key-in-question").returncode)
         self.assertEqual(1, len(self.rows()))
+
+    def test_a_home_other_than_the_account_home_closes_the_check(self):
+        self.transcript(self.dialog(self.question(), self.YES))
+        proc = self.run_cli("record", str(self.repo), "--key", "T-12", "--round", "4", "--quote", self.YES,
+                            "--session", SESSION, "--require-key-in-question")
+        self.assertEqual(UNREADABLE, proc.returncode, proc.stderr)
+        self.assertIn("account", proc.stderr)
+        self.assertFalse(self.ledger.exists())
+        proc = self.run_cli("record", str(self.repo), "--key", "T-12", "--round", "4", "--quote", QUOTE,
+                            "--session", SESSION)
+        self.assertEqual(OK, proc.returncode, "without a transcript check HOME only picks the user layer")
+
+    def test_rows_written_without_a_check_are_never_backed(self):
+        self.transcript(self.dialog("Targets T-1 and T-2: Run round 4 once more?", self.YES, "u-one"))
+        for key in ("T-1", "T-2"):
+            self.assertEqual(OK, self.record(key, "4", self.YES, SESSION).returncode)
+            proc = self.check(key, "4", "--require-key-in-question")
+            self.assertEqual(NOT_FOUND, proc.returncode)
+            self.assertIn("without a transcript check", proc.stderr)
+
+    def test_key_characters_next_to_the_key_make_another_key(self):
+        for question, key, code in (("Review target T-1.2: Run round 4 once more?", "T-1", NOT_FOUND),
+                                    ("Review target T-1/x: Run round 4 once more?", "T-1", NOT_FOUND),
+                                    ("Review target pre.T-1: Run round 4 once more?", "T-1", NOT_FOUND),
+                                    ("Review target T-1@b: Run round 4 once more?", "T-1", NOT_FOUND),
+                                    ("Review target T-1.2: Run round 4 once more?", "T-1.2", OK),
+                                    ("Is T-1. Run round 4 once more?", "T-1", OK),
+                                    ("Target (T-1), run round 4 once more?", "T-1", OK)):
+            with self.subTest(question=question, key=key):
+                self.ledger.unlink(missing_ok=True)
+                self.transcript(self.dialog(question, self.YES))
+                self.assertEqual(code, self.strict(key, "4", self.YES).returncode)
 
     def test_the_flag_reads_the_transcript_by_itself(self):
         proc = self.strict("T-12", "4", LABEL4)

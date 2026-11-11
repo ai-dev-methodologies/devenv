@@ -67,6 +67,8 @@ same value that every run writes to the run log as `version`.
   check `--quote` must be exactly that label and the answer must equal it whole, a row keeps the matched record's
   uuid as its evidence, one record backs one row, and `--home` is refused together with a transcript check. Two or
   more copies of the session's transcript under `~/.claude/projects/` close the check (exit 7).
+  A transcript check runs only when HOME is the account's own home, rows written without one are never backed
+  by one, and a key character next to the key in the question makes another key.
 - The seven tier agent definitions of the baseline set `omitClaudeMd: true`, so those subagents load no CLAUDE.md
   and no user rules files, and carry a `## Worker rules` section with the rules their role needs. The routing
   and main-session-scope rules say that an order states every project fact the task needs.
