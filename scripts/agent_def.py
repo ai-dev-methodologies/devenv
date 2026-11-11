@@ -59,6 +59,10 @@ class Broken(Exception):
     pass
 
 
+class NoFrontmatter(Broken):
+    """A file with no frontmatter at all: documentation in an agents folder, not a definition."""
+
+
 class RecordError(Exception):
     pass
 
@@ -79,6 +83,9 @@ def scalar(value: str):
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
+    value = re.sub(r"(^|\s+)#.*$", "", value)  # a YAML comment after an unquoted value
+    if value.startswith("#"):
+        return ""
     if value.startswith("[") and value.endswith("]"):
         return [scalar(v) for v in value[1:-1].split(",") if v.strip()]
     return value
@@ -92,7 +99,7 @@ def frontmatter(path: Path) -> dict:
     except (OSError, UnicodeDecodeError) as exc:
         raise Broken(f"unreadable ({type(exc).__name__})")
     if not lines or lines[0].strip() != "---":
-        raise Broken("frontmatter does not start with ---")
+        raise NoFrontmatter("frontmatter does not start with ---")
     end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
     if end is None:
         raise Broken("frontmatter has no closing ---")
@@ -130,7 +137,8 @@ class Definition:
 
 
 def scan_folder(folder: Path, source: str) -> list:
-    """Definitions in one agents folder (recursive, sorted), matched by frontmatter `name`; a file that cannot be
+    """Definitions in one agents folder (recursive, sorted), matched by frontmatter `name`. A file with no
+    frontmatter or no `name` is documentation and skipped, as Claude Code skips it; a file whose frontmatter cannot be
     read is kept under its file stem with the problem."""
     found = []
     if not folder.is_dir():
@@ -140,12 +148,14 @@ def scan_folder(folder: Path, source: str) -> list:
             continue
         try:
             fields = frontmatter(path)
+        except NoFrontmatter:
+            continue
         except Broken as exc:
             found.append(Definition(path.stem, source, path, problem=str(exc)))
             continue
         name = fields.get("name")
-        found.append(Definition(name if isinstance(name, str) and name else path.stem, source, path, fields,
-                                None if isinstance(name, str) and name else "frontmatter has no name"))
+        if isinstance(name, str) and name:
+            found.append(Definition(name, source, path, fields))
     return found
 
 
@@ -221,6 +231,8 @@ def plugin_definitions(plugin: str, root: Path) -> list:
         try:
             fields = frontmatter(path)
             problem = None
+        except NoFrontmatter:  # a plugin agent is named by its file: loaded with nothing pinned (UNVERIFIED)
+            fields, problem = {}, None
         except Broken as exc:
             fields, problem = None, str(exc)
         name = fields.get("name") if fields else None

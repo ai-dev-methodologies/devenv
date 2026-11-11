@@ -687,7 +687,7 @@ A spawn gate needs to know whether a subagent type has a definition and which mo
 <python> ~/.claude/scripts/devenv_engine.py agent-def --all [--cwd <dir>]
 ```
 
-- It looks where Claude Code does, highest first: every `.claude/agents/` from `--cwd` up to the git toplevel (the closest first), then `~/.claude/agents/`. Both are scanned with subfolders, and a definition is matched by its frontmatter `name`.
+- It looks where Claude Code does, highest first: every `.claude/agents/` from `--cwd` up to the git toplevel (the closest first), then `~/.claude/agents/`. Both are scanned with subfolders, and a definition is matched by its frontmatter `name`. A file there with no frontmatter or no `name` is documentation and skipped, as Claude Code skips it. A YAML comment after a value (`model: opus # pinned`) is not part of it.
 - A type `<plugin>:<name>` is looked up in that plugin's install path from `~/.claude/plugins/installed_plugins.json`: its `agents/` folder (a subfolder adds `:<folder>` to the name), or the `agents` list of its `plugin.json`, which replaces that folder. A plain name never matches a plugin agent.
 - One JSON line per type, in the order asked. `--all` prints every definition it can see, with `"active": false` for one that a closer definition of the same name hides. Example:
 

@@ -47,7 +47,8 @@ same value that every run writes to the run log as `version`.
   the definition file a subagent type resolves to (project `.claude/agents/` folders from the working folder up to
   the git toplevel, then `~/.claude/agents/`, then a `<plugin>:<name>` in the plugin's install path), with its
   model, effort, tools and omitClaudeMd and the definitions it hides, as one JSON line per type. Exit 0 found,
-  1 not found, 2 usage, 3 unreadable frontmatter, 5 install record unreadable or ambiguous.
+  1 not found, 2 usage, 3 unreadable frontmatter, 5 install record unreadable or ambiguous. A project or user file
+  with no frontmatter or no `name` is skipped as documentation, and a YAML comment after a value is dropped.
 - Review round exemptions: `scripts/review_exempt.py record` keeps the user's approval of one review round past
   `review-rounds` as one row (key, round, the answer as a JSON string, session id, UTC time) in
   `<improve_root>/state/review-exemptions.tsv`, read through `paths` in strict mode from the main worktree.

@@ -138,7 +138,7 @@ class NotFoundTests(Case):
         self.assertIn("no agent nothing in plugin kit", out["reason"])
 
     def test_broken_frontmatter_is_a_configuration_error(self):
-        for text in ("name: worker\n", "---\nname: worker\n", "---\nname: worker\nthis is not yaml\n---\n",
+        for text in ("---\nname: worker\n", "---\nname: worker\nthis is not yaml\n---\n",
                      "---\nname: worker\nname: again\n---\n"):
             with self.subTest(text):
                 path = self.user_agent("worker.md", text)
@@ -165,6 +165,26 @@ class NotFoundTests(Case):
         self.record({"kit@a": [{"scope": "user", "installPath": str(self.plugin)}],
                      "kit@b": [{"scope": "user", "installPath": str(self.tmp / "other")}]})
         self.one("kit:rescue", code=RECORD)
+
+
+class DocumentationFileTests(Case):
+    def test_files_without_a_name_are_documentation_and_skipped(self):
+        user = self.user_agent("rv.md", definition("rv", "opus"))
+        self.project_agent("rv.md", "---\ndescription: notes\n---\n")
+        self.project_agent("README.md", "# agents\nNo frontmatter here.\n")
+        out = self.one("rv")
+        self.assertEqual(("user", str(user)), (out["source"], out["path"]), "a name-less file shadows nothing")
+        self.user_agent("README.md", "# my agents\n")
+        self.user_agent("worker.md", "name: worker\n")
+        self.assertEqual("builtin-unknown", self.one("worker", code=NONE)["source"], "no frontmatter, no definition")
+        proc, lines = self.run_tool("--all")
+        self.assertEqual(FOUND, proc.returncode, proc.stderr)
+        self.assertEqual(["rv"], [x["type"] for x in lines])
+
+    def test_inline_comments_are_not_part_of_a_value(self):
+        self.user_agent("c.md", "---\nname: c # the name\nmodel: opus # pinned\neffort: \"high # quoted\"\n---\n")
+        out = self.one("c")
+        self.assertEqual(("opus", "high # quoted"), (out["model"], out["effort"]))
 
 
 class ManyTests(Case):
