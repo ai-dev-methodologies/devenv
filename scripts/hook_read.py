@@ -47,8 +47,9 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
     that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
     command names no such path, so it passes.
-  A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (`.claude`,
-  `review-exemptions`, `devenv-baseline`, the --root folder) and lets any other call go on with one stderr line.
+  A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
+  `~/.claude` as `~/`, `$HOME/` or its absolute path, `review-exemptions`, `devenv-baseline`, the --root folder)
+  and lets any other call, a project's own `.claude/` included, go on with one stderr line.
   Not caught (accepted limit): paths built at run time, a shell that changes folder first and then writes to a
   relative name, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
   `guard` 3 (transcript) and 4 (exemption file).
@@ -504,15 +505,19 @@ def ledger_files(path, root):
 JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session transcript, the review exemption "
                     "file, the baseline state or an agent definition) and could not be judged, so it is refused. "
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
-GUARDED_NEEDLES = (".claude", "review-exemptions", "devenv-baseline")
+# The user's ~/.claude spelled as a command may spell it, and the names of the guarded files that live elsewhere.
+GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline")
 
 
 def guarded_text(tool, tool_input, root=None):
-    """True when the call's command or path names something the evidence guard watches: a refusal on a failed
-    judgement is kept to these, so a plain command elsewhere is never stopped by a defect of the guard."""
+    """True when the call's command or path names something the evidence guard watches: the user's ~/.claude
+    (`~/`, `$HOME/`, its absolute path), the review exemption file or the baseline state. A refusal on a failed
+    judgement is kept to these, so a project's own `.claude/` folder and plain commands elsewhere are never stopped
+    by a defect of the guard."""
     text = tool_input.get("command") if tool == "Bash" else tool_input.get("file_path")
     text = text.lower() if isinstance(text, str) else ""
-    return any(n in text for n in GUARDED_NEEDLES + (str(claude_dir(root)).lower(),))
+    claude = claude_dir(root)
+    return any(n in text for n in GUARDED_NEEDLES + (str(claude).lower(), os.path.realpath(claude).lower()))
 
 
 GATE_FILES_REASON = ("[devenv] Denied: the Agent gate reads the baseline state and the agent definitions the "

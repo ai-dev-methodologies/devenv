@@ -752,5 +752,20 @@ class ProjectLayerWriteTests(HookReadCase):
         self.assertDenied(self.bash("cp .claude/devenv.local.md ~/.claude/devenv.local.md && echo block"))
 
 
+class FailedJudgementScopeTests(HookReadCase):
+    def test_a_failed_judgement_refuses_only_calls_naming_the_users_files(self):
+        hook = load("hook_read")
+        hook.writes_to = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
+        data = self.payload("bash", command="cp .claude/settings.local.json /tmp/w1/.claude/settings.local.json")
+        data["cwd"] = str(self.proj)
+        self.assertIsNone(hook.decide(data, str(self.root))[0], "the project's .claude folder is not guarded")
+        for cmd in ("rm ~/.claude/projects/x/a.jsonl", "cat $HOME/.claude/state/x", f"rm {self.root}/projects/a.jsonl",
+                    "cp x .improve/state/review-exemptions.tsv", "rm devenv-baseline.json"):
+            with self.subTest(cmd):
+                data = self.payload("bash", command=cmd)
+                out = hook.decide(data, str(self.root))[0]
+                self.assertEqual("deny", (out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

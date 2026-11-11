@@ -57,7 +57,8 @@ same value that every run writes to the run log as `version`.
   names them with a write call). Paths are folded (`//`, `/./`), a Write or Edit is judged on the real path, `mv`
   counts at either end, and a `.claude/projects` folder under another home passes. Reading passes, and
   `exempt-record` passes. The doctor replay checks both. A `find` is judged by its -delete, -exec, -execdir,
-  -ok and -okdir actions; a judgement that fails refuses a call that names a guarded place.
+  -ok and -okdir actions; a judgement that fails refuses a call that names a guarded place (the user's
+  `~/.claude`, not a project's own `.claude/`).
   It also refuses writes through `bash -c` and `uv run`, `perl -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`,
   `ditto`, `touch`, `git -C`, removing or moving a folder above the guarded files, and changes to the baseline
   state and the placed agent definitions the Agent gate reads; inline scripts and heredocs are judged on their own
