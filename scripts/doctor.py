@@ -33,7 +33,9 @@ Checks:
            user layer, for a bad value, and for a project value that would loosen the check, which is not
            applied), project-off (the repositories the user layer's `## project-off` lists with their devices;
            WARN when this repository is listed, for a dropped line, and for that section in a project file, where it
-           is not applied), worker-rules (the SubagentStart hook hook_subagent_start.py is
+           is not applied), dispatch-check (the `## dispatch-check` commands of both layers on one line, which the
+           Agent gate runs on a call with an `Order file:` line; WARN for a command that cannot be split or a rules
+           file that cannot be read), worker-rules (the SubagentStart hook hook_subagent_start.py is
            registered; WARN when the `## worker-rules` sections of both layers are over the 4000-character cap),
            priority (the `## priority` section that applies, its layer and classes; WARN for dropped lines or
            a section over 2000 characters), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
@@ -694,6 +696,35 @@ def check_project_off(ctx):
     return "PASS", shown
 
 
+def check_dispatch_check(ctx):
+    """The `## dispatch-check` commands the Agent gate runs on a call with an `Order file:` line, both layers on one
+    line; WARN for a command that cannot be split into a program and its arguments, or a layer file that cannot be
+    read."""
+    rl = sibling("rules_layer")
+    user, project, _ = rule_files(ctx)
+    try:
+        commands = sibling("hook_agent").dispatch_commands(rl, [("user", user), ("project", project)])
+    except Exception as exc:  # hook_agent.Skip: a rules file it cannot read
+        return "WARN", f"cannot read the commands: {exc}"
+    if not commands:
+        return "PASS", "no command: no order is checked"
+    problems, shown = [], []
+    for layer, _path, raw in commands:
+        shown.append(f"{layer}: `{raw}`")
+        try:
+            if not shlex.split(raw):
+                raise ValueError("empty")
+        except ValueError as exc:
+            problems.append(f"{layer}: `{raw}` cannot run ({exc}); every call with an Order file line is refused")
+    text = "; ".join(shown) + " (run on a call with one `Order file:` line"
+    if any(layer == "project" for layer, _, _ in commands):
+        text += "; a project layer command is in a file the model can change"
+    text += ")"
+    if problems:
+        return "WARN", "; ".join(problems) + f"; {text}"
+    return "PASS", text
+
+
 def check_work_paths(ctx):
     rl = sibling("rules_layer")
     top, values, warns = rl.resolve_paths(ctx.cwd, ctx.home)
@@ -804,6 +835,7 @@ STATIC = (("python-version", check_python), ("plugin-version", check_plugin_vers
           ("legacy-budget-hook", check_legacy_budget_hook), ("start-load", check_start_load),
           ("hook-errors", check_hook_errors), ("context-guard", check_context_guard),
           ("lane-ledger", check_lane_ledger), ("project-off", check_project_off),
+          ("dispatch-check", check_dispatch_check),
           ("baseline-drift", check_baseline_drift), ("worker-rules", check_worker_rules), ("priority", check_priority), ("work-paths", check_work_paths),
           ("project-hook-scripts", check_project_hook_scripts))
 

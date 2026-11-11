@@ -320,6 +320,29 @@ class ProjectOffCheckTests(DoctorCase):
         self.assertIn("not applied", r.evidence)
 
 
+class DispatchCheckLineTests(DoctorCase):
+    def test_no_command_passes(self):
+        r = self.static()["dispatch-check"]
+        self.assertEqual(("PASS", "no command: no order is checked"), (r.status, r.evidence))
+
+    def test_both_layers_show_on_one_line(self):
+        self.git_init(self.proj)
+        self.write(self.claude / "devenv.local.md", "## dispatch-check\ncommand: python3 user_check.py\n")
+        self.write(self.proj / ".claude" / "devenv.local.md", "## dispatch-check\ncommand: python3 proj_check.py\n")
+        r = self.static()["dispatch-check"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertEqual(1, len(r.evidence.splitlines()))
+        self.assertIn("user: `python3 user_check.py`", r.evidence)
+        self.assertIn("project: `python3 proj_check.py`", r.evidence)
+        self.assertIn("the model can change", r.evidence)
+
+    def test_a_command_that_cannot_be_split_warns(self):
+        self.write(self.claude / "devenv.local.md", "## dispatch-check\ncommand: 'unclosed\n")
+        r = self.static()["dispatch-check"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("cannot run", r.evidence)
+
+
 class RulesIgnoredTests(DoctorCase):
     def test_not_git_skips(self):
         self.write(self.proj / ".claude" / "devenv.local.md", "# p\n")
@@ -712,7 +735,7 @@ class ReplayTests(DoctorCase):
 
     def test_agent_replay_fails_when_names_or_order_checks_are_let_through(self):
         mutate(self.plugin / "scripts" / "hook_agent.py",
-               '        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"))\n',
+               '        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"), forced)\n',
                "        problem = None\n")
         r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
         self.assertIn("deny other name tokens", r.evidence)

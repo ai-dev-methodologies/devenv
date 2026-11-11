@@ -467,7 +467,9 @@ A call whose prompt has one line `Verdict file: <path>` (the field the review ag
 - On a call whose prompt has one line `Order file: <absolute path>` (a `- ` marker and backticks allowed), the gate runs each command split like a shell line (no shell runs it), with the order path as its last argument, in the project toplevel, without stdin. All of them must end within 300 seconds of the hook's start. The hook is registered with a 360-second `timeout`, because Claude Code lets a call through when a PreToolUse hook itself times out; the gate refuses before that.
 - Any exit other than 0 refuses the call, and so do a command that cannot start or does not finish in time, two `Order file:` lines, and a path that is not absolute or not a file. The reason quotes the first 3 output lines.
 - A prompt without the line runs no check: the engine owns no order format, so the project's check decides what an order is, and the order line is what asks for it.
-- Limit: a command in the project layer file changes with that file, which the model can edit like any file in the repository; a check written there can be replaced by one that passes everything, or removed. The user layer's `## dispatch-check` is not yet guarded the way `## project-off` is. A check that must hold belongs in the user layer once that guard exists.
+- Limit: a command in the project layer file changes with that file, which the model can edit like any file in the repository; a check written there can be replaced by one that passes everything, or removed. A command in the user layer cannot be dropped by the project layer, because both layers' commands run. The user layer's `## dispatch-check` is not yet guarded against tool calls the way `## project-off` is. A check that must hold belongs in the user layer once that guard exists.
+- Limit: a call without the `Order file:` line runs no check, whatever its prompt holds.
+- The doctor line `dispatch-check` shows the commands of both layers on one line, and warns for one that cannot be split into a program and its arguments.
 
 ### Evidence Guard
 The review round exemption check and the handoff checks rely on what the session transcript says the user wrote. `hook_read.py` therefore refuses a change to that evidence, whether lean mode is on or off, in the main session and in subagents.
@@ -1042,7 +1044,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | Lines | What a PASS proves | What it does not prove |
 |---|---|---|
-| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`, `priority`, `work-paths`, `project-hook-scripts`) | The files and values on this machine, as the doctor read them | Anything about a running session |
+| Static (`python-version`, `plugin-version`, `hook-scripts`, `skill-description`, `lean-state`, `dev-state`, `rules-*`, `paths`, `settings-names`, `legacy-*`, `start-load`, `hook-errors`, `context-guard`, `baseline-drift`, `worker-rules`, `priority`, `work-paths`, `project-hook-scripts`, `dispatch-check`) | The files and values on this machine, as the doctor read them | Anything about a running session |
 | `replay-*` | The registered command line, the interpreter, and the script deny, replace, or pass the test inputs as they should, in a temporary folder | That Claude Code calls the hook |
 | `live-*` | Claude Code really fired that hook in this version, as recorded while developer mode was on | That a Bash replacement had the right shape (only the harness debug file records a wrong shape) |
 

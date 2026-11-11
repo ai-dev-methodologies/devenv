@@ -507,7 +507,9 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 프롬프트에 `Order file: <절대 경로>` 줄이 1개 있으면(앞의 `- `와 경로를 감싼 백틱은 허용) 게이트가 명령마다 셸 줄처럼 나눠(셸은 쓰지 않는다) 발주문 경로를 마지막 인자로 붙여 실행한다. 작업 폴더는 프로젝트 toplevel이고, 표준 입력은 없다. 모든 명령은 훅이 시작한 뒤 300초 안에 끝나야 한다. 이 훅은 `timeout` 360초로 등록한다. PreToolUse 훅 자체가 시간 초과로 끝나면 Claude Code가 호출을 진행시키므로, 게이트가 그보다 먼저 거부한다.
 - 0이 아닌 종료 코드는 호출을 거부한다. 시작하지 못한 명령, 제한 시간 안에 끝나지 않은 명령, `Order file:` 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로도 거부한다. 사유에는 출력 앞 3줄을 싣는다.
 - 그 줄이 없는 프롬프트는 검사하지 않는다. 엔진은 발주문 형식을 갖지 않는다. 무엇이 발주문인지는 프로젝트의 검사가 정하고, 검사를 요청하는 것은 발주문 줄이다.
-- 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 `## dispatch-check`도 아직 `## project-off`처럼 보호되지 않는다. 반드시 지켜야 하는 검사는 그 보호가 생긴 뒤 사용자 층에 둔다.
+- 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 명령은 두 층의 명령을 모두 실행하므로 프로젝트 층이 뺄 수 없다. 다만 사용자 층의 `## dispatch-check`도 아직 `## project-off`처럼 도구 호출로부터 보호되지 않는다. 반드시 지켜야 하는 검사는 그 보호가 생긴 뒤 사용자 층에 둔다.
+- 한계: `Order file:` 줄이 없는 호출에는 프롬프트에 무엇이 있든 검사가 돌지 않는다.
+- doctor의 `dispatch-check` 줄은 두 층의 명령을 한 줄에 보이고, 프로그램과 인자로 나눌 수 없는 명령이 있으면 경고한다.
 
 ### 증거 보호
 검토 회차 면제 판정과 핸드오프 검사는 사용자가 쓴 말이 세션 전사에 있는지에 기댄다. 그래서 `hook_read.py`는 이 증거를 바꾸는 호출을 거부한다. lean 모드와 관계없고, 메인 세션과 서브에이전트 모두에 적용한다.
@@ -1174,7 +1176,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 
 | 줄 | PASS가 증명하는 것 | 증명하지 않는 것 |
 |---|---|---|
-| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`·`worker-rules`·`priority`·`work-paths`·`project-hook-scripts`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
+| 정적 줄(`python-version`·`plugin-version`·`hook-scripts`·`skill-description`·`lean-state`·`dev-state`·`rules-*`·`paths`·`settings-names`·`legacy-*`·`start-load`·`hook-errors`·`context-guard`·`baseline-drift`·`worker-rules`·`priority`·`work-paths`·`project-hook-scripts`·`dispatch-check`) | doctor가 읽은 이 머신의 파일과 값 | 실행 중인 세션에 관한 것 |
 | `replay-*` | 등록된 명령 줄, 인터프리터, 스크립트가 임시 폴더에서 시험 입력을 맞게 거부·교체·통과시킨다 | Claude Code가 그 훅을 부른다는 것 |
 | `live-*` | 개발자 모드가 켜진 동안 이 버전에서 Claude Code가 그 훅을 실제로 발화했다 | Bash 교체의 형식이 맞았다는 것(틀린 형식은 하네스 디버그 파일에만 남는다) |
 
