@@ -26,7 +26,9 @@ two or more copies close the check with exit 7): a typed message, a queued messa
 whole answer (runs of whitespace count as one space). With a transcript check `--quote` must be that label
 exactly (else exit 2), so a decline can never back a row and the engine never reads the meaning of an answer;
 without one, `--quote` holds any answer, for rows moved from older records. The model's own text and meta records do not count. One record backs
-one row: a record that is already another row's evidence is not used again. With `record`, nothing is written
+one row: a record that is already another row's evidence is not used again. A record is the pair of its session
+and its evidence (`line3` of one session is not `line3` of another), and `record` picks it again under the file
+lock, so two records at once take two answers when there are two. With `record`, nothing is written
 unless the quote is found; with `check`, the row's session is read and the match must be the row's evidence.
 `--require-key-in-question` (it reads the transcript by itself) narrows that to an answer in a question dialog
 whose question text holds the key as a whole word (`t-1` is not found in `t-12`, `pre.t-1` or `t-1.2`: a key
@@ -271,18 +273,20 @@ def record(args, path: Path, home: Path | None) -> str:
         if any(r[0] == args.key and r[1] == args.round for r in rows):
             raise Stop(NO_ROW, f"a row for {args.key} round {args.round} already exists in {path}")
 
-    def used(rows):
-        return {r[5] for r in rows if r[5] != "-"}
+    def free(rows, matches):
+        """The matches no row uses yet. An answer is the pair (session, evidence): a `line<N>` of one session is not
+        the same answer as the `line<N>` of another."""
+        used = {(r[3], r[5]) for r in rows if r[5] != "-"}
+        return [m for m in matches if (args.session, m) not in used]
 
     rows = read_rows(path)
     duplicate(rows)
-    evidence, strict = "-", args.require_key_in_question
-    if args.verify_transcript or strict:  # judged before the file is touched: a refusal writes nothing
+    evidence, strict, matches = "-", args.require_key_in_question, []
+    checked = args.verify_transcript or strict
+    if checked:  # judged before the file is touched: a refusal writes nothing
         matches = transcript_matches(args.quote, args.session, args.key if strict else None, args.round)
-        free = [m for m in matches if m not in used(rows)]
-        if not free:
+        if not free(rows, matches):
             raise not_found(args.key, args.round, args.session, strict, used=bool(matches))
-        evidence = free[0]
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+", encoding="utf-8", newline="\n") as fh:
         try:
@@ -292,17 +296,17 @@ def record(args, path: Path, home: Path | None) -> str:
             pass
         rows = read_rows(path)
         duplicate(rows)
-        if evidence in used(rows):
-            raise not_found(args.key, args.round, args.session, strict, used=True)
+        if checked:  # picked again under the lock: another record may have taken the first match meanwhile
+            left = free(rows, matches)
+            if not left:
+                raise not_found(args.key, args.round, args.session, strict, used=True)
+            evidence = left[0]
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         quote = json.dumps(args.quote, ensure_ascii=False)
+        fh.seek(0)
+        current = fh.read()  # text, not a byte offset: a last line that ends in a wide character stays whole
+        lead = HEADER if not current else ("" if current.endswith("\n") else "\n")
         fh.seek(0, 2)
-        size = fh.tell()
-        lead = HEADER if not size else ""
-        if size:
-            fh.seek(size - 1)
-            lead = "" if fh.read(1) == "\n" else "\n"  # a file that lost its final line break keeps its last row
-            fh.seek(0, 2)
         fh.write(lead + "\t".join((args.key, args.round, quote, args.session, stamp, evidence)) + "\n")
     return f"recorded: {args.key} round {args.round} in {path}"
 
@@ -322,16 +326,16 @@ def check(args, path: Path, home: Path | None) -> str:
                                   f"transcript answer can back it")
         strict = args.require_key_in_question
         matches = transcript_matches(row[2], row[3], args.key if strict else None, args.round)
-        others = {r[5] for r in every if r is not row and r[5] != "-"}
+        others = {(r[3], r[5]) for r in every if r is not row and r[5] != "-"}
         if row[5] == "-":
             raise Stop(NOT_FOUND, "the row was written without a transcript check, so no transcript answer backs it")
         if row[5] != "-":
-            if row[5] in others:
+            if (row[3], row[5]) in others:
                 raise not_found(args.key, args.round, row[3], strict, used=True)
             if row[5] not in matches:
                 raise Stop(NOT_FOUND, f"the answer this row names ({row[5]}) is not a matching answer in session "
                                       f"{row[3]}")
-        elif not [m for m in matches if m not in others]:
+        elif not [m for m in matches if (row[3], m) not in others]:
             raise not_found(args.key, args.round, row[3], strict, used=bool(matches))
     return f"exempt: {args.key} round {args.round} (session {row[3]}, {row[4]})"
 

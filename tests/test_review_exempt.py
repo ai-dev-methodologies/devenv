@@ -442,5 +442,76 @@ class KeyInQuestionTests(ExemptCase):
         proc = self.strict("T-12", "4", LABEL4)
         self.assertEqual(UNREADABLE, proc.returncode)
 
+
+SESSION2 = "00000000-0000-4000-8000-0000000000e6"
+
+
+class EvidenceIdentityTests(ExemptCase):
+    """One answer backs one row: an answer is a (session, evidence) pair, the pick happens under the lock, and the
+    ledger's last line break is read as bytes (cases from a cross review)."""
+
+    def dialog(self, question, answer, uuid=None):
+        rec = {"type": "user", "sourceToolAssistantUUID": "a1",
+               "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                                        "content": "answered"}]},
+               "toolUseResult": {"questions": [{"question": question, "header": "Rounds", "multiSelect": False,
+                                                "options": [{"label": answer, "description": ""}]}],
+                                 "answers": {question: answer}, "annotations": {}}}
+        if uuid:
+            rec["uuid"] = uuid
+        return rec
+
+    def write_transcript(self, session, *records):
+        folder = self.home / ".claude" / "projects" / f"-p-{session[-2:]}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{session}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    def question(self, key):
+        return f"Review target {key} has used its 3 review rounds. Run round 4 once more?"
+
+    def test_line_evidence_of_two_sessions_is_two_answers(self):
+        self.write_transcript(SESSION, self.dialog(self.question("T-1"), LABEL4))
+        self.write_transcript(SESSION2, self.dialog(self.question("T-2"), LABEL4))
+        self.assertEqual(OK, self.record("T-1", "4", LABEL4, SESSION, "--require-key-in-question").returncode)
+        proc = self.record("T-2", "4", LABEL4, SESSION2, "--require-key-in-question")
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(["line1", "line1"], [r.split("\t")[5] for r in self.rows()])
+        for key in ("T-1", "T-2"):
+            self.assertEqual(OK, self.check(key, "4", "--require-key-in-question").returncode)
+
+    def test_the_answer_is_picked_under_the_lock(self):
+        """A record that read the ledger before another one wrote picks a still unused answer instead of failing."""
+        spec = importlib.util.spec_from_file_location("review_exempt_race", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        real = module.read_rows
+        calls = []
+
+        def stale_first(path):
+            calls.append(path)
+            return [] if len(calls) == 1 else real(path)
+
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.write_text(module.HEADER + "\t".join(("T-1", "4", json.dumps(LABEL4), SESSION,
+                                                           "2026-11-11T00:00:00Z", "u1")) + "\n", encoding="utf-8")
+        module.read_rows = stale_first
+        module.transcript_matches = lambda *a, **k: ["u1", "u2"]
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = module.main(["record", str(self.repo), "--key", "T-2", "--round", "4", "--quote", LABEL4,
+                                "--session", SESSION, "--require-key-in-question"], account_home=self.home)
+        self.assertEqual(OK, code, err.getvalue())
+        self.assertEqual("u2", self.rows()[-1].split("\t")[5])
+
+    def test_a_last_line_without_a_line_break_ending_in_a_wide_character(self):
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.write_bytes("# \ud55c".encode("utf-8"))
+        proc = self.record()
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        text = self.ledger.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# \ud55c\nk1-review\t4\t"), text)
+
+
 if __name__ == "__main__":
     unittest.main()

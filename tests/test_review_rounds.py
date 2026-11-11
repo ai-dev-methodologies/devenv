@@ -141,6 +141,13 @@ class RecordTests(RoundsCase):
         self.assertEqual(FILE_ERROR, proc.returncode)
         self.assertIn("line", proc.stderr)
 
+    def test_a_last_line_without_a_line_break_ending_in_a_wide_character(self):
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.write_bytes("# \ud55c".encode("utf-8"))
+        proc = self.record(verdict(1))
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertTrue(self.ledger.read_text(encoding="utf-8").startswith("# \ud55c\nplan-review\t1\t"))
+
     def test_outside_git_is_a_configuration_error(self):
         plain = self.tmp / "plain"
         plain.mkdir()

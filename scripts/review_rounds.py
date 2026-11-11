@@ -217,13 +217,10 @@ def record(args, state: Path) -> str:
         copy = f"{ARCHIVE_NAME}/{quote(key, safe='')}-r{rnd}.md"
         keep_copy(state / copy, data)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fh.seek(0)
+        current = fh.read()  # text, not a byte offset: a last line that ends in a wide character stays whole
+        lead = HEADER if not current else ("" if current.endswith("\n") else "\n")
         fh.seek(0, 2)
-        size = fh.tell()
-        lead = HEADER if not size else ""
-        if size:
-            fh.seek(size - 1)
-            lead = "" if fh.read(1) == "\n" else "\n"  # a file that lost its final line break keeps its last row
-            fh.seek(0, 2)
         fh.write(lead + "\t".join((key, str(rnd), str(h), str(m), str(l), digest, stamp, copy)) + "\n")
     return f"recorded: {key} round {rnd}: H {h} · M {m} · L {l} in {ledger}\n" + next_step(h, rnd, cap)
 
