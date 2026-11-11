@@ -491,7 +491,7 @@ off: false
 - `warn` and `block` are percentages: `block` from 50 to 97, `warn` below `block`. `max-blocks` is 1 to 5, `window` 100000 to 2000000 tokens.
 - A bad value keeps its default with a warning, and `/devenv:doctor` shows WARN on the `context-guard` line. `warn` not below `block` puts both back to 70 and 94.
 - The section is read from the user layer only. A project file sits in the repository the model edits every day, so a value there could switch the stop off. A project file's `## context-guard` section is not applied, and the doctor warns about it.
-- Only you edit this section: a Write or Edit that would create, change or remove it, and a Bash command that names `devenv.local` with a word of it (`context-guard`, `block`, `warn`, `off`, `window`, `max-blocks`), are refused with lean mode on or off, in subagents too. Edit it by hand; other sections of the file stay editable.
+- Only you edit this section: a Write or Edit that would create, change or remove it, and a Bash command that names the user layer file (`~/.claude/devenv.local.md`) with a word of it (`context-guard`, `block`, `warn`, `off`, `window`, `max-blocks`), are refused with lean mode on or off, in subagents too. Edit it by hand; other sections of the file stay editable.
 - `off: true` turns the hook off, and the doctor shows it as WARN.
 - The design follows the Stop hook of oh-my-claudecode (its context-guard script). No code was copied.
 
@@ -597,7 +597,7 @@ off: false
 
 - A project value that would loosen the check, `off` in a project file, and an unknown key warn and are not applied. The project file sits in the repository the model edits every day.
 - `/devenv:doctor` shows the values in effect on the `lane-ledger` line and warns for `off: true`.
-- Only you edit the user layer's section: a Write or Edit that changes it, and a Bash command that names `devenv.local` with one of its keys, are refused, in subagents too.
+- Only you edit the user layer's section: a Write or Edit that changes it, and a Bash command that names the user layer file (`~/.claude/devenv.local.md`) with one of its keys, are refused, in subagents too. A project's own `.claude/devenv.local.md` stays writable.
 - `## context-guard` `off: true` does not turn the lane check off.
 
 ### What the Lane Check Does Not Catch
@@ -634,7 +634,7 @@ A project with its own lane tool and its own Stop hook moves like this:
 - A path that is not absolute (relative, `~`, `..`), a line without a device, and a line naming another device warn and are dropped whole.
 - Nothing else can be turned off here. The evidence guard (transcripts, the exemption file, the baseline state, the lane ledger folder) and the guarded sections of the user layer stay on.
 - User layer only: a project file sits in the repository the model edits every day, so a list there could switch the gate off. A project file's `## project-off` gets the outside-override-points warning and is not applied.
-- Only you edit it. A Write or Edit that changes it, and a Bash command that names `devenv.local` with `project-off`, `agent-gate` or `lane-check`, are refused, in subagents too.
+- Only you edit it. A Write or Edit that changes it, and a Bash command that names the user layer file (`~/.claude/devenv.local.md`) with `project-off`, `agent-gate` or `lane-check`, are refused, in subagents too.
 - It never switches off silently. The session start shows `[devenv] project-off: <devices> off for this repository` to you and to the session, and `/devenv:doctor` lists the repositories on the `project-off` line, with WARN when the current repository is listed.
 - To move a repository onto the engine's gate and lane check, remove its line and, in the same step, the repository's own hook.
 
@@ -838,6 +838,7 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `exempt-check` | 0 | Block: no exemption (1), configuration or file error (3, 5), transcript (6, 7) |
 | `exempt-record` | 0 | Block: nothing was written |
 | `agent-def` | 0 | Block, or judge 1 (no definition) by its own rule first and call without `--gate` |
+| `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6) |
 | Any, engine not found | - | Exit 4: block |
 
 - A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.

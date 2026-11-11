@@ -883,5 +883,34 @@ class FailedJudgementScopeTests(HookReadCase):
                 self.assertEqual("deny", (out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), cmd)
 
 
+class NarrowedLaneGuardTests(HookReadCase):
+    """The lane-ledger and project-off guards take the same narrowed scope as the context-guard one: a Bash command
+    counts only when it names the user layer file, and a failed judgement refuses only the user's ~/.claude."""
+
+    def test_the_project_file_stays_writable_with_lane_words(self):
+        for cmd in ("printf '## lane-ledger\\noff: true\\n' >> .claude/devenv.local.md",
+                    "echo 'declared-minutes: 30' >> .claude/devenv.local.md",
+                    f"echo '## project-off' >> {self.proj}/.claude/devenv.local.md",
+                    "echo '/r: agent-gate, lane-check' > .claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        for cmd in ("echo 'declared-minutes: 240' >> ~/.claude/devenv.local.md",
+                    f"echo '/r: lane-check' >> {self.root}/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_a_failed_judgement_refuses_the_users_lane_ledger_but_not_a_project_folder(self):
+        hook = load("hook_read")
+        hook.writes_to = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
+        for cmd in ("rm ~/.claude/state/lanes/x.jsonl", f"rm -rf {self.root}/state/lanes",
+                    "echo x > $HOME/.claude/state/lanes/started/s"):
+            with self.subTest(cmd):
+                out = hook.decide(self.bash(cmd), str(self.root))[0]
+                self.assertEqual("deny", (out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), cmd)
+        data = self.bash("rm -rf .claude/state/lanes")
+        data["cwd"] = str(self.proj)
+        self.assertIsNone(hook.decide(data, str(self.root))[0], "a project's own .claude/state/lanes is not guarded")
+
+
 if __name__ == "__main__":
     unittest.main()

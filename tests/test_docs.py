@@ -1636,6 +1636,12 @@ class LaneLedgerDocTests(unittest.TestCase):
                        "waiting rows go into the\n  lane ledger with `lanes add`"):
             self.assertIn(needle, pending)
         self.assertNotIn("No hook or checker enforces these yet", pending)
+    def test_the_gate_table_has_the_lanes_row(self):
+        self.assertIn("| `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), "
+                      "no blocker holds or `check` found a problem (6) |", read(README))
+        self.assertIn("| `lanes` | 0 | 차단: 장부를 쓰지 못함(1), 사용법(2), 세션 id 없음(3), 행이나 레인 없음(5), "
+                      "맞는 차단 사유 없음이나 `check`가 찾은 문제(6) |", read(README_KO))
+
 
 
 class ProjectOffDocTests(unittest.TestCase):
@@ -1661,6 +1667,19 @@ class ProjectOffDocTests(unittest.TestCase):
         self.assertIn("never from this file", mod.SAMPLE)
         self.assertIn("`project-off`", mod.SAMPLE)
         self.assertIn("`## project-off`", read(ROOT / "skills" / "setup" / "SKILL.md"))
+
+
+class GuardedSectionDocTests(unittest.TestCase):
+    """The three guarded sections of the user layer are described with one rule: a Bash command counts only when it
+    names the user layer file, never `devenv.local` in general (a project's own file stays writable)."""
+
+    def test_no_sentence_says_devenv_local_in_general(self):
+        for path, stale in ((README, "names `devenv.local` with"), (README_KO, "`devenv.local`과")):
+            text = read(path)
+            self.assertNotIn(stale, text, path.name)
+        en, ko = read(README), read(README_KO)
+        self.assertEqual(3, en.count("a Bash command that names the user layer file"), "context-guard, lane-ledger, project-off")
+        self.assertEqual(3, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
 
 
 if __name__ == "__main__":

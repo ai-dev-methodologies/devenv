@@ -47,22 +47,22 @@ Checks:
   replay   One line per registered hook. The command line from hooks/hooks.json runs as registered, with
            only `${user_config.python}` (the --python value, the interpreter the hooks get),
            `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a temporary folder) filled in, plus the
-           isolation arguments `--root <temporary folder>` (and `--log` for SessionStart). Violating inputs
-           must be denied or replaced, clean and lean-off inputs must pass, SubagentStop must pass
-           `stop_hook_active: true`, and the Bash replacement object is checked key by key here. The Stop
-           (replay-context), UserPromptSubmit (replay-prompt) and SubagentStart (replay-subagent-start)
-           replays must exit 0 with no output on a low-usage transcript, with lean off, and for a type that is
-           not a baseline tier or a tier with no worker-rules. The Stop replay also writes a lane ledger under
-           --root: a waiting row whose blocker holds passes, a row without a holding blocker and a table end line
-           without the ledger hash block, and the blocking row passes once `## project-off` in a temporary home
-           (`--home`) lists the repository with lane-check. The Agent gate replay also checks that a list naming
-           another repository still denies and one naming this repository passes. The PreToolUse replay (replay-read) also checks,
-           with lean off, that a Write of a session transcript under --root and of the review exemption file is
-           denied and that an exempt-record command passes; and that a Write of the lane ledger and a removal of
-           its folder are denied, the lanes command passes, and a lanes change from a subagent is denied. The Agent gate replay (replay-agent) turns the
-           gate on under --root with a made-up type that pins opus and xhigh: a call without effort and a cheaper
-           call are denied, the pinned call and a fork pass. A replay line proves the script, the interpreter
-           and the registered command line only.
+           isolation arguments `--root <temporary folder>` (and `--log` for SessionStart, `--home <temporary
+           folder>` for the Stop replay's lane cases). Violating inputs must be denied or replaced, clean and
+           lean-off inputs must pass, SubagentStop must pass `stop_hook_active: true`, and the Bash replacement
+           object is checked key by key here. The Stop (replay-context), UserPromptSubmit (replay-prompt) and
+           SubagentStart (replay-subagent-start) replays must exit 0 with no output on a low-usage transcript, with
+           lean off, and for a type that is not a baseline tier or a tier with no worker-rules. The Stop replay
+           also writes a lane ledger under --root: a waiting row whose blocker holds passes, a row without a
+           holding blocker and a table end line without the ledger hash block, and the blocking row passes once
+           `## project-off` in the temporary home lists the repository with lane-check. The PreToolUse replay
+           (replay-read) also checks, with lean off, that a Write of a session transcript under --root, of the
+           review exemption file and of the lane ledger, and a removal of the ledger folder, are denied, that the
+           exempt-record and lanes commands pass, and that a lanes change from a subagent is denied. The Agent gate
+           replay (replay-agent) turns the gate on under --root with a made-up type that pins opus and xhigh: a
+           call without effort and a cheaper call are denied, the pinned call and a fork pass, a `## project-off`
+           list under --root naming another repository still denies, and one naming this repository passes. A
+           replay line proves the script, the interpreter and the registered command line only.
   live     One line per hook: a firing of the current version in the developer mode record
            (events.jsonl), else `SKIP (no live firing recorded)`.
 

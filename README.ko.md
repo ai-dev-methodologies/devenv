@@ -550,7 +550,7 @@ off: false
 - `warn`이 `block`보다 작지 않으면 둘 다 70과 94로 돌아간다.
 - 이 절은 사용자 층에서만 읽는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있다. 거기 적은 값이 정지를 끌 수 있다.
 - 프로젝트 파일의 `## context-guard` 절은 적용하지 않는다. doctor가 이를 경고한다.
-- 이 절은 사용자만 고친다. 이 절을 만들거나 바꾸거나 지우는 Write·Edit와, `devenv.local`과 그 낱말(`context-guard`·`block`·`warn`·`off`·`window`·`max-blocks`)을 함께 적은 Bash 명령은 거부한다. lean 모드가 켜져 있든 꺼져 있든, 서브에이전트에서도 같다. 이 절은 직접 편집하고, 파일의 다른 절은 그대로 고칠 수 있다.
+- 이 절은 사용자만 고친다. 이 절을 만들거나 바꾸거나 지우는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 그 낱말(`context-guard`·`block`·`warn`·`off`·`window`·`max-blocks`)을 함께 적은 Bash 명령은 거부한다. lean 모드가 켜져 있든 꺼져 있든, 서브에이전트에서도 같다. 이 절은 직접 편집하고, 파일의 다른 절은 그대로 고칠 수 있다.
 - `off: true`는 훅을 끈다. doctor는 이를 WARN으로 보여 준다.
 - 설계는 oh-my-claudecode의 Stop 훅(context-guard 스크립트)을 참고했다. 코드는 가져오지 않았다.
 
@@ -681,7 +681,7 @@ off: false
   - 프로젝트 파일의 `off`
   - 모르는 키
 - `/devenv:doctor`의 `lane-ledger` 줄이 적용 중인 값을 보이고, `off: true`를 경고한다.
-- 사용자 층의 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, `devenv.local`과 이 절의 키를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다.
+- 사용자 층의 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 이 절의 키를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다. 프로젝트의 `.claude/devenv.local.md`는 그대로 쓸 수 있다.
 - `## context-guard`의 `off: true`는 레인 검사를 끄지 않는다.
 
 ### 레인 검사가 잡지 못하는 것
@@ -722,7 +722,7 @@ off: false
   - 목록 밖 장치를 적은 줄
 - 이 절로 끌 수 있는 것은 두 장치뿐이다. 증거 보호(전사, 면제 파일, 설치 상태, 레인 장부 폴더)와 사용자 층의 보호 절은 그대로 켜져 있다.
 - 사용자 층에서만 읽는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있어서, 거기 적은 목록이 게이트를 끌 수 있기 때문이다. 프로젝트 파일의 `## project-off`는 허용 밖 절 경고를 받고 적용하지 않는다.
-- 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, `devenv.local`과 `project-off`·`agent-gate`·`lane-check` 가운데 하나를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다.
+- 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `project-off`·`agent-gate`·`lane-check` 가운데 하나를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다.
 - 조용히 꺼지지 않는다. 세션 시작 때 `[devenv] project-off: <devices> off for this repository`를 사용자와 세션에 보인다. `/devenv:doctor`의 `project-off` 줄이 목록을 보이고, 현재 저장소가 목록에 있으면 WARN이다.
 - 저장소를 엔진의 게이트와 레인 검사로 옮길 때는 그 줄을 지우고, 같은 단계에서 저장소 자체의 훅도 지운다.
 
@@ -932,6 +932,7 @@ doctor 줄 두 개가 결과를 검사한다.
 | `exempt-check` | 0 | 차단: 면제 없음(1), 설정·파일 오류(3·5), 전사(6·7) |
 | `exempt-record` | 0 | 차단: 아무것도 쓰지 않았다 |
 | `agent-def` | 0 | 차단. 1(정의 없음)을 자기 규칙으로 먼저 판정하려면 `--gate` 없이 부른다 |
+| `lanes` | 0 | 차단: 장부를 쓰지 못함(1), 사용법(2), 세션 id 없음(3), 행이나 레인 없음(5), 맞는 차단 사유 없음이나 `check`가 찾은 문제(6) |
 | 모든 명령, 엔진 없음 | - | exit 4: 차단 |
 
 - Stop 훅은 엔진이 없다고 막지 않는다. 막으면 모든 턴 종료가 막힌다. 통과시키고 사유를 사용자에게 보인다. 예: `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. 여기서는 `--gate`를 쓰지 않는다.

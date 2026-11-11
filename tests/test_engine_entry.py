@@ -127,6 +127,14 @@ class GateModeTests(EntryCase):
                 self.assertIn("stub stderr", proc.stderr)
                 self.assertIn(f"devenv_engine: --gate: exempt-check exited {code}; refused", proc.stderr)
 
+    def test_lanes_exits_but_0_become_2(self):
+        for code in (1, 2, 3, 5, 6):
+            with self.subTest(lanes=code):
+                proc = self.run_entry("--gate", "lanes", "check", "--exit", str(code))
+                self.assertEqual(2, proc.returncode)
+                self.assertIn(f"devenv_engine: --gate: lanes exited {code}; refused", proc.stderr)
+        self.assertEqual(0, self.run_entry("--gate", "lanes", "check").returncode)
+
     def test_engine_not_found_and_usage_are_refusals(self):
         (self.home / ".claude" / "plugins" / "installed_plugins.json").unlink()
         proc = self.run_entry("--gate", "paths", ".")
