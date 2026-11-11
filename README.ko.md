@@ -763,7 +763,7 @@ doctor 줄 두 개가 결과를 검사한다.
 - Claude Code와 같은 순서로 찾는다. `--cwd`에서 git toplevel까지의 `.claude/agents/`(가까운 것 먼저), 그다음 `~/.claude/agents/`다.
   - 두 곳 모두 하위 폴더까지 훑는다. 정의는 frontmatter의 `name`으로 맞춘다.
   - frontmatter나 `name`이 없는 파일은 문서로 보고 건너뛴다. Claude Code도 건너뛴다.
-  - 값 뒤의 YAML 주석(`model: opus # pinned`)은 값에 넣지 않는다.
+  - 값 뒤의 YAML 주석(`model: opus # pinned`·`model: "opus" # pinned`)은 값에 넣지 않는다.
 - `<plugin>:<name>` 타입은 `~/.claude/plugins/installed_plugins.json`에서 그 플러그인의 설치 경로를 찾아 본다.
   - 기본은 `agents/` 폴더다. 하위 폴더는 이름에 `:<folder>`를 더한다.
   - `plugin.json`의 `agents` 목록이 있으면 그 폴더 대신 목록을 쓴다.

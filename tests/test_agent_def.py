@@ -202,6 +202,9 @@ class DocumentationFileTests(Case):
         self.user_agent("c.md", "---\nname: c # the name\nmodel: opus # pinned\neffort: \"high # quoted\"\n---\n")
         out = self.one("c")
         self.assertEqual(("opus", "high # quoted"), (out["model"], out["effort"]))
+        self.user_agent("q.md", "---\nname: \"q\" # quoted name\nmodel: \"opus\" # pinned\neffort: 'high'  # pinned\n---\n")
+        out = self.one("q")
+        self.assertEqual(("opus", "high"), (out["model"], out["effort"]), "a comment after a quoted value")
 
 
 class ManyTests(Case):

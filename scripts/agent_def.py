@@ -87,11 +87,13 @@ def fold(name: str) -> str:
 
 def scalar(value: str):
     value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
-    value = re.sub(r"(^|\s+)#.*$", "", value)  # a YAML comment after an unquoted value
-    if value.startswith("#"):
-        return ""
+    if value[:1] in ("\"", "'"):
+        end = value.find(value[0], 1)
+        rest = value[end + 1:].strip() if end > 0 else None
+        if rest is not None and (not rest or rest.startswith("#")):  # a comment after the closing quote goes
+            return value[1:end]
+        return value
+    value = re.sub(r"(^|\s+)#.*$", "", value).strip()  # a YAML comment after an unquoted value
     if value.startswith("[") and value.endswith("]"):
         return [scalar(v) for v in value[1:-1].split(",") if v.strip()]
     return value
