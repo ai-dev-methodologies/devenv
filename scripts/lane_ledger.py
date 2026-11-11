@@ -282,8 +282,9 @@ def record_start(root, session_id: str, agent_id: str, now: float | None = None)
 
 
 def read_markers(root, sid: str, errors=None) -> dict:
-    """{agent id: first start time} from this session's marker file. A missing file is no marker; another read error
-    goes to `errors` (a list) so the caller can say so instead of treating it as no marker."""
+    """{agent id: first start time} from this session's marker file. A missing file is no marker; another read error,
+    and a line that does not parse as {"agent_id": text, "ts": number}, go to `errors` (a list) so the caller can say
+    so instead of treating it as no marker."""
     out = {}
     try:
         lines = marker_file(root, sid).read_text(encoding="utf-8", errors="replace").splitlines()
@@ -293,13 +294,19 @@ def read_markers(root, sid: str, errors=None) -> dict:
         if errors is not None:
             errors.append(f"{type(exc).__name__}: {exc}")
         return out
-    for line in lines:
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
         try:
             rec = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(rec, dict) and isinstance(rec.get("agent_id"), str) and isinstance(rec.get("ts"), (int, float)):
-            out.setdefault(rec["agent_id"], float(rec["ts"]))
+            rec = None
+        ts = rec.get("ts") if isinstance(rec, dict) else None
+        if isinstance(rec, dict) and isinstance(rec.get("agent_id"), str) and isinstance(ts, (int, float)) \
+                and not isinstance(ts, bool):
+            out.setdefault(rec["agent_id"], float(ts))
+        elif errors is not None:
+            errors.append(f"line {n} does not parse")
     return out
 
 
@@ -389,10 +396,43 @@ def is_user_input(rec: dict) -> bool:
     return bool(text) and not text.startswith(NOT_TYPED)
 
 
+def queued_command(rec: dict) -> dict | None:
+    """The attachment of a queued message record (a message delivered to the main thread while it works), else None."""
+    att = rec.get("attachment")
+    if rec.get("type") != "attachment" or rec.get("isSidechain") is True or not isinstance(att, dict) \
+            or att.get("type") != "queued_command":
+        return None
+    return att
+
+
+def is_user_answer(rec: dict) -> bool:
+    """The user answered: a typed input (is_user_input), an answer in a question dialog (a tool result whose
+    toolUseResult carries `answers`), or a queued message the user typed (origin `human`)."""
+    if is_user_input(rec):
+        return True
+    att = queued_command(rec)
+    if att is not None:
+        origin = att.get("origin")
+        text = text_of(att.get("prompt")).lstrip()
+        return isinstance(origin, dict) and origin.get("kind") == "human" and bool(text) and \
+            not text.startswith(NOT_TYPED)
+    if rec.get("type") != "user" or rec.get("isSidechain") is True or rec.get("isMeta") is True:
+        return False
+    result = rec.get("toolUseResult")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    return isinstance(answers, dict) and any(
+        (isinstance(v, str) and v.strip()) or (isinstance(v, list) and any(isinstance(x, str) for x in v))
+        for v in answers.values())
+
+
 def is_turn_start(rec: dict) -> bool:
-    """A record that opens a main-thread turn: a user input, a task notification, a scheduled or peer prompt, a
-    teammate message (a `turnOrigin` field marks them on current versions). A stop hook's feedback continues the
-    turn it blocked."""
+    """A record that opens a main-thread turn: a user input, a task notification (a user record, or a queued message
+    attachment), a scheduled or peer prompt, a teammate message (a `turnOrigin` field marks them on current
+    versions). A stop hook's feedback continues the turn it blocked; a question dialog's answer is part of its turn."""
+    att = queued_command(rec)
+    if att is not None:
+        origin = att.get("origin")
+        return isinstance(origin, dict) and origin.get("kind") in ("task-notification", "peer")
     if rec.get("type") != "user" or rec.get("isSidechain") is True:
         return False
     text = text_of(content_of(rec)).lstrip()
@@ -424,7 +464,7 @@ def normalize(text: str) -> str:
 
 
 def turn_facts(transcript, last_message, since=None) -> dict:
-    """{"inputs": [user input times], "key": the turn start record's id or None, "texts": [raw main assistant texts
+    """{"inputs": [the times the user answered (is_user_answer)], "key": the turn start record's id or None, "texts": [raw main assistant texts
     of this turn, the last message last], "text": those texts normalized with the AskUserQuestion inputs}. This
     turn is everything after the last turn start record (is_turn_start). The transcript is read from its end, a
     larger window each time, until the window holds a turn start and reaches back to `since` (the oldest time the
@@ -439,7 +479,7 @@ def turn_facts(transcript, last_message, since=None) -> dict:
         size *= 4
     inputs, last = [], -1
     for i, rec in enumerate(recs):
-        if is_user_input(rec):
+        if is_user_answer(rec):
             ts = parse_ts(rec.get("timestamp"))
             if ts is not None:
                 inputs.append(ts)
@@ -783,8 +823,7 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
             return INVALID, f"declared: expired at {clock(until)} ({s['declared-minutes']} min)", None
         return OK, "", until
     if kind == "busy":
-        claude = os.path.realpath(str(ctx.home / ".claude"))
-        if ev and inside(claude, os.path.realpath(ev)):
+        if ev and inside(canon(str(ctx.home / ".claude")), canon(ev)):  # one form per file, as for every path
             return INVALID, f"busy: files under ~/.claude are session records, not a runner log ({ev})", None
         changed = mtime(ev) if ev else None
         if changed is None or not Path(ev).is_file():
@@ -902,20 +941,77 @@ def evaluate(ctx) -> dict:
 
 
 # --- the table's end line ----------------------------------------------------------------------------------
-GAP = r"[\W_]*(?:\w{1,4}[\W_]+)?"  # separators, and at most one short word, between two words of an end line
+GAP = r"[\W_]*(?:\w{1,4}[\W_]+)?"  # separators, and at most one short word, between two words of an end line; LoosePattern scans this form
 
 
 NUMBER = r"(?:~?\s*\d+\+?|\?)"  # `30`, `~30`, `30+` (at least: some rows have no eta), `?` (no row has one)
 TIME = r"(?:\d{1,2}:\d{2}\+?|\?)"
 
 
+LOOSE_MAX_CHARS = 300  # a longer line is never a loose end line (its exact and hand forms still count)
+WORD_CHAR = re.compile(r"\w")
+
+
 def footer_pattern(template: str):
     """A template as a loose pattern: its words in order, each allowed a suffix (min, mins), with any separators and
-    at most one short word between them, `{N}` as a number (`~30` too), `{HH:MM}` as a time, case ignored. So an end
-    line written by hand with small changes is still an end line."""
-    parts = re.findall(r"\{N\}|\{HH:MM\}|\w+", template)
-    rx = [r"~?\s*\d+" if p == "{N}" else r"\d{1,2}:\d{2}" if p == "{HH:MM}" else re.escape(p) + r"\w*" for p in parts]
-    return re.compile(GAP.join(rx), re.IGNORECASE)
+    at most one short word between them (GAP), `{N}` as a number (`~30` too), `{HH:MM}` as a time, case ignored. So an
+    end line written by hand with small changes is still an end line. Returns an object with `search(line)`: a
+    scan that keeps the set of positions each part can end at, so a template of many words never makes a line slow
+    to judge (a regular expression of this shape backtracks without bound); lines over LOOSE_MAX_CHARS do not match."""
+    return LoosePattern(re.findall(r"\{N\}|\{HH:MM\}|\w+", template))
+
+
+class LoosePattern:
+    def __init__(self, parts):
+        self.parts = [p if p in ("{N}", "{HH:MM}") else p.lower() for p in parts]
+
+    def search(self, line: str) -> bool:
+        if not self.parts or len(line) > LOOSE_MAX_CHARS:
+            return False
+        low = "".join(c.lower() if len(c.lower()) == 1 else c for c in line)
+        word = [WORD_CHAR.match(c) is not None for c in line]
+        n = len(line)
+
+        def run(pos, test):  # the end of the run of characters from pos that pass test
+            while pos < n and test(pos):
+                pos += 1
+            return pos
+
+        def ends_of(part, pos):
+            if part == "{N}":
+                at = pos + 1 if pos < n and line[pos] == "~" else pos
+                at = run(at, lambda i: line[i].isspace())
+                return range(at + 1, run(at, lambda i: line[i].isdecimal()) + 1)
+            if part == "{HH:MM}":
+                found = []
+                for k in (1, 2):
+                    if run(pos, lambda i: line[i].isdecimal()) >= pos + k and low[pos + k:pos + k + 1] == ":" \
+                            and run(pos + k + 1, lambda i: line[i].isdecimal()) >= pos + k + 3:
+                        found.append(pos + k + 3)
+                return found
+            if not low.startswith(part, pos):
+                return ()
+            return range(pos + len(part), run(pos + len(part), lambda i: word[i]) + 1)
+
+        def gap_ends(pos):  # [\W_]*(?:\w{1,4}[\W_]+)?
+            sep = run(pos, lambda i: not word[i] or line[i] == "_")
+            found = set(range(pos, sep + 1))
+            for e in range(pos, sep + 1):
+                for k in range(1, 5):
+                    if e + k > n or not all(word[e:e + k]):
+                        break
+                    after = run(e + k, lambda i: not word[i] or line[i] == "_")
+                    found.update(range(e + k + 1, after + 1))
+            return found
+
+        here = set(range(n + 1))
+        for i, part in enumerate(self.parts):
+            if i:
+                here = {e for pos in here for e in gap_ends(pos)}
+            here = {e for pos in here for e in ends_of(part, pos)}
+            if not here:
+                return False
+        return True
 
 
 def exact_pattern(template: str):
@@ -932,13 +1028,18 @@ def end_lines(text, templates, hand=()) -> tuple[list[str], list[int]]:
         return [], []
     loose = [footer_pattern(t) for t in templates]
     exact = [exact_pattern(t) for t in templates]
-    lines, found, fenced = text.splitlines(), [], False
+    lines, found = text.splitlines(), []
+    fences = sibling("rules_layer").fence_flags(lines)
+    tables = None
     for i, line in enumerate(lines):
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and (any(p.search(line) for p in exact) or any(h in line for h in hand)
-                             or (any(p.search(line) for p in loose) and table_above(lines, i))):
+        if fences[i]:
+            continue
+        if any(p.search(line) for p in exact) or any(h in line for h in hand):
             found.append(i)
+        elif any(p.search(line) for p in loose):
+            tables = table_flags(lines) if tables is None else tables
+            if table_start(lines, i, tables) is not None:
+                found.append(i)
     return lines, found
 
 
@@ -947,16 +1048,53 @@ def footer_lines(text, templates, hand=()) -> list[str]:
     return [lines[i] for i in found]
 
 
-SEPARATOR = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+")
+DELIMITER_CELL = re.compile(r"\s*:?-+:?\s*")
+TABLE_NOTICES = ("lane check could not judge", "lane check: ", "other sessions:")  # the table's own notice lines
 
 
-def table_start(lines, i):
-    """Index of the last table line above line `i`, or None. Blank lines and the table's own notice lines may sit
-    between; any other line means no table."""
+def table_cells(line: str) -> list[str]:
+    """The cells of a pipe table line, its leading and trailing pipe optional."""
+    text = line.strip()
+    text = text[1:] if text.startswith("|") else text
+    text = text[:-1] if text.endswith("|") and not text.endswith("\\|") else text
+    return text.split("|")
+
+
+def is_delimiter(line: str) -> bool:
+    """A pipe table's delimiter row (`|---|:-:|`, `--- | ---`): it holds a pipe and each cell is dashes with optional
+    colons."""
+    return "|" in line and all(DELIMITER_CELL.fullmatch(c) for c in table_cells(line))
+
+
+def table_flags(lines) -> list[bool]:
+    """flags[i] is True for a table line outside code fences (rules_layer.fence_flags): a line that starts with `|`,
+    or a line of a pipe table whose outer pipes are left out (a header line holding `|` right above a delimiter row
+    of as many cells, the delimiter row, and the lines under it that hold `|`)."""
+    fences = sibling("rules_layer").fence_flags(lines)
+    flags = [not f and ln.lstrip().startswith("|") for ln, f in zip(lines, fences)]
+    i = 0
+    while i + 1 < len(lines):
+        if not fences[i] and not fences[i + 1] and "|" in lines[i] and is_delimiter(lines[i + 1]) \
+                and len(table_cells(lines[i])) == len(table_cells(lines[i + 1])):
+            flags[i] = flags[i + 1] = True
+            j = i + 2
+            while j < len(lines) and not fences[j] and lines[j].strip() and "|" in lines[j]:
+                flags[j] = True
+                j += 1
+            i = j
+        else:
+            i += 1
+    return flags
+
+
+def table_start(lines, i, tables=None):
+    """Index of the last table line (table_flags) above line `i`, or None. Blank lines and the table's own notice
+    lines (TABLE_NOTICES) may sit between; any other line means no table."""
+    tables = table_flags(lines) if tables is None else tables
     j = i - 1
-    while j >= 0 and not lines[j].lstrip().startswith("|"):
+    while j >= 0 and not tables[j]:
         text = lines[j].strip()
-        if text and not text.startswith(("lane check could not judge", "other sessions:")):
+        if text and not text.startswith(TABLE_NOTICES):
             return None
         j -= 1
     return j if j >= 0 else None
@@ -969,20 +1107,21 @@ def table_above(lines, i) -> bool:
 def rows_above(lines, i) -> int:
     """Rows of the table right above line `i` (header and separator not counted). Blank lines and the table's own
     notice lines may sit between; any other line means no table."""
-    j = table_start(lines, i)
+    tables = table_flags(lines)
+    j = table_start(lines, i, tables)
     if j is None:
         return 0
     k = j
-    while k >= 0 and lines[k].lstrip().startswith("|"):
+    while k >= 0 and tables[k]:
         k -= 1
     block = [ln.strip() for ln in lines[k + 1:j + 1]]
-    has_header = len(block) >= 2 and SEPARATOR.fullmatch(block[1]) is not None
+    has_header = len(block) >= 2 and is_delimiter(block[1])
     return len(block) - 2 if has_header else len(block)
 
 
 def header_cells(line: str) -> list[str]:
     """The cells of a table line, stripped of space, `**` and backticks, lower case."""
-    return [c.strip().replace("**", "").strip("`").strip().lower() for c in line.strip().strip("|").split("|")]
+    return [c.strip().replace("**", "").strip("`").strip().lower() for c in table_cells(line)]
 
 
 def ledger_headers(text, settings) -> tuple[list[str], list[int]]:
@@ -994,11 +1133,10 @@ def ledger_headers(text, settings) -> tuple[list[str], list[int]]:
     labels = settings.get("labels", {})
     states = {"state", labels.get("state", "state").lower()}
     blockers = {"blocker", labels.get("blocker", "blocker").lower()}
-    lines, found, fenced = text.splitlines(), [], False
+    lines, found = text.splitlines(), []
+    tables = table_flags(lines)
     for i, line in enumerate(lines):
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and line.lstrip().startswith("|"):
+        if tables[i]:
             cells = set(header_cells(line))
             if cells & states and cells & blockers:
                 found.append(i)
@@ -1012,7 +1150,8 @@ def hand_table_problem(text, settings, command="devenv_engine.py lanes") -> str 
     if not headers:
         return None
     k = headers[-1]
-    while k + 1 < len(lines) and lines[k + 1].lstrip().startswith("|"):
+    tables = table_flags(lines)
+    while k + 1 < len(lines) and tables[k + 1]:
         k += 1
     _, ends = end_lines(text, settings["footers"], settings.get("hand-footers", ()))
     if any(e > k and table_start(lines, e) == k for e in ends):

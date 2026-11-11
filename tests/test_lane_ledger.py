@@ -316,6 +316,43 @@ class UserTests(Case):  # AC4
         self.assertEqual("invalid", self.verdict("row"))
         self.assertIn("defer", self.reason("row"))
 
+    def answer(self, ts, question=QUESTION, value="Wait for it"):
+        return {"type": "user", "timestamp": iso(ts), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_q", "content": "User has answered."}]},
+            "toolUseResult": {"questions": [{"question": question}], "answers": {question: value}}}
+
+    @staticmethod
+    def queued(ts, prompt, kind):
+        return {"type": "attachment", "timestamp": iso(ts), "attachment": {
+            "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": {"kind": kind},
+            "timestamp": iso(ts)}}
+
+    def test_an_answer_in_a_question_dialog_ends_it(self):  # codex round 2 ③-4
+        self.main_records(self.user_input(self.now - 100), self.assistant(self.now - 60, ask=QUESTION))
+        self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
+        self.assertEqual("ok", self.verdict("row", at_stop=True))
+        self.main_records(self.answer(self.now - 30))
+        self.assertEqual("invalid", self.verdict("row", at_stop=True))
+        self.assertIn("answered", self.reason("row", at_stop=True))
+
+    def test_a_queued_message_of_the_user_ends_it_and_a_queued_notification_does_not(self):  # codex round 2 ③-4
+        self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
+        self.main_records(self.queued(self.now - 30, "<task-notification>x</task-notification>", "task-notification"))
+        self.assertEqual("ok", self.verdict("row"))
+        self.main_records(self.queued(self.now - 20, "use plan B", "human"))
+        self.assertEqual("invalid", self.verdict("row"))
+
+    def test_a_queued_task_notification_starts_a_turn(self):  # codex round 2 ③-6
+        self.main_records(self.user_input(self.now - 100), self.assistant(self.now - 90, text="working"))
+        before = self.ll.turn_facts(self.transcript, None)["key"]
+        self.main_records(self.queued(self.now - 50, "<task-notification>done</task-notification>",
+                                      "task-notification"))
+        after = self.ll.turn_facts(self.transcript, None)
+        self.assertNotEqual(before, after["key"])
+        self.assertEqual([], after["texts"])
+        self.main_records(self.answer(self.now - 40))  # an answer does not start a turn
+        self.assertEqual(after["key"], self.ll.turn_facts(self.transcript, None)["key"])
+
 
 class BusyTests(Case):  # AC5
     def test_log_must_have_changed_within_busy_minutes(self):
@@ -673,6 +710,24 @@ class FooterTests(Case):  # AC15 (the check the stop hook calls), H3 (rows, wide
         self.assertIsNone(self.ll.footer_problem(line, "abcdef012345", self.settings["footers"]))
         self.assertIsNotNone(self.ll.footer_problem(line, "abcdef012345", self.settings["footers"], ["남은 시간"]))
 
+    def test_the_engine_damage_notice_between_table_and_end_line_is_part_of_the_output(self):  # codex round 2 ③-7
+        temps = self.settings["footers"]
+        foot = "remaining 5 min · done by 10:20 · rows 2 · ledger abcdef012345"
+        notice = "lane check: 1 damaged ledger line(s) in /x/ledger.jsonl skipped (line 3)\n"
+        self.assertIsNone(self.ll.footer_problem(self.TABLE + notice + foot, "abcdef012345", temps))
+
+    def test_a_loose_end_line_template_with_many_words_is_judged_quickly(self):  # codex round 2 (first ③-14)
+        code = ("import importlib.util, sys\n"
+                f"s = importlib.util.spec_from_file_location('ll', {str(ROOT / 'scripts' / 'lane_ledger.py')!r})\n"
+                "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+                "foot = '{N} ' + 'a ' * 10 + '{HH:MM}'\n"
+                "for text in ('| a |\\n1' + 'a' * 39, '| a |\\n1 ' + 'a ' * 30, '| a |\\n' + 'aa ' * 40 + '5'):\n"
+                "    m.end_lines(text, [foot])\n"
+                "print(m.end_lines('| a |\\n3 a a a a a a a a a a 10:20', [foot])[1])\n")
+        proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=20)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("[1]", proc.stdout.strip())
+
     def test_an_empty_ledger_hash_differs_per_session(self):  # H3 1
         empty = self.ll.read_events(self.ledger())
         self.assertNotEqual(self.ll.ledger_hash(empty, SID), self.ll.ledger_hash(empty, OTHER))
@@ -687,6 +742,18 @@ class BusyPathTests(Case):  # H3 3
                 self.add(path.name, {"kind": "busy", "evidence": str(path)})
                 self.assertEqual("invalid", self.verdict(path.name))
                 self.assertIn("~/.claude", self.reason(path.name))
+
+
+    def test_the_claude_folder_in_another_case_is_still_the_claude_folder(self):  # codex round 2 ③-5
+        log = self.home / ".claude" / "runner.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("x", encoding="utf-8")
+        other = self.home / ".CLAUDE" / "runner.log"
+        if not other.exists() or not os.path.samefile(log, other):
+            self.skipTest("this file system tells case apart")
+        self.add("row", {"kind": "busy", "evidence": str(other)})
+        self.assertEqual("invalid", self.verdict("row"))
+        self.assertIn("~/.claude", self.reason("row"))
 
 
 class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC13, AC14, AC19, AC20
@@ -724,6 +791,22 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
             with self.subTest(last[:20]):
                 self.assertFalse(self.stop(last=last)["active"])
 
+    def test_a_fence_of_another_length_does_not_hide_the_table_after_it(self):  # codex round 2 ③-2
+        for opening in ("````markdown\n```\n````\n", "~~~\n```\n~~~\n", "```\n~~~\n```\n"):
+            with self.subTest(opening=opening):
+                self.assertEqual(1, len(self.stop(last=opening + self.HAND)["block"]))
+        self.assertFalse(self.stop(last="````\n```\n" + self.HAND + "````\n")["active"])
+
+    def test_a_table_without_the_outer_pipes_is_a_table(self):  # codex round 2 ③-3
+        for hand in ("state | blocker\n--- | ---\nwaiting | none\n",
+                     "# | lane | state | blocker |\n---|---|---|---|\n1 | docs | waiting | later |\n",
+                     "| state | blocker\n| :-- | --:\n| waiting | none\n"):
+            with self.subTest(hand=hand):
+                out = self.stop(last="Report.\n\n" + hand)
+                self.assertTrue(out["active"])
+                self.assertEqual(1, len(out["block"]), out)
+        self.assertFalse(self.stop(last="the state | blocker words in prose\nand more\n")["active"])
+
     def test_the_ledger_table_output_passes(self):  # dogfood H1
         self.event("baseline", ago=10)
         h = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
@@ -743,6 +826,23 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.assertFalse(self.stop()["active"], "a nested meta alone does not")
         self.lane("a3333333333333333", name="x")
         self.assertTrue(self.stop(background_tasks=[{"id": "a3333333333333333", "status": "running"}])["active"])
+
+    def test_a_start_marker_line_that_does_not_parse_is_reported(self):  # codex round 2 ③-8
+        marker = self.ll.marker_file(self.root, SID)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("{broken\n", '{"agent_id": 5, "ts": 1}\n', '["a1", 1]\n'):
+            with self.subTest(text=text):
+                marker.write_text(text, encoding="utf-8")
+                errors = []
+                self.assertEqual({}, self.ll.read_markers(self.root, SID, errors))
+                self.assertTrue(errors and "line 1" in errors[0], errors)
+                out = self.stop()
+                self.assertTrue(out["active"])
+                self.assertTrue(any("start markers unreadable" in n for n in out["notices"]), out["notices"])
+        marker.write_text('{"agent_id": "a1", "ts": 1}\n\n', encoding="utf-8")
+        errors = []
+        self.assertEqual({"a1": 1.0}, self.ll.read_markers(self.root, SID, errors))
+        self.assertEqual([], errors)
 
     def test_ledger_event_turns_it_on(self):  # AC13
         self.event("baseline")
