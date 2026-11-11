@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ENTRY = ROOT / "baseline" / "files" / "scripts" / "devenv_engine.py"
 STUB = '''import json, os, sys
 args = sys.argv[1:]
-print(json.dumps({"script": os.path.basename(__file__), "args": args, "exe": os.path.realpath(sys.executable)}))
+print(json.dumps({"script": os.path.basename(__file__), "args": args, "exe": sys.executable}))
 print("stub stderr", file=sys.stderr)
 code = int(args[args.index("--exit") + 1]) if "--exit" in args else 0
 sys.exit(code)
@@ -40,10 +40,10 @@ class EntryCase(unittest.TestCase):
         path.write_text(raw if raw is not None else json.dumps({"version": 2, "plugins": plugins}), encoding="utf-8")
         return path
 
-    def run_entry(self, *args):
+    def run_entry(self, *args, python=None):
         env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
-        return subprocess.run([sys.executable, str(ENTRY), *args], capture_output=True, text=True, encoding="utf-8",
-                              env=env, cwd=str(self.tmp), timeout=60)
+        return subprocess.run([python or sys.executable, str(ENTRY), *args], capture_output=True, text=True,
+                              encoding="utf-8", env=env, cwd=str(self.tmp), timeout=60)
 
 
 class DelegationTests(EntryCase):
@@ -53,7 +53,12 @@ class DelegationTests(EntryCase):
         out = json.loads(proc.stdout)
         self.assertEqual("rules_layer.py", out["script"])
         self.assertEqual(["paths", "/some dir", "--key", "a b", "--note", "it's \"quoted\""], out["args"])
-        self.assertEqual(os.path.realpath(sys.executable), out["exe"])
+        self.assertEqual(sys.executable, out["exe"])
+        link = self.tmp / "bin" / "python-under-test"
+        link.parent.mkdir()
+        link.symlink_to(sys.executable)
+        out = json.loads(self.run_entry("paths", ".", python=str(link)).stdout)
+        self.assertEqual(str(link), out["exe"], "the engine runs with the interpreter that ran the entry script")
         self.assertEqual("stub stderr\n", proc.stderr)
 
     def test_exit_code_and_streams_pass_through(self):
