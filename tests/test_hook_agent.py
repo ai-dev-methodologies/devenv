@@ -701,13 +701,60 @@ class ReviewRoundTests(Case):
     def test_the_user_layer_raises_the_cap_and_the_project_layer_only_lowers_it(self):
         self.user("## review-rounds\nrounds: 2\n")
         self.record(review_verdict(1))
-        self.assertIsNone(self.passed(self.review()))
+        self.assertIsNone(self.passed(self.review()))  # round 2 runs, reserved
         self.project("## review-rounds\nrounds: 1\n")
-        self.denied(self.review())
+        self.assertIn("1 review round", self.denied(self.review()))
         self.project("## review-rounds\nrounds: 5\n")
-        self.assertIsNone(self.passed(self.review()))
+        self.assertIn("running", self.denied(self.review()))  # within the cap of 2: round 2 is still running
         self.record(review_verdict(1, "second"))
-        self.denied(self.review())
+        self.assertIn("2 review rounds", self.denied(self.review()))
+
+    def test_the_same_bytes_recorded_under_another_key_do_not_count_for_this_one(self):
+        self.record(review_verdict(1))
+        other = self.verdict.with_name("code-review-verdict.md")
+        other.write_bytes(self.verdict.read_bytes())
+        self.assertIn("not recorded", self.denied(self.review(other)))
+
+    def test_a_running_round_is_not_called_again_until_its_verdict_is_written(self):
+        self.user("## review-rounds\nrounds: 3\n")
+        self.assertIsNone(self.passed(self.review()))
+        reason = self.denied(self.review())
+        for needle in ("plan-review", "round 1", "running"):
+            self.assertIn(needle, reason)
+        other = self.verdict.with_name("code-review-verdict.md")
+        self.assertIsNone(self.passed(self.review(other)))  # another key runs alongside
+        self.verdict.write_text(review_verdict(1), encoding="utf-8")  # the reviewer wrote: the reservation lapses
+        self.assertIn("not recorded", self.denied(self.review()))
+        self.record()
+        self.assertIsNone(self.passed(self.review()))  # round 2, reserved now
+        self.assertIn("round 2", self.denied(self.review()))
+
+    def test_a_call_the_order_check_refuses_reserves_no_round(self):
+        order = self.tmp / "order.md"
+        order.write_text("order\n", encoding="utf-8")
+        self.project("## dispatch-check\ncommand: false\n")
+        self.assertIn("exited 1", self.denied(self.review(extra=f"Order file: {order}\n")))
+        self.project("## dispatch-check\n")
+        self.assertIsNone(self.passed(self.review(extra=f"Order file: {order}\n")))
+        self.assertIn("running", self.denied(self.review()))
+
+    def test_a_reservation_lapses_after_its_time(self):
+        self.assertIsNone(self.passed(self.review()))
+        running = self.proj / ".improve" / "state" / "review-running.tsv"
+        lines = running.read_text(encoding="utf-8").splitlines()
+        cells = lines[1].split("\t")
+        self.assertEqual(["plan-review", "1", str(self.verdict), "-"], cells[:4])
+        cells[5] = str(int(cells[5]) - load_hook().load_sibling("review_rounds").RESERVE_SECONDS - 1)
+        running.write_text("\n".join([lines[0], "\t".join(cells)]) + "\n", encoding="utf-8")
+        self.assertIsNone(self.passed(self.review()))
+
+    def test_a_link_in_the_state_folder_is_a_refusal(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.proj / ".improve").mkdir()
+        os.symlink(outside, self.proj / ".improve" / "state")
+        self.assertIn("link", self.denied(self.review()))
+        self.assertEqual([], list(outside.iterdir()))
 
     def test_a_fork_or_statusline_review_round_is_counted_too(self):
         self.verdict.write_text(review_verdict(1), encoding="utf-8")

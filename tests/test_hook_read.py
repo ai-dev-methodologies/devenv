@@ -1127,6 +1127,14 @@ class ReviewRoundsGuardTests(HookReadCase):
             with self.subTest(data["tool_input"]["file_path"]):
                 self.assertIn("review record", self.assertDenied(data))
 
+    def test_the_running_rounds_file_is_guarded_like_the_ledger(self):
+        running = self.state / "review-running.tsv"
+        for data in (self.write(running), self.edit(running), self.bash("rm .improve/state/review-running.tsv"),
+                     self.bash(f"printf '' > {running}")):
+            with self.subTest(data["tool_input"]):
+                self.assertIn("review record", self.assertDenied(data))
+        self.assertAllowed(self.bash(f"cat {running}"))
+
     def test_bash_writes_removals_and_moves_are_denied(self):
         for cmd in ("printf 'k\\t2\\t0\\t0\\t0\\n' >> .improve/state/review-rounds.tsv", f"sed -i '' '$d' {self.rounds}",
                     "rm .improve/state/review-archive/plan-review-r1.md", "rm -rf .improve/state/review-archive",

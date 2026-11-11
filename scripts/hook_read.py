@@ -65,9 +65,10 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
     that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
     command names no such path, so it passes.
-  - Review round ledger: a Write or Edit of `<improve_root>/state/review-rounds.tsv` or of anything under
-    `<improve_root>/state/review-archive/` (the kept verdict copies), found as for the exemption file, and a Bash
-    command that writes to a path named `review-rounds.tsv` or with a `review-archive` folder in it in the ways
+  - Review round ledger: a Write or Edit of `<improve_root>/state/review-rounds.tsv`, of the running rounds file
+    `review-running.tsv` beside it, or of anything under `<improve_root>/state/review-archive/` (the kept verdict
+    copies), found as for the exemption file, and a Bash command that writes to a path named `review-rounds.tsv` or
+    `review-running.tsv` or with a `review-archive` folder in it in the ways
     above, or copies or moves a file of that name into `<improve_root>/state/`. The engine's `review` command names
     no such path, so it passes. Counter `guard` 10.
   - Review rounds from a subagent: a Bash call with `agent_id` whose command runs `devenv_engine.py review record`
@@ -425,6 +426,8 @@ LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written on
                  "with the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` "
                  "after the user's yes.")
 ROUNDS_NAME = "review-rounds.tsv"  # review_rounds.LEDGER_NAME
+RUNNING_NAME = "review-running.tsv"  # review_rounds.RUNNING_NAME: the rounds the Agent gate let through
+ROUNDS_FILES = (ROUNDS_NAME, RUNNING_NAME)
 ARCHIVE_NAME = "review-archive"  # review_rounds.ARCHIVE_NAME
 ARCHIVE_SEGMENT = re.compile(r"(?:^|/)review-archive(?:/|$)")
 ROUNDS_REASON = ("[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies "
@@ -647,15 +650,15 @@ def ledger_files(path, root):
 def rounds_token(token):
     """Accepts a normalized path token naming the review round ledger or the kept copies folder (or a file in it)."""
     token = collapse(token).rstrip("/")
-    return ROUNDS_NAME in token or ARCHIVE_SEGMENT.search(token) is not None
+    return any(name in token for name in ROUNDS_FILES) or ARCHIVE_SEGMENT.search(token) is not None
 
 
 def rounds_path(real, root):
     """True when the real path is the round ledger or inside the kept copies folder of its repository."""
     low = real.lower()
-    if os.path.basename(low) != ROUNDS_NAME and ARCHIVE_SEGMENT.search(low.replace(os.sep, "/")) is None:
+    if os.path.basename(low) not in ROUNDS_FILES and ARCHIVE_SEGMENT.search(low.replace(os.sep, "/")) is None:
         return False
-    return any(same_path(real, str(f / ROUNDS_NAME)) or inside(real, str(f / ARCHIVE_NAME))
+    return any(any(same_path(real, str(f / n)) for n in ROUNDS_FILES) or inside(real, str(f / ARCHIVE_NAME))
                for f in state_folders(real, root))
 
 
@@ -665,7 +668,7 @@ JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session 
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
 # The user's ~/.claude spelled as a command may spell it, and the names of the guarded files that live elsewhere.
 GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline",
-                   ROUNDS_NAME, ARCHIVE_NAME)
+                   ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME)
 
 
 def guarded_text(tool, tool_input, root=None):
