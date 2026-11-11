@@ -7,6 +7,16 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- Agent definitions are read as YAML for the forms they use (block, quoted, multi-line values, lists, nested
+  mappings under other keys); any other form makes the file unreadable, and an unreadable file ranked above the
+  match, or any with no match, answers the type with exit 3 instead of "absent". A project or user file whose `name`
+  has no `description`, starts with `-`, holds `:` or is over 256 characters is skipped, as Claude Code skips it. An
+  install record whose plugin entry is not a list of objects is unreadable (exit 5), not "not installed".
+- Agent gate: with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, a call names `effort` only and a name carries
+  CLAUDE_CODE_SUBAGENT_MODEL.
+- Review exemptions: an answer is the pair of its session and evidence, picked again under the file lock; a ledger
+  whose last line ends in a wide character without a line break no longer breaks `exempt-record` (or
+  `review record`).
 - `## lane-ledger` holds values the engine reads (`declared-minutes`, `declared-renewals`, `busy-minutes`,
   `stale-minutes`, `max-running`, `shared-files`, `footer`, `label-<column>`, `off`). The project layer only makes
   them stricter; `off: true` is read from the user layer only.
@@ -56,6 +66,10 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- Doctor line `dispatch-check`: the order check commands of both layers on one line; WARN for one that cannot be
+  split into a program and its arguments.
+- `/devenv:cycle` records each verdict with `review_rounds.py record` before the next review of its file; its
+  `naming`, `review-rounds` and `dispatch-check` rows name what the Agent gate reads.
 - Agent gate, name rule: a `name` on a type whose definition does not pin both `model` and `effort` is refused,
   and so is a name that is not `<task>-<model>-<effort>` (at most 64 characters) or whose tokens are not the pinned
   values. `rules/subagent-model-routing.md` says the same.
