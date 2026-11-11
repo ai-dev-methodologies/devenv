@@ -3,6 +3,25 @@
 from being dispatched and the evidence the engine checks, and the running and returned lanes read from the
 session folder.
 
+  <python> ~/.claude/scripts/devenv_engine.py lanes <command> ...   (the fixed entry; or this script directly)
+  add <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] [--files <path>...] [--eta-min N]
+        a waiting row; written only when one of its blockers holds (a user blocker: its length and no later user
+        input). A name already open is refused unless its lane was handled. A name with →, -> or => is refused:
+        one row is one dispatch.
+  defer <name> (the same arguments)   new blockers for a waiting row of this session, judged the same way
+  done <lane>      a returned lane's result was handled
+  drop <name> --note <why>   the row leaves the table; the next stop shows the note
+  baseline         every return so far counts as handled
+  table            the remaining-work table: `| # | lane | state | blocker | evidence | verdict | started | eta |
+                   done by |`, one row per open lane (by agent id) and per waiting row, then notices, `other
+                   sessions: N open rows`, and the end line `<footer> · ledger <hash>` (footer `remaining N min ·
+                   done by HH:MM` in local time unless the user layer sets one). A stop compares that hash with the
+                   ledger, so a table is pasted from this output, not written by hand.
+  check            the stop's row and return judgment without this turn's text
+The session is CLAUDE_CODE_SESSION_ID (a UUID), the project is the working folder's, the home folder is HOME.
+Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
+lane that has not returned · 6 no blocker holds (add, defer), or check found a row or a return to fix.
+
 Ledger: <state folder>/lanes/<project folder>-<sha1(project key)[:8]>.jsonl (state folder ~/.claude/state), one
 JSON event per line, each appended with one write. The project key is devenv_state.git_project's (the main
 worktree of a linked worktree, so every worktree of a repository shares one file). Every event carries the
@@ -183,7 +202,7 @@ def fold(events, sid: str) -> dict:
         if op in ("add", "defer") and isinstance(name, str):
             blockers = [b for b in ev.get("blockers") or [] if isinstance(b, dict)]
             row = rows.get(name)
-            if row is None:
+            if row is None or op == "add":  # an add always starts a new row: it binds only to lanes started after it
                 row = rows[name] = {"name": name, "created": ts, "files": [], "eta": None}
             row.update(last=ts, blockers=blockers)
             if "files" in ev:
@@ -775,3 +794,304 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
                          + "\n".join(f"- {line}" for line in block) + "\n" + WAYS_OUT)
     return out
+
+
+# --- the table -------------------------------------------------------------------------------------------
+DEFAULT_LABELS = {"number": "#", "lane": "lane", "state": "state", "blocker": "blocker", "evidence": "evidence",
+                  "verdict": "verdict", "started": "started", "eta": "eta", "done-by": "done by"}
+CELL_CHARS = 80
+
+
+def cell(text) -> str:
+    text = " ".join(str(text).split()).replace("|", "\\|")
+    return text if len(text) <= CELL_CHARS else text[:CELL_CHARS - 1] + "…"
+
+
+def verdict_text(status, why, until) -> str:
+    if status == OK:
+        return f"ok until {clock(until)}" if until is not None else "ok"
+    if status == UNJUDGED:
+        return f"unjudged: {why}"
+    return f"NO BLOCKER: {why}"
+
+
+def render_table(ctx) -> str:
+    """The remaining-work table: one row per open lane (its agent id) and per waiting row, then the notices, the
+    other sessions' count, and the end line with the ledger hash."""
+    labels = dict(DEFAULT_LABELS, **ctx.settings["labels"])
+    lines = ["| " + " | ".join(labels[c] for c in DEFAULT_LABELS) + " |", "|" + "---|" * len(DEFAULT_LABELS)]
+    left = unhandled(ctx)
+    by_lane = {lane["agent_id"]: name for name, lane in ctx.bound.items()}
+    remaining, n = [0.0], 0
+    for lane in sorted(ctx.lanes, key=lambda l: l["started"] or 0.0):
+        if lane["state"] == UNJUDGED or (lane["state"] == RETURNED and lane not in left):
+            continue
+        name = by_lane.get(lane["agent_id"])
+        eta = ctx.rows[name]["eta"] if name else None
+        label = name or lane_label(lane)
+        started = clock(lane["started"]) if lane["started"] else "-"
+        done_by = "-"
+        if lane["state"] == RETURNED:
+            verdict = f"NOT DONE: lanes done {label}"
+        else:
+            verdict = f"stale: {lane['reason']}" if lane["state"] == STALE else "-"
+            if eta is not None and lane["started"]:
+                end = lane["started"] + eta * 60
+                done_by = clock(end)
+                remaining.append(max(0.0, end - ctx.now))
+        n += 1
+        lines.append("| " + " | ".join(cell(x) for x in (n, label, lane["state"], "-", lane["agent_id"], verdict,
+                                                           started, f"{eta} min" if eta is not None else "-",
+                                                           done_by)) + " |")
+    for name, row in ctx.waiting.items():
+        blockers = row.get("blockers") or []
+        kinds = ", ".join(b.get("kind", "?") for b in blockers) or "none"
+        evidence = "; ".join(
+            (b.get("evidence") or "-") + (f" needs {b['needs']}" if b.get("needs") else "")
+            + (f" files {len(row.get('files') or [])}" if b.get("kind") == "files" else "") for b in blockers) or "-"
+        if row["eta"] is not None:
+            remaining.append(row["eta"] * 60.0)
+        n += 1
+        lines.append("| " + " | ".join(cell(x) for x in (
+            n, name, "waiting", kinds, evidence, verdict_text(*judge_row(ctx, row)), "-",
+            f"{row['eta']} min" if row["eta"] is not None else "-", "-")) + " |")
+    lines += ctx.notices
+    others = other_open_rows(ctx.events, ctx.sid)
+    if others:
+        lines.append(f"other sessions: {others} open rows")
+    minutes = math.ceil(max(remaining) / 60)
+    foot = ctx.settings["footer"].replace("{N}", str(minutes)).replace("{HH:MM}", clock(ctx.now + minutes * 60))
+    lines.append(f"{foot} · ledger {ledger_hash(ctx.events, ctx.sid)}")
+    return "\n".join(lines)
+
+
+# --- commands --------------------------------------------------------------------------------------------
+USAGE = ("usage: lane_ledger.py add|defer <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] "
+         "[--files <path>...] [--eta-min N]\n"
+         "       lane_ledger.py done <lane> | drop <name> --note <text> | baseline | table | check\n"
+         f"       kinds: {', '.join(KINDS)}")
+EXIT_WRITE, EXIT_USAGE, EXIT_SESSION, EXIT_NOT_FOUND, EXIT_INVALID = 1, 2, 3, 5, 6
+NAME_CHARS, EVIDENCE_CHARS, NOTE_CHARS = 80, 500, 300
+BUNDLE_MARKS = ("→", "->", "=>")
+
+
+class Usage(Exception):
+    pass
+
+
+def check_name(name: str) -> str:
+    name = name.strip()
+    if not name or len(name) > NAME_CHARS or any(ord(c) < 32 for c in name):
+        raise Usage(f"a name is 1 to {NAME_CHARS} characters on one line")
+    if any(mark in name for mark in BUNDLE_MARKS):
+        raise Usage(f"{name!r}: one row is one dispatch; give each step its own row (no →, -> or =>)")
+    return name
+
+
+def parse_row(args) -> tuple:
+    """(name, blockers, files or None, eta or None) of add and defer arguments. Raises Usage."""
+    if not args or args[0].startswith("--"):
+        raise Usage("the row name comes first")
+    name, blockers, files, eta, i = check_name(args[0]), [], None, None, 1
+    while i < len(args):
+        arg = args[i]
+        if arg == "--files":
+            files, i = [], i + 1
+            while i < len(args) and not args[i].startswith("--"):
+                files.append(args[i])
+                i += 1
+            if not files:
+                raise Usage("--files needs at least one path")
+            continue
+        if arg not in ("--blocker", "--evidence", "--needs", "--eta-min") or i + 1 >= len(args):
+            raise Usage(f"unexpected argument {arg!r}")
+        value, i = args[i + 1], i + 2
+        if arg == "--blocker":
+            if value not in KINDS:
+                raise Usage(f"--blocker is one of {', '.join(KINDS)}")
+            blockers.append({"kind": value})
+        elif arg == "--eta-min":
+            if not re.fullmatch(r"[0-9]{1,4}", value) or int(value) > 1440:
+                raise Usage("--eta-min is whole minutes from 0 to 1440")
+            eta = int(value)
+        else:
+            key = arg[2:]
+            if not blockers or key in blockers[-1]:
+                raise Usage(f"one {arg} after each --blocker")
+            if key == "needs" and blockers[-1]["kind"] != "lane":
+                raise Usage("--needs goes with --blocker lane")
+            if len(value) > EVIDENCE_CHARS:
+                raise Usage(f"{arg} is at most {EVIDENCE_CHARS} characters")
+            blockers[-1][key] = value
+    if not blockers:
+        raise Usage("give at least one --blocker")
+    for b in blockers:
+        if b["kind"] == "none":
+            b.setdefault("evidence", "")
+        elif not b.get("evidence", "").strip():
+            raise Usage(f"--blocker {b['kind']} needs --evidence")
+    if any(b["kind"] == "files" for b in blockers) and not files:
+        raise Usage("--blocker files needs --files")
+    for b in blockers:
+        if b["kind"] == "busy":
+            b["evidence"] = os.path.abspath(os.path.expanduser(b["evidence"]))
+    files = [os.path.abspath(os.path.expanduser(f)) for f in files] if files is not None else None
+    return name, blockers, files, eta
+
+
+def parse(cmd: str, args: list) -> tuple:
+    if cmd in ("add", "defer"):
+        return parse_row(args)
+    if cmd == "done":
+        if len(args) != 1:
+            raise Usage("done takes one lane")
+        return (args[0],)
+    if cmd == "drop":
+        if len(args) != 3 or args[1] != "--note" or not args[2].strip() or len(args[2]) > NOTE_CHARS:
+            raise Usage(f"drop <name> --note <why, 1 to {NOTE_CHARS} characters>")
+        return check_name(args[0]), args[2].strip()
+    if args:
+        raise Usage(f"{cmd} takes no arguments")
+    return ()
+
+
+def find_session(home: Path, sid: str):
+    """(subagents folder, main transcript) of the session in ~/.claude/projects, newest copy; (None, None)."""
+    projects = Path(home) / ".claude" / "projects"
+    found = []
+    for path in projects.glob(f"*/{sid}.jsonl"):
+        found.append((mtime(path) or 0.0, path))
+    if found:
+        transcript = max(found)[1]
+        return transcript.with_suffix("") / "subagents", transcript
+    folders = [(mtime(p) or 0.0, p) for p in projects.glob(f"*/{sid}/subagents")]
+    return (max(folders)[1], None) if folders else (None, None)
+
+
+def say(text: str, err: bool = False) -> None:
+    (sys.stderr if err else sys.stdout).write(text + "\n")
+
+
+def write(ctx, event: dict) -> bool:
+    try:
+        append_event(ctx.ledger, dict(event, session=ctx.sid, ts=ctx.now))
+    except OSError as exc:
+        say(f"lanes: cannot write {ctx.ledger}: {exc}", err=True)
+        return False
+    return True
+
+
+def terminal(ctx, lane) -> bool:
+    return lane["state"] == RETURNED and lane not in unhandled(ctx)
+
+
+def cmd_row(ctx, cmd, parsed) -> int:
+    name, blockers, files, eta = parsed
+    if cmd == "add" and name in ctx.rows and not (name in ctx.bound and terminal(ctx, ctx.bound[name])):
+        say(f"lanes: {name} is already a row; use defer to change its blockers", err=True)
+        return EXIT_USAGE
+    if cmd == "defer" and name not in ctx.waiting:
+        say(f"lanes: {name} is not a waiting row of this session", err=True)
+        return EXIT_NOT_FOUND
+    status, why = judge_new(ctx, name, blockers, files)
+    if status == INVALID:
+        say(f"lanes: {name}: no blocker holds: {why}", err=True)
+        return EXIT_INVALID
+    event = {"op": cmd, "name": name, "blockers": blockers}
+    if files is not None:
+        event["files"] = files
+    if eta is not None:
+        event["eta_min"] = eta
+    if not write(ctx, event):
+        return EXIT_WRITE
+    if status == UNJUDGED:
+        say(f"lanes: {name}: written; a target could not be judged: {why}", err=True)
+    say(f"lanes: {'added' if cmd == 'add' else 'deferred'} {name} ({', '.join(b['kind'] for b in blockers)})")
+    return 0
+
+
+def cmd_done(ctx, target) -> int:
+    lane = find_lane(ctx.lanes, target)
+    if lane is None:
+        say(f"lanes: no lane named {target!r} in this session", err=True)
+        return EXIT_NOT_FOUND
+    if lane["state"] != RETURNED:
+        say(f"lanes: {target} is {lane['state']}, not returned", err=True)
+        return EXIT_NOT_FOUND
+    if not write(ctx, {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"]}):
+        return EXIT_WRITE
+    say(f"lanes: done {lane_label(lane)} ({lane['agent_id']})")
+    return 0
+
+
+def cmd_drop(ctx, name, note) -> int:
+    if name not in ctx.rows:
+        say(f"lanes: {name} is not a row of this session", err=True)
+        return EXIT_NOT_FOUND
+    if not write(ctx, {"op": "drop", "name": name, "note": note}):
+        return EXIT_WRITE
+    say(f"lanes: dropped {name}")
+    return 0
+
+
+def cmd_baseline(ctx) -> int:
+    left = unhandled(ctx)
+    if not write(ctx, {"op": "baseline", "agent_ids": [l["agent_id"] for l in left]}):
+        return EXIT_WRITE
+    say(f"lanes: baseline: {len(left)} returned lane(s) marked handled")
+    return 0
+
+
+def cmd_check(ctx) -> int:
+    found = evaluate(ctx)
+    for name, why in found["invalid"]:
+        say(f"lanes: waiting row {name}: {why}")
+    for lane in found["unhandled"]:
+        say(f"lanes: returned lane {lane_label(lane)}: not handled (lanes done {lane_label(lane)})")
+    for notice in found["notices"]:
+        say(f"lanes: {notice}")
+    if found["invalid"] or found["unhandled"]:
+        return EXIT_INVALID
+    say(f"lanes: check ok ({len(ctx.waiting)} waiting rows hold)")
+    return 0
+
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] not in COMMANDS:
+        say(USAGE, err=True)
+        return EXIT_USAGE
+    cmd = args[0]
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not SESSION_ID.fullmatch(sid):
+        say("lanes: no session id (CLAUDE_CODE_SESSION_ID is not a UUID); run it from the Claude Code session",
+            err=True)
+        return EXIT_SESSION
+    try:
+        parsed = parse(cmd, args[1:])
+    except Usage as exc:
+        say(f"lanes: {exc}\n{USAGE}", err=True)
+        return EXIT_USAGE
+    cwd, home = Path.cwd(), Path.home()
+    settings, warns = load_settings(cwd, home)
+    for w in warns:
+        say(w, err=True)
+    session_dir, transcript = find_session(home, sid)
+    ctx = Context(sid, cwd=cwd, root=home / ".claude" / "state", home=home, settings=settings,
+                  session_dir=session_dir, transcript=transcript)
+    if cmd in ("add", "defer"):
+        return cmd_row(ctx, cmd, parsed)
+    if cmd == "done":
+        return cmd_done(ctx, *parsed)
+    if cmd == "drop":
+        return cmd_drop(ctx, *parsed)
+    if cmd == "baseline":
+        return cmd_baseline(ctx)
+    if cmd == "check":
+        return cmd_check(ctx)
+    say(render_table(ctx))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -31,7 +31,7 @@ class EntryCase(unittest.TestCase):
         (self.home / ".claude" / "plugins").mkdir(parents=True)
         self.engine = self.tmp / "engine"
         (self.engine / "scripts").mkdir(parents=True)
-        for name in ("rules_layer.py", "review_exempt.py", "agent_def.py"):
+        for name in ("rules_layer.py", "review_exempt.py", "agent_def.py", "lane_ledger.py"):
             (self.engine / "scripts" / name).write_text(STUB, encoding="utf-8")
         self.record({"devenv@devenv": [{"scope": "user", "installPath": str(self.engine), "version": "x"}]})
 
@@ -85,6 +85,15 @@ class DelegationTests(EntryCase):
         out = json.loads(proc.stdout)
         self.assertEqual(("agent_def.py", ["a", "kit:b", "--cwd", "/repo"]), (out["script"], out["args"]))
         self.assertEqual(5, self.run_entry("agent-def", "--all", "--exit", "5").returncode)
+
+    def test_lanes_runs_the_lane_ledger(self):
+        proc = self.run_entry("lanes", "add", "wu 2", "--blocker", "lane", "--evidence", "wu-1")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(("lane_ledger.py", ["add", "wu 2", "--blocker", "lane", "--evidence", "wu-1"]),
+                         (out["script"], out["args"]))
+        for code in (3, 5, 6):
+            self.assertEqual(code, self.run_entry("lanes", "check", "--exit", str(code)).returncode)
 
     def test_exit_code_and_streams_pass_through(self):
         for code in (0, 1, 2, 3):

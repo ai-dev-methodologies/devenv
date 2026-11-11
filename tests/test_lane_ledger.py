@@ -282,6 +282,9 @@ class UserTests(Case):  # AC4
         msg = f"1. **{QUESTION}**\n   recommended: wait"
         self.assertEqual("ok", self.verdict("row", at_stop=True, last_message=msg),
                          "numbering, bold and line breaks are normalized away")
+        self.add("numbered", {"kind": "user", "evidence": f"「3. {QUESTION}」"}, ago=50)
+        self.assertEqual("ok", self.verdict("numbered", at_stop=True, last_message=msg),
+                         "the evidence's own list number is dropped too")
         self.main_records(self.assistant(self.now - 40, text=f"「{QUESTION}」"))
         self.assertEqual("ok", self.verdict("row", at_stop=True))
 
@@ -304,7 +307,9 @@ class UserTests(Case):  # AC4
         note = {"type": "user", "timestamp": iso(self.now - 25), "origin": {"kind": "task-notification"},
                 "message": {"content": "<task-notification>x</task-notification>"}}
         meta = {"type": "user", "isMeta": True, "timestamp": iso(self.now - 20), "message": {"content": "skill"}}
-        self.main_records(tool_result, note, meta)
+        peer = {"type": "user", "timestamp": iso(self.now - 15), "origin": {"kind": "peer"},
+                "message": {"content": "Another session sent a message"}}
+        self.main_records(tool_result, note, meta, peer)
         self.assertEqual("ok", self.verdict("row"), "tool results, notifications and meta records are not input")
         self.main_records(self.user_input(self.now - 10))
         self.assertEqual("invalid", self.verdict("row"))
@@ -358,6 +363,7 @@ class NoneTests(Case):  # AC7
         self.add("none", {"kind": "none", "evidence": ""})
         self.add("empty")
         self.assertEqual("invalid", self.verdict("none"))
+        self.assertIn("never a blocker", self.reason("none"))
         self.assertEqual("invalid", self.verdict("empty"))
 
     def test_one_holding_blocker_is_enough(self):
@@ -596,6 +602,196 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.assertFalse(self.stop(agent_id="a1111111111111111")["active"])
         self.settings = dict(self.settings, off=True)
         self.assertFalse(self.stop()["active"])
+
+
+class CliCase(Case):
+    def cli(self, *args, sid=SID, cwd=None):
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), PYTHONIOENCODING="utf-8")
+        if sid is not None:
+            env["CLAUDE_CODE_SESSION_ID"] = sid
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, encoding="utf-8",
+                              env=env, cwd=str(cwd or self.repo), timeout=60)
+
+    def lines(self):
+        path = self.ledger()
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+class CliUsageTests(CliCase):  # AC8, the session id, usage errors write nothing
+    def test_no_session_id_exits_3(self):
+        for sid in (None, "not-a-uuid"):
+            for args in (("table",), ("add", "x", "--blocker", "busy", "--evidence", "y")):
+                with self.subTest(sid=sid, args=args):
+                    proc = self.cli(*args, sid=sid)
+                    self.assertEqual(3, proc.returncode, proc.stderr)
+                    self.assertIn("session", proc.stderr)
+        self.assertEqual([], self.lines())
+
+    def test_a_bundle_name_is_refused(self):  # AC8
+        for name in ("review → merge", "review -> merge", "review => merge"):
+            with self.subTest(name):
+                proc = self.cli("add", name, "--blocker", "declared", "--evidence", DeclaredTests.REASON)
+                self.assertEqual(2, proc.returncode)
+                self.assertIn("one dispatch", proc.stderr)
+        self.assertEqual(0, self.cli("add", "review and merge", "--blocker", "declared", "--evidence",
+                                     DeclaredTests.REASON).returncode, "L2: only the arrows are checked")
+        self.assertEqual(1, len(self.lines()))
+
+    def test_bad_arguments_are_usage_errors(self):
+        for args in (("add",), ("add", "x"), ("add", "x", "--blocker", "lane"), ("add", "x", "--evidence", "y"),
+                     ("add", "x", "--blocker", "maybe", "--evidence", "y"),
+                     ("add", "x", "--blocker", "busy", "--evidence", "y", "--needs", "z"),
+                     ("add", "x", "--blocker", "files", "--evidence", "y"),
+                     ("add", "x", "--blocker", "busy", "--evidence", "y", "--eta-min", "soon"),
+                     ("drop", "x"), ("done",), ("nothing",), ()):
+            with self.subTest(args):
+                self.assertEqual(2, self.cli(*args).returncode)
+        self.assertEqual([], self.lines())
+
+
+class CliRowTests(CliCase):
+    def test_add_writes_only_when_a_blocker_holds(self):
+        proc = self.cli("add", "row", "--blocker", "none", "--evidence", "x")
+        self.assertEqual(6, proc.returncode)
+        self.assertIn("never a blocker", proc.stderr)
+        proc = self.cli("add", "row", "--blocker", "lane", "--evidence", "nobody")
+        self.assertEqual(6, proc.returncode)
+        self.assertIn("no lane or waiting row", proc.stderr)
+        self.assertEqual([], self.lines())
+        self.lane("a1111111111111111", name="runner")
+        proc = self.cli("add", "row", "--blocker", "none", "--evidence", "x", "--blocker", "lane", "--evidence",
+                        "runner", "--eta-min", "20")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        ev = json.loads(self.lines()[0])
+        self.assertEqual(("add", SID, "row", 20), (ev["op"], ev["session"], ev["name"], ev["eta_min"]))
+        self.assertEqual(["none", "lane"], [b["kind"] for b in ev["blockers"]])
+
+    def test_add_twice_is_refused_and_defer_needs_a_waiting_row(self):
+        self.assertEqual(0, self.cli("add", "row", "--blocker", "declared", "--evidence",
+                                     DeclaredTests.REASON).returncode)
+        self.assertEqual(2, self.cli("add", "row", "--blocker", "declared", "--evidence",
+                                     DeclaredTests.REASON).returncode)
+        self.assertEqual(5, self.cli("defer", "other", "--blocker", "declared", "--evidence",
+                                     DeclaredTests.REASON).returncode)
+        self.assertEqual(0, self.cli("defer", "row", "--blocker", "user", "--evidence", QUESTION).returncode)
+        self.assertEqual(["add", "defer"], [json.loads(l)["op"] for l in self.lines()])
+
+    def test_declared_renewals_run_out(self):  # AC6 through the command
+        args = ("--blocker", "declared", "--evidence", DeclaredTests.REASON)
+        self.assertEqual(0, self.cli("add", "row", *args).returncode)
+        self.assertEqual(0, self.cli("defer", "row", *args).returncode)
+        self.assertEqual(0, self.cli("drop", "row", "--note", "folded into another row").returncode)
+        self.assertEqual(0, self.cli("add", "row", *args).returncode)
+        proc = self.cli("defer", "row", *args)
+        self.assertEqual(6, proc.returncode)
+        self.assertIn("--blocker user", proc.stderr)
+
+    def test_paths_are_stored_absolute(self):
+        (self.repo / "run.log").write_text("x", encoding="utf-8")
+        self.lane("a1111111111111111", name="holder", prompt=f"{self.repo}/src/a.py")
+        self.assertEqual(0, self.cli("add", "b", "--blocker", "busy", "--evidence", "run.log").returncode)
+        proc = self.cli("add", "c", "--blocker", "files", "--evidence", "holder", "--files", "src/a.py", "src/b.py")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        busy, files = (json.loads(l) for l in self.lines())
+        self.assertEqual(str(self.repo / "run.log"), busy["blockers"][0]["evidence"])
+        self.assertEqual([str(self.repo / "src" / "a.py"), str(self.repo / "src" / "b.py")], files["files"])
+
+    def test_done_needs_a_returned_lane(self):
+        self.lane("a1111111111111111", name="bg")
+        self.assertEqual(5, self.cli("done", "bg").returncode)
+        self.assertEqual(5, self.cli("done", "nobody").returncode)
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        self.assertEqual(6, self.cli("check").returncode)
+        self.assertEqual(0, self.cli("done", "bg").returncode)
+        self.assertEqual(0, self.cli("check").returncode)
+        ev = json.loads(self.lines()[-1])
+        self.assertEqual(("done", "a1111111111111111"), (ev["op"], ev["agent_id"]))
+
+    def test_drop_needs_a_note_and_a_row(self):
+        self.assertEqual(5, self.cli("drop", "row", "--note", "gone").returncode)
+        self.cli("add", "row", "--blocker", "declared", "--evidence", DeclaredTests.REASON)
+        self.assertEqual(2, self.cli("drop", "row", "--note", "").returncode)
+        self.assertEqual(0, self.cli("drop", "row", "--note", "gone").returncode)
+        self.assertEqual({}, self.ctx().rows)
+
+    def test_baseline_marks_every_return_so_far(self):
+        self.lane("a1111111111111111", finished=True, age=30)
+        self.lane("a2222222222222222", finished=True, age=30)
+        self.assertEqual(6, self.cli("check").returncode)
+        proc = self.cli("baseline")
+        self.assertEqual(0, proc.returncode)
+        self.assertIn("2", proc.stdout)
+        self.assertEqual(0, self.cli("check").returncode)
+
+    def test_check_names_each_problem(self):
+        self.lane("a1111111111111111", name="runner")
+        self.assertEqual(0, self.cli("add", "row", "--blocker", "lane", "--evidence", "runner").returncode)
+        self.assertEqual(0, self.cli("check").returncode)
+        self.lane("a1111111111111111", name="runner", finished=True, shape="foreground")
+        proc = self.cli("check")
+        self.assertEqual(6, proc.returncode)
+        self.assertIn("row", proc.stdout)
+        self.assertIn("returned", proc.stdout)
+
+
+class TableTests(CliCase):  # AC29, AC20
+    FOOT = re.compile(r"^remaining (\d+) min · done by \d{2}:\d{2} · ledger ([0-9a-f]{12})$")
+
+    def table(self):
+        proc = self.cli("table")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return proc.stdout.rstrip("\n").splitlines()
+
+    def test_header_rows_and_end_line(self):
+        self.lane("a1111111111111111", name="wu-1", started=self.now - 600)
+        self.lane("a2222222222222222", name="wu-0", finished=True, shape="foreground")  # handled: not shown
+        self.lane("a3333333333333333", name="bg", finished=True, age=30)  # returned, not handled
+        self.cli("add", "wu-2", "--blocker", "lane", "--evidence", "wu-1", "--eta-min", "15")
+        out = self.table()
+        self.assertEqual("| # | lane | state | blocker | evidence | verdict | started | eta | done by |", out[0])
+        body = [ln for ln in out[2:] if ln.startswith("|")]
+        self.assertEqual(3, len(body), out)
+        self.assertTrue(any("| wu-1 | running |" in ln and "a1111111111111111" in ln for ln in body), body)
+        self.assertTrue(any("| bg | returned |" in ln and "lanes done bg" in ln for ln in body), body)
+        self.assertTrue(any("| wu-2 | waiting | lane | wu-1 | ok |" in ln and "| 15 min | - |" in ln for ln in body),
+                        body)
+        m = self.FOOT.match(out[-1])
+        self.assertIsNotNone(m, out[-1])
+        self.assertEqual("15", m.group(1))
+        self.assertEqual(self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID), m.group(2))
+
+    def test_a_dispatched_row_is_one_row_with_its_lane(self):  # R4
+        self.cli("add", "wu-2", "--blocker", "declared", "--evidence", DeclaredTests.REASON, "--eta-min", "30")
+        self.lane("a1111111111111111", name="wu-2", started=time.time() + 1)
+        body = [ln for ln in self.table()[2:] if ln.startswith("|")]
+        self.assertEqual(1, len(body), body)
+        self.assertIn("| wu-2 | running |", body[0])
+        self.assertIn("| 30 min |", body[0])
+
+    def test_invalid_rows_show_no_blocker(self):
+        self.cli("add", "row", "--blocker", "busy", "--evidence", str(self.tmp / "x.log"))
+        log = self.tmp / "x.log"
+        log.write_text("x", encoding="utf-8")
+        self.cli("add", "row", "--blocker", "busy", "--evidence", str(log))
+        os.utime(log, (self.now - 3600, self.now - 3600))
+        self.assertTrue(any("NO BLOCKER: busy" in ln for ln in self.table()))
+
+    def test_other_sessions_line(self):  # AC20
+        self.add("theirs", {"kind": "declared", "evidence": DeclaredTests.REASON}, session=OTHER)
+        out = self.table()
+        self.assertIn("other sessions: 1 open rows", out)
+        self.assertFalse(any("theirs" in ln for ln in out))
+        self.assertIsNotNone(self.FOOT.match(out[-1]))
+
+    def test_user_footer_and_labels(self):
+        (self.home / ".claude").mkdir(parents=True, exist_ok=True)
+        (self.home / ".claude" / "devenv.local.md").write_text(
+            "## lane-ledger\nfooter: 남은 시간 {N}분 · 예상 완료 {HH:MM}\nlabel-lane: 레인\n", encoding="utf-8")
+        out = self.table()
+        self.assertIn("| 레인 |", out[0])
+        self.assertRegex(out[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · ledger [0-9a-f]{12}$")
+        self.assertIsNone(self.ll.footer_problem(out[-1], out[-1][-12:], ["남은 시간 {N}분 · 예상 완료 {HH:MM}"]))
 
 
 class SourceTests(unittest.TestCase):
