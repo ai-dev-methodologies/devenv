@@ -31,6 +31,10 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- Evidence guard in `hook_read.py`, lean mode on or off and in subagents: a Write or Edit of a session transcript
+  (`.jsonl` under `~/.claude/projects/`) or of the review exemption file is refused, and so is a Bash command that
+  writes to them (a redirection, tee, sed -i, cp or mv onto them, rm, truncate, find -delete, or a script that
+  names them with a write word). Reading passes, and `exempt-record` passes. The doctor replay checks both.
 - `scripts/agent_def.py`, run by the fixed entry script as `agent-def <type>... [--cwd DIR]` or `agent-def --all`:
   the definition file a subagent type resolves to (project `.claude/agents/` folders from the working folder up to
   the git toplevel, then `~/.claude/agents/`, then a `<plugin>:<name>` in the plugin's install path), with its

@@ -48,7 +48,9 @@ Checks:
            `stop_hook_active: true`, and the Bash replacement object is checked key by key here. The Stop
            (replay-context), UserPromptSubmit (replay-prompt) and SubagentStart (replay-subagent-start)
            replays must exit 0 with no output on a low-usage transcript, with lean off, and for a type that is
-           not a baseline tier or a tier with no worker-rules. A replay line proves the script, the interpreter
+           not a baseline tier or a tier with no worker-rules. The PreToolUse replay (replay-read) also checks,
+           with lean off, that a Write of a session transcript under --root and of the review exemption file is
+           denied and that an exempt-record command passes. A replay line proves the script, the interpreter
            and the registered command line only.
   live     One line per hook: a firing of the current version in the developer mode record
            (events.jsonl), else `SKIP (no live firing recorded)`.
@@ -953,6 +955,17 @@ def replay_read(ctx, handler, base, matcher):
            expect_pass)
     r.lean(False)
     r.case("pass large Read with lean off", tool("Read", file_path=str(big)), expect_pass)
+    r.case("deny Write of a session transcript with lean off",
+           tool("Write", file_path=str(r.root / "projects" / "-doctor" / f"{SESSION}.jsonl"), content="{}"),
+           expect_deny)
+    git_init = subprocess.run(["git", "init", "-q", str(r.proj)], capture_output=True)
+    if git_init.returncode == 0:
+        r.case("deny Write of the review exemption file with lean off",
+               tool("Write", file_path=str(r.proj / ".improve" / "state" / "review-exemptions.tsv"), content="x"),
+               expect_deny)
+    r.case("pass exempt-record", tool("Bash", command=f"{ctx.python} ~/.claude/scripts/devenv_engine.py exempt-record "
+                                                      f"{r.proj} --key k --round 4 --quote yes --session {SESSION}"),
+           expect_pass)
     r.events("record read_deny", lambda e: e.get("kind") == "read_deny" and e.get("guard") == 0)
     return r.cases
 

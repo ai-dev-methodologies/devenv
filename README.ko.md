@@ -429,7 +429,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
-| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고) |
+| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사와 검토 면제 파일을 바꾸는 호출은 언제나 거부한다(「증거 보호」 참고) |
 | `hook_bash.py` | PostToolUse(Bash) | 16 KiB 또는 200줄을 넘는 출력을 앞 40줄과 전체 출력 파일 경로로 바꾼다 |
 | `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 30줄을 넘는 서브에이전트 반환을 한 번 돌려보내 줄이게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
@@ -441,10 +441,24 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. 호출은 보이는 경고와 함께 진행한다.
 - 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다.
 
+### 증거 보호
+검토 회차 면제 판정과 핸드오프 검사는 사용자가 쓴 말이 세션 전사에 있는지에 기댄다. 그래서 `hook_read.py`는 이 증거를 바꾸는 호출을 거부한다. lean 모드와 관계없고, 메인 세션과 서브에이전트 모두에 적용한다.
+
+| 대상 | 거부 | 통과 |
+|---|---|---|
+| 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash: 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 대상이 그 폴더인 `cp`·`mv`·`install`·`ln`, `rm`, `truncate`, `shred`, `find … -delete`, 그 폴더와 쓰기 낱말을 함께 적은 python·node·perl·ruby 실행 | 읽기(`cat`·`grep`·`tail`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl` |
+| 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
+
+- 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
+- 거부하지 않는 것: 실행 중에 만든 경로(변수, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
+- 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**)"`, `"Write(~/.claude/projects/**)"`.
+- 그 폴더의 `.jsonl`을 `rm`처럼 쓰기 명령과 함께 적은 Bash는 실패할 명령이어도 거부한다.
+
 ### 훅이 막지 못하는 것
 - **출력 형식이 문서에 없는 도구의 큰 출력**은 막지 못한다. 에이전트 목록이 한 예다.
 - 셸 명령으로 lean 상태 파일을 직접 바꾸는 것은 거부하지 않는다. 리다이렉션·`rm`·`mv`·`chmod`가 그 예다. 이렇게 읽을 수 없게 된 상태 파일은 `unknown`이고, 강제는 경고만 내고 멈춘다.
 - 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 끄기 명령이나 파일 변경을 만드는 것은 거부하지 않는다.
+- 증거 보호는 Write·Edit·Bash만 보고, Bash는 명령에 적힌 경로로 판정한다. 실행 중에 만든 경로, `cd` 뒤 상대 이름으로 쓰기, 셸을 한 번 더 거치거나 스크립트 파일로 쓰기는 거부하지 않는다(「증거 보호」 참고).
 - `## context-guard` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. `devenv.local`과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
 - 인터프리터가 없으면 모든 훅이 비차단 오류로 끝나고 도구 호출은 진행한다. doctor 재생이 이를 찾는다.
@@ -795,7 +809,20 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 
 0이 아니면 stderr에 `review_exempt: <사유>` 1줄을 낸다. 4는 쓰지 않는다. 고정 진입 스크립트가 「엔진을 찾지 못함」에 쓰기 때문이다.
 
-- 한계: 이 파일은 모델이 쓸 수 있는 폴더에 있다. 모델이 행을 직접 써서 스스로 면제하는 경로는 엔진이 완전히 막을 수 없다. `--verify-transcript`는 사용자가 실제로 입력하거나 고른 답으로 이 경로를 좁힌다. 다만 전사도 모델이 쓸 수 있는 파일이다.
+- 한계: 이 파일은 모델이 쓸 수 있는 폴더에 있다. 증거 보호가 Write·Edit와 읽을 수 있는 Bash 쓰기를 거부한다(「증거 보호」 참고). 그래도 모델이 행을 직접 써서 스스로 면제하는 경로는 엔진이 완전히 막을 수 없다. `--verify-transcript`는 사용자가 실제로 입력하거나 고른 답으로 이 경로를 좁히고, 전사도 같은 보호를 받는다.
+
+### 옛 면제 근거에서 옮기기
+면제를 다른 방식으로 남겨 온 프로젝트는 다음 순서로 면제 파일로 옮긴다. 예를 들어 추적 파일의 결정 행을 게이트가 해시로 푸는 방식이다.
+
+1. `exempt-record`가 든 엔진 버전을 설치할 때까지 옛 행을 그대로 둔다. 그 행을 가리키는 참조가 끊기지 않게 하기 위해서다.
+2. 아직 쓰이는 옛 면제마다 같은 대상과 회차로 `exempt-record`를 쓴다. 답 인용은 옛 행의 문장을 쓴다.
+   - 이 행에는 `--verify-transcript`를 붙이지 않는다. 답을 준 세션의 전사가 남아 있지 않을 수 있다.
+   - 그래서 이 행의 근거는 전사가 아니라 옛 기록이다.
+3. 하나씩 `exempt-check <dir> --key <key> --round <N>`으로 확인한다(exit 0).
+4. 그다음에 게이트를 `exempt-check`로 바꾸고 옛 경로(해시 풀이)를 걷는다.
+5. 옛 행은 이력으로 남긴다. 지우거나 옮기지 않는다.
+
+4를 2보다 먼저 하면 그 사이의 면제가 모두 거부된다.
 
 ## 개발자 모드와 실행 기록
 개발자 모드는 기본으로 꺼져 있다. 꺼져 있는 동안 devenv는 기본 경로에 실행 기록을 쓰지 않고 이벤트도 쓰지 않는다. `/devenv:doctor dev on`으로 켜고 `/devenv:doctor dev off`로 끈다. 상태는 `/devenv:doctor dev status`로 읽고, `~/.claude/state/devenv-dev.json`에 둔다.
@@ -939,7 +966,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - `context N%` 알림은 사용자에게 보인다. 모델이 보는지는 재지 않았다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - 모델은 `~/.claude/devenv.local.md`를 쓸 수 있다. 그래서 거기 적은 `off: true`는 막히지 않는 스위치다. doctor가 이를 보여 준다.
-- 검토 회차 면제 행은 모델이 직접 쓸 수 있다. `--verify-transcript`는 사용자 메시지에 있는 답으로 이 경로를 좁힌다(「검토 회차 면제」 참고).
+- 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행이나 전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).
 
 ## 라이선스
 MIT다. [LICENSE](LICENSE)를 본다.

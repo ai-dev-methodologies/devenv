@@ -592,6 +592,13 @@ class ReplayTests(DoctorCase):
         r = self.assertReplay("FAIL", "replay-read")["replay-read"]
         self.assertIn("deny large Read", r.evidence)
 
+    def test_hook_read_without_the_evidence_guard_fails(self):
+        mutate(self.plugin / "scripts" / "hook_read.py", "    hit = evidence_hit(tool, tool_input, root) if tool != \"Read\" else 0\n",
+               "    hit = 0\n")
+        r = self.assertReplay("FAIL", "replay-read")["replay-read"]
+        self.assertIn("deny Write of a session transcript with lean off", r.evidence)
+        self.assertIn("deny Write of the review exemption file with lean off", r.evidence)
+
     def test_hook_bash_replacing_everything_fails(self):
         mutate(self.plugin / "scripts" / "hook_bash.py", "    if lines <= limits[\"bash_lines\"] and size <= limits[\"bash_bytes\"]:\n        return None\n", "")
         mutate(self.plugin / "scripts" / "hook_bash.py", "    if not unknown and status.get(\"on\") is not True:\n        return None\n", "")

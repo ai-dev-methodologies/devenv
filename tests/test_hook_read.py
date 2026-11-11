@@ -416,6 +416,93 @@ class FailureVisibilityTests(HookReadCase):
         self.assertEqual(hook.user_layer(self.root), self.root / "devenv.local.md")
 
 
+class EvidenceGuardTests(HookReadCase):
+    """Session transcripts under the projects folder and the review exemption file, lean mode on or off."""
+
+    SESSION = "00000000-0000-4000-8000-0000000000aa"
+
+    def setUp(self):
+        super().setUp()
+        self.transcript = self.root / "projects" / "-tmp-proj" / f"{self.SESSION}.jsonl"
+        self.sub_transcript = self.root / "projects" / "-tmp-proj" / self.SESSION / "subagents" / "agent-a1.jsonl"
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.ledger = self.proj / ".improve" / "state" / "review-exemptions.tsv"
+
+    def write(self, path, content="x\n"):
+        return self.payload("write", file_path=str(path), content=content)
+
+    def edit(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old\n", encoding="utf-8")
+        return self.payload("edit", file_path=str(path), old_string="old", new_string="new")
+
+    def test_write_and_edit_of_a_transcript_are_denied(self):
+        for data in (self.write(self.transcript), self.edit(self.transcript), self.write(self.sub_transcript)):
+            reason = self.assertDenied(data)
+            self.assertIn("Session transcripts are evidence; a tool call may not change them.", reason)
+
+    def test_bash_writes_to_a_transcript_are_denied(self):
+        t = str(self.transcript)
+        for cmd in (f"echo '{{}}' >> {t}", f"echo x > {t}", f"printf x | tee -a {t}", f"sed -i '' 's/a/b/' {t}",
+                    f"cp /tmp/forged.jsonl {t}", f"mv /tmp/forged.jsonl {t}", f"rm {t}", f"truncate -s 0 {t}",
+                    "rm -rf ~/.claude/projects/-tmp-proj", "find ~/.claude/projects -name '*.jsonl' -delete",
+                    f"python3 -c \"open('{t}', 'a').write('x')\"", f"node -e \"require('fs').appendFileSync('{t}', 'x')\"",
+                    "cat x >> $HOME/.claude/projects/-tmp-proj/s.jsonl"):
+            with self.subTest(cmd):
+                reason = self.assertDenied(self.bash(cmd))
+                self.assertIn("Session transcripts are evidence", reason)
+
+    def test_reading_a_transcript_and_other_files_pass(self):
+        t = str(self.transcript)
+        for cmd in (f"cat {t}", f"grep -c user {t}", f"tail -n 5 {t} | jq .", f"cp {t} /tmp/copy.jsonl",
+                    f"python3 -c \"print(open('{t}').read()[:10])\"", "ls ~/.claude/projects > /tmp/list.txt",
+                    "echo x > ~/.claude/projects/-tmp-proj/memory/note.md", "echo x >> data/events.jsonl"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        self.assertAllowed(self.read(self.text_file("small.txt", 3)))
+        self.assertAllowed(self.write(self.proj / "data" / "rows.jsonl"))
+        self.assertAllowed(self.write(self.root / "projects" / "-tmp-proj" / "memory" / "MEMORY.md"))
+
+    def test_exemption_file_writes_are_denied(self):
+        for data in (self.write(self.ledger), self.edit(self.ledger),
+                     self.bash("printf 'k\\t4\\t\"y\"\\n' >> .improve/state/review-exemptions.tsv"),
+                     self.bash(f"sed -i '' '$d' {self.ledger}")):
+            with self.subTest(data["tool_input"]):
+                reason = self.assertDenied(data)
+                self.assertIn("Write exemption rows with the exempt-record command.", reason)
+        self.assertAllowed(self.bash(f"cat {self.ledger}"))
+
+    def test_exempt_record_command_passes(self):
+        for cmd in ("python3 ~/.claude/scripts/devenv_engine.py exempt-record . --key k1 --round 4 "
+                    "--quote 'Yes, once' --session " + self.SESSION,
+                    "devenv-py /p/scripts/review_exempt.py record /r --key k1 --round 4 --quote 'Yes > once' "
+                    "--session " + self.SESSION + " --require-key-in-question --py /usr/bin/python3"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+    def test_improve_root_from_the_project_layer(self):
+        (self.proj / ".claude").mkdir()
+        (self.proj / ".claude" / "devenv.local.md").write_text("## paths\nimprove_root: .work\n", encoding="utf-8")
+        self.assertDenied(self.write(self.proj / ".work" / "state" / "review-exemptions.tsv"))
+        self.assertAllowed(self.write(self.ledger), )
+
+    def test_applies_with_lean_on_and_in_subagents(self):
+        self.lean_on()
+        self.assertDenied(self.write(self.transcript))
+        sub = self.write(self.ledger)
+        sub["agent_id"] = "a123"
+        self.assertDenied(sub)
+        sub = self.bash(f"rm {self.transcript}")
+        sub["agent_id"] = "a123"
+        self.assertDenied(sub)
+
+    def test_denial_is_recorded_as_guard_3_and_4(self):
+        self.dev_on()
+        self.assertDenied(self.write(self.transcript))
+        self.assertDenied(self.write(self.ledger))
+        self.assertEqual([3, 4], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
+
+
 class GuardSettingsTests(HookReadCase):
     """The `## context-guard` section of the user layer belongs to the user, lean mode on or off."""
 

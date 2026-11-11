@@ -30,6 +30,22 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   (accepted limit, like the lean-off guard): a shell that replaces the file without those words (`cp`, `mv`),
   names built at run time, and tools other than Write, Edit and Bash. Recorded with counter `guard` 2.
 
+- Evidence guard (lean mode on or off, main thread and subagents): session transcripts and the review exemption
+  file are evidence the engine's checks rely on, so a tool call may not change them.
+  - Transcripts: a Write or Edit of a `.jsonl` file under the projects folder (~/.claude/projects/, subagent
+    transcripts included), and a Bash command that writes to that folder: a redirection (`>`, `>>`) or `tee` onto
+    it, `sed -i`, `cp`/`mv`/`install`/`ln` with it as the target, `rm`, `truncate`, `shred`, `find ... -delete`, or a
+    python, node, perl or ruby run whose text names the folder and a write word (write, append, unlink, remove,
+    rename, replace, truncate, rmtree). The Bash path must name a `.jsonl` file, a glob, or a folder (a path with
+    no file extension), so a memory note (`.md`) under the projects folder passes. Reading passes.
+  - Exemption file: a Write or Edit of `<improve_root>/state/review-exemptions.tsv` (improve_root from `## paths`
+    of the user layer and the main worktree's project layer, for the repository holding the path), and a Bash
+    command that writes to a path named `review-exemptions.tsv` in the ways above. The engine's `exempt-record`
+    command names no such path, so it passes.
+  Not caught (accepted limit): paths built at run time, a shell that changes folder first and then writes to a
+  relative name, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
+  `guard` 3 (transcript) and 4 (exemption file).
+
 Lean state that cannot be read (`unknown`) never blocks: the call passes with a visible `systemMessage`
 and an event. Each denial and each unknown state is recorded with events.record("read_deny", ...)
 (developer mode only); counters `guard` (1 for the lean-off guard) and `unknown` (1 for an unreadable
@@ -242,6 +258,100 @@ def settings_hit(tool, tool_input, root):
     return guard_section(before) != guard_section(after)
 
 
+TRANSCRIPT_REASON = ("[devenv] Denied: Session transcripts are evidence; a tool call may not change them. Reading "
+                     "them is allowed.")
+BASH_TRANSCRIPT_REASON = (TRANSCRIPT_REASON + " This command was judged to write under ~/.claude/projects/: it names "
+                          "that folder with a write (a redirection, tee, sed -i, cp or mv onto it, rm, truncate, or a "
+                          "script with a write word).")
+LEDGER_NAME = "review-exemptions.tsv"
+LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written only by the engine. Write exemption rows "
+                 "with the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` "
+                 "after the user's yes.")
+WRITE_COMMANDS = {"rm", "truncate", "shred", "unlink", "tee"}
+TARGET_COMMANDS = {"cp", "mv", "install", "ln", "rsync"}
+INTERPRETERS = re.compile(r"(?<![\w-])(python[0-9.]*|node|perl|ruby)(?![\w-])")
+WRITE_WORDS = re.compile(r"write|append|unlink|remove|rename|replace|truncate|rmtree")
+REDIRECT = re.compile(r"(?:^|[^<>-])>>?\|?\s*([^\s;&|<>()]+)")
+SEGMENT_BREAK = re.compile(r"&&|\|\||[;|&\n]")
+PREFIX_WORDS = {"sudo", "command", "env", "nohup", "xargs", "exec", "time", "nice"}
+
+
+def writes_to(command, matches):
+    """True when a Bash command writes to a path `matches(token)` accepts (the text is normalized first)."""
+    text = normalized(re.sub(r"\\[ntr]", " ", command))
+    if any(matches(m.group(1)) for m in REDIRECT.finditer(text)):
+        return True
+    for seg in SEGMENT_BREAK.split(text):
+        words = seg.split()
+        while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0])):
+            words = words[1:]
+        if not words or not any(matches(w) for w in words[1:]):
+            continue
+        cmd, args = os.path.basename(words[0]), words[1:]
+        plain = [a for a in args if not a.startswith("-")]
+        if cmd in WRITE_COMMANDS:
+            return True
+        if cmd in TARGET_COMMANDS and plain and matches(plain[-1]):
+            return True
+        if cmd == "sed" and any(a.startswith("-i") or a.startswith("--in-place") for a in args):
+            return True
+        if cmd == "dd" and any(a.startswith("of=") and matches(a) for a in args):
+            return True
+        if cmd == "find" and ("-delete" in args or "-exec" in args):
+            return True
+    return bool(INTERPRETERS.search(text)) and WRITE_WORDS.search(text) is not None and any(
+        matches(w) for w in re.split(r"[\s()\[\]=+]+", text))
+
+
+def projects_dir(root):
+    return claude_dir(root) / "projects"
+
+
+def transcript_token(root):
+    needles = (".claude/projects", str(projects_dir(root)).lower())
+
+    def matches(token):
+        if not any(n in token for n in needles):
+            return False
+        tail = token.rstrip("/").rsplit("/", 1)[-1]
+        return ".jsonl" in token or "*" in token or not re.search(r"\.[a-z0-9]{1,8}$", tail)
+    return matches
+
+
+def ledger_files(path, root):
+    """The exemption file paths for the repository that holds `path`: from its main worktree and its own
+    toplevel, with improve_root from the user layer and the main worktree's project layer."""
+    here = Path(path).parent
+    while not here.exists() and here.parent != here:
+        here = here.parent
+    rules = load_sibling("rules_layer")
+    top, main_tree = rules.git_layers(here)
+    if top is None:
+        return []
+    base = main_tree or top
+    project, _ = rules.project_file(base)
+    values, _ = rules.paths([user_layer(root), project])
+    rel = Path(values["improve_root"][0]) / "state" / LEDGER_NAME
+    return [str(base / rel), str(top / rel)]
+
+
+def evidence_hit(tool, tool_input, root):
+    """3 for a change to a session transcript, 4 for a change to the review exemption file, else 0."""
+    if tool == "Bash":
+        command = tool_input.get("command") or ""
+        if writes_to(command, transcript_token(root)):
+            return 3
+        return 4 if writes_to(command, lambda token: LEDGER_NAME in token) else 0
+    path = tool_input.get("file_path")
+    if not isinstance(path, str) or not path:
+        return 0
+    if path.lower().endswith(".jsonl") and inside(path, str(projects_dir(root))):
+        return 3
+    if os.path.basename(path).lower() == LEDGER_NAME and any(same_path(path, f) for f in ledger_files(path, root)):
+        return 4
+    return 0
+
+
 GUARD_REASON = ("[devenv] Denied: lean mode state belongs to the user and this call would change it. "
                 "Keep working within the lean limits.")
 BASH_GUARD_REASON = (GUARD_REASON + " This command was judged to end lean mode: it names the state tool "
@@ -298,6 +408,12 @@ def decide(data, root):
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input is not an object")
+    # transcripts and the exemption file are guarded whether lean mode is on or off, in subagents too
+    hit = evidence_hit(tool, tool_input, root) if tool != "Read" else 0
+    if hit == 3:
+        return deny(BASH_TRANSCRIPT_REASON if tool == "Bash" else TRANSCRIPT_REASON), {"guard": 3, "unknown": 0}, None
+    if hit == 4:
+        return deny(LEDGER_REASON), {"guard": 4, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
     if tool != "Read" and settings_hit(tool, tool_input, root):
         return deny(BASH_SETTINGS_REASON if tool == "Bash" else SETTINGS_REASON), {"guard": 2, "unknown": 0}, None

@@ -397,7 +397,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 
 | Hook | Event | While lean mode is on |
 |---|---|---|
-| `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit. Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop") |
+| `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit. Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop"). Always, lean mode on or off and in subagents too: refuses a change to a session transcript or to the review exemption file (see "Evidence Guard") |
 | `hook_bash.py` | PostToolUse (Bash) | Replaces output over 16 KiB or 200 lines with its first 40 lines and the path of a file holding the full output |
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Sends a subagent reply over 30 lines back once to be shortened |
 | `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB |
@@ -409,10 +409,23 @@ The hooks act only in a project or session where lean mode is on; the context st
 - A lean state file that cannot be read is `unknown`, not off. The call goes ahead with a visible warning.
 - On bad input or an internal error a hook exits 1, which Claude Code shows as a non-blocking hook error.
 
+### Evidence Guard
+The review round exemption check and the handoff checks rely on what the session transcript says the user wrote. `hook_read.py` therefore refuses a change to that evidence, whether lean mode is on or off, in the main session and in subagents.
+
+| What | Refused | Passes |
+|---|---|---|
+| Session transcripts: `.jsonl` files under `~/.claude/projects/`, subagent transcripts included | A Write or Edit of such a file. A Bash command that writes into that folder: a redirection (`>`, `>>`) or `tee` onto it, `sed -i`, `cp`, `mv`, `install` or `ln` with it as the target, `rm`, `truncate`, `shred`, `find … -delete`, or a python, node, perl or ruby run that names the folder with a write word | Reading (`cat`, `grep`, `tail`, Read, a copy out of it). A memory note (`.md`) under the projects folder. A `.jsonl` file anywhere else |
+| The review exemption file `<improve_root>/state/review-exemptions.tsv` | A Write or Edit of it (improve_root from `## paths`, for the repository that holds the path). A Bash command that writes to a path named `review-exemptions.tsv` in the ways above | `exempt-record` through the entry script or the plugin script: its command line names the subcommand, not the file. Reading |
+
+- The reasons say what to do instead: "Session transcripts are evidence; a tool call may not change them." and "Write exemption rows with the exempt-record command."
+- Not refused: a path built at run time (a variable, a glob the hook cannot read as the folder), a shell that changes folder and then writes to a relative name, a script file that writes, tools other than Write, Edit and Bash, and a session where this hook is not loaded. For a second layer, add deny rules for the same paths in your settings, for example `"Edit(~/.claude/projects/**)"` and `"Write(~/.claude/projects/**)"` under `permissions.deny`.
+- A Bash command that only reads but names the folder with a write command (`rm` of a `.jsonl` there, for example) is refused even when it would fail.
+
 ### What the Hooks Do Not Stop
 - **Large output of tools whose output format is not documented** is not stopped. An agent listing is one example.
 - A shell command that changes the lean state file directly is not refused: a redirection, deleting (`rm`), moving (`mv`), or changing permissions (`chmod`). A state file made unreadable this way is `unknown`, and enforcement stops with a warning.
 - A run through one more shell or interpreter that builds the off command or the file change at run time is not refused.
+- The evidence guard sees Write, Edit and Bash only, and judges a Bash command by the paths it names: a path built at run time, a write to a relative name after `cd`, and a run through one more shell or a script file are not refused (see "Evidence Guard").
 - The `## context-guard` section is guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names `devenv.local` with such a word is refused even when it only reads (accepted false positive).
 - The length of the main session's own reports is a convention in the lean skill, not a hook.
 - When the interpreter is missing, every hook ends in a non-blocking error and the tool call goes ahead. The doctor replay finds this.
@@ -714,7 +727,18 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 
 Every exit but 0 prints one `review_exempt: <reason>` line on stderr. Exit 4 is not used, because the entry script uses it for "engine not found".
 
-- Limit: the file sits in a folder the model can write. The engine cannot stop a model from writing a row itself and exempting its own round. `--verify-transcript` narrows that path to an answer the user really typed or chose, but the transcript is also a file the model could write.
+- Limit: the file sits in a folder the model can write. The evidence guard refuses Write, Edit and the Bash writes it can read (see "Evidence Guard"), but the engine cannot fully stop a model from writing a row itself and exempting its own round. `--verify-transcript` narrows that path to an answer the user really typed or chose, and the same guard covers the transcript.
+
+### Moving Older Exemption Evidence
+A project that recorded round exemptions some other way, for example as decision rows in a tracked file that a gate resolves by hash, moves to the exemption file in this order:
+
+1. Leave the older rows where they are until the engine version with `exempt-record` is installed, so references to them keep resolving.
+2. For each older exemption that is still in use, write the same target and round with `exempt-record`. Quote the older row's sentence as the answer. Leave out `--verify-transcript` for these rows: the answer was given in a session whose transcript may be gone, so the row rests on the older record, not on the transcript.
+3. Check each one with `exempt-check <dir> --key <key> --round <N>` (exit 0).
+4. Only then switch the gate to `exempt-check`, and remove its older path (the hash lookup).
+5. Keep the older rows as history: do not delete or move them.
+
+Doing step 4 before step 2 refuses every exemption in between.
 
 ## Developer Mode and the Run Log
 Developer mode is off by default. While it is off, devenv writes no run log line to the default path and no event line. Turn it on with `/devenv:doctor dev on`, off with `/devenv:doctor dev off`, and read it with `/devenv:doctor dev status`. The state is kept in `~/.claude/state/devenv-dev.json`.
@@ -838,7 +862,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - The `context N%` notice is shown to the user. Whether the model sees it was not measured.
 - The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.
 - The model can write `~/.claude/devenv.local.md`, so nothing stops it from writing `off: true` there. The doctor shows it.
-- A review round exemption row can be written by the model itself. `--verify-transcript` narrows this to an answer found among the user's messages; see "Review Round Exemptions".
+- A review round exemption row or a transcript line can still be written by a path the evidence guard does not read (a path built at run time, a script file). `--verify-transcript` and settings deny rules narrow this; see "Evidence Guard".
 
 ## License
 MIT. See [LICENSE](LICENSE).
