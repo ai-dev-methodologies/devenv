@@ -975,5 +975,61 @@ class UserLayerSpellingTests(HookReadCase):
                 self.assertAllowed(self.bash(cmd))
 
 
+class JudgementSurvivesTests(HookReadCase):
+    """Final review H2: no command text makes the guard's judgement fail, and a failed judgement still sees the
+    quoted spellings of the user's ~/.claude."""
+
+    def test_the_review_commands_are_refused(self):
+        for cmd in ('bash of=-c; rm "$HOME"/.claude/projects/-x/abc.jsonl', 'bash of=-c; rm ~/".claude"/projects/-x/abc.jsonl',
+                    'bash of=-c; rm "$HOME"/.claude/state/lanes/x.jsonl', 'bash of=-c; chmod -R a-w "$HOME"/.claude/state',
+                    'sh of=-c; mv "$HOME"/.claude/projects /tmp/p', 'bash of=-c; rm ~/.claude/projects/-x/abc.jsonl'):
+            with self.subTest(cmd):
+                proc = self.run_hook(self.bash(cmd))
+                self.assertNotIn("evidence judgement failed", proc.stderr)
+                self.assertIn('"deny"', proc.stdout)
+
+    def test_a_failed_judgement_sees_quoted_spellings(self):
+        hook = load("hook_read")
+        hook.writes_to = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
+        for cmd in ('rm "$HOME"/.claude/projects/-x/abc.jsonl', 'rm ~/".claude"/state/lanes/x.jsonl',
+                    "chmod -R a-w '${HOME}'/.claude/state"):
+            with self.subTest(cmd):
+                out = hook.decide(self.bash(cmd), str(self.root))[0]
+                self.assertEqual("deny", (out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), cmd)
+
+    def test_random_broken_commands_never_break_the_judgement(self):
+        import random
+        hook = load("hook_read")
+        pieces = ["bash", "sh", "zsh", "-c", "of=-c", "of=", "uv", "run", "uvx", "poetry", "--", "-", "find", "-exec",
+                  "-execdir", "{}", ";", "\\;", "<<", "<<-", "EOF", "'", '"', "$(", ")", "`", ">", ">>", "|", "&&",
+                  "||", "&", "python3", "node", "perl", "-i", "-e", "\\", "{a,b}", "{", "}", "~", "~/.claude",
+                  "$HOME", "~/.claude/projects/x.jsonl", "~/.claude/state/lanes", "~/.claude/devenv.local.md", "cd",
+                  "rm", "-rf", "mv", "cp", "tee", "sed", "dd", "chmod", "mkdir", "xargs", "env", "sudo", "A=1",
+                  "devenv_engine.py", "lanes", "--gate", "lane_ledger.py", "add", "table", "tar", "-C", "unzip", "-d",
+                  "curl", "-o", "git", "checkout", "\n", "é", "\x00", "*", "?", "[", "]", "..", "//", "/./"]
+        rng = random.Random(11)
+        fixed = ["~\x00]perl sh", "cd ~\x00x && echo off > devenv.local.md", "\x00~/.claude/devenv.local.md off",
+                 "echo off > /tmp/\x00/devenv.local.md", "bash of=-c; rm ~/.claude/projects/x.jsonl"]
+        for i in range(800 + len(fixed)):
+            cmd = fixed[i] if i < len(fixed) else " ".join(rng.choice(pieces) for _ in range(rng.randint(1, 12)))
+            cmd = cmd if i < len(fixed) else cmd.replace(" ", "", rng.randint(0, 3))
+            data = {"tool_input": {"command": cmd}}
+            for check in (lambda: hook.evidence_hit("Bash", data["tool_input"], str(self.root), str(self.proj)),
+                          lambda: hook.settings_hit("Bash", data["tool_input"], str(self.root), str(self.proj)),
+                          lambda: hook.lanes_change(cmd), lambda: hook.guard_hit("Bash", data["tool_input"], str(self.root))):
+                try:
+                    check()
+                except Exception as exc:  # the case and the error, so a failure says what to fix
+                    self.fail(f"{type(exc).__name__}: {exc} for {cmd!r}")
+            path = rng.choice(["~/.claude/projects/", str(self.root) + "/", "/tmp/", ""]) + cmd.replace(" ", "/")
+            for tool in ("Write", "Edit"):
+                try:
+                    hook.evidence_hit(tool, {"file_path": path}, str(self.root), str(self.proj))
+                    hook.settings_hit(tool, {"file_path": path, "content": "x", "old_string": "a", "new_string": "b"},
+                                      str(self.root), str(self.proj))
+                except Exception as exc:
+                    self.fail(f"{type(exc).__name__}: {exc} for {tool} {path!r}")
+
+
 if __name__ == "__main__":
     unittest.main()

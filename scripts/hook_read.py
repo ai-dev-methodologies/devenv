@@ -136,7 +136,10 @@ def user_layer(root):
 
 
 def same_path(a, b):
-    """True when two absolute paths name the same file (existing files by identity, else by text)."""
+    """True when two absolute paths name the same file (existing files by identity, else by text). A path with a NUL
+    byte names no file."""
+    if "\x00" in str(a) or "\x00" in str(b):
+        return False
     try:
         if os.path.exists(a) and os.path.exists(b):
             return os.path.samefile(a, b)
@@ -149,6 +152,8 @@ def same_path(a, b):
 
 
 def inside(path, folder):
+    if "\x00" in str(path) or "\x00" in str(folder):  # names no file; os.path would raise
+        return False
     real, base = os.path.realpath(path), os.path.realpath(folder)
     if sys.platform in ("darwin", "win32"):
         real, base = real.lower(), base.lower()
@@ -296,18 +301,26 @@ def names_user_layer(text, root, cwd):
     targets = {os.path.normpath(str(layer)).lower(), os.path.realpath(layer).lower()}
 
     def is_layer(path):
+        if "\x00" in path:  # no file has such a name; os.path would raise
+            return False
         path = os.path.normpath(path)
         return path.lower() in targets or os.path.realpath(path).lower() in targets
+
+    def is_link(path):
+        return "\x00" not in path and os.path.islink(path)
 
     base = cwd if isinstance(cwd, str) and cwd else None
     for segment in SEGMENT_BREAK.split(text):
         words = [w for w in re.split(r"[\s()\[\],;=+<>|&]+", segment) if w]
         lead = [w for w in words if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
         if lead and lead[0] == "cd":  # follow the folder for the relative names after it
-            dest = os.path.expanduser(lead[1] if len(lead) > 1 and lead[1] != "-" else "~")
+            dest = lead[1] if len(lead) > 1 and lead[1] != "-" and not lead[1].startswith("~\x00") else "~"
+            dest = os.path.expanduser(dest)
             base = dest if os.path.isabs(dest) else (os.path.join(base, dest) if base else None)
             continue
         for token in words:
+            if "\x00" in token:  # names no file; expanduser and os.path would raise
+                continue
             token = collapse(token).rstrip("/")
             low = token.lower()
             if "devenv.local" in low and low.startswith(("~/.claude/", "home/.claude/")):
@@ -315,7 +328,7 @@ def names_user_layer(text, root, cwd):
             if token.startswith("~"):
                 token = os.path.expanduser(token)
             if os.path.isabs(token):
-                if ("devenv.local" in low or os.path.islink(token)) and is_layer(token):
+                if ("devenv.local" in low or is_link(token)) and is_layer(token):
                     return True
                 continue
             if "devenv.local" not in low and "/" not in token and not token.endswith(".md"):
@@ -325,7 +338,7 @@ def names_user_layer(text, root, cwd):
                     return True  # a relative name with no known working folder: judged as the user layer
                 continue
             joined = os.path.join(base, token)
-            if ("devenv.local" in low or os.path.islink(joined)) and is_layer(joined):
+            if ("devenv.local" in low or is_link(joined)) and is_layer(joined):
                 return True
     return False
 
@@ -434,7 +447,7 @@ def segment_writes(words, matches, folder, ancestors, depth):
         return False
     cmd, args = os.path.basename(words[0]), [collapse(w) for w in words[1:]]
     if depth < 3 and cmd in SHELLS and "-c" in args:  # judge the script a shell is given
-        return writes_to(" ".join(words[words.index("-c") + 1:]), matches, folder, ancestors, depth + 1)
+        return writes_to(" ".join(words[1:][args.index("-c") + 1:]), matches, folder, ancestors, depth + 1)
     if depth < 3 and cmd in RUNNERS:  # `uv run [options] <command>`: judge the command
         rest = args[1:] if RUNNERS[cmd] and args[:1] == [RUNNERS[cmd]] else args
         while rest and rest[0].startswith("-"):
@@ -596,9 +609,11 @@ def guarded_text(tool, tool_input, root=None):
     judgement is kept to these, so a project's own `.claude/` folder and plain commands elsewhere are never stopped
     by a defect of the guard."""
     text = tool_input.get("command") if tool == "Bash" else tool_input.get("file_path")
-    text = text.lower() if isinstance(text, str) else ""
+    text = text if isinstance(text, str) else ""
     claude = claude_dir(root)
-    return any(n in text for n in GUARDED_NEEDLES + (str(claude).lower(), os.path.realpath(claude).lower()))
+    needles = GUARDED_NEEDLES + ("home/.claude", str(claude).lower(), os.path.realpath(claude).lower())
+    # also the text with quotes, `$` and braces dropped, so `"$HOME"/.claude` and `~/".claude"` are seen
+    return any(n in variant for variant in (text.lower(), normalized(text)) for n in needles)
 
 
 GATE_FILES_REASON = ("[devenv] Denied: the Agent gate reads the baseline state and the agent definitions the "
@@ -711,7 +726,7 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
         return 5 if writes_to(command, gate_token(root, names), ancestors=anc) else 0
     path = tool_input.get("file_path")
-    if not isinstance(path, str) or not path:
+    if not isinstance(path, str) or not path or "\x00" in path:  # no file has a NUL in its name
         return 0
     real = os.path.realpath(path)  # a link to a transcript is the transcript
     if real.lower().endswith((".jsonl", ".meta.json")) and inside(real, str(projects_dir(root))):
