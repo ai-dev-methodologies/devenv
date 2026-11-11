@@ -354,8 +354,10 @@ def settings_hit(tool, tool_input, root, cwd=None):
         spaced = re.sub(r"[\"'`${}\\]", "", command.replace("\\\n", "").replace(",", " "))
         if not names_user_layer(spaced, root, cwd):
             return None
-        if any(os.path.basename(w) in ATTR_COMMANDS for w in WORD_BREAK.split(text)):
-            return ATTR_SECTION
+        for segment in SEGMENT_BREAK.split(spaced):  # only a permission command that itself names the user layer
+            lead = [w for w in segment.split() if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
+            if lead and os.path.basename(lead[0]) in ATTR_COMMANDS and names_user_layer(segment, root, cwd):
+                return ATTR_SECTION
         if OFF_WORDS.search(text):
             return OFF_SECTION
         if LANE_WORDS.search(text):
@@ -665,6 +667,22 @@ def gate_token(root, names):
     return matches
 
 
+PLUGINS_REASON = ("[devenv] Denied: the plugin install record ~/.claude/plugins/installed_plugins.json and the "
+                  "installed plugin code under ~/.claude/plugins/cache/ are what every hook and the entry script run, "
+                  "so a tool call may not change them. Use `claude plugin install`, `update` or `uninstall`.")
+
+
+def plugin_token(root):
+    """Accepts a normalized path token naming the install record or anything in the plugin cache."""
+    bases = {p + "/plugins" for p in claude_prefixes(root)}
+
+    def matches(token):
+        token = collapse(token).rstrip("/")
+        return any(token == b + "/installed_plugins.json" or token == b + "/cache" or token.startswith(b + "/cache/")
+                   for b in bases)
+    return matches
+
+
 LANES_REASON = ("[devenv] Denied: the lane ledger folder ~/.claude/state/lanes (the ledger, the start markers and the "
                 "stop counts) is evidence the Stop hook's lane check reads, written only by the engine. Change rows "
                 "with `~/.claude/scripts/devenv_engine.py lanes add|defer|done|drop`.")
@@ -698,7 +716,8 @@ def lanes_change(command):
     (`runpy.run_path`). Not caught: a whole command held in a variable or built in a script file."""
     mutating = set(load_sibling("lane_ledger").MUTATING)
     words = [w for w in WORD_BREAK.split(normalized(command)) if w]
-    runs_code = any(RUNS_CODE.match(os.path.basename(w)) or "runpy" in w for w in words)
+    def runs_script(before):  # the word before names the program that runs this file: an interpreter or runpy
+        return bool(RUNS_CODE.match(os.path.basename(before))) or "run_path" in before or before in SHELLS
     for i, word in enumerate(words):
         name = os.path.basename(word)
         after = words[i + 1] if i + 1 < len(words) else ""
@@ -708,7 +727,8 @@ def lanes_change(command):
                 j += 1
             if words[j:j + 1] == ["lanes"] and (words[j + 1] if j + 1 < len(words) else "") not in LANES_READS:
                 return True
-        elif "lane_ledger" in name and (after in mutating or (runs_code and after not in LANES_READS)):
+        elif "lane_ledger" in name and name.endswith(".py") and (after in mutating or (
+                runs_script(words[i - 1] if i else "") and after not in LANES_READS)):
             return True
     return False
 
@@ -723,6 +743,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 3
         if writes_to(command, lanes_token(root), ancestors=ancestors_of(root, "state", "lanes")):
             return 6
+        if writes_to(command, plugin_token(root), ancestors=ancestors_of(root, "plugins")):
+            return 8
         if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)):
             return 4
         names = gate_agents(root)
@@ -736,6 +758,9 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         return 3
     if inside(real, str(lanes_dir(root))):
         return 6
+    plugins = claude_dir(root) / "plugins"
+    if same_path(real, str(plugins / "installed_plugins.json")) or inside(real, str(plugins / "cache")):
+        return 8
     if LEDGER_NAME in (os.path.basename(path).lower(), os.path.basename(real).lower()) and any(
             same_path(real, f) for f in ledger_files(real, root)):
         return 4
@@ -821,6 +846,8 @@ def decide(data, root):
         return deny(GATE_FILES_REASON), {"guard": 5, "unknown": 0}, None
     if hit == 6:
         return deny(LANES_REASON), {"guard": 6, "unknown": 0}, None
+    if hit == 8:
+        return deny(PLUGINS_REASON), {"guard": 8, "unknown": 0}, None
     # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
     if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None

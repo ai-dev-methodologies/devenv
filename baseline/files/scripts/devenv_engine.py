@@ -75,7 +75,11 @@ def install_path() -> Path:
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["--gate"]:
-        code = run(args[1:])
+        try:
+            code = run(args[1:])
+        except BaseException as exc:  # an error of this script itself must not open a gate (exit 1 would)
+            print(f"devenv_engine: --gate: {type(exc).__name__}: {exc}", file=sys.stderr)
+            code = 1
         if code != 0:
             name = args[1] if len(args) > 1 else "(none)"
             print(f"devenv_engine: --gate: {name} exited {code}; refused", file=sys.stderr)

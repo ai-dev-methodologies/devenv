@@ -1035,5 +1035,46 @@ class JudgementSurvivesTests(HookReadCase):
                     self.fail(f"{type(exc).__name__}: {exc} for {tool} {path!r}")
 
 
+class PluginCodeGuardTests(HookReadCase):
+    """Final review M4: the install record and the installed plugin code are what every hook runs."""
+
+    def test_writes_to_the_install_record_and_the_plugin_cache_are_denied(self):
+        record = self.root / "plugins" / "installed_plugins.json"
+        cached = self.root / "plugins" / "cache" / "m" / "devenv" / "1" / "scripts" / "hook_read.py"
+        cached.parent.mkdir(parents=True)
+        cached.write_text("old\n", encoding="utf-8")
+        for data in (self.payload("write", file_path=str(record), content="{}"),
+                     self.payload("edit", file_path=str(cached), old_string="old", new_string="new"),
+                     self.bash("sed -i.bak s/x/y/ ~/.claude/plugins/installed_plugins.json"),
+                     self.bash(f"echo x >> {cached}"), self.bash("rm -rf ~/.claude/plugins")):
+            with self.subTest(data["tool_input"]):
+                self.assertIn("plugin", self.assertDenied(data))
+
+    def test_reading_and_the_plugin_command_pass(self):
+        for cmd in ("cat ~/.claude/plugins/installed_plugins.json", "claude plugin update devenv@devenv",
+                    "grep -rn x ~/.claude/plugins/cache"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+
+class FalseRefusalTests(HookReadCase):
+    """Final review M6: a subagent running the engine's tests, and a chmod next to a read of the user layer."""
+
+    def test_running_tests_in_a_subagent_passes(self):
+        for cmd in ("uv run --no-project python -m unittest tests.test_lane_ledger",
+                    "python3 -m py_compile scripts/lane_ledger.py", "python3 scripts/lane_ledger.py table"):
+            with self.subTest(cmd):
+                data = self.bash(cmd)
+                data["agent_id"] = "a0123456789abcdef"
+                self.assertAllowed(data)
+
+    def test_a_chmod_elsewhere_and_a_read_of_the_user_layer_pass(self):
+        for cmd in ("chmod +x build.sh && grep -n paths ~/.claude/devenv.local.md",
+                    "grep -c chown ~/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        self.assertDenied(self.bash("grep -n x build.sh && chmod 000 ~/.claude/devenv.local.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

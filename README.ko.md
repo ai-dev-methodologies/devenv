@@ -483,6 +483,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 |---|---|---|
 | 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사와 서브에이전트 meta 파일(`agent-<id>.meta.json`)도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
 | 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
+| 플러그인 설치 기록 `~/.claude/plugins/installed_plugins.json`과 `~/.claude/plugins/cache/` 아래 설치된 플러그인 코드 | 그 파일의 Write·Edit. 그 안에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `claude plugin install`·`update`·`uninstall`(명령 줄에 그 경로를 적지 않는다). 읽기 |
 | 레인 장부 폴더 `~/.claude/state/lanes/`: 장부, SubagentStart 표지, 정지 횟수 파일 | 그 안 파일의 Write·Edit. 그 안에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 진입 스크립트로 부른 `lanes` 명령. 명령 줄에 그 안의 파일을 적지 않기 때문이다. 읽기 |
 | Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
@@ -631,7 +632,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 | `user` | 질문 문장 | 질문(15자 이상)이 이번 턴의 보고나 AskUserQuestion 입력에 있다. 행을 더하거나 미룬 뒤 사용자가 답하지 않았다 |
 | `busy` | `~/.claude` 밖의 로그 파일. 그 안의 세션 전사는 늘 바뀌기 때문이다 | 그 파일이 `busy-minutes`(10) 안에 바뀌었다 |
 | `declared` | 15자 이상의 문장 | 마지막 `add`·`defer`부터 `declared-minutes`(60) 동안이다. 한 이름은 세션당 1 + `declared-renewals`(2)회까지 받는다. `drop`해도 횟수는 이어지고, 그 뒤에는 `user`만 행을 지킨다 |
-| `capacity` | 필요 없음 | 실행 중인 백그라운드 레인 수가 `max-running`(10)에 닿았다. Stop 때는 입력 `background_tasks`에서 상태가 running인 항목을 센다. `add`·`table`·`check`는 Stop 입력이 없어서 세션 폴더의 실행 중 레인을 센다 |
+| `capacity` | 필요 없음 | 실행 중인 백그라운드 레인 수가 `max-running`(10)에 닿았다. Stop 때는 입력 `background_tasks`에서 종류가 `subagent`이고 상태가 running인 항목을 센다. 백그라운드 셸은 레인이 아니다. `add`·`table`·`check`는 Stop 입력이 없어서 세션 폴더의 실행 중 레인을 센다 |
 | `none` | | 언제나 무효다 |
 
 - 메인 세션이 바쁜 것은 차단 사유가 아니다. 사유가 맞지 않는 행은 띄우거나, 맞는 근거로 `defer`하거나, `drop`한다.
@@ -650,12 +651,16 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
   - 백그라운드 레인이 마지막 `lanes done` 뒤에 반환했다.
   - 이번 턴의 마지막 표 끝 줄에 장부의 현재 확인값이 없다.
 - 반환한 레인은 agent id로 적는다(`done <agent id>`). 지금까지의 반환을 한 번에 처리하려면 `baseline`을 쓴다.
-- 나가는 길은 그대로 실행되는 명령으로 적는다. 기본 묶음이 진입 스크립트를 놓았으면 `<python> ~/.claude/scripts/devenv_engine.py lanes …`이다. 없으면 훅이 쓰는 인터프리터로 `<python> <engine>/scripts/lane_ledger.py …`를 적는다.
+- 나가는 길은 그대로 실행되는 명령으로 적는다. 그 Stop을 판정한 엔진의 `<python> <engine>/scripts/lane_ledger.py …`를 훅이 쓰는 인터프리터로 적는다. 진입 스크립트는 적지 않는다. 설치 기록이 가리키는 엔진을 부르므로, 그 엔진이 없거나 버전이 다를 수 있기 때문이다.
 - 그래서 `/devenv:setup`이 진입 스크립트를 놓지 않은 설치에서도 같은 규칙으로 막고, 실행되는 명령을 보인다. 그런 설치에서 끄려면 사용자 층의 `## lane-ledger` `off: true`나 `## project-off`를 쓴다.
 - 표 끝 줄은 `remaining N min · done by HH:MM · rows R · ledger <hash>`이고 시각은 현지 시각이다.
 - 확인값은 세션 id, 이 세션의 장부 줄 수, 그 줄들을 섞어 만든다. 그래서 빈 장부도 세션마다 값이 다르다.
 - Stop은 이번 턴의 마지막 끝 줄을 판정한다. 확인값이 없거나 옛것이면 막는다. 바로 위 표의 행 수가 `rows R`와 다르면 손으로 더한 행으로 보고 막는다. 행 내용은 비교하지 않는다.
-- 끝 줄은 끝 줄 형식에 느슨하게 맞는 줄이다. 같은 낱말이 같은 순서로 있으면 구분 기호·`mins`·`~30`·대소문자가 달라도 된다. 설정의 `hand-footer` 문구가 든 줄도 끝 줄이다. 코드 블록 안의 줄은 판정하지 않는다.
+- 끝 줄은 다음 가운데 하나다. 코드 블록 안의 줄은 판정하지 않는다.
+  - 끝 줄 형식을 글자 그대로 쓴 줄
+  - 설정의 `hand-footer` 문구가 든 줄
+  - 표 바로 아래에서 끝 줄 형식에 느슨하게 맞는 줄. 같은 낱말이 같은 순서로 있으면 구분 기호·`mins`·`~30`·대소문자가 달라도 된다.
+- 그래서 `remaining time 20 min, done by 15:10` 같은 산문 문장은 끝 줄이 아니다. 검사를 켜지도 막지도 않는다.
 - 한 턴에 최대 3회 막는다. 4번째 Stop은 통과하고 `lane check blocked 3 times this turn; unresolved: <names>`를 사용자에게 보인다. 다음 턴에는 다시 막는다.
 - 턴은 전사의 마지막 사용자 메시지·작업 알림 같은 턴 시작 기록부터 센다. 그래서 `stop_hook_active` 값과 관계없이 횟수가 지켜진다.
 - 컨텍스트 차단이 먼저다. 사용률이 차단 수준이면 레인 검사를 하지 않는다. 컨텍스트 알림과 레인 차단은 한 출력으로 나간다.
@@ -942,7 +947,7 @@ doctor 줄 두 개가 결과를 검사한다.
 
 - PreToolUse 훅은 exit 2일 때만 도구 호출을 막는다. 1을 포함한 다른 코드는 호출을 진행시킨다. 그래서 게이트는 명령의 합격 코드가 아닌 모든 종료 코드를 차단으로 바꾼다.
 - 게이트 호출에서 4(엔진을 찾지 못함)는 언제나 차단이다. 엔진이 없다고 게이트가 열리면 안 된다.
-- `--gate`가 이 일을 대신한다. `<python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]`는 exit 0을 그대로 두고, 그 밖의 종료 코드는 stderr 1줄 `devenv_engine: --gate: <command> exited N; refused`를 낸 뒤 2로 바꾼다. 엔진 자신의 stderr 줄이 먼저 나오므로 사유가 모델에 닿는다.
+- `--gate`가 이 일을 대신한다. 진입 스크립트 자신의 오류도 차단으로 친다. `<python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]`는 exit 0을 그대로 두고, 그 밖의 종료 코드는 stderr 1줄 `devenv_engine: --gate: <command> exited N; refused`를 낸 뒤 2로 바꾼다. 엔진 자신의 stderr 줄이 먼저 나오므로 사유가 모델에 닿는다.
 
 | 명령 | 합격 코드 | 게이트가 나머지를 다루는 방법 |
 |---|---|---|

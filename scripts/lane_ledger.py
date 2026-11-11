@@ -98,12 +98,9 @@ RUNNING, STALE, RETURNED, UNJUDGED = "running", "stale", "returned", "unjudged"
 
 
 def lanes_command(home) -> str:
-    """The command a block message names, ready to run: the fixed entry script when the baseline placed it
-    (`<python> ~/.claude/scripts/devenv_engine.py lanes`), else this script with the interpreter that runs it
-    (`<python> <engine>/scripts/lane_ledger.py`), so an install without the entry script still has a way out."""
-    entry = Path(home) / ".claude" / "scripts" / "devenv_engine.py"
-    if entry.is_file():
-        return f"{shlex.quote(sys.executable)} {shlex.quote(str(entry))} lanes"
+    """The command a block message names, ready to run: this script with the interpreter that runs it
+    (`<python> <engine>/scripts/lane_ledger.py`). Not the fixed entry script: it runs the engine the install record
+    names, which may be missing (exit 4) or another version than the one judging this stop."""
     return f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))}"
 
 
@@ -751,7 +748,8 @@ def running_count(ctx) -> int:
     included when the harness lists them); elsewhere (the commands have no stop input), the main-thread lanes of the
     session folder whose state is running (stale and returned lanes are not counted)."""
     if ctx.at_stop and isinstance(ctx.background_tasks, list):
-        return sum(1 for t in ctx.background_tasks if isinstance(t, dict) and t.get("status") == "running")
+        return sum(1 for t in ctx.background_tasks if isinstance(t, dict) and t.get("type") == "subagent"
+                   and t.get("status") == "running")  # subagents only: a background shell is no lane
     return sum(1 for lane in ctx.lanes if lane["state"] == RUNNING)
 
 
@@ -800,6 +798,10 @@ def evaluate(ctx) -> dict:
 GAP = r"[\W_]*(?:\w{1,4}[\W_]+)?"  # separators, and at most one short word, between two words of an end line
 
 
+NUMBER = r"~?\s*\d+"
+TIME = r"\d{1,2}:\d{2}"
+
+
 def footer_pattern(template: str):
     """A template as a loose pattern: its words in order, each allowed a suffix (min, mins), with any separators and
     at most one short word between them, `{N}` as a number (`~30` too), `{HH:MM}` as a time, case ignored. So an end
@@ -809,17 +811,26 @@ def footer_pattern(template: str):
     return re.compile(GAP.join(rx), re.IGNORECASE)
 
 
+def exact_pattern(template: str):
+    """A template as written (separators and case included), `{N}` a number, `{HH:MM}` a time."""
+    parts = re.split(r"(\{N\}|\{HH:MM\})", template)
+    return re.compile("".join(NUMBER if p == "{N}" else TIME if p == "{HH:MM}" else re.escape(p) for p in parts))
+
+
 def end_lines(text, templates, hand=()) -> tuple[list[str], list[int]]:
-    """(the lines of `text`, the indexes of its table end lines): lines a footer template matches or that hold a
-    `hand-footer` phrase, outside code fences."""
+    """(the lines of `text`, the indexes of its table end lines), outside code fences: a line in a footer template's
+    exact form, a line holding a `hand-footer` phrase, or a line in a template's loose form right under a table (so a
+    sentence like `remaining time 20 min, done by 15:10` in prose is not an end line)."""
     if not isinstance(text, str) or not text:
         return [], []
-    patterns = [footer_pattern(t) for t in templates]
+    loose = [footer_pattern(t) for t in templates]
+    exact = [exact_pattern(t) for t in templates]
     lines, found, fenced = text.splitlines(), [], False
     for i, line in enumerate(lines):
         if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
-        elif not fenced and (any(p.search(line) for p in patterns) or any(h in line for h in hand)):
+        elif not fenced and (any(p.search(line) for p in exact) or any(h in line for h in hand)
+                             or (any(p.search(line) for p in loose) and table_above(lines, i))):
             found.append(i)
     return lines, found
 
@@ -832,15 +843,28 @@ def footer_lines(text, templates, hand=()) -> list[str]:
 SEPARATOR = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+")
 
 
-def rows_above(lines, i) -> int:
-    """Rows of the table right above line `i` (header and separator not counted). Blank lines and the table's own
-    notice lines may sit between; any other line means no table."""
+def table_start(lines, i):
+    """Index of the last table line above line `i`, or None. Blank lines and the table's own notice lines may sit
+    between; any other line means no table."""
     j = i - 1
     while j >= 0 and not lines[j].lstrip().startswith("|"):
         text = lines[j].strip()
         if text and not text.startswith(("lane check could not judge", "other sessions:")):
-            return 0
+            return None
         j -= 1
+    return j if j >= 0 else None
+
+
+def table_above(lines, i) -> bool:
+    return table_start(lines, i) is not None
+
+
+def rows_above(lines, i) -> int:
+    """Rows of the table right above line `i` (header and separator not counted). Blank lines and the table's own
+    notice lines may sit between; any other line means no table."""
+    j = table_start(lines, i)
+    if j is None:
+        return 0
     k = j
     while k >= 0 and lines[k].lstrip().startswith("|"):
         k -= 1

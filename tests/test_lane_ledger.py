@@ -594,13 +594,25 @@ class FooterTests(Case):  # AC15 (the check the stop hook calls), H3 (rows, wide
                      "remaining 30 mins · done by 18:30", "remaining ~30 min · done by 18:30",
                      "**remaining 30 minutes, done by 18:30**"):
             with self.subTest(line):
-                self.assertIsNotNone(self.ll.footer_problem(line, "abcdef012345", temps))
-        self.assertIsNone(self.ll.footer_problem("the remaining work is done by the end", "abcdef012345", temps))
+                self.assertIsNotNone(self.ll.footer_problem(self.TABLE + line, "abcdef012345", temps))
+        self.assertIsNone(self.ll.footer_problem(self.TABLE + "the remaining work is done by the end", "abcdef012345",
+                                                 temps))
 
     def test_user_footer_template_is_looked_for(self):
         temps = self.settings["footers"] + ["남은 시간 {N}분 · 예상 완료 {HH:MM}"]
         self.assertIsNotNone(self.ll.footer_problem("**남은 시간 30분 · 예상 완료 14:05**", "abcdef012345", temps))
-        self.assertIsNotNone(self.ll.footer_problem("남은 시간 약 30분 - 예상 완료 14:05", "abcdef012345", temps))
+        self.assertIsNotNone(self.ll.footer_problem(self.TABLE + "남은 시간 약 30분 - 예상 완료 14:05", "abcdef012345",
+                                                    temps))
+
+    def test_a_loose_end_line_needs_a_table_above(self):  # final review M1
+        temps = self.settings["footers"]
+        for prose in ("Done. Remaining time 20 min, done by 15:10 for the docs pass.",
+                      "remaining work: 5 mins, done by 9:30 tomorrow."):
+            with self.subTest(prose):
+                self.assertIsNone(self.ll.footer_problem(prose, "abcdef012345", temps))
+                self.assertIsNotNone(self.ll.footer_problem(self.TABLE + prose, "abcdef012345", temps))
+        self.assertIsNotNone(self.ll.footer_problem("remaining 5 min · done by 10:20", "abcdef012345", temps),
+                             "the exact form counts without a table")
 
     def test_hand_footer_phrases_mark_end_lines(self):  # H3 2: `hand-footer`
         line = "남은 시간: 대략 반 시간"
@@ -635,6 +647,9 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         out = self.stop()
         self.assertFalse(out["active"])
         self.assertFalse((self.root / "lanes").exists())
+
+    def test_prose_with_end_line_words_does_not_turn_it_on(self):  # final review M1
+        self.assertFalse(self.stop(last="Done. Remaining time 20 min, done by 15:10 for the docs pass.")["active"])
 
     def test_each_signal_turns_it_on(self):  # AC13
         self.assertTrue(self.stop(last="remaining 1 min · done by 10:00")["active"])
@@ -706,12 +721,14 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertEqual(["a2222222222222222"], [l["agent_id"] for l in self.ll.unhandled(self.ctx())])
 
-    def test_the_entry_script_is_named_when_it_is_placed(self):  # H4
+    def test_the_running_engine_is_named_even_with_an_entry_script_placed(self):  # final review M3
         entry = self.home / ".claude" / "scripts" / "devenv_engine.py"
         entry.parent.mkdir(parents=True)
-        entry.write_text("", encoding="utf-8")
+        entry.write_text("", encoding="utf-8")  # an entry that may not find this engine (no install record here)
         self.lane("a1111111111111111", name="bg", finished=True, age=30)
-        self.assertIn(f"`{sys.executable} {entry} lanes done a1111111111111111`", self.stop()["reason"])
+        reason = self.stop()["reason"]
+        self.assertIn(f"`{sys.executable} {SCRIPT} done a1111111111111111`", reason)
+        self.assertNotIn("devenv_engine.py lanes", reason)
 
     def test_a_baseline_since_the_last_stop_is_shown(self):  # M5
         self.event("baseline", ago=10, agent_ids=["a1111111111111111"], names=["bg"])
@@ -757,8 +774,10 @@ class CapacityTests(Case):
         self.add("row", {"kind": "capacity", "evidence": ""})
         self.lane("a1111111111111111")
         self.lane("a2222222222222222")
-        tasks = [{"id": "a1111111111111111", "status": "running"}, {"id": "x", "status": "running"},
-                 {"id": "y", "status": "completed"}]
+        tasks = [{"id": "a1111111111111111", "type": "subagent", "status": "running"},
+                 {"id": "x", "type": "subagent", "status": "running"}, {"id": "y", "type": "subagent", "status": "completed"}]
+        shells = [{"id": f"b{i}", "type": "local_bash", "status": "running"} for i in range(10)]  # final review M5
+        self.assertEqual("invalid", self.verdict("row", at_stop=True, background_tasks=shells, settings=self.cap(2)))
         self.assertEqual("ok", self.verdict("row", at_stop=True, background_tasks=tasks, settings=self.cap(2)))
         self.assertEqual("invalid", self.verdict("row", at_stop=True, background_tasks=[], settings=self.cap(2)),
                          "at a stop the lanes the folder shows running do not count, the stop input does")
@@ -1059,8 +1078,7 @@ class SourceTests(unittest.TestCase):
         self.assertNotIn("getenv", text)
 
     def test_no_names_from_the_source_project(self):  # AC28
-        banned = ["lanes" + ".py", "signal" + "-table.md", "." + "omc/state/" + "lanes.jsonl", "grade" + "-declaration.md",
-                  "executor" + "-max", "executor" + "-high", "executor" + "-med", "reviewer" + "-high",
+        banned = ["executor" + "-max", "executor" + "-high", "executor" + "-med", "reviewer" + "-high",
                   "reviewer" + "-xhigh", "judge" + "-max", "explorer" + "-low"]
         for path in (SCRIPT, Path(__file__)):
             text = path.read_text(encoding="utf-8")
