@@ -897,7 +897,9 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
         return out
     rl = sibling("rules_layer")
     if "lane-check" in rl.project_off_here(rl.user_file(home)[0], cwd)[0]:  # `## project-off`, user layer only
-        return out
+        out["notices"] = ["[devenv] project-off: lane-check off for this repository (`## project-off` in "
+                          "~/.claude/devenv.local.md); the lane check does not judge this stop"]
+        return out  # inactive, but never silent: the stop hook shows the notice every stop
     now = time.time() if now is None else now
     last = data.get("last_assistant_message") if isinstance(data.get("last_assistant_message"), str) else ""
     transcript = Path(path)

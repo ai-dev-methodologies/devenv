@@ -517,7 +517,7 @@ def lane_part(data, root, home=None):
     verdict = lanes.stop_verdict(data, root=state_root, home=Path(home) if home is not None else Path.home(),
                                  since=state["last_stop"] or 0.0)
     if not verdict["active"]:
-        return None
+        return {"systemMessage": "\n".join(verdict["notices"])} if verdict["notices"] else None
     now, notices, out = time.time(), list(verdict["notices"]), None
     if verdict["block"]:
         key = verdict["turn"]

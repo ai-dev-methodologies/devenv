@@ -683,7 +683,7 @@ class ReplayTests(DoctorCase):
         found = self.replay("replay-agent", "replay-context")
         for cid, case in (("replay-agent", "deny when the project-off list names another repository"),
                           ("replay-agent", "pass a denied call in a repository on the project-off list"),
-                          ("replay-context", "pass a row without a blocker in a repository on the project-off list")):
+                          ("replay-context", "pass a row without a blocker in a repository on the project-off list, with a notice")):
             self.assertEqual("PASS", found[cid].status, found[cid].evidence)
             self.assertIn(case, found[cid].evidence)
         mutate(self.plugin / "scripts" / "hook_agent.py", "    if project_off(data, claude):\n        return None\n", "")
@@ -691,7 +691,7 @@ class ReplayTests(DoctorCase):
                       self.assertReplay("FAIL", "replay-agent")["replay-agent"].evidence)
         mutate(self.plugin / "scripts" / "lane_ledger.py",
                '    if "lane-check" in rl.project_off_here(rl.user_file(home)[0], cwd)[0]:', "    if False:")
-        self.assertIn("pass a row without a blocker in a repository on the project-off list",
+        self.assertIn("pass a row without a blocker in a repository on the project-off list, with a notice",
                       self.assertReplay("FAIL", "replay-context")["replay-context"].evidence)
 
     def test_agent_replay_names_its_cases_and_a_gate_that_denies_nothing_fails(self):

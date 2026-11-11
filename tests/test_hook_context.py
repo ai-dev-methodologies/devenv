@@ -781,7 +781,10 @@ class LaneProjectOffTests(LaneCase):
         self.row("wu-3")
         self.assert_blocked(*self.stop())
         self.user_rules(f"## project-off\n{self.proj}: lane-check\n")
-        self.assert_silent(*self.stop())
+        for _ in range(2):  # final review H1: never silent, on every stop
+            proc, out = self.stop()
+            self.assertNotIn("decision", out)
+            self.assertIn("[devenv] project-off: lane-check off for this repository", out["systemMessage"])
         self.user_rules(f"## project-off\n{self.proj}: agent-gate\n")
         self.assert_blocked(*self.stop())
 

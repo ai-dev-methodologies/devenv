@@ -287,25 +287,46 @@ def file_text(path):
 
 
 def names_user_layer(text, root, cwd):
-    """True when a command (lower case, commas as spaces, quotes, `$` and braces dropped) names the user layer file: `~/.claude/devenv.local…`, `$HOME/.claude/…`
-    (normalized to `home/.claude/…`), its absolute path, or a relative name that the working folder turns into it.
-    A project's own `.claude/devenv.local.md` (relative from a project, or another absolute path) does not count.
-    A relative name after a `cd` inside the command is read from the session's folder (accepted limit)."""
-    user = str(user_layer(root)).lower()
-    users = {user, os.path.realpath(user_layer(root)).lower()}
-    for token in re.split(r"[\s()\[\],;=+<>|&]+", text):
-        if "devenv.local" not in token:
+    """True when a command (commas as spaces, quotes, `$` and braces dropped, case kept) names the user layer file in
+    any spelling: `~/.claude/devenv.local…` or `$HOME/.claude/…` (normalized to `HOME/.claude/…`), a path that
+    expanduser (`~`, `~user`) and normpath (`..`, `.`, `//`) turn into it, a link to it, or a relative name read from
+    the folder a `cd` earlier in the command moved to (else the session's folder). A project's own
+    `.claude/devenv.local.md` does not count. A relative name with no known folder counts."""
+    layer = user_layer(root)
+    targets = {os.path.normpath(str(layer)).lower(), os.path.realpath(layer).lower()}
+
+    def is_layer(path):
+        path = os.path.normpath(path)
+        return path.lower() in targets or os.path.realpath(path).lower() in targets
+
+    base = cwd if isinstance(cwd, str) and cwd else None
+    for segment in SEGMENT_BREAK.split(text):
+        words = [w for w in re.split(r"[\s()\[\],;=+<>|&]+", segment) if w]
+        lead = [w for w in words if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
+        if lead and lead[0] == "cd":  # follow the folder for the relative names after it
+            dest = os.path.expanduser(lead[1] if len(lead) > 1 and lead[1] != "-" else "~")
+            base = dest if os.path.isabs(dest) else (os.path.join(base, dest) if base else None)
             continue
-        token = collapse(token).rstrip("/")
-        if token.startswith(("~/.claude/", "home/.claude/")) or any(token.startswith(u) for u in users):
-            return True
-        if token.startswith("/") or token.startswith("~"):
-            continue  # another absolute path or another home spelling: not the user layer
-        if not isinstance(cwd, str) or not cwd:
-            return True  # a relative name with no known working folder: judged as the user layer
-        joined = os.path.normpath(os.path.join(cwd, token)).lower()
-        if joined in users or os.path.realpath(joined).lower() in users:
-            return True
+        for token in words:
+            token = collapse(token).rstrip("/")
+            low = token.lower()
+            if "devenv.local" in low and low.startswith(("~/.claude/", "home/.claude/")):
+                return True
+            if token.startswith("~"):
+                token = os.path.expanduser(token)
+            if os.path.isabs(token):
+                if ("devenv.local" in low or os.path.islink(token)) and is_layer(token):
+                    return True
+                continue
+            if "devenv.local" not in low and "/" not in token and not token.endswith(".md"):
+                continue
+            if base is None:
+                if "devenv.local" in low:
+                    return True  # a relative name with no known working folder: judged as the user layer
+                continue
+            joined = os.path.join(base, token)
+            if ("devenv.local" in low or os.path.islink(joined)) and is_layer(joined):
+                return True
     return False
 
 
@@ -317,7 +338,7 @@ def settings_hit(tool, tool_input, root, cwd=None):
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
-        spaced = re.sub(r"[\"'`${}\\]", "", command.replace("\\\n", "").lower().replace(",", " "))
+        spaced = re.sub(r"[\"'`${}\\]", "", command.replace("\\\n", "").replace(",", " "))
         if not names_user_layer(spaced, root, cwd):
             return None
         if any(os.path.basename(w) in ATTR_COMMANDS for w in WORD_BREAK.split(text)):

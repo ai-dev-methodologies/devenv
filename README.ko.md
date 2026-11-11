@@ -506,7 +506,9 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 셸 명령으로 lean 상태 파일을 직접 바꾸는 것은 거부하지 않는다. 리다이렉션·`rm`·`mv`·`chmod`가 그 예다. 이렇게 읽을 수 없게 된 상태 파일은 `unknown`이고, 강제는 경고만 내고 멈춘다.
 - 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 끄기 명령이나 파일 변경을 만드는 것은 거부하지 않는다.
 - 증거 보호는 Write·Edit·Bash만 보고, Bash는 명령에 적힌 경로로 판정한다. 실행 중에 만든 경로, `cd` 뒤 상대 이름으로 쓰기, 셸을 한 번 더 거치거나 스크립트 파일로 쓰기는 거부하지 않는다(「증거 보호」 참고).
-- `## context-guard`·`## lane-ledger`·`## project-off` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일(`~/.claude/devenv.local.md`, `$HOME/.claude/…`, 그 절대 경로, `~/.claude`에서 쓴 상대 이름)과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐). 프로젝트의 `.claude/devenv.local.md`는 보호 대상이 아니라 Bash로 어떤 낱말이든 쓸 수 있다. 명령 안에서 `~/.claude`로 `cd`한 뒤의 상대 이름은 잡지 못한다.
+- `## context-guard`·`## lane-ledger`·`## project-off` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
+- 사용자 층 파일은 어떤 철자로 적어도 같다. `~/.claude/devenv.local.md`, `$HOME/.claude/…`, `..`·`.`·`//`가 든 경로, `~<user>/…`, 그 파일로 가는 링크, 같은 명령 앞쪽 `cd` 뒤의 상대 이름을 모두 사용자 층으로 본다.
+- 프로젝트의 `.claude/devenv.local.md`는 보호 대상이 아니라 Bash로 어떤 낱말이든 쓸 수 있다. 한 호출 안에서 링크를 만들고 그 링크로 쓰는 것은 잡지 못한다.
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
 - 인터프리터가 없으면 모든 훅이 비차단 오류로 끝나고 도구 호출은 진행한다. doctor 재생이 이를 찾는다.
 
@@ -739,7 +741,7 @@ off: false
 - 이 절로 끌 수 있는 것은 두 장치뿐이다. 증거 보호(전사, 면제 파일, 설치 상태, 레인 장부 폴더)와 사용자 층의 보호 절은 그대로 켜져 있다.
 - 사용자 층에서만 읽는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있어서, 거기 적은 목록이 게이트를 끌 수 있기 때문이다. 프로젝트 파일의 `## project-off`는 허용 밖 절 경고를 받고 적용하지 않는다.
 - 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `project-off`·`agent-gate`·`lane-check` 가운데 하나를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다.
-- 조용히 꺼지지 않는다. 세션 시작 때 `[devenv] project-off: <devices> off for this repository`를 사용자와 세션에 보인다. `/devenv:doctor`의 `project-off` 줄이 목록을 보이고, 현재 저장소가 목록에 있으면 WARN이다.
+- 조용히 꺼지지 않는다. 세션 시작 때 `[devenv] project-off: <devices> off for this repository`를 사용자와 세션에 보인다. 레인 검사가 꺼진 저장소에서는 Stop마다 `[devenv] project-off: lane-check off for this repository …`를 보인다. `/devenv:doctor`의 `project-off` 줄이 목록을 보이고, 현재 저장소가 목록에 있으면 WARN이다.
 - 저장소를 엔진의 게이트와 레인 검사로 옮길 때는 그 줄을 지우고, 같은 단계에서 저장소 자체의 훅도 지운다.
 
 ## lean 모드 끄기

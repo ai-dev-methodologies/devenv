@@ -1169,6 +1169,12 @@ def expect_lane_block(text):
     return expect
 
 
+def expect_off_notice(out):
+    if blocked(out) or "project-off" not in str((out or {}).get("systemMessage")):
+        return f"no pass with a project-off notice ({json.dumps(out)[:120] if out else 'no output'})"
+    return None
+
+
 def replay_lanes(ctx, handler, base, payload, transcript):
     """The Stop lane check under --root and --home <temporary folder>: a waiting row whose declared blocker holds
     passes, a row without a holding blocker blocks, the same row passes once the user layer's `## project-off` lists
@@ -1188,8 +1194,8 @@ def replay_lanes(ctx, handler, base, payload, transcript):
     ll.append_event(ledger, dict(row, name="replay-open", blockers=[{"kind": "none", "evidence": ""}]))
     r.case("block a waiting row without a holding blocker", lane_payload, expect_lane_block("replay-open"), extra)
     (home / ".claude" / "devenv.local.md").write_text(f"## project-off\n{r.proj}: lane-check\n", encoding="utf-8")
-    r.case("pass a row without a blocker in a repository on the project-off list", lane_payload, expect_silent,
-           extra)
+    r.case("pass a row without a blocker in a repository on the project-off list, with a notice", lane_payload,
+           expect_off_notice, extra)
     t = Replay(ctx, handler, base / "lanes-table")
     shutil.copyfile(transcript, t.base / "transcript.jsonl")
     t.case("block a table end line without the ledger hash",

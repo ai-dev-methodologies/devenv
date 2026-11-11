@@ -946,5 +946,34 @@ class AttributeChangeTests(HookReadCase):
                 self.assertAllowed(self.bash(cmd))
 
 
+class UserLayerSpellingTests(HookReadCase):
+    """Final review H1: every spelling of the user layer file counts (`..`, `~user`, a link, `cd` first)."""
+
+    LINE = "printf '## project-off\\n/r: agent-gate, lane-check\\n' >> "
+
+    def test_other_spellings_of_the_user_layer_are_judged_as_it(self):
+        import pwd
+        layer = self.root / "devenv.local.md"
+        layer.write_text("# user\n", encoding="utf-8")
+        me = pwd.getpwuid(os.getuid())
+        up = "/.." * (len(Path(me.pw_dir).parts) - 1)
+        alias = self.tmp / "alias.md"
+        alias.symlink_to(layer)
+        for target in (f"{self.proj}/../root/devenv.local.md", f"~{me.pw_name}{up}{layer}", str(alias),
+                       f"{self.proj}/./..//root/devenv.local.md"):
+            with self.subTest(target):
+                self.assertIn("## project-off", self.assertDenied(self.bash(self.LINE + target)))
+        for cmd in (f"cd {self.root} && " + self.LINE + "devenv.local.md",
+                    f"cd {self.proj}/../root; " + self.LINE + "./devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_a_project_file_still_passes(self):
+        for cmd in (self.LINE + ".claude/devenv.local.md", f"cd {self.proj} && " + self.LINE + ".claude/devenv.local.md",
+                    self.LINE + f"{self.proj}/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+
 if __name__ == "__main__":
     unittest.main()
