@@ -1265,6 +1265,19 @@ class ShippedBundleTests(unittest.TestCase):
                     self.assertIn("Never leave work running in the background when you return", body)
                     self.assertIn("watch it until it ends before you return", body)
 
+    def test_work_order_rule_holds_the_default_order(self):
+        src = dict((t, s) for s, t in self.bundle.files)["rules/parallel-first-main-role.md"]
+        text = " ".join(src.read_text(encoding="utf-8").split())
+        self.assertIn("## Work order", text)
+        for needle in ("in the order they were requested", "earliest in that order with nothing blocking it",
+                       "Dependency:", "Conflict:", "Same cause:", "one after the other, never at the same time",
+                       "waiting for the user's answer", "does not block the work behind it",
+                       "Never interrupt running work", "finishes its current step", "does not start its next step",
+                       "Record where it stopped", "blocker cell", "3 before 1: 1 depends on 3's decision",
+                       "data loss, a leaked secret or a production outage", "`## priority`",
+                       "the higher class goes first", "a convention the main session keeps; no hook enforces it"):
+            self.assertIn(needle, text, needle)
+
     def test_routing_and_scope_rules_say_the_order_carries_the_facts(self):
         line = ("Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task "
                 "needs (paths, decisions, formats, prohibitions).")

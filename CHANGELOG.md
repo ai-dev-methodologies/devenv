@@ -62,6 +62,9 @@ same value that every run writes to the run log as `version`.
   home, for tests).
 - The doctor line `rules-sections` warns when the older user file `~/.claude/handoff-rules.local.md` holds a
   section only `devenv.local.md` applies (`worker-rules`, `paths` and the other later sections).
+- The baseline rule `parallel-first-main-role.md` gains a `## Work order` section: request order by default,
+  the work to solve first when requests are related (dependency, conflict, same cause), waiting work skipped,
+  running work never interrupted, a reason line when the order changes.
 - `~/.claude/devenv.local.md` is placed only when missing and is never tracked or a conflict (`kept-user-file`).
   `baseline-candidates/claude-md-candidates.md` points at the block items and quotes no user line. An item with a
   tab-indented line below it is kept by `--drop`.
