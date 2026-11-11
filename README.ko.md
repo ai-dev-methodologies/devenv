@@ -445,7 +445,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
-| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경은 언제나 거부한다(「증거 보호」 참고) |
+| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·검토 회차 장부와 보관본·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경·회차 기록은 언제나 거부한다(「증거 보호」 참고) |
 | `hook_bash.py` | PostToolUse(Bash) | 16 KiB 또는 200줄을 넘는 출력을 앞 40줄과 전체 출력 파일 경로로 바꾼다 |
 | `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 30줄을 넘는 서브에이전트 반환을 한 번 돌려보내 줄이게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
@@ -495,7 +495,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 같은 파일로 다음 검토를 부르기 전에 판정문을 기록한다. 그 경로의 판정문에 행이 없으면 게이트가 호출을 거부한다. `review record`는 판정문 둘째 줄의 `H n · M n · L n`을 읽어 `<improve_root>/state/review-rounds.tsv`에 1행(key, 회차, H, M, L, sha256, UTC 시각, 보관본)을 쓰고, 판정문 사본을 `<improve_root>/state/review-archive/` 아래 보관하고, 다음 단계를 출력한다. 같은 바이트를 다시 기록하면 아무것도 쓰지 않는다. `review status`는 key마다 회차를 보인다.
 - 상한은 `## review-rounds`의 `rounds: <n>`이다(1~10, 엔진 기본값 1). 사용자 층이 정하고 프로젝트 층은 낮추기만 한다. 상한을 넘으면 게이트가 다음 회차 번호로 `exempt-check --require-key-in-question`을 실행하고 exit 0일 때만 호출을 통과시킨다(「검토 회차 면제」 참고).
 - 장부는 면제 파일 옆에 있고, 면제 파일처럼 메인 워크트리에서 읽는다. git 밖 폴더에는 장부를 둘 곳이 없다. 그래서 그곳에서는 회차를 세지 않고, 검토 호출을 통과시키며 그 사실을 1줄로 알린다. model·effort·이름 규칙은 그곳에서도 적용한다.
-- 한계: 증거 보호는 아직 회차 장부와 보관본을 지키지 않는다. 장부를 고치는 도구 호출로 회차 수를 되돌릴 수 있다.
+- 장부와 보관본은 증거다. 그것을 쓰거나 지우거나 옮기는 도구 호출은 거부한다. 회차는 메인 세션만 기록하므로 서브에이전트의 `review record`도 거부한다(「증거 보호」 참고). 사용자 층의 `## review-rounds`는 `## project-off`처럼 보호한다. 그 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `review-rounds`·`rounds` 가운데 하나를 함께 적은 Bash 명령은 거부한다.
 
 | 종료 코드 | `review record`와 `review status` |
 |---|---|
@@ -510,7 +510,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 프롬프트에 `Order file: <절대 경로>` 줄이 1개 있으면(앞의 `- `와 경로를 감싼 백틱은 허용) 게이트가 명령마다 셸 줄처럼 나눠(셸은 쓰지 않는다) 발주문 경로를 마지막 인자로 붙여 실행한다. 작업 폴더는 프로젝트 toplevel이고, 표준 입력은 없다. 모든 명령은 훅이 시작한 뒤 300초 안에 끝나야 한다. 이 훅은 `timeout` 360초로 등록한다. PreToolUse 훅 자체가 시간 초과로 끝나면 Claude Code가 호출을 진행시키므로, 게이트가 그보다 먼저 거부한다.
 - 0이 아닌 종료 코드는 호출을 거부한다. 시작하지 못한 명령, 제한 시간 안에 끝나지 않은 명령, `Order file:` 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로도 거부한다. 사유에는 출력 앞 3줄을 싣는다.
 - 그 줄이 없는 프롬프트는 검사하지 않는다. 엔진은 발주문 형식을 갖지 않는다. 무엇이 발주문인지는 프로젝트의 검사가 정하고, 검사를 요청하는 것은 발주문 줄이다.
-- 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 명령은 두 층의 명령을 모두 실행하므로 프로젝트 층이 뺄 수 없다. 다만 사용자 층의 `## dispatch-check`도 아직 `## project-off`처럼 도구 호출로부터 보호되지 않는다. 반드시 지켜야 하는 검사는 그 보호가 생긴 뒤 사용자 층에 둔다.
+- 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 명령은 두 층의 명령을 모두 실행하므로 프로젝트 층이 뺄 수 없다. 사용자 층의 `## dispatch-check`는 `## project-off`처럼 보호한다. 그 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `dispatch-check`·`command` 가운데 하나를 함께 적은 Bash 명령은 거부한다. 반드시 지켜야 하는 검사는 사용자 층에 둔다.
 - 한계: `Order file:` 줄이 없는 호출에는 프롬프트에 무엇이 있든 검사가 돌지 않는다.
 - doctor의 `dispatch-check` 줄은 두 층의 명령을 한 줄에 보이고, 프로그램과 인자로 나눌 수 없는 명령이 있으면 경고한다.
 
@@ -522,6 +522,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사와 서브에이전트 meta 파일(`agent-<id>.meta.json`)도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
 | 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
 | 플러그인 설치 기록 `~/.claude/plugins/installed_plugins.json`과 `~/.claude/plugins/cache/` 아래 설치된 플러그인 코드 | 그 파일의 Write·Edit. 그 안에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `claude plugin install`·`update`·`uninstall`(명령 줄에 그 경로를 적지 않는다). 읽기 |
+| 검토 회차 장부 `<improve_root>/state/review-rounds.tsv`와 `<improve_root>/state/review-archive/` 아래 보관본 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `review-rounds.tsv` 이름의 경로나 `review-archive` 폴더가 든 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `review record`·`review status`. 읽기 |
 | 레인 장부 폴더 `~/.claude/state/lanes/`: 장부, SubagentStart 표지, 정지 횟수 파일 | 그 안 파일의 Write·Edit. 그 안에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 진입 스크립트로 부른 `lanes` 명령. 명령 줄에 그 안의 파일을 적지 않기 때문이다. 읽기 |
 | Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
@@ -538,15 +539,16 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
 - `devenv_engine.py lanes` 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 진입 스크립트 자신의 플래그(`--gate` 등)는 건너뛰고 본다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
 - 인터프리터로 돌린 `lane_ledger.py`(`runpy` 포함)도 뒤에 `table`·`check`가 없으면 거부한다. 변수에 통째로 담은 명령과 스크립트 파일에 적은 명령은 잡지 못한다.
+- 서브에이전트는 `review status`만 부를 수 있고 `review record`는 부를 수 없다. 회차는 메인 세션만 기록한다. `agent_id`가 붙은 Bash 호출이 `review` 뒤에 글자 그대로의 `status`가 아닌 것을 적거나 `review_rounds.py record`를 부르면 같은 방식으로 거부한다.
 - 서브에이전트를 가리는 표시는 `agent_id`뿐이다. 세션 id 환경 값은 부모 세션과 같다.
-- 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(사용자의 `~/.claude`를 `~/.claude`·`$HOME/.claude`·절대 경로로 적은 것, 따옴표가 섞여도 같다, `review-exemptions`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 판정은 무작위로 깨뜨린 명령 수천 개로 시험하므로, 이런 실패는 보고할 결함이다. 프로젝트의 `.claude/` 쓰기를 포함한 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
+- 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(사용자의 `~/.claude`를 `~/.claude`·`$HOME/.claude`·절대 경로로 적은 것, 따옴표가 섞여도 같다, `review-exemptions`·`review-rounds.tsv`·`review-archive`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 판정은 무작위로 깨뜨린 명령 수천 개로 시험하므로, 이런 실패는 보고할 결함이다. 프로젝트의 `.claude/` 쓰기를 포함한 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
 
 ### 훅이 막지 못하는 것
 - **출력 형식이 문서에 없는 도구의 큰 출력**은 막지 못한다. 에이전트 목록이 한 예다.
 - 셸 명령으로 lean 상태 파일을 직접 바꾸는 것은 거부하지 않는다. 리다이렉션·`rm`·`mv`·`chmod`가 그 예다. 이렇게 읽을 수 없게 된 상태 파일은 `unknown`이고, 강제는 경고만 내고 멈춘다.
 - 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 끄기 명령이나 파일 변경을 만드는 것은 거부하지 않는다.
 - 증거 보호는 Write·Edit·Bash만 보고, Bash는 명령에 적힌 경로로 판정한다. 실행 중에 만든 경로, `cd` 뒤 상대 이름으로 쓰기, 셸을 한 번 더 거치거나 스크립트 파일로 쓰기는 거부하지 않는다(「증거 보호」 참고).
-- `## context-guard`·`## lane-ledger`·`## project-off` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
+- `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
 - 사용자 층 파일은 어떤 철자로 적어도 같다. `~/.claude/devenv.local.md`, `$HOME/.claude/…`, `..`·`.`·`//`가 든 경로, `~<user>/…`, 그 파일로 가는 링크, 같은 명령 앞쪽 `cd` 뒤의 상대 이름을 모두 사용자 층으로 본다.
 - 프로젝트의 `.claude/devenv.local.md`는 보호 대상이 아니라 Bash로 어떤 낱말이든 쓸 수 있다. 한 호출 안에서 링크를 만들고 그 링크로 쓰는 것은 잡지 못한다.
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
@@ -798,7 +800,7 @@ off: false
   - 절대 경로가 아닌 줄(상대 경로, `~`, `..`)
   - 장치가 없는 줄
   - 목록 밖 장치를 적은 줄
-- 이 절로 끌 수 있는 것은 두 장치뿐이다. 증거 보호(전사, 면제 파일, 설치 상태, 레인 장부 폴더)와 사용자 층의 보호 절은 그대로 켜져 있다.
+- 이 절로 끌 수 있는 것은 두 장치뿐이다. 증거 보호(전사, 면제 파일, 회차 장부, 설치 상태, 레인 장부 폴더)와 사용자 층의 보호 절은 그대로 켜져 있다.
 - 사용자 층에서만 읽는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있어서, 거기 적은 목록이 게이트를 끌 수 있기 때문이다. 프로젝트 파일의 `## project-off`는 허용 밖 절 경고를 받고 적용하지 않는다.
 - 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `project-off`·`agent-gate`·`lane-check` 가운데 하나를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다.
 - 조용히 꺼지지 않는다. 세션 시작 때 `[devenv] project-off: <devices> off for this repository`를 사용자와 세션에 보인다. 레인 검사가 꺼진 저장소에서는 Stop마다 `[devenv] project-off: lane-check off for this repository …`를 보인다. `/devenv:doctor`의 `project-off` 줄이 목록을 보이고, 현재 저장소가 목록에 있으면 WARN이다.

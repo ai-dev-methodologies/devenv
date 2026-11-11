@@ -32,6 +32,10 @@ same value that every run writes to the run log as `version`.
 - The settings guard of the user layer (`## context-guard`, `## lane-ledger` and `## project-off`) judges a Bash
   command only when it names the user layer file (`~/.claude/…`, `$HOME/.claude/…`, its absolute path, or a
   relative name from `~/.claude`); a project's own `.claude/devenv.local.md` can be written with any words.
+- The evidence guard covers the review round ledger (`review-rounds.tsv`) and its kept copies (`review-archive/`)
+  the way it covers the exemption file, and a subagent may run `review status` but not `review record`. The user
+  layer's `## dispatch-check` and `## review-rounds` are guarded like `## project-off`. The doctor line `replay-read`
+  checks both.
 - The After Handoff, Before Handoff and Reviews gates do not judge a session with two or more transcript copies under
   `~/.claude/projects/`: they print `WARNING: after-handoff messages not checked: more than one transcript for the
   session` (and the reviews line), and `continue:` does not change. The exemption check counts copies the same way.

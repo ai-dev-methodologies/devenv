@@ -1688,7 +1688,7 @@ class ProjectOffDocTests(unittest.TestCase):
 
 
 class GuardedSectionDocTests(unittest.TestCase):
-    """The three guarded sections of the user layer are described with one rule: a Bash command counts only when it
+    """The five guarded sections of the user layer are described with one rule: a Bash command counts only when it
     names the user layer file, never `devenv.local` in general (a project's own file stays writable)."""
 
     def test_no_sentence_says_devenv_local_in_general(self):
@@ -1696,8 +1696,9 @@ class GuardedSectionDocTests(unittest.TestCase):
             text = read(path)
             self.assertNotIn(stale, text, path.name)
         en, ko = read(README), read(README_KO)
-        self.assertEqual(3, en.count("a Bash command that names the user layer file"), "context-guard, lane-ledger, project-off")
-        self.assertEqual(3, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
+        self.assertEqual(5, en.count("a Bash command that names the user layer file"),
+                         "context-guard, lane-ledger, project-off, dispatch-check, review-rounds")
+        self.assertEqual(5, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
 
 
 class ChangelogFormatTests(unittest.TestCase):  # verify L-2
