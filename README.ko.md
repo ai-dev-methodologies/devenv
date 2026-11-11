@@ -112,6 +112,7 @@ flowchart TD
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
 | `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
 | `scripts/agent_def.py` | 서브에이전트 타입이 어느 정의 파일로 풀리는지와 그 정의가 고정한 값을 찾는다(「에이전트 정의 조회」 참고) |
+| `scripts/lane_ledger.py` | 레인 장부다. 명령, 차단 사유 판정, Stop 훅이 부르는 레인 검사를 맡는다(「레인 장부」 참고) |
 | `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
@@ -132,6 +133,7 @@ flowchart TD
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | 프로젝트·세션별 lean 모드와 개발자 모드 |
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
+| `~/.claude/state/lanes/<프로젝트 폴더>-<해시>.jsonl` · `~/.claude/state/lanes/started/<세션 id>` · `~/.claude/state/lanes/stop/<세션 id>.json` | `lane_ledger.py`, SubagentStart 훅, Stop 훅 | 레인 장부 줄, 시작한 서브에이전트마다 표지 1줄, 이번 턴의 레인 차단 횟수 |
 | `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | 반영한 기본 묶음 버전, 사용자 동의, 고른 묶음과 블록 항목, 이 도구가 쓴 파일과 블록의 해시 |
 | `~/.claude/backups/devenv-baseline/<UTC 시각>/` | `baseline_sync.py` | 기본 묶음 실행이 덮어쓴 파일의 사본 |
 
@@ -410,7 +412,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 사용자 답을 기다리는 작업은 건너뛰고, 뒤 작업을 막지 않는다.
 - 실행 중인 작업은 끊지 않는다. 더 앞서야 할 작업이 오면 실행 중 작업은 지금 단계를 끝내고 다음 단계를 시작하지 않는다.
 - 순서를 바꿨으면 남은 작업 표에 이유를 1줄 적는다. 데이터 유실·비밀 유출·프로덕션 장애 가능성은 어떤 순서보다 앞이다.
-- 남은 작업 표의 행 하나는 발주 하나다. 레인 장부에 표 명령이 있으면 표는 그 출력이고, 손으로 옮겨 적지 않는다.
+- 남은 작업 표의 행 하나는 발주 하나다. 표는 `devenv_engine.py lanes table`의 출력이고, 손으로 옮겨 적지 않는다(「레인 장부」 참고).
 - 대기 행은 차단 사유를 근거와 함께 적는다. 근거는 다섯 가지 가운데 하나다.
   - 기다리는 실행 중 레인의 이름
   - 그 레인과 겹치는 파일
@@ -418,7 +420,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
   - 동시 실행 상한
   - 기계로 확인할 수 없는 외부 사유. 이때는 무엇을 기다리는지 문장으로 적는다.
 - 메인 세션의 처리량이나 바쁨은 차단 사유가 아니다. 근거를 적을 수 없는 대기 행은 띄운다.
-- 이 표 규칙을 강제하는 훅이나 검사기는 아직 없다.
+- 장부에 올린 부분은 Stop 훅이 강제한다(「턴 종료 레인 검사」 참고).
 
 `devenv.local.md`의 `## priority` 절은 등급을 더한다. 위에 적은 것이 높은 등급이다. 프로젝트 층의 절이 있으면 사용자 층 절을 통째로 이긴다. 같은 등급 안에서는 기본 순서를 따른다.
 
@@ -439,11 +441,13 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
-| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사와 검토 면제 파일을 바꾸는 호출은 언제나 거부한다(「증거 보호」 참고) |
+| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경은 언제나 거부한다(「증거 보호」 참고) |
 | `hook_bash.py` | PostToolUse(Bash) | 16 KiB 또는 200줄을 넘는 출력을 앞 40줄과 전체 출력 파일 경로로 바꾼다 |
 | `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 30줄을 넘는 서브에이전트 반환을 한 번 돌려보내 줄이게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
 | `hook_prompt.py` | UserPromptSubmit | 사용자 메시지에 전체 응답 키워드가 있거나 질문이면 그 턴의 줄 수 제한을 푸는 안내를 넣는다(「전체 응답 키워드」 참고) |
+| `hook_context.py` | Stop | lean 모드와 관계없다. 컨텍스트 정지(「컨텍스트 정지 훅」 참고)와 레인 검사(「턴 종료 레인 검사」 참고)를 한다 |
+| `hook_subagent_start.py` | SubagentStart | lean 모드와 관계없다. tier 서브에이전트에 `## worker-rules`를 넘기고(「서브에이전트와 지침」 참고), 시작한 서브에이전트마다 레인 표지 1줄을 남긴다 |
 | `hook_agent.py` | PreToolUse(Agent, Task) | lean 모드와 관계없다. 위임 구조 묶음을 설치한 곳에서 `model`·`effort`가 없거나 정의가 고정한 값과 다른 서브에이전트 호출을 거부한다(「Agent 게이트」 참고) |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
@@ -475,8 +479,9 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 대상 | 거부 | 통과 |
 |---|---|---|
-| 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
+| 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사와 서브에이전트 meta 파일(`agent-<id>.meta.json`)도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
 | 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
+| 레인 장부 폴더 `~/.claude/state/lanes/`: 장부, SubagentStart 표지, 정지 횟수 파일 | 그 안 파일의 Write·Edit. 그 안에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 진입 스크립트로 부른 `lanes` 명령. 명령 줄에 그 안의 파일을 적지 않기 때문이다. 읽기 |
 | Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
@@ -485,6 +490,9 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**/*.jsonl)"`, `"Write(~/.claude/projects/**/*.jsonl)"`. 폴더 전체에 걸면 메모 파일 쓰기도 막힌다.
 - 그 폴더의 `.jsonl`을 `rm`처럼 쓰기 명령과 함께 적은 Bash는 실패할 명령이어도 거부한다.
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.
+- 서브에이전트는 레인 장부를 읽을 수만 있다. `lanes table`·`lanes check`는 통과한다.
+- `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
+- 서브에이전트를 가리는 표시는 `agent_id`뿐이다. 세션 id 환경 값은 부모 세션과 같다.
 - 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(`.claude`·`review-exemptions`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
 
 ### 훅이 막지 못하는 것
@@ -492,7 +500,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 셸 명령으로 lean 상태 파일을 직접 바꾸는 것은 거부하지 않는다. 리다이렉션·`rm`·`mv`·`chmod`가 그 예다. 이렇게 읽을 수 없게 된 상태 파일은 `unknown`이고, 강제는 경고만 내고 멈춘다.
 - 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 끄기 명령이나 파일 변경을 만드는 것은 거부하지 않는다.
 - 증거 보호는 Write·Edit·Bash만 보고, Bash는 명령에 적힌 경로로 판정한다. 실행 중에 만든 경로, `cd` 뒤 상대 이름으로 쓰기, 셸을 한 번 더 거치거나 스크립트 파일로 쓰기는 거부하지 않는다(「증거 보호」 참고).
-- `## context-guard` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. `devenv.local`과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
+- `## context-guard` 절과 `## lane-ledger` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. `devenv.local`과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
 - 인터프리터가 없으면 모든 훅이 비차단 오류로 끝나고 도구 호출은 진행한다. doctor 재생이 이를 찾는다.
 
@@ -515,8 +523,8 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - `~/.claude/settings.json`의 `autoCompactWindow`(`modelSettings.<모델>.autoCompactWindow`, 없으면 최상위 값)가 압축 지점을 앞당긴다. 차단이 낮아지면 `warn`은 그보다 10 아래로 내린다. 차단 문구는 적용한 수준과 압축 지점을 적는다.
 - 값은 `auto`, 정수, `500k`·`1m`·`200`(천 단위) 같은 단축 표기를 읽는다.
 - `settings.json`을 읽을 수 없거나 값을 알아듣지 못하면 설정한 수준으로 돌아가지 않는다. 덮어쓰기 없는 창의 압축 지점을 쓴다(200,000토큰 창 81%, 1,000,000토큰 창 94%). stderr에 1줄을 내고 `/devenv:doctor`가 경고한다.
-- 다음 경우에는 막지 않고 통과시킨다.
-  - Stop 훅 때문에 턴이 이미 이어지는 중일 때(`stop_hook_active`)
+- 컨텍스트 검사는 다음 경우에 막지 않고 통과시킨다.
+  - Stop 훅 때문에 턴이 이미 이어지는 중일 때(`stop_hook_active`). 레인 검사는 이때도 한다
   - 서브에이전트 안에서 멈출 때
   - 사용자 중단이나 컨텍스트 한계로 끝날 때
   - 이 세션의 핸드오프 파일을 첫 차단 전 최근 10분 안이나 마지막 차단 뒤에 썼을 때. 차단 뒤의 핸드오프는 사용량이 차단 때보다 5 이상 오르기 전까지만 인정한다
@@ -567,6 +575,126 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 한국어 낱말 바로 뒤에 `해`·`하`·`시`·`합`이 오면 질문으로 치지 않는다. 예: `진행해`.
 - 사용자가 붙여 넣은 글(`<pasted_content>` 줄 사이)은 읽지 않는다.
 - 낱말 목록은 `scripts/hook_prompt.py` 한 곳에만 둔다.
+
+## 레인 장부
+레인 장부는 메인 세션의 남은 작업 표를 사실에 맞게 지킨다. 대기 행마다 아직 띄우지 않는 이유와 엔진이 확인할 근거를 적는다. 근거가 맞지 않는 동안 Stop 훅이 턴 종료를 막는다.
+
+### 명령
+모든 명령은 고정 진입 스크립트로 부르고, `CLAUDE_CODE_SESSION_ID`의 세션 몫으로 동작한다.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py lanes add <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] [--files <path>...] [--eta-min N]
+<python> ~/.claude/scripts/devenv_engine.py lanes defer <name> --blocker <kind> --evidence <text> [...]
+<python> ~/.claude/scripts/devenv_engine.py lanes done <lane>
+<python> ~/.claude/scripts/devenv_engine.py lanes drop <name> --note <why>
+<python> ~/.claude/scripts/devenv_engine.py lanes baseline
+<python> ~/.claude/scripts/devenv_engine.py lanes table
+<python> ~/.claude/scripts/devenv_engine.py lanes check
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `add` | 대기 행을 더한다. 차단 사유 가운데 하나가 맞을 때만 기록한다. 이름에 `→`·`->`·`=>`가 있으면 거부한다. 행 하나는 발주 하나다 |
+| `defer` | 대기 행의 차단 사유를 새로 적는다. 판정은 `add`와 같다 |
+| `done` | 반환한 레인의 결과를 처리했다고 적는다 |
+| `drop` | 행을 뺀다. 다음 Stop이 메모를 보여 준다 |
+| `baseline` | 지금까지의 반환을 모두 처리한 것으로 적는다. 장부 없이 레인을 돌린 세션에 쓴다 |
+| `table` | 남은 작업 표와 끝 줄을 출력한다 |
+| `check` | Stop의 행·반환 판정을 지금 돌린다 |
+
+- 실행 중인 레인과 반환한 레인은 손으로 더하지 않는다. 표는 세션 폴더의 `subagents/agent-<id>.meta.json`에서 읽고, agent id 하나에 행 하나를 낸다.
+- 대기 행 이름과 같은 레인이 그 행을 더한 뒤에 발주되면, 그 행은 그 레인의 행이 된다.
+- 장부는 `~/.claude/state/lanes/<프로젝트 폴더>-<해시>.jsonl`이다. 한 저장소의 작업 트리는 모두 이 파일 하나를 쓴다.
+- 줄마다 세션이 적혀 있고, 세션은 자기 행만 판정한다. 장부 위치를 바꾸는 설정은 없다.
+- 종료 코드는 다음과 같다.
+  - 0: 완료
+  - 1: 장부를 쓰지 못함
+  - 2: 사용법 오류
+  - 3: 세션 id 없음
+  - 5: 그런 행이나 레인이 없음. 반환하지 않은 레인에 `done`을 부른 경우도 포함
+  - 6: 맞는 차단 사유가 없음. `check`가 문제를 찾은 경우도 포함
+
+### 차단 사유
+| 종류 | 근거 | 유효한 동안 |
+|---|---|---|
+| `lane` | 레인이나 대기 행, 선택으로 `--needs <경로>` | 레인이 실행 중이고 stale이 아니다. 또는 대기 행의 차단 사유가 맞다(10단계까지, 순환과 자기 자신 제외). `--needs`를 주면 그 경로가 레인의 첫 프롬프트에 있어야 한다 |
+| `files` | 레인과 행의 `--files` | 레인이 실행 중이고, 행의 파일이 레인의 파일과 겹친다. 레인의 파일은 첫 프롬프트의 경로와 Write·Edit 호출의 경로다. 폴더는 그 아래를 덮고, `shared-files`는 뺀다 |
+| `user` | 질문 문장 | 질문(15자 이상)이 이번 턴의 보고나 AskUserQuestion 입력에 있다. 행을 더하거나 미룬 뒤 사용자가 답하지 않았다 |
+| `busy` | 로그 파일 | 그 파일이 `busy-minutes`(10) 안에 바뀌었다 |
+| `declared` | 15자 이상의 문장 | 마지막 `add`·`defer`부터 `declared-minutes`(60) 동안이다. 한 이름은 세션당 1 + `declared-renewals`(2)회까지 받는다. `drop`해도 횟수는 이어지고, 그 뒤에는 `user`만 행을 지킨다 |
+| `none` | | 언제나 무효다 |
+
+- 메인 세션이 바쁜 것은 차단 사유가 아니다. 사유가 맞지 않는 행은 띄우거나, 맞는 근거로 `defer`하거나, `drop`한다.
+- 전사가 `stale-minutes`(30) 동안 바뀌지 않은 레인은 stale이다. Stop 때는 입력의 `background_tasks`에 없는 실행 중 백그라운드 레인도 stale이다.
+- `add`와 `check`는 쓰는 중인 보고를 보지 못한다. 그래서 `user`는 길이와 그 뒤 답만 보고, 보고 안의 질문은 Stop이 본다.
+
+### 턴 종료 레인 검사
+`hook_context.py`는 메인 세션의 Stop마다 컨텍스트 검사 다음에 레인 검사를 한다.
+
+- 다음 가운데 하나가 참일 때만 켜진다. 모두 거짓이면 더 읽지 않고 아무것도 쓰지 않는다.
+  - 세션이 서브에이전트를 띄웠다.
+  - 레인 meta 파일이나 이 세션의 장부 줄이 있다.
+  - 마지막 메시지에 표 끝 줄이 있다.
+- 다음 가운데 하나면 턴 종료를 막는다. 사유는 문제마다 이름과 나가는 길을 적는다.
+  - 이 세션의 대기 행에 맞는 차단 사유가 없다.
+  - 백그라운드 레인이 마지막 `lanes done` 뒤에 반환했다.
+  - 이번 턴의 마지막 표 끝 줄에 장부의 현재 확인값이 없다.
+- 표 끝 줄은 `remaining N min · done by HH:MM · ledger <hash>`이고 시각은 현지 시각이다.
+- 확인값은 이 세션의 장부 줄로만 만든다. 그래서 손으로 쓴 표와 그 뒤 장부가 바뀐 표를 잡는다. 코드 블록 안의 줄은 판정하지 않는다.
+- 한 턴에 최대 3회 막는다. 4번째 Stop은 통과하고 `lane check blocked 3 times this turn; unresolved: <names>`를 사용자에게 보인다. 다음 턴에는 다시 막는다.
+- 턴은 전사의 마지막 사용자 메시지·작업 알림 같은 턴 시작 기록부터 센다. 그래서 `stop_hook_active` 값과 관계없이 횟수가 지켜진다.
+- 컨텍스트 차단이 먼저다. 사용률이 차단 수준이면 레인 검사를 하지 않는다. 컨텍스트 알림과 레인 차단은 한 출력으로 나간다.
+- 서브에이전트, 사용자 중단, 컨텍스트 한계 종료에서는 하지 않는다. 레인 검사 안의 오류는 stderr 1줄만 남기고 컨텍스트 출력을 지우지 않는다.
+- SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인에 기댈 수 있는 행은 막지 않는다.
+
+### lane-ledger 설정
+값은 `devenv.local.md`의 `## lane-ledger` 절에 적는다. 기본값은 다음과 같다.
+
+```
+## lane-ledger
+declared-minutes: 60
+declared-renewals: 2
+busy-minutes: 10
+stale-minutes: 30
+footer: remaining {N} min · done by {HH:MM}
+off: false
+```
+
+| 키 | 사용자 층 | 프로젝트 층 |
+|---|---|---|
+| `declared-minutes` | 10~240 | 내리기만 한다. 10 아래로는 내리지 않는다 |
+| `declared-renewals` | 0~5 | 내리기만 한다 |
+| `busy-minutes` | 2~60 | 내리기만 한다. 2 아래로는 내리지 않는다 |
+| `stale-minutes` | 10~120 | 내리기만 한다. 10 아래로는 내리지 않는다 |
+| `max-running` | 1~40, 기본 10. 뒤에 올 동시 실행 차단 사유용이고 아직 쓰는 사유는 없다 | 올리기만 한다 |
+| `shared-files: <glob>` | 모든 레인이 건드려도 되는 파일을 더한다. 예: 작업 기록, 변경 기록 | 더한다 |
+| `footer` | 끝 줄을 바꾼다. `{N}`과 `{HH:MM}`이 있어야 한다 | Stop이 찾을 형식을 더한다 |
+| `label-<열>` | 표 열 이름을 바꾼다 | 표 열 이름을 바꾼다 |
+| `off: true` | 레인 검사를 끈다 | 적용하지 않는다 |
+
+- 다음은 경고하고 적용하지 않는다. 프로젝트 파일은 모델이 매일 고치는 저장소 안에 있기 때문이다.
+  - 검사를 느슨하게 하는 프로젝트 값
+  - 프로젝트 파일의 `off`
+  - 모르는 키
+- `/devenv:doctor`의 `lane-ledger` 줄이 적용 중인 값을 보이고, `off: true`를 경고한다.
+- 사용자 층의 이 절은 사용자만 고친다. 이 절을 바꾸는 Write·Edit와, `devenv.local`과 이 절의 키를 함께 적은 Bash 명령은 서브에이전트에서도 거부한다.
+- `## context-guard`의 `off: true`는 레인 검사를 끄지 않는다.
+
+### 레인 검사가 잡지 못하는 것
+- 어디에도 적히지 않은 일: 장부에도 표에도 올리지 않은 발주는 잡지 못한다.
+- 거짓 외부 사유: `declared`는 사실과 관계없이 정한 시간 동안 유효하다. 막는 것은 갱신 횟수뿐이다.
+- 꾸민 근거: 로그 파일을 건드려 바쁜 척할 수 있다. `--needs`는 레인 프롬프트의 아무 경로나 적을 수 있다. 이런 근거는 표의 근거 열에 그대로 보인다.
+- 끝 줄 형식을 코드 블록 밖에서 인용한 보고는 표로 읽혀 막힌다. 인용은 코드 블록에 넣거나 `lanes table` 출력을 붙인다.
+- 새 세션은 앞 세션의 행을 넘겨받지 않는다. 열린 행을 다시 `add`할 때까지 첫 표가 막힌다.
+
+### 자체 레인 도구에서 옮기기
+자체 레인 도구와 자체 Stop 훅을 가진 프로젝트는 다음 순서로 옮긴다.
+
+1. 새 버전을 설치하고 `/devenv:doctor`를 실행한다. `lane-ledger`·`replay-context`·`replay-read`가 PASS여야 한다.
+2. 프로젝트의 공유 파일과 더 엄격한 값을 프로젝트 층 `## lane-ledger`에 적는다. 프로젝트 자체의 차단 사유 이름이 여섯 종류 가운데 무엇인지는 그 프로젝트 문서에 적는다.
+3. 세션 경계에서 바꾼다. 옛 표는 남겨 두고, 새 세션에서 열린 대기 행을 근거와 함께 `lanes add`로 다시 올린다. 옛 반환을 이미 처리했으면 `lanes baseline`을 한 번 실행한다.
+4. 같은 단계에서 같은 검사를 하던 자체 Stop 훅 줄을 지운다. 그래야 한 Stop을 두 번 막지 않는다.
+5. 되돌리려면 그 훅 줄을 다시 넣고 장부 행을 `lanes drop`한다. 사용자 층에 `off: true`를 적어도 된다.
 
 ## lean 모드 끄기
 lean 모드는 사용자가 `/devenv:lean-off`를 직접 입력해 끈다. 모델은 이 스킬을 부를 수 없다. Read 훅은 상태 파일의 Write·Edit와 상태 도구의 `lean off` 명령을 서브에이전트에서도 거부한다. `/devenv:lean off`는 1줄로 답하고 아무것도 바꾸지 않는다.
@@ -636,8 +764,9 @@ flowchart TD
 | `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines` | 훅 |
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 |
 | 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` |
+| `lane-ledger`(사이클 지점의 하나) | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 |
 
-- 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
+- 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. `lane-ledger`만 예외로 엔진이 값을 읽는다. `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
 - `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120.
 - 더 큰 값은 상한으로 잘라 쓰고 경고를 낸다. `/devenv:doctor`는 이를 `rules-limits` 줄에 WARN으로 보고한다.
 - 상한을 두는 이유: lean 모드가 켜져 있어도 모델이 규칙 파일을 쓸 수 있다. 상한이 없으면 값 하나로 기준이 꺼진다.
@@ -747,12 +876,13 @@ doctor 줄 두 개가 결과를 검사한다.
   - `paths`: `rules_layer.py paths`
   - `exempt-record`·`exempt-check`: `review_exempt.py record`·`check`(「검토 회차 면제」 참고)
   - `agent-def`: `agent_def.py`(「에이전트 정의 조회」 참고)
+  - `lanes`: `lane_ledger.py`(「레인 장부」 참고)
 - 찾는 위치는 `HOME`만 정한다. 시험은 가짜 홈에 가짜 `installed_plugins.json`과 스텁 엔진을 둔다. 시험 전용 인자는 없다.
 - 자체 규칙을 담지 않으므로 옛 사본도 설치된 엔진을 실행한다. 놓인 사본이 묶음보다 옛것이면 doctor의 `baseline-drift` 줄이 경고한다.
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령과 `agent-def`가, 6·7은 면제 명령만 낸다 |
+| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`lanes`가, 6은 면제 명령과 `lanes`가, 7은 면제 명령만 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음. stderr 1줄이 어느 경우인지 적는다 |
 

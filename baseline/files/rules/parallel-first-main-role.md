@@ -5,11 +5,11 @@ Attitudes of the main session and the order of its work. Tools and procedures ar
 - A request that asks whether something can be done ("can you…?", "can't you…?", "is it possible to…?") is not an order to execute: first report how it would be done (feasibility, method, impact, change in timing), and execute after the user says so. A request that names a desired end state and does not ask whether it can be done is a request to act on it, even when phrased as a question; a capability question gets the report first even when it names an end state. Do not undo what has already started.
 - The main session does not wait. While a long verification or a return is pending, find lanes that can run in parallel and dispatch them; when results arrive, sort them, split and re-dispatch, and merge. Decide parallelism from a table of remaining work:
   - One row is one dispatch; never put several dispatches in one row. Deferred batches are rows too.
-  - When the lane ledger has a table command, the remaining-work table is that command's output; do not copy it by hand.
+  - Put each waiting row into the lane ledger with `devenv_engine.py lanes add`, and the remaining-work table is the output of `~/.claude/scripts/devenv_engine.py lanes table`; do not copy it by hand.
   - A waiting row names what blocks it, with its evidence. The evidence is one of five: the name of the running lane it waits for, the files it shares with that lane, the user question whose answer it waits for, the concurrency cap, or an outside reason no tool can check (then say in a sentence what it waits for).
   - The main session's own throughput or being busy is not a blocker. A waiting row that cannot name its evidence is dispatched.
   - Dispatch an unblocked waiting row before writing the report, and report only that it was dispatched. Do not put a pro-forma "what else could run in parallel" line in every report.
-  - No hook or checker enforces these table rules yet.
+  - The Stop hook enforces part of these rules, at most three times per turn: it blocks the end of a turn while a waiting row in the ledger has no holding blocker, while a background lane's return is not marked done (`lanes done`), or while the table end line in the report does not carry the ledger's current hash. Work written nowhere and the truth of a stated outside reason are not checked.
 - Does not apply to runs whose order a skill sets (`/handoff`, `/resume-handoff`, project stage skills, and the like); those follow the skill's order.
 
 ## Work order

@@ -1589,5 +1589,50 @@ class PublicScanTests(unittest.TestCase):
         self.assertEqual([], found, "forbidden strings:\n" + "\n".join(found))
 
 
+class LaneLedgerDocTests(unittest.TestCase):
+    """Both READMEs document the lane ledger: commands, blockers, the turn-end check, settings, the guard, limits."""
+
+    COMMON = ("devenv_engine.py lanes add", "lanes defer", "lanes done", "lanes drop", "lanes baseline", "lanes table",
+              "lanes check", "`lane`", "`files`", "`user`", "`busy`", "`declared`", "`none`",
+              "lane check blocked 3 times this turn; unresolved: <names>", "remaining N min · done by HH:MM · ledger <hash>",
+              "~/.claude/state/lanes/", "`declared-minutes`", "`declared-renewals`", "`busy-minutes`", "`stale-minutes`",
+              "`max-running`", "`shared-files: <glob>`", "`footer`", "`off: true`", "`agent_id`", "`lane_ledger.py`",
+              "`lane-ledger`", "`replay-context`", "`replay-read`", "`stop_hook_active`")
+    HEADINGS = {README: ("## Lane Ledger", "### Lane Check at the End of a Turn", "### lane-ledger Settings",
+                         "### What the Lane Check Does Not Catch", "### Moving From Your Own Lane Tool"),
+                README_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
+                            "### 자체 레인 도구에서 옮기기")}
+    GONE = ("No hook or checker enforces these table rules yet", "이 표 규칙을 강제하는 훅이나 검사기는 아직 없다",
+            "When the lane ledger has a table command", "레인 장부에 표 명령이 있으면")
+
+    def test_both_readmes_cover_the_lane_ledger(self):
+        for path, headings in self.HEADINGS.items():
+            text = read(path)
+            for needle in self.COMMON + headings:
+                with self.subTest(path=path.name, needle=needle):
+                    self.assertIn(needle, text)
+            for needle in self.GONE:
+                self.assertNotIn(needle, text, f"{path.name}: {needle}")
+
+    def test_every_lane_ledger_key_is_documented(self):
+        rules = importlib.util.spec_from_file_location("rules_layer_for_lane_doc", ROOT / "scripts" / "rules_layer.py")
+        mod = importlib.util.module_from_spec(rules)
+        rules.loader.exec_module(mod)
+        for path in (README, README_KO):
+            for key in mod.LANE_LEDGER_DEFAULTS:
+                self.assertIn(f"`{key}", read(path), f"{path.name}: {key}")
+
+    def test_the_entry_script_lists_lanes(self):
+        self.assertIn("and `lanes` (`lane_ledger.py`, see \"Lane Ledger\")", read(README))
+        self.assertIn("  - `lanes`: `lane_ledger.py`(「레인 장부」 참고)", read(README_KO))
+
+    def test_changelog_keeps_the_lane_ledger_out_of_the_pending_release(self):
+        text = read(CHANGELOG)
+        nxt, rest = text.split("\n## Unreleased\n", 1)
+        self.assertIn("## Next: the version after the pending release", nxt)
+        self.assertIn("scripts/lane_ledger.py", nxt)
+        self.assertNotIn("lane_ledger.py", rest.split("\n## [", 1)[0], "the pending release's entries stay as they are")
+
+
 if __name__ == "__main__":
     unittest.main()

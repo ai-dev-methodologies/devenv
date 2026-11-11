@@ -1576,14 +1576,22 @@ class ShippedBundleTests(unittest.TestCase):
         src = dict((t, s) for s, t in self.bundle.files)["rules/parallel-first-main-role.md"]
         text = " ".join(src.read_text(encoding="utf-8").split())
         for needle in ("One row is one dispatch; never put several dispatches in one row.",
-                       "the remaining-work table is that command's output; do not copy it by hand",
+                       "the remaining-work table is the output of `~/.claude/scripts/devenv_engine.py lanes table`; "
+                       "do not copy it by hand",
+                       "Put each waiting row into the lane ledger with `devenv_engine.py lanes add`",
                        "names what blocks it, with its evidence", "the name of the running lane it waits for",
                        "the files it shares with that lane", "the user question whose answer it waits for",
                        "the concurrency cap", "say in a sentence what it waits for",
                        "The main session's own throughput or being busy is not a blocker.",
                        "A waiting row that cannot name its evidence is dispatched.",
-                       "No hook or checker enforces these table rules yet."):
+                       "The Stop hook enforces part of these rules",
+                       "at most three times per turn",
+                       "a waiting row in the ledger has no holding blocker",
+                       "a background lane's return is not marked done",
+                       "the table end line in the report does not carry the ledger's current hash",
+                       "Work written nowhere and the truth of a stated outside reason are not checked."):
             self.assertIn(needle, text, needle)
+        self.assertNotIn("No hook or checker enforces these table rules yet.", text)
         self.assertEqual(1, text.count("each row names what blocks it") + text.count("names what blocks it, with"),
                          "the blocker rule lives in one place")
 

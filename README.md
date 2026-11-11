@@ -105,6 +105,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/rules_layer.py` | Reads the rule layers and creates the project rules file |
 | `scripts/review_exempt.py` | Records and checks review round exemptions (see "Review Round Exemptions") |
 | `scripts/agent_def.py` | Finds the definition file a subagent type resolves to and what it pins (see "Agent Definition Lookup") |
+| `scripts/lane_ledger.py` | The lane ledger: its commands, the blocker judgments, and the lane check the Stop hook calls (see "Lane Ledger") |
 | `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` | The hooks (see "What the Hooks Enforce", "Agent Gate", "Context Stop Hook", "Full-Answer Keywords" and "Subagents and Instructions") |
 | `scripts/events.py` | Records each hook decision to `events.jsonl` while developer mode is on |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | Measure the instruction files loaded at session start |
@@ -125,6 +126,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | Lean mode per project or session, and developer mode |
 | `~/.claude/logs/context-budget.log` | The SessionStart hook, every session | One line with the start load of instruction files |
 | `<plugin data>/bash-out/` | The Bash hook | Full outputs that were replaced, the newest 50 |
+| `~/.claude/state/lanes/<project folder>-<hash>.jsonl` · `~/.claude/state/lanes/started/<session id>` · `~/.claude/state/lanes/stop/<session id>.json` | `lane_ledger.py`, the SubagentStart hook, the Stop hook | The lane ledger events, one marker line per started subagent, and the lane block count of the current turn |
 | `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | The applied baseline version, your consent, your chosen groups and block items, and the hash of each file and of the block it wrote |
 | `~/.claude/backups/devenv-baseline/<UTC time>/` | `baseline_sync.py` | Copies of the files a baseline run overwrote |
 
@@ -379,8 +381,8 @@ The baseline rule `rules/parallel-first-main-role.md` sets how the main session 
 - Related work goes root first: a dependency (B uses A's result) puts A first, a conflict (the same files, clone or branch) runs them one after the other, and work from the same cause starts with the work that solves the cause.
 - Work waiting for the user's answer is skipped, not blocking the rest. Running work is never interrupted: when something must come earlier, the running work finishes its current step and does not start the next one.
 - A changed order gets a one-line reason in the remaining-work table. Possible data loss, a leaked secret or a production outage comes before any order.
-- The remaining-work table has one row per dispatch. When the lane ledger has a table command, the table is its output, not a hand copy.
-- A waiting row names its blocker with evidence: the running lane it waits for, the files it shares with that lane, the user question it waits on, the concurrency cap, or an outside reason stated in a sentence. The main session being busy is not a blocker; a row without evidence is dispatched. No hook or checker enforces these table rules yet.
+- The remaining-work table has one row per dispatch. It is the output of `devenv_engine.py lanes table`, not a hand copy (see "Lane Ledger").
+- A waiting row names its blocker with evidence: the running lane it waits for, the files it shares with that lane, the user question it waits on, the concurrency cap, or an outside reason stated in a sentence. The main session being busy is not a blocker; a row without evidence is dispatched. The Stop hook enforces the ledger's part of this (see "Lane Check at the End of a Turn").
 
 A `## priority` section in `devenv.local.md` adds classes, highest first. The project layer's section wins whole over the user layer's. Within a class, the default order applies.
 
@@ -399,11 +401,13 @@ The hooks act only in a project or session where lean mode is on; the context st
 
 | Hook | Event | While lean mode is on |
 |---|---|---|
-| `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit. Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop"). Always, lean mode on or off and in subagents too: refuses a change to a session transcript or to the review exemption file (see "Evidence Guard") |
+| `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit. Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop"). Always, lean mode on or off and in subagents too: refuses a change to a session transcript, to the review exemption file or to the lane ledger folder, and a lane ledger change from a subagent (see "Evidence Guard") |
 | `hook_bash.py` | PostToolUse (Bash) | Replaces output over 16 KiB or 200 lines with its first 40 lines and the path of a file holding the full output |
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Sends a subagent reply over 30 lines back once to be shortened |
 | `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB |
 | `hook_prompt.py` | UserPromptSubmit | Adds a note that lifts the line cap for the turn when the user's message holds a full-answer keyword or is a question (see "Full-Answer Keywords") |
+| `hook_context.py` | Stop | Not tied to lean mode: the context stop (see "Context Stop Hook") and the lane check (see "Lane Check at the End of a Turn") |
+| `hook_subagent_start.py` | SubagentStart | Not tied to lean mode: hands `## worker-rules` to tier subagents (see "Subagents and Instructions"), and leaves one lane marker per started subagent |
 | `hook_agent.py` | PreToolUse (Agent, Task) | Not tied to lean mode: where the delegation group is installed, refuses a subagent call without `model` or `effort`, or with values other than its definition pins (see "Agent Gate") |
 
 - The Read and Bash hooks act on the main thread only. A subagent can still read what its task needs.
@@ -433,8 +437,9 @@ The review round exemption check and the handoff checks rely on what the session
 
 | What | Refused | Passes |
 |---|---|---|
-| Session transcripts: `.jsonl` files under `~/.claude/projects/`, subagent transcripts included | A Write or Edit of such a file. A Bash command that writes into that folder (paths with `//` and `/./` folded): a redirection (`>`, `>>`) or `tee` onto it, `sed -i`, `mv` with it at either end, `cp`, `install`, `ln` or `rsync` with it as the target, `rm`, `truncate`, `shred`, `find … -delete` or `-exec` with a write command, or a python, node, perl or ruby run whose code names the folder and makes a write call. A Write or Edit through a link to a transcript | Reading (`cat`, `grep`, `tail`, `find -exec grep`, Read, a copy out of it). A memory note (`.md`) under the projects folder. A `.jsonl` file anywhere else, a `.claude/projects` folder under another home included |
+| Session transcripts: `.jsonl` files under `~/.claude/projects/`, subagent transcripts and subagent meta files (`agent-<id>.meta.json`) included | A Write or Edit of such a file. A Bash command that writes into that folder (paths with `//` and `/./` folded): a redirection (`>`, `>>`) or `tee` onto it, `sed -i`, `mv` with it at either end, `cp`, `install`, `ln` or `rsync` with it as the target, `rm`, `truncate`, `shred`, `find … -delete` or `-exec` with a write command, or a python, node, perl or ruby run whose code names the folder and makes a write call. A Write or Edit through a link to a transcript | Reading (`cat`, `grep`, `tail`, `find -exec grep`, Read, a copy out of it). A memory note (`.md`) under the projects folder. A `.jsonl` file anywhere else, a `.claude/projects` folder under another home included |
 | The review exemption file `<improve_root>/state/review-exemptions.tsv` | A Write or Edit of it (improve_root from `## paths`, for the repository that holds the path). A Bash command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of that name into `<improve_root>/state/` | `exempt-record` through the entry script or the plugin script: its command line names the subcommand, not the file. Reading |
+| The lane ledger folder `~/.claude/state/lanes/`: the ledger, the SubagentStart markers and the stop counts | A Write or Edit of anything in it, and a Bash command that writes there or removes or moves the folder or a folder above it | The `lanes` command through the entry script: its command line names no file there. Reading |
 | What the Agent gate reads: `~/.claude/state/devenv-baseline.json`, and, while the gate is on, the agent definitions the baseline placed under `~/.claude/agents/` | A Write or Edit of them, and a Bash command that writes to them or removes or moves a folder above them | `/devenv:setup` and the baseline scripts (their command lines name no such file). Reading. Your own other agent definitions |
 
 - The reasons say what to do instead: "Session transcripts are evidence; a tool call may not change them." and "Write exemption rows with the exempt-record command."
@@ -442,6 +447,7 @@ The review round exemption check and the handoff checks rely on what the session
 - Not refused: a path built at run time (a variable, a command substitution, a glob the hook cannot read as the folder), a shell that changes folder and then writes to a relative name, a script file that writes, an archive or tool that writes into the working folder without naming it (`tar -x` with no `-C`), interpreters other than python, node, perl and ruby, tools other than Write, Edit and Bash, and a session where this hook is not loaded. For a second layer, add deny rules for the same paths in your settings, for example `"Edit(~/.claude/projects/**/*.jsonl)"` and `"Write(~/.claude/projects/**/*.jsonl)"` under `permissions.deny`; a rule on the whole folder would also refuse the memory notes.
 - A Bash command that only reads but names the folder with a write command (`rm` of a `.jsonl` there, for example) is refused even when it would fail.
 - A cleanup you asked for is refused too, for example `rm -rf ~/.claude/projects/<slug>`. Run such a command yourself in a terminal.
+- A subagent may read the lane ledger (`lanes table`, `lanes check`) but not change it: a Bash call that carries `agent_id` and runs `lanes add`, `defer`, `done`, `drop` or `baseline` (through the entry script or `lane_ledger.py`) is refused. `agent_id` is the only sign of a subagent call; the session id variable is the parent's.
 - When the guard cannot judge a call (a defect in its own code), it refuses the call if the command or path names a guarded place (`.claude`, `review-exemptions`, `devenv-baseline`), with the reason "could not be judged". Any other call goes on with one stderr line, so a defect never stops unrelated work.
 
 ### What the Hooks Do Not Stop
@@ -449,7 +455,7 @@ The review round exemption check and the handoff checks rely on what the session
 - A shell command that changes the lean state file directly is not refused: a redirection, deleting (`rm`), moving (`mv`), or changing permissions (`chmod`). A state file made unreadable this way is `unknown`, and enforcement stops with a warning.
 - A run through one more shell or interpreter that builds the off command or the file change at run time is not refused.
 - The evidence guard sees Write, Edit and Bash only, and judges a Bash command by the paths it names: a path built at run time, a write to a relative name after `cd`, and a run through one more shell or a script file are not refused (see "Evidence Guard").
-- The `## context-guard` section is guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names `devenv.local` with such a word is refused even when it only reads (accepted false positive).
+- The `## context-guard` and `## lane-ledger` sections are guarded against Write, Edit and Bash only. A shell command that replaces `devenv.local.md` without naming a word of that section (`cp`, `mv`), a file name built at run time, and other tools are not refused. A Bash command that names `devenv.local` with such a word is refused even when it only reads (accepted false positive).
 - The length of the main session's own reports is a convention in the lean skill, not a hook.
 - When the interpreter is missing, every hook ends in a non-blocking error and the tool call goes ahead. The doctor replay finds this.
 
@@ -465,7 +471,7 @@ The review round exemption check and the handoff checks rely on what the session
 - Usage is the last main-thread usage record in the transcript: input, cache creation and cache read tokens, divided by the context window.
 - The Stop input has no window size. The window is `window` from the section below, else 1,000,000 tokens for a `[1m]` model, for any usage over 200,000 tokens, for a model of the 5 generation or later, or for opus and sonnet from 4.6 on, else 200,000. A provider prefix or suffix on the model id (`us.anthropic.…-v1:0`, `@…`, a date) is dropped first.
 - The block comes before Claude Code's auto-compaction: Claude Code compacts at the window minus 33,000 tokens (`min(max output, 20000) + 13000`), and the hook blocks at the set `block` or 2 points before that point, whichever is lower: 94% on a 1,000,000-token window, 81% on a 200,000-token window. An `autoCompactWindow` in `~/.claude/settings.json` (`modelSettings.<model>.autoCompactWindow`, else the top-level one) moves the point earlier, and `warn` moves 10 points below a lowered block. The block message names the level used and the compaction point. The value may be `auto`, an integer, or a shorthand such as `500k`, `1m` or `200` (thousands). When `settings.json` cannot be read or the value is not understood, the hook does not fall back to the set level: it uses the window's own compaction point (81% on a 200,000-token window, 94% on 1,000,000), prints one stderr line, and `/devenv:doctor` warns.
-- It passes without a block when the turn already continues because of a Stop hook (`stop_hook_active`), in a subagent, on a user abort or a context-limit end, and when a handoff file of this session was written in the last 10 minutes before the first block or after the last block. After a block, that handoff counts only until usage rises 5 points above the blocked level.
+- The context part passes without a block when the turn already continues because of a Stop hook (`stop_hook_active`; the lane check still runs), in a subagent, on a user abort or a context-limit end, and when a handoff file of this session was written in the last 10 minutes before the first block or after the last block. After a block, that handoff counts only until usage rises 5 points above the blocked level.
 - When the usage cannot be read (no transcript, no usage record), the stop goes ahead and one `hook_context: context usage unknown` line goes to stderr.
 - `rules/context-stop-handoff.md` in the baseline tells the session what to do at the warning and at the block.
 
@@ -503,6 +509,107 @@ While lean mode is on, `hook_prompt.py` reads each message the user sends. It ad
 - A Korean word directly followed by a "go ahead" verb ending (as in "go ahead with it") does not count as a question.
 - Text the user pasted (between `<pasted_content>` lines) is not read.
 - The word lists live in `scripts/hook_prompt.py` only.
+
+## Lane Ledger
+The lane ledger keeps the main session's remaining-work table honest. Each waiting row carries the reason it is not dispatched yet, with evidence the engine checks. The Stop hook blocks the end of a turn while that evidence does not hold.
+
+### Commands
+Every command goes through the fixed entry script and acts for the session in `CLAUDE_CODE_SESSION_ID`:
+
+```
+<python> ~/.claude/scripts/devenv_engine.py lanes add <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] [--files <path>...] [--eta-min N]
+<python> ~/.claude/scripts/devenv_engine.py lanes defer <name> --blocker <kind> --evidence <text> [...]
+<python> ~/.claude/scripts/devenv_engine.py lanes done <lane>
+<python> ~/.claude/scripts/devenv_engine.py lanes drop <name> --note <why>
+<python> ~/.claude/scripts/devenv_engine.py lanes baseline
+<python> ~/.claude/scripts/devenv_engine.py lanes table
+<python> ~/.claude/scripts/devenv_engine.py lanes check
+```
+
+| Command | What it does |
+|---|---|
+| `add` | Adds a waiting row. The row is written only when one of its blockers holds. A name with `→`, `->` or `=>` is refused: one row is one dispatch |
+| `defer` | Gives a waiting row new blockers, judged the same way |
+| `done` | Marks a returned lane's result as handled |
+| `drop` | Removes a row. The next stop shows its note |
+| `baseline` | Marks every return so far as handled, for a session that ran lanes before it used the ledger |
+| `table` | Prints the remaining-work table and its end line |
+| `check` | Runs the stop's row and return judgment now |
+
+- Running and returned lanes are not added by hand. The table reads them from the session folder (`subagents/agent-<id>.meta.json`), one row per agent id.
+- A waiting row whose name matches a lane dispatched after the row was added becomes that lane's row.
+- The ledger is `~/.claude/state/lanes/<project folder>-<hash>.jsonl`, one file for every worktree of a repository. Each line carries its session, and a session judges only its own rows. No setting moves the file.
+- Exit codes: 0 done, 1 the ledger could not be written, 2 usage, 3 no session id, 5 no such row or lane (or `done` on a lane that has not returned), 6 no blocker holds or `check` found a problem.
+
+### Blockers
+| Kind | Evidence | Holds while |
+|---|---|---|
+| `lane` | A lane or a waiting row, and optionally `--needs <path>` | The lane runs and is not stale, or the waiting row's own blockers hold (at most 10 steps, no cycle, not the row itself). With `--needs`, the path must be in the lane's first prompt |
+| `files` | A lane, plus the row's `--files` | The lane runs, and the row's files meet the lane's files: paths in its first prompt and in its Write and Edit calls, a folder covering what is under it, less `shared-files` |
+| `user` | The question | The question (15 characters or more) is in this turn's report or an AskUserQuestion input, and the user has not answered since the row was added or deferred |
+| `busy` | A log file | The file changed within `busy-minutes` (10) |
+| `declared` | A sentence of 15 characters or more | For `declared-minutes` (60) after the last add or defer. One name gets it 1 + `declared-renewals` (2) times per session, a drop included; after that only `user` keeps the row |
+| `none` | | Never |
+
+- The main session being busy is no blocker. A row whose blockers do not hold is dispatched, deferred with evidence that holds, or dropped.
+- A lane is stale when its transcript has not changed for `stale-minutes` (30). At a stop, a running background lane that the stop input's `background_tasks` does not list is stale too.
+- `add` and `check` cannot see the report being written, so for `user` they check the length and later answers only; the stop checks the report.
+
+### Lane Check at the End of a Turn
+`hook_context.py` runs the lane check after the context check on every main-session stop.
+
+- It is on when the session started a subagent, has a lane meta file or a ledger line of its own, or ends with a table end line. Otherwise it reads nothing more and writes nothing.
+- It blocks the end of the turn when a waiting row of this session has no holding blocker, when a background lane returned after its last `lanes done`, or when the latest table end line of the turn lacks the ledger's current hash. The reason names each problem and the ways out.
+- The table end line is `remaining N min · done by HH:MM · ledger <hash>` in local time. The hash covers this session's ledger lines only, so a hand-written table, or a table printed before a later change, is caught. A line inside a code block is not judged.
+- It blocks at most three times per turn. The fourth stop passes and shows the user `lane check blocked 3 times this turn; unresolved: <names>`, and the next turn blocks again. The turn starts at the transcript's last user message, task notification or other turn start, so the count holds whatever `stop_hook_active` says.
+- The context block comes first: at the context block level the lane check stays out. A context notice and a lane block go out as one answer.
+- It does not run in a subagent, on a user abort or on a context-limit end. An error inside it leaves the context output in place, with one stderr line.
+- The SubagentStart hook leaves one marker line per started subagent. A lane whose meta file does not appear within two minutes shows as `lane check could not judge: <reason>`, and a row that may rest on it is not blocked.
+
+### lane-ledger Settings
+Values go in a `## lane-ledger` section of `devenv.local.md`. The defaults:
+
+```
+## lane-ledger
+declared-minutes: 60
+declared-renewals: 2
+busy-minutes: 10
+stale-minutes: 30
+footer: remaining {N} min · done by {HH:MM}
+off: false
+```
+
+| Key | User layer | Project layer |
+|---|---|---|
+| `declared-minutes` | 10 to 240 | Lower only, not below 10 |
+| `declared-renewals` | 0 to 5 | Lower only |
+| `busy-minutes` | 2 to 60 | Lower only, not below 2 |
+| `stale-minutes` | 10 to 120 | Lower only, not below 10 |
+| `max-running` | 1 to 40, default 10 (read for a later concurrency blocker; no blocker uses it yet) | Raise only |
+| `shared-files: <glob>` | Adds a file every lane may touch (a log, a changelog) | Adds |
+| `footer` | Replaces the end line; it must hold `{N}` and `{HH:MM}` | Adds a form the stop looks for |
+| `label-<column>` | Renames a table column | Renames a table column |
+| `off: true` | Turns the lane check off | Not applied |
+
+- A project value that would loosen the check, `off` in a project file, and an unknown key warn and are not applied. The project file sits in the repository the model edits every day.
+- `/devenv:doctor` shows the values in effect on the `lane-ledger` line and warns for `off: true`.
+- Only you edit the user layer's section: a Write or Edit that changes it, and a Bash command that names `devenv.local` with one of its keys, are refused, in subagents too.
+- `## context-guard` `off: true` does not turn the lane check off.
+
+### What the Lane Check Does Not Catch
+- Work written nowhere: a dispatch nobody put into the ledger or into a table.
+- A false outside reason: `declared` holds for its minutes whatever the truth, and only its renewals are capped. A log can be touched to look busy, and `--needs` can name any path in a lane's prompt. All of this shows in the evidence column of the table.
+- A report that quotes the end line outside a code block is read as a table and blocked. Put the quote in a code block, or paste the `lanes table` output.
+- A new session does not take over the rows of an earlier one. Its first table blocks until the open rows are added again.
+
+### Moving From Your Own Lane Tool
+A project with its own lane tool and its own Stop hook moves like this:
+
+1. Install the version, then run `/devenv:doctor`: `lane-ledger`, `replay-context` and `replay-read` must pass.
+2. Put the project's shared files and any stricter values into the project layer's `## lane-ledger`. Map the project's own blocker names to the six kinds in the project's documents.
+3. Switch at a session boundary. Keep the old table; in the new session, add every open waiting row with `lanes add` and its evidence, and run `lanes baseline` once if the older returns were handled.
+4. Remove the project's own Stop hook line for the same check in the same step, so one stop is not blocked twice.
+5. To go back, put that hook line back and `lanes drop` the rows, or set `off: true` in the user layer.
 
 ## Turning Lean Mode Off
 The user turns lean mode off by typing `/devenv:lean-off`. The model cannot invoke that skill, and the Read hook refuses a Write or Edit of the state file and the state tool's `lean off` command, in subagents too. `/devenv:lean off` answers with one line and changes nothing.
@@ -572,8 +679,9 @@ The project layer overrides only the points below, each with a `## <identifier>`
 | `lean-limits` | `key: number` lines: `read_bytes`, `read_lines`, `bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines` | The hooks |
 | `paths` | `key: relative path` lines for the project's improvement folders. See [Project Paths](#project-paths) | Tools that read `rules_layer.py paths` · `/devenv:doctor` line `work-paths` |
 | The 14 cycle points | `plan-lane`, `critic-lanes`, `review-rounds`, `grading`, and the others listed in `skills/cycle/SKILL.md` | `/devenv:cycle` |
+| `lane-ledger` (one of the cycle points) | `key: value` lines the lane ledger reads; the project layer only makes them stricter. See [lane-ledger Settings](#lane-ledger-settings) | The `lanes` commands · the lane check · `/devenv:doctor` line `lane-ledger` |
 
-- The four handoff points and the 14 cycle points are applied by the model that reads the skill documents; no code checks what they hold. The `values` size cap does not reach the checker: `check_handoff.py` warns above a fixed 24 KiB.
+- The four handoff points and the 14 cycle points are applied by the model that reads the skill documents; no code checks what they hold. `lane-ledger` is the exception: the engine reads its values. The `values` size cap does not reach the checker: `check_handoff.py` warns above a fixed 24 KiB.
 - A `lean-limits` value can raise a limit to at most 4 times its default. Example: 1600 for `read_lines`, 120 for `return_lines`.
 - A larger value is cut to that cap with a warning. `/devenv:doctor` reports it as WARN on the `rules-limits` line.
 - Why the cap exists: the model can write the rules files while lean mode is on. Without a bound, one large value would turn the limits off.
@@ -677,13 +785,13 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), and `agent-def` (`agent_def.py`, see "Agent Definition Lookup"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), and `lanes` (`lane_ledger.py`, see "Lane Ledger"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands and `agent-def`, 6 and 7 from the exemption commands) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def` and `lanes`, 6 from the exemption commands and `lanes`, 7 from the exemption commands) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
 
