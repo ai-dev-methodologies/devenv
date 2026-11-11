@@ -64,7 +64,9 @@ stays true or not after the model calls tools; without such a record in the tail
 LANE_TURN_SECONDS of a counted block is the same turn. Count file: <state folder>/lanes/stop/<session id>.json
 {"turn", "count", "last_stop"}; when it cannot be written the lane check does not block. Drops since the last
 stop and the lane check's own `lane check could not judge: ...` lines are notices. An error inside the lane
-check prints one `hook_context: lane check error ...` line on stderr and keeps the context output.
+check prints one `hook_context: lane check error ...` line on stderr and a `[devenv] lane check error ...`
+systemMessage, and keeps the context output; a count file that cannot be written passes the stop with a
+`[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every stop.
 
 `--home DIR` (tests and replay only) replaces the home folder for the user rules layer, the handoffs folder,
 settings.json and the lane check (its `## lane-ledger` and `## project-off` values and the session folder search).
@@ -527,7 +529,10 @@ def lane_part(data, root, home=None):
                 and now - state["last_stop"] < LANE_TURN_SECONDS)
         count = (state["count"] if same else 0) + 1
         if not save_state(folder, session, {"turn": key, "count": count, "last_stop": now}):
-            return {"systemMessage": "\n".join(notices)} if notices else None
+            # never a silent pass: without a count the stop cannot be capped, so it passes and says so every turn
+            notices.append(f"[devenv] lane check could not record its block count in {folder}; this stop passes. "
+                           f"unresolved: {', '.join(verdict['unresolved'])}")
+            return {"systemMessage": "\n".join(notices)}
         if count <= LANE_BLOCKS:
             out = {"decision": "block",
                    "reason": f"{verdict['reason']}\n(lane block {count} of {LANE_BLOCKS} this turn)"}
@@ -555,9 +560,9 @@ def decide(data, root, home=None):
         return out
     try:
         lane = lane_part(data, root, home)
-    except Exception as exc:  # a lane check failure never removes the context output
+    except Exception as exc:  # a lane check failure never removes the context output, and the user sees it
         warn(f"lane check error ({type(exc).__name__}: {exc}); context output kept")
-        return out
+        lane = {"systemMessage": f"[devenv] lane check error ({type(exc).__name__}: {exc}); this stop passes"}
     if lane is None:
         return out
     if out is None:

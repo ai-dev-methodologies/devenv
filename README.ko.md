@@ -487,7 +487,9 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
-- 더 거부하는 것: 스크립트를 받은 셸(`bash -c`·`sh -c`·`zsh -c`), `uv run`·`uvx`·`poetry run`·`pipenv run`으로 돌린 명령, `perl -i`·`ruby -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`, `ditto`, `touch`, 쓰는 하위 명령을 단 `git -C`, 보호 파일 위 폴더를 지우거나 옮기는 명령(`rm -rf ~/.claude`·`mv ~/.claude …`·`rm -rf ~`). 한 줄 스크립트(`python -c`·`node -e`)와 heredoc은 그 글만 보고, 뒤의 명령은 합쳐 읽지 않는다.
+- 더 거부하는 것: 스크립트를 받은 셸(`bash -c`·`sh -c`·`zsh -c`), `uv run`·`uvx`·`poetry run`·`pipenv run`으로 돌린 명령, `perl -i`·`ruby -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`, `ditto`, `touch`, 쓰는 하위 명령을 단 `git -C`, 보호 파일 위 폴더를 지우거나 옮기는 명령(`rm -rf ~/.claude`·`mv ~/.claude …`·`rm -rf ~`).
+- 보호 경로·그 위 폴더·사용자 규칙 파일의 권한이나 속성을 바꾸는 명령(`chmod`·`chown`·`chgrp`·`chflags`·`xattr`·`setfacl`·`chattr`)과 보호 경로에 폴더를 만드는 `mkdir`도 거부한다. 잠긴 파일은 지운 파일과 같이 검사를 끈다.
+- 한 줄 스크립트(`python -c`·`node -e`)와 heredoc은 그 글만 보고, 뒤의 명령은 합쳐 읽지 않는다.
 - 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), python·node·perl·ruby 밖의 인터프리터, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
 - 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**/*.jsonl)"`, `"Write(~/.claude/projects/**/*.jsonl)"`. 폴더 전체에 걸면 메모 파일 쓰기도 막힌다.
 - 그 폴더의 `.jsonl`을 `rm`처럼 쓰기 명령과 함께 적은 Bash는 실패할 명령이어도 거부한다.
@@ -647,7 +649,8 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 한 턴에 최대 3회 막는다. 4번째 Stop은 통과하고 `lane check blocked 3 times this turn; unresolved: <names>`를 사용자에게 보인다. 다음 턴에는 다시 막는다.
 - 턴은 전사의 마지막 사용자 메시지·작업 알림 같은 턴 시작 기록부터 센다. 그래서 `stop_hook_active` 값과 관계없이 횟수가 지켜진다.
 - 컨텍스트 차단이 먼저다. 사용률이 차단 수준이면 레인 검사를 하지 않는다. 컨텍스트 알림과 레인 차단은 한 출력으로 나간다.
-- 서브에이전트, 사용자 중단, 컨텍스트 한계 종료에서는 하지 않는다. 레인 검사 안의 오류는 stderr 1줄만 남기고 컨텍스트 출력을 지우지 않는다.
+- 서브에이전트, 사용자 중단, 컨텍스트 한계 종료에서는 하지 않는다.
+- 레인 검사 안의 오류나 쓰지 못한 차단 횟수는 조용히 넘어가지 않는다. 끝없이 막는 것보다 나으므로 Stop은 통과시키되, 컨텍스트 출력은 그대로 두고 고칠 때까지 Stop마다 `[devenv] lane check error …`나 `[devenv] lane check could not record its block count …`를 보인다.
 - 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고).
 - SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인에 기댈 수 있는 행은 막지 않는다.
 

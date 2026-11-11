@@ -47,7 +47,10 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     names the folder and makes a write call. A Bash path counts when, with `//` and `/./` folded, it starts with
     `~/.claude/projects`, `$HOME/.claude/projects` or the folder's absolute path, and names a `.jsonl` file, a glob
     or a folder (a path with no file extension) or a `.meta.json` file; a memory note (`.md`) and a
-    `.claude/projects` under another folder pass. Reading passes, a copy out included.
+    `.claude/projects` under another folder pass. Reading passes, a copy out included. A permission or attribute
+    change (chmod, chown, chgrp, chflags, xattr, setfacl, chattr) of a guarded path or a folder above it, and a
+    mkdir of a guarded path, count as writes for every guarded place below; so does such a change of the user rules
+    file (counter `guard` 2).
   - Lane ledger folder: a Write or Edit of anything under ~/.claude/state/lanes/ (the ledger, the SubagentStart
     markers, the stop counts), and a Bash command that writes there or removes or moves that folder or a folder
     above it, in the ways above. The engine's `lanes` command names no such path, so it passes. Counter `guard` 6.
@@ -226,6 +229,7 @@ def read_decision(tool_input, cwd, root):
 GUARD_SECTION = "context-guard"
 LANE_SECTION = "lane-ledger"
 OFF_SECTION = "project-off"
+ATTR_SECTION = "file attributes"  # not a section: a permission or attribute change of the whole user layer file
 OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check)(?![\w-])")
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
 LANE_WORDS = re.compile(r"(?<![\w-])(lane-ledger|declared-minutes|declared-renewals|busy-minutes|stale-minutes|"
@@ -248,7 +252,11 @@ OFF_SETTINGS_REASON = ("[devenv] Denied: the `## project-off` section of the use
                        "sections of the file can still be edited.")
 BASH_OFF_SETTINGS_REASON = (OFF_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local together "
                             "with a word of that section.")
-SECTION_REASONS = {GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
+ATTR_REASON = ("[devenv] Denied: this command changes the permissions or attributes of the user rules file "
+               "~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, "
+               "`## project-off`) belong to the user. Ask the user to do it by hand.")
+SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
+                   GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
                    LANE_SECTION: (LANE_SETTINGS_REASON, BASH_LANE_SETTINGS_REASON),
                    OFF_SECTION: (OFF_SETTINGS_REASON, BASH_OFF_SETTINGS_REASON)}
 
@@ -312,6 +320,8 @@ def settings_hit(tool, tool_input, root, cwd=None):
         spaced = re.sub(r"[\"'`${}\\]", "", command.replace("\\\n", "").lower().replace(",", " "))
         if not names_user_layer(spaced, root, cwd):
             return None
+        if any(os.path.basename(w) in ATTR_COMMANDS for w in WORD_BREAK.split(text)):
+            return ATTR_SECTION
         if OFF_WORDS.search(text):
             return OFF_SECTION
         if LANE_WORDS.search(text):
@@ -347,6 +357,10 @@ LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written on
 WRITE_COMMANDS = {"rm", "truncate", "shred", "unlink", "tee"}
 MOVE_COMMANDS = {"mv"}  # either end counts: moving a file away removes it
 TARGET_COMMANDS = {"cp", "install", "ln", "rsync", "ditto"}  # only the target counts: copying out is a read
+# Permission and attribute changes lock a guarded file or folder as surely as removing it; on a folder above the
+# guarded files they count too (`chmod -R a-w ~/.claude/state`). `mkdir` counts only on a guarded path itself (a
+# folder where the guarded file belongs), not on a folder above it.
+ATTR_COMMANDS = {"chmod", "chown", "chgrp", "chflags", "xattr", "setfacl", "chattr"}
 FIND_WRITERS = WRITE_COMMANDS | MOVE_COMMANDS | TARGET_COMMANDS | {"sed", "dd"}
 INTERPRETERS = re.compile(r"^(python[0-9.]*|node|perl|ruby)$")
 WRITE_CALLS = re.compile(r"(?<!sys\.stdout)(?<!sys\.stderr)\.write\b|write_text|write_bytes|writefile|appendfile|\bunlink|os\.remove|os\.rename|"
@@ -406,7 +420,7 @@ def segment_writes(words, matches, folder, ancestors, depth):
             rest = rest[1:]
         return bool(rest) and writes_to(" ".join(rest), matches, folder, ancestors, depth + 1)
     plain = [a for a in args if not a.startswith("-")]
-    if cmd in WRITE_COMMANDS | MOVE_COMMANDS and any(a.rstrip("/") in ancestors for a in plain):
+    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS and any(a.rstrip("/") in ancestors for a in plain):
         return True  # removing or moving a folder that holds what is guarded
     if folder is not None and cmd in MOVE_COMMANDS | TARGET_COMMANDS and len(plain) >= 2 and folder(plain[-1]) \
             and any(matches(a) for a in plain[:-1]):
@@ -415,7 +429,7 @@ def segment_writes(words, matches, folder, ancestors, depth):
         return True
     if not any(matches(a) for a in args):
         return False
-    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | {"touch"}:
+    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS | {"touch", "mkdir"}:
         return True
     if cmd in TARGET_COMMANDS and plain and matches(plain[-1]):
         return True

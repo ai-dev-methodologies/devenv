@@ -697,7 +697,10 @@ class LaneStopTests(LaneCase):
         self.ledger().mkdir()  # reading the ledger raises
         proc, out = self.stop()
         self.assertEqual(0, proc.returncode)
-        self.assertEqual({"systemMessage": "context 75%"}, out)
+        self.assertNotIn("decision", out)
+        lines = out["systemMessage"].splitlines()
+        self.assertEqual("context 75%", lines[0])
+        self.assertTrue(lines[1].startswith("[devenv] lane check error (IsADirectoryError"), lines)  # H1: shown
         self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
         self.assertTrue(proc.stderr.startswith("hook_context: lane check error"), proc.stderr)
 
@@ -731,12 +734,15 @@ class LaneStopTests(LaneCase):
         sub.write_text(self.transcript.read_text(encoding="utf-8"), encoding="utf-8")
         self.assert_silent(*self.run_hook(self.payload(transcript_path=str(sub))))
 
-    def test_a_count_file_that_cannot_be_written_never_blocks(self):
+    def test_a_count_file_that_cannot_be_written_passes_and_tells_the_user(self):  # H1
         self.row("wu-3")
         (self.root / "lanes" / "stop").write_text("not a folder", encoding="utf-8")
-        proc, out = self.stop()
-        self.assert_silent(proc, out)
-        self.assertIn("state not written", proc.stderr)
+        for _ in range(2):  # every stop, not once
+            proc, out = self.stop()
+            self.assertEqual(0, proc.returncode)
+            self.assertNotIn("decision", out or {})
+            self.assertIn("[devenv] lane check could not record its block count", out["systemMessage"])
+            self.assertIn("unresolved: wu-3", out["systemMessage"])
 
 
 class LaneProjectOffTests(LaneCase):

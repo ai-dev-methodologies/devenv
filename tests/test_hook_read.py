@@ -912,5 +912,31 @@ class NarrowedLaneGuardTests(HookReadCase):
         self.assertIsNone(hook.decide(data, str(self.root))[0], "a project's own .claude/state/lanes is not guarded")
 
 
+class AttributeChangeTests(HookReadCase):
+    """H1: changing the permissions or attributes of a guarded path, or making a folder where a guarded file goes,
+    is a write: it would switch a check off as surely as removing the file."""
+
+    SID = "00000000-0000-4000-8000-0000000000aa"
+
+    def test_permission_attribute_and_mkdir_on_guarded_paths_are_denied(self):
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        for cmd in ("chmod 555 ~/.claude/state/lanes/stop", "chmod 000 ~/.claude/state/lanes",
+                    "chmod 000 ~/.claude/state/lanes/*.jsonl", f"mkdir -p ~/.claude/state/lanes/stop/{self.SID}.json",
+                    "chflags uchg ~/.claude/state/lanes/stop", "chmod -R a-w ~/.claude/state",
+                    "chown nobody ~/.claude/state/lanes/x.jsonl", "xattr -w k v ~/.claude/state/lanes/x.jsonl",
+                    "setfacl -m u:x:r ~/.claude/state/lanes", "chgrp staff ~/.claude/state/lanes",
+                    "chmod 000 ~/.claude/projects/-tmp-proj/s.jsonl", "chmod 000 .improve/state/review-exemptions.tsv",
+                    "chmod 000 ~/.claude/state/devenv-baseline.json", "chmod 000 ~/.claude/devenv.local.md",
+                    f"chmod 000 {self.root}/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_other_permission_changes_and_folders_pass(self):
+        for cmd in ("chmod +x scripts/run.sh", "mkdir -p build/out", "mkdir -p ~/.claude/state",
+                    "chmod 644 .claude/devenv.local.md", "mkdir -p ~/.claude/projects/-tmp-proj/memory/../x.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+
 if __name__ == "__main__":
     unittest.main()
