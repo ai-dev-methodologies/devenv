@@ -1206,8 +1206,8 @@ class SourceTests(unittest.TestCase):
                 self.assertNotIn(word, text, f"{path.name}: {word}")
 
 
-class CodexLaneTests(Case):
-    """Codex cross review, bundle 3: each reproduction from the review, now held by the engine."""
+class CrossReviewLaneTests(Case):
+    """Cross review, bundle 3: each reproduction from the review, now held by the engine."""
 
     def stop(self, last="", transcript=None, **data):
         payload = {"session_id": SID, "transcript_path": str(transcript or self.transcript), "cwd": str(self.repo),

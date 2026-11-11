@@ -1077,7 +1077,7 @@ class FalseRefusalTests(HookReadCase):
 
 
 class LinkAliasTests(HookReadCase):
-    """Codex 2-4: a hard (or symbolic) link to a guarded file is refused, and an existing hard link is the file."""
+    """Cross review 2-4: a hard (or symbolic) link to a guarded file is refused, and an existing hard link is the file."""
 
     def test_making_a_link_to_a_guarded_file_is_denied(self):
         for cmd in ("ln ~/.claude/state/devenv-baseline.json ~/.claude/x.json",

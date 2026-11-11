@@ -798,7 +798,7 @@ class LaneProjectOffTests(LaneCase):
 
 
 class LaneCountFileTests(LaneCase):
-    def test_3_9_a_damaged_count_file_passes_and_says_so(self):  # codex 3-9
+    def test_3_9_a_damaged_count_file_passes_and_says_so(self):  # cross review 3-9
         self.row("wu-3")
         (self.root / "lanes" / "stop").mkdir(parents=True)
         (self.root / "lanes" / "stop" / f"{SESSION}.json").write_text("{corrupt", encoding="utf-8")
