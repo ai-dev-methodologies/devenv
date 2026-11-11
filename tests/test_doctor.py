@@ -692,6 +692,17 @@ class ReplayTests(DoctorCase):
         r = self.assertReplay("FAIL", "replay-read")["replay-read"]
         self.assertIn(cases[0], r.evidence)
 
+    def test_read_replay_names_the_review_round_cases_and_a_guard_without_them_fails(self):
+        cases = ("deny Write of the round ledger", "pass review record", "deny review record in a subagent",
+                 "deny user dispatch-check edit", "deny user review-rounds edit")
+        found = self.replay("replay-read")["replay-read"]
+        self.assertEqual("PASS", found.status, found.evidence)
+        for case in cases:
+            self.assertIn(case, found.evidence)
+        mutate(self.plugin / "scripts" / "hook_read.py", "    if hit == 10:\n", "    if False:\n")
+        r = self.assertReplay("FAIL", "replay-read")["replay-read"]
+        self.assertIn(cases[0], r.evidence)
+
     def test_hook_read_blocking_everything_fails(self):
         mutate(self.plugin / "scripts" / "hook_read.py", "    raw = sys.stdin.read()\n",
                "    raw = sys.stdin.read()\n    print(json.dumps(deny('mutant')))\n    return 0\n")

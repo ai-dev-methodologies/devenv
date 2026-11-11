@@ -59,8 +59,10 @@ Checks:
            holding blocker and a table end line without the ledger hash block, and the blocking row passes once
            `## project-off` in the temporary home lists the repository with lane-check. The PreToolUse replay
            (replay-read) also checks, with lean off, that a Write of a session transcript under --root, of the
-           review exemption file and of the lane ledger, and a removal of the ledger folder, are denied, that the
-           exempt-record and lanes commands pass, and that a lanes change from a subagent is denied. The Agent gate
+           review exemption file, the review round ledger and the lane ledger, a removal of the ledger folder, and a
+           Write that adds `## dispatch-check` or `## review-rounds` to the user layer, are denied, that the
+           exempt-record, review record and lanes commands pass, and that a lanes change or a review record from a
+           subagent is denied. The Agent gate
            replay (replay-agent) turns the gate on under --root with a made-up type that pins opus and xhigh: a
            call without effort and a cheaper call are denied, the pinned call and a fork with its reason line pass,
            a fork without it is denied, a name with the pinned values passes while a name with other tokens or on a
@@ -1067,6 +1069,18 @@ def replay_read(ctx, handler, base, matcher):
     if git_init.returncode == 0:
         r.case("deny Write of the review exemption file with lean off",
                tool("Write", file_path=str(r.proj / ".improve" / "state" / "review-exemptions.tsv"), content="x"),
+               expect_deny)
+        r.case("deny Write of the round ledger",
+               tool("Write", file_path=str(r.proj / ".improve" / "state" / "review-rounds.tsv"), content="x"),
+               expect_deny)
+    review = f"{ctx.python} ~/.claude/scripts/devenv_engine.py review record {r.proj} doctor-verdict.md"
+    r.case("pass review record", tool("Bash", command=review), expect_pass)
+    sub = tool("Bash", command=review)
+    sub["agent_id"] = "a0123456789abcdef"
+    r.case("deny review record in a subagent", sub, expect_deny)
+    for section, body in (("dispatch-check", "command: true"), ("review-rounds", "rounds: 10")):
+        r.case(f"deny user {section} edit",
+               tool("Write", file_path=str(r.root / "devenv.local.md"), content=f"## {section}\n{body}\n"),
                expect_deny)
     r.case("pass exempt-record", tool("Bash", command=f"{ctx.python} ~/.claude/scripts/devenv_engine.py exempt-record "
                                                       f"{r.proj} --key k --round 4 --quote yes --session {SESSION}"),
