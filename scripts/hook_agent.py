@@ -19,6 +19,15 @@ Denied:
      (no definition, one pin, or `model: inherit`): such a type is spawned without a name. With both pins, a name
      that is not `<task>-<model>-<effort>` (NAME_RE, at most NAME_MAX characters) or whose tokens are not the pinned
      values (the model token is the alias, `opus` for `claude-opus-5-5`).
+  4. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
+     then the project layer's devenv.local.md; every layer's commands run, so the project layer adds a check and cannot
+     drop the user's) and the prompt has an `Order file: <path>` line (a `- ` marker and backticks allowed), a call
+     whose prompt has two such lines, a path that is not absolute or not a file, or any command that exits other than
+     0 is denied. Each command is split like a POSIX shell line (no shell runs it), gets the order path as its last
+     argument, runs in the project toplevel with no stdin, and all of them together get CHECK_SECONDS; a command that
+     cannot start or does not finish in time is a refusal too. The reason quotes the first CHECK_LINES output lines.
+     A prompt without the line runs no check (the engine owns no order format, so it cannot tell an order from any
+     other prompt).
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
@@ -38,7 +47,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shlex
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -47,6 +59,10 @@ EXEMPT = ("statusline-setup", "fork")
 DEFAULT_TYPE = "general-purpose"
 SKIPPED = "[devenv] Agent gate skipped: "
 NAME_MAX = 64
+ORDER_FIELD = "Order file"  # the prompt line naming the order a `## dispatch-check` command checks
+DISPATCH_SECTION = "dispatch-check"
+CHECK_SECONDS = 300  # for all the commands of one call together
+CHECK_LINES = 3  # output lines of a failing check shown in the reason
 # `<task>-<model>-<effort>`: the model token is a family word (checked against the pin), the effort one of Claude
 # Code's levels. The task is lower-case words joined by single hyphens.
 NAME_RE = re.compile(r"(?P<task>[a-z0-9]+(?:-[a-z0-9]+)*)-(?P<model>[a-z]+)-(?P<effort>low|medium|high|xhigh|max)")
@@ -171,6 +187,89 @@ def name_problem(name, kind: str, pins: dict, where) -> str | None:
     return None
 
 
+def field_values(prompt, field: str) -> list:
+    """The values of the prompt's `<field>: <value>` lines (a `- ` or `* ` list marker allowed; backticks around the
+    value dropped)."""
+    if not isinstance(prompt, str):
+        return []
+    pattern = re.compile(rf"^\s*(?:[-*]\s+)?{re.escape(field)}:(.*)$")
+    return [m.group(1).strip().strip("`").strip() for m in map(pattern.match, prompt.splitlines()) if m]
+
+
+def layer_files(claude: Path, cwd: Path):
+    """(rules_layer module, project toplevel or cwd, [(layer, rules file or None)]): the user layer under `claude`
+    (as `## project-off` reads it), then the project layer of the cwd's repository."""
+    rules = load_sibling("rules_layer")
+    top, main = rules.git_layers(cwd)
+    project, _ = rules.project_file(top, main) if top is not None else rules.project_file(cwd)
+    return rules, (top or cwd), [("user", claude / rules.NEW_NAME), ("project", project)]
+
+
+def dispatch_commands(rules, layers) -> list:
+    """[(layer, file, command)] for every `command:` line of `## dispatch-check`, user layer first. Every layer's
+    commands run: the project layer adds a check and cannot drop the user's. Raises Skip for an unreadable file."""
+    out = []
+    for layer, path in layers:
+        if path is None or not Path(path).is_file() or Path(path).name != rules.NEW_NAME:
+            continue
+        try:
+            found = rules.section_lines(path, DISPATCH_SECTION)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise Skip(f"rules file unreadable: {path} ({type(exc).__name__})")
+        out += [(layer, path, raw) for key, raw, _ in found if key == "command"]
+    return out
+
+
+def run_checks(commands, order: Path, top: Path) -> str | None:
+    """Runs each command (split like a POSIX shell line, no shell) with the order path as its last argument in the
+    project toplevel, within CHECK_SECONDS for all of them. The refusal reason, or None when every one exits 0."""
+    deadline = time.monotonic() + CHECK_SECONDS
+    for layer, path, raw in commands:
+        where = f"`## {DISPATCH_SECTION}` of the {layer} layer ({path})"
+        try:
+            argv = shlex.split(raw)
+            if not argv:
+                raise ValueError("the command is empty")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(argv, CHECK_SECONDS)
+            proc = subprocess.run(argv + [str(order)], cwd=str(top), stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=left)
+        except subprocess.TimeoutExpired:
+            return (f"[devenv] Denied: could not run the order check `{raw}` from {where}: no exit within "
+                    f"{CHECK_SECONDS} s. A check that does not finish does not pass.")
+        except (OSError, ValueError) as exc:
+            return (f"[devenv] Denied: could not run the order check `{raw}` from {where} ({type(exc).__name__}: "
+                    f"{exc}). A configured check that cannot run does not pass; fix the command.")
+        if proc.returncode != 0:
+            text = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+            shown = [ln.strip()[:200] for ln in text.splitlines() if ln.strip()][:CHECK_LINES]
+            return (f"[devenv] Denied: the order check `{raw}` from {where} exited {proc.returncode} for {order}: "
+                    f"{' / '.join(shown) or '(no output)'}. Fix the order, then call again.")
+    return None
+
+
+def prompt_problem(prompt, claude: Path, cwd: Path) -> str | None:
+    """The refusal reason from the order check (`## dispatch-check`), or None."""
+    orders = field_values(prompt, ORDER_FIELD)
+    if not orders:
+        return None
+    rules, top, layers = layer_files(claude, cwd)
+    commands = dispatch_commands(rules, layers)
+    if not commands:
+        return None
+    if len(orders) != 1:
+        return (f"[devenv] Denied: the prompt has {len(orders)} `{ORDER_FIELD}:` lines; an order check reads one "
+                f"order.")
+    order = Path(orders[0])
+    if not orders[0] or not order.is_absolute():
+        return (f"[devenv] Denied: `{ORDER_FIELD}: {orders[0]}` is not an absolute path; the order check is given "
+                f"the order's absolute path.")
+    if not order.is_file():
+        return f"[devenv] Denied: `{ORDER_FIELD}: {orders[0]}` is not a file; write the order before dispatching it."
+    return run_checks(commands, order, top)
+
+
 def decide(data: dict, claude: Path):
     if data.get("tool_name") not in TOOLS:
         return None
@@ -220,6 +319,7 @@ def decide(data: dict, claude: Path):
                    f"type.")
     else:
         problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"))
+        problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve())
         out = deny(problem) if problem else None
     if warn:
         out = dict(out or {}, systemMessage=warn)

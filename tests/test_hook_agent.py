@@ -320,5 +320,122 @@ class ProjectOffTests(Case):
         self.denied(self.call("pinned-agent", model="haiku", effort="low"))
 
 
+CHECKER = """import os, sys
+order = sys.argv[-1]
+text = open(order, encoding="utf-8").read()
+if os.getcwd() != sys.argv[1]:
+    print("[FAIL] wrong folder", os.getcwd()); sys.exit(3)
+if "BAD" in text:
+    print("checking", order); print("[FAIL] (X) the order says BAD"); print("[FAIL] (Y) second"); sys.exit(1)
+"""
+
+
+def load_hook():
+    spec = importlib.util.spec_from_file_location("hook_agent_in_process", HOOK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class DispatchCheckTests(Case):
+    """`## dispatch-check` `command:` lines run on a call whose prompt has one `Order file: <absolute path>` line:
+    the order path is the last argument, the toplevel the folder; any exit but 0, or a command that cannot run, is a
+    refusal."""
+
+    def setUp(self):
+        super().setUp()
+        self.checker = self.tmp / "checker.py"
+        self.checker.write_text(CHECKER, encoding="utf-8")
+        self.good = self.order("good", "fine\n")
+        self.bad = self.order("bad", "BAD\n")
+
+    def order(self, stem, text):
+        path = self.tmp / "orders" / f"{stem}.md"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def command(self, program=None):
+        return f"command: {sys.executable} {program or self.checker} {self.proj}\n"
+
+    def project(self, text, name="devenv.local.md"):
+        (self.proj / ".claude").mkdir(exist_ok=True)
+        (self.proj / ".claude" / name).write_text(text, encoding="utf-8")
+
+    def user(self, text):
+        (self.root / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def with_order(self, *paths, **fields):
+        prompt = "Do the work.\n" + "".join(f"Order file: {p}\n" for p in paths)
+        return self.call("general-purpose", model="sonnet", effort="high", prompt=prompt, **fields)
+
+    def test_a_failing_check_denies_with_its_first_lines_and_a_passing_one_passes(self):
+        self.project("## dispatch-check\nRun the order checker before dispatch.\n" + self.command())
+        self.assertIsNone(self.passed(self.with_order(self.good)))
+        reason = self.denied(self.with_order(self.bad))
+        for needle in ("exited 1", "[FAIL] (X) the order says BAD", "[FAIL] (Y) second", str(self.bad)):
+            self.assertIn(needle, reason)
+
+    def test_the_order_line_may_carry_a_list_marker_and_backticks(self):
+        self.project("## dispatch-check\n" + self.command())
+        call = self.call("general-purpose", model="sonnet", effort="high", prompt=f"- Order file: `{self.bad}`\n")
+        self.denied(call)
+
+    def test_without_an_order_line_or_without_a_command_nothing_runs(self):
+        self.assertIsNone(self.passed(self.with_order(self.bad)))  # no command configured
+        self.project("## dispatch-check\n" + self.command())
+        self.assertIsNone(self.passed(self.call("general-purpose", model="sonnet", effort="high", prompt="BAD")))
+
+    def test_a_bad_order_line_is_denied(self):
+        self.project("## dispatch-check\n" + self.command())
+        for paths, needle in (((self.good, self.good), "2 `Order file:` lines"), (("orders/good.md",), "absolute"),
+                              ((self.tmp / "orders" / "missing.md",), "not a file"), (("",), "absolute")):
+            with self.subTest(paths=paths):
+                self.assertIn(needle, self.denied(self.with_order(*paths)))
+
+    def test_a_command_that_cannot_run_is_denied(self):
+        self.project("## dispatch-check\ncommand: " + str(self.tmp / "no-such-checker") + "\n")
+        self.assertIn("could not run", self.denied(self.with_order(self.good)))
+        self.project("## dispatch-check\ncommand: 'unclosed\n")
+        self.assertIn("could not run", self.denied(self.with_order(self.good)))
+
+    def test_the_user_layer_command_runs_and_the_project_layer_cannot_drop_it(self):
+        failing = self.tmp / "fail.py"
+        failing.write_text("import sys\nprint('user check says no'); sys.exit(4)\n", encoding="utf-8")
+        self.user(f"## dispatch-check\ncommand: {sys.executable} {failing}\n")
+        self.project("## dispatch-check\n" + self.command())
+        reason = self.denied(self.with_order(self.good))
+        self.assertIn("user check says no", reason)
+        self.assertIn("exited 4", reason)
+        self.user("## dispatch-check\n" + self.command())
+        self.project("## dispatch-check\ncommand: true\n")
+        self.denied(self.with_order(self.bad))
+
+    def test_a_project_file_under_the_older_name_is_not_read(self):
+        self.project("## dispatch-check\n" + self.command(), name="handoff-rules.local.md")
+        self.assertIsNone(self.passed(self.with_order(self.bad)))
+
+    def test_nothing_runs_where_the_gate_is_off(self):
+        marker = self.tmp / "ran"
+        writer = self.tmp / "writer.py"
+        writer.write_text(f"open({str(marker)!r}, 'w').close()\nraise SystemExit(1)\n", encoding="utf-8")
+        self.project(f"## dispatch-check\ncommand: {sys.executable} {writer}\n")
+        self.chosen([], True)
+        self.assertIsNone(self.passed(self.with_order(self.good)))
+        self.assertFalse(marker.exists())
+        self.chosen()
+        self.denied(self.with_order(self.good))
+        self.assertTrue(marker.exists())
+
+    def test_a_check_over_the_time_limit_is_denied(self):
+        slow = self.tmp / "slow.py"
+        slow.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
+        module = load_hook()
+        module.CHECK_SECONDS = 1
+        problem = module.run_checks([("project", self.proj, f"{sys.executable} {slow}")], self.good, self.proj)
+        self.assertIn("could not run", problem)
+        self.assertIn("1 s", problem)
+
+
 if __name__ == "__main__":
     unittest.main()
