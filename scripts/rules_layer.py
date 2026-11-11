@@ -87,6 +87,7 @@ CONTEXT_GUARD_RANGES = {"warn": (1, 96), "block": (50, 97), "max-blocks": (1, 5)
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
 PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch"}
+RESERVED_ROOTS = (".git", ".claude")  # the two engine roots may not be these folders or inside them
 PATH_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
 EXIT_FAIL, EXIT_USAGE, EXIT_CONFIG = 1, 2, 3
@@ -586,6 +587,12 @@ def describe_paths(folder: Path, home: Path | None = None, main_worktree: bool =
             warns.append(f"WARNING: paths in {path}: {reason}")
             issues.append((layer, path, None, reason))
     improve, artifacts = values["improve_root"][0], values["artifacts_root"][0]
+    for key, value in (("improve_root", improve), ("artifacts_root", artifacts)):
+        parts = PurePosixPath(value).parts
+        if parts and parts[0] in RESERVED_ROOTS:  # git's own folder and the Claude Code folder hold no work files
+            reason = f"{key} ({value}) is inside .git or .claude"
+            warns.append(f"WARNING: paths: {reason}")
+            issues.append((values[key][1], None, key, reason))
     if roots_overlap(improve, artifacts):
         reason = f"improve_root ({improve}) and artifacts_root ({artifacts}) overlap"
         warns.append(f"WARNING: paths: {reason}")

@@ -672,6 +672,7 @@ flowchart TD
 - 키 이름은 영문 소문자로 시작하고 영문 소문자·숫자·`_`로 이루어지며 40자를 넘지 않는다. 다른 이름은 경고하고 건너뛴다. 엔진이 모르는 키는 경고하지 않는다.
 - 값은 프로젝트 toplevel 기준 상대 경로를 그대로 적는다. 값이 다른 키를 가리키지 않는다.
 - 잘못된 값은 아래 층 값을 유지하고 경고한다. 빈 값·`/`나 `~`로 시작하는 값·`..`이 든 값이 잘못된 값이다.
+- `improve_root`와 `artifacts_root`는 `.git`·`.claude`이거나 그 안의 폴더일 수 없다. git 자체 폴더와 Claude Code 폴더에는 작업 파일을 두지 않는다. 기본 모드는 경고하고 `--strict`는 exit 3으로 멈춘다. 프로젝트 자기 키는 이렇게 판정하지 않는다.
 - 프로젝트 층에 엔진 기본값과 같은 값을 적으면 아무것도 적지 않았을 때와 같은 경로가 나온다.
 - 옛 이름 `handoff-rules.local.md` 파일의 `## paths`는 적용되지 않는다.
 
@@ -687,7 +688,7 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 | `--key <key>` | 그 키의 절대 경로만 출력한다 |
 | `--relative` | 위 두 형식에서 절대 경로 대신 루트 상대 값을 출력한다 |
 | `--json` | 한 번에 전부 출력한다: `toplevel`·`git`·`main_worktree`·`linked_worktree`·`keys`(각각 `value`·`path`·`layer`)·`warnings`. `--key`·`--relative`와 함께 쓰지 않는다 |
-| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침이다. `--key`가 있으면 그 키만 판정하되, 파일 단위 문제와 겹침은 언제나 센다. git 밖은 허용하고 표시만 한다 |
+| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침, 둘 가운데 하나가 `.git`·`.claude`이거나 그 안인 경우다. `--key`가 있으면 그 키만 판정하되, 파일 단위 문제와 겹침은 언제나 센다. git 밖은 허용하고 표시만 한다 |
 | `--require <keys>` | 나열한 키를 사용자 층이나 프로젝트 층이 정해야 한다. 엔진 기본값이나 값 없음이면 exit 3이다 |
 | `--main-worktree` | 연결된 worktree에서 불러도 기준 폴더와 프로젝트 규칙 파일을 모두 main worktree의 것으로 쓴다. git 밖에서 `--strict`와 함께면 exit 3이다 |
 | `--home <dir>` | 사용자 층의 홈 폴더를 바꾼다. `HOME`을 바꿀 수 없는 호출자용이고, 시험은 `HOME`을 바꾼다. 환경 변수로는 층을 바꿀 수 없다 |

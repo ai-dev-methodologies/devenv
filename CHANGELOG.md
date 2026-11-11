@@ -7,6 +7,8 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- `paths`: `improve_root` and `artifacts_root` that are `.git` or `.claude` or inside one warn, and stop `--strict`
+  with exit 3.
 - The fixed entry script takes `--gate`: exit 0 stays 0 and every other exit becomes 2 (the only code a PreToolUse
   hook blocks on) after one `refused` line. The README's "Calling the Engine from Hooks" sets the caller rules:
   pass codes per command, exit 4 always a block in a gate, and a Stop hook that passes and shows a missing engine.

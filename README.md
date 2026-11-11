@@ -607,6 +607,7 @@ A `## paths` section names where a project keeps the files of its improvement wo
 - A project adds its own keys in its layer, for files only it decides on. For example, `ledger: .improve/state/ledger.tsv` and `backlog: docs/backlog.tsv`. These names are an example only: the engine does not know them and gives them no default.
 - A key name is lower-case letters, digits and `_`, starting with a letter, at most 40 characters. Another name is skipped with a warning. A key the engine does not know is not warned about.
 - Each value is a path relative to the project toplevel, written in full: a value never refers to another key. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
+- `improve_root` and `artifacts_root` may not be `.git` or `.claude` or a folder inside them: git's own folder and the Claude Code folder hold no work files. The default mode warns; `--strict` stops with exit 3. A project's own keys are not judged this way.
 - Writing the engine default values in the project layer resolves to the same paths as writing nothing.
 - A file with the older name `handoff-rules.local.md` does not apply `## paths`.
 
@@ -622,7 +623,7 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 | `--key <key>` | Prints that key's absolute path only |
 | `--relative` | Prints the root-relative values instead of absolute paths, in either form above |
 | `--json` | Prints everything in one call: `toplevel`, `git`, `main_worktree`, `linked_worktree`, `keys` (each `value`, `path`, `layer`) and `warnings`. Not with `--key` or `--relative` |
-| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, and `improve_root` and `artifacts_root` overlapping. With `--key`, only that key is judged, but the file-level problems and the overlap always count. Outside git is allowed and shown |
+| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, `improve_root` and `artifacts_root` overlapping, and either of them being `.git` or `.claude` or inside one. With `--key`, only that key is judged, but the file-level problems and the overlap always count. Outside git is allowed and shown |
 | `--require <keys>` | Each listed key must be set by the user layer or the project layer; an engine default or no value stops with exit 3 |
 | `--main-worktree` | Uses the main worktree for both the base folder and the project rules file, also from a linked worktree. With `--strict` outside git, exit 3 |
 | `--home <dir>` | Replaces the home folder of the user layer, for a caller that cannot change `HOME`. Tests change `HOME`. No environment variable changes the layers |

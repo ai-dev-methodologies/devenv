@@ -685,5 +685,23 @@ class PathsGateTests(Case):
         self.put(self.repo / NEW, "## paths\nimprove_root: work\nartifacts_root: workout\n")
         self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode, "a shared prefix is not nesting")
 
+    def test_roots_in_git_or_claude_folders_warn_and_fail_strict(self):
+        for key, value in (("improve_root", ".git"), ("improve_root", ".claude"), ("artifacts_root", ".git/x"),
+                           ("artifacts_root", ".claude/out"), ("improve_root", "./.claude/w")):
+            with self.subTest(key=key, value=value):
+                self.put(self.repo / NEW, f"## paths\n{key}: {value}\n")
+                proc = self.run_cli("paths", str(self.repo))
+                self.assertEqual(0, proc.returncode)
+                self.assertIn("inside .git or .claude", proc.stderr)
+                proc = self.run_cli("paths", str(self.repo), "--strict")
+                self.assertEqual(3, proc.returncode)
+                self.assertIn(key, proc.stderr)
+        for value in (".github", ".claude-notes", "docs/.git-notes", "work/.claude"):
+            with self.subTest(value=value):
+                self.put(self.repo / NEW, f"## paths\nimprove_root: {value}\n")
+                self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode)
+        self.put(self.repo / NEW, "## paths\nledger: .claude/ledger.tsv\n")
+        self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode, "only the two engine roots")
+
 if __name__ == "__main__":
     unittest.main()
