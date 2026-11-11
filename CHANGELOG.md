@@ -56,6 +56,15 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- `lanes watch [--timeout-min N]` waits for a background lane of the session to return (exit 7 on timeout). A lane
+  whose meta has no `finished` key is judged from its transcript (`end_turn` after the last prompt), and a lane the
+  session's ledger names by agent id is read from the project's other session folders too.
+- The evidence guard refuses changes to the plugin install record (`~/.claude/plugins/installed_plugins.json`) and the
+  installed plugin code (`~/.claude/plugins/cache/`), and permission or attribute changes (`chmod`, `chown`,
+  `chflags`, `xattr`, `setfacl`, ...) and `mkdir` on the guarded paths.
+- `## lane-ledger` `hand-footer: <phrase>` (both layers add) and `label-<value>` for the table's state and verdict
+  values. The end line carries `rows R`, reads `?` or `N+` for rows without an eta, and a loose end line counts only
+  right under a table.
 - Lane ledger `scripts/lane_ledger.py`, run as `~/.claude/scripts/devenv_engine.py lanes add|defer|done|drop|baseline|table|check`
   (the fixed entry script's closed list gains `lanes`). A waiting row names one or more blockers (`lane`, `files`,
   `user`, `busy`, `declared`, `capacity`, `none`) whose evidence the engine checks; `add` and `defer` write only when one holds,
