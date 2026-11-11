@@ -1572,6 +1572,21 @@ class ShippedBundleTests(unittest.TestCase):
                        "the higher class goes first", "a convention the main session keeps; no hook enforces it"):
             self.assertIn(needle, text, needle)
 
+    def test_remaining_work_table_rules(self):
+        src = dict((t, s) for s, t in self.bundle.files)["rules/parallel-first-main-role.md"]
+        text = " ".join(src.read_text(encoding="utf-8").split())
+        for needle in ("One row is one dispatch; never put several dispatches in one row.",
+                       "the remaining-work table is that command's output; do not copy it by hand",
+                       "names what blocks it, with its evidence", "the name of the running lane it waits for",
+                       "the files it shares with that lane", "the user question whose answer it waits for",
+                       "the concurrency cap", "say in a sentence what it waits for",
+                       "The main session's own throughput or being busy is not a blocker.",
+                       "A waiting row that cannot name its evidence is dispatched.",
+                       "No hook or checker enforces these table rules yet."):
+            self.assertIn(needle, text, needle)
+        self.assertEqual(1, text.count("each row names what blocks it") + text.count("names what blocks it, with"),
+                         "the blocker rule lives in one place")
+
     def test_routing_and_scope_rules_say_the_order_carries_the_facts(self):
         line = ("Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task "
                 "needs (paths, decisions, formats, prohibitions).")

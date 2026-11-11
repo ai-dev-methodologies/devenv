@@ -379,6 +379,8 @@ The baseline rule `rules/parallel-first-main-role.md` sets how the main session 
 - Related work goes root first: a dependency (B uses A's result) puts A first, a conflict (the same files, clone or branch) runs them one after the other, and work from the same cause starts with the work that solves the cause.
 - Work waiting for the user's answer is skipped, not blocking the rest. Running work is never interrupted: when something must come earlier, the running work finishes its current step and does not start the next one.
 - A changed order gets a one-line reason in the remaining-work table. Possible data loss, a leaked secret or a production outage comes before any order.
+- The remaining-work table has one row per dispatch. When the lane ledger has a table command, the table is its output, not a hand copy.
+- A waiting row names its blocker with evidence: the running lane it waits for, the files it shares with that lane, the user question it waits on, the concurrency cap, or an outside reason stated in a sentence. The main session being busy is not a blocker; a row without evidence is dispatched. No hook or checker enforces these table rules yet.
 
 A `## priority` section in `devenv.local.md` adds classes, highest first. The project layer's section wins whole over the user layer's. Within a class, the default order applies.
 
