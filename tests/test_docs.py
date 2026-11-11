@@ -1691,5 +1691,133 @@ class GuardedSectionDocTests(unittest.TestCase):
         self.assertEqual(3, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
 
 
+BLUEPRINT = ROOT / "docs" / "blueprint.md"
+BLUEPRINT_KO = ROOT / "docs" / "blueprint.ko.md"
+
+
+def mermaid_blocks(text):
+    return re.findall(r"^```mermaid\n(.*?)^```", text, re.M | re.S)
+
+
+def mermaid_skeleton(block):
+    """A diagram without its labels: every label is a quoted string, so what is left is the shape (node ids, edge
+    kinds, subgraphs) and must be the same in both languages."""
+    return [line.strip() for line in re.sub(r'"[^"\n]*"', '""', block).splitlines() if line.strip()]
+
+
+def heading_slugs(text):
+    """GitHub heading anchors of a Markdown file (headings inside code blocks left out)."""
+    slugs, fenced = set(), False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+            continue
+        m = None if fenced else re.match(r"#{1,6} (.*)", line)
+        if m:
+            slugs.add(re.sub(r"[^\w\- ]", "", m.group(1).strip().lower()).replace(" ", "-"))
+    return slugs
+
+
+class BlueprintPairTests(unittest.TestCase):
+    """docs/blueprint.md (English, the canonical one) and docs/blueprint.ko.md keep the same sections and the same
+    diagrams, link from the first screen of each README, and point only at files and headings that exist."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.en = read(BLUEPRINT)
+        cls.ko = read(BLUEPRINT_KO)
+
+    @staticmethod
+    def count(pattern, text):
+        return len(re.findall(pattern, text, re.M))
+
+    def test_language_switch_line_right_under_the_title(self):
+        self.assertEqual("English | [Korean](blueprint.ko.md)", self.en.splitlines()[2])
+        self.assertEqual("[English](blueprint.md) | 한국어", self.ko.splitlines()[2])
+
+    def test_same_heading_counts(self):
+        for level in ("## ", "### ", "#### "):
+            with self.subTest(level=level):
+                self.assertEqual(self.count("^" + level, self.ko), self.count("^" + level, self.en))
+
+    def test_eight_numbered_sections_in_order(self):
+        for text in (self.en, self.ko):
+            numbers = re.findall(r"^## (\d+)\. ", text, re.M)
+            self.assertEqual([str(n) for n in range(1, 9)], numbers)
+
+    def test_same_tables(self):
+        self.assertEqual(self.count(r"^\|", self.ko), self.count(r"^\|", self.en))
+
+    def test_same_diagrams(self):
+        en, ko = mermaid_blocks(self.en), mermaid_blocks(self.ko)
+        self.assertGreaterEqual(len(en), 6)
+        self.assertEqual(len(en), len(ko))
+        for n, (a, b) in enumerate(zip(en, ko), 1):
+            with self.subTest(diagram=n):
+                self.assertEqual(mermaid_skeleton(a), mermaid_skeleton(b))
+
+    def test_diagrams_use_flowchart_with_quoted_labels(self):
+        # Conservative syntax that GitHub renders: flowcharts only, every node and edge label quoted.
+        for name, text in (("en", self.en), ("ko", self.ko)):
+            for n, block in enumerate(mermaid_blocks(text), 1):
+                with self.subTest(file=name, diagram=n):
+                    self.assertRegex(block.splitlines()[0], r"^flowchart (TD|LR)$")
+                    bare = re.sub(r'"[^"\n]*"', '""', block)
+                    self.assertFalse(re.search(r'[\[({]\s*[^"\s\[({]', bare.replace("[(", "[")),
+                                     "a node label without quotes")
+                    self.assertEqual({'""'}, set(re.findall(r"\|([^|\n]*)\|", bare)) | {'""'},
+                                     "an edge label without quotes")
+
+    def test_readmes_link_to_it_on_the_first_screen(self):
+        for path, target in ((README, "docs/blueprint.md"), (README_KO, "docs/blueprint.ko.md")):
+            head = read(path).split("\n## ", 1)[0]
+            self.assertIn(f"]({target})", head, path.name)
+
+    def test_links_resolve(self):
+        for path in (BLUEPRINT, BLUEPRINT_KO):
+            text = read(path)
+            for target in re.findall(r"\]\(([^)\s]+)\)", text):
+                if target.startswith(("http://", "https://")):
+                    continue
+                file, _, anchor = target.partition("#")
+                dest = (path.parent / file).resolve() if file else path
+                with self.subTest(file=path.name, link=target):
+                    self.assertTrue(dest.is_file(), "missing file")
+                    if anchor:
+                        self.assertIn(anchor, heading_slugs(read(dest)), "missing heading")
+
+    def test_no_em_dash_or_filler_words(self):
+        self.assertNotIn("—", self.en)
+        self.assertNotIn("—", self.ko)
+        self.assertFalse(re.findall(r"\b(easy|easily|simple|simply|just)\b", self.en, re.I))
+        self.assertFalse(re.findall("쉽|간단|그냥", self.ko))
+
+    def test_no_forbidden_strings_and_no_exemption(self):
+        found = []
+        for rel, text in (("docs/blueprint.md", self.en), ("docs/blueprint.ko.md", self.ko)):
+            for n, line in enumerate(text.splitlines(), 1):
+                for label, rx in FORBIDDEN:
+                    if rx.search(line):
+                        found.append(f"{rel}:{n}: {label}")
+        self.assertEqual([], found, "forbidden strings:\n" + "\n".join(found))
+
+    def test_current_lean_usage(self):
+        for text in (self.en, self.ko):
+            self.assertNotIn("`/devenv:lean on", text)
+            for usage in ("`/devenv:lean`", "`/devenv:lean session`", "`/devenv:lean status`", "`/devenv:lean-off`"):
+                self.assertIn(usage, text)
+
+    def test_counts_match_the_plugin(self):
+        # The numbers the blueprint states are the ones the plugin holds.
+        import json
+        hooks = json.loads(read(ROOT / "hooks" / "hooks.json"))["hooks"]
+        registrations = sum(len(entry["hooks"]) for entries in hooks.values() for entry in entries)
+        skills = len([p for p in (ROOT / "skills").iterdir() if (p / "SKILL.md").is_file()])
+        self.assertIn(f"{skills} skills", self.en)
+        self.assertIn(f"{registrations} hook registrations", self.en)
+        self.assertIn(f"스킬 {skills}개", self.ko)
+        self.assertIn(f"훅 등록 {registrations}개", self.ko)
+
+
 if __name__ == "__main__":
     unittest.main()
