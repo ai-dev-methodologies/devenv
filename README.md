@@ -747,7 +747,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 | 3 | Configuration error: the paths do not resolve, or the folder is not in git | The same |
 | 5 | The file cannot be read or holds a line that does not parse | The same, or two or more rows for this key and round |
 | 6 | `--verify-transcript`: no whole user message or answer equals the quote (with `--require-key-in-question`: no whole answer to a question naming the key and the round), or every match already backs another row; nothing written | The same for the row's answer, or the match is not the row's evidence |
-| 7 | `--verify-transcript`: could not check: no transcript, unreadable, too large, or no user record in it; nothing written | The same |
+| 7 | `--verify-transcript`: could not check: no transcript, two or more copies of it under `~/.claude/projects/` (a copy placed in another folder must not become the evidence), unreadable, too large, or no user record in it; nothing written | The same |
 
 Every exit but 0 prints one `review_exempt: <reason>` line on stderr. Exit 4 is not used, because the entry script uses it for "engine not found".
 

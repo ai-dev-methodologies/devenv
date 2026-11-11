@@ -20,8 +20,8 @@ exempts one round. Any line that does not parse makes the whole file an error (f
 more rows for the asked key and round.
 
 `--verify-transcript` looks for the engine's accept label `Run round <N> once` (ACCEPT_LABEL, N the round of the
-row) among the user's own messages in the session transcript (~/.claude/projects/*/<session>.jsonl, found as
-check_handoff.py finds it): a typed message, a queued message, or an answer to a question dialog, chosen or typed
+row) among the user's own messages in the session transcript (the one ~/.claude/projects/<folder>/<session>.jsonl;
+two or more copies close the check with exit 7): a typed message, a queued message, or an answer to a question dialog, chosen or typed
 (a typed answer that is exactly the label is the user's own words too). It must equal the whole message or the
 whole answer (runs of whitespace count as one space). With a transcript check `--quote` must be that label
 exactly (else exit 2), so a decline can never back a row and the engine never reads the meaning of an answer;
@@ -44,7 +44,8 @@ Exit codes (one `review_exempt: <reason>` line on stderr for every code but 0):
   6  --verify-transcript: no whole user message or answer of that session equals the quote (with
      --require-key-in-question: no whole answer to a question naming the key and the round), every match already
      backs another row, or (check) the match is not the row's evidence
-  7  --verify-transcript: could not check: no transcript, unreadable, too large, or no user record in it
+  7  --verify-transcript: could not check: no transcript, two or more copies of it, unreadable, too large, or no
+     user record in it
 Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
 """
 from __future__ import annotations
@@ -193,14 +194,28 @@ def dialog_answers(rec: dict) -> list:
     return pairs
 
 
+def session_transcript(session: str) -> Path:
+    """The one ~/.claude/projects/<folder>/<session>.jsonl. Unlike check_handoff.find_transcript (the newest of
+    several), two or more copies close the check: a copy placed in another folder must not become the evidence.
+    Raises Stop(UNREADABLE)."""
+    try:
+        found = sorted(p for p in (Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl") if p.is_file())
+    except OSError as exc:
+        raise Stop(UNREADABLE, f"could not check the transcript: projects folder unreadable ({type(exc).__name__})")
+    if not found:
+        raise Stop(UNREADABLE, f"could not check the transcript: none found for session {session}")
+    if len(found) > 1:
+        raise Stop(UNREADABLE, f"could not check the transcript: {len(found)} transcripts for session {session} "
+                               f"({', '.join(p.parent.name for p in found)}); one session has one")
+    return found[0]
+
+
 def transcript_matches(quote: str, session: str, key: str | None = None, rnd: str | None = None) -> list:
     """The evidence ids of the user's records in the session's transcript whose whole text (or whole dialog answer)
     equals the quote; with `key`, only whole answers to a question naming the key and `round <rnd>`. Raises
     Stop(UNREADABLE) when the transcript cannot be judged."""
     ch = load_sibling("check_handoff")
-    path = ch.find_transcript(session)
-    if path is None:
-        raise Stop(UNREADABLE, f"could not check the transcript: none found for session {session}")
+    path = session_transcript(session)
     wanted = ch.normalize(quote)
     user_records, found = False, []
     try:

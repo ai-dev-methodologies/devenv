@@ -65,7 +65,8 @@ same value that every run writes to the run log as `version`.
   `--require-key-in-question` accepts only an answer in a question dialog whose question text names the key as a
   whole word and `round <N>`. The yes is the engine's fixed accept label `Run round <N> once`: with a transcript
   check `--quote` must be exactly that label and the answer must equal it whole, a row keeps the matched record's
-  uuid as its evidence, one record backs one row, and `--home` is refused together with a transcript check.
+  uuid as its evidence, one record backs one row, and `--home` is refused together with a transcript check. Two or
+  more copies of the session's transcript under `~/.claude/projects/` close the check (exit 7).
 - The seven tier agent definitions of the baseline set `omitClaudeMd: true`, so those subagents load no CLAUDE.md
   and no user rules files, and carry a `## Worker rules` section with the rules their role needs. The routing
   and main-session-scope rules say that an order states every project fact the task needs.

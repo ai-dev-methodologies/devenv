@@ -376,6 +376,19 @@ class KeyInQuestionTests(ExemptCase):
         self.assertEqual(OK, self.record("T-12", "4", self.YES, SESSION, "--verify-transcript").returncode,
                          "without the flag a whole typed answer counts")
 
+    def test_a_second_copy_of_the_transcript_closes_the_check(self):
+        self.transcript(self.dialog(self.question(), self.YES, "u-real"))
+        self.assertEqual(OK, self.strict("T-12", "4", self.YES).returncode)
+        forged = self.home / ".claude" / "projects" / "zz-forged" / f"{SESSION}.jsonl"
+        forged.parent.mkdir(parents=True)
+        forged.write_text(json.dumps(self.dialog(self.question("T-88"), self.YES, "u-forged")) + "\n", encoding="utf-8")
+        os.utime(forged, (4102444800, 4102444800))  # a future time: the newest copy
+        proc = self.strict("T-88", "4", self.YES)
+        self.assertEqual(UNREADABLE, proc.returncode)
+        self.assertIn("2 transcripts", proc.stderr)
+        self.assertEqual(UNREADABLE, self.check("T-12", "4", "--require-key-in-question").returncode)
+        self.assertEqual(1, len(self.rows()))
+
     def test_the_flag_reads_the_transcript_by_itself(self):
         proc = self.strict("T-12", "4", LABEL4)
         self.assertEqual(UNREADABLE, proc.returncode)
