@@ -679,6 +679,14 @@ def check_project_off(ctx):
         if any(rl.section_id(title, ("project-off",)) for title in titles):
             problems.append(f"{ctx.shown(project)}: `## project-off` is read from the user layer only; this section is "
                             "not applied")
+    ds = sibling("devenv_state")
+    for key in sorted(off):  # a line that names no repository's main worktree turns nothing off
+        try:
+            real = ds.usable_key(ds.git_project(key)["project"]) if Path(key).is_dir() else None
+        except Exception:
+            real = None
+        if real != key:
+            problems.append(f"{ctx.shown(key)} matches no repository's main worktree; it turns nothing off")
     if off:
         shown = (f"{len(off)} repositor{'y' if len(off) == 1 else 'ies'} listed: "
                  + "; ".join(f"{ctx.shown(k)} ({', '.join(d for d in rl.PROJECT_OFF_DEVICES if d in v)})"

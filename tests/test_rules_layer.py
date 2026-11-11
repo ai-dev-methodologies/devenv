@@ -843,6 +843,13 @@ class ProjectOffTests(Case):
         devices, _, _ = self.rl.project_off_here(None, self.repo)
         self.assertEqual(set(), devices)
 
+    def test_a_linked_path_is_resolved(self):  # verify L-1
+        self.init_repo()
+        link = self.tmp / "link-to-repo"
+        link.symlink_to(self.repo)
+        user = self.user(f"## project-off\n{link}: lane-check\n")
+        self.assertEqual({"lane-check"}, self.rl.project_off_here(user, self.repo)[0])
+
     def test_a_linked_worktree_and_a_subfolder_count_as_the_repository(self):
         self.init_repo()
         linked = self.tmp / "linked"

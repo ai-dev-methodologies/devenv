@@ -608,7 +608,7 @@ off: false
 | `footer` | Replaces the end line; it must hold `{N}` and `{HH:MM}` once each, in at most 10 words | Adds a form the stop looks for |
 | `hand-footer: <phrase>` | Adds a phrase that marks a hand-written end line (for example the words your own report rule uses) | Adds |
 | `label-<column>` | Renames a table column | Renames a table column |
-| `label-<value>` | Renames a cell value: `waiting`, `running`, `stale`, `returned`, `ok`, `ok-until`, `no-blocker`, `not-done`, `unjudged` (display only) | The same |
+| `label-<value>` | Renames a cell value: `waiting`, `running`, `stale`, `returned`, `pending`, `ok`, `ok-until`, `no-blocker`, `not-done`, `unjudged`, and the end line's `rows` and `ledger` words (the stop reads both the engine word and the label) | The same |
 | `off: true` | Turns the lane check off | Not applied |
 
 - A project value that would loosen the check, `off` in a project file, and an unknown key warn and are not applied. The project file sits in the repository the model edits every day.
@@ -652,7 +652,7 @@ A project with its own lane tool and its own Stop hook moves like this:
 | `lane-check` | The Stop hook's lane check: rows, returns and the table end line are not judged. The `lanes` commands and the SubagentStart markers keep working |
 
 - One line per repository: the main worktree's absolute path, `:`, and one or both devices. Its linked worktrees and subfolders count as the same repository.
-- Paths are compared as the project key is: `/` separators, no trailing slash, Windows forms without case.
+- Paths are compared as the project key is: `/` separators, no trailing slash, Windows forms without case. A link in the path is resolved first (`/tmp` and `/private/tmp` on macOS name the same folder), and `/devenv:doctor` warns about a line that matches no repository's main worktree.
 - A path that is not absolute (relative, `~`, `..`), a line without a device, and a line naming another device warn and are dropped whole.
 - Nothing else can be turned off here. The evidence guard (transcripts, the exemption file, the baseline state, the lane ledger folder) and the guarded sections of the user layer stay on.
 - User layer only: a project file sits in the repository the model edits every day, so a list there could switch the gate off. A project file's `## project-off` gets the outside-override-points warning and is not applied.
@@ -930,7 +930,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 | 3 | Configuration error: the paths do not resolve, or the folder is not in git | The same |
 | 5 | The file cannot be read or holds a line that does not parse | The same, or two or more rows for this key and round |
 | 6 | `--verify-transcript`: no whole user message or answer equals the quote (with `--require-key-in-question`: no whole answer to a question naming the key and the round), or every match already backs another row; nothing written | The same for the row's answer, or the match is not the row's evidence |
-| 7 | `--verify-transcript`: could not check: no transcript, two or more copies of it under `~/.claude/projects/` (a copy placed in another folder must not become the evidence), unreadable, too large, or no user record in it; nothing written | The same |
+| 7 | `--verify-transcript`: could not check: no transcript, two or more copies of it under `~/.claude/projects/` (a copy placed in another folder must not become the evidence), unreadable, too large, or no user record in it; nothing written | The same. The transcript is read before the row's evidence, so a row written without a transcript check (evidence `-`) gives 7, not 6, when the transcript cannot be read |
 
 Every exit but 0 prints one `review_exempt: <reason>` line on stderr. Exit 4 is not used, because the entry script uses it for "engine not found".
 

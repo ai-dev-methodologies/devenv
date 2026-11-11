@@ -1021,7 +1021,8 @@ def hand_table_problem(text, settings, command="devenv_engine.py lanes") -> str 
             f"`{command} table` output instead of a hand-written table")
 
 
-def footer_problem(text, current: str, templates, hand=(), command="devenv_engine.py lanes") -> str | None:
+def footer_problem(text, current: str, templates, hand=(), command="devenv_engine.py lanes",
+                   marks=None) -> str | None:
     """None, or why the latest table end line in `text` (outside code fences) is not the ledger's current output: no
     or another `ledger <hash>`, no `rows N`, or a table above it with another number of rows."""
     lines, found = end_lines(text, templates, hand)
@@ -1029,13 +1030,16 @@ def footer_problem(text, current: str, templates, hand=(), command="devenv_engin
         return None
     i = found[-1]
     line = lines[i]
-    m = re.search(r"\bledger ([0-9a-f]{12})\b", line)
+    marks = marks or {}
+    ledger_words = "|".join(re.escape(w) for w in marks.get("ledger", ["ledger"]))
+    rows_words = "|".join(re.escape(w) for w in marks.get("rows", ["rows"]))
+    m = re.search(rf"(?<!\w)(?:{ledger_words}) ([0-9a-f]{{12}})\b", line)
     if not m:
         return (f"the remaining-work table end line has no `ledger <hash>`: paste the `{command} table` output "
                 f"instead of a hand-written table")
     if m.group(1) != current:
         return f"the table end line's ledger {m.group(1)} is not the current {current}: run `{command} table` again and paste it"
-    r = re.search(r"\brows (\d+)\b", line)
+    r = re.search(rf"(?<!\w)(?:{rows_words}) (\d+)\b", line)
     seen = rows_above(lines, i)
     if not r:
         return f"the table end line has no `rows N`: paste the `{command} table` output unchanged"
@@ -1107,7 +1111,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     unresolved = [name for name, _ in found["invalid"]] + [lane_label(l) for l in found["unhandled"]]
     hand = settings.get("hand-footers", ())
     with_ends = [text for text in ctx.turn["texts"] if end_lines(text, settings["footers"], hand)[1]]
-    problem = footer_problem(with_ends[-1], current, settings["footers"], hand, cmd) if with_ends else None
+    marks = {w: sorted({w, settings.get("labels", {}).get(w, w)}) for w in ("rows", "ledger")}
+    problem = footer_problem(with_ends[-1], current, settings["footers"], hand, cmd, marks) if with_ends else None
     with_tables = [text for text in ctx.turn["texts"] if ledger_headers(text, settings)[1]]
     problem = problem or (hand_table_problem(with_tables[-1], settings, cmd) if with_tables else None)
     if problem:
@@ -1200,7 +1205,8 @@ def render_table(ctx) -> str:
     if unknown:  # a row without an eta: never print 0 as if nothing were left
         count, finish = (f"{count}+", f"{finish}+") if len(remaining) > 1 else ("?", "?")
     foot = ctx.settings["footer"].replace("{N}", count).replace("{HH:MM}", finish)
-    lines.append(f"{foot} · rows {n} · ledger {ledger_hash(ctx.events, ctx.sid)}")
+    lines.append(f"{foot} · {labels.get('rows', 'rows')} {n} · {labels.get('ledger', 'ledger')} "
+                 f"{ledger_hash(ctx.events, ctx.sid)}")
     return "\n".join(lines)
 
 

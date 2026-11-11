@@ -298,6 +298,9 @@ class ProjectOffCheckTests(DoctorCase):
     def test_listed_repositories_are_shown_and_this_one_warns(self):
         self.git_init(self.proj)
         other = self.tmp / "other"
+        other.mkdir()
+        self.git_init(other)
+        other = other.resolve()
         self.write(self.claude / "devenv.local.md", f"## project-off\n{other}: agent-gate\n")
         r = self.static()["project-off"]
         self.assertEqual("PASS", r.status, r.evidence)
@@ -308,6 +311,12 @@ class ProjectOffCheckTests(DoctorCase):
         r = self.static()["project-off"]
         self.assertEqual("WARN", r.status)
         self.assertIn("this repository: agent-gate, lane-check off", r.evidence)
+
+    def test_a_listed_path_that_is_no_repository_warns(self):  # verify L-1
+        self.write(self.claude / "devenv.local.md", f"## project-off\n{self.tmp / 'gone'}: agent-gate\n")
+        r = self.static()["project-off"]
+        self.assertEqual("WARN", r.status)
+        self.assertIn("matches no repository", r.evidence)
 
     def test_bad_lines_and_a_project_section_warn(self):
         self.git_init(self.proj)

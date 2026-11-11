@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -114,7 +115,7 @@ LANE_LEDGER_TIGHTER = {"declared-minutes": "lower", "declared-renewals": "lower"
 LANE_COLUMNS = ("number", "lane", "state", "blocker", "evidence", "verdict", "started", "eta", "done-by")
 # Values in the table cells a `label-<value>` line may rename too (display only, never judged).
 LANE_VALUES = ("waiting", "running", "stale", "returned", "pending", "ok", "ok-until", "no-blocker", "not-done",
-               "unjudged")
+               "unjudged", "rows", "ledger")
 LANE_TEXT_CHARS = 120
 LANE_FOOTER_WORDS = 10  # the stop matches a footer loosely; more words would let one line take seconds to judge
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
@@ -617,6 +618,9 @@ def project_off(user) -> tuple[dict, list[str]]:
                 continue
             path, _, listed = text.rpartition(":")
             path, devices = path.strip(), [d.strip() for d in listed.split(",") if d.strip()]
+            if path.startswith("/") and "\x00" not in path and ".." not in PurePosixPath(path).parts:
+                # a link (/tmp on macOS) names its real folder; a `..` path stays refused below
+                path = os.path.realpath(path)
             key = ds.usable_key(path) if ABSOLUTE.match(path) else None
             if key is None:
                 warns.append(f"{head} {path[:60]!r} is not an absolute path (no ~, no ..); dropped")

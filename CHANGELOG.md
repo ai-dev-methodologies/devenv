@@ -8,7 +8,7 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 - `## lane-ledger` holds values the engine reads (`declared-minutes`, `declared-renewals`, `busy-minutes`,
-  `stale-minutes`, `max-running`, `shared-files`, `footer`, `label-<column>`, `off`). The project layer only makes
+  `stale-minutes`, `max-running`, `shared-files`, `footer`, `hand-footer`, `label-<column>`, `label-<value>`, `off`). The project layer only makes
   them stricter; `off: true` is read from the user layer only.
 - `paths`: `improve_root` and `artifacts_root` that are `.git` or `.claude` or inside one warn, and stop `--strict`
   with exit 3.
@@ -71,8 +71,9 @@ same value that every run writes to the run log as `version`.
   and a name with `→`, `->` or `=>` is refused. Running and returned lanes come from the session folder, one table
   row per agent id. The ledger is `~/.claude/state/lanes/<project folder>-<hash>.jsonl`, shared by the worktrees of
   a repository; each line carries its session.
-- `table` prints the remaining-work table with the end line `remaining N min · done by HH:MM · ledger <hash>`; the
-  hash covers this session's ledger lines.
+- `table` prints the remaining-work table with the end line `remaining N min · done by HH:MM · rows R · ledger <hash>`
+  (the words `rows` and `ledger` take labels too). The hash mixes the session id and this session's ledger lines, and
+  the stop blocks a table whose rows above the end line differ from `rows R` (a row added by hand).
 - The Stop hook `hook_context.py` runs a lane check after the context check: it blocks the end of a turn while a
   waiting row has no holding blocker, a background lane returned after its last `lanes done`, or the turn's latest
   table end line lacks the current hash. At most three blocks per turn, counted from the transcript's last turn start;

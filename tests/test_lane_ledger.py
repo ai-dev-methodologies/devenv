@@ -1120,6 +1120,20 @@ class TableTests(CliCase):  # AC29, AC20
         self.assertRegex(out[-1], r"^남은 시간 0분 · 예상 완료 \d{2}:\d{2} · rows 0 · ledger [0-9a-f]{12}$")
         self.assertIsNone(self.ll.footer_problem(out[-1], out[-1][-12:], ["남은 시간 {N}분 · 예상 완료 {HH:MM}"]))
 
+    def test_rows_and_ledger_take_labels(self):  # verify L-3
+        (self.home / ".claude").mkdir(parents=True, exist_ok=True)
+        (self.home / ".claude" / "devenv.local.md").write_text(
+            "## lane-ledger\nlabel-rows: 행\nlabel-ledger: 장부\n", encoding="utf-8")
+        self.cli("add", "row", "--blocker", "declared", "--evidence", DeclaredTests.REASON, "--eta-min", "5")
+        out = self.table()
+        self.assertRegex(out[-1], r" · 행 1 · 장부 [0-9a-f]{12}$")
+        current = out[-1][-12:]
+        marks = {"rows": ["rows", "행"], "ledger": ["ledger", "장부"]}
+        temps = self.settings["footers"]
+        self.assertIsNone(self.ll.footer_problem("\n".join(out), current, temps, marks=marks))
+        self.assertIsNotNone(self.ll.footer_problem("\n".join(out[:-1] + [out[-1].replace(" · 장부 ", " · ")]), current,
+                                                    temps, marks=marks))
+
     def test_an_unknown_duration_is_not_zero(self):  # engine D1
         self.cli("add", "row", "--blocker", "declared", "--evidence", DeclaredTests.REASON)
         self.assertRegex(self.table()[-1], r"^remaining \? min · done by \? · rows 1 · ledger [0-9a-f]{12}$")

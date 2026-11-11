@@ -1699,5 +1699,17 @@ class GuardedSectionDocTests(unittest.TestCase):
         self.assertEqual(3, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
 
 
+class ChangelogFormatTests(unittest.TestCase):  # verify L-2
+    def test_the_end_line_and_the_keys_are_current(self):
+        pending = read(CHANGELOG).split("\n## Unreleased\n", 1)[1].split("\n## [", 1)[0]
+        self.assertIn("remaining N min · done by HH:MM · rows R · ledger <hash>", pending)
+        self.assertNotIn("done by HH:MM · ledger <hash>", pending)
+        self.assertIn("`hand-footer`, `label-<column>`", pending)
+
+    def test_the_exemption_table_says_the_transcript_is_read_first(self):  # verify L-4
+        self.assertIn("read before the row's evidence", read(README))
+        self.assertIn("행의 근거보다 먼저 읽는다", read(README_KO))
+
+
 if __name__ == "__main__":
     unittest.main()
