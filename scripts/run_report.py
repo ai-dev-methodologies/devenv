@@ -83,6 +83,11 @@ WARNING_KINDS = (
     (re.compile(r"WARNING: N user message\(s\) before the last /handoff are not in the handoff file$"),
      "user messages before the last /handoff not in the handoff file"),
     (re.compile(r"WARNING: reviews not checked: "), "reviews not checked"),
+    (re.compile(r"WARNING: N work item\(s\) after the last /handoff are not in the handoff file$"),
+     "work items after the last /handoff not in the handoff file"),
+    (re.compile(r"WARNING: after-handoff work not checked: "), "after-handoff work not checked"),
+    (re.compile(r"WARNING: after-handoff work: baseline not confirmed, last /handoff input used$"),
+     "after-handoff work: baseline not confirmed"),
 )
 
 

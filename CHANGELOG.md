@@ -71,6 +71,35 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- Work after a handoff: the baseline `/handoff` input (below) starts a window in which returns, dispatches (Agent, Workflow,
+  SendMessage), writes (Write, Edit, git calls that change state), background runners and schedules are counted;
+  the handoff procedure's own calls are not. Each must be named by the name value `<name> (<id>)` of a Live item
+  (a lane's first return, also by a `Closed (pointers)` key; a dispatch; a runner), a `Live scheduled` name equal
+  to its key (a schedule), or a line `- <kind> <key> → <what came of it>` in the new optional section `## Work After Handoff`,
+  never by file times or a Live item's after-return. A teammate's plain-text message is not a return. The writing side fails with `after-handoff-work`; a resume prints
+  `WARNING: N work item(s) after the last /handoff are not in the handoff file` and
+  `continue: no (unrecorded work after handoff)`, after the other three reasons, or
+  `WARNING: after-handoff work not checked: <reason>`. A handoff written before this change has no such section,
+  so resuming it can stop once.
+  The baseline is the last `/handoff` input that a whole write of the handoff file follows (a Write, a `>`
+  redirect or `tee` without `-a`, by the session or by a lane it dispatched, even one that writes other files);
+  an Edit, an append (`>>`, `tee -a`), a refused write or a Write with no result does not move it. Without one, it is the input before the
+  first call that names the file's full path (the checker run counts); without that either, the last input, with
+  `WARNING: after-handoff work: baseline not confirmed, last /handoff input used` when there were two or more (a
+  typed `/handoff` line and the Skill call right after it are one input, and its arguments stay with it). So
+  a later `/handoff` that ended before writing the file does not empty the window, and the message gates
+  (`after-handoff`, `before-handoff`, the resume's message lines) take the same baseline. When a Live
+  item and a call both carry an id, only the id matches (a new lane under an old name is counted). A writer lane
+  writes the handoff file (full path), makes no other write but the procedure's own (under this home's
+  `~/.claude/handoffs/`, a path with a `tmp` component, a handoff script's output) and changes no git state; the home
+  counts by its link-resolved path too, and a lane's records are read from every session folder of the project. A
+  redirect is read before quotes are removed. An Agent call whose result is a refusal is not counted. A Bash call is read per simple command: shell
+  keywords and wrappers (`env`, `timeout`, `nice`, `nohup`, `sudo`) are skipped, `bash -c` strings are read again,
+  and only the command that runs a handoff script is left out. Backticks are ignored on both sides of a `## Work After Handoff` key. A lane that returned
+  before the baseline is past its first return: a later notice with the same body is that return again, another
+  body is a new return. The resume shows a lane as `<name> (<id>)`, prints a not-checked
+  reason once when messages and work share it, and `--after-all` (anywhere with `--resume`; without it, a usage
+  error) lists every line instead of `… and N more`.
 - `lanes pending <lane> --note <why>` marks a return that is not the end (the lane will be woken again); until it
   returns again it holds blockers like a running lane. A remaining-work table (state and blocker columns) without the
   ledger's end line blocks even in a session that never started a subagent.

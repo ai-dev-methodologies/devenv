@@ -724,6 +724,76 @@ class ResumeDocTests(Base):
         self.has("not in the handoff file", warnings)
         self.has("after-handoff messages not checked", warnings)
 
+    def test_M4_resume_and_handoff_docs_name_the_work_check(self):
+        step0 = self.text.split("### Step 0", 1)[1].split("#### What Steps 0–3 do", 1)[0]
+        self.has("WARNING: N work item(s) after the last /handoff are not in the handoff file", step0)
+        self.has("WARNING: after-handoff work not checked: <reason>", step0)
+        step1 = self.text.split("### Step 1", 1)[1].split("### Step 2", 1)[0]
+        self.matches(r"(?s)unrecorded messages after handoff`?.{0,12}>.{0,12}unrecorded work after handoff", step1)
+        self.has("work not in the file", self._briefing_block().split("AFTER HANDOFF:", 1)[1].split("BEFORE HANDOFF:", 1)[0])
+        rows = [r for r in self._table_rows() if r.lstrip().startswith("| `continue: no`")]
+        self.has("continue: no (unrecorded work after handoff)", rows[0])
+        step5 = self.text.split("### Step 5", 1)[1].split("## Warnings", 1)[0]
+        whenever = step5.index("Whenever the `AFTER HANDOFF:` block")
+        work = step5.index("For `continue: no (unrecorded work after handoff)`")
+        self.assertLess(whenever, work)
+        self.assertIn("\n\n", step5[whenever:work], "the work paragraph is a paragraph of its own")
+        warnings = self.text.split("## Warnings to include in the briefing", 1)[1].split("\n## ", 1)[0]
+        self.has("work item(s) after the last /handoff are not in the handoff file", warnings)
+        self.has("after-handoff work not checked", warnings)
+        handoff = read(HANDOFF)
+        fmt = handoff.split("## Session File Format", 1)[1]
+        self.assertLess(fmt.index("## Before Handoff"), fmt.index("## Work After Handoff"))
+        self.assertLess(fmt.index("## Work After Handoff"), fmt.index("## After Handoff"))
+        self.has("unrecorded work after handoff", handoff)
+        step6 = handoff.split("### Step 6", 1)[1].split("## Safety rules", 1)[0]
+        self.has("after-handoff-work", step6)
+        self.matches(r"(?s)name value[^.]{0,200}after-return", step6)  # fix pass H: plan text in a Live item records nothing
+        self.matches(r"(?s)`tmp` \(`/tmp` included\)", step6)
+        self.matches(r"(?s)redirect[^.]{0,200}handoff file[^.]{0,300}counted", step6)  # the writer lane, and its miss side
+        self.matches(r"(?s)run `/handoff` again \(never to\s+clear an after-handoff failure[^)]{0,160}`after-handoff-work`",
+                     step6)
+        cont = step6.split("Then continue the task that was in progress.", 1)[1]
+        self.matches(r"(?s)^[^\n]*(?:\n[^\n]+)*`## Work After Handoff`", cont)
+        # fix pass 2: the baseline a write follows, id-only matching, the uncounted list, the work paragraph's
+        # condition (the work WARNING, whatever the reason), and the --after-all exit from `… and N more`
+        self.matches(r"(?s)baseline is the last `/handoff` input that a write of this handoff file follows", step6)
+        self.matches(r"(?s)both carry an id, only the id counts", step6)
+        self.matches(r"(?s)without a `name` is recorded by a Live item only through its id", step6)
+        self.matches(r"(?s)Not counted \(limit\):[^.]{0,200}TaskStop", step6)
+        self.matches(r"(?s)Whenever the script printed `WARNING: N work item\(s\) after the last /handoff are not in the"
+                     r"\s+handoff file`,\s+whatever the `continue:` reason", step5)
+        self.matches(r"(?s)`… and N more`[^.]{0,120}\.\s+Run the Step 0 script once more with `--after-all`", step5)
+        self.has("/resume-handoff --after-all", self.text.split("## Usage", 1)[1].split("## Process", 1)[0])
+        # fix pass 3: the baseline by a whole write or the first naming call, the note, the late notice by body, the
+        # lane's procedure writes, the commands not read, the full list's own limit, and the paragraph pointers
+        note = "after-handoff work: baseline not confirmed, last /handoff input used"
+        self.matches(r"(?s)An Edit, an append \(`>>`, `tee -a`\), a write whose result is a refusal", step6)
+        self.matches(r"(?s)the input before the first call that names the\s+file's full path", step6)
+        self.has(note, " ".join(step6.split()))
+        self.has(note, " ".join(warnings.split()))
+        self.matches(r"(?s)same body \(`result`, else `summary`\) is that return again", step6)
+        self.matches(r"(?s)Not read either \(limit\):[^.]{0,120}`gtimeout`.{0,400}`\"\$F\"`", step6)
+        self.matches(r"(?s)only a design file outside `~/\.claude/handoffs/` makes its dispatch and return count",
+                     handoff.split("## Ground rules", 1)[1].split("## When to Use", 1)[0])
+        self.matches(r"(?s)`unrecorded messages after handoff` paragraph above and the two work paragraphs below", step5)
+        self.matches(r"(?s)Even the full list leaves out what the checker does not count \(`rm`", step5)
+        self.assertNotIn("applies the paragraphs\nbelow", step5)
+        # fix pass 4: the lane of a design file kept apart, the baseline moving by a whole write only, the exit code,
+        # the relative path limit, and the message gates naming the baseline
+        self.matches(r"(?s)sending the same lane again makes another send and\s+return",
+                     handoff.split("## Ground rules", 1)[1].split("## When to Use", 1)[0])
+        step5h = handoff.split("### Step 5", 1)[1].split("### Step 6", 1)[0]
+        self.matches(r"(?s)the\s+baseline then moves, but only when a Write or a `>` redirect rewrites the whole file", step5h)
+        self.matches(r"(?s)a shell call that\s+exits non-zero counts as a write", step6)
+        self.matches(r"(?s)a Write with no result at all do not move it", step6)
+        self.matches(r"(?s)Skill call right after a typed `/handoff` line is one\s+input with it", step6)
+        self.matches(r"(?s)Not read either \(limit\):.{0,900}relative or variable path.{0,400}`tee <log>`.{0,200}Write, which moves"
+                     r" the baseline", step6)
+        self.has("fires when a message before the baseline `/handoff` input", " ".join(step6.split()))
+        self.has("when a user message after the baseline `/handoff` input is not quoted", " ".join(step6.split()))
+        self.has("came right before the baseline `/handoff` input", " ".join(step5h.split()))
+
 
 # Override point identifiers every README names: the handoff four, then the engine's own two.
 README_POINTS = ("runner-completion", "state-files", "forbidden-writes", "values", "lean-limits", "doctor-settings")
@@ -1113,6 +1183,15 @@ class ReadmePairTests(unittest.TestCase):
                     if rx.search(line) and not forbidden_exempt(name, label, line):
                         found.append(f"{name}:{n}: {label}")
         self.assertEqual([], found, "forbidden strings:\n" + "\n".join(found))
+
+    def test_M4_both_readmes_say_the_gates_compare_messages_and_work(self):
+        # fix pass 3 (judge r2 L1): the accepted-limit line names the work, and the baseline note is in both
+        self.assertIn("the gates compare user messages and the work the transcript shows", self.en)
+        self.assertIn("게이트는 사용자 메시지와 전사에 보이는 일", self.ko)
+        self.assertNotIn("the gates compare user messages only", self.en)
+        self.assertNotIn("게이트는 사용자 메시지만 비교한다", self.ko)
+        for text in (self.en, self.ko):
+            self.assertIn("baseline not confirmed, last /handoff input used", text)
 
     def test_M3_both_readmes_say_constraints_grow_by_items_with_semicolon(self):
         self.assertIn("`; `", self.en)

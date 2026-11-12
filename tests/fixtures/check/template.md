@@ -203,12 +203,21 @@ up, environment variable names that must be set. Names only, never values.]
 
 ## Before Handoff
 
-[Optional. Omit when the checker lists no message. Right before `## After Handoff`, or last when that
-section is absent. One line per message the user gave right before `/handoff` and per argument of
-`/handoff`, as the checker shows it:]
+[Optional. Omit when the checker lists no message. Right before `## Work After Handoff` or
+`## After Handoff`, whichever comes first, or last when both are absent. One line per message the user gave
+right before `/handoff` and per argument of `/handoff`, as the checker shows it:]
 
 - 「[the user's own sentence]」 → reflected: [the title of a `## ` section of this file]
 - 「[the user's own sentence]」 → unrelated
+
+---
+
+## Work After Handoff
+
+[Optional. Omit when the checker lists no work item. Right before `## After Handoff`, or last when that
+section is absent. One line per item the checker lists, as it shows it, with what came of it after `→ `:]
+
+- [return | agent | send | write | git | runner | scheduled] [key] → [what came of it]
 
 ---
 
