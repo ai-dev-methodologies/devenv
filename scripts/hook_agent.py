@@ -11,7 +11,9 @@ Denied:
   0. A `fork` call (it inherits the session's model and the conversation) whose prompt has no line that is exactly
      FORK_LINE once stripped. A fork needs no `model` or `effort`.
   1. A call that does not name `model` or `effort` (empty counts as not named). Exempt: subagent_type
-     `statusline-setup`, and `fork` (rule 0). A call without subagent_type is the `general-purpose` type.
+     `statusline-setup`, and `fork` (rule 0). A call without subagent_type is the `general-purpose` type. The
+     exemption covers rules 1 to 3b only (model, effort, pins, name, required line): rules 4 and 5 judge an exempt
+     type's prompt like any other.
      With Claude Code's CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, a call cannot pass a model and definition models are
      ignored: only `effort` is required, rule 2 compares the effort pin only, and a name's model token is
      CLAUDE_CODE_SUBAGENT_MODEL (with that variable unset the main model runs, which a name cannot carry).
@@ -29,9 +31,13 @@ Denied:
      ⑳ or a digit). The baseline sets it on the upgrade tier, whose routing rule asks for that line.
   4. Review rounds: a call whose prompt has a `Verdict file: <path>` line (relative to the call's folder) is a round
      of the review key that file names (review_rounds.key_of). Denied: two such lines, a name that is no key, a
-     verdict already at that path whose bytes have no row in the round ledger (review_rounds.py; record it first),
-     and a round past the cap of `## review-rounds` unless review_exempt.py check --require-key-in-question exempts
-     that round number. Outside a git repository the ledger has no place: the round is not counted, the call
+     verdict already at that path whose bytes have no row of that key in the round ledger (review_rounds.py; record
+     it first), a round past the cap of `## review-rounds` unless review_exempt.py check --require-key-in-question
+     exempts that round number, and a round of a key whose previous call is still running. A call that passes
+     reserves its round under the ledger's lock (review_rounds RUNNING_NAME); the reservation lapses when the round
+     is recorded, when the verdict file it names changes, or after review_rounds.RESERVE_SECONDS. This rule is
+     judged after rule 5, so a call another rule refuses reserves nothing. A link anywhere below the repository
+     toplevel in the ledger's path is a refusal. Outside a git repository the ledger has no place: the round is not counted, the call
      passes this rule, and one `systemMessage` line says so (the other rules still apply).
   5. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
      then the project layer's devenv.local.md; every layer's commands run, so the project layer adds a check and cannot
@@ -65,7 +71,6 @@ the user agents folder and the install record are read under it. Exit code: alwa
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -330,7 +335,7 @@ def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
     return None if code == 0 else (err.getvalue().strip().replace("\n", " ") or f"exit {code}") + f" (exit {code})"
 
 
-def review_problem(prompt, claude: Path, cwd: Path, notices: list) -> str | None:
+def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str = "-") -> str | None:
     """The refusal reason for a review round (a prompt with a `Verdict file:` line), or None. Outside a git
     repository the ledger has no place: the round is not counted and `notices` gets one line. Raises Skip when the
     round ledger or the paths cannot be read."""
@@ -347,42 +352,70 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list) -> str | None
     if not verdicts[0] or not rr.KEY_RE.fullmatch(key):
         return (f"[devenv] Denied: the verdict file `{verdicts[0]}` does not name a review key (letters, digits and "
                 f"._:/@+-, at most 200 characters, from the file name without .md and -verdict).")
+    if any(c in str(path) for c in "\t\r\n"):
+        return (f"[devenv] Denied: the verdict file path {str(path)!r} holds a tab or a line break; the running "
+                f"rounds file keeps one path per cell. Use a path without them.")
     if load_sibling("rules_layer").git_layers(cwd)[0] is None:
         notices.append(f"[devenv] Agent gate: {cwd} is not in a git repository, so the review round ledger has no "
                        f"place there and the rounds of {key} are not counted.")
         return None
     try:
-        state = rr.state_folder(cwd)
-        rows = rr.read_rows(state / rr.LEDGER_NAME)
+        state_top, state = rr.state_location(cwd)
+        with rr.locked_ledger(state, state_top) as (_, rows):  # judged and reserved under the ledger's lock
+            return round_problem(rr, rows, state, state_top, key, path, claude, cwd, session)
     except rr.Stop as exc:
         raise Skip(f"review round ledger: {exc.reason}")
+
+
+def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -> str | None:
+    """review_problem's judgement under the ledger's lock: an unrecorded verdict, the cap, then a round of the same
+    key that is still running. A call that passes reserves its round (review_rounds RUNNING_NAME)."""
     entry = "<python> ~/.claude/scripts/devenv_engine.py review record"
-    if path.is_file():
-        try:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError as exc:
-            raise Skip(f"verdict file unreadable: {path} ({type(exc).__name__})")
-        if digest not in {r[5] for r in rows}:
-            return (f"[devenv] Denied: the verdict file {path} is not recorded in the review round ledger, so the "
-                    f"rounds of {key} cannot be counted. Record it first: `{entry} {cwd} {path}`, then call again.")
+    try:
+        digest = rr.file_digest(path)
+    except OSError as exc:
+        raise Skip(f"verdict file unreadable: {path} ({type(exc).__name__})")
+    if digest != "-" and digest not in {r[5] for r in rows if r[0] == key}:
+        return (f"[devenv] Denied: the verdict file {path} is not recorded in the review round ledger, so the "
+                f"rounds of {key} cannot be counted. Record it first: `{entry} {cwd} {path}`, then call again.")
     done = sum(1 for r in rows if r[0] == key)
     _, top, layers = layer_files(claude, cwd)
     cap, _ = rr.rounds_cap(layers[0][1], layers[1][1])
-    if done < cap:
-        return None
-    why = exempt_problem(top, key, done + 1)
-    if why is None:
-        return None
-    return (f"[devenv] Denied: review target {key} has used its {cap} review round{'s' if cap != 1 else ''} "
-            f"(`## review-rounds`); round {done + 1} runs only with the user's exemption for that round "
-            f"(/devenv:cycle \"Review rounds past the cap\"), and the exempt check says: {why}")
+    if done >= cap:
+        why = exempt_problem(top, key, done + 1)
+        if why is not None:
+            n, label = done + 1, f"Run round {done + 1} once"
+            sid = session if session and session != "-" else "<session id>"
+            record = (f"<python> ~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
+                      f"{shlex.quote(key)} --round {n} --quote \"{label}\" --session {sid} --require-key-in-question")
+            return (f"[devenv] Denied: review target {key} has used its {cap} review round{'s' if cap != 1 else ''} "
+                    f"(`## review-rounds`); round {n} runs only with the user's exemption for that round, and the "
+                    f"exempt check says: {why}. To get the exemption: ask the user in a question dialog "
+                    f"(AskUserQuestion) whose question names `{key}` and `round {n}`, first option labeled exactly "
+                    f"`{label}`; only on that answer run `{record}`, then call again; otherwise stop at the cap and "
+                    f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
+                    f"rounds past the cap\"; it is not a skill to call).")
+    now = int(time.time())
+    live = rr.live_running(rr.read_running(state, state_top), rows, now)
+    mine = next((r for r in live if r[0] == key), None)
+    if mine is not None:
+        until = time.strftime("%H:%M UTC", time.gmtime(mine[5] + rr.RESERVE_SECONDS))
+        return (f"[devenv] Denied: round {mine[1]} of review target {key} is running (called at "
+                f"{time.strftime('%H:%M UTC', time.gmtime(mine[5]))} with verdict file {mine[2]}); one round runs at "
+                f"a time. Wait for its verdict and record it, then call again. The reservation lapses when that "
+                f"verdict file changes, or at {until}.")
+    rr.write_running(state, state_top, live + [(key, done + 1, str(path), digest, session, now)])
+    return None
 
 
-def prompt_problem(prompt, claude: Path, cwd: Path, notices: list) -> str | None:
-    """The refusal reason from the review round count or the order check (`## dispatch-check`), or None."""
-    problem = review_problem(prompt, claude, cwd, notices)
-    if problem:
-        return problem
+def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None) -> str | None:
+    """The refusal reason from the order check (`## dispatch-check`) or the review round count, or None. The round
+    is judged last, so the round it reserves belongs to a call that goes ahead."""
+    session = session if isinstance(session, str) and SESSION_KEY.fullmatch(session) else "-"
+    return order_problem(prompt, claude, cwd) or review_problem(prompt, claude, cwd, notices, session)
+
+
+def order_problem(prompt, claude: Path, cwd: Path) -> str | None:
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
@@ -446,15 +479,20 @@ def decide(data: dict, claude: Path):
         return off_notice(data, claude, repo)
     kind = tool_input.get("subagent_type")
     kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
+    cwd = data.get("cwd")
+    cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
     if kind.casefold() == FORK:  # Claude Code ignores the case of a type name
         lines = tool_input.get("prompt").splitlines() if isinstance(tool_input.get("prompt"), str) else []
-        if any(ln.strip() == FORK_LINE for ln in lines):
-            return None
-        return deny(f"[devenv] Denied: a fork inherits the whole conversation and the session's model; it is used "
-                    f"only when the conversation itself is the input, with one prompt line `{FORK_LINE}`. Add the "
-                    f"line, or call a type with its own model and effort.")
-    if kind.casefold() in EXEMPT:
-        return None
+        if not any(ln.strip() == FORK_LINE for ln in lines):
+            return deny(f"[devenv] Denied: a fork inherits the whole conversation and the session's model; it is "
+                        f"used only when the conversation itself is the input, with one prompt line `{FORK_LINE}`. "
+                        f"Add the line, or call a type with its own model and effort.")
+    if kind.casefold() == FORK or kind.casefold() in EXEMPT:
+        # the exemption covers model and effort (and so the pins and the name); rounds and order checks still hold
+        notices = []
+        problem = prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices, data.get("session_id"))
+        out = deny(problem) if problem else None
+        return dict(out or {}, systemMessage="\n".join(notices)) if notices else out
     forced = forced_model()
     given = {k: tool_input.get(k) for k in ("model", "effort")}
     missing = [k for k, v in given.items() if (not isinstance(v, str) or not v.strip())
@@ -469,8 +507,6 @@ def decide(data: dict, claude: Path):
                     f"call names a model and an effort, the values the type's definition pins when it has them. "
                     f"Exempt: statusline-setup and fork.")
     ad = load_sibling("agent_def")
-    cwd = data.get("cwd")
-    cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
@@ -503,7 +539,8 @@ def decide(data: dict, claude: Path):
         if label:
             problem = line_problem(tool_input.get("prompt"), kind, label,
                                    reference[0] if reference is not None else found.get("path"))
-        problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices)
+        problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices,
+                                            data.get("session_id"))
         out = deny(problem) if problem else None
     shown = [warn] if warn else []
     if shown or notices:

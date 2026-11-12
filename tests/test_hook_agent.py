@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 from unittest import mock
 import subprocess
 import sys
@@ -344,6 +345,22 @@ class DefinitionReadTests(Case):
         self.assertIn("cannot judge", reason)
         self.assertIn("install record", reason)
 
+    def test_a_plugin_manifest_it_cannot_read_is_a_refusal(self):
+        plugin = self.tmp / "kit"
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / "custom").mkdir()
+        (plugin / "custom" / "worker.md").write_text(definition("worker", "opus", "high"), encoding="utf-8")
+        (self.root / "plugins").mkdir()
+        (self.root / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"kit@market": [{"scope": "user", "installPath": str(plugin)}]}}), encoding="utf-8")
+        manifest = plugin / ".claude-plugin" / "plugin.json"
+        manifest.write_text(json.dumps({"name": "kit", "agents": ["custom/worker.md"]}), encoding="utf-8")
+        self.assertIn("model opus", self.denied(self.call("kit:worker", model="haiku", effort="low")))
+        manifest.write_text("{bad json", encoding="utf-8")
+        reason = self.denied(self.call("kit:worker", model="haiku", effort="low"))
+        self.assertIn("cannot judge", reason)
+        self.assertIn("plugin.json", reason)
+
 
 class CaseTests(Case):
     def test_a_type_in_another_case_or_with_spaces_is_still_checked(self):
@@ -603,6 +620,15 @@ class DispatchCheckTests(Case):
         self.project("## dispatch-check\ncommand: true\n")
         self.denied(self.with_order(self.bad))
 
+    def test_the_fork_and_statusline_exemption_covers_model_and_effort_only(self):
+        """A fork or statusline-setup call needs no model or effort, but its order is checked like any other."""
+        self.project("## dispatch-check\n" + self.command())
+        for kind, prompt in (("fork", FORK_PROMPT + "\n"), ("statusline-setup", ""), ("Fork", FORK_PROMPT + "\n")):
+            with self.subTest(kind=kind):
+                bad = self.call(kind, prompt=prompt + f"Order file: {self.bad}\n")
+                self.assertIn("exited 1", self.denied(bad))
+                self.assertIsNone(self.passed(self.call(kind, prompt=prompt + f"Order file: {self.good}\n")))
+
     def test_a_project_file_under_the_older_name_is_not_read(self):
         self.project("## dispatch-check\n" + self.command(), name="handoff-rules.local.md")
         self.assertIsNone(self.passed(self.with_order(self.bad)))
@@ -689,16 +715,90 @@ class ReviewRoundTests(Case):
         for needle in ("plan-review", "round 2", "1 review round", "exempt"):
             self.assertIn(needle, reason)
 
+    def test_a_round_past_the_cap_spells_out_the_dialog_and_the_record_command(self):  # dogfood 2 M-C
+        self.record(review_verdict(1))
+        reason = self.denied(self.review())
+        for needle in ("Run round 2 once", "exempt-record", "--key plan-review", "--round 2",
+                       "--require-key-in-question", "question dialog", "not a skill to call",
+                       f"exempt-record {shlex.quote(str(self.proj))} "):
+            self.assertIn(needle, reason)
+
+    def test_the_record_command_quotes_a_toplevel_with_a_space_and_a_quote(self):  # G-1 review L (C8)
+        self.proj = self.tmp / "a dir" / "it's repo"
+        self.proj.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.verdict = self.proj / "work" / "plan-review-verdict.md"
+        self.verdict.parent.mkdir()
+        self.record(review_verdict(1))
+        reason = self.denied(self.review())
+        command = reason.split("only on that answer run `", 1)[1].split("`", 1)[0]
+        words = shlex.split(command)
+        self.assertEqual(str(self.proj), words[words.index("exempt-record") + 1])
+
     def test_the_user_layer_raises_the_cap_and_the_project_layer_only_lowers_it(self):
         self.user("## review-rounds\nrounds: 2\n")
         self.record(review_verdict(1))
-        self.assertIsNone(self.passed(self.review()))
+        self.assertIsNone(self.passed(self.review()))  # round 2 runs, reserved
         self.project("## review-rounds\nrounds: 1\n")
-        self.denied(self.review())
+        self.assertIn("1 review round", self.denied(self.review()))
         self.project("## review-rounds\nrounds: 5\n")
-        self.assertIsNone(self.passed(self.review()))
+        self.assertIn("running", self.denied(self.review()))  # within the cap of 2: round 2 is still running
         self.record(review_verdict(1, "second"))
-        self.denied(self.review())
+        self.assertIn("2 review rounds", self.denied(self.review()))
+
+    def test_the_same_bytes_recorded_under_another_key_do_not_count_for_this_one(self):
+        self.record(review_verdict(1))
+        other = self.verdict.with_name("code-review-verdict.md")
+        other.write_bytes(self.verdict.read_bytes())
+        self.assertIn("not recorded", self.denied(self.review(other)))
+
+    def test_a_running_round_is_not_called_again_until_its_verdict_is_written(self):
+        self.user("## review-rounds\nrounds: 3\n")
+        self.assertIsNone(self.passed(self.review()))
+        reason = self.denied(self.review())
+        for needle in ("plan-review", "round 1", "running"):
+            self.assertIn(needle, reason)
+        other = self.verdict.with_name("code-review-verdict.md")
+        self.assertIsNone(self.passed(self.review(other)))  # another key runs alongside
+        self.verdict.write_text(review_verdict(1), encoding="utf-8")  # the reviewer wrote: the reservation lapses
+        self.assertIn("not recorded", self.denied(self.review()))
+        self.record()
+        self.assertIsNone(self.passed(self.review()))  # round 2, reserved now
+        self.assertIn("round 2", self.denied(self.review()))
+
+    def test_a_call_the_order_check_refuses_reserves_no_round(self):
+        order = self.tmp / "order.md"
+        order.write_text("order\n", encoding="utf-8")
+        self.project("## dispatch-check\ncommand: false\n")
+        self.assertIn("exited 1", self.denied(self.review(extra=f"Order file: {order}\n")))
+        self.project("## dispatch-check\n")
+        self.assertIsNone(self.passed(self.review(extra=f"Order file: {order}\n")))
+        self.assertIn("running", self.denied(self.review()))
+
+    def test_a_reservation_lapses_after_its_time(self):
+        self.assertIsNone(self.passed(self.review()))
+        running = self.proj / ".improve" / "state" / "review-running.tsv"
+        lines = running.read_text(encoding="utf-8").splitlines()
+        cells = lines[1].split("\t")
+        self.assertEqual(["plan-review", "1", str(self.verdict), "-"], cells[:4])
+        cells[5] = str(int(cells[5]) - load_hook().load_sibling("review_rounds").RESERVE_SECONDS - 1)
+        running.write_text("\n".join([lines[0], "\t".join(cells)]) + "\n", encoding="utf-8")
+        self.assertIsNone(self.passed(self.review()))
+
+    def test_a_link_in_the_state_folder_is_a_refusal(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.proj / ".improve").mkdir()
+        os.symlink(outside, self.proj / ".improve" / "state")
+        self.assertIn("link", self.denied(self.review()))
+        self.assertEqual([], list(outside.iterdir()))
+
+    def test_a_fork_or_statusline_review_round_is_counted_too(self):
+        self.verdict.write_text(review_verdict(1), encoding="utf-8")
+        for kind, prompt in (("fork", FORK_PROMPT + "\n"), ("statusline-setup", "")):
+            with self.subTest(kind=kind):
+                call = self.call(kind, prompt=prompt + f"Verdict file: {self.verdict}\n")
+                self.assertIn("not recorded", self.denied(call))
 
     def test_a_relative_verdict_path_is_read_from_the_call_folder(self):
         self.verdict.write_text(review_verdict(0), encoding="utf-8")
@@ -707,6 +807,7 @@ class ReviewRoundTests(Case):
     def test_two_verdict_lines_or_a_name_that_is_no_key_are_denied(self):
         self.assertIn("2 `Verdict file:` lines", self.denied(self.review(extra=f"Verdict file: {self.verdict}\n")))
         self.assertIn("key", self.denied(self.review(self.proj / "work" / "plan review.md")))
+        self.assertIn("tab", self.denied(self.review(self.proj / "work\tx" / "plan-review-verdict.md")))
 
     def test_outside_git_rounds_are_not_counted_and_the_call_passes_with_a_notice(self):
         plain = self.tmp / "plain"

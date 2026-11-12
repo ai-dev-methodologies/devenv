@@ -24,7 +24,8 @@ Exit codes: the engine script's own (paths 0 to 3; exempt-record and exempt-chec
 3 and 5; lanes 0 to 3, 5 to 7; review 0, 2, 3 and 5), or
   2  a command outside the list, or no command
   4  the engine was not found: no install record, an install record that cannot be read, no devenv entry,
-     more than one devenv entry, or no engine script at the entry's installPath. One stderr line says which.
+     more than one devenv entry, no engine script at the entry's installPath, or a path that cannot be checked
+     (an OS error such as a name too long or a folder it may not read). One stderr line says which.
 Only HOME decides where it looks; there is no test argument and no environment variable for it.
 
 Calling it from a hook: a PreToolUse hook blocks a tool call only on exit 2, so a gate must turn every exit but
@@ -98,7 +99,7 @@ def run(args) -> int:
         target = install_path() / "scripts" / script
         if not target.is_file():
             raise NotFound(f"engine script missing: {target}")
-    except NotFound as exc:
+    except (NotFound, OSError) as exc:
         print(f"devenv_engine: engine not found: {exc}", file=sys.stderr)
         return EXIT_NO_ENGINE
     return subprocess.run([sys.executable, str(target), *lead, *args[1:]]).returncode

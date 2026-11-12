@@ -9,7 +9,9 @@ session folder.
         input). A name already open is refused unless its lane was handled. A name with →, -> or => is refused:
         one row is one dispatch.
   defer <name> (the same arguments)   new blockers for a waiting row of this session, judged the same way
-  done <lane>      a returned lane's result was handled
+  done <lane>      a returned lane's result was handled; it also closes a pending lane or a stale one
+  pending <lane> --note <why>   a returned lane that will be woken again: running for blockers, not a return to
+                   handle, until it returns again; run again on a pending lane gone stale, it renews it
   drop <name> --note <why>   the row leaves the table; the next stop shows the note
   baseline         every return so far counts as handled
   table            the remaining-work table: `| # | lane | state | blocker | evidence | verdict | started | eta |
@@ -57,7 +59,8 @@ Blockers (a row may carry several; it is blocked while one of them holds):
             what is under it; the project toplevel and the folders above it are no path), less shared-files.
   user      evidence: the question. At least MIN_TEXT characters once normalized (whitespace folded, 「」 and ** and
             leading list numbers dropped). A user input after the row's last add or defer ends it. At a stop it also
-            needs the question in this turn's main assistant text, the last message, or an AskUserQuestion input.
+            needs the question in this turn's main assistant text or the last message outside a table (a table line
+            inside a code fence too), or in an AskUserQuestion input.
   busy      evidence: a log file that changed within busy-minutes.
   capacity  no evidence needed. Holds while the running background lanes reach max-running: at a stop, the stop input's
             background_tasks entries with status running; in the commands (no stop input), the session folder's
@@ -282,8 +285,9 @@ def record_start(root, session_id: str, agent_id: str, now: float | None = None)
 
 
 def read_markers(root, sid: str, errors=None) -> dict:
-    """{agent id: first start time} from this session's marker file. A missing file is no marker; another read error
-    goes to `errors` (a list) so the caller can say so instead of treating it as no marker."""
+    """{agent id: first start time} from this session's marker file. A missing file is no marker; another read error,
+    and a line that does not parse as {"agent_id": text, "ts": number}, go to `errors` (a list) so the caller can say
+    so instead of treating it as no marker."""
     out = {}
     try:
         lines = marker_file(root, sid).read_text(encoding="utf-8", errors="replace").splitlines()
@@ -293,13 +297,19 @@ def read_markers(root, sid: str, errors=None) -> dict:
         if errors is not None:
             errors.append(f"{type(exc).__name__}: {exc}")
         return out
-    for line in lines:
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
         try:
             rec = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(rec, dict) and isinstance(rec.get("agent_id"), str) and isinstance(rec.get("ts"), (int, float)):
-            out.setdefault(rec["agent_id"], float(rec["ts"]))
+            rec = None
+        ts = rec.get("ts") if isinstance(rec, dict) else None
+        if isinstance(rec, dict) and isinstance(rec.get("agent_id"), str) and isinstance(ts, (int, float)) \
+                and not isinstance(ts, bool):
+            out.setdefault(rec["agent_id"], float(ts))
+        elif errors is not None:
+            errors.append(f"line {n} does not parse")
     return out
 
 
@@ -389,10 +399,51 @@ def is_user_input(rec: dict) -> bool:
     return bool(text) and not text.startswith(NOT_TYPED)
 
 
+def queued_command(rec: dict) -> dict | None:
+    """The attachment of a queued message record (a message delivered to the main thread while it works), else None."""
+    att = rec.get("attachment")
+    if rec.get("type") != "attachment" or rec.get("isSidechain") is True or not isinstance(att, dict) \
+            or att.get("type") != "queued_command":
+        return None
+    return att
+
+
+def is_user_answer(rec: dict) -> bool:
+    """The user answered: a typed input (is_user_input), an answer in a question dialog (a tool result whose
+    toolUseResult carries `answers`), or a queued message the user typed (origin `human`)."""
+    if is_user_input(rec):
+        return True
+    att = queued_command(rec)
+    if att is not None:
+        origin = att.get("origin")
+        text = text_of(att.get("prompt")).lstrip()
+        return isinstance(origin, dict) and origin.get("kind") == "human" and bool(text) and \
+            not text.startswith(NOT_TYPED)
+    if rec.get("type") != "user" or rec.get("isSidechain") is True or rec.get("isMeta") is True:
+        return False
+    result = rec.get("toolUseResult")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    return isinstance(answers, dict) and any(
+        (isinstance(v, str) and v.strip()) or (isinstance(v, list) and any(isinstance(x, str) for x in v))
+        for v in answers.values())
+
+
+def is_lane_feedback(rec: dict) -> bool:
+    """A stop hook's feedback record that carries a lane check block (it continues the turn it blocked)."""
+    if rec.get("type") != "user" or rec.get("isSidechain") is True:
+        return False
+    text = text_of(content_of(rec)).lstrip()
+    return text.startswith("Stop hook feedback:") and "[devenv] lane check:" in text
+
+
 def is_turn_start(rec: dict) -> bool:
-    """A record that opens a main-thread turn: a user input, a task notification, a scheduled or peer prompt, a
-    teammate message (a `turnOrigin` field marks them on current versions). A stop hook's feedback continues the
-    turn it blocked."""
+    """A record that opens a main-thread turn: a user input, a task notification (a user record, or a queued message
+    attachment), a scheduled or peer prompt, a teammate message (a `turnOrigin` field marks them on current
+    versions). A stop hook's feedback continues the turn it blocked; a question dialog's answer is part of its turn."""
+    att = queued_command(rec)
+    if att is not None:
+        origin = att.get("origin")
+        return isinstance(origin, dict) and origin.get("kind") in ("task-notification", "peer")
     if rec.get("type") != "user" or rec.get("isSidechain") is True:
         return False
     text = text_of(content_of(rec)).lstrip()
@@ -424,8 +475,10 @@ def normalize(text: str) -> str:
 
 
 def turn_facts(transcript, last_message, since=None) -> dict:
-    """{"inputs": [user input times], "key": the turn start record's id or None, "texts": [raw main assistant texts
-    of this turn, the last message last], "text": those texts normalized with the AskUserQuestion inputs}. This
+    """{"inputs": [the times the user answered (is_user_answer)], "key": the turn start record's id or None, "texts": [raw main assistant texts
+    of this turn, the last message last], "text": those texts normalized with the AskUserQuestion inputs, "prose": the
+    same less every table line, inside code fences or not (table_flags with fences=False), "recent": the texts after
+    the turn's last lane block (is_lane_feedback), all of them when it had none}. This
     turn is everything after the last turn start record (is_turn_start). The transcript is read from its end, a
     larger window each time, until the window holds a turn start and reaches back to `since` (the oldest time the
     caller needs user inputs from), or the whole file is read."""
@@ -439,7 +492,7 @@ def turn_facts(transcript, last_message, since=None) -> dict:
         size *= 4
     inputs, last = [], -1
     for i, rec in enumerate(recs):
-        if is_user_input(rec):
+        if is_user_answer(rec):
             ts = parse_ts(rec.get("timestamp"))
             if ts is not None:
                 inputs.append(ts)
@@ -450,18 +503,26 @@ def turn_facts(transcript, last_message, since=None) -> dict:
         start = recs[last]
         key = start.get("uuid") if isinstance(start.get("uuid"), str) and start["uuid"] else \
             f"{start.get('timestamp')}:{hashlib.sha1(text_of(content_of(start)).encode('utf-8')).hexdigest()[:12]}"
-    texts, asked = [], []
+    texts, asked, recent = [], [], []
     for rec in recs[last + 1:]:
+        if is_lane_feedback(rec):  # the turn goes on after a lane block; the tables after it are judged
+            recent = []
+            continue
         if rec.get("type") != "assistant" or rec.get("isSidechain") is True:
             continue
         content = content_of(rec)
         texts.append(text_of(content))
+        recent.append(texts[-1])
         for block in content if isinstance(content, list) else ():
             if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "AskUserQuestion":
                 asked += strings_in(block.get("input"))
     if isinstance(last_message, str):
         texts.append(last_message)
-    return {"inputs": inputs, "key": key, "texts": texts, "text": normalize("\n".join(texts + asked))}
+        recent.append(last_message)
+    prose = ["\n".join(ln for ln, table in zip(t.splitlines(), table_flags(t.splitlines(), fences=False)) if not table)
+             for t in texts]
+    return {"inputs": inputs, "key": key, "texts": texts, "text": normalize("\n".join(texts + asked)),
+            "prose": normalize("\n".join(prose + asked)), "recent": recent}
 
 
 # --- lanes -----------------------------------------------------------------------------------------------
@@ -616,6 +677,11 @@ class Context:
                                 f"(line {', '.join(map(str, self.damaged[:5]))})")
         if marker_errors:
             self.notices.append(f"lane check could not judge: start markers unreadable ({marker_errors[0]})")
+        for lane in self.lanes:  # a stale lane closed with `done` (it never returned) is a handled return
+            closed = self.folded["done"].get(lane["agent_id"])
+            if lane["state"] == STALE and lane["returned_at"] is None and closed is not None \
+                    and closed >= (mtime(lane["transcript"]) or 0.0):
+                lane["state"], lane["returned_at"], lane["reason"] = RETURNED, closed, ""
         for lane in self.lanes:  # a return marked pending (`lanes pending`) waits to be woken: running for blockers
             at = self.folded["pending"].get(lane["agent_id"])
             if lane["state"] == RETURNED and at is not None and lane["returned_at"] is not None \
@@ -623,6 +689,13 @@ class Context:
                 still = self.now - max(at, mtime(lane["transcript"]) or 0.0) if lane["transcript"] else 0.0
                 lane["state"] = STALE if still > settings["stale-minutes"] * 60 else PENDING
                 lane["reason"] = "pending, not woken again" if lane["state"] == STALE else ""
+                lane["pending"] = True  # `done` closes it
+                if lane["state"] == STALE:
+                    cmd = lanes_command(self.home)
+                    self.notices.append(f"lane check: pending lane {lane_label(lane)} ({lane['agent_id']}) not woken "
+                                        f"again for {int(still // 60)} min; `{cmd} done {lane['agent_id']}` closes it "
+                                        f"when it is finished, `{cmd} pending {lane['agent_id']} --note \"<why>\"` "
+                                        f"renews it while it will still be woken")
         self.bound, self.waiting = {}, {}
         for name, row in self.rows.items():
             lane = find_lane(self.lanes, name, after=row["created"])  # dispatched after the row, never before
@@ -783,8 +856,7 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
             return INVALID, f"declared: expired at {clock(until)} ({s['declared-minutes']} min)", None
         return OK, "", until
     if kind == "busy":
-        claude = os.path.realpath(str(ctx.home / ".claude"))
-        if ev and inside(claude, os.path.realpath(ev)):
+        if ev and inside(canon(str(ctx.home / ".claude")), canon(ev)):  # one form per file, as for every path
             return INVALID, f"busy: files under ~/.claude are session records, not a runner log ({ev})", None
         changed = mtime(ev) if ev else None
         if changed is None or not Path(ev).is_file():
@@ -803,10 +875,10 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
             return INVALID, f"user: the question is shorter than {MIN_TEXT} characters", None
         if any(t > row["last"] for t in ctx.turn["inputs"]):
             return INVALID, "user: the user answered after it; defer it again with the next question", None
-        if ctx.at_stop and normalize(ev) not in ctx.turn["text"]:
+        if ctx.at_stop and normalize(ev) not in ctx.turn["prose"]:  # a table cell (the ledger's own) is no question
             quoted = ev if len(ev) <= 200 else ev[:199] + "…"
-            return INVALID, (f"user: the question is not in this turn's report or AskUserQuestion; ask it again "
-                             f"word for word: 「{quoted}」"), None
+            return INVALID, (f"user: the question is not in this turn's report outside a table, or in AskUserQuestion; "
+                             f"ask it again word for word: 「{quoted}」"), None
         return OK, "", None
     # lane, files
     if ev == row["name"]:
@@ -902,20 +974,77 @@ def evaluate(ctx) -> dict:
 
 
 # --- the table's end line ----------------------------------------------------------------------------------
-GAP = r"[\W_]*(?:\w{1,4}[\W_]+)?"  # separators, and at most one short word, between two words of an end line
+GAP = r"[\W_]*(?:\w{1,4}[\W_]+)?"  # separators, and at most one short word, between two words of an end line; LoosePattern scans this form
 
 
 NUMBER = r"(?:~?\s*\d+\+?|\?)"  # `30`, `~30`, `30+` (at least: some rows have no eta), `?` (no row has one)
 TIME = r"(?:\d{1,2}:\d{2}\+?|\?)"
 
 
+LOOSE_MAX_CHARS = 300  # a longer line is never a loose end line (its exact and hand forms still count)
+WORD_CHAR = re.compile(r"\w")
+
+
 def footer_pattern(template: str):
     """A template as a loose pattern: its words in order, each allowed a suffix (min, mins), with any separators and
-    at most one short word between them, `{N}` as a number (`~30` too), `{HH:MM}` as a time, case ignored. So an end
-    line written by hand with small changes is still an end line."""
-    parts = re.findall(r"\{N\}|\{HH:MM\}|\w+", template)
-    rx = [r"~?\s*\d+" if p == "{N}" else r"\d{1,2}:\d{2}" if p == "{HH:MM}" else re.escape(p) + r"\w*" for p in parts]
-    return re.compile(GAP.join(rx), re.IGNORECASE)
+    at most one short word between them (GAP), `{N}` as a number (`~30` too), `{HH:MM}` as a time, case ignored. So an
+    end line written by hand with small changes is still an end line. Returns an object with `search(line)`: a
+    scan that keeps the set of positions each part can end at, so a template of many words never makes a line slow
+    to judge (a regular expression of this shape backtracks without bound); lines over LOOSE_MAX_CHARS do not match."""
+    return LoosePattern(re.findall(r"\{N\}|\{HH:MM\}|\w+", template))
+
+
+class LoosePattern:
+    def __init__(self, parts):
+        self.parts = [p if p in ("{N}", "{HH:MM}") else p.lower() for p in parts]
+
+    def search(self, line: str) -> bool:
+        if not self.parts or len(line) > LOOSE_MAX_CHARS:
+            return False
+        low = "".join(c.lower() if len(c.lower()) == 1 else c for c in line)
+        word = [WORD_CHAR.match(c) is not None for c in line]
+        n = len(line)
+
+        def run(pos, test):  # the end of the run of characters from pos that pass test
+            while pos < n and test(pos):
+                pos += 1
+            return pos
+
+        def ends_of(part, pos):
+            if part == "{N}":
+                at = pos + 1 if pos < n and line[pos] == "~" else pos
+                at = run(at, lambda i: line[i].isspace())
+                return range(at + 1, run(at, lambda i: line[i].isdecimal()) + 1)
+            if part == "{HH:MM}":
+                found = []
+                for k in (1, 2):
+                    if run(pos, lambda i: line[i].isdecimal()) >= pos + k and low[pos + k:pos + k + 1] == ":" \
+                            and run(pos + k + 1, lambda i: line[i].isdecimal()) >= pos + k + 3:
+                        found.append(pos + k + 3)
+                return found
+            if not low.startswith(part, pos):
+                return ()
+            return range(pos + len(part), run(pos + len(part), lambda i: word[i]) + 1)
+
+        def gap_ends(pos):  # [\W_]*(?:\w{1,4}[\W_]+)?
+            sep = run(pos, lambda i: not word[i] or line[i] == "_")
+            found = set(range(pos, sep + 1))
+            for e in range(pos, sep + 1):
+                for k in range(1, 5):
+                    if e + k > n or not all(word[e:e + k]):
+                        break
+                    after = run(e + k, lambda i: not word[i] or line[i] == "_")
+                    found.update(range(e + k + 1, after + 1))
+            return found
+
+        here = set(range(n + 1))
+        for i, part in enumerate(self.parts):
+            if i:
+                here = {e for pos in here for e in gap_ends(pos)}
+            here = {e for pos in here for e in ends_of(part, pos)}
+            if not here:
+                return False
+        return True
 
 
 def exact_pattern(template: str):
@@ -932,13 +1061,18 @@ def end_lines(text, templates, hand=()) -> tuple[list[str], list[int]]:
         return [], []
     loose = [footer_pattern(t) for t in templates]
     exact = [exact_pattern(t) for t in templates]
-    lines, found, fenced = text.splitlines(), [], False
+    lines, found = text.splitlines(), []
+    fences = sibling("rules_layer").fence_flags([unquote(ln) for ln in lines])
+    tables = None
     for i, line in enumerate(lines):
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and (any(p.search(line) for p in exact) or any(h in line for h in hand)
-                             or (any(p.search(line) for p in loose) and table_above(lines, i))):
+        if fences[i]:
+            continue
+        if any(p.search(line) for p in exact) or any(h in line for h in hand):
             found.append(i)
+        elif any(p.search(line) for p in loose):
+            tables = table_flags(lines) if tables is None else tables
+            if table_start(lines, i, tables) is not None:
+                found.append(i)
     return lines, found
 
 
@@ -947,16 +1081,55 @@ def footer_lines(text, templates, hand=()) -> list[str]:
     return [lines[i] for i in found]
 
 
-SEPARATOR = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+")
+DELIMITER_CELL = re.compile(r"\s*:?-+:?\s*")
+TABLE_NOTICES = ("lane check could not judge", "lane check: ", "other sessions:")  # the table's own notice lines
 
 
-def table_start(lines, i):
-    """Index of the last table line above line `i`, or None. Blank lines and the table's own notice lines may sit
-    between; any other line means no table."""
+def table_cells(line: str) -> list[str]:
+    """The cells of a pipe table line, its leading and trailing pipe optional."""
+    text = line.strip()
+    text = text[1:] if text.startswith("|") else text
+    text = text[:-1] if text.endswith("|") and not text.endswith("\\|") else text
+    return text.split("|")
+
+
+def is_delimiter(line: str) -> bool:
+    """A pipe table's delimiter row (`|---|:-:|`, `--- | ---`): it holds a pipe and each cell is dashes with optional
+    colons."""
+    return "|" in line and all(DELIMITER_CELL.fullmatch(c) for c in table_cells(line))
+
+
+def table_flags(lines, fences=True) -> list[bool]:
+    """flags[i] is True for a table line outside code fences (rules_layer.fence_flags): a line that starts with `|`,
+    or a line of a pipe table whose outer pipes are left out (a header line holding `|` right above a delimiter row
+    of as many cells, the delimiter row, and the lines under it that hold `|`). With fences=False a table inside a
+    code fence counts too."""
+    lines = [unquote(ln) for ln in lines]  # a quoted table, and a quoted code fence, read as the plain ones
+    fences = sibling("rules_layer").fence_flags(lines) if fences else [False] * len(lines)
+    flags = [not f and ln.lstrip().startswith("|") for ln, f in zip(lines, fences)]
+    i = 0
+    while i + 1 < len(lines):
+        if not fences[i] and not fences[i + 1] and "|" in lines[i] and is_delimiter(lines[i + 1]) \
+                and len(table_cells(lines[i])) == len(table_cells(lines[i + 1])):
+            flags[i] = flags[i + 1] = True
+            j = i + 2
+            while j < len(lines) and not fences[j] and lines[j].strip() and "|" in lines[j]:
+                flags[j] = True
+                j += 1
+            i = j
+        else:
+            i += 1
+    return flags
+
+
+def table_start(lines, i, tables=None):
+    """Index of the last table line (table_flags) above line `i`, or None. Blank lines and the table's own notice
+    lines (TABLE_NOTICES) may sit between; any other line means no table."""
+    tables = table_flags(lines) if tables is None else tables
     j = i - 1
-    while j >= 0 and not lines[j].lstrip().startswith("|"):
-        text = lines[j].strip()
-        if text and not text.startswith(("lane check could not judge", "other sessions:")):
+    while j >= 0 and not tables[j]:
+        text = unquote(lines[j]).strip()
+        if text and not text.startswith(TABLE_NOTICES):
             return None
         j -= 1
     return j if j >= 0 else None
@@ -969,39 +1142,71 @@ def table_above(lines, i) -> bool:
 def rows_above(lines, i) -> int:
     """Rows of the table right above line `i` (header and separator not counted). Blank lines and the table's own
     notice lines may sit between; any other line means no table."""
-    j = table_start(lines, i)
+    tables = table_flags(lines)
+    j = table_start(lines, i, tables)
     if j is None:
         return 0
     k = j
-    while k >= 0 and lines[k].lstrip().startswith("|"):
+    while k >= 0 and tables[k]:
         k -= 1
-    block = [ln.strip() for ln in lines[k + 1:j + 1]]
-    has_header = len(block) >= 2 and SEPARATOR.fullmatch(block[1]) is not None
+    block = [unquote(ln).strip() for ln in lines[k + 1:j + 1]]
+    has_header = len(block) >= 2 and is_delimiter(block[1])
     return len(block) - 2 if has_header else len(block)
 
 
-def header_cells(line: str) -> list[str]:
-    """The cells of a table line, stripped of space, `**` and backticks, lower case."""
-    return [c.strip().replace("**", "").strip("`").strip().lower() for c in line.strip().strip("|").split("|")]
+# Column names of a remaining-work table (ledger_headers), compared with a whole header cell or one of its
+# parenthesized pieces; the user layer's `label-state` and `label-blocker` add one name each.
+KO_STATE_WORDS = ("상태",)  # Korean input literal: state
+KO_BLOCKER_WORDS = ("대기 근거", "대기 사유", "대기 이유", "차단 사유", "막는 것", "막힌 이유", "블로커")  # Korean input literals: wait evidence, wait reason (two words), block reason, what blocks, why blocked, blocker
+STATE_WORDS = frozenset(("state", "status") + KO_STATE_WORDS)
+BLOCKER_WORDS = frozenset(("blocker", "blockers", "blocked", "blocked by", "blocked on", "blocking", "waiting on",
+                           "waiting for") + KO_BLOCKER_WORDS)
+PIECES = re.compile(r"[()（）\[\]/]")
+QUOTE_LEAD = re.compile(r"^\s*(?:>\s?)+")
+
+
+def unquote(line: str) -> str:
+    """A line without its blockquote marks (`> `): a table pasted as a quote is still a table."""
+    return QUOTE_LEAD.sub("", line)
+
+
+def name_key(name: str) -> str:
+    """A column name as compared: no space or zero-width character at all, no `*`, `_` or backtick, no `:` at the
+    end, lower case."""
+    return re.sub(r"[\s*_`\u200b\u200c\u200d\ufeff]", "", name).rstrip(":").lower()
+
+
+def cell_names(cell: str) -> set[str]:
+    """A header cell and each of its pieces split at `()`, `（）`, `[]` or `/`, as name_key gives them:
+    `Waiting (blocker)` gives `waiting(blocker)`, `waiting` and `blocker`."""
+    return ({name_key(cell)} | {name_key(piece) for piece in PIECES.split(cell)}) - {""}
 
 
 def ledger_headers(text, settings) -> tuple[list[str], list[int]]:
-    """(the lines of `text`, the indexes of table header lines outside code fences that carry both the state column
-    and the blocker column of the ledger table, by their engine names or their `label-` names): the header of a
-    remaining-work table. A table without both columns is another kind of table."""
+    """(the lines of `text`, the indexes of the remaining-work table headers outside code fences): a table line right
+    above a delimiter row of as many cells, where one cell names the state column and another cell names the blocker
+    column. A cell names a column when the whole cell or one of its parenthesized pieces (cell_names) is one of
+    STATE_WORDS or BLOCKER_WORDS, or the `label-state` or `label-blocker` value (compared by name_key). The first
+    line of a table also counts as a header without a delimiter row under it. Other data rows are never headers, and
+    a word inside a longer cell (`exit status`) names nothing: any other table is another kind of table."""
     if not isinstance(text, str) or not text:
         return [], []
     labels = settings.get("labels", {})
-    states = {"state", labels.get("state", "state").lower()}
-    blockers = {"blocker", labels.get("blocker", "blocker").lower()}
-    lines, found, fenced = text.splitlines(), [], False
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and line.lstrip().startswith("|"):
-            cells = set(header_cells(line))
-            if cells & states and cells & blockers:
-                found.append(i)
+    states = {name_key(w) for w in STATE_WORDS | {str(labels.get("state", "state"))}}
+    blockers = {name_key(w) for w in BLOCKER_WORDS | {str(labels.get("blocker", "blocker"))}}
+    lines, found = text.splitlines(), []
+    tables = table_flags(lines)
+    plain = [unquote(ln) for ln in lines]
+    for i, line in enumerate(plain):
+        first = tables[i] and (i == 0 or not tables[i - 1])
+        above = tables[i] and i + 1 < len(plain) and tables[i + 1] and is_delimiter(plain[i + 1])
+        if not (first or above) or is_delimiter(line):
+            continue
+        names = [cell_names(c) for c in table_cells(line)]
+        state_at = {k for k, n in enumerate(names) if n & states}
+        blocker_at = {k for k, n in enumerate(names) if n & blockers}
+        if any(a != b for a in state_at for b in blocker_at):
+            found.append(i)
     return lines, found
 
 
@@ -1012,13 +1217,15 @@ def hand_table_problem(text, settings, command="devenv_engine.py lanes") -> str 
     if not headers:
         return None
     k = headers[-1]
-    while k + 1 < len(lines) and lines[k + 1].lstrip().startswith("|"):
+    tables = table_flags(lines)
+    while k + 1 < len(lines) and tables[k + 1]:
         k += 1
     _, ends = end_lines(text, settings["footers"], settings.get("hand-footers", ()))
     if any(e > k and table_start(lines, e) == k for e in ends):
         return None
     return (f"a remaining-work table (state and blocker columns) without the ledger's end line: paste the "
-            f"`{command} table` output instead of a hand-written table")
+            f"`{command} table` output instead of a hand-written table; if it is not a remaining-work table, rename "
+            f"its state or blocker column, or put it in a code block")
 
 
 def footer_problem(text, current: str, templates, hand=(), command="devenv_engine.py lanes",
@@ -1053,8 +1260,10 @@ def footer_problem(text, current: str, templates, hand=(), command="devenv_engin
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
     """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None, "notices":
     [lines], "hash", "unresolved": [row and lane names, `table end line`], "turn": this turn's start record id or
-    None}. The table end line judged is the latest one in this turn's main text (the last message included), so a
-    table pasted after a blocked one clears it. Inactive (nothing read beyond the signals, nothing written) for a
+    None}. The table end line and the remaining-work table judged are the latest ones in this turn's main text (the
+    last message included) written after the turn's last lane block, or anywhere in the turn when it had none, so a
+    table pasted after a blocked one, another column name, a code block or a report without the table clears it;
+    both table problems are named when both hold. Inactive (nothing read beyond the signals, nothing written) for a
     subagent stop, `off`, a repository the user layer's `## project-off` lists with `lane-check`, or when none of
     these holds: a SubagentStart marker of this session, a meta of a main-thread lane, a ledger event of this
     session, a table end line in the last message. `since` (the previous stop's time) picks the drops to show.
@@ -1107,16 +1316,19 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     cmd = lanes_command(home)
     block = [f"waiting row {name}: {why}" for name, why in found["invalid"]]
     block += [f"returned lane {lane_label(l)} ({l['agent_id']}): not handled (`{cmd} done {l['agent_id']}` after "
-              f"handling it)" for l in found["unhandled"]]
+              f"handling it; `{cmd} pending {l['agent_id']} --note \"<why>\"` when the lane will be woken again)"
+              for l in found["unhandled"]]
     unresolved = [name for name, _ in found["invalid"]] + [lane_label(l) for l in found["unhandled"]]
     hand = settings.get("hand-footers", ())
-    with_ends = [text for text in ctx.turn["texts"] if end_lines(text, settings["footers"], hand)[1]]
+    since_block = ctx.turn["recent"]  # a block's way out (another table, no table) is judged after that block
+    with_ends = [text for text in since_block if end_lines(text, settings["footers"], hand)[1]]
     marks = {w: sorted({w, settings.get("labels", {}).get(w, w)}) for w in ("rows", "ledger")}
-    problem = footer_problem(with_ends[-1], current, settings["footers"], hand, cmd, marks) if with_ends else None
-    with_tables = [text for text in ctx.turn["texts"] if ledger_headers(text, settings)[1]]
-    problem = problem or (hand_table_problem(with_tables[-1], settings, cmd) if with_tables else None)
-    if problem:
-        block.append(problem)
+    problems = [footer_problem(with_ends[-1], current, settings["footers"], hand, cmd, marks) if with_ends else None]
+    with_tables = [text for text in since_block if ledger_headers(text, settings)[1]]
+    problems.append(hand_table_problem(with_tables[-1], settings, cmd) if with_tables else None)
+    problems = [p for p in problems if p]  # both, so a hand table is named even when an end line is wrong too
+    if problems:
+        block += problems
         unresolved.append("table end line")
     notices = found["notices"]
     if since is not None:
@@ -1168,7 +1380,7 @@ def render_table(ctx) -> str:
         started = clock(lane["started"]) if lane["started"] else "-"
         done_by = "-"
         if lane["state"] == RETURNED:
-            verdict = f"{labels.get('not-done', 'NOT DONE')}: lanes done {lane['agent_id']}"
+            verdict = f"{labels.get('not-done', 'NOT DONE')}: lanes done {lane['agent_id']} or pending"
         else:
             verdict = f"{labels.get('stale', 'stale')}: {lane['reason']}" if lane["state"] == STALE else "-"
             if eta is not None and lane["started"]:
@@ -1213,7 +1425,8 @@ def render_table(ctx) -> str:
 # --- commands --------------------------------------------------------------------------------------------
 USAGE = ("usage: lane_ledger.py add|defer <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] "
          "[--files <path>...] [--eta-min N]\n"
-         "       lane_ledger.py done <lane> | drop <name> --note <text> | baseline | table | check\n"
+         "       lane_ledger.py done <lane> | pending <lane> --note <text> | drop <name> --note <text> | baseline | table "
+         "| check | watch [--timeout-min N]\n"
          f"       kinds: {', '.join(KINDS)}")
 EXIT_WRITE, EXIT_USAGE, EXIT_SESSION, EXIT_NOT_FOUND, EXIT_INVALID, EXIT_TIMEOUT = 1, 2, 3, 5, 6, 7
 NAME_CHARS, EVIDENCE_CHARS, NOTE_CHARS = 80, 500, 300
@@ -1377,7 +1590,7 @@ def cmd_done(ctx, target) -> int:
     if lane is None:
         say(f"lanes: no lane named {target!r} in this session", err=True)
         return EXIT_NOT_FOUND
-    if lane["state"] != RETURNED:
+    if lane["state"] not in (RETURNED, STALE) and not lane.get("pending"):  # pending or stale lanes close too
         say(f"lanes: {target} is {lane['state']}, not returned", err=True)
         return EXIT_NOT_FOUND
     if not write(ctx, {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"],
@@ -1394,7 +1607,7 @@ def cmd_pending(ctx, target, note) -> int:
     if lane is None:
         say(f"lanes: no lane named {target!r} in this session", err=True)
         return EXIT_NOT_FOUND
-    if lane["state"] != RETURNED:
+    if lane["state"] != RETURNED and not (lane["state"] == STALE and lane.get("pending")):  # renews a stale pending
         say(f"lanes: {target} is {lane['state']}, not returned", err=True)
         return EXIT_NOT_FOUND
     if not write(ctx, {"op": "pending", "name": lane_label(lane), "agent_id": lane["agent_id"], "note": note,
@@ -1453,7 +1666,8 @@ def cmd_check(ctx) -> int:
     for name, why in found["invalid"]:
         say(f"lanes: waiting row {name}: {why}")
     for lane in found["unhandled"]:
-        say(f"lanes: returned lane {lane_label(lane)}: not handled (lanes done {lane_label(lane)})")
+        say(f"lanes: returned lane {lane_label(lane)}: not handled (lanes done {lane_label(lane)}, or lanes pending "
+            f"{lane_label(lane)} --note \"<why>\" when it will be woken again)")
     for notice in found["notices"]:
         say(f"lanes: {notice}")
     if found["invalid"] or found["unhandled"]:

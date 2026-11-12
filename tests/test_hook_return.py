@@ -208,6 +208,19 @@ class HandbackGateTests(HookCase):
         # another subagent gets its own single denial
         self.assert_denied(*self.run_hook("handback", self.handback_input(body(31), agent_id="a99")))
 
+    def test_a_marker_the_gate_did_not_write_for_this_session_and_agent_does_not_pass(self):  # cross review round 2 ④-2
+        self.lean_on()
+        marker = self.data / "handback" / "a0123456789abcdef"
+        marker.parent.mkdir(parents=True)
+        for planted in ("", "x", json.dumps({"session_id": "another-session", "agent_id": "a0123456789abcdef"}),
+                        json.dumps({"session_id": "fixture-session", "agent_id": "a99"})):
+            with self.subTest(planted=planted):
+                marker.write_text(planted, encoding="utf-8")
+                self.assert_denied(*self.run_hook("handback", self.handback_input(body(31))))
+                self.assertEqual({"session_id": "fixture-session", "agent_id": "a0123456789abcdef"},
+                                 json.loads(marker.read_text(encoding="utf-8")))
+                self.assert_passed(*self.run_hook("handback", self.handback_input(body(31))))
+
     def test_handback_30_lines_pass(self):
         self.lean_on()
         self.assert_passed(*self.run_hook("handback", self.handback_input(body(30))))
@@ -337,6 +350,32 @@ class ReturnWordingTests(HookCase):
         proc, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent"))
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("put the full detail in a file", out["reason"], "an unreadable definition counts as able to write")
+
+
+class SurrogateTests(HookCase):
+    """Cross review round 2 ④-3: a lone surrogate (JSON `\\ud800`) in a return must not end the gate with an
+    exception before the length check; the reply is judged by its lines like any other."""
+
+    def test_a_lone_surrogate_reply_is_judged_at_stop(self):
+        self.lean_on()
+        proc, out = self.run_hook("stop", self.stop_input("\ud800\n" * 31))
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assert_blocked(proc, out)
+
+    def test_a_lone_surrogate_report_is_judged_at_handback(self):
+        self.lean_on()
+        proc, out = self.run_hook("handback", self.handback_input("\ud800\n" * 31))
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assert_denied(proc, out)
+
+    def test_a_short_lone_surrogate_reply_passes_and_counts_its_bytes(self):
+        self.lean_on()
+        self.dev_on()
+        proc, out = self.run_hook("stop", self.stop_input("\ud800\n"))
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assert_passed(proc, out)
+        last = self.records()[-1]
+        self.assertEqual(("return_pass", 4), (last["kind"], last["bytes"]))  # surrogate 3 bytes + newline 1
 
 
 if __name__ == "__main__":

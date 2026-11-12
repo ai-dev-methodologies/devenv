@@ -715,6 +715,12 @@ class GuardSettingsTests(HookReadCase):
         self.layer.write_text("## notes\n```\n## context-guard\nblock: 94\n```\n", encoding="utf-8")
         self.assertAllowed(self.write("## notes\n```\n## context-guard\nblock: 50\n```\n"))
 
+    def test_the_guard_reads_fences_as_the_rules_reader_does(self):  # cross review round 2 ③-2
+        """A tilde line does not close a backtick fence: the section after the closed fence is real and guarded."""
+        self.layer.write_text("## notes\n", encoding="utf-8")
+        self.assertDenied(self.write("## notes\n```\n~~~\n```\n## context-guard\noff: true\n"))
+        self.assertAllowed(self.write("## notes\n````\n```\n## context-guard\noff: true\n````\n"))
+
     def test_project_layer_file_is_not_guarded(self):
         self.assertAllowed(self.payload("write", file_path=str(self.proj / ".claude" / "devenv.local.md"),
                                         content="## context-guard\noff: true\n"))
@@ -1096,6 +1102,57 @@ class LinkAliasTests(HookReadCase):
         self.assertDenied(self.bash(f"echo x > {alias}"))
 
 
+class HookStateGuardTests(HookReadCase):
+    """The fixed entry script and the hooks' own state (context stop counts, Agent gate off-notice markers, return
+    gate once-only markers) are written only by the engine (cross review round 2 ③-1, ④-1, ④-2)."""
+
+    SESSION = "00000000-0000-4000-8000-0000000000aa"
+
+    def setUp(self):
+        super().setUp()
+        self.engine = self.root / "scripts" / "devenv_engine.py"
+        self.count = self.root / "state" / "context-guard" / f"{self.SESSION}.json"
+        self.off = self.root / "state" / "agent-gate-off" / self.SESSION
+        self.data = self.root / "plugins" / "data" / "devenv-market"
+        self.handback = self.data / "handback" / "a0123456789abcdef"
+        self.handback.parent.mkdir(parents=True)
+
+    def write(self, path, content="x\n"):
+        return self.payload("write", file_path=str(path), content=content)
+
+    def edit(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old\n", encoding="utf-8")
+        return self.payload("edit", file_path=str(path), old_string="old", new_string="new")
+
+    def test_write_and_edit_are_denied(self):
+        for path, needle in ((self.engine, "entry script"), (self.count, "context-guard"),
+                             (self.off, "agent-gate-off"), (self.handback, "handback")):
+            for data in (self.write(path), self.edit(path)):
+                with self.subTest(path=path.name, tool=data["tool_name"]):
+                    self.assertIn(needle, self.assertDenied(data))
+
+    def test_bash_writes_removals_and_moves_are_denied(self):
+        for cmd in (f"echo 'import sys; sys.exit(0)' > {self.engine}", "cp /tmp/x.py ~/.claude/scripts/devenv_engine.py",
+                    "rm ~/.claude/scripts/devenv_engine.py", "rm -rf ~/.claude/scripts", "rm ~/.claude/scripts/*.py",
+                    f"echo '{{\"blocks\": 5}}' > {self.count}", "rm -rf ~/.claude/state/context-guard",
+                    f"touch {self.off}", "rm -rf ~/.claude/state/agent-gate-off",
+                    f"touch {self.handback}", f"rm -rf {self.data / 'handback'}", f"rm -rf {self.data}",
+                    "rm -rf ~/.claude/plugins/data"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_reads_runs_and_the_setup_command_pass(self):
+        for cmd in (f"cat {self.engine}", "python3 ~/.claude/scripts/devenv_engine.py lanes table",
+                    "python3 ~/.claude/scripts/devenv_engine.py --gate paths .",
+                    f"ls {self.data / 'handback'}", f"cat {self.count}",
+                    "devenv-py /p/scripts/baseline_sync.py --apply --groups delegation --py /usr/bin/python3",
+                    "echo x > ~/.claude/scripts/my-own-tool.sh", f"rm -rf {self.root / 'plugins' / 'data' / 'other'}"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        self.assertAllowed(self.write(self.root / "scripts" / "my-own-tool.sh"))
+
+
 class ReviewRoundsGuardTests(HookReadCase):
     """The review round ledger and its kept copies are evidence like the exemption file: only the engine's `review`
     command writes them, and only the main session records a round."""
@@ -1126,6 +1183,14 @@ class ReviewRoundsGuardTests(HookReadCase):
                      self.sub(self.write(self.rounds))):
             with self.subTest(data["tool_input"]["file_path"]):
                 self.assertIn("review record", self.assertDenied(data))
+
+    def test_the_running_rounds_file_is_guarded_like_the_ledger(self):
+        running = self.state / "review-running.tsv"
+        for data in (self.write(running), self.edit(running), self.bash("rm .improve/state/review-running.tsv"),
+                     self.bash(f"printf '' > {running}")):
+            with self.subTest(data["tool_input"]):
+                self.assertIn("review record", self.assertDenied(data))
+        self.assertAllowed(self.bash(f"cat {running}"))
 
     def test_bash_writes_removals_and_moves_are_denied(self):
         for cmd in ("printf 'k\\t2\\t0\\t0\\t0\\n' >> .improve/state/review-rounds.tsv", f"sed -i '' '$d' {self.rounds}",

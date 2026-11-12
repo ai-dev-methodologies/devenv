@@ -5,7 +5,10 @@ Every run uses a temporary git project and a temporary home (`--home`, user rule
 home folder.
 """
 import contextlib
+import hashlib
 import importlib.util
+import os
+import shutil
 import io
 import subprocess
 import sys
@@ -125,13 +128,71 @@ class RecordTests(RoundsCase):
         self.assertEqual(OK, self.record(verdict(), "--key", "plan-review", path=odd).returncode)
 
     def test_a_kept_copy_with_other_bytes_is_never_overwritten(self):
-        kept = self.repo / STATE / "review-archive" / "plan-review-r1.md"
+        kept = self.repo / STATE / "review-archive" / f"{hashlib.sha256(b'plan-review').hexdigest()[:32]}-r1.md"
         kept.parent.mkdir(parents=True)
         kept.write_text("older\n", encoding="utf-8")
         proc = self.record(verdict(1))
         self.assertEqual(FILE_ERROR, proc.returncode)
         self.assertEqual("older\n", kept.read_text(encoding="utf-8"))
         self.assertEqual([], self.rows())
+
+    def test_the_same_bytes_under_another_key_are_that_keys_first_round(self):
+        self.record(verdict(1))
+        other = self.file.with_name("code-review-verdict.md")
+        proc = self.record(verdict(1), path=other)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("recorded: code-review round 1", proc.stdout)
+        self.assertEqual([("plan-review", "1"), ("code-review", "1")], [(r[0], r[1]) for r in self.rows()])
+        self.assertIn("already recorded: code-review round 1", self.record(path=other).stdout)
+
+    def test_counts_the_ledger_cannot_hold_are_refused_and_nothing_is_written(self):
+        proc = self.record(verdict(1000000))
+        self.assertEqual(USAGE, proc.returncode)
+        self.assertIn("999999", proc.stderr)
+        self.assertFalse(self.ledger.exists())
+        self.assertEqual(OK, self.record(verdict(999999)).returncode)
+
+    def test_the_kept_copy_is_named_by_a_hash_of_the_key(self):
+        """A key of 200 characters fits a file name, and keys that differ only in case keep apart copies on a
+        file system that ignores case."""
+        long_key = "k" + "+" * 199
+        self.assertEqual(OK, self.record(verdict(1), "--key", long_key).returncode)
+        self.assertEqual(OK, self.record(verdict(1, body="upper"), "--key", "A").returncode)
+        self.assertEqual(OK, self.record(verdict(1, body="lower"), "--key", "a").returncode)
+        kept = {r[0]: r[7] for r in self.rows()}
+        for key in (long_key, "A", "a"):
+            self.assertEqual(f"review-archive/{hashlib.sha256(key.encode()).hexdigest()[:32]}-r1.md", kept[key])
+        self.assertIn("upper", (self.repo / STATE / kept["A"]).read_text(encoding="utf-8"))
+        self.assertIn("lower", (self.repo / STATE / kept["a"]).read_text(encoding="utf-8"))
+
+    def test_a_link_in_the_ledger_path_is_refused_and_nothing_is_written_outside(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        cases = (("ledger", self.ledger, outside / "new.tsv"),
+                 ("archive", self.repo / STATE / "review-archive", outside),
+                 ("state", self.repo / STATE, outside),
+                 ("improve root", self.repo / ".improve", outside))
+        for name, link, target in cases:
+            with self.subTest(name=name):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(target, link)
+                try:
+                    proc = self.record(verdict(1, body=name))
+                    self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout)
+                    self.assertIn("link", proc.stderr)
+                    self.assertEqual([], sorted(outside.iterdir()))
+                finally:
+                    os.unlink(link)
+                    shutil.rmtree(self.repo / ".improve", ignore_errors=True)
+
+    def test_a_ledger_that_is_a_link_is_not_read(self):
+        outside = self.tmp / "forged.tsv"
+        outside.write_text("", encoding="utf-8")
+        self.ledger.parent.mkdir(parents=True)
+        os.symlink(outside, self.ledger)
+        proc = self.run_tool("status", self.repo)
+        self.assertEqual(FILE_ERROR, proc.returncode)
+        self.assertIn("link", proc.stderr)
 
     def test_a_ledger_line_that_does_not_parse_stops_the_count(self):
         self.record(verdict(1))

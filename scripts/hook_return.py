@@ -11,8 +11,11 @@ Two hook points, one rule (count_lines over the reply text, blank lines included
   hook_return.py handback --data DIR [--root DIR]
       PreToolUse on SubagentHandback. Reads `tool_input.message` and denies a too long report once per
       `agent_id`; the subagent then calls the tool again. The once-only marker is DIR/handback/<agent_id>
-      (DIR is the plugin data folder). When the marker cannot be written the call is not denied, so a
-      broken data folder can never deny every retry.
+      (DIR is the plugin data folder) holding {"session_id", "agent_id"} of the denial; a marker there with
+      other content (one planted before the first report, another session's) is written over and that call is
+      denied, so only this gate's own denial lets the retry pass. When the marker cannot be written or read the
+      call is not denied, so a broken data folder can never deny every retry. The PreToolUse guard (hook_read.py)
+      refuses tool calls that write the handback folder.
 
 Both points act only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict).
 An unreadable lean state does not block: the hook shows a `systemMessage` warning and records the pass.
@@ -21,7 +24,7 @@ The limit comes from rules_layer.limits (user layer, then project layer; default
 `--root` (tests and replay only) replaces the state folder for devenv_state and events.record; no
 environment variable changes it. A broken stdin JSON passes. Usage errors and engine errors exit 1, never
 0 (that would hide a broken registration) and never 2 (that would block the subagent or the tool).
-Deliberate shortcut: markers are never pruned (one empty file per subagent that was denied); prune by age
+Deliberate shortcut: markers are never pruned (one small file per subagent that was denied); prune by age
 if the handback folder ever grows past a few thousand files.
 """
 from __future__ import annotations
@@ -125,6 +128,12 @@ def text_or_none(value):
     return value if isinstance(value, str) else None
 
 
+def utf8_size(text: str) -> int:
+    """Bytes of `text` in UTF-8, for the event record only (the gate judges lines). A lone surrogate (JSON
+    `\\ud800`) counts as its 3 bytes instead of raising before the length check."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
 # --- decisions -----------------------------------------------------------------------------------------
 def record(kind, lean_on, root, **counters):
     problem = events.record(kind, lean_on=lean_on, root=root, **counters)
@@ -146,7 +155,7 @@ def decide_stop(payload, root):
     text = text_or_none(payload.get("last_assistant_message"))
     if text is None:
         return None  # auto mode: the report went through SubagentHandback
-    size = len(text.encode("utf-8"))
+    size = utf8_size(text)
     lean_on, warning = lean_gate(payload, root)
     if warning:
         record("return_pass", None, root, bytes=size, lean_unknown=1)
@@ -164,8 +173,11 @@ def decide_stop(payload, root):
     return {"decision": "block", "reason": reason_text(lines, limit, "Then finish again.", can_write(payload))}
 
 
-def mark_once(data, agent_id) -> bool:
-    """True when this call created the marker (deny now); False when it existed or cannot be written."""
+def mark_once(data, agent_id, session_id=None) -> bool:
+    """True when this call wrote the marker (deny now); False when the gate's own marker for this session and agent
+    is there, or the marker cannot be written. The marker holds {"session_id", "agent_id"}: one already there with
+    other content (planted, another session's, or an older empty one) is written over and the call denied, so only
+    a denial this gate made lets the retry through."""
     if not (isinstance(agent_id, str) and SAFE_ID.fullmatch(agent_id)):
         print("hook_return: no usable agent_id; not denying", file=sys.stderr)
         return False
@@ -173,15 +185,31 @@ def mark_once(data, agent_id) -> bool:
         print(f"hook_return: --data is not an absolute path ({data!r}); not denying", file=sys.stderr)
         return False
     folder = Path(data) / "handback"
+    mine = json.dumps({"session_id": session_id if isinstance(session_id, str) else None, "agent_id": agent_id},
+                      sort_keys=True)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(folder / agent_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        fd = os.open(str(folder / agent_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
     except FileExistsError:
-        return False
+        try:
+            with os.fdopen(os.open(str(folder / agent_id), os.O_RDONLY | nofollow), "rb") as fh:
+                found = fh.read(4096)
+            try:
+                same = json.dumps(json.loads(found.decode("utf-8")), sort_keys=True) == mine
+            except (UnicodeDecodeError, ValueError, TypeError):
+                same = False
+            if same:
+                return False
+            fd = os.open(str(folder / agent_id), os.O_WRONLY | os.O_TRUNC | nofollow)
+        except OSError as exc:
+            print(f"hook_return: cannot check the marker ({exc}); not denying", file=sys.stderr)
+            return False
     except OSError as exc:
         print(f"hook_return: cannot write the marker ({exc}); not denying", file=sys.stderr)
         return False
-    os.close(fd)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(mine)
     return True
 
 
@@ -192,7 +220,7 @@ def decide_handback(payload, root, data):
     text = text_or_none(tool_input.get("message")) if isinstance(tool_input, dict) else None
     if text is None:
         return None
-    size = len(text.encode("utf-8"))
+    size = utf8_size(text)
     lean_on, warning = lean_gate(payload, root)
     if warning:
         record("return_pass", None, root, bytes=size, lean_unknown=1)
@@ -201,7 +229,7 @@ def decide_handback(payload, root, data):
         record("return_pass", lean_on, root, bytes=size)
         return None
     lines, limit = count_lines(text), limit_for(payload.get("cwd"))
-    if lines <= limit or not mark_once(data, payload.get("agent_id")):
+    if lines <= limit or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
         record("return_pass", lean_on, root, bytes=size)
         return None
     record("handback_deny", lean_on, root, lines=lines, bytes=size)

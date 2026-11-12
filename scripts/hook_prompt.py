@@ -6,7 +6,10 @@ for that turn.
 
 Reads one UserPromptSubmit input (JSON object) on stdin. It acts only in a project or session where lean mode
 is on (devenv_state.lean_status, strict, for the input's `cwd` and `session_id`); otherwise it passes with no
-output. Text the user pasted (between a `<pasted_content ...>` line and its closing line) is not read.
+output. Text the user pasted (from a `<pasted_content ...>` line to the first `>` of its closing tag) is not read;
+text after the closing tag on the same line is. A prompt that opens with a return notice or a teammate's message
+is read only after the last closing tag of that kind (`</task-notification>`, `</teammate-message>`); an unclosed
+one, or another session's message, is not read at all.
 
 1. Keyword: the prompt holds a full-answer keyword -> `additionalContext` FULL_CONTEXT. Keywords are
    EN_KEYWORDS and KO_KEYWORDS, plus `- <keyword>` lines of `## lean-full-keywords` in the user layer
@@ -25,6 +28,11 @@ variable changes it) replaces the state folder for devenv_state; the user rules 
 Exit codes: 0 with no output (pass) or one JSON object. Input that is not a JSON object with a `prompt`
 string, or an internal error, prints one `hook_prompt: ...` line on stderr and exits 1: a non-blocking error,
 so the prompt still goes to the model. Exit 2 is never used (it would block the prompt).
+
+Limits:
+- A notice block ends at the last closing tag of its kind, so a closing tag quoted inside a notice of another
+  kind can end the block early (no case in real transcripts).
+- User text between two notices of the same kind is dropped from the check (no case in real transcripts).
 """
 from __future__ import annotations
 
@@ -42,10 +50,12 @@ KO_QUESTION_WORDS = ("진행", "상태", "남은", "어디까지", "얼마나") 
 KO_DOING_ENDINGS = ("해", "하", "시", "합")  # Korean input literals: verb endings of "go ahead with it"
 QUESTION_MARKS = ("?", "\uff1f")
 # Prompts nobody typed: a background return notice, a teammate's or another session's message. Their tags
-# (`<status>`, `?` in a summary) must not read as a question that lifts the line cap.
-NOT_TYPED = ("<task-notification>", "<teammate-message", "Another Claude session sent a message")
+# (`<status>`, `?` in a summary) must not read as a question that lifts the line cap. A notice block ends at the
+# LAST closing tag of its kind: a notice's <result> may quote that tag, and a shortest match would end it there.
+NOTICE_CLOSE = {"<task-notification>": "</task-notification>", "<teammate-message": "</teammate-message>"}
+SESSION_MESSAGE = "Another Claude session sent a message"
 HANGUL = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
-PASTED = re.compile(r"^<pasted_content\b[^\n]*\n.*?^</pasted_content\b[^\n]*$", re.M | re.S)
+PASTED = re.compile(r"^<pasted_content\b[^\n]*\n.*?^</pasted_content\b[^\n>]*>?", re.M | re.S)
 FULL_CONTEXT = ("[devenv lean] The user asked for a full answer: the lean report line caps do not apply to this "
                 "turn. Answer in full, with the full table of remaining work.")
 QUESTION_CONTEXT = ("[devenv lean] The user asked a question: the answer has no line cap. If the user asked about "
@@ -96,6 +106,22 @@ def is_question(raw, text):
             or korean_question_word(text))
 
 
+def typed_part(raw):
+    """`raw` after the notice blocks it opens with, or None when nobody typed it (a notice with no closing tag of
+    its kind, or another session's message)."""
+    while True:
+        raw = raw.lstrip()
+        if raw.startswith(SESSION_MESSAGE):
+            return None
+        opener = next((tag for tag in NOTICE_CLOSE if raw.startswith(tag)), None)
+        if opener is None:
+            return raw
+        end = raw.rfind(NOTICE_CLOSE[opener])
+        if end < 0:
+            return None
+        raw = raw[end + len(NOTICE_CLOSE[opener]):]
+
+
 def decide(data, root):
     """additionalContext text, or None to pass."""
     prompt = data.get("prompt")
@@ -112,8 +138,8 @@ def decide(data, root):
     added, keep, warns = rules.lean_full_keywords(rules.user_file()[0])
     for line in warns:
         warn(line)
-    raw = PASTED.sub("", prompt)
-    if raw.lstrip().startswith(NOT_TYPED):  # a return notice or an agent's message reopened the turn, not the user
+    raw = typed_part(PASTED.sub("", prompt))
+    if raw is None:  # a return notice or an agent's message reopened the turn, not the user
         return None
     text = normalized(raw)
     keywords = (list(EN_KEYWORDS) + list(KO_KEYWORDS) if keep else []) + added

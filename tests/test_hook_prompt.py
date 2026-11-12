@@ -141,6 +141,13 @@ class KeywordTests(PromptCase):
                   '</pasted_content id="p1">\nthen fix it')
         self.assert_nothing(prompt)
 
+    def test_text_after_the_closing_paste_tag_is_read(self):  # cross review round 2 ④-4
+        self.assert_full("<pasted_content>\nquoted\n</pasted_content> Please give a full report.")
+        self.assert_full('<pasted_content id="p1">\nquoted\n</pasted_content id="p1"> full report')
+
+    def test_a_keyword_inside_the_paste_still_does_not_count(self):
+        self.assert_nothing("<pasted_content>\nfull report\n</pasted_content>")
+
     def test_section_adds_keywords(self):
         self.user_rules("## lean-full-keywords\n- deep dive\n- `다 보여줘`\n")
         self.assert_full("Let's do a Deep Dive")
@@ -171,6 +178,27 @@ class QuestionTests(PromptCase):
         self.assert_nothing(note)
         self.assert_nothing("<teammate-message from=x>what is the status?</teammate-message>")
         self.assert_question("what is the status?")
+
+    def test_a_request_after_a_quoted_notice_is_read(self):  # cross review round 2 ④-5
+        self.assert_full("<teammate-message from=alice>done</teammate-message>\nPlease give a full report.")
+        self.assert_question("<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n"
+                             "</task-notification>\nwhat is the status?")
+
+    def test_words_inside_a_closed_notice_do_not_count(self):
+        self.assert_nothing("<teammate-message from=x>full report?</teammate-message>\nthanks")
+
+    def test_a_notice_quoting_its_own_closing_tag_stays_one_block(self):
+        # The block runs to the last closing tag of its kind: a shortest match would end it inside <result>
+        # and read the summary's "What is left?" as the user's question.
+        self.assert_nothing("<task-notification>\n<result>see </task-notification> in the log</result>\n"
+                            "<summary>What is left?</summary>\n</task-notification>")
+
+    def test_an_unclosed_notice_is_still_ignored(self):
+        self.assert_nothing("<teammate-message from=x>what is the status?")
+
+    def test_a_session_message_is_still_ignored(self):
+        self.assert_nothing("Another Claude session sent a message: done")
+        self.assert_nothing("Another Claude session sent a message: what is the status?\nfull report")
 
     def test_question_mark(self):
         for prompt in ("is the build green?", "is it done ?  ", "끝났어？"):

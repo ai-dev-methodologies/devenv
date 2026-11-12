@@ -3,7 +3,7 @@ name: cycle
 description: Run the default work cycle on a task - one planner run, one critic lane, a revision with no re-review, execution, then one adversarial verify pass that fixes only H findings. Roles map to agent type, model and effort; rules layers may override. User-invoked only.
 argument-hint: "<task>"
 disable-model-invocation: true
-allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py *)
+allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_exempt.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/lane_ledger.py *)
 ---
 
 # Default Work Cycle
@@ -87,6 +87,21 @@ kept copies.
 
 The return gate hook limits the length of returns only while lean mode is on, and never checks their
 format; these rules cover both in every project.
+
+## Lane ledger
+
+A role call may run as a background lane. Where the lane ledger is on, the Stop hook's lane check holds the end of
+a turn while such a lane's return is not handled, and while a hand-written remaining-work table stands in the
+report. Skip this section where it is off (`off: true` in the user layer's `## lane-ledger`, or `lane-check` for
+this repository in `## project-off`).
+
+- After handling a returned lane's result, mark it:
+  `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/lane_ledger.py done <agent id> --py ${user_config.python}`.
+- A return that is not the end (the lane will be woken again) is marked instead:
+  `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/lane_ledger.py pending <agent id> --note "<why>" --py ${user_config.python}`.
+- A remaining-work table in a report is the output of
+  `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/lane_ledger.py table --py ${user_config.python}`, pasted outside a code
+  block so its end line is judged. Never write one by hand.
 
 ## External critic
 

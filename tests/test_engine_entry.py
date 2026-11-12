@@ -209,6 +209,23 @@ class NotFoundTests(EntryCase):
         self.record({"devenv@devenv": [{"scope": "user"}]})
         self.assert_not_found("engine script missing")
 
+    def assert_one_line_not_found(self):
+        proc = self.run_entry("paths", ".")
+        self.assertEqual((4, ""), (proc.returncode, proc.stdout), proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+        self.assertTrue(proc.stderr.startswith("devenv_engine: engine not found:"), proc.stderr)
+
+    def test_a_path_error_without_the_gate_is_engine_not_found(self):  # cross review round 2 ④-6
+        self.record({"devenv@devenv": [{"scope": "user", "installPath": "/" + "x" * 300}]})
+        self.assert_one_line_not_found()
+
+    def test_an_unreadable_plugins_folder_without_the_gate_is_engine_not_found(self):
+        plugins = self.home / ".claude" / "plugins"
+        plugins.chmod(0)
+        self.addCleanup(plugins.chmod, 0o755)
+        self.assert_one_line_not_found()
+
 
 if __name__ == "__main__":
     unittest.main()

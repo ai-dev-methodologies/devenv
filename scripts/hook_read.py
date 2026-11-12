@@ -65,11 +65,19 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
     that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
     command names no such path, so it passes.
-  - Review round ledger: a Write or Edit of `<improve_root>/state/review-rounds.tsv` or of anything under
-    `<improve_root>/state/review-archive/` (the kept verdict copies), found as for the exemption file, and a Bash
-    command that writes to a path named `review-rounds.tsv` or with a `review-archive` folder in it in the ways
+  - Review round ledger: a Write or Edit of `<improve_root>/state/review-rounds.tsv`, of the running rounds file
+    `review-running.tsv` beside it, or of anything under `<improve_root>/state/review-archive/` (the kept verdict
+    copies), found as for the exemption file, and a Bash command that writes to a path named `review-rounds.tsv` or
+    `review-running.tsv` or with a `review-archive` folder in it in the ways
     above, or copies or moves a file of that name into `<improve_root>/state/`. The engine's `review` command names
     no such path, so it passes. Counter `guard` 10.
+  - Entry script and hook state: a Write or Edit of the fixed entry script ~/.claude/scripts/devenv_engine.py
+    (counter `guard` 12), or of anything under ~/.claude/state/context-guard/ (the context stop's block counts),
+    ~/.claude/state/agent-gate-off/ (the Agent gate's off-notice markers) or <plugin data folder>/handback/ (the
+    return gate's once-only markers, any folder under ~/.claude/plugins/data/) (counter `guard` 13), and a Bash
+    command that writes there or removes or moves those folders or a folder above them, in the ways above (a glob in
+    the scripts folder that fits the entry script's name counts). The hooks write these files themselves, and
+    /devenv:setup places the entry script from its own script, so no tool call of theirs names these paths.
   - Review rounds from a subagent: a Bash call with `agent_id` whose command runs `devenv_engine.py review record`
     (or any word there but `status`) or `review_rounds.py record` is denied, as for lane changes. Counter `guard` 11.
   A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
@@ -94,6 +102,7 @@ an unknown argument, or an internal error exits 1: the call goes ahead (non-bloc
 shows the error. Exit 2 is never used, because it would block the tool call.
 """
 import argparse
+import fnmatch
 import importlib.util
 import json
 import os
@@ -300,11 +309,9 @@ USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROU
 def guard_section(text, section=GUARD_SECTION):
     """The non-blank lines of the `## <section>` section outside fences (stripped), or None when absent."""
     rules = load_sibling("rules_layer")
-    found, fenced, current = None, False, None
-    for ln in text.splitlines():
-        if ln.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and ln.startswith("## "):
+    found, current = None, None
+    for ln, fenced in rules.unfenced(text.splitlines()):  # the rules reader's own fence scanner
+        if not fenced and ln.startswith("## "):
             current = rules.section_id(ln[3:].strip(), (section,))
             if current is not None and found is None:
                 found = []
@@ -425,6 +432,8 @@ LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written on
                  "with the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` "
                  "after the user's yes.")
 ROUNDS_NAME = "review-rounds.tsv"  # review_rounds.LEDGER_NAME
+RUNNING_NAME = "review-running.tsv"  # review_rounds.RUNNING_NAME: the rounds the Agent gate let through
+ROUNDS_FILES = (ROUNDS_NAME, RUNNING_NAME)
 ARCHIVE_NAME = "review-archive"  # review_rounds.ARCHIVE_NAME
 ARCHIVE_SEGMENT = re.compile(r"(?:^|/)review-archive(?:/|$)")
 ROUNDS_REASON = ("[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies "
@@ -647,15 +656,15 @@ def ledger_files(path, root):
 def rounds_token(token):
     """Accepts a normalized path token naming the review round ledger or the kept copies folder (or a file in it)."""
     token = collapse(token).rstrip("/")
-    return ROUNDS_NAME in token or ARCHIVE_SEGMENT.search(token) is not None
+    return any(name in token for name in ROUNDS_FILES) or ARCHIVE_SEGMENT.search(token) is not None
 
 
 def rounds_path(real, root):
     """True when the real path is the round ledger or inside the kept copies folder of its repository."""
     low = real.lower()
-    if os.path.basename(low) != ROUNDS_NAME and ARCHIVE_SEGMENT.search(low.replace(os.sep, "/")) is None:
+    if os.path.basename(low) not in ROUNDS_FILES and ARCHIVE_SEGMENT.search(low.replace(os.sep, "/")) is None:
         return False
-    return any(same_path(real, str(f / ROUNDS_NAME)) or inside(real, str(f / ARCHIVE_NAME))
+    return any(any(same_path(real, str(f / n)) for n in ROUNDS_FILES) or inside(real, str(f / ARCHIVE_NAME))
                for f in state_folders(real, root))
 
 
@@ -665,7 +674,7 @@ JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session 
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
 # The user's ~/.claude spelled as a command may spell it, and the names of the guarded files that live elsewhere.
 GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline",
-                   ROUNDS_NAME, ARCHIVE_NAME)
+                   ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME)
 
 
 def guarded_text(tool, tool_input, root=None):
@@ -739,7 +748,8 @@ def guarded_inodes(root) -> set:
     """(device, inode) of the small guarded files a hard link could reach: the baseline state, the agent definitions
     the baseline placed, the plugin install record, the user rules file, and the lane ledger folder's files."""
     claude = claude_dir(root)
-    files = [claude / "state" / BASELINE_STATE, claude / "plugins" / "installed_plugins.json", user_layer(root)]
+    files = [claude / "state" / BASELINE_STATE, claude / "plugins" / "installed_plugins.json", user_layer(root),
+             claude / "scripts" / ENGINE_NAME]
     lanes = lanes_dir(root)
     if lanes.is_dir():
         files += [p for p in lanes.rglob("*") if p.is_file()]
@@ -810,6 +820,78 @@ def lanes_token(root):
     return matches
 
 
+ENGINE_REASON = ("[devenv] Denied: the fixed entry script ~/.claude/scripts/devenv_engine.py runs every project's gates "
+                 "and checks, so a tool call may not change it. /devenv:setup places it; change it by hand outside "
+                 "the session.")
+HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by the hooks, so a tool call may not change "
+                     "it: the context stop's block counts (~/.claude/state/context-guard), the Agent gate's off-notice "
+                     "markers (~/.claude/state/agent-gate-off) and the return gate's once-only markers (the plugin data "
+                     "folder's handback/).")
+ENGINE_NAME = "devenv_engine.py"
+HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off")  # under <claude>/state
+HANDBACK = "handback"  # under <claude>/plugins/data/<plugin data folder>
+
+
+def engine_token(root):
+    """Accepts a normalized path token naming the fixed entry script (a glob in its folder that it fits too)."""
+    bases = {p + "/scripts" for p in claude_prefixes(root)}
+
+    def matches(token):
+        token = collapse(token).rstrip("/")
+        return any(token.startswith(b + "/") and "/" not in token[len(b) + 1:]
+                   and fnmatch.fnmatch(ENGINE_NAME, token[len(b) + 1:]) for b in bases)
+    return matches
+
+
+def data_folders(root) -> list:
+    """The names (lower case) of the plugin data folders that hold a handback folder."""
+    data = claude_dir(root) / "plugins" / "data"
+    try:
+        return [d.name.lower() for d in data.iterdir() if (d / HANDBACK).is_dir()]
+    except OSError:
+        return []
+
+
+def hook_state_token(root):
+    """Accepts a normalized path token in a hook state folder: <claude>/state/context-guard, <claude>/state/
+    agent-gate-off, or <claude>/plugins/data/<folder>/handback (or the folder itself)."""
+    bases = {p + "/state/" + f for p in claude_prefixes(root) for f in HOOK_STATE_FOLDERS}
+    data = {p + "/plugins/data" for p in claude_prefixes(root)}
+
+    def matches(token):
+        token = collapse(token).rstrip("/")
+        if any(token == b or token.startswith(b + "/") for b in bases):
+            return True
+        for d in data:
+            if token.startswith(d + "/"):
+                parts = token[len(d) + 1:].split("/")
+                if len(parts) >= 2 and parts[1] == HANDBACK:
+                    return True
+        return False
+    return matches
+
+
+def hook_state_ancestors(root):
+    """Folders whose removal or move takes a hook state folder or the entry script with it."""
+    found = set(ancestors_of(root, "plugins", "data")) | ancestors_of(root, "scripts")
+    for f in HOOK_STATE_FOLDERS:
+        found |= ancestors_of(root, "state", f)
+    found |= {p + "/plugins/data/" + d for p in claude_prefixes(root) for d in data_folders(root)}
+    return frozenset(found)
+
+
+def hook_state_path(real, root) -> bool:
+    """True when the real path is in a hook state folder (hook_state_token's places)."""
+    claude = claude_dir(root)
+    if any(inside(real, str(claude / "state" / f)) for f in HOOK_STATE_FOLDERS):
+        return True
+    data = claude / "plugins" / "data"
+    if not inside(real, str(data)):
+        return False
+    rel = os.path.realpath(real)[len(os.path.realpath(data).rstrip(os.sep)) + 1:].split(os.sep)
+    return len(rel) >= 2 and rel[1].lower() == HANDBACK
+
+
 LANES_READS = {"table", "check", "watch"}
 RUNS_CODE = re.compile(r"^(python[0-9.]*|uv|uvx|pipx|poetry|pipenv)$")
 
@@ -867,6 +949,11 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 6
         if writes_to(command, plugin_token(root), ancestors=ancestors_of(root, "plugins")):
             return 8
+        anc = hook_state_ancestors(root)
+        if writes_to(command, engine_token(root), ancestors=anc - ancestors_of(root, "plugins", "data")):
+            return 12
+        if writes_to(command, hook_state_token(root), ancestors=anc):
+            return 13
         cache = {}
         if writes_to(command, lambda token: linked_to_guarded(token, root, cache)):
             return 9
@@ -885,6 +972,10 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         return 3
     if inside(real, str(lanes_dir(root))):
         return 6
+    if same_path(real, str(claude_dir(root) / "scripts" / ENGINE_NAME)):
+        return 12
+    if hook_state_path(real, root):
+        return 13
     if linked_to_guarded(path, root, {}):
         return 9
     plugins = claude_dir(root) / "plugins"
@@ -983,6 +1074,10 @@ def decide(data, root):
         return deny(LINK_REASON), {"guard": 9, "unknown": 0}, None
     if hit == 10:
         return deny(ROUNDS_REASON), {"guard": 10, "unknown": 0}, None
+    if hit == 12:
+        return deny(ENGINE_REASON), {"guard": 12, "unknown": 0}, None
+    if hit == 13:
+        return deny(HOOK_STATE_REASON), {"guard": 13, "unknown": 0}, None
     # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
     if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None

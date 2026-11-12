@@ -267,6 +267,15 @@ class CycleSkillTests(test_docs.Base):
             self.assertIn(needle, rows["naming"])
         self.assertNotIn("not checked", rows["naming"])
 
+    def test_lane_ledger_section_names_done_pending_and_table(self):  # dogfood 2 M-D
+        for needle in ("## Lane ledger", "lane_ledger.py done", "lane_ledger.py pending", "lane_ledger.py table",
+                       "background"):
+            with self.subTest(needle=needle):
+                self.has(needle)
+        allowed = test_docs.frontmatter(self.raw).get("allowed-tools")
+        self.assertIn("Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/lane_ledger.py *)",
+                      test_docs.allowed_rules(allowed))
+
 
 if __name__ == "__main__":
     unittest.main()
