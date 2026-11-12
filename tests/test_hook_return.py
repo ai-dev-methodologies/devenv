@@ -352,5 +352,31 @@ class ReturnWordingTests(HookCase):
         self.assertIn("put the full detail in a file", out["reason"], "an unreadable definition counts as able to write")
 
 
+class SurrogateTests(HookCase):
+    """Cross review round 2 ④-3: a lone surrogate (JSON `\\ud800`) in a return must not end the gate with an
+    exception before the length check; the reply is judged by its lines like any other."""
+
+    def test_a_lone_surrogate_reply_is_judged_at_stop(self):
+        self.lean_on()
+        proc, out = self.run_hook("stop", self.stop_input("\ud800\n" * 31))
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assert_blocked(proc, out)
+
+    def test_a_lone_surrogate_report_is_judged_at_handback(self):
+        self.lean_on()
+        proc, out = self.run_hook("handback", self.handback_input("\ud800\n" * 31))
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assert_denied(proc, out)
+
+    def test_a_short_lone_surrogate_reply_passes_and_counts_its_bytes(self):
+        self.lean_on()
+        self.dev_on()
+        proc, out = self.run_hook("stop", self.stop_input("\ud800\n"))
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assert_passed(proc, out)
+        last = self.records()[-1]
+        self.assertEqual(("return_pass", 4), (last["kind"], last["bytes"]))  # surrogate 3 bytes + newline 1
+
+
 if __name__ == "__main__":
     unittest.main()

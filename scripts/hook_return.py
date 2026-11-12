@@ -128,6 +128,12 @@ def text_or_none(value):
     return value if isinstance(value, str) else None
 
 
+def utf8_size(text: str) -> int:
+    """Bytes of `text` in UTF-8, for the event record only (the gate judges lines). A lone surrogate (JSON
+    `\\ud800`) counts as its 3 bytes instead of raising before the length check."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
 # --- decisions -----------------------------------------------------------------------------------------
 def record(kind, lean_on, root, **counters):
     problem = events.record(kind, lean_on=lean_on, root=root, **counters)
@@ -149,7 +155,7 @@ def decide_stop(payload, root):
     text = text_or_none(payload.get("last_assistant_message"))
     if text is None:
         return None  # auto mode: the report went through SubagentHandback
-    size = len(text.encode("utf-8"))
+    size = utf8_size(text)
     lean_on, warning = lean_gate(payload, root)
     if warning:
         record("return_pass", None, root, bytes=size, lean_unknown=1)
@@ -214,7 +220,7 @@ def decide_handback(payload, root, data):
     text = text_or_none(tool_input.get("message")) if isinstance(tool_input, dict) else None
     if text is None:
         return None
-    size = len(text.encode("utf-8"))
+    size = utf8_size(text)
     lean_on, warning = lean_gate(payload, root)
     if warning:
         record("return_pass", None, root, bytes=size, lean_unknown=1)
