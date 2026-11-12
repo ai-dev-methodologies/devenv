@@ -94,6 +94,16 @@ class RecordTests(RoundsCase):
         self.assertIn("already recorded: plan-review round 1", proc.stdout)
         self.assertEqual(before, self.ledger.read_bytes())
 
+    def test_the_same_bytes_again_after_a_later_round_point_at_the_latest_round(self):  # E-1 fix (TD-007)
+        first = verdict(1, body="first")
+        self.record(first)
+        self.record(verdict(1, body="second"))
+        out = self.record(first).stdout
+        self.assertIn("already recorded: plan-review round 1", out)
+        self.assertIn("recorded for round 3", out)
+        self.assertNotIn("confirmation round 2", out)
+        self.assertIn("a new round needs a verdict with different bytes", out)
+
     def test_an_overwritten_verdict_is_the_next_round_and_both_copies_stay(self):
         self.record(verdict(1, body="first"))
         proc = self.record(verdict(0, body="second"))
@@ -216,6 +226,16 @@ class RecordTests(RoundsCase):
         self.assertEqual(CONFIG, self.run_tool("record", plain, self.file).returncode)
 
 
+    def test_a_numbered_verdict_name_has_the_key_of_its_first_round(self):  # E-1 (TD-007)
+        spec = importlib.util.spec_from_file_location("review_rounds_key_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for name, key in (("x-verdict.r2.md", "x"), ("x-verdict.md", "x"), ("x.r2.md", "x.r2"),
+                          ("x-verdict.r0.md", "x-verdict.r0"), ("-verdict.md", "-verdict")):
+            with self.subTest(name=name):
+                self.assertEqual(key, module.key_of(Path(name)))
+
+
 class NextStepTests(RoundsCase):
     def test_the_next_step_follows_the_cap(self):
         self.assertIn("next: proceed", self.record(verdict(0)).stdout)
@@ -234,6 +254,15 @@ class NextStepTests(RoundsCase):
         self.assertIn("can only lower", proc.stderr)
         self.project("## review-rounds\nrounds: 1\n")
         self.assertIn("cap of 1 round", self.record(verdict(1, body="d")).stdout)
+
+    def test_the_round_that_reaches_the_cap_with_h_points_at_one_confirmation_round(self):  # E-1 (TD-007)
+        first = self.record(verdict(1)).stdout
+        for needle in ("confirmation round 2", "not counted against the cap"):
+            self.assertIn(needle, first)
+        second = self.record(verdict(1, body="b")).stdout
+        for needle in ("user's yes", "round 3"):
+            self.assertIn(needle, second)
+        self.assertNotIn("confirmation", second)
 
     def test_a_bad_cap_keeps_the_layer_below(self):
         self.user("## review-rounds\nrounds: 0\n")

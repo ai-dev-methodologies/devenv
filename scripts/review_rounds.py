@@ -12,7 +12,9 @@ One row per recorded verdict, tab-separated, after a `#` header line:
 
 `record` reads the counts from the verdict's second line, `H <n> · M <n> · L <n>` (the line every review role
 returns), and refuses a verdict without it. The key is the verdict file's name without `.md` and without a
-`-verdict` ending (`plan-review-verdict.md` is `plan-review`), or `--key`; it uses the exemption keys' characters
+`-verdict` ending (`plan-review-verdict.md` is `plan-review`), or `--key`; a `-verdict.r<N>.md` ending (N from 1)
+names the next round of the same review lane, so `plan-review-verdict.r2.md` is `plan-review` too, and a second lane
+writes its own name (`plan-judge-verdict.md` is `plan-judge`). The key uses the exemption keys' characters
 (letters, digits and `._:/@+-`, at most 200). The round is the number of rows with that key plus one. A verdict whose
 bytes already have a row of the same key writes nothing: the same file recorded twice is one round (the same bytes
 under another key are that key's round). Counts above 999999 are refused (exit 2): the ledger holds at most six
@@ -28,16 +30,21 @@ written through it, so the ledger cannot be pointed at a file outside the reposi
 
 Running rounds: the Agent gate reserves the round it lets through in `<improve_root>/state/review-running.tsv`
 (RUNNING_NAME), under the same lock as the ledger, so a second call of the same key cannot run the same round
-alongside it. A reservation lapses when the key's recorded rounds reach it, when the verdict file it names changes
-(the reviewer wrote it: the gate's "record it first" rule takes over), or RESERVE_SECONDS after it was made (a
-reviewer that ended without writing). The user may delete the file by hand outside the session to lift a reservation
-sooner.
+alongside it. A reservation ends when the key's recorded rounds reach it. Until then a reservation whose verdict file
+changed (the reviewer wrote it) holds, and the gate refuses every next call of that key with "record it first"; a
+reservation past the cap (a confirmation or an exempted round) holds too, so neither lapses with time. Only a
+reservation within the cap whose verdict file is unchanged also lapses RESERVE_SECONDS after it was made (a reviewer
+that ended without writing). The user may delete the file by hand outside the session to lift a reservation sooner;
+that lifts every key's reservations. A round that never ran is cleared only that way: a verdict written to clear it
+would count as a round no reviewer ran.
 
 After recording it prints the next step: `next: proceed` (H 0), `next: fix pass, then review round <r+1> of <cap>`
-(H above 0, rounds left), or the cap line (H above 0, the cap reached): another round needs the user's yes, kept with
-review_exempt.py for round <r+1>. The cap is `rounds: <n>` in `## review-rounds` (ROUNDS_RANGE, engine default
-ROUNDS_DEFAULT): the user layer sets it, the project layer may only lower it (a project file is in the repository the
-model edits), and a bad value keeps the layer below with a warning on stderr. The Agent gate (hook_agent.py) reads
+(H above 0, rounds left), the confirmation line (H above 0 in the round that reaches the cap): one confirmation round
+<r+1> checks only that these findings are closed and is not counted against the cap, or the cap line (H above 0 past
+the cap): another round needs the user's yes, kept with review_exempt.py for round <r+1>. The cap is `rounds: <n>`
+in `## review-rounds` (ROUNDS_RANGE, engine default ROUNDS_DEFAULT): the user layer sets it, the project layer may
+only lower it (a project file is in the repository the model edits), and a bad value keeps the layer below with a
+warning on stderr. The Agent gate (hook_agent.py) reads
 the same ledger and cap.
 
 `status` prints `<key> TAB <rounds> TAB r1 H h · M m · L l, ...` per key, then `cap: <n>`.
@@ -81,6 +88,7 @@ NUMBER_RE = re.compile(r"0|[1-9][0-9]{0,5}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 UTC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 VERDICT_SUFFIX = "-verdict"
+NUMBERED_RE = re.compile(r"(.+)-verdict\.r[1-9][0-9]*\.md")  # the next round of the same review lane
 SECTION = "review-rounds"
 ROUNDS_DEFAULT = 1  # the engine default of `## review-rounds` (skills/cycle/SKILL.md)
 ROUNDS_RANGE = (1, 10)
@@ -101,6 +109,9 @@ def load_sibling(name):
 
 
 def key_of(verdict: Path) -> str:
+    numbered = NUMBERED_RE.fullmatch(Path(verdict).name)
+    if numbered:
+        return numbered.group(1)
     stem = Path(verdict).name
     stem = stem[:-3] if stem.endswith(".md") else stem
     return stem[:-len(VERDICT_SUFFIX)] if stem.endswith(VERDICT_SUFFIX) and len(stem) > len(VERDICT_SUFFIX) else stem
@@ -253,6 +264,10 @@ def next_step(h: int, rnd: int, cap: int) -> str:
         return "next: proceed"
     if rnd < cap:
         return f"next: fix pass, then review round {rnd + 1} of {cap}"
+    if rnd == cap:
+        return (f"next: the cap of {cap} round{'s' if cap != 1 else ''} is reached with H {h}; fix pass, then "
+                f"confirmation round {rnd + 1}: it checks only that these findings are closed and is not counted "
+                f"against the cap")
     return (f"next: the cap of {cap} round{'s' if cap != 1 else ''} is reached with H {h}; another round needs the "
             f"user's yes, recorded for round {rnd + 1} (exempt-record), else carry the open findings to the user")
 
@@ -348,19 +363,22 @@ def file_digest(path: Path) -> str:
         return "-"
 
 
-def live_running(running: list, rows: list, now: float) -> list:
-    """The reservations that still hold: not yet recorded, the verdict file unchanged, and younger than
-    RESERVE_SECONDS. A verdict file that cannot be read keeps its reservation."""
+def live_running(running: list, rows: list, now: float, cap: int) -> list:
+    """[(reservation, written)] of the reservations that still hold, `written` when its verdict file changed since it
+    was made. A reservation ends when its key's recorded rounds reach its round. A written one, or one past `cap`,
+    holds until then; one within the cap whose verdict file is unchanged also ends RESERVE_SECONDS after it was made.
+    A verdict file that cannot be read counts as unchanged."""
     live = []
     for r in running:
-        if sum(1 for row in rows if row[0] == r[0]) >= r[1] or not 0 <= now - r[5] < RESERVE_SECONDS:
+        if sum(1 for row in rows if row[0] == r[0]) >= r[1]:
             continue
         try:
-            if file_digest(Path(r[2])) != r[3]:
-                continue
+            written = file_digest(Path(r[2])) != r[3]
         except OSError:
-            pass
-        live.append(r)
+            written = False
+        if not written and r[1] <= cap and not 0 <= now - r[5] < RESERVE_SECONDS:
+            continue
+        live.append((r, written))
     return live
 
 
@@ -390,8 +408,9 @@ def record(args, state: Path, top: Path) -> str:
     with locked_ledger(state, top) as (fh, rows):
         same = next((r for r in rows if r[0] == key and r[5] == digest), None)
         if same is not None:
+            latest = max((r for r in rows if r[0] == key), key=lambda r: r[1])  # a later round decides the next step
             return (f"already recorded: {same[0]} round {same[1]}: H {same[2]} · M {same[3]} · L {same[4]}\n"
-                    + next_step(same[2], same[1], cap))
+                    + next_step(latest[2], latest[1], cap) + "\na new round needs a verdict with different bytes")
         rnd = sum(1 for r in rows if r[0] == key) + 1
         copy = copy_name(key, rnd)
         keep_copy(state / copy, data, top)

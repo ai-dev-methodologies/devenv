@@ -75,13 +75,20 @@ Executor:
 ## Recording each verdict
 
 Every verdict written to a `Verdict file:` is one review round of the target that file names: its key is the file
-name without `.md` and without a `-verdict` ending (`plan-review-verdict.md` is `plan-review`). As soon as the
+name without `.md` and without a `-verdict` or `-verdict.r<N>` ending (`plan-review-verdict.md` and
+`plan-review-verdict.r2.md` are both `plan-review`). A `.r<N>` ending marks the next round of the same review lane;
+a second lane writes its own file name (such as `<key>-judge-verdict.md`), so it is its own key. As soon as the
 verdict is there, and before the next review call with the same `Verdict file:` line, record it:
 `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py record <toplevel> <verdict file> --py ${user_config.python}`.
-It reads `H n · M n · L n` from line 2, counts the round and prints the next step: proceed, a fix pass, or the
-cap. Where the delegation group is installed, the Agent gate refuses a review call while the verdict at its
-`Verdict file:` path is not recorded, and refuses a round past the `review-rounds` cap without an exemption (see
-"Review rounds past the cap"). Outside a git repository the rounds are not counted. The main session records the
+It reads `H n · M n · L n` from line 2, counts the round and prints the next step: proceed, a fix pass, one
+confirmation round, or the cap. Where the delegation group is installed, the Agent gate refuses a review call while
+the verdict at its `Verdict file:` path is not recorded, refuses every next call of a key whose reserved round's verdict
+differs from its bytes at the reservation and is not recorded (whatever path or time the call has), and refuses a round
+past the `review-rounds` cap without an exemption (see "Review rounds past the cap"). A reservation past the cap does not lapse with time:
+record its verdict; if the verdict is lost, write a new verdict with different bytes to that file and record it (it
+counts as a round), or the user deletes the running rounds file by hand. A round that never ran is cleared only by
+the user deleting its reservation; never write a verdict yourself to clear it. Outside a git repository the rounds
+are not counted. The main session records the
 rounds: the evidence guard refuses `review record` from a subagent and any direct change to the ledger or its
 kept copies.
 
@@ -137,9 +144,10 @@ The engine picks no model and no effort; the user names them.
 
 ## Review rounds past the cap
 
-A review target runs at most the rounds `review-rounds` sets. One more round needs the user's yes, kept as an
-exemption record for that target and that round number; without the record, stop at the cap and carry the open
-findings to the user.
+A review target runs at most the rounds `review-rounds` sets. When the round that reaches the cap is recorded with
+H above 0, one confirmation round follows without an exemption: it checks only that these findings are closed and is
+not counted against the cap. One more round needs the user's yes, kept as an exemption record for that target and
+that round number; without the record, stop at the cap and carry the open findings to the user.
 
 1. Ask the user in a question dialog, never in passing. The question names the key and the round, and the first
    option's label is exactly `Run round <N+1> once`: the engine accepts only that label, round number included,
@@ -184,7 +192,7 @@ the line that keeps it out of git: put `.claude/devenv.local.md` in `.gitignore`
 | `critic-lanes` | number of critic lanes, their model and effort | 1 lane, `opus`, `high` |
 | `external-critic` | a critic outside this tool and the command that must pass before calling it | off |
 | `judge-conditions` | when a second, independent verify lane runs | never |
-| `review-rounds` | rounds per review target, the blocking severity, handling of M and L; the engine reads `rounds: <n>` (1 to 10) from the user layer, and the project layer may only lower it; a target is the file of a `Verdict file: <path>` line | 1 round, H blocks, M and L asked once at the end |
+| `review-rounds` | rounds per review target, the blocking severity, handling of M and L; the engine reads `rounds: <n>` (1 to 10) from the user layer, and the project layer may only lower it; a target is the file of a `Verdict file: <path>` line | 1 round (plus one confirmation round after H at the cap), H blocks, M and L asked once at the end |
 | `grading` | risk grades, the VERIFY lanes per grade, when EXECUTE moves to a stronger model | one grade, one verifier lane, no move |
 | `ledger` | a work ledger and its commands | none |
 | `dispatch-check` | commands that check an order before it is dispatched, one `command: <command line>` line each; the Agent gate runs the commands of both layers on a call whose prompt has one `Order file: <absolute path>` line, with that path as the last argument, and refuses on any exit but 0 | none |

@@ -1553,6 +1553,16 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertNotIn("names a verdict or report file path", ret)
         self.assertIn("line 2, the verdict line and the path", bodies["judge" + "-max"])
 
+    def test_every_definition_ends_its_return_with_the_two_closing_lines(self):
+        for name, _, body in self.agent_bodies():
+            ret = " ".join(body.split()).split("## Return", 1)[1].split("## Worker rules", 1)[0]
+            with self.subTest(agent=name):
+                for needle in ("`Key decision and why:", "`Order wrong or better way:", "last two lines",
+                               "same meaning", "goes before the closing lines"):
+                    self.assertIn(needle, ret)
+                if name.startswith(("reviewer", "judge")):
+                    self.assertIn("then the two closing lines", ret)
+
     def test_background_rule_says_one_thing(self):
         for name, _, body in self.agent_bodies():
             with self.subTest(agent=name):
