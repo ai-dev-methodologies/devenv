@@ -1,0 +1,541 @@
+"""Tests for scripts/records.py (report registry and tech debt file of one area under records_root).
+
+Every test uses a temporary HOME and a temporary repository, so no real rules file or record is read or written.
+In-process calls pass a clock to records.main; the command line has no time argument.
+"""
+import contextlib
+import importlib.util
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+try:
+    import fcntl
+except ImportError:  # Windows: no lock (not supported by devenv)
+    fcntl = None
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "records.py"
+GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+DASH = "—"
+AREA = ".claude/reports/engine"
+WAIT = 1.5  # seconds the test holds the lock before it checks the command is still waiting; longer than a start-up
+# Runs records.main with `lock` wrapped so that it first creates a marker file: the test then knows the command has
+# opened the file and is about to wait for the lock, instead of guessing from a fixed sleep.
+SPY = (
+    "import importlib.util, sys\n"
+    "from pathlib import Path\n"
+    "spec = importlib.util.spec_from_file_location('records_spy', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(mod)\n"
+    "marker, real = Path(sys.argv[2]), mod.lock\n"
+    "def lock(fh):\n"
+    "    marker.touch()\n"
+    "    real(fh)\n"
+    "mod.lock = lock\n"
+    "sys.exit(mod.main(sys.argv[3:]))\n"
+)
+DEBT_TEXT = (
+    "# Tech debt (engine)\n\n## Priority\n\n"
+    f"- [ ] **TD-030**: thirty {DASH} Impact: b · Source: s · Created: 2026-11-01\n"
+    f"- [ ] **TD-002**: two {DASH} Impact: b · Source: s · Created: 2026-11-01\n"
+    "\n## Resolved\n"
+    f"- [x] **TD-002**: closed {DASH} Resolved: 2026-11-02 10:00\n"
+)
+KOREAN_DEBT = (
+    "# 기술 부채 (engine)\n\n## 우선순위\n\n### 묶음 G\n"
+    f"- [ ] **TD-047**: 한 줄 {DASH} Impact: 묶음 G · 등급 ④ · Source: x.md #1 · Created: 2026-11-12\n"
+    "\n### 묶음 없음\n"
+    f"- [ ] **TD-049**: 다른 줄 {DASH} Impact: 묶음 없음 · Source: y.md · Created: 2026-11-12\n"
+    "## Resolved\n"
+    f"- [x] **TD-002**: 닫힘 {DASH} Resolved: 2026-11-12 19:10\n"
+)
+KOREAN_REGISTRY = (
+    "# 보고서 등록부 (engine)\n\n| 보고서 이름 | 상태 | 한 줄 요약 |\n|---|---|---|\n"
+    "| plan-a | Completed 2026-11-12 17:58 | 계획 |\n"
+    "| exec-a | In progress | 실행 중 |\n"
+)
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("records_under_test", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def clock(*parts):
+    return lambda: datetime(*parts)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.records = load()
+        self.git("init", "-q", "-b", "main")
+        self.put(self.repo / "a.txt", "a\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+
+    def env(self):
+        return dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), PYTHONIOENCODING="utf-8")
+
+    def git(self, *args, repo=None):
+        return subprocess.run(["git", *GIT_ID, "-C", str(repo or self.repo), *args], capture_output=True, text=True,
+                              encoding="utf-8", env=self.env(), check=True).stdout.strip()
+
+    @staticmethod
+    def put(path: Path, text: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        return path
+
+    def layer(self, body: str, repo=None):
+        self.put((repo or self.repo) / ".claude" / "devenv.local.md", f"## paths\n{body}\n")
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, encoding="utf-8",
+                              env=self.env(), cwd=str(self.tmp), timeout=60)
+
+    def call(self, *args, now=(2026, 11, 12, 18, 0)):
+        """(exit code, stdout, stderr) of records.main in this process with a fixed clock."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.records.main([str(a) for a in args], clock=clock(*now))
+        return code, out.getvalue(), err.getvalue()
+
+    def init(self, repo=None, area="engine"):
+        code, out, err = self.call("init", repo or self.repo, area)
+        self.assertEqual(0, code, out + err)
+
+    def read(self, rel: str, repo=None) -> str:
+        with ((repo or self.repo) / rel).open("r", encoding="utf-8", newline="") as fh:
+            return fh.read()
+
+    def raw(self, path: Path) -> bytes:
+        return path.read_bytes()
+
+
+class InitTests(Case):
+    def test_init_creates_the_empty_pair_and_never_overwrites(self):
+        # No .claude folder yet: the closest existing folder is the toplevel itself, which is allowed.
+        code, out, err = self.call("init", self.repo, "engine")
+        self.assertEqual(0, code, out + err)
+        self.assertEqual("# Report registry (engine)\n\n| Report | Status | Summary |\n|---|---|---|\n",
+                         self.read(f"{AREA}/_registry.md"))
+        self.assertEqual("# Tech debt (engine)\n\n## Priority\n\n## Resolved\n", self.read(f"{AREA}/_tech-debt.md"))
+        self.assertIn(f"wrote: {AREA}/_registry.md (tracked)", out)
+        self.assertIn(f"wrote: {AREA}/_tech-debt.md (tracked)", out)
+        registry = self.repo / AREA / "_registry.md"
+        self.put(registry, "kept\n")
+        code, out, err = self.call("init", self.repo, "engine")
+        self.assertEqual(0, code, out + err)
+        self.assertIn(f"exists: {AREA}/_registry.md (not overwritten)", out)
+        self.assertIn(f"exists: {AREA}/_tech-debt.md (not overwritten)", out)
+        self.assertEqual(b"kept\n", self.raw(registry))
+
+    def test_init_prints_the_union_lines(self):
+        code, out, err = self.call("init", self.repo, "engine")
+        self.assertEqual(0, code, out + err)
+        self.assertIn(".claude/reports/*/_registry.md merge=union", out)
+        self.assertIn(".claude/reports/*/_tech-debt.md merge=union", out)
+        self.assertIn(f"git -C {self.repo} check-attr merge -- {AREA}/_registry.md", out)
+        self.assertFalse((self.repo / ".gitattributes").exists(), "without the flag nothing is appended")
+
+    def test_append_gitattributes_sets_union(self):
+        code, out, err = self.call("init", self.repo, "engine", "--append-gitattributes")
+        self.assertEqual(0, code, out + err)
+        for name in ("_registry.md", "_tech-debt.md"):
+            self.assertTrue(self.git("check-attr", "merge", "--", f"{AREA}/{name}").endswith(": merge: union"))
+        self.assertTrue(self.git("check-attr", "merge", "--", ".claude/reports/other/_registry.md")
+                        .endswith(": merge: union"), "one pattern covers every area")
+
+    def test_append_gitattributes_twice_adds_nothing(self):
+        attributes = self.put(self.repo / ".gitattributes",
+                              "* text=auto eol=lf\n.claude/reports/*/_registry.md merge=union")
+        code, out, err = self.call("init", self.repo, "engine", "--append-gitattributes")
+        self.assertEqual(0, code, out + err)
+        text = self.read(".gitattributes")
+        self.assertEqual(1, text.count(".claude/reports/*/_registry.md merge=union"), text)
+        self.assertEqual(1, text.count(".claude/reports/*/_tech-debt.md merge=union"), text)
+        self.assertTrue(text.startswith("* text=auto eol=lf\n"), text)
+        before = self.raw(attributes)
+        code, out, err = self.call("init", self.repo, "engine", "--append-gitattributes")
+        self.assertEqual(0, code, out + err)
+        self.assertEqual(before, self.raw(attributes))
+
+    def test_special_characters_are_shown_not_appended(self):
+        for value in ("rec #1", "!rec", "rec*", "rec?", "rec[1]", "rec\\x"):
+            with self.subTest(value=value):
+                self.layer(f"records_root: {value}")
+                attributes = self.repo / ".gitattributes"
+                if attributes.exists():
+                    attributes.unlink()
+                code, out, err = self.call("init", self.repo, "engine", "--append-gitattributes")
+                self.assertEqual(0, code, out + err)
+                self.assertFalse(attributes.exists(), f"{value}: nothing is appended")
+                self.assertIn("gitattributes: not appended", out)
+                self.assertIn(f"{value}/*/_registry.md merge=union", out, "the lines are still shown")
+                self.put(attributes, "* text=auto eol=lf\n")
+                code, out, err = self.call("init", self.repo, "engine", "--append-gitattributes")
+                self.assertEqual((0, b"* text=auto eol=lf\n"), (code, self.raw(attributes)), out + err)
+
+    def test_ignored_records_skip_the_attributes(self):
+        self.layer("records_root: .improve")
+        self.put(self.repo / ".gitignore", ".improve/\n")
+        code, out, err = self.call("init", self.repo, "engine", "--append-gitattributes")
+        self.assertEqual(0, code, out + err)
+        self.assertIn("gitattributes: not applicable (ignored by git)", out)
+        self.assertIn("wrote: .improve/engine/_registry.md (ignored)", out)
+        self.assertNotIn("merge=union", out)
+        self.assertFalse((self.repo / ".gitattributes").exists())
+
+
+    def test_append_gitattributes_exits_1_when_git_still_does_not_report_union(self):
+        self.put(self.repo / ".claude" / "reports" / ".gitattributes", "* -merge\n")
+        code, out, err = self.call("init", self.repo, "engine", "--append-gitattributes")
+        self.assertEqual(1, code, out + err)
+        self.assertIn("WARNING: git still does not report merge=union", out)
+        self.assertIn("gitattributes: appended 2 line(s)", out, "the lines are appended before the check")
+        self.assertIn(".claude/reports/*/_registry.md merge=union", self.read(".gitattributes"))
+        self.assertEqual("", err, "exit 1 prints no records: line")
+
+
+class AddTests(Case):
+    def test_add_appends_one_row_with_the_minute(self):
+        self.init()
+        before = self.read(f"{AREA}/_registry.md")
+        code, out, err = self.call("add", self.repo, "engine", "plan-a", "Completed", "plan done",
+                                   now=(2026, 11, 12, 17, 58, 42))
+        self.assertEqual(0, code, out + err)
+        self.assertEqual(f"wrote: {AREA}/_registry.md (tracked)\n", out)
+        self.assertEqual(before + "| plan-a | Completed 2026-11-12 17:58 | plan done |\n",
+                         self.read(f"{AREA}/_registry.md"))
+        code, out, err = self.call("add", self.repo, "engine", "plan-a", "Superseded", "by plan-b",
+                                   now=(2026, 11, 12, 17, 59))
+        self.assertEqual(0, code, out + err)
+        self.assertTrue(self.read(f"{AREA}/_registry.md").endswith(
+            "| plan-a | Completed 2026-11-12 17:58 | plan done |\n| plan-a | Superseded 2026-11-12 17:59 | by plan-b |\n"))
+
+    def test_add_refuses_a_time_not_later(self):
+        self.init()
+        registry = self.repo / AREA / "_registry.md"
+        with registry.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write("| plan-a | Completed 2026-11-12 17:58 | x |\n| old | Archived 2026-11-12 18:30 | y |\n"
+                     "| plan-b | In progress | z |\n")
+        before = self.raw(registry)
+        for report, now in (("plan-a", (2026, 11, 12, 17, 58)), ("plan-a", (2026, 11, 12, 17, 50)),
+                            ("old", (2026, 11, 12, 18, 29))):
+            with self.subTest(report=report, now=now):
+                code, out, err = self.call("add", self.repo, "engine", report, "Active", "again", now=now)
+                self.assertEqual(6, code, out + err)
+                self.assertIn("not later", err)
+                self.assertEqual(before, self.raw(registry))
+        code, out, err = self.call("add", self.repo, "engine", "plan-b", "Active", "a row without a time is skipped",
+                                   now=(2026, 11, 12, 17, 0))
+        self.assertEqual(0, code, out + err)
+        code, out, err = self.call("add", self.repo, "engine", "plan-a", "Active", "a later minute",
+                                   now=(2026, 11, 12, 17, 59))
+        self.assertEqual(0, code, out + err)
+
+    def test_add_refuses_a_pipe_or_line_break(self):
+        self.init()
+        registry = self.repo / AREA / "_registry.md"
+        before = self.raw(registry)
+        for args in (("a|b", "Active", "s"), ("a", "Active", "x|y"), ("a", "Active", "x\ny"), ("a\rb", "Active", "s"),
+                     ("a", "Active", "x y"), ("", "Active", "s"), ("a", "Active", " "), ("a", "Done", "s")):
+            with self.subTest(args=args):
+                code, out, err = self.call("add", self.repo, "engine", *args)
+                self.assertEqual(2, code, out + err)
+                self.assertEqual(before, self.raw(registry))
+
+    def test_add_without_the_pair_exits_5(self):
+        code, out, err = self.call("add", self.repo, "engine", "a", "Active", "s")
+        self.assertEqual(5, code, out + err)
+        self.assertFalse((self.repo / ".claude").exists(), "nothing is made")
+        self.put(self.repo / AREA / "_registry.md", "# Report registry (engine)\n")
+        code, out, err = self.call("add", self.repo, "engine", "a", "Active", "s")
+        self.assertEqual(5, code, out + err)
+        self.assertEqual("# Report registry (engine)\n", self.read(f"{AREA}/_registry.md"))
+
+
+class DebtTests(Case):
+    def test_debt_numbers_after_the_highest(self):
+        self.init()
+        self.put(self.repo / AREA / "_tech-debt.md", DEBT_TEXT)
+        code, out, err = self.call("debt", self.repo, "engine", "new item", "--impact", "bundle B",
+                                   "--source", "plan.md #3", now=(2026, 11, 12, 18, 5))
+        self.assertEqual(0, code, out + err)
+        self.assertIn("TD-031", out)
+        lines = self.read(f"{AREA}/_tech-debt.md").splitlines()
+        new = f"- [ ] **TD-031**: new item {DASH} Impact: bundle B · Source: plan.md #3 · Created: 2026-11-12"
+        at = lines.index("## Resolved")
+        self.assertEqual(new, lines[at - 2], "the last item before the blank line that leads `## Resolved`")
+        self.assertEqual("", lines[at - 1])
+        self.assertEqual(DEBT_TEXT.splitlines(), lines[:at - 2] + lines[at - 1:], "nothing else changes")
+        for field in ("text", "impact", "source"):
+            with self.subTest(field=field):
+                values = {"text": "t", "impact": "i", "source": "s", field: "two\nlines"}
+                code, out, err = self.call("debt", self.repo, "engine", values["text"], "--impact", values["impact"],
+                                           "--source", values["source"])
+                self.assertEqual(2, code, out + err)
+        self.put(self.repo / AREA / "_tech-debt.md", "# Tech debt (engine)\n\n## Priority\n")
+        code, out, err = self.call("debt", self.repo, "engine", "t", "--impact", "i", "--source", "s")
+        self.assertEqual(5, code, out + err)
+
+    def test_debt_in_a_linked_worktree_writes_td_new(self):
+        tree = self.tmp / "tree"
+        self.git("worktree", "add", "-q", str(tree), "-b", "side")
+        self.init(repo=tree)
+        self.put(tree / AREA / "_tech-debt.md", DEBT_TEXT)
+        code, out, err = self.call("debt", tree, "engine", "from a branch", "--impact", "i", "--source", "s")
+        self.assertEqual(0, code, out + err)
+        text = self.read(f"{AREA}/_tech-debt.md", repo=tree)
+        self.assertIn(f"- [ ] **TD-NEW**: from a branch {DASH} Impact: i", text)
+        self.assertNotIn("TD-031", text)
+        self.assertFalse((self.repo / AREA).exists(), "the records of a worktree stay in that worktree")
+        code, out, err = self.call("resolve", tree, "engine", "TD-NEW", "closed")
+        self.assertEqual(2, code, out + err)
+
+    def test_resolve_appends_under_resolved_and_refuses_twice(self):
+        self.init()
+        path = self.repo / AREA / "_tech-debt.md"
+        self.put(path, DEBT_TEXT)
+        code, out, err = self.call("resolve", self.repo, "engine", "TD-030", "done in a2", now=(2026, 11, 12, 18, 7))
+        self.assertEqual(0, code, out + err)
+        text = self.read(f"{AREA}/_tech-debt.md")
+        self.assertEqual(DEBT_TEXT + f"- [x] **TD-030**: done in a2 {DASH} Resolved: 2026-11-12 18:07\n", text)
+        before = self.raw(path)
+        for td in ("TD-030", "TD-002", "TD-099"):
+            with self.subTest(td=td):
+                code, out, err = self.call("resolve", self.repo, "engine", td, "again")
+                self.assertEqual(6, code, out + err)
+                self.assertEqual(before, self.raw(path))
+        for td in ("TD-NEW", "30", "td-030"):
+            with self.subTest(td=td):
+                self.assertEqual(2, self.call("resolve", self.repo, "engine", td, "x")[0])
+
+    def test_a_korean_headed_file_is_handled(self):
+        self.init()
+        debt = self.put(self.repo / AREA / "_tech-debt.md", KOREAN_DEBT)
+        registry = self.put(self.repo / AREA / "_registry.md", KOREAN_REGISTRY)
+        code, out, err = self.call("debt", self.repo, "engine", "새 줄", "--impact", "묶음 A", "--source", "a.md",
+                                   now=(2026, 11, 13, 9, 0))
+        self.assertEqual(0, code, out + err)
+        lines = self.read(f"{AREA}/_tech-debt.md").splitlines()
+        at = lines.index("## Resolved")
+        self.assertEqual(f"- [ ] **TD-050**: 새 줄 {DASH} Impact: 묶음 A · Source: a.md · Created: 2026-11-13",
+                         lines[at - 1])
+        code, out, err = self.call("resolve", self.repo, "engine", "TD-047", "고침", now=(2026, 11, 13, 9, 1))
+        self.assertEqual(0, code, out + err)
+        self.assertTrue(self.read(f"{AREA}/_tech-debt.md").endswith(
+            f"- [x] **TD-002**: 닫힘 {DASH} Resolved: 2026-11-12 19:10\n"
+            f"- [x] **TD-047**: 고침 {DASH} Resolved: 2026-11-13 09:01\n"))
+        code, out, err = self.call("add", self.repo, "engine", "exec-a", "Completed", "끝", now=(2026, 11, 13, 9, 2))
+        self.assertEqual(0, code, out + err)
+        self.assertEqual(KOREAN_REGISTRY + "| exec-a | Completed 2026-11-13 09:02 | 끝 |\n", self.read(f"{AREA}/_registry.md"))
+        self.assertEqual(6, self.call("add", self.repo, "engine", "plan-a", "Active", "x", now=(2026, 11, 12, 17, 58))[0])
+        self.assertTrue(debt.is_file() and registry.is_file())
+
+
+class CheckTests(Case):
+    def test_check_area_and_row(self):
+        self.assertEqual(5, self.call("check", self.repo, "engine")[0])
+        self.init()
+        self.assertEqual((0, ""), self.call("check", self.repo, "engine")[:2])
+        self.assertEqual(6, self.call("check", self.repo, "engine", "--row", "plan-a")[0])
+        self.assertEqual(0, self.call("add", self.repo, "engine", "plan-a", "Active", "s")[0])
+        self.assertEqual(0, self.call("check", self.repo, "engine", "--row", "plan-a")[0])
+        self.assertEqual(6, self.call("check", self.repo, "engine", "--row", "plan")[0], "the whole first cell")
+        (self.repo / AREA / "_tech-debt.md").unlink()
+        self.assertEqual(5, self.call("check", self.repo, "engine")[0])
+        self.assertEqual(2, self.call("check", self.repo, "Engine")[0], "an area is a lower-case name")
+
+
+class PathsTests(Case):
+    def test_bad_records_root_exits_3(self):
+        for value in (".claude/agents", ".Claude/Rules/x", ".git/r", "scratch/records", "/abs"):
+            with self.subTest(value=value):
+                self.layer(f"records_root: {value}")
+                code, out, err = self.call("init", self.repo, "engine")
+                self.assertEqual(3, code, out + err)
+                self.assertIn("records_root", err)
+                self.assertFalse((self.repo / value.lstrip("/")).exists(), "nothing is made")
+
+    def test_an_area_overlapping_the_state_folder_exits_2(self):
+        self.layer("records_root: .improve")
+        for area in ("state", "State"):
+            with self.subTest(area=area):
+                code, out, err = self.call("init", self.repo, area)
+                self.assertEqual(2, code, out + err)
+                self.assertFalse((self.repo / ".improve").exists())
+        self.layer("improve_root: work\nrecords_root: Work")
+        code, out, err = self.call("init", self.repo, "state")
+        self.assertEqual(2, code, out + err)
+        self.layer("records_root: .improve")
+        self.assertEqual(0, self.call("init", self.repo, "engine")[0], "the rest of improve_root is allowed")
+
+    def test_a_link_out_of_the_toplevel_exits_3(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "reports").symlink_to(outside, target_is_directory=True)
+        code, out, err = self.call("init", self.repo, "engine")
+        self.assertEqual(3, code, out + err)
+        self.assertEqual([], list(outside.iterdir()), "nothing is written through the link")
+        (self.repo / ".claude" / "reports").unlink()
+        (self.repo / ".claude" / "reports").symlink_to(self.repo / ".git", target_is_directory=True)
+        self.assertEqual(3, self.call("init", self.repo, "engine")[0], "a link into .git")
+        self.assertFalse((self.repo / ".git" / "engine").exists())
+        (self.repo / ".claude" / "reports").unlink()
+        self.init()
+        registry = self.repo / AREA / "_registry.md"
+        target = self.put(outside / "registry.md", "outside\n")
+        registry.unlink()
+        registry.symlink_to(target)
+        code, out, err = self.call("add", self.repo, "engine", "a", "Active", "s")
+        self.assertEqual(3, code, out + err)
+        self.assertEqual(b"outside\n", self.raw(target))
+
+
+    def test_a_record_file_that_is_a_link_exits_5(self):
+        # The link stays inside the toplevel, so only the check after the lock catches it.
+        self.init()
+        victim = self.repo / "a.txt"
+        notes = self.put(self.repo / "notes.md", DEBT_TEXT)
+        registry, debt = self.repo / AREA / "_registry.md", self.repo / AREA / "_tech-debt.md"
+        registry.unlink()
+        registry.symlink_to(victim)
+        debt.unlink()
+        debt.symlink_to(notes)
+        code, out, err = self.call("add", self.repo, "engine", "a", "Active", "s")
+        self.assertEqual(5, code, out + err)
+        self.assertIn("link", err)
+        self.assertEqual(b"a\n", self.raw(victim), "nothing is written through the link")
+        for args in (("debt", "t", "--impact", "i", "--source", "s"), ("resolve", "TD-030", "x")):
+            with self.subTest(command=args[0]):
+                code, out, err = self.call(args[0], self.repo, "engine", *args[1:])
+                self.assertEqual(5, code, out + err)
+                self.assertTrue(debt.is_symlink(), "the link is not replaced")
+                self.assertEqual(DEBT_TEXT, self.read("notes.md"))
+
+    def test_a_link_into_a_folder_records_may_not_use_exits_3(self):
+        (self.repo / ".claude" / "agents").mkdir(parents=True)
+        (self.repo / ".claude" / "reports").symlink_to("agents", target_is_directory=True)
+        code, out, err = self.call("init", self.repo, "engine")
+        self.assertEqual(3, code, out + err)
+        self.assertIn(".claude", err)
+        self.assertEqual([], list((self.repo / ".claude" / "agents").iterdir()), "nothing is made in agents")
+        self.layer("records_root: .improve")
+        (self.repo / ".improve" / "state").mkdir(parents=True)
+        (self.repo / ".improve" / "engine").symlink_to("state", target_is_directory=True)
+        code, out, err = self.call("init", self.repo, "engine")
+        self.assertEqual(3, code, out + err)
+        self.assertIn("state", err)
+        self.assertEqual([], list((self.repo / ".improve" / "state").iterdir()), "nothing is made in the state folder")
+
+    def test_a_dir_inside_dot_git_exits_3(self):
+        code, out, err = self.call("init", self.repo / ".git", "engine")
+        self.assertEqual(3, code, out + err)
+        self.assertIn(".git", err)
+        self.assertEqual([], list((self.repo / ".git").rglob("_registry.md")), "nothing is made in .git")
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root writes into a read-only folder")
+    def test_an_os_error_while_writing_exits_5_without_a_traceback(self):
+        self.init()
+        self.put(self.repo / AREA / "_tech-debt.md", DEBT_TEXT)
+        folder = self.repo / AREA
+        os.chmod(folder, 0o555)
+        self.addCleanup(os.chmod, folder, 0o755)
+        for args in (("debt", "t", "--impact", "i", "--source", "s"), ("resolve", "TD-030", "x")):
+            with self.subTest(command=args[0]):
+                proc = self.cli(args[0], str(self.repo), "engine", *args[1:])
+                self.assertEqual(5, proc.returncode, proc.stdout + proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertTrue(proc.stderr.startswith("records: "), proc.stderr)
+                self.assertEqual(DEBT_TEXT, self.read(f"{AREA}/_tech-debt.md"))
+
+
+@unittest.skipIf(fcntl is None, "no file lock on this platform")
+class ConcurrencyTests(Case):
+    """The test holds the file lock itself, so the command must wait and then work on the content the holder left."""
+
+    def start(self, *args):
+        """The command, started with the SPY wrapper; returns once it has opened the file and called `lock`."""
+        marker = self.tmp / "at-lock"
+        self.assertFalse(marker.exists())
+        proc = subprocess.Popen([sys.executable, "-c", SPY, str(SCRIPT), str(marker), *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8", env=self.env(), cwd=str(self.tmp))
+        deadline = time.monotonic() + 60
+        while not marker.exists():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                out, err = self.finish(proc)
+                self.fail(f"the command never reached the lock (exit {proc.returncode}): {out}{err}")
+            time.sleep(0.02)
+        return proc
+
+    def finish(self, proc):
+        try:
+            return proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise
+
+    def test_debt_waits_for_the_lock_and_numbers_from_the_new_content(self):
+        self.init()
+        path = self.put(self.repo / AREA / "_tech-debt.md", DEBT_TEXT)
+        with path.open("a+", encoding="utf-8", newline="\n") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            proc = self.start("debt", str(self.repo), "engine", "late", "--impact", "i", "--source", "s")
+            try:
+                time.sleep(WAIT)
+                self.assertIsNone(proc.poll(), "debt runs while another writer holds the lock")
+                forty = f"- [ ] **TD-040**: forty {DASH} Impact: i · Source: s · Created: 2026-11-12\n"
+                replacement = self.put(path.with_name("held.tmp"), DEBT_TEXT.replace("\n## Resolved", forty + "\n## Resolved"))
+                os.replace(replacement, path)
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+        out, err = self.finish(proc)
+        self.assertEqual(0, proc.returncode, out + err)
+        text = self.read(f"{AREA}/_tech-debt.md")
+        self.assertIn("**TD-040**: forty", text, "the holder's line is kept")
+        self.assertIn("**TD-041**: late", text, "numbered from the content the holder left")
+
+    def test_add_waits_for_the_lock_and_compares_with_the_new_row(self):
+        self.init()
+        path = self.repo / AREA / "_registry.md"
+        with path.open("a+", encoding="utf-8", newline="\n") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            proc = self.start("add", str(self.repo), "engine", "x", "Active", "now")
+            try:
+                time.sleep(WAIT)
+                self.assertIsNone(proc.poll(), "add runs while another writer holds the lock")
+                held.write("| x | Completed 2099-01-01 00:00 | later |\n")
+                held.flush()
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+        out, err = self.finish(proc)
+        self.assertEqual(6, proc.returncode, out + err)
+        rows = [ln for ln in self.read(f"{AREA}/_registry.md").splitlines() if ln.startswith("| x |")]
+        self.assertEqual(["| x | Completed 2099-01-01 00:00 | later |"], rows)
+
+
+if __name__ == "__main__":
+    unittest.main()

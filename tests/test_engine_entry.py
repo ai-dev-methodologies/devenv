@@ -104,6 +104,18 @@ class DelegationTests(EntryCase):
         for code in (3, 5, 6):
             self.assertEqual(code, self.run_entry("lanes", "check", "--exit", str(code)).returncode)
 
+    def test_records_runs_the_records_tool(self):
+        with (self.engine / "scripts" / "records.py").open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(STUB)
+        proc = self.run_entry("records", "add", "/some repo", "engine", "plan a", "Completed", "a | b")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(("records.py", ["add", "/some repo", "engine", "plan a", "Completed", "a | b"]),
+                         (out["script"], out["args"]))
+        for code in (1, 2, 3, 5, 6):
+            self.assertEqual(code, self.run_entry("records", "check", ".", "engine", "--exit", str(code)).returncode)
+        self.assertEqual(2, self.run_entry("--gate", "records", "check", ".", "engine", "--exit", "5").returncode)
+
     def test_exit_code_and_streams_pass_through(self):
         for code in (0, 1, 2, 3):
             with self.subTest(code=code):

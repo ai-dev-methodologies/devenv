@@ -481,7 +481,7 @@ A project hook or gate tool calls the engine through the fixed entry script, nev
 <python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]
 ```
 
-- The commands are a closed list: `paths`, `exempt-record`, `exempt-check`, `agent-def`, `lanes`, `review`.
+- The commands are a closed list: `paths`, `exempt-record`, `exempt-check`, `agent-def`, `records`, `lanes`, `review`.
 - `--gate` keeps exit 0 and turns every other exit into 2, which a PreToolUse hook reads as a block. Exit 4 (engine not found) is always a block in a gate.
 - A hook that needs another pass code (`agent-def` exit 1, no definition) calls without `--gate` and folds the codes itself.
 - A Stop hook does not use `--gate`, and it passes on exit 4 with a message to the user: blocking there would block every turn end.

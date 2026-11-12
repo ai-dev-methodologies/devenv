@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""Records of one area: the report registry `_registry.md` and the tech debt file `_tech-debt.md`.
+
+  records.py init <dir> <area> [--append-gitattributes]
+  records.py add <dir> <area> <report> <status> <summary>
+  records.py debt <dir> <area> <text> --impact <text> --source <text>
+  records.py resolve <dir> <area> <TD-NNN> <note>
+  records.py check <dir> <area> [--row <report>]
+
+The area folder is `<records_root>/<area>/`, with records_root from `rules_layer.py paths` of the project holding <dir>
+(`--strict` for records_root: a problem is exit 3). The base is the toplevel of <dir>: a linked worktree keeps its own
+records. An area is [a-z][a-z0-9_-]{0,39}; an area folder that overlaps `<improve_root>/state` (the review ledger,
+compared with casefold) is exit 2. Before anything is read or written, the real path (links followed) of the area
+folder, or of its closest existing folder with the rest of the path, and of each file must be the toplevel or inside
+it, not inside a `.git` folder, and, for the area folder and its files, allowed as a records_root value (exit 3): a
+link cannot send a record outside the project, into git's own folder, a Claude Code folder or the state folder. A
+toplevel that is a `.git` folder or inside one is exit 3 as well.
+
+init     Makes the area folder and the empty pair (English headings); an existing file is never overwritten
+         (`exists: <path> (not overwritten)`). Then the `.gitattributes` lines that merge the pair with `merge=union`
+         (`<records_root>/*/_registry.md merge=union` and the same for `_tech-debt.md`) and a `git check-attr`
+         command to confirm them. `--append-gitattributes` appends the missing lines (a second run adds nothing) and
+         exits 1 when git still does not report `union`. Nothing is suggested when git ignores the records folder
+         (`gitattributes: not applicable (ignored by git)`), and nothing is appended when records_root holds a
+         character that changes a .gitattributes pattern (whitespace, # ! \\ * ? [): the lines are shown with the
+         reason.
+add      Appends `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |` with the local time. <status> is Active,
+         Completed or Superseded. Refused (exit 6) when a row of the same report has a time at or after now: a
+         report's latest row is its state. Rows whose status cell is not `<status> <time>` are not compared. A cell
+         that is empty or holds `|` or a line break is exit 2.
+debt     Puts `- [ ] **TD-NNN**: <text> <em dash> Impact: <t> · Source: <t> · Created: <YYYY-MM-DD>` after the last
+         line above `## Resolved`. NNN is one more than the highest TD-<number> in the file (three digits at least);
+         a linked worktree writes TD-NEW instead, so two branches never take one number. No `## Resolved` heading
+         is exit 5.
+resolve  Puts `- [x] **TD-NNN**: <note> <em dash> Resolved: <YYYY-MM-DD HH:MM>` at the end of the Resolved section.
+         Refused (exit 6) when the file has no open `- [ ] **TD-NNN**` line or the Resolved section already has one
+         for it. TD-NEW is exit 2.
+check    Exit 0 when the area folder and both files are there, 5 when not; with `--row`, 6 when no registry row has
+         <report> as its first cell. Nothing is written; stdout stays empty.
+
+Writing: every writer opens the file, takes an exclusive lock (fcntl.flock, as review_rounds.py does), and checks
+that the locked file is still the one at the path (same device and inode, the path itself not followed); when
+another writer replaced it, it opens and locks again. A record file that is a link is exit 5, and the real path is
+checked once more before the write. Under the lock it reads the file, then `add` appends and `debt`/`resolve` write
+the new text
+to a temporary file in the same folder, fsync it and os.replace it over the file, so a crash leaves the old file
+whole. After a write one line says `wrote: <path> (tracked | ignored | not in git)`: tracked means git does not
+ignore it. The tool shows where a record went; it does not stop a write.
+
+Lines are read by their `**TD-<number>**` and check box only, so either separator in an older line is read. The
+time is this PC's local time; the command line has no time argument (tests pass a clock to main()).
+
+Exit codes (one `records: <reason>` line on stderr for every code but 0 and 1):
+  0  done   1  --append-gitattributes and git still does not report union   2  usage
+  3  configuration: paths --strict for records_root, or a real path outside the toplevel or inside .git
+  5  file: missing, unreadable, a link, or without its heading; an OS error while reading or writing
+  6  refused: a time not later, no open TD line, a TD already resolved, no such row
+Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import os
+import re
+import stat
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+REGISTRY, DEBT = "_registry.md", "_tech-debt.md"
+STATE_PART = "state"
+AREA_RE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+STATUSES = ("Active", "Completed", "Superseded")
+ROW_STATUS = re.compile(r"(?:Active|Completed|Superseded|Archived) (\d{4}-\d\d-\d\d \d\d:\d\d)")
+TD_NUMBER = re.compile(r"\bTD-(\d+)\b")
+TD_LINE = re.compile(r"\s*[-*]\s+\[([ xX])\]\s+\*\*TD-(\d+)\*\*")
+TD_ARG = re.compile(r"TD-(\d+)")
+RESOLVED = re.compile(r"##\s+Resolved\s*")
+SECTION = re.compile(r"#{1,2}\s")
+DASH = "\u2014"  # the separator of the older lines; README files may not hold the character itself
+PATTERN_CHARS = "#!\\*?["  # with whitespace, these change what a .gitattributes pattern matches
+REGISTRY_TEMPLATE = "# Report registry ({area})\n\n| Report | Status | Summary |\n|---|---|---|\n"
+DEBT_TEMPLATE = "# Tech debt ({area})\n\n## Priority\n\n## Resolved\n"
+LOCK_TRIES = 50  # a file replaced this many times while we wait for its lock is reported, not chased forever
+OK, FAIL, USAGE, CONFIG, FILE_ERROR, REFUSED = 0, 1, 2, 3, 5, 6
+
+
+class Stop(Exception):
+    def __init__(self, code: int, reason: str):
+        super().__init__(reason)
+        self.code, self.reason = code, reason
+
+
+class Place:
+    """Where one area's records live: toplevel, records_root and the area folder relative to the toplevel."""
+
+    def __init__(self, top: Path, records: str, area: str, git: bool, linked: bool, rule=None):
+        self.top, self.records, self.area, self.git, self.linked = top, records, area, git, linked
+        self.rel = f"{records}/{area}"
+        self.folder = top / records / area
+        self.rule = rule  # relative real path -> why records may not be there, or None
+
+    def file(self, name: str) -> Path:
+        return self.folder / name
+
+    def show(self, path: Path) -> str:
+        return path.relative_to(self.top).as_posix()
+
+
+def load_sibling(name):
+    spec = importlib.util.spec_from_file_location(f"devenv_records_{name}", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def locate(folder: Path, area: str, rl) -> Place:
+    """The area's Place for the project holding `folder`. Raises Stop(USAGE) for a bad area or one that overlaps
+    `<improve_root>/state`, Stop(CONFIG) for a records_root problem."""
+    if not AREA_RE.fullmatch(area):
+        raise Stop(USAGE, f"not an area name {area!r} ([a-z][a-z0-9_-], at most 40 characters)")
+    found = rl.describe_paths(folder)
+    problem = rl.strict_problem(found, folder, "records_root")
+    if problem:
+        raise Stop(CONFIG, f"paths: {problem}")
+    values = found["values"]
+    records, improve = values["records_root"][0], values["improve_root"][0]
+    artifacts = values["artifacts_root"][0]
+    place = Place(Path(found["toplevel"]), records, area, found["git"], found["linked_worktree"],
+                  rule=lambda rel: rl.records_root_problem(rel, improve, artifacts))
+    state = f"{improve}/{STATE_PART}"
+    if rl.roots_overlap(place.rel.casefold(), state.casefold()):
+        raise Stop(USAGE, f"the area folder {place.rel} overlaps {state}, which holds the review ledger")
+    return place
+
+
+def inside(top: Path, path: Path, rule=None) -> None:
+    """Raises Stop(CONFIG) unless the real path of `path` (of its closest existing folder, with the rest of the path,
+    when it is missing) is the toplevel or inside it, the toplevel and the path are not inside a `.git` folder
+    (compared with casefold), and `rule`, when given, has no problem with the path relative to the toplevel."""
+    try:
+        probe = path
+        while not probe.is_symlink() and not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        real, real_top = probe.resolve() / path.relative_to(probe), top.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise Stop(CONFIG, f"cannot check the real path of {path} ({type(exc).__name__})")
+    if any(p.casefold() == ".git" for p in real_top.parts):
+        raise Stop(CONFIG, f"the toplevel {real_top} is inside a .git folder")
+    try:
+        parts = real.relative_to(real_top).parts
+    except ValueError:
+        raise Stop(CONFIG, f"{path} leads to {real}, outside the toplevel {real_top}; records are never written "
+                           f"through a link out of the project")
+    if any(p.casefold() == ".git" for p in parts):
+        raise Stop(CONFIG, f"{path} leads to {real}, inside a .git folder")
+    problem = rule("/".join(parts)) if rule and parts else None
+    if problem:
+        raise Stop(CONFIG, f"{path} leads to {real}: {problem}")
+
+
+def git_state(place: Place, path: Path, rl) -> str:
+    if not place.git:
+        return "not in git"
+    code, _ = rl.git(place.top, "check-ignore", "-q", "--", place.show(path))
+    return {0: "ignored", 1: "tracked"}.get(code, "not in git")
+
+
+def cell(name: str, value: str, pipe: bool) -> str:
+    """`value` unchanged, or Stop(USAGE) when it is blank or holds a line break (or `|` when `pipe`)."""
+    if not value.strip():
+        raise Stop(USAGE, f"{name} is empty")
+    if value.splitlines() != [value] or "\0" in value:
+        raise Stop(USAGE, f"{name} holds a line break")
+    if pipe and "|" in value:
+        raise Stop(USAGE, f"{name} holds `|`, which would split the table cell")
+    return value
+
+
+def read_handle(fh, path: Path) -> str:
+    fh.seek(0)
+    try:
+        return fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Stop(FILE_ERROR, f"unreadable: {path} ({type(exc).__name__})")
+
+
+def lock(fh) -> None:
+    try:
+        import fcntl
+    except ImportError:  # no lock on Windows (not supported by devenv)
+        return
+    fcntl.flock(fh, fcntl.LOCK_EX)
+
+
+@contextlib.contextmanager
+def locked(path: Path, place: Place):
+    """`path` opened for appending and locked, after making sure the locked file is still the one at the path (a
+    writer that replaced it while we waited left our handle on the old file) and the path is not a link (lstat: a
+    link swapped in after the first check would send the write elsewhere). Raises Stop(FILE_ERROR), or Stop(CONFIG)
+    from the second real path check."""
+    for _ in range(LOCK_TRIES):
+        inside(place.top, path, place.rule)
+        if not path.is_file():
+            raise Stop(FILE_ERROR, f"missing: {path}")
+        try:
+            fh = open(path, "a+", encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise Stop(FILE_ERROR, f"unreadable: {path} ({type(exc).__name__})")
+        try:
+            lock(fh)
+            held, now = os.fstat(fh.fileno()), os.lstat(path)
+            if stat.S_ISLNK(now.st_mode):
+                raise Stop(FILE_ERROR, f"{path} is a link; records are written only to a plain file")
+            same = (held.st_dev, held.st_ino) == (now.st_dev, now.st_ino)
+            if same:
+                inside(place.top, path, place.rule)  # the folders above may have changed while we waited
+        except FileNotFoundError:
+            same = False
+        except BaseException:
+            fh.close()
+            raise
+        if same:
+            try:
+                yield fh
+            finally:
+                fh.close()
+            return
+        fh.close()
+    raise Stop(FILE_ERROR, f"{path} was replaced {LOCK_TRIES} times while waiting for its lock")
+
+
+def replace_text(path: Path, text: str) -> None:
+    """Writes `text` to a temporary file next to `path`, fsyncs it and replaces `path` with it."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def need_pair(place: Place) -> None:
+    for name in (REGISTRY, DEBT):
+        if not place.file(name).is_file():
+            raise Stop(FILE_ERROR, f"missing: {place.show(place.file(name))}; run `records.py init` first")
+
+
+def table_rows(text: str) -> list:
+    """[cells] of each `|` line, cells stripped."""
+    return [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in text.splitlines()
+            if ln.lstrip().startswith("|")]
+
+
+def resolved_at(lines: list, path: Path) -> int:
+    for i, ln in enumerate(lines):
+        if RESOLVED.fullmatch(ln.rstrip("\r\n")):
+            return i
+    raise Stop(FILE_ERROR, f"no `## Resolved` heading: {path}")
+
+
+def after_last_line(lines: list, start: int, end: int) -> int:
+    """The index after the last non-blank line in lines[start:end] (start when all are blank)."""
+    j = end
+    while j > start and not lines[j - 1].strip():
+        j -= 1
+    return j
+
+
+def insert(lines: list, at: int, line: str) -> str:
+    if at > 0 and not lines[at - 1].endswith("\n"):
+        lines[at - 1] += "\n"
+    return "".join(lines[:at] + [line] + lines[at:])
+
+
+# --- commands ------------------------------------------------------------------------------------------
+def init(place: Place, append: bool, rl) -> tuple:
+    inside(place.top, place.folder, place.rule)
+    out = []
+    try:
+        place.folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"cannot make {place.rel} ({type(exc).__name__})")
+    for name, template in ((REGISTRY, REGISTRY_TEMPLATE), (DEBT, DEBT_TEMPLATE)):
+        path = place.file(name)
+        inside(place.top, path, place.rule)
+        if path.exists() or path.is_symlink():
+            out.append(f"exists: {place.show(path)} (not overwritten)")
+            continue
+        try:
+            with open(path, "x", encoding="utf-8", newline="\n") as fh:
+                fh.write(template.format(area=place.area))
+        except FileExistsError:
+            out.append(f"exists: {place.show(path)} (not overwritten)")
+            continue
+        except OSError as exc:
+            raise Stop(FILE_ERROR, f"cannot create {place.show(path)} ({type(exc).__name__})")
+        out.append(f"wrote: {place.show(path)} ({git_state(place, path, rl)})")
+    code, lines = attributes(place, append, rl)
+    return code, out + lines
+
+
+def union(place: Place, rl) -> bool:
+    for name in (REGISTRY, DEBT):
+        code, text = rl.git(place.top, "check-attr", "merge", "--", place.show(place.file(name)))
+        if code != 0 or not text.endswith(": merge: union"):
+            return False
+    return True
+
+
+def attributes(place: Place, append: bool, rl) -> tuple:
+    if not place.git:
+        return OK, ["gitattributes: not a git repository"]
+    code, _ = rl.git(place.top, "check-ignore", "-q", "--", place.show(place.file(REGISTRY)))
+    if code == 0:
+        return OK, ["gitattributes: not applicable (ignored by git)"]
+    if union(place, rl):
+        return OK, ["gitattributes: merge=union is set"]
+    wanted = [f"{place.records}/*/{name} merge=union" for name in (REGISTRY, DEBT)]
+    target = place.top / ".gitattributes"
+    check = f"check: git -C {place.top} check-attr merge -- {place.show(place.file(REGISTRY))}"
+    bad = sorted({c for c in place.records if c.isspace() or c in PATTERN_CHARS})
+    out = []
+    if bad:
+        out.append(f"gitattributes: not appended: records_root ({place.records}) holds {' '.join(map(repr, bad))}, "
+                   f"which changes what a .gitattributes pattern matches; write the lines by hand with it escaped")
+    if bad or not append:
+        return OK, out + [f"suggest: add these lines to {target}:"] + [f"  {ln}" for ln in wanted] + [check]
+    inside(place.top, target)
+    try:
+        with open(target, "rb") as fh:
+            old = fh.read()
+    except FileNotFoundError:
+        old = b""
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"unreadable: {target} ({type(exc).__name__})")
+    have = {ln.strip() for ln in old.decode("utf-8", errors="replace").splitlines()}
+    missing = [ln for ln in wanted if ln not in have]
+    if missing:
+        try:
+            with open(target, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(("\n" if old and not old.endswith(b"\n") else "") + "".join(ln + "\n" for ln in missing))
+        except OSError as exc:
+            raise Stop(FILE_ERROR, f"cannot append to {target} ({type(exc).__name__})")
+        out.append(f"gitattributes: appended {len(missing)} line(s) to {target}")
+    if not union(place, rl):
+        return FAIL, out + ["WARNING: git still does not report merge=union; a later line or another attributes "
+                            "file wins", check]
+    return OK, out
+
+
+def add(place: Place, report: str, status: str, summary: str, now: datetime, rl) -> list:
+    cell("report", report, pipe=True)
+    cell("summary", summary, pipe=True)
+    if status not in STATUSES:
+        raise Stop(USAGE, f"status must be one of {', '.join(STATUSES)}: {status!r}")
+    need_pair(place)
+    stamp = now.strftime("%Y-%m-%d %H:%M")
+    path = place.file(REGISTRY)
+    with locked(path, place) as fh:
+        text = read_handle(fh, path)
+        for row in table_rows(text):
+            m = ROW_STATUS.fullmatch(row[1]) if len(row) > 1 and row[0] == report.strip() else None
+            if m and m.group(1) >= stamp:
+                raise Stop(REFUSED, f"{report}: a row at {m.group(1)} is not later than now ({stamp}); a report's "
+                                    f"rows go forward in time, so add the next state in a later minute")
+        fh.write(("\n" if text and not text.endswith("\n") else "") + f"| {report} | {status} {stamp} | {summary} |\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return [f"wrote: {place.show(path)} ({git_state(place, path, rl)})"]
+
+
+def debt(place: Place, text: str, impact: str, source: str, now: datetime, rl) -> list:
+    for name, value in (("text", text), ("--impact", impact), ("--source", source)):
+        cell(name, value, pipe=False)
+    need_pair(place)
+    path = place.file(DEBT)
+    with locked(path, place) as fh:
+        lines = read_handle(fh, path).splitlines(keepends=True)
+        at = resolved_at(lines, path)
+        if place.linked:
+            number = "TD-NEW"
+        else:
+            number = f"TD-{max((int(n) for n in TD_NUMBER.findall(''.join(lines))), default=0) + 1:03d}"
+        line = (f"- [ ] **{number}**: {text} {DASH} Impact: {impact} \u00b7 Source: {source} \u00b7 "
+                f"Created: {now.strftime('%Y-%m-%d')}\n")
+        replace_text(path, insert(lines, after_last_line(lines, 0, at), line))
+    return [f"added: {number}", f"wrote: {place.show(path)} ({git_state(place, path, rl)})"]
+
+
+def resolve(place: Place, td: str, note: str, now: datetime, rl) -> list:
+    m = TD_ARG.fullmatch(td)
+    if m is None:
+        raise Stop(USAGE, f"not a TD number: {td!r} (TD-NNN; a TD-NEW line has no number to close yet)")
+    cell("note", note, pipe=False)
+    need_pair(place)
+    want = int(m.group(1))
+    path = place.file(DEBT)
+    with locked(path, place) as fh:
+        lines = read_handle(fh, path).splitlines(keepends=True)
+        at = resolved_at(lines, path)
+        end = next((i for i in range(at + 1, len(lines)) if SECTION.match(lines[i])), len(lines))
+        found = [(i, TD_LINE.match(ln)) for i, ln in enumerate(lines)]
+        hits = [(i, x) for i, x in found if x and int(x.group(2)) == want]
+        if any(at < i < end and x.group(1) != " " for i, x in hits):
+            raise Stop(REFUSED, f"TD-{want:03d} is already in the Resolved section")
+        opened = [x for i, x in hits if x.group(1) == " "]
+        if not opened:
+            raise Stop(REFUSED, f"no open `- [ ] **TD-{want:03d}**` line in {place.show(path)}")
+        number = f"TD-{opened[0].group(2)}"
+        line = f"- [x] **{number}**: {note} {DASH} Resolved: {now.strftime('%Y-%m-%d %H:%M')}\n"
+        replace_text(path, insert(lines, after_last_line(lines, at + 1, end), line))
+    return [f"wrote: {place.show(path)} ({git_state(place, path, rl)})"]
+
+
+def check(place: Place, row: str | None) -> list:
+    inside(place.top, place.folder, place.rule)
+    if not place.folder.is_dir():
+        raise Stop(FILE_ERROR, f"no area folder: {place.rel}")
+    need_pair(place)
+    if row is not None:
+        path = place.file(REGISTRY)
+        inside(place.top, path, place.rule)
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as fh:
+                rows = table_rows(fh.read())
+        except (OSError, UnicodeDecodeError) as exc:
+            raise Stop(FILE_ERROR, f"unreadable: {place.show(path)} ({type(exc).__name__})")
+        if not any(r and r[0] == row for r in rows):
+            raise Stop(REFUSED, f"no registry row for {row!r} in {place.show(path)}")
+    return []
+
+
+# --- command line --------------------------------------------------------------------------------------
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Stop(USAGE, message)
+
+
+def parse(argv: list) -> argparse.Namespace:
+    parser = Parser(prog="records.py")
+    sub = parser.add_subparsers(dest="command")
+    specs = {"init": [], "add": ["report", "status", "summary"], "debt": ["text"], "resolve": ["td", "note"],
+             "check": []}
+    for name, extra in specs.items():
+        p = sub.add_parser(name)
+        p.error = parser.error
+        p.add_argument("dir")
+        p.add_argument("area")
+        for arg in extra:
+            p.add_argument(arg)
+        if name == "init":
+            p.add_argument("--append-gitattributes", action="store_true")
+        if name == "debt":
+            p.add_argument("--impact", required=True)
+            p.add_argument("--source", required=True)
+        if name == "check":
+            p.add_argument("--row", default=None)
+    args = parser.parse_args(argv)
+    if args.command is None:
+        raise Stop(USAGE, "usage: records.py <init|add|debt|resolve|check> <dir> <area> ...")
+    if not Path(args.dir).expanduser().is_dir():
+        raise Stop(USAGE, f"not a folder: {args.dir}")
+    return args
+
+
+def main(argv: list | None = None, clock=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        args = parse(list(sys.argv[1:] if argv is None else argv))
+        rl = load_sibling("rules_layer")
+        place = locate(Path(args.dir).expanduser(), args.area, rl)
+        now = (clock or datetime.now)()
+        code = OK
+        if args.command == "init":
+            code, out = init(place, args.append_gitattributes, rl)
+        elif args.command == "add":
+            out = add(place, args.report, args.status, args.summary, now, rl)
+        elif args.command == "debt":
+            out = debt(place, args.text, args.impact, args.source, now, rl)
+        elif args.command == "resolve":
+            out = resolve(place, args.td, args.note, now, rl)
+        else:
+            out = check(place, args.row)
+        if out:
+            print("\n".join(out))
+        return code
+    except Stop as exc:
+        print(f"records: {exc.reason}", file=sys.stderr)
+        return exc.code
+    except OSError as exc:  # a file error like any other (exit 5); exit 1 stays for the union check only
+        print(f"records: {exc} ({type(exc).__name__})", file=sys.stderr)
+        return FILE_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())
