@@ -499,7 +499,7 @@ macOS와 Linux를 지원한다. `bin/devenv-py`가 POSIX 셸 스크립트라 Win
 <python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]
 ```
 
-- 명령은 닫힌 목록이다. `paths`·`exempt-record`·`exempt-check`·`agent-def`·`lanes`·`review`다.
+- 명령은 닫힌 목록이다. `paths`·`exempt-record`·`exempt-check`·`agent-def`·`records`·`lanes`·`review`다.
 - `--gate`는 종료 코드 0을 그대로 두고 나머지를 모두 2로 바꾼다. PreToolUse 훅은 2를 차단으로 읽는다. 게이트에서 종료 코드 4(엔진 없음)는 언제나 차단이다.
 - 다른 통과 코드가 필요한 훅은 `--gate` 없이 불러 코드를 직접 나눈다. 예: `agent-def`의 종료 코드 1(정의 없음).
 - Stop 훅은 `--gate`를 쓰지 않는다. 종료 코드 4에서는 사용자에게 알리고 통과시킨다. 거기서 막으면 모든 턴 종료가 막힌다.

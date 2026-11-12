@@ -462,6 +462,11 @@ class RulesFileTests(StateTestCase):
         self.assertEqual(self.lines_with(self.combined(proc), self.OUTSIDE), [])
         self.assertEqual(proc.returncode, 0)
 
+    def test_A11_paths_section_in_the_project_file_does_not_warn(self):
+        self.write(".claude/devenv.local.md", "## paths\nrecords_root: .improve\n")
+        proc = self.run_state()
+        self.assertEqual(self.lines_with(self.combined(proc), self.OUTSIDE), [], self.combined(proc))
+
     def test_A11_user_layer_has_no_section_limit(self):
         self.user_rules("# mine\n\n## anything-goes\ntext\n")
         self.assertEqual(self.lines_with(self.combined(self.run_state()), self.OUTSIDE), [])

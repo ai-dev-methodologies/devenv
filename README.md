@@ -810,12 +810,16 @@ A `## paths` section names where a project keeps the files of its improvement wo
 | Key | Engine default | What it names |
 |---|---|---|
 | `improve_root` | `.improve` | The folder for improvement rules, gate tools and plans. Keep it out of git |
-| `artifacts_root` | `scratch` | Files that can be made again: orders, verdicts, logs, and evidence |
+| `artifacts_root` | `scratch` | Files that can be made again: logs and evidence |
+| `records_root` | `.claude/reports` | Reports and registries, one folder per area. Git tracks the default; a layer may point it at an ignored folder such as `.improve` |
 
 - A project adds its own keys in its layer, for files only it decides on. For example, `ledger: .improve/state/ledger.tsv` and `backlog: docs/backlog.tsv`. These names are an example only: the engine does not know them and gives them no default.
 - A key name is lower-case letters, digits and `_`, starting with a letter, at most 40 characters. Another name is skipped with a warning. A key the engine does not know is not warned about.
 - Each value is a path relative to the project toplevel, written in full: a value never refers to another key. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
 - `improve_root` and `artifacts_root` may not be `.git` or `.claude` or a folder inside them: git's own folder and the Claude Code folder hold no work files. The default mode warns; `--strict` stops with exit 3. A project's own keys are not judged this way.
+- `records_root` may sit inside `.claude` (its default does). It may not be `.git` or inside it, `.claude` itself, or a folder Claude Code reads or manages directly under `.claude` (`agents`, `commands`, `skills`, `rules`, `hooks`, `output-styles`, `agent-memory`, `agent-memory-local`, `worktrees`, `workflows`, `routines`, `plugins`, `checkpoints`, `mailbox`) or inside one. It may not overlap `artifacts_root` or be `<improve_root>/state` or inside it. Names are compared without regard to letter case.
+- A `records_root` problem stops `--strict` only for a call with `--key records_root` or no `--key`. A call with `--key improve_root` is not stopped, so the Agent gate keeps working.
+- A `records_root` written in the user layer moves the records of every project that reads that layer.
 - Writing the engine default values in the project layer resolves to the same paths as writing nothing.
 - A file with the older name `handoff-rules.local.md` does not apply `## paths`.
 
@@ -827,11 +831,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 | Argument | What it does |
 |---|---|
-| (none) | Prints `toplevel: <path>` (with ` (not a git repository)` outside git), then `<key>: <absolute path> (<layer>)` for the two engine keys and every key a layer wrote |
+| (none) | Prints `toplevel: <path>` (with ` (not a git repository)` outside git), then `<key>: <absolute path> (<layer>)` for the three engine keys and every key a layer wrote |
 | `--key <key>` | Prints that key's absolute path only |
 | `--relative` | Prints the root-relative values instead of absolute paths, in either form above |
 | `--json` | Prints everything in one call: `toplevel`, `git`, `main_worktree`, `linked_worktree`, `keys` (each `value`, `path`, `layer`) and `warnings`. Not with `--key` or `--relative` |
-| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, `improve_root` and `artifacts_root` overlapping, and either of them being `.git` or `.claude` or inside one. With `--key`, only that key is judged, but the file-level problems and the overlap always count. Outside git is allowed and shown |
+| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, `improve_root` and `artifacts_root` overlapping, and either of them being `.git` or `.claude` or inside one. A `records_root` that is not allowed (see above) is a problem too. With `--key`, only that key is judged, but the file-level problems and the overlap of `improve_root` and `artifacts_root` always counts. Outside git is allowed and shown |
 | `--require <keys>` | Each listed key must be set by the user layer or the project layer; an engine default or no value stops with exit 3 |
 | `--main-worktree` | Uses the main worktree for both the base folder and the project rules file, also from a linked worktree. With `--strict` outside git, exit 3 |
 | `--home <dir>` | Replaces the home folder of the user layer, for a caller that cannot change `HOME`. Tests change `HOME`. No environment variable changes the layers |
@@ -863,6 +867,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
    "path": "/work/project-x/repo/scratch",
    "layer": "engine"
   },
+  "records_root": {
+   "value": ".claude/reports",
+   "path": "/work/project-x/repo/.claude/reports",
+   "layer": "engine"
+  },
   "ledger": {
    "value": ".improve/state/ledger.tsv",
    "path": "/work/project-x/repo/.improve/state/ledger.tsv",
@@ -876,8 +885,43 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 Two doctor lines check the result:
 
-- `work-paths` warns about a bad key name or value, and about an `improve_root` folder that exists while git does not ignore it.
+- `work-paths` warns about a bad key name or value, about an `improve_root` folder that exists while git does not ignore it, and about a default `records_root` folder that exists while git ignores it. A `records_root` a layer wrote is not judged.
 - `project-hook-scripts` warns when a script path in a hook command of the project's `.claude/settings.json` or `.claude/settings.local.json` does not exist. A hook whose folder moved stops without a message, and this line shows it.
+
+### Records
+Each area keeps its reports and two record files in `<records_root>/<area>/`: the report registry `_registry.md` and the tech debt file `_tech-debt.md`. The engine script `scripts/records.py` writes both files, so the rules for times and numbers live in one place. Call it through the entry command `records`:
+
+```
+<python> ~/.claude/scripts/devenv_engine.py records <command> <dir> <area> [arguments...]
+```
+
+| Command | What it does |
+|---|---|
+| `init <dir> <area> [--append-gitattributes]` | Makes the area folder and the empty pair, never over an existing file. Shows the `merge=union` lines below; the flag appends the missing ones |
+| `add <dir> <area> <report> <status> <summary>` | Appends one registry row with the local time. `<status>` is `Active`, `Completed` or `Superseded` |
+| `debt <dir> <area> <text> --impact <text> --source <text>` | Adds an open tech debt line with the next number, above `## Resolved` |
+| `resolve <dir> <area> <TD-NNN> <note>` | Adds a closed line for an open number at the end of the Resolved section |
+| `check <dir> <area> [--row <report>]` | Writes nothing. Exit 0 when the area folder and both files are there, 5 when not; with `--row`, 6 when no row names that report |
+
+- A registry row is `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |`. A report's latest row is its state, so `add` refuses (exit 6) a time at or before a row of the same report. A second state in the same minute waits for the next minute.
+- A tech debt line is `- [ ] **TD-NNN**: <text>`, an em dash (U+2014), then `Impact: <text> · Source: <text> · Created: <date>`. The number is one more than the highest `TD-` number in the file. In a linked worktree the line gets `TD-NEW` instead of a number, so two branches never take the same number.
+- A cell that is empty or holds a line break is exit 2, and so is `|` in a registry cell.
+- An area name is lower-case letters, digits, `_` and `-`, starting with a letter. An area folder that overlaps `<improve_root>/state` is exit 2, because that folder holds the review ledger.
+- Before it writes, the tool follows links: the area folder and each file must stay inside the project toplevel and outside `.git` (exit 3). A linked worktree keeps its records in its own toplevel.
+- A writer takes a file lock, checks that the locked file is still the one at the path, and replaces the tech debt file through a temporary file. Two sessions that write at once lose no line.
+- Each write prints `wrote: <path> (tracked | ignored | not in git)`, where `tracked` means git does not ignore it. The tool only shows where a record went; it does not stop a write.
+- Times are this PC's local time. Rows written on PCs in other time zones do not compare correctly.
+- Exit codes: 0 done, 1 git still does not report `union` after `--append-gitattributes`, 2 usage, 3 configuration (`records_root`, or a link out of the project), 5 a missing or unreadable file, a record file that is a link, or no `## Resolved` heading, 6 refused.
+
+Two branches append to the same two files, so git merges them with `merge=union`. With the default `records_root`, `init` shows these lines for the project's `.gitattributes`:
+
+```
+.claude/reports/*/_registry.md merge=union
+.claude/reports/*/_tech-debt.md merge=union
+```
+
+- When git ignores the records folder, `init` prints `gitattributes: not applicable (ignored by git)` instead.
+- When `records_root` holds whitespace or one of `# ! \ * ? [`, the lines would match other paths. `init` then appends nothing and prints the reason.
 
 ### Fixed Entry Script
 A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loaded the plugin. The baseline therefore places one script at a fixed path, and project hooks and gate tools call only that path:
@@ -887,13 +931,13 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `lanes` and `review`, 6 from the exemption commands and `lanes`, 7 from the exemption commands and `lanes watch`) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records` and `lanes`, 7 from the exemption commands and `lanes watch`) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
 
@@ -910,6 +954,7 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `exempt-check` | 0 | Block: no exemption (1), configuration or file error (3, 5), transcript (6, 7) |
 | `exempt-record` | 0 | Block: nothing was written |
 | `agent-def` | 0 | Block, or judge 1 (no definition) by its own rule first and call without `--gate` |
+| `records` | 0 | Block: merge not `union` after `--append-gitattributes` (1), usage or a bad cell (2), configuration or a link out of the project (3), missing file (5), refused (6) |
 | `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6), `watch` timed out (7) |
 | `review` | 0 | Block: usage or a verdict without its count line (2), configuration (3), ledger file (5) |
 | Any, engine not found | - | Exit 4: block |

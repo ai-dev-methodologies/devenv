@@ -176,6 +176,11 @@ class CrossPlatformTest(unittest.TestCase):
     def test_A7_quota_script_conditions(self):
         self.check("quota script")
 
+    def test_A7_records_conditions(self):
+        path = ROOT / "scripts" / "records.py"
+        findings = scan(path.read_text(encoding="utf-8"))
+        self.assertEqual(findings, [], "records.py:\n  " + "\n  ".join(findings))
+
     def test_A7_scripts_exist(self):
         for name, path in SCRIPTS.items():
             self.assertTrue(path.is_file(), f"{name} missing")

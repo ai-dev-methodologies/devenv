@@ -341,11 +341,15 @@ class InitProjectTests(Case):
 
 
 class PathsTests(Case):
-    """`## paths`: the engine sets the structure and two defaults; every other key is the project's own."""
-    DEFAULTS = {"improve_root": (".improve", "engine"), "artifacts_root": ("scratch", "engine")}
+    """`## paths`: the engine sets the structure and three defaults; every other key is the project's own."""
+    DEFAULTS = {"improve_root": (".improve", "engine"), "artifacts_root": ("scratch", "engine"),
+                "records_root": (".claude/reports", "engine")}
 
-    def test_engine_defaults_are_the_two_built_in_keys(self):
+    def test_engine_defaults_are_the_built_in_keys(self):
         self.assertEqual(self.rl.paths([None, self.repo / NEW]), (self.DEFAULTS, []))
+
+    def test_records_root_defaults_to_claude_reports(self):
+        self.assertEqual(self.rl.paths([None, None])[0]["records_root"], (".claude/reports", "engine"))
 
     def test_any_key_a_layer_writes_resolves_and_the_project_layer_wins(self):
         user = self.put(self.home / NEW, "## paths\nimprove_root: work\nledger: work/books.tsv\nnotes: n\n")
@@ -354,6 +358,7 @@ class PathsTests(Case):
         values, warns = self.rl.paths([user, proj])
         self.assertEqual(warns, [], "a key the engine does not know is not warned about")
         self.assertEqual(values, {"improve_root": ("work", "user"), "artifacts_root": ("evidence", "project"),
+                                  "records_root": (".claude/reports", "engine"),
                                   "ledger": ("l.tsv", "project"), "notes": ("n", "user"),
                                   "backlog": ("docs/backlog.tsv", "project")})
 
@@ -361,15 +366,15 @@ class PathsTests(Case):
         proj = self.put(self.repo / NEW, "## cross-critic\nprovider: claude\nmodel: opus\n\n## paths\nledger: l.tsv\n")
         values, warns = self.rl.paths([None, proj])
         self.assertEqual(warns, [])
-        self.assertEqual({"improve_root", "artifacts_root", "ledger"}, set(values))
+        self.assertEqual({"improve_root", "artifacts_root", "records_root", "ledger"}, set(values))
 
     def test_a_key_does_not_follow_another_key(self):
         proj = self.put(self.repo / NEW, "## paths\nimprove_root: work\n")
         values, _ = self.rl.paths([None, proj])
-        self.assertEqual({"improve_root", "artifacts_root"}, set(values), "no ledger key appears by itself")
+        self.assertEqual({"improve_root", "artifacts_root", "records_root"}, set(values), "no ledger key appears by itself")
 
     def test_override_with_default_values_resolves_the_same(self):
-        proj = self.put(self.repo / NEW, "## paths\nimprove_root: .improve\nartifacts_root: scratch\n")
+        proj = self.put(self.repo / NEW, "## paths\nimprove_root: .improve\nartifacts_root: scratch\nrecords_root: .claude/reports\n")
         values, warns = self.rl.paths([None, proj])
         self.assertEqual(warns, [])
         self.assertEqual({k: "project" for k in self.DEFAULTS}, {k: layer for k, (_, layer) in values.items()})
@@ -383,6 +388,7 @@ class PathsTests(Case):
                                          f"{long_name}: x\n```\nimprove_root: fenced\n```\n")
         values, warns = self.rl.paths([user, proj])
         self.assertEqual(values, {"improve_root": ("work", "user"), "artifacts_root": ("scratch", "engine"),
+                                  "records_root": (".claude/reports", "engine"),
                                   "ledger": ("books.tsv", "user")})
         reason = "not a relative path inside the project (no leading / or ~, no ..)"
         name = "not a key name ([a-z][a-z0-9_]*, at most 40 characters)"
@@ -416,6 +422,7 @@ class PathsTests(Case):
             f"toplevel: {self.repo}",
             f"improve_root: {self.repo / '.improve'} (engine)",
             f"artifacts_root: {self.repo / 'evidence'} (project)",
+            f"records_root: {self.repo / '.claude' / 'reports'} (engine)",
             f"ledger: {self.repo / '.improve' / 'l.tsv'} (project)"])
         self.assertEqual(len(self.starting(proc.stderr, "WARNING: paths improve_root")), 1, proc.stderr)
         proc = self.run_cli("paths", str(self.repo), "--key", "ledger")
@@ -702,6 +709,66 @@ class PathsGateTests(Case):
                 self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode)
         self.put(self.repo / NEW, "## paths\nledger: .claude/ledger.tsv\n")
         self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode, "only the two engine roots")
+
+
+    def test_records_root_key_prints_the_default(self):
+        proc = self.run_cli("paths", str(self.repo), "--key", "records_root", "--relative")
+        self.assertEqual((0, ".claude/reports\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_records_root_may_sit_inside_claude_but_not_at_its_top_or_tool_folders(self):
+        # The closed list is spelled out here on purpose: a name dropped from the engine constant must fail.
+        tool_folders = ("agents", "commands", "skills", "rules", "hooks", "output-styles", "agent-memory",
+                        "agent-memory-local", "worktrees", "workflows", "routines", "plugins", "checkpoints",
+                        "mailbox")
+        for value in ((".claude", ".Claude", ".claude/AGENTS", ".claude/rules/x", ".claude/worktrees/w")
+                      + tuple(f".claude/{name}" for name in tool_folders)):
+            with self.subTest(blocked=value):
+                self.put(self.repo / NEW, f"## paths\nrecords_root: {value}\n")
+                proc = self.run_cli("paths", str(self.repo))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIn("records_root", proc.stderr)
+                proc = self.run_cli("paths", str(self.repo), "--strict")
+                self.assertEqual((3, ""), (proc.returncode, proc.stdout))
+                self.assertIn("records_root", proc.stderr)
+        for value in (".claude/reports", ".claude/records", ".claude/agentsx", ".claude/reports/agents",
+                      ".improve", ".improve/engine"):
+            with self.subTest(allowed=value):
+                self.put(self.repo / NEW, f"## paths\nrecords_root: {value}\n")
+                proc = self.run_cli("paths", str(self.repo), "--strict")
+                self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def test_records_root_inside_git_or_artifacts_or_the_state_folder_warns_and_fails_strict(self):
+        for value in (".git/r", ".GIT/r", "scratch", "scratch/records", "Scratch/records", ".improve/state",
+                      ".improve/state/x", ".improve/State"):
+            with self.subTest(value=value):
+                self.put(self.repo / NEW, f"## paths\nrecords_root: {value}\n")
+                self.assertEqual(0, self.run_cli("paths", str(self.repo)).returncode)
+                proc = self.run_cli("paths", str(self.repo), "--strict")
+                self.assertEqual((3, ""), (proc.returncode, proc.stdout))
+                self.assertIn("records_root", proc.stderr)
+        with self.subTest("artifacts_root is compared without regard to letter case"):
+            self.put(self.repo / NEW, "## paths\nartifacts_root: Scratch\nrecords_root: scratch/x\n")
+            proc = self.run_cli("paths", str(self.repo), "--strict")
+            self.assertEqual((3, ""), (proc.returncode, proc.stdout))
+            self.assertIn("records_root", proc.stderr)
+        with self.subTest("the state folder follows improve_root"):
+            self.put(self.repo / NEW, "## paths\nimprove_root: Work\nrecords_root: work/state/x\n")
+            self.assertEqual(3, self.run_cli("paths", str(self.repo), "--strict").returncode)
+            self.put(self.repo / NEW, "## paths\nimprove_root: work\nrecords_root: work/engine\n")
+            self.assertEqual(0, self.run_cli("paths", str(self.repo), "--strict").returncode)
+
+    def test_records_root_problems_do_not_stop_the_improve_root_key(self):
+        """The Agent gate reads `--key improve_root --strict`; a records_root problem must carry its key name."""
+        for value in (".claude", ".claude/agents", ".claude/rules/x", ".git/r", "scratch", "scratch/records",
+                      ".improve/state"):
+            with self.subTest(value=value):
+                self.put(self.repo / NEW, f"## paths\nrecords_root: {value}\n")
+                proc = self.run_cli("paths", str(self.repo), "--key", "improve_root", "--main-worktree", "--strict")
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                issues = self.rl.describe_paths(self.repo, self.home)["issues"]
+                self.assertTrue(issues, "the value must still be a problem")
+                self.assertEqual([], [x for x in issues if x[2] is None], issues)
+                self.assertEqual({"records_root"}, {x[2] for x in issues})
 
 
 class LaneLedgerTests(Case):

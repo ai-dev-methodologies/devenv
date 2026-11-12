@@ -926,13 +926,17 @@ flowchart TD
 | 키 | 엔진 기본값 | 가리키는 것 |
 |---|---|---|
 | `improve_root` | `.improve` | 개선 규칙·게이트 도구·계획을 두는 폴더. git 밖에 둔다 |
-| `artifacts_root` | `scratch` | 다시 만들 수 있는 파일: 발주문·판정문·로그·증거 |
+| `artifacts_root` | `scratch` | 다시 만들 수 있는 파일: 로그·증거 |
+| `records_root` | `.claude/reports` | 영역마다 폴더 하나로 두는 보고서·등록부. 기본값은 git이 추적하고, 층이 `.improve`처럼 무시되는 폴더로 바꿀 수 있다 |
 
 - 프로젝트가 스스로 정하는 파일은 프로젝트가 자기 층에 키를 더해 적는다. 예: `ledger: .improve/state/ledger.tsv`, `backlog: docs/backlog.tsv`. 이 이름은 예시일 뿐이고 엔진은 이 이름을 모르며 기본값도 두지 않는다.
 - 키 이름은 영문 소문자로 시작하고 영문 소문자·숫자·`_`로 이루어지며 40자를 넘지 않는다. 다른 이름은 경고하고 건너뛴다. 엔진이 모르는 키는 경고하지 않는다.
 - 값은 프로젝트 toplevel 기준 상대 경로를 그대로 적는다. 값이 다른 키를 가리키지 않는다.
 - 잘못된 값은 아래 층 값을 유지하고 경고한다. 빈 값·`/`나 `~`로 시작하는 값·`..`이 든 값이 잘못된 값이다.
 - `improve_root`와 `artifacts_root`는 `.git`·`.claude`이거나 그 안의 폴더일 수 없다. git 자체 폴더와 Claude Code 폴더에는 작업 파일을 두지 않는다. 기본 모드는 경고하고 `--strict`는 exit 3으로 멈춘다. 프로젝트 자기 키는 이렇게 판정하지 않는다.
+- `records_root`는 `.claude` 안에 둘 수 있다(기본값이 그 안이다). `.git`이거나 그 안이면 안 된다. `.claude` 자체여도 안 된다. `.claude` 바로 아래에서 Claude Code가 읽거나 관리하는 폴더(`agents`·`commands`·`skills`·`rules`·`hooks`·`output-styles`·`agent-memory`·`agent-memory-local`·`worktrees`·`workflows`·`routines`·`plugins`·`checkpoints`·`mailbox`)이거나 그 안이어도 안 된다. `artifacts_root`와 겹치거나 `<improve_root>/state`이거나 그 안이어도 안 된다. 이름은 대소문자를 가리지 않고 비교한다.
+- `records_root`의 문제가 `--strict`를 멈추는 호출은 `--key records_root`가 있는 호출과 `--key`가 없는 호출뿐이다. `--key improve_root` 호출은 멈추지 않으므로 Agent 게이트가 계속 돈다.
+- 사용자 층에 `records_root`를 적으면 그 층을 읽는 모든 프로젝트의 기록 자리가 옮겨 간다.
 - 프로젝트 층에 엔진 기본값과 같은 값을 적으면 아무것도 적지 않았을 때와 같은 경로가 나온다.
 - 옛 이름 `handoff-rules.local.md` 파일의 `## paths`는 적용되지 않는다.
 
@@ -944,11 +948,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 | 인자 | 하는 일 |
 |---|---|
-| (없음) | `toplevel: <경로>`를 출력한다. git 밖이면 뒤에 ` (not a git repository)`를 붙인다. 이어서 엔진 키 2개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다 |
+| (없음) | `toplevel: <경로>`를 출력한다. git 밖이면 뒤에 ` (not a git repository)`를 붙인다. 이어서 엔진 키 3개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다 |
 | `--key <key>` | 그 키의 절대 경로만 출력한다 |
 | `--relative` | 위 두 형식에서 절대 경로 대신 루트 상대 값을 출력한다 |
 | `--json` | 한 번에 전부 출력한다: `toplevel`·`git`·`main_worktree`·`linked_worktree`·`keys`(각각 `value`·`path`·`layer`)·`warnings`. `--key`·`--relative`와 함께 쓰지 않는다 |
-| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침, 둘 가운데 하나가 `.git`·`.claude`이거나 그 안인 경우다. `--key`가 있으면 그 키만 판정하되, 파일 단위 문제와 겹침은 언제나 센다. git 밖은 허용하고 표시만 한다 |
+| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침, 둘 가운데 하나가 `.git`·`.claude`이거나 그 안인 경우다. 허용되지 않는 `records_root`도 문제다(위 참고). `--key`가 있으면 그 키만 판정하되, 파일 단위 문제는 언제나 세고 `improve_root`와 `artifacts_root`의 겹침도 언제나 센다. git 밖은 허용하고 표시만 한다 |
 | `--require <keys>` | 나열한 키를 사용자 층이나 프로젝트 층이 정해야 한다. 엔진 기본값이나 값 없음이면 exit 3이다 |
 | `--main-worktree` | 연결된 worktree에서 불러도 기준 폴더와 프로젝트 규칙 파일을 모두 main worktree의 것으로 쓴다. git 밖에서 `--strict`와 함께면 exit 3이다 |
 | `--home <dir>` | 사용자 층의 홈 폴더를 바꾼다. `HOME`을 바꿀 수 없는 호출자용이고, 시험은 `HOME`을 바꾼다. 환경 변수로는 층을 바꿀 수 없다 |
@@ -980,6 +984,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
    "path": "/work/project-x/repo/scratch",
    "layer": "engine"
   },
+  "records_root": {
+   "value": ".claude/reports",
+   "path": "/work/project-x/repo/.claude/reports",
+   "layer": "engine"
+  },
   "ledger": {
    "value": ".improve/state/ledger.tsv",
    "path": "/work/project-x/repo/.improve/state/ledger.tsv",
@@ -993,8 +1002,43 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 doctor 줄 두 개가 결과를 검사한다.
 
-- `work-paths`는 잘못된 키 이름과 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다.
+- `work-paths`는 잘못된 키 이름과 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다. 기본값 `records_root` 폴더가 있는데 git이 무시할 때도 경고한다. 층이 적은 `records_root`는 판정하지 않는다.
 - `project-hook-scripts`는 프로젝트 `.claude/settings.json`·`.claude/settings.local.json` 훅 명령의 스크립트 경로가 없으면 경고한다. 폴더를 옮긴 훅은 메시지 없이 멈추고, 이 줄이 그것을 드러낸다.
+
+### 기록 등록부
+영역마다 보고서와 기록 파일 두 개를 `<records_root>/<area>/`에 둔다. 두 파일은 보고서 등록부 `_registry.md`와 기술 부채 파일 `_tech-debt.md`다. 엔진 스크립트 `scripts/records.py`가 두 파일을 쓰므로 시각과 번호 규칙이 한 곳에 있다. 진입 명령 `records`로 부른다.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py records <command> <dir> <area> [arguments...]
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `init <dir> <area> [--append-gitattributes]` | 영역 폴더와 빈 한 쌍을 만든다. 있는 파일은 덮어쓰지 않는다. 아래 `merge=union` 줄을 보여 주고, 플래그가 있으면 빠진 줄을 덧붙인다 |
+| `add <dir> <area> <report> <status> <summary>` | 지역 시각을 넣은 등록부 행 하나를 덧붙인다. `<status>`는 `Active`·`Completed`·`Superseded` 가운데 하나다 |
+| `debt <dir> <area> <text> --impact <text> --source <text>` | 다음 번호의 열린 기술 부채 줄을 `## Resolved` 위에 넣는다 |
+| `resolve <dir> <area> <TD-NNN> <note>` | 열린 번호의 닫힌 줄을 Resolved 절 끝에 넣는다 |
+| `check <dir> <area> [--row <report>]` | 아무것도 쓰지 않는다. 영역 폴더와 두 파일이 있으면 exit 0, 없으면 5다. `--row`면 그 보고서 행이 없을 때 6이다 |
+
+- 등록부 행은 `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |`이다. 보고서의 가장 늦은 행이 그 상태다. 그래서 지금 시각이 같은 보고서 행의 시각보다 이르거나 같으면 `add`가 거부한다(exit 6). 같은 분의 둘째 상태는 다음 분에 쓴다.
+- 기술 부채 줄은 `- [ ] **TD-NNN**: <text>`, em dash (U+2014), `Impact: <text> · Source: <text> · Created: <date>` 순서다. 번호는 파일 안 가장 큰 `TD-` 번호에 1을 더한 값이다. 연결된 worktree에서는 번호 대신 `TD-NEW`를 쓴다. 두 브랜치가 같은 번호를 가져가지 않게 하려는 것이다.
+- 빈칸이나 줄바꿈이 든 칸은 exit 2다. 등록부 칸의 `|`도 exit 2다.
+- 영역 이름은 소문자로 시작하고 소문자·숫자·`_`·`-`로 이뤄진다. 영역 폴더가 `<improve_root>/state`와 겹치면 exit 2다. 그 폴더에 검토 회차 장부가 있다.
+- 도구는 쓰기 전에 링크를 따라가 본다. 영역 폴더와 각 파일은 프로젝트 toplevel 안, `.git` 밖이어야 한다(exit 3). 연결된 worktree의 기록은 그 worktree의 toplevel에 쌓인다.
+- 쓰는 쪽은 파일 잠금을 잡고, 잠근 파일이 아직 그 경로의 파일인지 확인한다. 기술 부채 파일은 임시 파일을 거쳐 바꿔 쓴다. 두 세션이 동시에 써도 줄을 잃지 않는다.
+- 쓸 때마다 `wrote: <path> (tracked | ignored | not in git)`를 찍는다. `tracked`는 git이 무시하지 않는다는 뜻이다. 도구는 기록이 간 곳을 보여 주기만 하고 쓰기를 막지 않는다.
+- 시각은 이 PC의 지역 시각이다. 시간대가 다른 PC에서 쓴 행끼리는 시각 비교가 맞지 않는다.
+- 종료 코드: 0 완료, 1 `--append-gitattributes` 뒤에도 git이 `union`을 보고하지 않음, 2 사용법, 3 설정(`records_root`, 프로젝트 밖을 가리키는 링크), 5 파일이 없거나 읽을 수 없음·기록 파일이 링크임·`## Resolved` 머리글 없음, 6 거부.
+
+두 브랜치가 같은 두 파일에 줄을 덧붙이므로 git은 `merge=union`으로 합친다. 기본 `records_root`라면 `init`은 프로젝트 `.gitattributes`에 넣을 아래 줄을 보여 준다.
+
+```
+.claude/reports/*/_registry.md merge=union
+.claude/reports/*/_tech-debt.md merge=union
+```
+
+- git이 기록 폴더를 무시하면 `init`은 대신 `gitattributes: not applicable (ignored by git)`을 찍는다.
+- `records_root`에 공백이나 `# ! \ * ? [` 가운데 하나가 있으면 이 줄이 다른 경로와 맞는다. 그때 `init`은 덧붙이지 않고 이유를 찍는다.
 
 ### 고정 진입 스크립트
 프로젝트 훅에는 `${CLAUDE_PLUGIN_ROOT}`가 없고, 세션이 플러그인을 로드하지 않았을 수도 있다. 그래서 기본 묶음이 고정 경로에 스크립트 하나를 놓고, 프로젝트 훅과 게이트 도구는 그 경로만 부른다.
@@ -1009,6 +1053,7 @@ doctor 줄 두 개가 결과를 검사한다.
   - `paths`: `rules_layer.py paths`
   - `exempt-record`·`exempt-check`: `review_exempt.py record`·`check`(「검토 회차 면제」 참고)
   - `agent-def`: `agent_def.py`(「에이전트 정의 조회」 참고)
+  - `records`: `records.py`(「기록 등록부」 참고)
   - `lanes`: `lane_ledger.py`(「레인 장부」 참고)
   - `review`: `review_rounds.py`(「검토 회차」 참고)
 - 찾는 위치는 `HOME`만 정한다. 시험은 가짜 홈에 가짜 `installed_plugins.json`과 스텁 엔진을 둔다. 시험 전용 인자는 없다.
@@ -1016,7 +1061,7 @@ doctor 줄 두 개가 결과를 검사한다.
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`lanes`·`review`가, 6은 면제 명령과 `lanes`가, 7은 면제 명령과 `lanes watch`가 낸다 |
+| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`records`·`lanes`·`review`가, 6은 면제 명령·`records`·`lanes`가, 7은 면제 명령과 `lanes watch`가 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음. stderr 1줄이 어느 경우인지 적는다 |
 
@@ -1033,6 +1078,7 @@ doctor 줄 두 개가 결과를 검사한다.
 | `exempt-check` | 0 | 차단: 면제 없음(1), 설정·파일 오류(3·5), 전사(6·7) |
 | `exempt-record` | 0 | 차단: 아무것도 쓰지 않았다 |
 | `agent-def` | 0 | 차단. 1(정의 없음)을 자기 규칙으로 먼저 판정하려면 `--gate` 없이 부른다 |
+| `records` | 0 | 차단: `--append-gitattributes` 뒤에도 `union`이 아님(1), 사용법이나 잘못된 칸(2), 설정이나 프로젝트 밖 링크(3), 파일 없음(5), 거부(6) |
 | `lanes` | 0 | 차단: 장부를 쓰지 못함(1), 사용법(2), 세션 id 없음(3), 행이나 레인 없음(5), 맞는 차단 사유 없음이나 `check`가 찾은 문제(6), `watch` 시간 초과(7) |
 | `review` | 0 | 차단: 사용법이나 둘째 줄이 없는 판정문(2), 설정(3), 장부 파일(5) |
 | 모든 명령, 엔진 없음 | - | exit 4: 차단 |

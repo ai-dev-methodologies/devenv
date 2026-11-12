@@ -43,7 +43,9 @@ Checks:
            conflicts, has block items added since the last choice, or has writes pending (a placed file older than
            the bundle at the same version); FAIL when the sync would refuse, an
            unusable CLAUDE.md for one), work-paths (`## paths` resolved through the layers; WARN for a bad
-           value, and when the improve_root folder exists but git does not ignore it), project-hook-scripts
+           value, when the improve_root folder exists but git does not ignore it, and when the engine default
+           records_root folder exists but git ignores it; a records_root a layer wrote is not judged),
+           project-hook-scripts
            (script paths in the hook commands of the project's .claude/settings*.json exist; a path behind a
            variable other than CLAUDE_PROJECT_DIR is not judged).
   replay   One line per registered hook. The command line from hooks/hooks.json runs as registered, with
@@ -748,6 +750,13 @@ def check_work_paths(ctx):
             tracked = rl.git(top, "ls-files", "--", rel)[1]
             if code != 0 or tracked:
                 problems.append(f"{rel} is not ignored by git: add `{rel}/` to .gitignore")
+    records, records_layer = values["records_root"]
+    if records_layer == "engine" and records.is_dir():  # a layer's own records_root is a choice; not judged
+        rrel = records.relative_to(top).as_posix()
+        if rl.git(top, "rev-parse", "--is-inside-work-tree")[0] == 0 and rl.git(
+                top, "check-ignore", "-q", "--", rrel + "/")[0] == 0:
+            problems.append(f"{rrel} is ignored by git: records_root is the engine default, so records are meant "
+                            f"to be tracked; set records_root in a layer to keep them local")
     shown = "; ".join(f"{key} {v.relative_to(top).as_posix()} ({layer})" for key, (v, layer) in values.items())
     if problems:
         return "WARN", "; ".join(problems) + f" ({shown})"

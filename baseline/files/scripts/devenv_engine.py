@@ -14,6 +14,7 @@ Commands (a closed list; no other script can be run through it):
   exempt-record  scripts/review_exempt.py record ...
   exempt-check   scripts/review_exempt.py check ...
   agent-def      scripts/agent_def.py ...
+  records        scripts/records.py ...
   lanes          scripts/lane_ledger.py ...
   review         scripts/review_rounds.py ...
 
@@ -21,7 +22,7 @@ Finding the engine: the entries under `devenv@<marketplace>` keys. One entry is 
 user-scope entry is used; anything else is ambiguous. The cache folders are never scanned.
 
 Exit codes: the engine script's own (paths 0 to 3; exempt-record and exempt-check 0 to 3 and 5 to 7; agent-def 0 to
-3 and 5; lanes 0 to 3, 5 to 7; review 0, 2, 3 and 5), or
+3 and 5; records 0 to 3, 5 and 6; lanes 0 to 3, 5 to 7; review 0, 2, 3 and 5), or
   2  a command outside the list, or no command
   4  the engine was not found: no install record, an install record that cannot be read, no devenv entry,
      more than one devenv entry, no engine script at the entry's installPath, or a path that cannot be checked
@@ -41,7 +42,7 @@ from pathlib import Path
 
 COMMANDS = {"paths": ("rules_layer.py", ["paths"]), "exempt-record": ("review_exempt.py", ["record"]),
             "exempt-check": ("review_exempt.py", ["check"]), "agent-def": ("agent_def.py", []),
-            "lanes": ("lane_ledger.py", []), "review": ("review_rounds.py", [])}
+            "records": ("records.py", []), "lanes": ("lane_ledger.py", []), "review": ("review_rounds.py", [])}
 EXIT_USAGE, EXIT_NO_ENGINE = 2, 4
 
 
