@@ -939,7 +939,7 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 |---|---|
 | 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records` and `lanes`, 7 from the exemption commands and `lanes watch`) |
 | 2 | Also: a command outside the list, or no command |
-| 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, or no engine script at the entry's `installPath`. One stderr line says which |
+| 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, no engine script at the entry's `installPath`, or a path that cannot be checked (an OS error such as a name too long or a folder it may not read). One stderr line says which, and it starts with `devenv_engine: engine not found:` for an OS error too |
 
 ### Calling the Engine from Hooks
 A project hook or gate tool that calls the entry script follows these rules:
@@ -1150,6 +1150,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - A Bash command that names the state tool together with the words `lean` and `off` is refused while lean mode is on, even when it would change nothing (a `grep` of the state tool, for example).
 - When the working folder moves to another project during a session, the lean judgment follows that folder.
 - In auto mode the return gate refuses a long report once per agent.
+- The return gate counts only `\n` and `\r` as line breaks. Text split only by U+2028, U+0085 or `\x0b` counts as one line, and line length is not checked.
 - Up to 32 this-session-only entries are kept. The oldest is dropped first.
 - The length of the main session's own reports stays a convention.
 - `/devenv:handoff` called by its plugin name is not seen by the After Handoff and Before Handoff gates. Use the link commands.
