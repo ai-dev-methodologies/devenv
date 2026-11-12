@@ -710,13 +710,13 @@ class ReviewRoundTests(Case):
         self.assertIsNone(self.passed(self.call("pinned-agent", model="opus", effort="xhigh", prompt="no verdict")))
 
     def test_a_round_past_the_cap_needs_an_exemption(self):
-        self.record(review_verdict(1))
+        self.record(review_verdict(0))
         reason = self.denied(self.review())
         for needle in ("plan-review", "round 2", "1 review round", "exempt"):
             self.assertIn(needle, reason)
 
     def test_a_round_past_the_cap_spells_out_the_dialog_and_the_record_command(self):  # dogfood 2 M-C
-        self.record(review_verdict(1))
+        self.record(review_verdict(0))
         reason = self.denied(self.review())
         for needle in ("Run round 2 once", "exempt-record", "--key plan-review", "--round 2",
                        "--require-key-in-question", "question dialog", "not a skill to call",
@@ -729,7 +729,7 @@ class ReviewRoundTests(Case):
         subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
         self.verdict = self.proj / "work" / "plan-review-verdict.md"
         self.verdict.parent.mkdir()
-        self.record(review_verdict(1))
+        self.record(review_verdict(0))
         reason = self.denied(self.review())
         command = reason.split("only on that answer run `", 1)[1].split("`", 1)[0]
         words = shlex.split(command)
@@ -737,13 +737,13 @@ class ReviewRoundTests(Case):
 
     def test_the_user_layer_raises_the_cap_and_the_project_layer_only_lowers_it(self):
         self.user("## review-rounds\nrounds: 2\n")
-        self.record(review_verdict(1))
+        self.record(review_verdict(0))
         self.assertIsNone(self.passed(self.review()))  # round 2 runs, reserved
         self.project("## review-rounds\nrounds: 1\n")
         self.assertIn("1 review round", self.denied(self.review()))
         self.project("## review-rounds\nrounds: 5\n")
         self.assertIn("running", self.denied(self.review()))  # within the cap of 2: round 2 is still running
-        self.record(review_verdict(1, "second"))
+        self.record(review_verdict(0, "second"))
         self.assertIn("2 review rounds", self.denied(self.review()))
 
     def test_the_same_bytes_recorded_under_another_key_do_not_count_for_this_one(self):
@@ -760,7 +760,7 @@ class ReviewRoundTests(Case):
             self.assertIn(needle, reason)
         other = self.verdict.with_name("code-review-verdict.md")
         self.assertIsNone(self.passed(self.review(other)))  # another key runs alongside
-        self.verdict.write_text(review_verdict(1), encoding="utf-8")  # the reviewer wrote: the reservation lapses
+        self.verdict.write_text(review_verdict(1), encoding="utf-8")  # the reviewer wrote: the reservation stays until it is recorded
         self.assertIn("not recorded", self.denied(self.review()))
         self.record()
         self.assertIsNone(self.passed(self.review()))  # round 2, reserved now
@@ -826,7 +826,7 @@ class ReviewRoundTests(Case):
     def test_the_exemption_for_the_next_round_lets_it_run(self):
         """In process: the exemption check reads the session transcript from the account's home, which the test
         points at its temporary home."""
-        self.record(review_verdict(1))
+        self.record(review_verdict(0))
         question = "Review target plan-review has used its 1 review rounds. Run round 2 once more?"
         folder = self.home / ".claude" / "projects" / "-proj"
         folder.mkdir(parents=True)
@@ -854,6 +854,133 @@ class ReviewRoundTests(Case):
             self.verdict.write_text(review_verdict(1, "round two"), encoding="utf-8")
             self.assertIn("not recorded", module.decide(self.review(), self.root)["hookSpecificOutput"][
                 "permissionDecisionReason"])
+
+    def age_reservations(self):
+        """Moves every reservation's time back past review_rounds.RESERVE_SECONDS."""
+        running = self.proj / ".improve" / "state" / "review-running.tsv"
+        lines = running.read_text(encoding="utf-8").splitlines()
+        shift = load_hook().load_sibling("review_rounds").RESERVE_SECONDS + 1
+        rows = [ln.split("\t") for ln in lines[1:]]
+        aged = [lines[0]] + ["\t".join(c[:5] + [str(int(c[5]) - shift)]) for c in rows]
+        running.write_text("\n".join(aged) + "\n", encoding="utf-8")
+
+    def test_one_confirmation_round_follows_a_round_that_reached_the_cap_with_h(self):  # E-1 (TD-007)
+        self.record(review_verdict(1))
+        self.assertIsNone(self.passed(self.review()))  # round 2 confirms the fix and needs no exemption
+        self.record(review_verdict(1, "confirm"))
+        reason = self.denied(self.review())
+        for needle in ("round 3", "exempt", "1 review round", "Run round 3 once", "--round 3",
+                       "and its confirmation round"):
+            self.assertIn(needle, reason)
+
+    def test_no_confirmation_round_after_a_clean_round_at_the_cap(self):  # E-1 (TD-007)
+        self.record(review_verdict(0))
+        reason = self.denied(self.review())
+        for needle in ("round 2", "exempt"):
+            self.assertIn(needle, reason)
+        self.assertNotIn("confirmation", reason)
+
+    def test_the_confirmation_round_follows_a_raised_cap(self):  # E-1 (TD-007)
+        self.user("## review-rounds\nrounds: 2\n")
+        self.record(review_verdict(1))
+        self.record(review_verdict(1, "second"))
+        self.assertIsNone(self.passed(self.review()))  # round 3 confirms
+        self.record(review_verdict(0, "third"))
+        self.assertIn("round 4", self.denied(self.review()))
+
+    def test_a_written_verdict_that_is_not_recorded_blocks_every_next_call(self):  # E-1 (TD-007)
+        self.record(review_verdict(1))
+        first = self.verdict.read_bytes()
+        self.assertIsNone(self.passed(self.review()))  # the confirmation round, reserved
+        self.verdict.write_text(review_verdict(0, "written"), encoding="utf-8")
+        self.assertIn("not recorded", self.denied(self.review()))
+        self.verdict.write_bytes(first)  # back to the bytes it had when reserved: still running
+        self.assertIn("running", self.denied(self.review()))
+        self.verdict.unlink()
+        self.assertIn("record it first", self.denied(self.review()))
+        self.verdict.write_bytes(first)
+        self.assertIn("running", self.denied(self.review(self.verdict.with_name("plan-review-verdict.r3.md"))))
+        self.age_reservations()
+        self.verdict.unlink()  # a written, unrecorded round does not lapse with time
+        self.assertIn("record it first", self.denied(self.review()))
+        other = self.verdict.with_name("code-review-verdict.md")  # within the cap it does not lapse either
+        self.assertIsNone(self.passed(self.review(other)))
+        other.write_text(review_verdict(1, "other"), encoding="utf-8")
+        self.age_reservations()
+        self.assertIn("record it first", self.denied(self.review(other.with_name("code-review-verdict.r2.md"))))
+
+    def test_a_reservation_past_the_cap_does_not_lapse_with_time(self):  # E-1 (TD-007)
+        self.record(review_verdict(1))
+        first = self.verdict.read_bytes()
+        self.assertIsNone(self.passed(self.review()))
+        self.verdict.write_text(review_verdict(0, "written"), encoding="utf-8")
+        self.verdict.write_bytes(first)
+        self.age_reservations()
+        reason = self.denied(self.review())
+        for needle in ("running", "counts as a round", "by hand"):
+            self.assertIn(needle, reason)
+        self.assertIn("plan-review round 2", self.record(review_verdict(1, "new")))
+        reason = self.denied(self.review())
+        for needle in ("round 3", "exempt"):
+            self.assertIn(needle, reason)
+
+    def test_a_numbered_verdict_file_is_a_round_of_the_same_key(self):  # E-1 (TD-007)
+        self.record(review_verdict(1))
+        r2 = self.verdict.with_name("plan-review-verdict.r2.md")
+        self.assertIsNone(self.passed(self.review(r2)))
+        r2.write_text(review_verdict(1, "r2"), encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "review_rounds.py"), "record", str(self.proj),
+                               str(r2), "--home", str(self.home)], capture_output=True, text=True, encoding="utf-8",
+                              timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("plan-review round 2", proc.stdout)
+        self.assertIn("round 3", self.denied(self.review(self.verdict.with_name("plan-review-verdict.r3.md"))))
+
+
+    def test_a_written_unrecorded_round_stays_reserved_when_another_key_passes(self):  # E-1 fix (TD-007)
+        self.record(review_verdict(1))
+        self.assertIsNone(self.passed(self.review()))  # the confirmation round, reserved
+        self.verdict.unlink()  # its verdict file is gone: the round counts as written
+        other = self.verdict.with_name("code-review-verdict.md")
+        self.assertIsNone(self.passed(self.review(other)))  # another key passes and rewrites the running file
+        self.assertIn("record it first", self.denied(self.review()))
+
+    def test_a_reservation_at_the_cap_stays_running_when_another_key_passes(self):  # E-1 fix (TD-007)
+        self.record(review_verdict(1))
+        self.assertIsNone(self.passed(self.review()))  # the confirmation round, reserved past the cap
+        other = self.verdict.with_name("code-review-verdict.md")
+        self.assertIsNone(self.passed(self.review(other)))
+        self.assertIn("running", self.denied(self.review()))
+
+    def test_the_last_round_decides_whether_a_confirmation_round_follows(self):  # E-1 fix (TD-007)
+        self.user("## review-rounds\nrounds: 2\n")
+        self.record(review_verdict(1, "first"))
+        self.record(review_verdict(0, "second"))
+        reason = self.denied(self.review())
+        for needle in ("round 3", "exempt"):
+            self.assertIn(needle, reason)
+        self.assertNotIn("confirmation", reason)
+
+    def test_a_verdict_file_that_cannot_be_read_counts_as_unchanged(self):  # E-1 fix (TD-007)
+        self.assertIsNone(self.passed(self.review()))  # reserved while the file does not exist
+        self.verdict.mkdir()  # reading it now fails with an OS error
+        self.age_reservations()
+        other = self.verdict.with_name("code-review-verdict.md")
+        self.assertIsNone(self.passed(self.review(other)))  # the unchanged reservation lapsed with time
+        running = self.proj / ".improve" / "state" / "review-running.tsv"
+        keys = [ln.split("\t")[0] for ln in running.read_text(encoding="utf-8").splitlines()[1:]]
+        self.assertEqual(["code-review"], keys)
+
+    def test_a_reservation_whose_verdict_file_is_gone_says_so_and_a_running_one_names_the_date(self):  # E-1 fix (TD-007)
+        self.record(review_verdict(1))
+        self.assertIsNone(self.passed(self.review()))  # the confirmation round, reserved with the recorded bytes
+        running = self.denied(self.review())
+        self.assertRegex(running, r"called at \d{4}-\d\d-\d\d \d\d:\d\d UTC")
+        self.verdict.unlink()
+        reason = self.denied(self.review())
+        for needle in ("is gone", "Ask the user to delete", "never write a verdict yourself", "record it first"):
+            self.assertIn(needle, reason)
+        self.assertNotIn("wrote its verdict", reason)
 
 
 if __name__ == "__main__":

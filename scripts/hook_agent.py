@@ -30,13 +30,18 @@ Denied:
      `<label>: <value>` (a `- ` or `* ` marker allowed) whose value starts with a criterion number (CRITERION: ① to
      ⑳ or a digit). The baseline sets it on the upgrade tier, whose routing rule asks for that line.
   4. Review rounds: a call whose prompt has a `Verdict file: <path>` line (relative to the call's folder) is a round
-     of the review key that file names (review_rounds.key_of). Denied: two such lines, a name that is no key, a
-     verdict already at that path whose bytes have no row of that key in the round ledger (review_rounds.py; record
-     it first), a round past the cap of `## review-rounds` unless review_exempt.py check --require-key-in-question
-     exempts that round number, and a round of a key whose previous call is still running. A call that passes
-     reserves its round under the ledger's lock (review_rounds RUNNING_NAME); the reservation lapses when the round
-     is recorded, when the verdict file it names changes, or after review_rounds.RESERVE_SECONDS. This rule is
-     judged after rule 5, so a call another rule refuses reserves nothing. A link anywhere below the repository
+     of the review key that file names (review_rounds.key_of: `x-verdict.md` and `x-verdict.r2.md` are both `x`).
+     Denied: two such lines, a name that is no key, a verdict already at that path whose bytes have no row of that
+     key in the round ledger (review_rounds.py; record it first), a key with a reserved round whose verdict file
+     changed but is not recorded (record it first, whatever path or time the next call has), a round past the cap of
+     `## review-rounds` unless review_exempt.py check --require-key-in-question exempts that round number, and a
+     round of a key whose previous call is still running. Past the cap means more rounds than the cap, or as many
+     with H 0 in the last one: when the round that reaches the cap is recorded with H above 0, the next round is
+     its one confirmation round, which checks only that those findings are closed and needs no exemption. A call
+     that passes reserves its round under the ledger's lock (review_rounds RUNNING_NAME); the reservation ends when
+     the round is recorded, and one within the cap whose verdict file is unchanged also lapses after
+     review_rounds.RESERVE_SECONDS (review_rounds.live_running). This rule is judged after rule 5, so a call another
+     engine rule refuses reserves nothing. A link anywhere below the repository
      toplevel in the ledger's path is a refusal. Outside a git repository the ledger has no place: the round is not counted, the call
      passes this rule, and one `systemMessage` line says so (the other rules still apply).
   5. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
@@ -351,7 +356,7 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str 
     key = rr.key_of(path)
     if not verdicts[0] or not rr.KEY_RE.fullmatch(key):
         return (f"[devenv] Denied: the verdict file `{verdicts[0]}` does not name a review key (letters, digits and "
-                f"._:/@+-, at most 200 characters, from the file name without .md and -verdict).")
+                f"._:/@+-, at most 200 characters, from the file name without .md and -verdict or -verdict.r<N>).")
     if any(c in str(path) for c in "\t\r\n"):
         return (f"[devenv] Denied: the verdict file path {str(path)!r} holds a tab or a line break; the running "
                 f"rounds file keeps one path per cell. Use a path without them.")
@@ -368,8 +373,10 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str 
 
 
 def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -> str | None:
-    """review_problem's judgement under the ledger's lock: an unrecorded verdict, the cap, then a round of the same
-    key that is still running. A call that passes reserves its round (review_rounds RUNNING_NAME)."""
+    """review_problem's judgement under the ledger's lock: an unrecorded verdict, a reserved round of the key whose
+    verdict was written but not recorded, the cap (one confirmation round after a round that reached it with H above
+    0), then a round of the same key that is still running. A call that passes reserves its round (review_rounds
+    RUNNING_NAME)."""
     entry = "<python> ~/.claude/scripts/devenv_engine.py review record"
     try:
         digest = rr.file_digest(path)
@@ -378,33 +385,58 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -
     if digest != "-" and digest not in {r[5] for r in rows if r[0] == key}:
         return (f"[devenv] Denied: the verdict file {path} is not recorded in the review round ledger, so the "
                 f"rounds of {key} cannot be counted. Record it first: `{entry} {cwd} {path}`, then call again.")
-    done = sum(1 for r in rows if r[0] == key)
+    own = [r for r in rows if r[0] == key]
+    done = len(own)
     _, top, layers = layer_files(claude, cwd)
-    cap, _ = rr.rounds_cap(layers[0][1], layers[1][1])
-    if done >= cap:
+    cap, _ = rr.rounds_cap(layers[0][1], layers[1][1])  # read before the reservations: one past the cap never lapses
+    running_file = state / rr.RUNNING_NAME
+    lost = (f"write a new verdict with different bytes to that file and record it (it counts as a round), or ask the "
+            f"user to delete {running_file} by hand.")
+    now = int(time.time())
+    live = rr.live_running(rr.read_running(state, state_top), rows, now, cap)
+    written = next((r for r, changed in live if r[0] == key and changed), None)
+    if written is not None:
+        try:
+            gone = rr.file_digest(Path(written[2])) == "-"  # written and absent now: it existed when reserved
+        except OSError:
+            gone = False
+        if gone:
+            return (f"[devenv] Denied: round {written[1]} of review target {key} was reserved with a verdict file "
+                    f"{written[2]} that is gone now, so there is nothing to record. Ask the user to delete "
+                    f"{running_file} by hand to clear the round; never write a verdict yourself to clear it. If the "
+                    f"verdict file comes back, record it first: `{entry} {cwd} {written[2]}`, then call again.")
+        return (f"[devenv] Denied: round {written[1]} of review target {key} wrote its verdict file {written[2]} but "
+                f"is not recorded; record it first: `{entry} {cwd} {written[2]}`, then call again. If that verdict is "
+                f"lost, {lost}")
+    last_h = max(own, key=lambda r: r[1])[2] if own else 0
+    if done > cap or (done == cap and last_h == 0):
+        confirmed = any(r[1] == cap + 1 for r in own) and any(r[1] == cap and r[2] > 0 for r in own)
         why = exempt_problem(top, key, done + 1)
         if why is not None:
             n, label = done + 1, f"Run round {done + 1} once"
             sid = session if session and session != "-" else "<session id>"
             record = (f"<python> ~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
                       f"{shlex.quote(key)} --round {n} --quote \"{label}\" --session {sid} --require-key-in-question")
-            return (f"[devenv] Denied: review target {key} has used its {cap} review round{'s' if cap != 1 else ''} "
-                    f"(`## review-rounds`); round {n} runs only with the user's exemption for that round, and the "
-                    f"exempt check says: {why}. To get the exemption: ask the user in a question dialog "
+            return (f"[devenv] Denied: review target {key} has used its {cap} review round{'s' if cap != 1 else ''}"
+                    f"{' and its confirmation round' if confirmed else ''} (`## review-rounds`); round {n} runs "
+                    f"only with the user's exemption for that round, and the exempt check says: {why}. To get the "
+                    f"exemption: ask the user in a question dialog "
                     f"(AskUserQuestion) whose question names `{key}` and `round {n}`, first option labeled exactly "
                     f"`{label}`; only on that answer run `{record}`, then call again; otherwise stop at the cap and "
                     f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
                     f"rounds past the cap\"; it is not a skill to call).")
-    now = int(time.time())
-    live = rr.live_running(rr.read_running(state, state_top), rows, now)
-    mine = next((r for r in live if r[0] == key), None)
+    mine = next((r for r, _ in live if r[0] == key), None)
     if mine is not None:
         until = time.strftime("%H:%M UTC", time.gmtime(mine[5] + rr.RESERVE_SECONDS))
+        lapse = (f"It lapses when that round is recorded, or at {until} while its verdict file is unchanged."
+                 if mine[1] <= cap else
+                 f"Past the cap it does not lapse with time: record its verdict; if the verdict is lost, {lost} "
+                 f"A round that never ran is cleared only by the user deleting that file; never write a verdict "
+                 f"yourself to clear it.")
         return (f"[devenv] Denied: round {mine[1]} of review target {key} is running (called at "
-                f"{time.strftime('%H:%M UTC', time.gmtime(mine[5]))} with verdict file {mine[2]}); one round runs at "
-                f"a time. Wait for its verdict and record it, then call again. The reservation lapses when that "
-                f"verdict file changes, or at {until}.")
-    rr.write_running(state, state_top, live + [(key, done + 1, str(path), digest, session, now)])
+                f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(mine[5]))} with verdict file {mine[2]}); one round "
+                f"runs at a time. Wait for its verdict and record it, then call again. {lapse}")
+    rr.write_running(state, state_top, [r for r, _ in live] + [(key, done + 1, str(path), digest, session, now)])
     return None
 
 
