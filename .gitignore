@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 .venv/
+/.improve/
+/.claude/devenv.local.md
