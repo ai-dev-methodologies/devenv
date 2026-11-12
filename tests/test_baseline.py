@@ -1598,6 +1598,11 @@ class ShippedBundleTests(unittest.TestCase):
         self.assertEqual(1, text.count("each row names what blocks it") + text.count("names what blocks it, with"),
                          "the blocker rule lives in one place")
 
+    def test_remaining_work_table_rules_name_pending(self):  # dogfood 2 M-A: a return that is not the end
+        src = dict((t, s) for s, t in self.bundle.files)["rules/parallel-first-main-role.md"]
+        text = " ".join(src.read_text(encoding="utf-8").split())
+        self.assertIn("`lanes pending`", text)
+
     def test_routing_and_scope_rules_say_the_order_carries_the_facts(self):
         line = ("Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task "
                 "needs (paths, decisions, formats, prohibitions).")

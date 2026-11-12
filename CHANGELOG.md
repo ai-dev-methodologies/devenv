@@ -7,6 +7,29 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- Lane check fixes from the second dogfood run. A remaining-work table is found by its header only (the table's
+  first line, or the line right above a delimiter row), with the state column and the blocker column in two
+  different cells, each named by the whole cell or a piece in `()`, `（）`, `[]` or `/`, with spaces, `*`, `_`,
+  backticks and a closing `:` dropped: `status`, `blocked by`, `blocked on`, `blocking`, `waiting on`, their Korean
+  equivalents and the other built-in names count without a `label-` setting, while a data row or a word inside a
+  longer cell does not; a table quoted with `> ` counts. Its block reason adds the way out for a table that is not
+  one (rename the column or put it in a code block), and after a lane block the stop judges only the tables and end
+  lines written after it, so that way out, a report without the table, or the pasted `lanes table` output clears it
+  on the next stop. A `user` question counts only outside a table, a table inside a code block included, so
+  the pasted `lanes table` output's evidence cell no longer passes it. A returned lane's block line names
+  `pending <agent id> --note "<why>"` next to `done`, as do `check` and the table's verdict cell, and the usage
+  text lists `pending` and `watch`. `done` closes a pending lane and a stale lane that never returned, `pending`
+  renews a pending lane gone stale, and a pending lane not woken again within `stale-minutes` shows a stop notice
+  with commands that run as written. One stop names both table problems (a wrong end line and a hand-written
+  remaining-work table) when both hold; a quoted code fence hides a table like a plain one, and zero-width
+  characters in a column name are ignored.
+  `rules/parallel-first-main-role.md` names `lanes pending`.
+- Agent gate: the refusal of a review round past the cap spells out the exemption steps itself (the question dialog
+  with the exact label `Run round <N> once`, then the `exempt-record` command with the toplevel, key, round and
+  session filled in), since `/devenv:cycle` is user-invoked and no skill the model can call.
+- `/devenv:cycle` has a "Lane ledger" section: a role call may run as a background lane, its return is marked with
+  `lane_ledger.py done` (or `pending` when the lane will be woken again), and a remaining-work table is the pasted
+  `lane_ledger.py table` output; `allowed-tools` lists `lane_ledger.py`.
 - Guard judgement fixes from the second cross review. Agent gate: the `fork` and `statusline-setup` exemption covers
   model and effort only, so their review rounds and order checks still run; a call that passes reserves its review
   round in `<improve_root>/state/review-running.tsv` under the ledger's lock, and a second call of the same key is

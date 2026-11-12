@@ -1268,7 +1268,7 @@ SKILL_SCRIPTS = {
     "resume-handoff": ({"handoff_state.py", "run_report.py"}, False),
     "lean": ({"devenv_state.py"}, False),
     "lean-off": ({"devenv_state.py"}, False),
-    "cycle": ({"cross_critic.py", "review_exempt.py", "review_rounds.py"}, False),
+    "cycle": ({"cross_critic.py", "review_exempt.py", "review_rounds.py", "lane_ledger.py"}, False),
     "doctor": ({"doctor.py"}, False),
     "setup": ({"baseline_sync.py", "cross_critic.py"}, False),
 }
@@ -1363,6 +1363,7 @@ LEGACY_INPUT_LINES = {
     "scripts/check_handoff.py": ("LABELS = (", "NONE_WORDS = (", "LEGACY_UNRELATED, LEGACY_REFLECTED = ",
                                  "DEP_RE = re.compile(", 'startswith(("- none", '),
     "scripts/handoff_state.py": ("CONTINUE_WORD = ",),
+    "scripts/lane_ledger.py": ("KO_STATE_WORDS = ", "KO_BLOCKER_WORDS = "),
     "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = ("),
 }
 

@@ -301,6 +301,25 @@ class UserTests(Case):  # AC4
         self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
         self.assertEqual("ok", self.verdict("row", at_stop=True))
 
+    def test_a_question_in_a_quoted_table_does_not_hold(self):  # G-1 review L (C9)
+        self.main_records(self.user_input(self.now - 100))
+        self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
+        quoted = f"> | # | lane | evidence |\n> |---|---|---|\n> | 1 | row | {QUESTION} |\n"
+        self.assertEqual("invalid", self.verdict("row", at_stop=True, last_message="Report.\n\n" + quoted))
+
+    def test_a_question_only_in_the_ledger_table_does_not_hold(self):  # dogfood 2 M-B
+        self.main_records(self.user_input(self.now - 100))
+        self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
+        table = f"| # | lane | state | blocker | evidence |\n|---|---|---|---|---|\n| 1 | row | waiting | user | {QUESTION} |\n"
+        for name, last, expected in (("a", "Report.\n\n" + table, "invalid"),
+                                     ("b", "Report.\n\n```\n" + table + "```\n", "invalid"),
+                                     ("c1", table + "\n" + QUESTION + "\n", "ok"),
+                                     ("c2", table + "\n> " + QUESTION + "\n", "ok")):
+            with self.subTest(name):
+                self.assertEqual(expected, self.verdict("row", at_stop=True, last_message=last))
+                if expected == "invalid":
+                    self.assertIn("outside a table", self.reason("row", at_stop=True, last_message=last))
+
     def test_a_user_input_after_the_row_ends_it(self):
         self.add("row", {"kind": "user", "evidence": QUESTION}, ago=50)
         tool_result = {"type": "user", "timestamp": iso(self.now - 30), "message": {"content": [
@@ -935,6 +954,148 @@ class StopVerdictTests(Case):  # the lane part the stop hook (WU-4) wires in: AC
         self.settings = dict(self.settings, off=True)
         self.assertFalse(self.stop()["active"])
 
+    def test_a_hand_table_with_synonym_headers_is_blocked(self):  # dogfood 2 H1: no label setting needed
+        for header in ("| # | 작업 | 상태 | 대기 근거 (blocker) |", "| # | Task | Status | Blocked by |",
+                       "| 번호 | 단계 | 상태 | 차단 사유 |", "| # | lane | State | Waiting on |",
+                       "| # | 작업 | `상태` | 대기 근거（blocker） |", "| # | lane | **`Status`** | `Blocked` by |",
+                       "| # | 작업 | 상태 | 대기 근거 (`blocker`) |"):
+            with self.subTest(header=header):
+                out = self.stop(last="Report.\n\n" + header + "\n|---|---|---|---|\n| 1 | docs | waiting | later |\n")
+                self.assertTrue(out["active"], out)
+                self.assertEqual(1, len(out["block"]), out)
+                self.assertIn("lane_ledger.py table", out["reason"])
+                self.assertIn("rename its state or blocker column", out["reason"])
+
+    def test_ordinary_tables_with_state_or_blocker_words_stay_inactive(self):  # dogfood 2 H1: no false alarm
+        for table in ("| 항목 | 상태 | 근거 |\n|---|---|---|\n| a | 끝 | 시험 |\n",
+                      "| 훅 | 상태 | 차단 횟수 |\n|---|---|---|\n| stop | 켜짐 | 3 |\n",
+                      "| step | status | result |\n|---|---|---|\n| build | done | ok |\n",
+                      "| file | lines |\n|---|---|\n| a.py | 3 |\n",
+                      "| 출처 id | 요지 | 판정 |\n|---|---|---|\n"
+                      "| H1 | 머리줄 `상태`·`대기 근거 (blocker)` 표가 통과 | 남음 |\n",
+                      "| id | finding | grade |\n|---|---|---|\n| M-A | lane status shown while blocked by the hook | M |\n",
+                      "| case | exit status | blocked |\n|---|---|---|\n| a | 0 | no |\n",
+                      "| 항목 | `상태` 열 | 대기 근거 |\n|---|---|---|\n| a | 끝 | 없음 |\n",
+                      "| state blocker | note |\n|---|---|\n| a | b |\n",
+                      "| # | 항목 | 상태 (blocker) |\n|---|---|---|\n| 1 | a | b |\n"):
+            with self.subTest(table=table.splitlines()[0]):
+                self.assertFalse(self.stop(last=table)["active"])
+
+    def test_an_unhandled_return_names_done_and_pending(self):  # dogfood 2 M-A (= dogfood 1 M1)
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        reason = self.stop()["reason"]
+        self.assertIn("done a1111111111111111", reason)
+        self.assertIn("pending a1111111111111111 --note", reason)
+        self.assertIn('--note "<why>"', reason, "C9 L: a placeholder the shell takes as one word")
+
+    def feedback(self, reason):
+        return {"type": "user", "timestamp": iso(self.now - 40),
+                "message": {"content": "Stop hook feedback:\n" + reason}}
+
+    def test_each_way_out_of_a_hand_table_block_clears_it_in_a_session_with_lanes(self):  # G-1 review H
+        hand = "| PR | Status | Blocked by |\n|---|---|---|\n| 12 | open | review |\n"
+        self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now)  # any subagent leaves one
+        for name, again in (("renamed", "Report.\n\n| PR | Progress | Waits |\n|---|---|---|\n| 12 | open | review |\n"),
+                            ("code block", "Report.\n\n```\n" + hand + "```\n"),
+                            ("no table", "Report. All done."),
+                            ("ledger table", None)):
+            with self.subTest(name):
+                self.main_records(self.user_input(self.now - 100))
+                first = self.stop(last="Report.\n\n" + hand)
+                self.assertEqual(1, len(first["block"]), first)
+                self.main_records(self.assistant(self.now - 50, text="Report.\n\n" + hand), self.feedback(first["reason"]))
+                if again is None:
+                    again = "Report.\n\n" + self.ll.render_table(self.ctx()) + "\n"
+                self.assertEqual([], self.stop(last=again)["block"])
+
+    def test_a_table_in_a_mid_turn_message_blocks_once_and_the_next_report_clears_it(self):  # G-1 review H (C9)
+        hand = "| PR | Status | Blocked by |\n|---|---|---|\n| 12 | open | review |\n"
+        self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now)
+        self.main_records(self.user_input(self.now - 100), self.assistant(self.now - 80, text="Progress.\n\n" + hand))
+        first = self.stop(last="All done.")
+        self.assertEqual(1, len(first["block"]), first)
+        self.main_records(self.assistant(self.now - 50, text="All done."), self.feedback(first["reason"]))
+        self.assertEqual([], self.stop(last="All done; the table was only a progress note.")["block"])
+
+    def test_a_stale_end_line_block_clears_when_the_table_is_left_out(self):  # same window for the end line
+        self.event("baseline", ago=200)
+        self.main_records(self.user_input(self.now - 100))
+        old = "| # | lane |\n|---|---|\nremaining 3 min · done by 09:00 · rows 0 · ledger 000000000000"
+        first = self.stop(last=old)
+        self.assertEqual(1, len(first["block"]), first)
+        self.main_records(self.assistant(self.now - 50, text=old), self.feedback(first["reason"]))
+        self.assertEqual([], self.stop(last="Report without a table.")["block"])
+
+    def test_a_first_table_line_with_both_columns_is_a_header_without_a_delimiter_row(self):  # G-1 review M (C9)
+        for hand in ("| # | lane | state | blocker |\n| 1 | docs | waiting | later |\n",
+                     "| # | lane | state | blocker |\n|---|---|---|\n| 1 | docs | waiting | later |\n"):
+            with self.subTest(hand=hand):
+                out = self.stop(last="Report.\n\n" + hand)
+                self.assertTrue(out["active"], out)
+                self.assertEqual(1, len(out["block"]), out)
+
+    def test_spacing_marks_and_more_names_still_name_the_columns(self):  # G-1 review M (C9)
+        for state in ("*상태*", "__상태__", "상태:", "상태/State", "**Status:**"):
+            with self.subTest(state=state):
+                out = self.stop(last=f"| # | 작업 | {state} | 대기 근거 |\n|---|---|---|---|\n| 1 | a | b | c |\n")
+                self.assertEqual(1, len(out["block"]), out)
+        for blocker in ("대기근거", "차단사유", "블로커", "대기 이유", "대기 근거 [blocker]", "Blocking", "Blocked on",
+                        "blocked_by"):
+            with self.subTest(blocker=blocker):
+                out = self.stop(last=f"| # | 작업 | 상태 | {blocker} |\n|---|---|---|---|\n| 1 | a | b | c |\n")
+                self.assertEqual(1, len(out["block"]), out)
+
+    def test_a_quoted_table_is_a_table(self):  # G-1 review L (C9): `> ` before each line
+        out = self.stop(last="Report.\n\n> | # | lane | state | blocker |\n> |---|---|---|---|\n> | 1 | a | waiting | later |\n")
+        self.assertEqual(1, len(out["block"]), out)
+
+    def test_a_quoted_code_fence_hides_a_table_and_a_quoted_ledger_table_passes(self):  # G-1 L pass (C8 L1, C7 L1)
+        hand = "| PR | Status | Blocked by |\n|---|---|---|\n| 12 | open | review |"
+        quoted = "\n".join("> " + ln for ln in ("```", *hand.splitlines(), "```"))
+        self.assertFalse(self.stop(last="Report.\n\n" + quoted + "\n")["active"])
+        self.lane("a1111111111111111", name="bg", finished=True, age=3600)
+        self.event("pending", "bg", agent_id="a1111111111111111", note="waits", ago=3500, returned_at=self.now - 3600)
+        table = self.ll.render_table(self.ctx())
+        self.assertIn("lane check: pending lane", table, "a notice line sits between the rows and the end line")
+        out = self.stop(last="Report.\n\n" + "\n".join("> " + ln for ln in table.splitlines()) + "\n")
+        self.assertEqual([], out["block"])
+
+    def test_one_stop_names_both_table_problems(self):  # G-1 L pass (C8 L2)
+        hand = "| # | 작업 | 상태 | 대기 근거 |\n|---|---|---|---|\n| 1 | 문서 | 대기 | 나중 |\n"
+        self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now)
+        self.main_records(self.user_input(self.now - 100), self.assistant(self.now - 80, text="Progress.\n\n" + hand))
+        out = self.stop(last="Done.\n\nremaining 30 min · done by 21:00")
+        self.assertEqual(2, len(out["block"]), out)
+        self.assertTrue(any("ledger <hash>" in b for b in out["block"]), out["block"])
+        self.assertTrue(any("remaining-work table" in b for b in out["block"]), out["block"])
+
+    def test_a_data_row_with_both_names_is_not_a_header(self):  # G-1 L pass (C8 L5)
+        self.assertFalse(self.stop(last="| a | b | c | d |\n|---|---|---|---|\n| 1 | x | state | blocker |\n")["active"])
+
+    def test_a_stop_feedback_that_is_not_a_lane_block_keeps_the_window(self):  # G-1 L pass (C8 L5)
+        hand = "| PR | Status | Blocked by |\n|---|---|---|\n| 12 | open | review |\n"
+        self.ll.record_start(self.root, SID, "a1111111111111111", now=self.now)
+        self.main_records(self.user_input(self.now - 100), self.assistant(self.now - 80, text="Progress.\n\n" + hand),
+                          self.feedback("[devenv] another hook: a notice that is not a lane block"))
+        self.assertEqual(1, len(self.stop(last="All done.")["block"]))
+
+    def test_zero_width_characters_do_not_hide_a_column_name(self):  # G-1 L pass (C7 L4)
+        for mark in ("\u200b", "\u200c", "\u200d", "\ufeff"):
+            with self.subTest(mark=hex(ord(mark))):
+                out = self.stop(last=f"| # | 작업 | 상태{mark} | 대기 근거 |\n|---|---|---|---|\n| 1 | a | b | c |\n")
+                self.assertEqual(1, len(out["block"]), out)
+
+    def test_a_pending_lane_not_woken_again_is_a_notice(self):  # G-1 review M (C9)
+        self.lane("a1111111111111111", name="bg", finished=True, age=3600)
+        self.event("pending", "bg", agent_id="a1111111111111111", note="waits for its job", ago=3500,
+                   returned_at=self.now - 3600)
+        out = self.stop()
+        self.assertEqual([], out["block"])
+        self.assertTrue(any("a1111111111111111" in n and "pending" in n and "done" in n for n in out["notices"]),
+                        out["notices"])
+        self.assertTrue(any(f"`{sys.executable} {SCRIPT} done a1111111111111111`" in n for n in out["notices"]),
+                        "G-1 L pass (C7 L3): a command that runs as written")
+
 
 class CapacityTests(Case):
     """`capacity`: holds while the running background lanes reach max-running (stop: background_tasks; CLI: lanes)."""
@@ -1039,6 +1200,13 @@ class CliUsageTests(CliCase):  # AC8, the session id, usage errors write nothing
                 self.assertEqual(2, self.cli(*args).returncode)
         self.assertEqual([], self.lines())
 
+    def test_usage_names_every_command(self):  # dogfood 2 M-A: pending and watch are in the usage text
+        proc = self.cli()
+        self.assertEqual(2, proc.returncode)
+        for name in self.ll.COMMANDS:
+            with self.subTest(name):
+                self.assertRegex(proc.stderr, rf"\b{name}\b")
+
 
 class CliRowTests(CliCase):
     def test_add_writes_only_when_a_blocker_holds(self):
@@ -1122,6 +1290,38 @@ class CliRowTests(CliCase):
         self.assertEqual(2, self.cli("pending", "bg").returncode)
         self.assertEqual(0, self.cli("pending", "bg", "--note", "waits for its own background job").returncode)
         self.assertEqual(0, self.cli("check").returncode)
+
+    def test_done_closes_a_pending_lane_and_one_gone_stale(self):  # G-1 review M (C9)
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        self.assertEqual(0, self.cli("pending", "bg", "--note", "waits for its own background job").returncode)
+        proc = self.cli("done", "a1111111111111111")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.lane("a2222222222222222", name="old", finished=True, age=3600)
+        self.event("pending", "old", agent_id="a2222222222222222", note="waits", ago=3500, returned_at=self.now - 3600)
+        proc = self.cli("done", "a2222222222222222")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual(0, self.cli("check").returncode)
+
+    def test_pending_renews_a_pending_lane_gone_stale(self):  # G-1 L pass (C8 L3)
+        self.lane("a1111111111111111", name="bg", finished=True, age=3600)
+        self.event("pending", "bg", agent_id="a1111111111111111", note="waits", ago=3500, returned_at=self.now - 3600)
+        proc = self.cli("pending", "a1111111111111111", "--note", "still waits for its job")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("pending", next(l for l in self.ctx().lanes if l["agent_id"] == "a1111111111111111")["state"])
+
+    def test_done_closes_a_stale_lane_that_never_returned(self):  # G-1 L pass (C8 L4)
+        self.lane("a1111111111111111", name="stuck", age=3600)
+        self.assertEqual("stale", next(l for l in self.ctx().lanes if l["agent_id"] == "a1111111111111111")["state"])
+        proc = self.cli("done", "a1111111111111111")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("stuck", "\n".join(TableTests.table(self)))
+
+    def test_check_and_the_table_name_pending_for_a_return(self):  # G-1 review L (C9)
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        proc = self.cli("check")
+        self.assertEqual(6, proc.returncode)
+        self.assertIn("lanes pending", proc.stdout)
+        self.assertIn("pending", "\n".join(TableTests.table(self)))
 
     def test_drop_needs_a_note_and_a_row(self):
         self.assertEqual(5, self.cli("drop", "row", "--note", "gone").returncode)

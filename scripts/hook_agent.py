@@ -384,9 +384,17 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -
     if done >= cap:
         why = exempt_problem(top, key, done + 1)
         if why is not None:
+            n, label = done + 1, f"Run round {done + 1} once"
+            sid = session if session and session != "-" else "<session id>"
+            record = (f"<python> ~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
+                      f"{shlex.quote(key)} --round {n} --quote \"{label}\" --session {sid} --require-key-in-question")
             return (f"[devenv] Denied: review target {key} has used its {cap} review round{'s' if cap != 1 else ''} "
-                    f"(`## review-rounds`); round {done + 1} runs only with the user's exemption for that round "
-                    f"(/devenv:cycle \"Review rounds past the cap\"), and the exempt check says: {why}")
+                    f"(`## review-rounds`); round {n} runs only with the user's exemption for that round, and the "
+                    f"exempt check says: {why}. To get the exemption: ask the user in a question dialog "
+                    f"(AskUserQuestion) whose question names `{key}` and `round {n}`, first option labeled exactly "
+                    f"`{label}`; only on that answer run `{record}`, then call again; otherwise stop at the cap and "
+                    f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
+                    f"rounds past the cap\"; it is not a skill to call).")
     now = int(time.time())
     live = rr.live_running(rr.read_running(state, state_top), rows, now)
     mine = next((r for r in live if r[0] == key), None)

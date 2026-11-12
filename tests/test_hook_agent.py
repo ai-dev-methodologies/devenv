@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 from unittest import mock
 import subprocess
 import sys
@@ -713,6 +714,26 @@ class ReviewRoundTests(Case):
         reason = self.denied(self.review())
         for needle in ("plan-review", "round 2", "1 review round", "exempt"):
             self.assertIn(needle, reason)
+
+    def test_a_round_past_the_cap_spells_out_the_dialog_and_the_record_command(self):  # dogfood 2 M-C
+        self.record(review_verdict(1))
+        reason = self.denied(self.review())
+        for needle in ("Run round 2 once", "exempt-record", "--key plan-review", "--round 2",
+                       "--require-key-in-question", "question dialog", "not a skill to call",
+                       f"exempt-record {shlex.quote(str(self.proj))} "):
+            self.assertIn(needle, reason)
+
+    def test_the_record_command_quotes_a_toplevel_with_a_space_and_a_quote(self):  # G-1 review L (C8)
+        self.proj = self.tmp / "a dir" / "it's repo"
+        self.proj.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.verdict = self.proj / "work" / "plan-review-verdict.md"
+        self.verdict.parent.mkdir()
+        self.record(review_verdict(1))
+        reason = self.denied(self.review())
+        command = reason.split("only on that answer run `", 1)[1].split("`", 1)[0]
+        words = shlex.split(command)
+        self.assertEqual(str(self.proj), words[words.index("exempt-record") + 1])
 
     def test_the_user_layer_raises_the_cap_and_the_project_layer_only_lowers_it(self):
         self.user("## review-rounds\nrounds: 2\n")
