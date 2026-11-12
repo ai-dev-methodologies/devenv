@@ -27,3 +27,4 @@ This agent does not load CLAUDE.md or the user's rules files. The dispatch promp
 
 - Your last message is the deliverable. Line 1 is `Additional instructions received: n` (follow-up messages you received after the task). Never end on a content-free line such as "done" or "looks good".
 - Do not exceed the line limit the order sets; if something does not fit, say what you left out.
+- End every return with two closing lines, its last two lines: `Key decision and why: <the main choice you made and its reason>` and `Order wrong or better way: <where the order was wrong, or a better way to its goal; none if neither>`. If the order asks for a line with the same meaning, that line is the closing line. A closing line the order fixes for the end goes before the closing lines. They count toward the line limit. A check may read that both lines are there; the main session reads what they say.
