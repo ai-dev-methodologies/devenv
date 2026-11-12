@@ -524,7 +524,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 대상 | 거부 | 통과 |
 |---|---|---|
-| 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일. 서브에이전트 전사와 서브에이전트 meta 파일(`agent-<id>.meta.json`)도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`, 코드에 그 폴더와 쓰기 호출이 함께 있는 python·node·perl·ruby 실행. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
+| 세션 전사: `~/.claude/projects/` 아래 `.jsonl` 파일과 `.meta.json` 파일. 서브에이전트 전사와 서브에이전트 meta 파일(`agent-<id>.meta.json`)도 포함 | 그 파일의 Write·Edit. 그 폴더에 쓰는 Bash(경로의 `//`·`/./`는 접어서 본다): 리다이렉션(`>`·`>>`)과 `tee`, `sed -i`, 어느 쪽이든 그 폴더인 `mv`, 대상이 그 폴더인 `cp`·`install`·`ln`·`rsync`, `rm`, `truncate`, `shred`, `find … -delete`와 쓰기 명령을 부르는 `-exec`. 전사로 가는 링크를 거친 Write·Edit | 읽기(`cat`·`grep`·`tail`·`find -exec grep`·Read, 밖으로 복사). projects 폴더 아래 메모 파일(`.md`). 다른 곳의 `.jsonl`. 다른 홈 아래의 `.claude/projects` 폴더도 포함 |
 | 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
 | 플러그인 설치 기록 `~/.claude/plugins/installed_plugins.json`과 `~/.claude/plugins/cache/` 아래 설치된 플러그인 코드 | 그 파일의 Write·Edit. 그 안에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `claude plugin install`·`update`·`uninstall`(명령 줄에 그 경로를 적지 않는다). 읽기 |
 | 검토 회차 장부 `<improve_root>/state/review-rounds.tsv`, 실행 중 회차 `review-running.tsv`, `<improve_root>/state/review-archive/` 아래 보관본 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `review-rounds.tsv`·`review-running.tsv` 이름의 경로나 `review-archive` 폴더가 든 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `review record`·`review status`. 읽기 |
@@ -535,11 +535,52 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
 - 더 거부하는 것: 스크립트를 받은 셸(`bash -c`·`sh -c`·`zsh -c`), `uv run`·`uvx`·`poetry run`·`pipenv run`으로 돌린 명령, `perl -i`·`ruby -i`, `tar -C`, `unzip -d`, `curl -o`, `wget -O`, `ditto`, `touch`, 쓰는 하위 명령을 단 `git -C`, 보호 파일 위 폴더를 지우거나 옮기는 명령(`rm -rf ~/.claude`·`mv ~/.claude …`·`rm -rf ~`).
 - 보호 경로·그 위 폴더·사용자 규칙 파일의 권한이나 속성을 바꾸는 명령(`chmod`·`chown`·`chgrp`·`chflags`·`xattr`·`setfacl`·`chattr`)과 보호 경로에 폴더를 만드는 `mkdir`도 거부한다. 잠긴 파일은 지운 파일과 같이 검사를 끈다.
-- 보호 파일로 가는 링크(`ln`, 하드·심볼릭)를 만드는 명령도 거부한다. 이미 있는 하드 링크로 기본 묶음 상태·놓인 에이전트 정의·플러그인 설치 기록·사용자 규칙 파일·레인 장부 파일에 쓰는 것도 거부한다. 이름이 아니라 파일 자체로 판정한다.
-- 한 줄 스크립트(`python -c`·`node -e`)와 heredoc은 그 글만 보고, 뒤의 명령은 합쳐 읽지 않는다.
-- 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), python·node·perl·ruby 밖의 인터프리터, Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
+- 보호 파일로 가는 링크(`ln`, 하드·심볼릭)를 만드는 명령도 거부한다. 이미 있는 하드 링크로 기본 묶음 상태·놓인 에이전트 정의·플러그인 설치 기록·사용자 규칙 파일·레인 장부 파일에 쓰는 것도 거부한다. 이름이 아니라 파일 자체로 판정한다. 상대 이름은 호출의 작업 폴더를 기준으로 본다.
+- 데이터는 판정하지 않는다. 단, 훅이 끝까지 따라 읽는 명령에서만 그렇다.
+  - 그런 명령에서는 판정 전에 `#` 주석을 지운다. 주석은 bash가 낱말을 시작하는 자리(줄 처음, 공백·`;`·`&`·`|`·`)` 뒤)의 `#`이다.
+  - 공백은 있고 구분자(`;`·`&`·`|`·줄바꿈)는 없는 따옴표 문자열은 따옴표 판독 명령이 받을 때만 지운다.
+    - 따옴표 판독 명령: `echo`·`printf`·`grep`·`egrep`·`fgrep`·`--pre` 없는 `rg`·데이터 판독 명령
+  - 보호 경로를 적었을 수 있는 따옴표 문자열은 언제나 판정한다. `/`·`~`·`$`·`.`로 시작하거나 `/`·보호 이름(`.claude`·`.improve`·`.jsonl`·`review-`)이 들고, `<`·`>`·구분자가 없는 문자열이다.
+  - heredoc 본문과 here-string은 데이터 판독 명령이 받을 때만 지운다.
+    - 데이터 판독 명령: `cat`·`tee`·python(`python3 -`·`uv run python`)
+  - 두 판독 명령 모두 아래 조건을 지켜야 지운다.
+    - 그 이름을 명령의 첫 낱말에 그대로 적어야 한다. 파이프는 같은 종류의 판독 명령으로만 이어야 한다.
+    - 다른 디스크립터나 프로세스로 출력하면 지우지 않는다.
+    - 입력에 복합 명령이 있으면 지우지 않는다. 복합 명령은 `(…)`·`{…}`·`if`·`for`·`while`·`case` 같은 구문이다. 그 출력은 다른 프로그램으로 이어질 수 있다.
+    - 입력에 `alias`·함수·`exec`·`coproc`·`read`·`declare`·`hash`·`enable`·`disable`이 있어도 지우지 않는다. `PATH`를 바꾸는 명령(대입·`printf -v`·zsh의 `set -A`)도 같다.
+    - python이 아닌 판독 명령이 있으면 다른 명령은 모두 PATH에 프로그램을 놓지 않는 명령이어야 한다. 그 명령도 파일로 출력하면 안 된다.
+      - 그런 명령: `echo`·`printf`·`ls`·`cat`·`mkdir`·`cd`·`rm`·`grep`·`--pre` 없는 `rg`·`set` 등
+      - 같은 호출에서 다른 프로그램을 판독 명령의 이름으로 PATH 폴더에 복사·링크·이동하거나 쓰면 그 프로그램이 데이터를 받는다.
+    - 판독 명령이 파일에 쓰면 그 앞의 명령도 모두 단순 명령(`echo`·`printf`·`ls`·`cat`·`mkdir`·`cd`·`cp`·`mv`·`rm` 등)이어야 한다.
+    - 그 뒤의 명령은 모두 셸 내장 명령(`echo`·`printf`·`cd`·`pwd`·`true`·`test`)이어야 한다. 같은 호출에서 그 파일을 실행하거나 PATH에서 찾지 못하게 하기 위해서다.
+    - 어느 명령이든 백그라운드(`&`)로 돌면 판독 명령의 파이프 밖 명령이 모두 셸 내장 명령이어야 한다.
+  - 판독 명령이 아닌 프로그램(`ssh`·`awk`·`sudo`·`xargs`·`make`·`git`·`gh`·이름을 바꾼 셸 등)이 받는 따옴표 문자열·본문·here-string은 적힌 그대로 판정한다.
+  - 그 밖의 명령은 지금처럼 전체를 판정한다.
+    - 명령 치환이나 따라 읽지 못하는 표기(`$(`·백틱·`${`·`$[`·`$'`·역슬래시 공백·`((`)가 든 명령
+    - 셸·`.`·`source`·`eval`을 부르는 명령(따옴표·역슬래시를 붙인 이름, `csh`·`fish` 같은 다른 셸, 변수·glob·중괄호로 만든 프로그램 이름 포함)
+    - 셸로 파이프하는 명령(파이프로 넘긴 글도 명령으로 판정)
+    - heredoc이나 here-string이 있고, 어느 낱말에든 `$`·`*`·`?`·`[`·`{`나 대입·옵션 값이 아닌 `=`가 든 명령
+    - `(`·`<`·`>` 바로 뒤에 `#`가 있는 명령
+- 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), `..`가 든 경로, 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 셸 구문(`if`·`then`·`do`) 안의 명령, `cp -t`·`--target-directory`, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
+- 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 그래서 다음도 거부하지 않는다.
+  - `python -c`·`node -e`·`ruby -e`·`uv run python -c`·python heredoc·python으로 파이프한 글(`cat <<EOF | python3`) 안의 쓰기
+  - 서브에이전트가 python heredoc 안에서 `runpy.run_path`로 장부 스크립트를 부르는 것
+  - 리다이렉션도 구분자도 없는 따옴표 문자열로 다른 프로그램(`find -exec`·`awk`·`ssh`·`osascript`·git 별칭 등 셸 코드를 실행하는 프로그램 전부)에 넘긴 셸 코드. 예: `ssh localhost 'rm …'`
+  - 프로세스 치환(`cat <(…)`·`source <(…)`)
+  - 공백이 든 따옴표 대입 뒤의 셸(`FOO='a b' bash -c …`)
+  - 같은 명령 안에서 쓴 뒤 `.`·`source`로 읽는 스크립트 파일
+  - 데이터 판독 명령이 heredoc이나 따옴표 문자열로 쓴 파일을 뒤의 호출이 실행하는 것(`echo '…' >> ~/.zshenv` 같은 셸 시작 파일, git 훅)
+  - 이전 호출이 깔아 둔 git 훅이 커밋 메시지를 실행하는 것(호출 두 번)
 - 겹으로 막으려면 settings의 `permissions.deny`에 같은 경로를 더한다. 예: `"Edit(~/.claude/projects/**/*.jsonl)"`, `"Write(~/.claude/projects/**/*.jsonl)"`. 폴더 전체에 걸면 메모 파일 쓰기도 막힌다.
 - 그 폴더의 `.jsonl`을 `rm`처럼 쓰기 명령과 함께 적은 Bash는 실패할 명령이어도 거부한다.
+- 보호 대상에 쓰지 않는데도 거부하는 명령이 있다.
+  - `-C` 뒤 어디에든 쓰기 낱말이 있는 git 명령(`git -C … log --grep reset`)
+  - 보호 폴더 밖으로 복사하는 `find -exec cp`, 보호 폴더를 백업하는 `tar -C`, `xattr -l`
+  - 보호 이름을 품기만 한 이름(`review-rounds.tsv.bak`), `home/.claude`로 시작하는 상대 경로
+  - `-i`로 읽히는 `ruby -I`
+  - 판독 명령이 아닌 프로그램이 받는 heredoc 본문이나 따옴표 문자열에 보호 경로 쓰기가 글로만 든 명령(`git commit -F -` 메시지 포함)
+  - 서브에이전트가 장부 명령을 따옴표 안에 적어 검색하는 명령(`rg 'devenv_engine.py lanes add' README.md`)
+- 설정 절 보호와 lean-off 보호는 명령 어디에 있든 낱말을 본다. 그래서 그 낱말이 함께 나오기만 한 명령도 거부한다.
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.
 - 서브에이전트는 레인 장부를 읽을 수만 있다. `lanes table`·`lanes check`는 통과한다.
 - `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.

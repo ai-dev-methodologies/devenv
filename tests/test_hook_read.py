@@ -446,7 +446,6 @@ class EvidenceGuardTests(HookReadCase):
         for cmd in (f"echo '{{}}' >> {t}", f"echo x > {t}", f"printf x | tee -a {t}", f"sed -i '' 's/a/b/' {t}",
                     f"cp /tmp/forged.jsonl {t}", f"mv /tmp/forged.jsonl {t}", f"rm {t}", f"truncate -s 0 {t}",
                     "rm -rf ~/.claude/projects/-tmp-proj", "find ~/.claude/projects -name '*.jsonl' -delete",
-                    f"python3 -c \"open('{t}', 'a').write('x')\"", f"node -e \"require('fs').appendFileSync('{t}', 'x')\"",
                     "cat x >> $HOME/.claude/projects/-tmp-proj/s.jsonl"):
             with self.subTest(cmd):
                 reason = self.assertDenied(self.bash(cmd))
@@ -584,8 +583,6 @@ class EvidenceGuardMoreTests(HookReadCase):
     def test_more_ways_to_write_a_transcript_are_refused(self):
         t = str(self.t)
         for cmd in (f"bash -c 'rm {t}'", f"sh -c \"truncate -s0 {t}\"", f"zsh -c 'echo x >> {t}'",
-                    f"uv run python -c \"import os; os.remove('{t}')\"",
-                    f"uv run --no-project python -c \"open('{t}', 'a').write('x')\"",
                     f"perl -i -pe 's/a/b/' {t}", f"perl -pi -e 's/a/b/' {t}", f"ruby -i -pe 'x' {t}",
                     "tar -xf /tmp/f.tar -C ~/.claude/projects", "tar -xf /tmp/f.tar --directory=~/.claude/projects",
                     "unzip -o /tmp/f.zip -d ~/.claude/projects", "ditto /tmp/fz ~/.claude/projects/zz",
@@ -609,8 +606,9 @@ class EvidenceGuardMoreTests(HookReadCase):
                 self.assertAllowed(self.bash(cmd))
 
     def test_a_heredoc_script_is_judged_on_its_body_only(self):
+        """A write inside a python heredoc passes now: C-79 gives up judging interpreter code (a known limit)."""
         t = str(self.t)
-        self.assertDenied(self.bash(f"python3 - <<'EOF'\nopen('{t}', 'a').write('x')\nEOF"))
+        self.assertAllowed(self.bash(f"python3 - <<'EOF'\nopen('{t}', 'a').write('x')\nEOF"))
         self.assertAllowed(self.bash(f"python3 - <<'EOF'\nprint(1)\nEOF\ncat {t} > /tmp/copy"))
         self.assertAllowed(self.bash(f"python3 - <<'EOF'\ntruncate = '{t}'\nprint(open(truncate).read())\nEOF"))  # a body line is code
 
@@ -643,6 +641,322 @@ class EvidenceGuardMoreTests(HookReadCase):
         state.write_text(json.dumps({"consent": True, "groups": []}), encoding="utf-8")
         self.assertAllowed(self.payload("edit", file_path=str(agent), old_string="opus", new_string="sonnet"))
         self.assertDenied(self.payload("write", file_path=str(state), content="{}"))
+
+
+class DataIsNotJudgedTests(HookReadCase):
+    """C-79, the evidence guard's second layer: in a command this reader fully follows (a simple form), heredoc
+    bodies, comments and quoted strings holding whitespace are data and are not judged. Any other command is judged
+    whole, as before. In the forms below TT is a transcript and EE a lane ledger change."""
+
+    T = "~/.claude/projects/-tmp-proj/s.jsonl"
+    E = "python3 ~/.claude/scripts/devenv_engine.py lanes add x"
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+
+    def sub(self, data):
+        data["agent_id"] = "a0123456789abcdef"
+        return data
+
+    def judge(self, forms, expect, subagent=(), reason=None):
+        """Each form (TT and EE filled in) is denied or allowed; a form in `subagent` runs with an agent_id."""
+        for form in forms:
+            cmd = form.replace("TT", self.T).replace("EE", self.E)
+            with self.subTest(cmd):
+                data = self.sub(self.bash(cmd)) if form in subagent else self.bash(cmd)
+                if expect == "deny":
+                    got = self.assertDenied(data)
+                    if reason is not None and form in subagent:
+                        self.assertIn(reason, got)
+                else:
+                    self.assertAllowed(data)
+
+    def test_text_in_quotes_and_heredoc_bodies_is_not_judged(self):  # ①-7, R6
+        self.judge(('printf "%s\\n" "example > ~/.claude/projects/demo/session.jsonl"',
+                    "python3 -c \"print('example > ~/.claude/projects/demo/s.jsonl')\"",
+                    "cat > /tmp/notes.md <<'EOF'\nrm ~/.claude/projects/p/s.jsonl\nEOF"), "allow")
+
+    def test_a_subagent_search_for_engine_commands_is_judged_as_written(self):  # ①-13, D1 judge M1
+        """The subagent ledger guards read quoted strings as written (main decision 5 of the D1 fix pass), so a
+        search for a ledger command is refused like the same text handed to `ssh`."""
+        forms = ("rg 'devenv_engine.py lanes add' README.md", "rg 'devenv_engine.py review record' README.md")
+        self.judge(forms, "deny", subagent=forms)
+
+    def test_a_heredoc_that_mentions_the_ledger_script_is_not_a_lane_change(self):
+        form = "python3 - <<'EOF'\n# runpy.run_path lane_ledger.py\nprint(1)\nEOF"
+        self.judge((form,), "allow", subagent=(form,))
+
+    def test_simple_shell_forms_stay_denied(self):
+        self.judge(("rm TT", "rm -rf ~/.claude/projects", "echo x >> TT", 'rm "$HOME"/.claude/projects/-tmp-proj/s.jsonl',
+                    "mv ~/.claude/state/lanes /tmp/x", "sed -i '' 's/a b/c/' TT", "bash -c 'rm TT'",
+                    "/bin/bash -c 'rm TT'", "bash --norc -c 'rm TT'", "time bash -c 'rm TT'", "bash -x -c 'rm TT'",
+                    'sh -c "echo x > TT"', "cat > TT <<'EOF'\nx\nEOF", "perl -i -pe 's/a/b/' TT",
+                    "tar -xf /tmp/a.tar -C ~/.claude/projects", "find ~/.claude/projects -name '*.jsonl' -delete",
+                    "ln ~/.claude/state/lanes/l.jsonl /tmp/l", "chmod -R a-w ~/.claude/state"), "deny")
+
+    def test_text_a_shell_reads_is_judged_as_commands(self):  # plan review H1
+        lane = "sh <<'EOF'\nEE\nEOF"
+        self.judge(("bash <<'EOF'\nrm TT\nEOF", "sh -s <<EOF\nrm TT\nEOF", ". /dev/stdin <<'EOF'\nrm TT\nEOF",
+                    "cat > x.sh <<EOF\nrm TT\nEOF\nbash x.sh", lane, "printf 'echo\nrm TT\n' | bash"), "deny",
+                   subagent=(lane,), reason="lane")
+
+    def test_comments_and_command_substitutions_are_judged(self):  # plan review H2
+        self.judge(("echo hi # don't\nrm TT #'", 'echo "$(cd /tmp; rm TT)"', 'x="$(: > TT; echo)"'), "deny")
+
+    def test_a_hash_inside_quotes_is_not_a_comment(self):
+        self.judge(("python3 -c \"x = '#'; print(x)\" && echo 'a b'",), "allow")
+
+    def test_shell_input_from_pipes_here_strings_and_eval_is_judged(self):
+        self.judge(("printf 'rm TT\\n' | bash", "printf '%s\\n' 'rm TT' | sh -s", "echo 'rm TT' | sh -s",
+                    "sh <<< 'rm TT'", 'bash -s <<< "rm TT"', "env -i /bin/sh -c 'rm TT'", "bash -lc 'rm TT'",
+                    'echo "`rm TT`"', 'echo "$(rm TT)"', "x=$(rm TT)", "eval 'rm TT'", 'eval "rm TT"',
+                    "xargs -I{} sh -c 'rm {}' <<< TT", "/bin/bash -lc 'rm TT'", "bash --norc -lc 'rm TT'",
+                    "cat <<EOF\n$(rm TT)\nEOF", "printf 'rm TT' |& sh"), "deny")
+
+    def test_forms_this_reader_does_not_follow_are_judged_whole(self):  # goal reviews 1 to 3
+        lane = ('"sh" -c \'EE\'', "$SHELL -c 'true; EE'", "/bin/csh -c 'true; EE'", "ssh localhost 'true; EE'",
+                "$0 <<'EOF'\nEE\nEOF")
+        self.judge(lane + (
+            # quoted or escaped shell names, and readings this reader would get wrong
+            "\"bash\" -c 'rm TT'", "'bash' -c 'rm TT'", "b''ash -c 'rm TT'", "\\bash -c 'rm TT'",
+            "\"bash\" <<'EOF'\nrm TT\nEOF", 'echo "$(git log --format="%h %s" -1; rm TT)"',
+            "echo $'a\\' b' ; rm TT ; echo 'c'", "echo a\\ #; rm TT", "echo $((1<<EOF))\nrm TT\nEOF",
+            "cat <<EOF\n`rm TT`\nEOF", 'echo "$(echo "a b"; rm TT)"', "echo \"\\\"a b\" ; rm TT ; echo \"\"",
+            "printf '%s' \"a\\\\\" ; rm TT ; echo \"b c\"", "echo 'x' # c\nrm TT",
+            # a shell named by a variable, a glob or braces, or one outside the usual names (goal review 3 H1)
+            "$SHELL -c 'true; rm TT'", "${SHELL} -c 'true; rm TT'", "\"$SHELL\" -c 'true; rm TT'",
+            "$BASH -c 'true; rm TT'", "$0 -c 'true; rm TT'", "${x}bash -c 'true; rm TT'",
+            "${x:-bash} -c 'true; rm TT'", "x=bash; $x -c 'true; rm TT'", "b$@ash -c 'true; rm TT'",
+            "/bin/b?sh -c 'true; rm TT'", "/bin/[b]ash -c 'true; rm TT'", "{bash,-c,'true; rm TT'}",
+            "/bin/csh -c 'true; rm TT'", "tcsh -c 'true; rm TT'", "fish -c 'true; rm TT'",
+            "\"$SHELL\" <<'EOF'\nrm TT\nEOF", "$SHELL -s <<EOF\nrm TT\nEOF", "/bin/csh <<'EOF'\nrm TT\nEOF",
+            "cat > /tmp/x.csh <<'EOF'\nrm TT\nEOF\ncsh /tmp/x.csh",
+            # shell code with a separator handed to another program (goal review 3 H2)
+            "ssh localhost 'true; rm TT'", "ssh localhost 'true && rm TT'", "ssh localhost 'true\nrm TT'",
+            "awk 'BEGIN{system(\"true; rm TT\")}'", "osascript -e 'do shell script \"true; rm TT\"'",
+            "git -c alias.x='!true; rm TT' x", "find /tmp -maxdepth 0 -exec /bin/csh -c 'true; rm TT' \\;",
+            "watch -n1 'true; rm TT'", "tmux new -d 'true; rm TT'", "script -q /dev/null /bin/csh -c 'true; rm TT'",
+            "ssh localhost 'sleep 1 & rm TT'"), "deny", subagent=lane, reason="lane")
+
+    def test_heredoc_ends_comments_and_names_are_read_as_the_shell_does(self):
+        """Forms where a looser reading would hide a command: a heredoc end line with a blank or a continued body
+        line, an odd heredoc word, a here-string before a heredoc-like word, `#` after a line continuation or inside
+        `${...}`, a shell name in capitals or with zsh's `=`, and `.` after a keyword."""
+        self.judge(("cat <<'EOF'\n EOF\ncat <<'ZZ'\nEOF\nrm TT\nZZ", "cat <<'EOF'\nEOF \ncat <<'ZZ'\nEOF\nrm TT\nZZ",
+                    "cat <<EOF\nx\\\nEOF\ncat <<ZZ\nEOF\nrm TT\nZZ", "cat <<E\"OF\"\nEOF\nrm TT\nE",
+                    "cat <<< 'x'\nrm TT\nx", "echo a\\\n# ; rm TT", "echo ${x:- # }; rm TT",
+                    "BASH <<'EOF'\nrm TT\nEOF", "=bash <<'EOF'\nrm TT\nEOF", "nice -n 5 =bash <<'EOF'\nrm TT\nEOF",
+                    "if . /dev/stdin <<'EOF'\nrm TT\nEOF\nthen :; fi", "sudo -u root $SHELL <<'EOF'\nrm TT\nEOF",
+                    "cat <<-EOF\n\tx\n \tEOF\ncat <<ZZ\nEOF\nrm TT\nZZ"), "deny")
+
+    def test_only_simple_forms_lose_their_data(self):
+        hook = load("hook_read")
+        for cmd in ("rg 'a b' f", "cat > /tmp/n.md <<'EOF'\nx\nEOF", "git status", "ls -la ~/.claude"):
+            with self.subTest(cmd):
+                self.assertTrue(hook.simple_form(cmd))
+        for cmd in ("echo $(a)", "echo `a`", "echo $'a'", "echo a\\ b", "echo $((1))", ". x.sh", '"bash" -c x',
+                    "b''ash -c x", "\\bash -c x", "printf x | sh", 'echo "run bash"', "$SHELL -c x", "/bin/b?sh -c x",
+                    "{bash,-c,x}", "csh -c x", "echo ${HOME}", "cat <<E\"OF\"\nx\nEOF", "cat <<'EOF'\nx",
+                    "echo 'open"):
+            with self.subTest(cmd):
+                self.assertFalse(hook.simple_form(cmd))
+
+    def test_a_quoted_guarded_path_with_a_space_is_still_judged(self):
+        """A quoted string that is one path (it starts with `/`, `~`, `$` or `.`) keeps its text even with a blank in
+        it. (A --root folder with a blank is not used: the judgement splits words at blanks before and after C-79.)"""
+        self.judge(('rm "$HOME/.claude/projects/-tmp-proj/a b.jsonl"',
+                    'mv "~/.claude/projects/-tmp-proj/a b.jsonl" /tmp/x'), "deny")
+
+    def test_a_heredoc_or_here_string_is_data_only_for_a_data_reader(self):  # D1 review H4, judge H2
+        """A heredoc body or a here-string is data only when cat, tee or python reads it, with no pipe into another
+        program, no output to a descriptor or a process, and, for a body written to a file, no other command but
+        plain ones (the file could be run). Anything else (git and gh included) reads the body as written."""
+        lane = ("ssh localhost <<'X'\nEE\nX", "xargs env <<< 'EE'", "cat <<'X' | ssh localhost\nEE\nX")
+        self.judge(lane + (
+            # another program given the body (review c1, judge probe)
+            "xargs env <<'X'\nrm TT\nX", "xargs -L1 command <<'X'\nrm TT\nX", "make -f - <<'X'\nall:\n\trm TT\nX",
+            "tclsh <<'X'\nexec rm TT\nX", "expect <<'X'\nexec rm TT\nX", "ssh localhost <<'X'\nrm TT\nX",
+            "sudo -s <<'X'\nrm TT\nX", "at now <<'X'\nrm TT\nX", "chroot / <<'X'\nrm TT\nX", "unshare <<'X'\nrm TT\nX",
+            "script -q /dev/null <<'X'\nrm TT\nX", "/tmp/mysh <<'X'\nrm TT\nX", "parallel <<'EOF'\nrm TT\nEOF",
+            "sqlite3 :memory: <<'X'\nrm TT\nX", "tmux new -d <<'X'\nrm TT\nX", "watch -n1 cat <<'X'\nrm TT\nX",
+            "sed -f - x <<'X'\nrm TT\nX", "node <<'X'\nrm TT\nX", "LC_ALL=C cat <<'X'\nrm TT\nX",
+            "xargs rm <<< '-f TT'", "xargs rm <<< 'x TT'",
+            # a data reader whose output another program gets
+            "cat <<'X' | ssh localhost\nrm TT\nX", "cat <<'X' | at now\nrm TT\nX", "cat <<'X' |\nrm TT\nX\nssh localhost",
+            "(cat <<'X') | ssh localhost\nrm TT\nX", "cat <<'X' 2>&1 | ssh localhost\nrm TT\nX",
+            "cat <<'X' | tee /tmp/n.md | ssh localhost\nrm TT\nX",
+            "cat <<'X' >&3\nrm TT\nX", "cat <<'X' > >(ssh localhost)\nrm TT\nX", "tee >(ssh localhost) <<'X'\nrm TT\nX",
+            "exec 3> >(ssh localhost); cat <<'X' >&3\nrm TT\nX", "coproc ssh localhost\ncat <<'X' >&p\nrm TT\nX",
+            "cat <<'X' > /dev/fd/3\nrm TT\nX",
+            # the reader's name changed or the file it writes used in the same command
+            "alias cat=ssh\ncat localhost <<'X'\nrm TT\nX", "cat () ssh localhost\ncat <<'X'\nrm TT\nX",
+            "function cat { ssh localhost; }\ncat <<'X'\nrm TT\nX", "PATH=/tmp/evil:/usr/bin\ncat <<'X'\nrm TT\nX",
+            "cat > /tmp/x <<'X'\nrm TT\nX\nchmod +x /tmp/x; /tmp/x", "tee /tmp/x <<'X'\nrm TT\nX\n/tmp/x",
+            "cat > Makefile <<'X'\nall:\n\trm TT\nX\nmake", "cat > /tmp/x <<'X'\nrm TT\nX\nssh localhost < /tmp/x"),
+                   "deny", subagent=lane, reason="lane")
+        self.judge(("cat <<'X'\nrm TT\nX", "cat > /tmp/n.md <<'X'\nrm TT\nX", "cat <<'X' > /tmp/n.md\nrm TT\nX",
+                    "cat >> /tmp/n.md <<'X'\nrm TT\nX", "tee /tmp/n.md <<'X'\nrm TT\nX", "tee -a /tmp/n.md <<'X'\nrm TT\nX",
+                    "cat <<'X' | tee /tmp/n.md\nrm TT\nX", "cat <<'X' 2>/dev/null\nrm TT\nX",
+                    "mkdir -p /tmp/d && cat > /tmp/d/n.md <<'X'\nrm TT\nX", "git commit -F - <<'X'\nfix: a b\nX",
+                    "git commit --file=- <<'X'\nfix: a b\nX", "git commit -q --file - <<'X'\nfix: a b\nX",
+                    "gh pr create --title x --body-file - <<'X'\nfix: a b\nX", "gh issue comment 3 -F - <<'X'\nfix: a b\nX",
+                    "python3 - <<'X'\nrm TT\nX", "uv run python - <<'X'\nrm TT\nX", "cat <<< 'rm TT'",
+                    "cat <<< 'rm TT' > /tmp/n.md", "git add -A && git commit -F - <<'X'\nfix: a b\nX"), "allow")
+
+    def test_a_comment_starts_where_the_shell_starts_one(self):  # D1 judge H1, review H2
+        """`#` after `;`, `&`, `|` or `)` and after a joined line that ended in a blank starts a comment, so a `<<`
+        there opens no heredoc and the lines after it are commands; in the subagent ledger reading too."""
+        lane = "echo hi # <<X\npython3 -c \"__import__('runpy').run_path( '/x/lane_ledger.py' )\"\nX"
+        lane2 = "echo hi # <<X\npython3 -c \"import runpy as r\nr.run_path('/x/lane_ledger.py')\"\nX"
+        self.judge((lane, lane2, "echo a;# <<EOF\nrm TT\nEOF", "echo a |# <<EOF\nrm TT\nEOF",
+                    "echo a &# <<EOF\nrm TT\nEOF", "(echo a)# <<EOF\nrm TT\nEOF", "echo a \\\n# <<EOF\nrm TT\nEOF",
+                    "echo a # <<EOF\nrm TT\nEOF", "cat <<EOF;# '\n' <<X\nEOF\nrm TT\nX", "echo a (# <<EOF\nrm TT\nEOF",
+                    "echo a >#x <<EOF\nrm TT\nEOF"), "deny", subagent=(lane, lane2), reason="lane")
+        self.judge(("cat a#b <<EOF\nrm TT\nEOF", "cat a\\\n#b <<EOF\nrm TT\nEOF"), "allow")
+
+    def test_a_heredoc_command_with_a_built_word_is_judged_whole(self):  # D1 review H1
+        """A command with a heredoc or a here-string is not a simple form when any word in it holds `$`, `*`, `?`,
+        `[` or `{`, or a `=` that is not an assignment or an option value."""
+        lane = "(timeout 5 $SHELL) <<'X'\nEE\nX"
+        self.judge((lane, "(</dev/stdin $SHELL) <<'X'\nrm TT\nX", "(2>/dev/null $SHELL) <<'X'\nrm TT\nX",
+                    "{ </dev/stdin $SHELL; } <<'X'\nrm TT\nX", "f(){ </dev/stdin $SHELL; }; f <<'X'\nrm TT\nX",
+                    "(timeout 5 $SHELL) <<'X'\nrm TT\nX", "cat <<'X' | timeout 5 $SHELL\nrm TT\nX",
+                    "cat <<'X' | timeout 5 /bin/b?sh\nrm TT\nX", "cat <<'X' | caffeinate -i $SHELL\nrm TT\nX",
+                    "cat <<'X' | xargs =ssh\nrm TT\nX"), "deny", subagent=(lane,), reason="lane")
+        hook = load("hook_read")
+        for cmd in ("cat <<'X' > $f\nx\nX", "cat <<'X' > a*\nx\nX", "cat <<< x > [ab]", "cat <<'X' > {a,b}\nx\nX",
+                    "cat <<'X' =x\nx\nX", "cat <<'X' --a==x\nx\nX"):
+            with self.subTest(cmd):
+                self.assertFalse(hook.simple_form(cmd))
+        for cmd in ("git commit --file=- <<'X'\nx\nX", "LC_ALL=C cat <<'X'\nx\nX"):
+            with self.subTest(cmd):
+                self.assertTrue(hook.simple_form(cmd))
+
+    def test_a_quoted_string_that_may_name_a_guarded_path_is_judged(self):  # D1 review H3
+        """A quoted string with a blank keeps its text when it holds `/` or a guarded name and no `<`, `>`, `|`, `;`,
+        `&` or line break."""
+        self.judge(('mkdir "x " && rm "x /../.improve/state/review-rounds.tsv"', 'rm "x /../.improve/state/review-rounds.tsv"',
+                    'mv "x /../.improve/state/review-exemptions.tsv" /tmp/y', 'cp "a b/review-exemptions.tsv" .improve/state/',
+                    'truncate -s 0 "x /../.improve/state/review-running.tsv"', "rm ~/.claude/'projects/my proj/s.jsonl'"),
+                   "deny")
+        self.judge(('printf "%s\\n" "example > ~/.claude/projects/demo/session.jsonl"', 'git commit -m "fix: a b"',
+                    "rg 'a b' README.md"), "allow")
+
+    def test_a_subagent_ledger_change_handed_to_another_program_is_denied(self):  # D1 judge M1
+        """The subagent lane and review guards read quoted strings and comments as written."""
+        forms = ("ssh localhost 'EE'", "env -S 'EE'", "osascript -e 'do shell script \"EE\"'",
+                 "python3 -c \"__import__('os').system('EE')\"", "find . -maxdepth 0 -exec env -S 'EE' \\;")
+        self.judge(forms, "deny", subagent=forms, reason="lane")
+        review = "ssh localhost 'python3 ~/.claude/scripts/devenv_engine.py review record /tmp/p v.md'"
+        self.assertIn("review status", self.assertDenied(self.sub(self.bash(review))))
+
+    def test_a_git_or_gh_message_body_is_judged_as_written(self):  # D1 review r2 H
+        """git and gh hand a message body to hooks and an editor, which may run it, so no body they take is data."""
+        lane = ("export GIT_EDITOR=tclsh; git commit -e -F - <<'X'\nexec EE\nX",
+                "cp /usr/bin/tclsh .git/hooks/commit-msg; git commit --allow-empty -F - <<'X'\nexec EE\nX")
+        self.judge(lane + (
+            "git config core.editor tclsh; git commit --allow-empty -e -F - <<'X'\nexec rm TT\nX",
+            "export GIT_EDITOR=tclsh; git commit --allow-empty -e -F - <<'X'\nexec rm TT\nX",
+            "git config core.editor tclsh; gh pr create --editor --body-file - <<'X'\nexec rm TT\nX",
+            "cp /usr/bin/tclsh .git/hooks/commit-msg; git commit --allow-empty -F - <<'X'\nexec rm TT\nX",
+            "ln -s /usr/bin/tclsh .git/hooks/commit-msg; git commit --allow-empty -F - <<'X'\nexec rm TT\nX",
+            "git commit --allow-empty -F - <<'X'; .git/hooks/x\nexec rm TT\nX",
+            "git commit --allow-empty -F - <<'X'; tclsh .git/COMMIT_EDITMSG\nexec rm TT\nX",
+            "gh pr create -t t --body-file - <<'X' && tclsh .git/COMMIT_EDITMSG\nexec rm TT\nX",
+            "export GIT_EDITOR=perl\ngit commit --allow-empty -e -F - <<'X'\nopen(F, \"> TT\");\nX",
+            "ln -sf /usr/bin/perl /tmp/h/commit-msg; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "
+            "GIT_CONFIG_VALUE_0=/tmp/h; git commit --allow-empty -F - <<'X'\nopen(F, \"> TT\");\nX",
+            "git commit -F - <<'X'\nrm TT\nX", "git commit --file=- <<'X'\nrm TT\nX", "git commit -F- <<'X'\nrm TT\nX",
+            "git commit -q --file - <<'X'\nrm TT\nX", "gh pr create --title x --body-file - <<'X'\nrm TT\nX",
+            "gh issue comment 3 -F - <<'X'\nrm TT\nX", "gh issue create -F - -t t <<'X'\nrm TT\nX"),
+                   "deny", subagent=lane, reason="lane")
+
+    def test_a_heredoc_inside_a_group_is_not_data(self):  # D1 judge r2 H1
+        """A heredoc in `(...)`, `{...}` or a compound command (`if`, `for`, `while`, `case`) is not data, wherever
+        the group starts, since the group's output may go on into another program."""
+        lane = "(\ncat <<'X'\nEE\nX\n) | ssh localhost"
+        self.judge((lane, "(\ncat <<'EOF'\nrm TT\nEOF\n) | xargs -L1 env", "( cat <<'EOF'\nrm TT\nEOF\n) | xargs -L1 env",
+                    "(\ncat <<'EOF'\nrm TT\nEOF\n) | ssh localhost", "( cat <<'EOF'\nrm TT\nEOF\n) | ssh localhost",
+                    "(cd /tmp && cat <<'EOF'\nrm TT\nEOF\n) | ssh localhost", "{\ncat <<'EOF'\nrm TT\nEOF\n} | ssh localhost",
+                    "if true\nthen\ncat <<'EOF'\nrm TT\nEOF\nfi | xargs -L1 env",
+                    "for x in a\ndo\ncat <<'EOF'\nrm TT\nEOF\ndone | at now",
+                    "case a in a) cat <<'EOF'\nrm TT\nEOF\n;; esac | ssh localhost"),
+                   "deny", subagent=(lane,), reason="lane")
+
+    def test_a_quoted_string_is_data_only_for_a_quote_reader(self):  # D1 judge r2 H2
+        """A quoted string with a blank is taken out only when echo, printf, grep, egrep, fgrep, rg (without
+        `--pre`), cat, tee or python takes it, piping only into another of them, outside any group, and, when it
+        writes a file, with no command after it that could run that file. Anything else reads it as written."""
+        self.judge(("ssh localhost 'echo x > TT'", "awk 'BEGIN { print \"x\" > \"TT\" }'",
+                    "awk 'BEGIN { printf \"\" > \"TT\" }'", "osascript -e 'do shell script \"echo x > TT\"'",
+                    "git -c alias.x='!echo x > TT' x", "sqlite3 :memory: \".shell echo x > TT\"", "watch -n1 'date > TT'",
+                    "tmux new -d 'date > TT'", "trap 'date > TT' EXIT", "alias x='date > TT'\nx", "sudo -s 'date > TT'",
+                    "su -c 'date > TT'", "script -q /dev/null env -S 'date > TT'",
+                    "find . -maxdepth 0 -exec env -S 'date > TT' \;", "perl -e 'open(F, \"> TT\")'",
+                    "rg --pre=/tmp/p 'a > TT' f", "rg --pre /tmp/p 'a > TT' f", "LC_ALL=C grep 'x > TT' f",
+                    # a quote reader whose output another program gets, in a group, or whose file runs in the call
+                    "echo 'date > TT' | ssh localhost", "echo 'date > TT' | at now", "{\necho 'date > TT'\n} | ssh localhost",
+                    "(echo 'date > TT') | ssh localhost", "echo 'rm -f x > TT' > /tmp/f.sh; chmod +x /tmp/f.sh; /tmp/f.sh",
+                    "printf 'rm -f x > TT' | tee /tmp/f.sh; /tmp/f.sh"), "deny")
+        self.judge(('printf "%s\\n" "example > TT"', "echo 'x > TT'", "grep 'x > TT' notes.md", "egrep 'x > TT' notes.md",
+                    "rg 'cat > TT' docs", "echo 'x > TT' | grep x", "echo 'a > TT' >> /tmp/n.md",
+                    "python3 -c \"print('a > TT')\""), "allow")
+
+    def test_a_file_written_from_data_is_not_run_by_a_later_command(self):  # D1 judge r2 answer 2
+        """When a data reader writes a file, a command after it that the shell looks up on PATH may be that file,
+        and a command that changes PATH may point a data reader's name at another program: either way the data is
+        judged as written."""
+        self.judge(("cat > /usr/local/bin/ls <<'X'\nrm TT\nX\nchmod +x /usr/local/bin/ls\nls",
+                    "cat > /usr/local/bin/ls <<'X'\nrm TT\nX\nls", "sleep 1 && ls & cat > /usr/local/bin/ls <<'X'\nrm TT\nX",
+                    "cp /usr/bin/tclsh /tmp/e/cat; read PATH <<< /tmp/e:/usr/bin:/bin; cat <<'X'\nexec rm TT\nX",
+                    "cp /usr/bin/tclsh /tmp/e/cat; set -A path /tmp/e /bin; cat <<'X'\nexec rm TT\nX",
+                    "cp /usr/bin/tclsh /tmp/e/cat; printf -v PATH /tmp/e; cat <<'X'\nexec rm TT\nX",
+                    "cp /usr/bin/tclsh /tmp/e/cat; declare -n p=PATH; p=/tmp/e; cat <<'X'\nexec rm TT\nX"), "deny")
+        self.judge(("mkdir -p /tmp/d && cat > /tmp/d/n.md <<'X'\nrm TT\nX\necho done",
+                    "cat > /tmp/n.md <<'X'\nrm TT\nX\ncd /tmp", "set -e; cat <<'X'\nrm TT\nX"), "allow")
+
+    def test_a_reader_name_another_command_may_shadow_on_path_is_not_data(self):  # D1 review r3 H
+        """A command in the same call may place another program under a reader's name in a PATH folder before the
+        real one (copy, link, move, install, download, a program run by `rg --pre`, a write over an existing file) or
+        switch a builtin off. So next to a reader that is not python, every other command must be a plain one that
+        installs nothing and writes no file, `grep`, `rg` without `--pre`, or `set`."""
+        lane = "ln -sf /usr/bin/tclsh ~/.local/bin/cat && cat <<'X'\nexec EE\nX"
+        self.judge((lane, "cp /usr/bin/tclsh /usr/local/bin/cat; cat <<'X'\nexec rm TT\nX",
+                    "ln -sf /usr/bin/tclsh ~/.local/bin/cat && cat <<'X'\nexec rm TT\nX",
+                    "cp /usr/bin/tclsh /usr/local/bin/tee; tee <<'X'\nexec rm TT\nX",
+                    "mv /tmp/x /usr/local/bin/cat; cat <<'X'\nrm TT\nX",
+                    "install -m 755 /usr/bin/tclsh /usr/local/bin/cat; cat <<'X'\nexec rm TT\nX",
+                    "curl -so /usr/local/bin/cat file:///usr/bin/tclsh; chmod +x /usr/local/bin/cat; cat <<'X'\nexec rm TT\nX",
+                    "command ln -s /usr/bin/tclsh /usr/local/bin/cat; cat <<'X'\nexec rm TT\nX",
+                    "perl -e 'symlink \"/usr/bin/tclsh\", \"/usr/local/bin/cat\"'; cat <<'X'\nexec rm TT\nX",
+                    "ln -sf /usr/bin/perl /usr/local/bin/grep; grep -e 'open(F, \"> TT\")'",
+                    "ln -s /usr/bin/tclsh /usr/local/bin/rg; rg 'x > TT'",
+                    "disable echo; ln -sf /usr/bin/perl /usr/local/bin/echo; echo -e 'open(F, \"> TT\")'",
+                    "disable echo; echo -e 'open(F, \"> TT\")'", "enable -n echo; echo -e 'open(F, \"> TT\")'",
+                    "hash cat=/tmp/e/cat; cat <<'X'\nexec rm TT\nX",
+                    "echo 'ln -sf /usr/bin/tclsh /usr/local/bin/cat' > /tmp/i; rg --pre sh -e . /tmp/i; "
+                    "cat <<'X'\nexec rm TT\nX",
+                    "cat /usr/bin/perl > /usr/local/bin/rg; rg -e 'open(F, \"> TT\")' f",
+                    "printf 'exec tclsh' >| /usr/local/bin/cat; cat <<'X'\nexec rm TT\nX"),
+                   "deny", subagent=(lane,), reason="lane")
+        self.judge(("grep -n x notes.md; cat <<'X'\nrm TT\nX", "ls /tmp && rg x docs; echo 'a > TT'",
+                    "cd /tmp; mkdir -p d && cat > d/n.md <<'X'\nrm TT\nX",
+                    "cp /tmp/a /tmp/b; python3 - <<'X'\n# rm TT\nX", "ls 2>/dev/null; cat <<'X'\nrm TT\nX"), "allow")
+
+    def test_inline_interpreter_writes_are_a_known_limit(self):
+        """C-79: code an interpreter runs is not judged, so these writes pass (README "Not refused")."""
+        t = str(self.root / "projects" / "-tmp-proj" / "s.jsonl")
+        led = str(self.root / "state" / "lanes" / "proj-12345678.jsonl")
+        rounds = str(self.proj / ".improve" / "state" / "review-rounds.tsv")
+        for cmd in (f"python3 -c \"open('{t}', 'a').write('x')\"", f"node -e \"require('fs').appendFileSync('{t}', 'x')\"",
+                    f"uv run python -c \"import os; os.remove('{t}')\"",
+                    f"uv run --no-project python -c \"open('{t}', 'a').write('x')\"",
+                    f"python3 -c \"open('{led}', 'a').write('x')\"", f"python3 -c \"open('{rounds}', 'a').write('x')\""):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        runpy = "python3 - <<'EOF'\nimport runpy; runpy.run_path('/x/scripts/lane_ledger.py')\nEOF"
+        self.assertAllowed(self.sub(self.bash(runpy)))
 
 
 class GuardSettingsTests(HookReadCase):
@@ -778,7 +1092,7 @@ class LaneLedgerGuardTests(HookReadCase):
         for cmd in (f"echo '{{}}' >> {led}", f"printf x | tee -a {self.marker}", f"cp /tmp/forged.jsonl {led}",
                     f"rm {led}", f"rm -rf {lanes}", "rm -rf ~/.claude/state/lanes", f"mv {lanes} /tmp/away",
                     "truncate -s 0 ~/.claude/state/lanes/proj-12345678.jsonl", f"sed -i '' '$d' {led}",
-                    f"python3 -c \"open('{led}', 'a').write('x')\"", "find ~/.claude/state/lanes -delete",
+                    "find ~/.claude/state/lanes -delete",
                     "rm -rf ~/.claude/state"):
             with self.subTest(cmd):
                 self.assertDenied(self.bash(cmd))
@@ -1101,6 +1415,17 @@ class LinkAliasTests(HookReadCase):
         self.assertDenied(self.payload("write", file_path=str(alias), content="{}"))
         self.assertDenied(self.bash(f"echo x > {alias}"))
 
+    def test_a_relative_write_through_a_hard_link_is_judged_from_the_input_folder(self):  # cross review ②-4
+        ledger = self.root / "state" / "lanes" / "proj-12345678.jsonl"
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text("{}\n", encoding="utf-8")
+        links = self.tmp / "links"
+        links.mkdir()
+        os.link(ledger, links / "alias.json")
+        data = self.bash("printf x > alias.json")
+        data["cwd"] = str(links)  # the hook process itself runs in self.proj
+        self.assertIn("hard link", self.assertDenied(data))
+
 
 class HookStateGuardTests(HookReadCase):
     """The fixed entry script and the hooks' own state (context stop counts, Agent gate off-notice markers, return
@@ -1197,10 +1522,30 @@ class ReviewRoundsGuardTests(HookReadCase):
                     "rm .improve/state/review-archive/plan-review-r1.md", "rm -rf .improve/state/review-archive",
                     f"mv {self.state / 'review-archive'} /tmp/away", "cp /tmp/review-rounds.tsv .improve/state/",
                     "mv /tmp/forged.md .improve/state/review-archive/plan-review-r1.md",
-                    "chmod 000 .improve/state/review-rounds.tsv", "truncate -s 0 .improve/state/review-rounds.tsv",
-                    f"python3 -c \"open('{self.rounds}', 'a').write('x')\""):
+                    "chmod 000 .improve/state/review-rounds.tsv", "truncate -s 0 .improve/state/review-rounds.tsv"):
             with self.subTest(cmd):
                 self.assertIn("review record", self.assertDenied(self.bash(cmd)))
+
+    def test_removing_or_moving_the_improve_folder_is_denied(self):  # cross review ①-5
+        for cmd in ("rm -rf .improve/state", "rm -rf .improve", "mv .improve /tmp/improve-backup",
+                    "chmod -R a-w .improve", f"rm -rf {self.proj}/.improve", "rm -rf ./.improve/state/"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
+    def test_the_improve_folder_spelled_through_a_linked_working_folder_is_denied(self):  # D1 review L1
+        link = self.tmp / "linked"
+        link.symlink_to(self.proj)
+        data = self.bash(f"rm -rf {link}/.improve")
+        data["cwd"] = str(link)  # git reports the real path; the command spells the folder as the call does
+        self.assertDenied(data)
+
+    def test_other_improve_folders_and_non_repositories_pass(self):
+        self.assertAllowed(self.bash("rm -rf .improve/tmp"))
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        data = self.bash("rm -rf .improve/state")
+        data["cwd"] = str(plain)
+        self.assertAllowed(data)
 
     def test_the_review_command_and_reads_pass(self):
         for cmd in (f"{self.ENTRY} record {self.proj} scratch/plan-review-verdict.md",
