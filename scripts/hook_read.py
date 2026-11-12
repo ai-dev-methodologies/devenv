@@ -46,8 +46,7 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     (~/.claude/projects/, subagent transcripts included), judged on the real path so a link to a transcript counts, and a Bash command that
     writes there: a redirection (`>`, `>>`) or `tee` onto it, `sed -i`, `mv` with it at either end,
     `cp`/`install`/`ln`/`rsync` with it as the target, `rm`, `truncate`, `shred`, `find ... -delete` or `-exec` with
-    a write command, or a python, node, perl or ruby run whose code (the rest of the line, a heredoc included)
-    names the folder and makes a write call. A Bash path counts when, with `//` and `/./` folded, it starts with
+    a write command, `perl -i` or `ruby -i`. A Bash path counts when, with `//` and `/./` folded, it starts with
     `~/.claude/projects`, `$HOME/.claude/projects` or the folder's absolute path, and names a `.jsonl` file, a glob
     or a folder (a path with no file extension) or a `.meta.json` file; a memory note (`.md`) and a
     `.claude/projects` under another folder pass. Reading passes, a copy out included. A permission or attribute
@@ -63,13 +62,15 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   - Exemption file: a Write or Edit of `<improve_root>/state/review-exemptions.tsv` (improve_root from `## paths`
     of the user layer and the main worktree's project layer, for the repository holding the path), and a Bash
     command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of
-    that name into `<improve_root>/state/` of the working folder's repository. The engine's `exempt-record`
-    command names no such path, so it passes.
+    that name into `<improve_root>/state/` of the working folder's repository, or removes or moves (or changes the
+    permissions of) `<improve_root>/state` or `<improve_root>` of that repository (ledger_ancestors). The engine's
+    `exempt-record` command names no such path, so it passes.
   - Review round ledger: a Write or Edit of `<improve_root>/state/review-rounds.tsv`, of the running rounds file
     `review-running.tsv` beside it, or of anything under `<improve_root>/state/review-archive/` (the kept verdict
     copies), found as for the exemption file, and a Bash command that writes to a path named `review-rounds.tsv` or
     `review-running.tsv` or with a `review-archive` folder in it in the ways
-    above, or copies or moves a file of that name into `<improve_root>/state/`. The engine's `review` command names
+    above, or copies or moves a file of that name into `<improve_root>/state/`, or removes or moves the folders above
+    as for the exemption file (counted as `guard` 4, which is judged first). The engine's `review` command names
     no such path, so it passes. Counter `guard` 10.
   - Entry script and hook state: a Write or Edit of the fixed entry script ~/.claude/scripts/devenv_engine.py
     (counter `guard` 12), or of anything under ~/.claude/state/context-guard/ (the context stop's block counts),
@@ -80,11 +81,26 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     /devenv:setup places the entry script from its own script, so no tool call of theirs names these paths.
   - Review rounds from a subagent: a Bash call with `agent_id` whose command runs `devenv_engine.py review record`
     (or any word there but `status`) or `review_rounds.py record` is denied, as for lane changes. Counter `guard` 11.
+  Data is not judged (C-79): in a command this reader fully follows (simple_form), comments (a `#` where bash starts
+  a word) are taken out first, and so are quoted strings that hold whitespace but no separator when a quote reader
+  takes them (`echo`, `printf`, `grep`, `egrep`, `fgrep`, `rg` without `--pre`, or a data reader; a quoted string
+  that may name a guarded path keeps its text: keeps_text), and a heredoc body or here-string a data reader takes
+  (`cat`, `tee`, python: data_ops). Nothing is taken out of a command with a group (`(`, `{`, `if`, `for` ...) or
+  one that renames a command or changes PATH. Any other quoted string, heredoc body or here-string (git's and gh's
+  included) is judged as written. A command with `$(`, `$[`, `${`, `$'`, a backtick, an escaped blank or
+  `((`, a shell, `source` or `eval` word anywhere, a command word built at run time (`$`, a glob, braces, zsh's `=`)
+  or `.`, a heredoc or here-string next to such a word anywhere, or a heredoc, comment or quote this reader cannot
+  follow is judged whole, as before, with the text it pipes into a shell added. The lane and review round checks
+  from a subagent read quoted strings and comments as written (ledger_text), and also refuse `run_path` with the
+  ledger script named outside a python heredoc body. A hard link is judged from the input's folder.
   A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
   `~/.claude` as `~/`, `$HOME/` or its absolute path, `review-exemptions`, `devenv-baseline`, the --root folder)
   and lets any other call, a project's own `.claude/` included, go on with one stderr line.
   Not caught (accepted limit): paths built at run time, a shell that changes folder first and then writes to a
-  relative name, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
+  relative name, code an interpreter runs (`python -c`, `node -e`, a python heredoc, runpy inside a heredoc), shell
+  code handed to another program in a quoted string with no separator (`ssh`, `awk`, `osascript`, a git alias,
+  `find -exec`, and any other program that runs shell code), process substitution, a script file written and then
+  run by a later call, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
   `guard` 3 (transcript) and 4 (exemption file).
 
 Lean state that cannot be read (`unknown`) never blocks: the call passes with a visible `systemMessage`
@@ -447,10 +463,6 @@ TARGET_COMMANDS = {"cp", "install", "ln", "rsync", "ditto"}  # only the target c
 # folder where the guarded file belongs), not on a folder above it.
 ATTR_COMMANDS = {"chmod", "chown", "chgrp", "chflags", "xattr", "setfacl", "chattr"}
 FIND_WRITERS = WRITE_COMMANDS | MOVE_COMMANDS | TARGET_COMMANDS | {"sed", "dd"}
-INTERPRETERS = re.compile(r"^(python[0-9.]*|node|perl|ruby)$")
-WRITE_CALLS = re.compile(r"(?<!sys\.stdout)(?<!sys\.stderr)\.write\b|write_text|write_bytes|writefile|appendfile|\bunlink|os\.remove|os\.rename|"
-                         r"os\.replace|shutil\.|\.rename\(|\.truncate|\bopen\([^)]*\s(?:w|a|x|r\+|w\+|a\+)b?\)|"
-                         r"\bprint\s*\{|\bsyswrite")
 REDIRECT = re.compile(r"(?:^|[^<>-])>>?\|?\s*([^\s;&|<>()]+)")
 SEGMENT_BREAK = re.compile(r"&&|\|\||[;|&\n]")
 PREFIX_WORDS = {"sudo", "command", "env", "nohup", "xargs", "exec", "time", "nice"}
@@ -464,16 +476,14 @@ def collapse(token):
     return token
 
 
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "oksh", "pdksh", "yash", "ash", "hush", "rbash", "posh", "csh",
+          "tcsh", "fish", "busybox", "elvish", "xonsh", "pwsh"}
 RUNNERS = {"uv": "run", "poetry": "run", "pipenv": "run", "uvx": None, "pipx": "run"}
 # lower case: the judged text is normalized to lower case (`tar -C` reads as `-c`, `wget -O` as `-o`)
 VALUE_FLAGS = {"tar": ("-c", "--directory"), "unzip": ("-d",), "curl": ("-o", "--output"),
                "wget": ("-o", "--output-document")}
-INLINE_SCRIPT = re.compile(r"""(?<![\w-])(?:python[0-9.]*|node|perl|ruby)(?:\s+-[^\s'"]+)*?\s+-[a-z]*[ce]\s+"""
-                           r"""("(?:[^"\\]|\\.)*"|'[^']*'|\S+)""")
 GIT_WRITERS = {"checkout", "reset", "restore", "clean", "rm", "mv", "stash", "apply", "am", "pull", "merge",
                "switch", "init", "clone"}
-HEREDOC = re.compile(r"<<-?\s*([A-Za-z_][\w-]*)")
 
 
 def flag_values(cmd, args):
@@ -492,13 +502,16 @@ def flag_values(cmd, args):
 
 def segment_writes(words, matches, folder, ancestors, depth):
     """True when one simple command (its words, normalized) writes to a path `matches` accepts."""
-    while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0])):
-        words = words[1:]
+    while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0]) or words[0].startswith("-")):
+        words = words[1:]  # `env -i /bin/sh ...`: a prefix word's options are skipped too
     if not words:
         return False
     cmd, args = os.path.basename(words[0]), [collapse(w) for w in words[1:]]
-    if depth < 3 and cmd in SHELLS and "-c" in args:  # judge the script a shell is given
-        return writes_to(" ".join(words[1:][args.index("-c") + 1:]), matches, folder, ancestors, depth + 1)
+    if depth < 3 and cmd == "eval":  # eval runs the rest as a shell script
+        return writes_to(" ".join(words[1:]), matches, folder, ancestors, depth + 1)
+    flags_c = [k for k, a in enumerate(args) if re.fullmatch(r"-[a-z]*c[a-z]*", a)]  # `-c`, `-lc`, `-xc`
+    if depth < 3 and cmd in SHELLS and flags_c:  # judge the script a shell is given
+        return writes_to(" ".join(words[1:][flags_c[0] + 1:]), matches, folder, ancestors, depth + 1)
     if depth < 3 and cmd in RUNNERS:  # `uv run [options] <command>`: judge the command
         rest = args[1:] if RUNNERS[cmd] and args[:1] == [RUNNERS[cmd]] else args
         while rest and rest[0].startswith("-"):
@@ -533,12 +546,6 @@ def segment_writes(words, matches, folder, ancestors, depth):
     return False
 
 
-def script_writes(code, matches):
-    """True when script text makes a write call and names a path `matches` accepts."""
-    return WRITE_CALLS.search(code) is not None and any(
-        matches(collapse(w)) for w in re.split(r"[\s()\[\],;=+]+", code) if w)
-
-
 def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0):
     """True when a Bash command writes to a path `matches(token)` accepts (the text is normalized first).
     `folder(token)`, when given, also accepts a cp/mv/install target folder holding a source with the file name
@@ -546,36 +553,8 @@ def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0):
     text = normalized(re.sub(r"\\[ntr]", " ", command)) if depth == 0 else command
     if any(matches(collapse(m.group(1))) for m in REDIRECT.finditer(text)):
         return True
-    if depth == 0:  # an inline script (`python -c "..."`, `node -e '...'`) is judged on its own text only
-        for m in INLINE_SCRIPT.finditer(command):
-            if script_writes(normalized(m.group(1)), matches):
-                return True
-    segments = SEGMENT_BREAK.split(text)
-    skip_until = None
-    for i, seg in enumerate(segments):
-        if skip_until is not None:  # inside a heredoc body that an interpreter line already judged
-            if seg.strip() == skip_until:
-                skip_until = None
-            continue
-        words = seg.split()
-        lead = [w for w in words if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
-        if lead and INTERPRETERS.match(os.path.basename(lead[0])):
-            args = [collapse(w) for w in lead[1:]]
-            if os.path.basename(lead[0]) in ("perl", "ruby") and any(re.fullmatch(r"-[a-z]*i\S*", a) for a in args) \
-                    and any(matches(a) for a in args):
-                return True  # an in-place edit of a named file
-            marker = HEREDOC.search(seg)
-            if marker:  # the script is the heredoc body, up to its terminator line
-                body = []
-                for later in segments[i + 1:]:
-                    if later.strip() == marker.group(1):
-                        break
-                    body.append(later)
-                skip_until = marker.group(1)
-                if script_writes(" ".join(body), matches):
-                    return True
-            continue
-        if segment_writes(words, matches, folder, ancestors, depth):
+    for seg in SEGMENT_BREAK.split(text):
+        if segment_writes(seg.split(), matches, folder, ancestors, depth):
             return True
     return False
 
@@ -629,6 +608,36 @@ def ledger_folder(cwd, root):
         token = collapse(token).rstrip("/")
         return rel is not None and (token == rel or token.endswith("/" + rel))
     return matches
+
+
+def ledger_ancestors(cwd, root):
+    """Folder spellings whose removal or move takes `<improve_root>/state` of the repository at `cwd` with it:
+    `<improve_root>/state` and `<improve_root>`, relative, with `./`, and under the main worktree and the toplevel,
+    each spelled as git reports it, as the call's working folder spells it (a linked folder) and with `~` for the
+    home. The toplevel itself is left out (a scratch repository removed whole is not a ledger removal). Empty outside
+    a git repository."""
+    if not (isinstance(cwd, str) and os.path.isdir(cwd)):
+        return frozenset()
+    rules = load_sibling("rules_layer")
+    top, main_tree = rules.git_layers(Path(cwd))
+    if top is None:
+        return frozenset()
+    project, _ = rules.project_file(main_tree or top)
+    values, _ = rules.paths([user_layer(root), project])
+    improve = values["improve_root"][0].strip("/").lower()
+    bases = {str(base).rstrip("/") for base in (top, main_tree) if base is not None}
+    here, real = cwd.rstrip("/"), os.path.realpath(cwd)
+    for base in list(bases):  # the toplevel as the working folder spells it: its real path's tail taken off
+        tail = real[len(os.path.realpath(base)):]
+        if (real + "/").startswith(os.path.realpath(base) + "/") and here.endswith(tail):
+            bases.add(here[:len(here) - len(tail)] if tail else here)
+    for home in {str(Path.home()).rstrip("/"), os.path.realpath(Path.home())}:
+        bases |= {"~" + b[len(home):] for b in list(bases) if (b + "/").startswith(home + "/")}
+    found = set()
+    for rel in (improve, improve + "/state"):
+        found |= {rel, "./" + rel}
+        found |= {base.lower() + "/" + rel for base in bases}
+    return frozenset(found)
 
 
 def state_folders(path, root):
@@ -767,13 +776,17 @@ def guarded_inodes(root) -> set:
     return found
 
 
-def linked_to_guarded(path, root, cache) -> bool:
+def linked_to_guarded(path, root, cache, cwd=None) -> bool:
     """True when `path` is an existing regular file with more than one name whose inode is a guarded file's: a
-    hard link made before the guard saw it. `cache` keeps the guarded set for one call."""
+    hard link made before the guard saw it. A relative path is taken from the input's folder `cwd` (not the hook
+    process's own). `cache` keeps the guarded set for one call."""
     if not isinstance(path, str) or not path or "\x00" in path:
         return False
+    full = os.path.expanduser(collapse(path))
+    if not os.path.isabs(full) and isinstance(cwd, str) and cwd and "\x00" not in cwd:
+        full = os.path.join(cwd, full)
     try:
-        st = os.stat(os.path.expanduser(collapse(path)))
+        st = os.stat(full)
     except (OSError, ValueError):
         return False
     if st.st_nlink < 2 or not stat.S_ISREG(st.st_mode):
@@ -902,13 +915,32 @@ REVIEW_READS = {"status"}
 
 
 def lanes_change(command):
-    """True when a Bash command may run a lane ledger change (engine_change with the `lanes` command)."""
-    return engine_change(command, "lanes", "lane_ledger", set(load_sibling("lane_ledger").MUTATING), LANES_READS)
+    """True when a Bash command may run a lane ledger change (engine_change with the `lanes` command, or
+    runpy_names), judged on ledger_text: quoted strings and comments as written."""
+    return engine_change(ledger_text(command), "lanes", "lane_ledger", set(load_sibling("lane_ledger").MUTATING),
+                         LANES_READS) or runpy_names(command, "lane_ledger")
 
 
 def review_change(command):
-    """True when a Bash command may record a review round (engine_change with the `review` command)."""
-    return engine_change(command, "review", "review_rounds", {"record"}, REVIEW_READS)
+    """True when a Bash command may record a review round (engine_change with the `review` command, or runpy_names),
+    judged on ledger_text."""
+    return engine_change(ledger_text(command), "review", "review_rounds", {"record"}, REVIEW_READS) \
+        or runpy_names(command, "review_rounds")
+
+
+def ledger_text(command):
+    """The text the subagent ledger guards judge: a simple form with only the heredoc bodies a data reader takes
+    taken out (python's included, C-79), quoted strings and comments as written; any other command whole."""
+    text = scan(command, bodies_only=True) if simple_form(command) else None
+    return command if text is None else text
+
+
+def runpy_names(command, script):
+    """True when ledger_text names `run_path` and the script: a `python -c` that runs the ledger script through
+    runpy. Code inside a python heredoc body is not judged (C-79), so `python3 - <<'EOF'` with runpy in its body
+    passes (a known limit)."""
+    text = ledger_text(command).lower()
+    return "run_path" in text and script in text
 
 
 def engine_change(command, entry_command, script, mutating, reads):
@@ -936,13 +968,414 @@ def engine_change(command, entry_command, script, mutating, reads):
     return False
 
 
+# C-79, the evidence guard's second layer: in a command this reader fully follows (a simple form), comments, quoted
+# strings holding whitespace, and heredoc bodies and here-strings a data reader takes are data and are taken out
+# before the evidence judgement. Any other command is judged whole, as before, with the text it feeds a shell added
+# (without_data).
+SHELL_WORDS = SHELLS | {"source", "eval"}
+UNSURE = re.compile(r"\$[(\[{']|`|\\[ \t]|\(\(")  # $( $[ ${ $' and backticks, an escaped blank, ((
+HEREDOC_OPEN = re.compile(r"<<(-?)[ \t]*(?:'([A-Za-z_][\w-]*)'|\"([A-Za-z_][\w-]*)\"|([A-Za-z_][\w-]*))"
+                          r"(?=[\s;&|()<>]|$)")
+PATH_LIKE = re.compile(r"[/~$.]")
+SEPARATOR = re.compile(r"[;&|\n]")
+# a quoted string with a blank keeps its text when it may name a guarded path: it holds `/` or a guarded name
+KEEP_NAMES = ("/", "review-", ".jsonl", ".claude", ".improve")
+RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac", "select",
+            "function", "coproc", "!", "{", "}", "[[", "]]", "repeat", "foreach"}
+RUNS_NEXT = PREFIX_WORDS | {"doas", "builtin", "noglob", "nocorrect", "-"}  # a word that runs the words after it
+ODD_WORD = re.compile(r"[$*?\[{]")
+SHELL_NAMES = "|".join(sorted(SHELLS))
+PIPE_SHELL = re.compile(r"\|&?\s*(?:\S*/)?(?:" + SHELL_NAMES + r")(?=[\s;&|)]|$)|(?:^|[\s;&|(])(?:\S*/)?(?:"
+                        + SHELL_NAMES + r"|source|\.)(?=[\s;&|)]|$)[^\n;&|]*?<<<")
+QUOTED = re.compile(r"'([^']*)'|\"((?:[^\"\\]|\\.)*)\"")
+# Data readers: the programs whose heredoc body or here-string is data, matched by their literal name and flags.
+PYTHON = re.compile(r"python[0-9.]*")
+# Quote readers: the programs whose quoted arguments are data, the data readers included.
+QUOTE_READERS = {"echo", "printf", "grep", "egrep", "fgrep", "rg"}
+# Commands that run nothing they are given: next to a data reader that writes a file, only these may run.
+PLAIN_COMMANDS = {"echo", "printf", "ls", "cat", "wc", "head", "tail", "mkdir", "chmod", "touch", "pwd", "true",
+                  "test", "date", "sleep", "cd", "rm", "mv", "cp"}
+# Shell builtins, which no file on PATH can stand in for: after a data reader writes a file, only these may run.
+BUILTINS = {"echo", "printf", "cd", "pwd", "true", "test", ":"}
+# Commands that place no program on PATH (with no output to a file and `rg` with no `--pre`): next to a reader
+# other than python, only these may run, so no other program can take the reader's name in the same call.
+NO_INSTALL = (PLAIN_COMMANDS - {"cp", "mv", "chmod"}) | BUILTINS | {"grep", "rg", "set"}
+# Words that open or close a group: with any of them the input's output order is not the order this reader follows.
+GROUP_WORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac", "select",
+               "repeat", "foreach"}
+# Words that rename or rewire a command or a descriptor: with any of them a heredoc body is not data.
+REWIRE_WORDS = {"alias", "function", "hash", "enable", "disable", "autoload", "exec", "coproc", "read", "mapfile",
+                "readarray", "getopts", "vared", "declare", "typeset", "local"}
+REWIRE_TEXT = re.compile(r"[<>]\(|\(\s*\)|/dev/fd|/dev/tcp|/dev/udp|/proc/")
+PATH_SET = re.compile(r"^(?:path|fpath)\+?=")
+REDIR = re.compile(r"\d*(?:<<<|<<-?|<>|>>|>\||>&|<&|&>>|&>|>|<)")
+TOKEN = re.compile(r"\d*(?:<<<|<<-?|<>|>>|>\||>&|<&|&>>|&>|>|<)|[^\s<>]+")
+SAFE_EQUALS = re.compile(r"^-{0,2}[a-z_][\w.-]*\+?=(?!=)")  # an assignment or an option value, not zsh's `==x`
+
+
+def parse(command):
+    """The command read left to right as bash and zsh read it: a dict with the spans of its quoted strings,
+    comments, heredoc bodies (op index, start, end) and heredoc and here-string operators (kind, position, word span),
+    and a skeleton of the same length (quoted strings as Q, escapes as QQ, joined lines, comments, heredoc bodies and
+    their end lines as blanks, heredoc words as H). None when this reader cannot follow it: a heredoc word it does
+    not know, a heredoc end line it cannot find, a continued line in an unquoted heredoc body, an unclosed quote, a
+    `#` after `(`, `<` or `>` (zsh may read it as part of a word), a here-string with no word."""
+    n = len(command)
+    skel, quotes, comments, bodies, ops, pending = list(command), [], [], [], [], []
+    i, prev, end = 0, None, 0
+
+    def blank(start, stop):
+        skel[start:stop] = " " * (stop - start)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and i + 1 < n:
+            if command[i + 1] == "\n":
+                blank(i, i + 2)  # a joined line: the shell reads on as if the break were not there
+            else:
+                skel[i:i + 2], prev = "QQ", "Q"
+            i += 2
+            continue
+        if ch == "#" and (prev is None or prev in " \t\n;&|)"):  # a word starts here: a comment to the line end
+            end = command.find("\n", i)
+            end = n if end < 0 else end
+            comments.append((i, end))
+            blank(i, end)
+            i = end
+            continue
+        if ch == "#" and prev in "(<>":
+            return None
+        if command.startswith("<<<", i):
+            ops.append(["hs", i, None])
+            i, prev = i + 3, "<"
+            continue
+        if command.startswith("<<", i):
+            m = HEREDOC_OPEN.match(command, i)
+            if m is None:
+                return None
+            dash = m.group(1) == "-"
+            pending.append((len(ops), dash, m.group(2) or m.group(3) or m.group(4), m.group(4) is not None))
+            ops.append(["hd", i, None])
+            skel[i + 2 + dash:m.end()] = ["H" if c not in " \t" else c for c in command[i + 2 + dash:m.end()]]
+            i, prev = m.end(), "H"
+            continue
+        if ch == "\n" and pending:
+            i += 1
+            for k, (op, dash, word, unquoted) in enumerate(pending):
+                if k:
+                    if end >= n:
+                        return None
+                    i = end + 1
+                start = i
+                while True:  # the body ends at a line that is exactly the word (leading tabs dropped for `<<-`)
+                    if i >= n:
+                        return None
+                    end = command.find("\n", i)
+                    end = n if end < 0 else end
+                    line = command[i:end]
+                    if (line.lstrip("\t") if dash else line) == word:
+                        break
+                    if unquoted and line.endswith("\\"):
+                        return None  # bash joins a continued body line with the next before it looks for the end
+                    i = end + 1
+                bodies.append((op, start, i))
+                blank(start, end)
+            i, pending, prev = end, [], "\n"
+            continue
+        if ch in "'\"":
+            j = i + 1
+            while j < n and command[j] != ch:
+                j += 2 if (ch == '"' and command[j] == "\\") else 1
+            if j >= n:
+                return None
+            quotes.append((i, j + 1))
+            skel[i:j + 1] = "Q" * (j + 1 - i)
+            i, prev = j + 1, "Q"
+            continue
+        i, prev = i + 1, ch
+    if pending:
+        return None
+    for op in ops:
+        if op[0] == "hs":  # the here-string word: up to a blank or an operator
+            start = op[1] + 3
+            while start < n and skel[start] in " \t":
+                start += 1
+            stop = start
+            while stop < n and skel[stop] not in " \t\n;&|()<>":
+                stop += 1
+            if stop == start:
+                return None
+            op[2] = (start, stop)
+    return {"skel": "".join(skel), "quotes": quotes, "comments": comments, "bodies": bodies, "ops": ops}
+
+
+def segments(skel):
+    """(start, end, separator after) of each simple command in a skeleton: split at `;`, `&`, `|`, `&&`, `||`, `|&`,
+    a line break, `(` and `)`. `>&`, `<&`, `&>` and `>|` are redirections; a line break after `|`, `&&` or `||` goes
+    on with the same list."""
+    found, start, i, n = [], 0, 0, len(skel)
+    while i < n:
+        c = skel[i]
+        if c not in ";&|()\n" or (c == "&" and ((i and skel[i - 1] in "<>") or skel[i + 1:i + 2] == ">")) \
+                or (c == "|" and i and skel[i - 1] == ">"):
+            i += 1
+            continue
+        two = skel[i:i + 2]
+        sep = two if two in ("&&", "||", "|&", ";;", ";&", "&|") else c
+        found.append((start, i, sep))
+        i += len(sep)
+        if sep in ("|", "|&", "&&", "||"):
+            while i < n and skel[i] in " \t\n":
+                i += 1
+        start = i
+    found.append((start, n, ""))
+    return found
+
+
+def data_reader(text, raw=None):
+    """(reads its input as data, writes a file) for one simple command of a skeleton. A data reader is `cat`, `tee` or
+    python (also through `uv run`), named literally as the first word. With `raw` (the command's own text) a quote
+    reader counts too: `echo`, `printf`, `grep`, `egrep`, `fgrep`, or `rg` with no `--pre` in `raw`. Its
+    redirections are its own heredoc or here-string, output to a file, and `2>&1`, `>&2` or `1>&2`; anything else
+    (another descriptor, input from a file) makes it no reader."""
+    tokens, words, writes, k = TOKEN.findall(text), [], False, 0
+    while k < len(tokens):
+        t = tokens[k]
+        if not REDIR.fullmatch(t):
+            words.append(t)
+            k += 1
+            continue
+        core = t.lstrip("0123456789")
+        fd, after = t[:len(t) - len(core)], tokens[k + 1] if k + 1 < len(tokens) else ""
+        if not after or REDIR.fullmatch(after):
+            return False, False
+        if core in ("<<", "<<-", "<<<") and fd in ("", "0"):
+            pass
+        elif core in (">", ">>", ">|", "&>", "&>>") and fd in ("", "1", "2"):
+            writes = writes or (fd != "2" and after != "/dev/null")
+        elif not (core == ">&" and (fd, after) in (("", "2"), ("1", "2"), ("2", "1"))):
+            return False, False
+        k += 2
+    if not words:
+        return False, False
+    name, args = words[0], words[1:]
+    if name == "uv" and args[:1] == ["run"]:  # `uv run [flags] python ...`; a flag value ends the match
+        k = 1
+        while k < len(args) and args[k].startswith("-"):
+            k += 1
+        return k < len(args) and bool(PYTHON.fullmatch(args[k])), writes
+    if name == "tee":
+        return True, writes or any(a != "-" and not a.startswith("-") for a in args)
+    if raw is not None and name in QUOTE_READERS:
+        return name != "rg" or "--pre" not in raw, writes
+    return name == "cat" or bool(PYTHON.fullmatch(name)), writes
+
+
+def rewired(command, parsed):
+    """True when nothing in the input is data: it has a group (`(`, `)`, `{`, `}`, or a GROUP_WORDS word in command
+    position; the group's output may go on into another program), renames a command or rewires a descriptor (REWIRE_WORDS, REWIRE_TEXT), or
+    changes PATH (an assignment, `printf -v`, zsh's `set -A`)."""
+    skel = parsed["skel"]
+    plain = list(command)
+    for _, start, stop in parsed["bodies"]:
+        plain[start:stop] = " " * (stop - start)
+    plain = re.sub(r"[\"'\\]", "", "".join(plain).lower())
+    words = [w for w in WORD_BREAK.split(plain) if w]
+    if REWIRE_TEXT.search(plain) or any(w in REWIRE_WORDS or PATH_SET.match(w) for w in words):
+        return True
+    if re.search(r"[(){}]", skel):
+        return True
+    for a, b, _ in segments(skel.lower()):  # a keyword counts in command position, after `!`, `time` and the like
+        w = skel[a:b].lower().split()
+        while w and w[0] in ("!", "time", "-p", "noglob", "nocorrect"):
+            w = w[1:]
+        if w[:1] and w[0] in GROUP_WORDS:
+            return True
+    for seg in SEPARATOR.split(plain):
+        w = seg.split()
+        if w[:1] == ["printf"] and any(a.startswith("-v") for a in w[1:]):
+            return True
+        if w[:1] == ["set"] and any(a[:1] in "-+" and "a" in a for a in w[1:]):
+            return True
+    return False
+
+
+def writes_file(text):
+    """True when a simple command of a skeleton sends output to a file: `>`, `>>`, `>|`, `&>`, `&>>`, `<>` or `>&`
+    with a name, to anything but /dev/null."""
+    tokens = TOKEN.findall(text)
+    for k, t in enumerate(tokens):
+        core, after = t.lstrip("0123456789"), tokens[k + 1] if k + 1 < len(tokens) else ""
+        if core in (">", ">>", ">|", "&>", "&>>", "<>") or (core == ">&" and not re.fullmatch(r"\d+|-", after)):
+            if after != "/dev/null":
+                return True
+    return False
+
+
+def data_chain(command, skel, segs, s, quotes):
+    """True when the input of simple command `s` is data: `s` and every command it pipes into is a data reader (a
+    quote reader too when `quotes`); when one of them is not python, every other command is one that places no
+    program on PATH (NO_INSTALL, with no output to a file and `rg` with no `--pre`), so no other program takes the
+    reader's name; and, when one of them writes a file, every command before them is a plain one (PLAIN_COMMANDS
+    or `tee`) and every command after them, or any command at all when one runs in the background, is a shell
+    builtin (BUILTINS), so the file is not run, nor found on PATH, in the same call."""
+    chain = [s]
+    while segs[chain[-1]][2] in ("|", "|&"):
+        chain.append(chain[-1] + 1)
+    reads = [data_reader(skel[segs[k][0]:segs[k][1]], command[segs[k][0]:segs[k][1]] if quotes else None)
+             for k in chain]
+    if not all(ok for ok, _ in reads):
+        return False
+    names = [skel[segs[k][0]:segs[k][1]].split()[:2] for k in chain]
+    if not all(PYTHON.fullmatch(w[0]) or w == ["uv", "run"] for w in names):
+        for k, (a, b, _) in enumerate(segs):
+            w = skel[a:b].split()
+            if k in chain or not w:
+                continue
+            if w[0] not in NO_INSTALL or writes_file(skel[a:b]) or (w[0] == "rg" and "--pre" in command[a:b]):
+                return False
+    if any(writes for _, writes in reads):
+        background = any(sep in ("&", "&|") for _, _, sep in segs)
+        for k, (a, b, _) in enumerate(segs):
+            w = skel[a:b].split()
+            if k in chain or not w:
+                continue
+            if w[0] not in (BUILTINS if background or k > chain[-1] else PLAIN_COMMANDS | {"tee"}):
+                return False
+    return True
+
+
+def data_ops(command, parsed):
+    """The indexes of the heredoc and here-string operators whose input is data (data_chain with data readers
+    only). None at all when the input is rewired."""
+    if rewired(command, parsed):
+        return set()
+    skel = parsed["skel"]
+    segs = segments(skel)
+    allowed = set()
+    for index, (_, pos, _) in enumerate(parsed["ops"]):
+        s = next(k for k, (a, b, _) in enumerate(segs) if a <= pos < b)
+        if data_chain(command, skel, segs, s, False):
+            allowed.add(index)
+    return allowed
+
+
+def keeps_text(body):
+    """True when a quoted string may name a guarded path: one path (it starts with `/`, `~`, `$` or `.`), or it holds
+    `/` or a guarded name, and it has no `<`, `>`, `|`, `;`, `&` or line break."""
+    return not re.search(r"[<>|;&\n]", body) and (bool(PATH_LIKE.match(body)) or any(
+        name in body.lower() for name in KEEP_NAMES))
+
+
+def scan(command, bodies_only=False):
+    """The command with the heredoc bodies a data reader takes (data_ops) taken out and, unless `bodies_only`,
+    comments taken out and quoted strings that hold whitespace but no separator (`;`, `&`, `|`, a line break) replaced
+    by `Q` when a quote reader takes them (data_chain with `quotes`), except a string keeps_text keeps and the word of
+    a here-string that is not data. Any other heredoc body or quoted string is left as written, to be judged as
+    commands. None when parse cannot follow the command."""
+    parsed = parse(command)
+    if parsed is None:
+        return None
+    allowed = data_ops(command, parsed)
+    cuts = [(start, stop, "") for op, start, stop in parsed["bodies"] if op in allowed]
+    if not bodies_only:
+        cuts += [(start, stop, "") for start, stop in parsed["comments"]]
+        raw = [op[2] for k, op in enumerate(parsed["ops"]) if op[0] == "hs" and k not in allowed]
+        skel, quiet = parsed["skel"], not rewired(command, parsed)
+        segs, readers = segments(skel), {}
+        for start, stop in parsed["quotes"]:
+            body = command[start + 1:stop - 1]
+            if not quiet or any(a <= start < b for a, b in raw) or not re.search(r"\s", body) \
+                    or SEPARATOR.search(body) or keeps_text(body):
+                continue
+            s = next(k for k, (a, b, _) in enumerate(segs) if a <= start < b)
+            if s not in readers:
+                readers[s] = data_chain(command, skel, segs, s, True)
+            if readers[s]:
+                cuts.append((start, stop, command[start] + "Q" + command[start]))
+    out, at = [], 0
+    for start, stop, put in sorted(cuts):
+        out.append(command[at:start] + put)
+        at = stop
+    return "".join(out) + command[at:]
+
+
+def unsure_command_word(text):
+    """True when a word in command position may run a program this reader cannot name: it holds `$`, `*`, `?`, `[`
+    or `{`, starts with `=` (zsh's path lookup) or is `.`. Keywords and assignments before it are skipped; after a
+    word that runs the next one (`sudo`, `env`, `xargs` ...) and in a command that opens a heredoc, every word
+    counts."""
+    for seg in re.split(r"[;&|()\n]", re.sub(r"[\"'\\]", "", text.lower())):
+        every = "<<" in seg
+        for word in seg.split():
+            odd = word == "." or word.startswith("=") or (ODD_WORD.search(word) and word not in ("[", "[[", "{"))
+            if every:
+                if odd:
+                    return True
+            elif word in RESERVED or re.match(r"^\w+=", word):
+                continue
+            elif word in RUNS_NEXT:
+                every = True
+            else:
+                if odd:
+                    return True
+                break
+    return False
+
+
+def built_word(command, parsed):
+    """True when the input has a heredoc or a here-string and any word outside the heredoc bodies (quotes and
+    backslashes taken off) holds `$`, `*`, `?`, `[` or `{`, or a `=` that is not an assignment or an option value
+    (`NAME=x`, `--flag=x`), so `=bash` and zsh's `--x==bash` count."""
+    if not parsed["ops"]:
+        return False
+    bare = list(command)
+    for _, start, stop in parsed["bodies"]:
+        bare[start:stop] = " " * (stop - start)
+    for word in WORD_BREAK.split(re.sub(r"[\"'\\]", "", "".join(bare).lower())):
+        if ODD_WORD.search(word) or ("=" in word and not SAFE_EQUALS.match(word)):
+            return True
+    return False
+
+
+def simple_form(command):
+    """True only for a command this reader fully follows: no `$(`, `$[`, `${`, `$'`, backtick, escaped blank or
+    `((`; no shell, `source` or `eval` word anywhere (quotes and backslashes taken off, any case, zsh's `=` too);
+    quotes, comments and heredocs parse can read; with a heredoc or a here-string, no built_word; and no command word
+    unsure_command_word refuses."""
+    if UNSURE.search(command):
+        return False
+    bare = re.sub(r"[\"'\\]", "", command.lower())
+    if any(os.path.basename(w.lstrip("=")) in SHELL_WORDS for w in WORD_BREAK.split(bare) if w):
+        return False
+    parsed = parse(command)
+    if parsed is None or built_word(command, parsed):
+        return False
+    return not unsure_command_word(scan(command))
+
+
+def without_data(command):
+    """A simple form without its heredoc bodies, comments and whitespace-holding quoted strings (scan). Any other
+    command whole and unchanged, followed by the quoted text it pipes or here-string feeds into a shell (as script
+    lines) and by a copy with command substitutions turned into line breaks, so the commands inside are judged on
+    their own. The parts are joined by a `:` line, so the added text only adds commands to judge."""
+    if simple_form(command):
+        return scan(command)
+    parts = [command]
+    for m in PIPE_SHELL.finditer(command):
+        fed = command[m.end():].split("\n", 1)[0] if m.group(0).endswith("<<<") else command[:m.start()]
+        for q in QUOTED.finditer(fed):
+            parts.append((q.group(1) if q.group(1) is not None else q.group(2)).replace("\\n", "\n"))
+    parts.append(command.replace("$(", "\n").replace("`", "\n").replace(")", "\n"))
+    return "\n:\n".join(parts)
+
+
 def evidence_hit(tool, tool_input, root, cwd=None):
     """3 for a change to a session transcript (a subagent meta file included), 4 for a change to the review exemption
     file, 5 for a change to what the Agent gate reads (the baseline state, the agent definitions the baseline
     placed), 6 for a change in the lane ledger folder, 10 for a change to the review round ledger or its kept copies,
     else 0."""
     if tool == "Bash":
-        command = tool_input.get("command") or ""
+        command = without_data(tool_input.get("command") or "")  # C-79: data in a simple form is not judged
         if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects")):
             return 3
         if writes_to(command, lanes_token(root), ancestors=ancestors_of(root, "state", "lanes")):
@@ -955,11 +1388,12 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         if writes_to(command, hook_state_token(root), ancestors=anc):
             return 13
         cache = {}
-        if writes_to(command, lambda token: linked_to_guarded(token, root, cache)):
+        if writes_to(command, lambda token: linked_to_guarded(token, root, cache, cwd)):
             return 9
-        if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root)):
+        ledger_anc = ledger_ancestors(cwd, root)
+        if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root), ledger_anc):
             return 4
-        if writes_to(command, rounds_token, ledger_folder(cwd, root)):
+        if writes_to(command, rounds_token, ledger_folder(cwd, root), ledger_anc):
             return 10
         names = gate_agents(root)
         anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
@@ -976,7 +1410,7 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         return 12
     if hook_state_path(real, root):
         return 13
-    if linked_to_guarded(path, root, {}):
+    if linked_to_guarded(path, root, {}, cwd):
         return 9
     plugins = claude_dir(root) / "plugins"
     if same_path(real, str(plugins / "installed_plugins.json")) or inside(real, str(plugins / "cache")):
