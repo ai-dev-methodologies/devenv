@@ -259,17 +259,28 @@ Never trim these: `Goal (carried)`, `Live` items, `What Did NOT Work`, `Discarde
 `Exact Next Step`, and the what, why and how of an open item.
 
 **History file.** Append one line per forgotten item to the file named on the `history file:` line
-of Step 0, in this form, and skip an item whose key is already in the history file:
+of Step 0, in this form; the command below skips keys already in the file, so do not read the file:
 
 ```
 <YYYY-MM-DD> · <key> · <what ended> · <result or evidence path>
 ```
 
-If the `history file:` line ends in `(new)`, create the file with Write (the parent folder is
-created with it). If it ends in `(exists)`, append with a quoted heredoc (`cat >> "<history file>" <<'EOF'`) so the existing
-lines stay as they are and the shell does not expand anything in the new lines. Then add
-`## Closed (pointers)` to the handoff with one line (`- <N> items closed → <history file path>
-(keys: a, b, c)`). When nothing was closed, omit the section.
+Whether the `history file:` line ends in `(new)` or `(exists)`, never Write the file or append to it
+by hand: one command does both. The lines go to its stdin through a quoted heredoc, so the shell
+expands nothing in them. Inside a field write `,` where you would write ` · `, since the line splits
+on ` · ` into exactly four fields. The command creates the file and its parent folder when they are missing, leaves the existing
+lines as they are, and skips a key that is already there. A malformed line makes it write nothing
+and exit 2 with the line number on stderr; fix the line and run it again. Its last stdout line is
+`history: appended N · skipped M · <history file path>`.
+
+```
+devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py <cwd> --append-history <<'EOF' --py ${user_config.python}
+<YYYY-MM-DD> · <key> · <what ended> · <result or evidence path>
+EOF
+```
+
+Then add `## Closed (pointers)` to the handoff with one line (`- <N> items closed → <history file path>
+(keys: a, b, c)`, N being the items closed this time: appended plus skipped). When nothing was closed, omit the section.
 
 The four added sections (Discarded Hypotheses, User Assumptions, Requirement Changes,
 Environment & Setup Notes) are conditional. Omit an added section entirely when it has no content,

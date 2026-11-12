@@ -15,6 +15,12 @@ Usage:
       slug | nothing = newest), its age, whether its recorded branch matches the current branch,
       how many commits and files changed since its recorded HEAD, one `live subagent:` line per
       Live subagents item, and the checker result.
+  python3 ~/.claude/scripts/handoff_state.py <cwd> --append-history
+      /handoff history step: reads `<YYYY-MM-DD> · <key> · <what ended> · <result or evidence path>` lines
+      from stdin and appends them to the `history file:` of the project key; a key already in the file, or
+      repeated in the input, is skipped. A malformed line (not four ` · ` fields, date not YYYY-MM-DD, empty
+      key) writes nothing: exit 2 and `line N: <reason>` on stderr. Last stdout line:
+      `history: appended N · skipped M · <path>`.
 
 The project key is the main worktree of a linked worktree, else the toplevel, else (outside
 git) the cwd. Without a path argument, only handoffs whose `**Toplevel:**` line (or, in older
@@ -106,7 +112,7 @@ import sys
 import time
 import traceback
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 CHECK_CAP = 8
@@ -257,6 +263,10 @@ def write_status_file(top: Path, entries: list[tuple[str, str, str | None]]) -> 
     return str(target)
 
 
+def history_path(project: str) -> Path:
+    return HANDOFF_DIR / "history" / f"{Path(project).name}-{project_digest(project)}.md"
+
+
 def chain_lines() -> None:
     """`previous handoff:` and `history file:` for the project key (default mode)."""
     previous, warns, _, _ = resolve_handoff(None, RUN["project"])
@@ -264,7 +274,7 @@ def chain_lines() -> None:
         print(warn)
     print(f"previous handoff: {previous if previous else 'none'}")
     RUN["handoff"] = str(previous) if previous else None
-    history = HANDOFF_DIR / "history" / f"{Path(RUN['project']).name}-{project_digest(RUN['project'])}.md"
+    history = history_path(RUN["project"])
     print(f"history file: {history} ({'exists' if history.is_file() else 'new'})")
 
 
@@ -803,6 +813,68 @@ def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
     return run_checker(path, in_git)
 
 
+def valid_date(text: str) -> bool:
+    try:
+        return bool(DATE_RE.match(text)) and bool(date.fromisoformat(text))
+    except ValueError:
+        return False
+
+
+def append_history(cwd: Path) -> int:
+    """`--append-history`: stdin lines to the project's history file. All or nothing; known keys are skipped."""
+    project = devenv_state().git_project(cwd)["project"]
+    RUN["project"] = project
+    path = history_path(project)
+    try:
+        text = sys.stdin.buffer.read().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        sys.stderr.write(f"history input is not valid UTF-8: {exc}\n")
+        return 2
+    rows: list[tuple[str, str]] = []
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.rstrip("\r")
+        if not line.strip():
+            continue
+        fields = line.split(" · ")
+        if len(fields) != 4:
+            reason = f"expected 4 fields separated by ' · ', got {len(fields)}; use ',' inside a field"
+        elif not valid_date(fields[0]):
+            reason = "date is not YYYY-MM-DD"
+        elif not fields[1].strip():
+            reason = "empty key"
+        else:
+            rows.append((fields[1].strip(), line))
+            continue
+        sys.stderr.write(f"line {number}: {reason}\n")
+        return 2
+    try:
+        existing = path.read_bytes() if path.is_file() else b""
+    except OSError as exc:
+        sys.stderr.write(f"history file not readable: {exc}\n")
+        return 2
+    seen = set()
+    for old in existing.decode("utf-8", errors="replace").split("\n"):
+        fields = old.split(" · ")
+        if len(fields) >= 2:
+            seen.add(fields[1].strip())
+    fresh = []
+    for key, line in rows:
+        if key not in seen:
+            seen.add(key)
+            fresh.append(line)
+    if fresh:
+        lead = b"\n" if existing and not existing.endswith(b"\n") else b""
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("ab") as f:
+                f.write(lead + "".join(f"{ln}\n" for ln in fresh).encode("utf-8"))
+        except OSError as exc:
+            sys.stderr.write(f"history file not written: {exc}\n")
+            return 2
+    print(f"history: appended {len(fresh)} · skipped {len(rows) - len(fresh)} · {path}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -810,6 +882,11 @@ def main(argv: list[str]) -> int:
     cwd = Path(argv[0]).expanduser().resolve()
     RUN["cwd"] = str(cwd)
     rest = argv[1:]
+    if rest[:1] == ["--append-history"]:
+        if len(rest) > 1:
+            print(__doc__)
+            return 2
+        return append_history(cwd)
     resume = bool(rest) and rest[0] == "--resume"
     in_git, branch = state_block(cwd, with_diffstat=not resume)
     if not resume:
@@ -851,7 +928,7 @@ def log_run(argv: list[str], code: int, lines: list[str]) -> None:
         run_log = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(run_log)
         reason = run_log.append_run(run_log.build_record(
-            script="handoff_state.py", mode="resume" if argv[1:2] == ["--resume"] else "handoff",
+            script="handoff_state.py", mode={"--resume": "resume", "--append-history": "append-history"}.get(argv[1] if argv[1:] else "", "handoff"),
             cwd=RUN.get("cwd", str(Path.cwd())), toplevel=RUN.get("toplevel"), args=argv, exit_code=code,
             stdout_lines=lines, handoff=RUN.get("handoff"), cont=RUN.get("continue"), checker=RUN.get("checker"),
             project=RUN.get("project"),
