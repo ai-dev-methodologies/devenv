@@ -2096,7 +2096,13 @@ class ResumeGateTests(StateTestCase):
         self.assertEqual(self.gate_lines(proc)[0][1:], [f"  「{said}」 (06:55:42Z)"], proc.stdout)
 
     def test_AH22_resume_all_quoted(self):
-        put_transcript(self.home, FULL, [m3_line()])
+        # fix pass 3: the fixture writes /tmp/demo/handoff.tmp, so a record of this file's own write is added (the
+        # baseline is confirmed and no baseline note is printed)
+        hf = self.handoffs / "2026-11-01-work-session.tmp"
+        wrote = json.dumps({"type": "assistant", "timestamp": "2026-11-09T07:00:30.000Z", "sessionId": SID, "message": {
+            "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_hw", "name": "Write",
+                                              "input": {"file_path": str(hf), "content": "x"}}]}})
+        put_transcript(self.home, FULL, [m3_line(), wrote])
         self.write_handoff("2026-11-01-work-session.tmp", self.text(M1, M2, A1, M3))
         proc = self.resume("--c")
         self.assertEqual(self.continue_line(proc), "continue: yes (--c)")
@@ -2347,6 +2353,245 @@ class ResumeBeforeTests(StateTestCase):
         self.assertIsNone(recs[-1]["handoff"])
         self.assertIn("previous handoff: none", self.run_state().stdout)
 
+
+# --- M4: work after the last /handoff makes continue: no (m4-after-handoff-plan.md section 3.6) ----------
+WORK_SID = "00000000-0000-4000-8000-000000000004"
+WORK_UNRECORDED = "no (unrecorded work after handoff)"
+WORK_WARNING = "WARNING: {n} work item(s) after the last /handoff are not in the handoff file"
+WORK_NOT_CHECKED = "WARNING: after-handoff work not checked: "
+
+
+def work_line(rec_type, ts, content, **kw):
+    rec = {"type": rec_type, "timestamp": ts, "cwd": "/work/p", "sessionId": WORK_SID,
+           "message": {"role": rec_type, "content": content}}
+    rec.update(kw)
+    return json.dumps(rec, ensure_ascii=False)
+
+
+def work_agent(n, name, ts):
+    """An Agent call and its result: the lane `name` with agent id a000…<n>."""
+    tid = f"toolu_a{n}"
+    use = work_line("assistant", ts, [{"type": "tool_use", "id": tid, "name": "Agent", "input": {
+        "name": name, "subagent_type": "demo-tools:builder", "description": "lane", "prompt": "do it"}}])
+    res = work_line("user", ts, [{"type": "tool_result", "tool_use_id": tid, "content": "Launched."}],
+                    toolUseResult={"status": "async_launched", "agentId": f"a{n:015d}"})
+    return [use, res]
+
+
+class WorkGateTests(StateTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init_repo({"a.txt": "a\n"})
+        self.log = self.tmp / "runs.jsonl"
+
+    def put(self, extra=(), said_after=None):
+        lines = [work_line("user", "2026-11-12T13:38:00.000Z", "do the work", origin={"kind": "human"}),
+                 work_line("assistant", "2026-11-12T13:39:00.000Z",
+                           [{"type": "tool_use", "id": "toolu_h", "name": "Skill", "input": {"skill": "devenv:handoff"}}])]
+        lines += list(extra)
+        if said_after:
+            lines.append(work_line("user", "2026-11-12T13:50:00.000Z", said_after, origin={"kind": "human"}))
+        folder = self.home / ".claude" / "projects" / "-tmp-demo"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{WORK_SID}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+    def text(self, work=(), toplevel=None):
+        text = self.valid_handoff_text(toplevel=toplevel).replace(
+            "**Continues:** none", f"**Continues:** none\n**Session:** {WORK_SID}", 1)
+        if work:
+            text += "\n## Work After Handoff\n\n" + "".join(f"{line}\n" for line in work)
+        return text
+
+    def resume(self, *args, script=None):
+        cmd = [sys.executable, str(script or self.script), str(self.repo), "--resume", *args]
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              env=self.env(), cwd=str(self.tmp))
+        self.assertEqual(proc.returncode, 0, self.combined(proc))
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc
+
+    def block(self, proc):
+        """The work WARNING line and the indented lines right after it, and the lines before it."""
+        out = proc.stdout.splitlines()
+        i = next((n for n, ln in enumerate(out) if " work item(s) after the last /handoff" in ln
+                  or ln.startswith(WORK_NOT_CHECKED)), None)
+        self.assertIsNotNone(i, f"no work WARNING line:\n{proc.stdout}")
+        j = i + 1
+        while j < len(out) and out[j].startswith("  ") and not out[j].startswith("  「"):
+            j += 1
+        return out[i:j], out[:i]
+
+    def test_M4_work_sets_continue_no_even_with_c(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {WORK_UNRECORDED}"], proc.stdout)
+        block, before = self.block(proc)
+        self.assertEqual(block, [WORK_WARNING.format(n=1), "  agent farewell-sonnet-high (a000000000000001) (13:40:59Z)"], proc.stdout)
+        self.assertTrue(before[-1].startswith("handoff: "), proc.stdout)
+        self.assertIn("handoff check: exit 0", proc.stdout)
+
+    def test_M4_messages_reason_wins(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"), said_after=M3)
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+        out = proc.stdout.splitlines()
+        msg = out.index("WARNING: 1 user message(s) after the last /handoff are not in the handoff file")
+        work = out.index(WORK_WARNING.format(n=1))
+        self.assertEqual((out[msg + 1], work), (f"  「{M3}」 (13:50:00Z)", msg + 2), proc.stdout)
+        self.assertEqual(out[work + 1], "  agent farewell-sonnet-high (a000000000000001) (13:40:59Z)", proc.stdout)
+
+    def test_M4_mismatch_and_skipped_win(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        other = self.tmp / "other"
+        other.mkdir()
+        explicit = self.tmp / "2026-11-12-other-session.tmp"
+        explicit.write_text(self.text(toplevel=other.as_posix()), encoding="utf-8", newline="\n")
+        proc = self.resume(str(explicit), "--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: no (project mismatch)"], proc.stdout)
+        self.assertEqual(self.block(proc)[0], [WORK_WARNING.format(n=1), "  agent farewell-sonnet-high (a000000000000001) (13:40:59Z)"])
+        self.write_handoff("2026-11-01-old-session.tmp", self.text(), mtime=1_700_000_000)
+        self.write_handoff("2026-11-02-new-session.tmp", self.text().replace(
+            "Run the unit tests and read the first failure.", "[next step]"), mtime=1_800_000_000)
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: no (newer handoff skipped)"], proc.stdout)
+        self.assertEqual(self.block(proc)[0][0], WORK_WARNING.format(n=1), proc.stdout)
+
+    def test_M4_recorded_work_keeps_continue(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        self.write_handoff("2026-11-12-work-session.tmp",
+                           self.text(work=["- agent farewell-sonnet-high → dispatched, returned FAREWELL-DONE"]))
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
+        self.assertNotIn("work item(s)", proc.stdout)
+        self.assertNotIn("work not checked", proc.stdout)
+
+    def test_M4_display_cap(self):
+        extra = [ln for n in range(1, 8) for ln in work_agent(n, f"lane{n}-sonnet-high", f"2026-11-12T13:4{n}:00.000Z")]
+        self.put(extra)
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        block, _ = self.block(self.resume("--c"))
+        self.assertEqual(block, [WORK_WARNING.format(n=7)] + [f"  agent lane{n}-sonnet-high (a{n:015d}) (13:4{n}:00Z)"
+                                                              for n in range(1, 6)] + ["  … and 2 more"])
+
+    def test_M4_old_checker_not_checked(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        folder = base_scripts(self.tmp / "mixed", names=("check_handoff.py",))
+        for name in ("handoff_state.py", "run_log.py", "rules_layer.py", "devenv_state.py"):
+            (folder / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+        proc = self.resume("--c", script=folder / "handoff_state.py")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
+        # fix pass 2: the same reason as the messages WARNING is that one line
+        self.assertEqual(self.lines_with(proc.stdout, WORK_NOT_CHECKED), [], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, NOT_CHECKED), [NOT_CHECKED + "checker unavailable"], proc.stdout)
+        (self.home / ".claude" / "projects" / "-tmp-demo" / f"{WORK_SID}.jsonl").unlink()
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, WORK_NOT_CHECKED), [], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, NOT_CHECKED), [NOT_CHECKED + "transcript not found"], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
+
+    def test_M4_run_log_records_reason(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        self.resume("--c")
+        recs = [json.loads(ln) for ln in self.log.read_text(encoding="utf-8").splitlines()]
+        (rec,) = [r for r in recs if r["script"] == "handoff_state.py"]
+        self.assertEqual(rec["continue"], WORK_UNRECORDED)
+        self.assertIn(WORK_WARNING.format(n=1), rec["warnings"])
+        self.assertNotIn("farewell", json.dumps(recs))
+        self.assertEqual({len(r) for r in recs}, {26})
+
+
+    # --- fix pass 2 (judge M 6+ items, judge L resume lines) ---------------------------------------------------
+    def test_M4_after_all_lists_every_item(self):
+        extra = [ln for n in range(1, 8) for ln in work_agent(n, f"lane{n}-sonnet-high", f"2026-11-12T13:4{n}:00.000Z")]
+        self.put(extra)
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        proc = self.resume("--after-all")
+        block, _ = self.block(proc)
+        self.assertEqual(block, [WORK_WARNING.format(n=7)] + [
+            f"  agent lane{n}-sonnet-high (a{n:015d}) (13:4{n}:00Z)" for n in range(1, 8)], proc.stdout)
+        self.assertNotIn("more", "\n".join(block))
+        self.assertNotIn("ignored argument words", proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {WORK_UNRECORDED}"], proc.stdout)
+
+    def test_M4_same_not_checked_reason_is_one_line(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        (self.home / ".claude" / "projects" / "-tmp-demo" / f"{WORK_SID}.jsonl").unlink()
+        proc = self.resume("--c")
+        self.assertEqual([ln for ln in proc.stdout.splitlines() if "not checked:" in ln], [NOT_CHECKED + "transcript not found"],
+                         proc.stdout)
+
+    def test_M4_other_work_reason_keeps_its_line(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        folder = self.tmp / "nowork"
+        folder.mkdir()
+        for name in ("handoff_state.py", "run_log.py", "rules_layer.py", "devenv_state.py"):
+            (folder / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+        (folder / "check_handoff.py").write_text((ROOT / "scripts" / "check_handoff.py").read_text(encoding="utf-8")
+                                                 + "\ndel work_after_handoff\n", encoding="utf-8")
+        proc = self.resume("--c", script=folder / "handoff_state.py")
+        self.assertEqual([ln for ln in proc.stdout.splitlines() if "not checked:" in ln],
+                         [WORK_NOT_CHECKED + "checker unavailable"], proc.stdout)
+
+    def test_M4_work_lines_name_the_lane(self):
+        notice = work_line("user", "2026-11-12T13:42:00.000Z", "<task-notification>\n<task-id>a000000000000001</task-id>\n"
+                           "<status>completed</status>\n</task-notification>",
+                           origin={"kind": "task-notification", "producer": "session-task"})
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z") + [notice])
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        block, _ = self.block(self.resume("--c"))
+        self.assertEqual(block, [WORK_WARNING.format(n=2), "  agent farewell-sonnet-high (a000000000000001) (13:40:59Z)",
+                                 "  return farewell-sonnet-high (a000000000000001) (13:42:00Z)"])
+
+    # --- fix pass 3 (judge r2 M4 = r3 L3, judge r2 L4) ---------------------------------------------------------
+    def dead_after(self, *records):
+        """The handoff file written, then `records`, then a /handoff input that ends before writing it."""
+        hf = str(self.home / ".claude" / "handoffs" / "2026-11-12-work-session.tmp")
+        write = work_line("assistant", "2026-11-12T13:39:30.000Z", [{"type": "tool_use", "id": "toolu_hw", "name": "Write",
+                                                                     "input": {"file_path": hf, "content": "x"}}])
+        dead = [work_line("assistant", "2026-11-12T16:00:00.000Z", [{"type": "tool_use", "id": "toolu_h2", "name": "Skill",
+                                                                     "input": {"skill": "devenv:handoff"}}]),
+                work_line("assistant", "2026-11-12T16:00:05.000Z", [{"type": "tool_use", "id": "toolu_hs", "name": "Bash",
+                                                                     "input": {"command": "devenv-py handoff_state.py /work/p"}}])]
+        return [write, *records, *dead]
+
+    def test_M4_message_gate_keeps_the_written_baseline(self):
+        msg = work_line("user", "2026-11-12T13:45:00.000Z", "stop the merge, use plan B", origin={"kind": "human"})
+        self.put(self.dead_after(msg))  # exp2_state M1
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+        self.assertIn("  「stop the merge, use plan B」 (13:45:00Z)", proc.stdout.splitlines())
+        self.assertEqual(self.lines_with(proc.stdout, "before handoff:"), ["before handoff: 1 user message(s)"], proc.stdout)
+        self.put(self.dead_after(*work_agent(1, "lane1-sonnet-high", "2026-11-12T13:41:00.000Z"), msg))  # M2
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+        out = proc.stdout.splitlines()
+        self.assertIn("  「stop the merge, use plan B」 (13:45:00Z)", out)
+        self.assertIn("  agent lane1-sonnet-high (a000000000000001) (13:41:00Z)", out)
+
+    def test_M4_after_all_in_any_position(self):
+        extra = [ln for n in range(1, 8) for ln in work_agent(n, f"lane{n}-sonnet-high", f"2026-11-12T13:4{n}:00.000Z")]
+        self.put(extra)
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        cmd = [sys.executable, str(self.script), str(self.repo), "--after-all", "--resume", "--c"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              env=self.env(), cwd=str(self.tmp))
+        self.assertEqual(proc.returncode, 0, self.combined(proc))
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {WORK_UNRECORDED}"], proc.stdout)
+        self.assertEqual(self.block(proc)[0][-1], "  agent lane7-sonnet-high (a000000000000007) (13:47:00Z)", proc.stdout)
+        recs = [json.loads(ln) for ln in self.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(recs[-1]["mode"], "resume")
+        proc = subprocess.run([sys.executable, str(self.script), str(self.repo), "--after-all"], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", env=self.env(), cwd=str(self.tmp))
+        self.assertEqual(proc.returncode, 2, self.combined(proc))
+        self.assertTrue(proc.stdout.startswith("One command shared by"), proc.stdout[:200])  # the usage text
+        self.assertNotIn("toplevel:", proc.stdout)
 
 # --- lean-mode: one line from ~/.claude/state/lean-mode.json ------------------------------------------
 class LeanModeTests(StateTestCase):

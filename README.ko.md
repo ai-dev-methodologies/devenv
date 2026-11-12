@@ -283,11 +283,11 @@ Run the devenv:handoff skill with these arguments, unchanged: $ARGUMENTS
 `/handoff`가 시작된 뒤 사용자가 준 결정은 핸드오프 본문에 없다. 게이트 두 개가 이를 잃지 않게 한다.
 
 - 핸드오프 파일에는 머리 줄 `**Session:** <id>`와 맨 끝 선택 절 `## After Handoff`가 있다. `<id>`는 Step 0에서 `handoff_state.py`가 출력하는 `session id:` 줄 값이고, 없으면 `none`이다. `/handoff`가 시작된 뒤 사용자 메시지는 입력했든 대기열에 있었든 질문 창 답이든 이 절에 1줄씩 적는다: `- 「<사용자 원문>」 → decision: <무엇을 어떻게 바꿨나>`. `→ decision: unchanged`도 1줄이다. 본문은 다시 쓰지 않으며, 본문과 어긋나면 이 절이 우선한다.
-- 쓰는 쪽 게이트: `CLAUDE_CODE_SESSION_ID`가 UUID이면 `check_handoff.py`가 이 세션의 전사를 읽는다. 마지막 `/handoff` 뒤 사용자 메시지가 절에 실려 있지 않으면 `after-handoff`로 exit 1이고, 빠진 메시지를 원문 그대로 최대 5줄 출력한다. `**Session:**`이 없거나 이 세션의 id가 아니면 `contract-session`으로 exit 1이다. 다른 세션에서 옛 파일을 손으로 검사할 때는 검사기 앞에 `env -u CLAUDE_CODE_SESSION_ID`를 붙인다.
-- 재개 게이트: 파일의 `**Session:**`이 UUID이면 `handoff_state.py --resume`이 그 전사를 다시 읽는다. 절에 실리지 않은 메시지가 있으면 `--c`여도 `continue: no (unrecorded messages after handoff)`가 된다. 이때 `WARNING: N user message(s) after the last /handoff are not in the handoff file`를 출력한다. 브리핑은 `AFTER HANDOFF:` 블록으로 시작한다.
+- 쓰는 쪽 게이트: `CLAUDE_CODE_SESSION_ID`가 UUID이면 `check_handoff.py`가 이 세션의 전사를 읽는다. 기준 `/handoff` 입력(아래) 뒤 사용자 메시지가 절에 실려 있지 않으면 `after-handoff`로 exit 1이고, 빠진 메시지를 원문 그대로 최대 5줄 출력한다. `**Session:**`이 없거나 이 세션의 id가 아니면 `contract-session`으로 exit 1이다. 기준 `/handoff` 입력 뒤의 일이 Live 항목의 name 값(`<name> (<id>)`)으로도, `## Work After Handoff`의 `- <kind> <key> → <결과>` 줄로도 적혀 있지 않으면 `after-handoff-work`로 exit 1이고, 빠진 줄을 출력한다. 양쪽에 id가 있으면 id로만 맞추고, Live 항목의 after-return 같은 다른 칸은 계획이라 기록으로 치지 않는다. 일은 반환·발주·쓰기·러너·예약이다. Bash 호출은 단순 명령 단위로 셸 예약어와 래퍼를 건너뛰고 읽으며, 핸드오프 스크립트를 실행하는 명령만 뺀다. teammate의 평문 메시지는 반환이 아니다. 핸드오프 파일(전체 경로)을 쓰고, 다른 쓰기가 절차 자신의 쓰기(이 홈의 `~/.claude/handoffs/` 아래, 경로 구성 요소 `tmp`, 핸드오프 스크립트 출력)뿐이며, git 상태를 바꾸지 않는 레인만 쓰기 레인으로 뺀다. 기준 입력은 핸드오프 파일을 통째로 쓴 호출(Write·`>` 리다이렉트·`-a` 없는 `tee`, 세션이든 세션이 띄운 레인이든)이 뒤따르는 마지막 `/handoff` 입력이다. Edit·덧붙이기·거부된 쓰기·결과가 없는 Write는 기준을 옮기지 않는다. 그런 호출이 없으면 파일 전체 경로가 처음 나온 호출 바로 앞의 입력이 기준이다. 그것도 없으면 마지막 입력이 기준이고, 입력이 둘 이상이었으면 `WARNING: after-handoff work: baseline not confirmed, last /handoff input used`를 출력한다. 입력한 `/handoff` 줄과 바로 뒤 Skill 호출은 입력 하나로 세고, 그 인자는 그 입력에 남는다. 그래서 파일을 쓰지 못한 뒤쪽 `/handoff`는 기준을 옮기지 않으며, 메시지 게이트도 같은 기준을 쓴다. 다른 세션에서 옛 파일을 손으로 검사할 때는 검사기 앞에 `env -u CLAUDE_CODE_SESSION_ID`를 붙인다.
+- 재개 게이트: 파일의 `**Session:**`이 UUID이면 `handoff_state.py --resume`이 그 전사를 다시 읽는다. 절에 실리지 않은 메시지가 있으면 `--c`여도 `continue: no (unrecorded messages after handoff)`가 된다. 이때 `WARNING: N user message(s) after the last /handoff are not in the handoff file`를 출력한다. 브리핑은 `AFTER HANDOFF:` 블록으로 시작한다. 기준 `/handoff` 입력 뒤의 일이 적혀 있지 않으면 메시지 이유 다음 순위로 `continue: no (unrecorded work after handoff)`가 되고 `WARNING: N work item(s) after the last /handoff are not in the handoff file`를 출력한다. 레인은 `<name> (<id>)`로 보인다. 메시지와 다른 이유로 판정할 수 없으면 `WARNING: after-handoff work not checked: <이유>`를 출력한다. 줄은 5개까지 보이고 나머지는 `… and N more`이며, `--after-all`을 주면 메시지와 일 줄을 모두 출력한다.
 - 판독 실패 때: 전사가 없거나 읽을 수 없거나 너무 크거나 형식을 모르거나 `/handoff` 입력이 없거나 `~/.claude/projects/` 아래 같은 세션 전사가 둘 이상이면(이유 `more than one transcript for the session`) 두 게이트 모두 `WARNING: after-handoff messages not checked: <이유>`를 출력한다. 종료 코드와 `continue:`는 바뀌지 않는다.
 - 세션 변수가 있으면 `handoff_state.py` 기본 모드가 `session id: <uuid>`와 `transcript: <경로 | none (not found)>` 2줄을 더 출력한다.
-- 받아들인 한계: 게이트는 사용자 메시지만 비교한다. 입력되지 않은 결정은 잡지 못한다.
+- 받아들인 한계: 게이트는 사용자 메시지와 전사에 보이는 일(반환·발주·쓰기·git 상태 변경·러너·예약)을 비교한다. 입력되지 않은 결정과 검사기가 읽지 않는 일(handoff 스킬의 「세지 않음」 목록)은 잡지 못한다.
 
 #### Before Handoff와 Reviews
 선택 절 2개가 `/handoff` 직전에 세션이 알던 것을 남긴다.
@@ -775,7 +775,7 @@ off: false
 
 ### 레인 검사가 잡지 못하는 것
 - 어디에도 적히지 않은 일: 장부에도 표에도 올리지 않은 발주는 잡지 못한다.
-- 핸드오프 뒤의 일: `/handoff` 뒤 반환 알림이 턴을 다시 열면, 그때 한 일은 핸드오프 파일에 없다.
+- 핸드오프 뒤의 일: `/handoff` 뒤 반환 알림이 턴을 다시 열면, 그때 한 일이 핸드오프 파일에서 빠질 수 있다. 레인 검사는 이것을 잡지 못한다. 재개가 `continue: no (unrecorded work after handoff)`로 멈추고 그 일의 목록을 보인다.
 - 컨텍스트 차단 구간의 반환: 그 구간에서는 레인 검사를 하지 않으므로, 처리하지 않은 반환을 둔 채 핸드오프할 수 있다. 다음 세션은 그것을 판정하지 않는다.
 - 거짓 외부 사유: `declared`는 사실과 관계없이 정한 시간 동안 유효하다. 막는 것은 갱신 횟수뿐이고, 다른 근거와 짝지어도 같다.
 - 유효하지만 진짜 이유가 아닌 근거: `lane`은 관련 없는 레인이라도 실행 중이면 받는다. `--needs`를 줄 때만 그 레인의 일과 묶인다.

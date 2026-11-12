@@ -390,6 +390,30 @@ class WarningsTest(ReportCase):
         ])
         self.assertEqual(self.kinds(), {AFTER_KIND: 2, NOT_CHECKED_KIND: 3})
 
+    def test_M4_work_warning_kinds(self):
+        work_kind, not_checked = ("work items after the last /handoff not in the handoff file",
+                                  "after-handoff work not checked")
+        lines = {"WARNING: 3 work item(s) after the last /handoff are not in the handoff file": work_kind,
+                 "WARNING: after-handoff work not checked: transcript not found": not_checked,
+                 "WARNING: after-handoff work not checked: checker unavailable": not_checked,
+                 "WARNING: 3 work item(s) after the last /handoff are not in the handoff file extra": "other"}
+        for line, kind in lines.items():
+            with self.subTest(line=line):
+                self.assertEqual(run_report.warning_kind(line), kind)
+        self.write([resume(warnings=["WARNING: 2 work item(s) after the last /handoff are not in the handoff file"],
+                           **{"continue": "no (unrecorded work after handoff)"}),
+                    resume(warnings=["WARNING: after-handoff work not checked: no /handoff input in transcript"])])
+        self.assertEqual(self.kinds(), {work_kind: 1, not_checked: 1})
+
+    def test_M4_baseline_not_confirmed_warning_kind(self):
+        # r4 L (judge): the baseline warning has a row of its own, not `other`
+        kind = "after-handoff work: baseline not confirmed"
+        line = "WARNING: after-handoff work: baseline not confirmed, last /handoff input used"
+        self.assertEqual(run_report.warning_kind(line), kind)
+        self.assertEqual(run_report.warning_kind(line + " extra"), "other")
+        self.write([resume(warnings=[line]), rec(warnings=[line])])
+        self.assertEqual(self.kinds(), {kind: 2})
+
     def test_R8_usage_and_help_runs_add_no_warnings(self):
         env = {**os.environ, "HANDOFF_LOG": str(self.log)}
         env.pop("CLAUDE_CODE_SESSION_ID", None)

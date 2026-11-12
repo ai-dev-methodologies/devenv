@@ -9,7 +9,7 @@ Usage:
       /handoff Step 0+2: state block (user rules file, toplevel, linked worktree, project key,
       previous handoff, history file, project rules file, branch, head, upstream ahead/behind,
       status summary + status file, lockfile-changed, diffstat).
-  python3 ~/.claude/scripts/handoff_state.py <cwd> --resume [<arg> ...]
+  python3 ~/.claude/scripts/handoff_state.py <cwd> --resume [<arg> ...] [--after-all]
       /resume-handoff Step 0+1: the same state block (without previous handoff, history file and
       diffstat), then a `continue:` line, the handoff file resolved from <arg> (path | YYYY-MM-DD |
       slug | nothing = newest), its age, whether its recorded branch matches the current branch,
@@ -39,7 +39,7 @@ In the default mode, when CLAUDE_CODE_SESSION_ID is a UUID, `session id: <id>` a
 newest ~/.claude/projects/*/<id>.jsonl. Without the variable there are no such lines.
 
 In resume mode, when the chosen handoff's head carries `**Session:** <UUID>`, that session's transcript
-is read again: the messages the user gave it after its last /handoff input that the file's
+is read again: the messages the user gave it after its baseline /handoff input (below) that the file's
 `## After Handoff` section does not quote make `continue: no (unrecorded messages after handoff)`, even
 with `--c`. A `project mismatch` or `newer handoff skipped` reason wins over it, but either way
 `WARNING: N user message(s) after the last /handoff are not in the handoff file` and one indented
@@ -47,9 +47,23 @@ with `--c`. A `project mismatch` or `newer handoff skipped` reason wins over it,
 When the transcript cannot be judged, `WARNING: after-handoff messages not checked: <reason>` takes that
 place and `continue:` is unchanged. A file without the line, or with `none`, prints neither.
 
+The same transcript gives the work the session did after its baseline /handoff input (the checker's
+handoff_baseline: the last one a whole write of the file follows, by the session or a lane it dispatched, an Edit
+or an append not counting; without one, the one before the first call naming the file's full path; without that
+either, the last one, with `WARNING: after-handoff work: baseline not confirmed, last /handoff input used` when
+there were two or more; so a later /handoff that wrote nothing does not move it; and its work_after_handoff:
+returns, dispatches, writes, runners and schedules the file's Live fields and `## Work After Handoff` do not
+record). Any such work makes `continue: no (unrecorded work after handoff)`, even with `--c`, after the three
+reasons above; `WARNING: N work item(s) after the last /handoff are not in the handoff file` and one indented
+`<kind> <key> (HH:MM:SSZ)` line per item (a lane or runner as `<name> (<id>)`, the key cut to 120 characters, at
+most 5 lines, then `… and N more`) follow the after-handoff message lines. When it cannot be judged,
+`WARNING: after-handoff work not checked: <reason>` takes that place and `continue:` is unchanged; a reason equal
+to the messages one is printed once, as the messages line. `--after-all` lists every message and work line
+without `… and N more`; it is read with `--resume` wherever it stands, and without `--resume` it is a usage error.
+
 That transcript also gives the BEFORE block, printed after those lines and before `handoff age:`:
 `before handoff: N user message(s)` and one indented `「<message>」 (HH:MM:SSZ)` line per message the user gave
-right before the last /handoff input (the last 5, plus the input's arguments; at most 6). A
+right before the baseline /handoff input (the last 5, plus the input's arguments; at most 6). A
 `WARNING: N user message(s) before the last /handoff are not in the handoff file` follows when the file's
 `## Before Handoff` does not record them all. The block is display only: `continue:` stays what the after-handoff
 messages decide, and a checker without these functions prints `checker unavailable` in the not-checked WARNING.
@@ -158,6 +172,10 @@ SIZE_WARNING = "WARNING: handoff file is "
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")  # = run_log.SESSION_ID
 UNRECORDED = "no (unrecorded messages after handoff)"
 NOT_CHECKED_WARNING = "WARNING: after-handoff messages not checked:"
+UNRECORDED_WORK = "no (unrecorded work after handoff)"
+WORK_NOT_CHECKED_WARNING = "WARNING: after-handoff work not checked:"
+WORK_KEY_CHARS = 120  # a shown work key is cut here; the checker's own lines are not cut
+AFTER_ALL = "--after-all"  # resume: every after-handoff message and work line, no `… and N more`
 BEFORE_SHOWN = 6  # the 5 messages before the last /handoff input plus its arguments
 RUN: dict = {}  # facts for the run log, filled while the script runs
 
@@ -580,24 +598,31 @@ def handoff_session(text: str) -> str | None:
     return None
 
 
-def handoff_gate_lines(path: Path) -> tuple[bool, list[str], list[str]]:
+def handoff_gate_lines(path: Path, after_all: bool = False) -> tuple[bool, list[str], list[str]]:
     """Resume gates on the writing session's transcript: (some message the session got after its last /handoff is
     not quoted in the file, the after-handoff WARNING line and its indented quotes, the BEFORE block: the
     `before handoff:` line, the messages right before that /handoff, and a WARNING when the file's Before Handoff
-    does not record them all). Nothing for a file whose head names no session. The block is display only."""
+    does not record them all). Nothing for a file whose head names no session. The block is display only. With
+    `after_all`, every message is listed (no `… and N more`)."""
     text = path.read_text(encoding="utf-8", errors="replace")
     sid = handoff_session(text)
     if sid is None:
         return False, [], []
     mod = checker_module()
     try:
-        gates = mod.handoff_gates(sid, text.split("\n"))
+        try:
+            gates = mod.handoff_gates(sid, text.split("\n"), path)
+        except TypeError:  # a checker from before the baseline function
+            gates = mod.handoff_gates(sid, text.split("\n"))
         reason, missing = gates["msg_reason"], gates["after"]
-        shown = mod.shown_quotes(missing)
+        shown = [mod.quote_line(msg, ts) for msg, ts in missing] if after_all else mod.shown_quotes(missing)
         targets = []
-        if not reason and gates["before_lines"]:  # a second read: handoff_gates counts these messages but does not return them
-            got = mod.read_session(mod.find_transcript(sid))
-            targets = [mod.quote_line(msg, ts) for msg, _, ts in got["before"] + got["args"]][:BEFORE_SHOWN]
+        if not reason and gates["before_lines"]:
+            pool = gates.get("targets")
+            if pool is None:  # an older checker counts these messages but does not return them: a second read
+                got = mod.read_session(mod.find_transcript(sid))
+                pool = got["before"] + got["args"]
+            targets = [mod.quote_line(msg, ts) for msg, _, ts in pool][:BEFORE_SHOWN]
     except Exception:  # no checker, or one without the transcript functions (a mixed install)
         reason, missing, targets = "checker unavailable", [], []
     if reason:
@@ -612,6 +637,40 @@ def handoff_gate_lines(path: Path) -> tuple[bool, list[str], list[str]]:
         if gates["before"]:
             before.append(f"WARNING: {len(gates['before'])} user message(s) before the last /handoff are not in the handoff file")
     return bool(missing), after, before
+
+
+def unrecorded_work_lines(path: Path, after_all: bool = False) -> tuple[bool, list[str]]:
+    """Resume gate on the work the writing session did after its baseline /handoff input (the checker's
+    work_after_handoff): (some work is not recorded in the file, the WARNING line and one indented
+    `<kind> <key> (HH:MM:SSZ)` line per item, a lane or runner shown as `<name> (<id>)`, at most SHOWN_MAX, then
+    `… and N more`; every item with `after_all`). Nothing for a file whose head names no session."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    sid = handoff_session(text)
+    if sid is None:
+        return False, []
+    mod = checker_module()
+    notes: list[str] = []
+    try:
+        try:
+            items, reason = mod.work_after_handoff(sid, path, text.split("\n"), labels=True, notes=notes)
+        except TypeError:  # a checker from before the labels or the baseline note
+            items, reason = mod.work_after_handoff(sid, path, text.split("\n"))
+        cap = len(items) if after_all else mod.SHOWN_MAX
+        shown = []
+        for kind, key, ts in items[:cap]:
+            m = mod.TIME_RE.search(ts or "")
+            shown.append(f"  {kind} {mod.redact(key)[:WORK_KEY_CHARS]}" + (f" ({m.group(1)}Z)" if m else ""))
+    except Exception:  # no checker, or one without work_after_handoff (a mixed install)
+        reason, items = "checker unavailable", []
+    if reason:
+        return False, [f"{WORK_NOT_CHECKED_WARNING} {reason}"]
+    noted = [f"WARNING: after-handoff work: {note}" for note in notes]
+    if not items:
+        return False, noted
+    lines = [f"WARNING: {len(items)} work item(s) after the last /handoff are not in the handoff file"] + shown
+    if len(items) > cap:
+        lines.append(f"  … and {len(items) - cap} more")
+    return True, lines + noted
 
 
 def recorded_field(path: Path, label: str) -> str | None:
@@ -763,7 +822,8 @@ def run_checker(path: Path, in_git: bool) -> int:
 
 
 def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
-    token, selector, ignored = parse_args(args)
+    after_all = AFTER_ALL in args
+    token, selector, ignored = parse_args([arg for arg in args if arg != AFTER_ALL])
     explicit = bool(selector) and Path(selector).expanduser().is_file()
     path, warns, other, skipped = resolve_handoff(selector, RUN["project"])
     mismatch = None
@@ -771,13 +831,19 @@ def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
         key, shown = handoff_project(path.read_text(encoding="utf-8", errors="replace"))
         if key != path_key(RUN["project"]):
             mismatch = shown or "unknown"
-    unrecorded, gate, before = handoff_gate_lines(path) if path is not None else (False, [], [])
+    unrecorded, gate, before = handoff_gate_lines(path, after_all) if path is not None else (False, [], [])
+    unrecorded_work, work = unrecorded_work_lines(path, after_all) if path is not None else (False, [])
+    if work[:1] and gate[:1] and work[0].startswith(WORK_NOT_CHECKED_WARNING) and \
+            gate[0] == NOT_CHECKED_WARNING + work[0][len(WORK_NOT_CHECKED_WARNING):]:
+        work = []  # the same transcript failed the same way: the messages WARNING says it
     if mismatch:
         RUN["continue"] = "no (project mismatch)"
     elif skipped:
         RUN["continue"] = "no (newer handoff skipped)"
     elif unrecorded:
         RUN["continue"] = UNRECORDED
+    elif unrecorded_work:
+        RUN["continue"] = UNRECORDED_WORK
     else:
         RUN["continue"] = f"yes ({token})" if token else "no"
     print(f"continue: {RUN['continue']}")
@@ -794,7 +860,7 @@ def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
     print(f"handoff: {path}")
     if mismatch:
         print(f"WARNING: handoff project differs: {mismatch}")
-    for ln in gate + before:
+    for ln in gate + work + before:
         print(ln)
     age_days = (time.time() - path.stat().st_mtime) / 86400
     warn = "  WARNING: handoff is older than 7 days" if age_days > OLD_DAYS else ""
@@ -882,6 +948,12 @@ def main(argv: list[str]) -> int:
     cwd = Path(argv[0]).expanduser().resolve()
     RUN["cwd"] = str(cwd)
     rest = argv[1:]
+    if AFTER_ALL in rest:  # read with --resume wherever it stands; without --resume it is a usage error
+        if "--resume" not in rest:
+            print(__doc__)
+            return 2
+        rest.remove("--resume")
+        rest.insert(0, "--resume")
     if rest[:1] == ["--append-history"]:
         if len(rest) > 1:
             print(__doc__)
@@ -917,6 +989,15 @@ class _Tee:
         return lines[:-1] if lines[-1] == "" else lines
 
 
+def run_mode(argv: list[str]) -> str:
+    """The run record's mode: `resume` for `--resume` first, or anywhere with `--after-all`; `append-history`;
+    else `handoff`."""
+    rest = argv[1:]
+    if rest[:1] == ["--resume"] or (AFTER_ALL in rest and "--resume" in rest):
+        return "resume"
+    return "append-history" if rest[:1] == ["--append-history"] else "handoff"
+
+
 def log_run(argv: list[str], code: int, lines: list[str]) -> None:
     """Append one run record; a failure only prints a WARNING line on stderr. The recorded lines go through the
     checker's redact (a Live subagents name can hold a token); without the checker the record keeps no line."""
@@ -928,7 +1009,7 @@ def log_run(argv: list[str], code: int, lines: list[str]) -> None:
         run_log = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(run_log)
         reason = run_log.append_run(run_log.build_record(
-            script="handoff_state.py", mode={"--resume": "resume", "--append-history": "append-history"}.get(argv[1] if argv[1:] else "", "handoff"),
+            script="handoff_state.py", mode=run_mode(argv),
             cwd=RUN.get("cwd", str(Path.cwd())), toplevel=RUN.get("toplevel"), args=argv, exit_code=code,
             stdout_lines=lines, handoff=RUN.get("handoff"), cont=RUN.get("continue"), checker=RUN.get("checker"),
             project=RUN.get("project"),

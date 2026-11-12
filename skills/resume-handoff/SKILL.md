@@ -22,6 +22,7 @@ command.
 /resume-handoff <path>               # exactly that file
 /resume-handoff --c                  # continue after the briefing (also: --continue)
 /resume-handoff 2026-11-01 --c       # a file selector and the continue argument together
+/resume-handoff --after-all          # every after-handoff message and work line, no `… and N more` (Step 5)
 ```
 
 The continue argument is `--continue` or `--c`; legacy Korean markers remain accepted (listed in CHANGELOG
@@ -56,7 +57,8 @@ when it is on for another one. When it prints `lean-mode: on`, the resumed sessi
 skill's operating rules. Without the file no line is printed.
 
 When the file's head carries `**Session:** <UUID>`, the script also reads that session's transcript
-and compares the user messages after its last `/handoff` with the file's `## After Handoff` section.
+and compares the user messages after its baseline `/handoff` input (the one the work below uses) with the
+file's `## After Handoff` section.
 Each message the section does not quote is unrecorded. The script then prints, right after the
 `handoff:` line (after the project WARNING when there is one):
 
@@ -65,12 +67,33 @@ WARNING: N user message(s) after the last /handoff are not in the handoff file
   「<message as the script prints it, over 300 characters: first 259, `…`, last 40>」 (HH:MM:SSZ)
 ```
 
-One indented line per message, at most 5, then `  … and N more`. When the transcript cannot be
+One indented line per message, at most 5, then `  … and N more` (every line with `--after-all`). When the transcript cannot be
 judged, a single `WARNING: after-handoff messages not checked: <reason>` takes that place and
 `continue:` does not change. One reason is `more than one transcript for the session`: two or more copies of
 the session's transcript under `~/.claude/projects/`, so none is trusted. A file without the `**Session:**` line, or with `none`, prints neither.
 The indented lines are the user's own words as the script prints them (whitespace folded, secrets
 masked; the time is shown when known): the briefing shows them as they are.
+
+The same transcript also gives the work the session did after its baseline `/handoff` input (the last one
+that a whole write of the handoff file follows, by the session or by a lane it dispatched; an Edit or an append
+does not count. Without one, the input before the first call naming the file's full path; without that either,
+the last input, with `WARNING: after-handoff work: baseline not confirmed, last /handoff input used` when there
+were two or more. A later `/handoff` that wrote nothing does not move it): returns,
+dispatches (Agent, Workflow, SendMessage), writes (Write, Edit, a git call that changes state), runners
+and schedules, without the calls of the handoff procedure itself. Work that neither the name value of a Live
+item (`<name> (<id>)`) nor an item of the file's `## Work After Handoff` names by its key is unrecorded, and the script prints, right
+after the message lines above:
+
+```
+WARNING: N work item(s) after the last /handoff are not in the handoff file
+  <kind> <key> (HH:MM:SSZ)
+```
+
+A lane or runner shows its name and id as `<name> (<id>)` when both are known (`return review-high (a1b2c3d4)`).
+One indented line per item, at most 5, then `  … and N more` (every line with `--after-all`). When the
+transcript cannot be judged, a single `WARNING: after-handoff work not checked: <reason>` takes that place and
+`continue:` does not change; when the reason is the one the messages WARNING above already gives, that line
+alone is printed.
 
 The same transcript also gives the messages the user sent right before the file's last `/handoff`
 input (the last 5) and that input's arguments, at most 6. The script prints them after the lines above
@@ -159,8 +182,8 @@ script prints `WARNING: newer handoff skipped (<reason>): <file name>` (at most 
 to belong to another project is not listed. A path argument is not affected by this rule.
 
 The `continue:` line carries one reason. When several apply, the order is `project mismatch` >
-`newer handoff skipped` > `unrecorded messages after handoff`. The unrecorded-messages WARNING and
-its quoted lines are printed whichever reason wins, and `--c` does not change any of them.
+`newer handoff skipped` > `unrecorded messages after handoff` > `unrecorded work after handoff`. The unrecorded-messages WARNING and
+its quoted lines are printed whichever reason wins, and so are the work WARNING and its lines; `--c` does not change any of them.
 
 If the script prints `handoff: none found for this project`, report
 `No handoff file found for this project in ~/.claude/handoffs/` and stop. When the newest file
@@ -209,6 +232,7 @@ CONFIDENCE: [high | medium | low]  (low → verify against the code before actin
 
 AFTER HANDOFF:
 [each indented message line Step 0 printed, verbatim, marked "not in the file"]
+[each indented work line Step 0 printed, verbatim, marked "work not in the file"]
 [each line of the file's `## After Handoff` section, verbatim]  or  none
 
 BEFORE HANDOFF:
@@ -284,7 +308,7 @@ Decisions Made or Requirement Changes does not count.
 | `continue:` line | Action |
 |---|---|
 | `continue: yes (<token>)` | Print the briefing, then in the same turn: for every `returned` item, run its `after-return` first; leave `running` and `running?` items alone and wait for them; for every `lost` item, re-dispatch it from its `after-return` and the Decisions Made row its `decision` names; then carry out "Exact Next Step". Never end that turn with a question dialog |
-| `continue: no`, `continue: no (project mismatch)`, `continue: no (newer handoff skipped)`, or `continue: no (unrecorded messages after handoff)` | Print the briefing and wait. Do not start working and do not touch files. When the user says to continue, act as in the row above; for `unrecorded messages after handoff`, first follow the paragraph below |
+| `continue: no`, `continue: no (project mismatch)`, `continue: no (newer handoff skipped)`, `continue: no (unrecorded messages after handoff)`, or `continue: no (unrecorded work after handoff)` | Print the briefing and wait. Do not start working and do not touch files. When the user says to continue, act as in the row above; for `unrecorded messages after handoff` or `unrecorded work after handoff`, first follow the paragraph below for it |
 
 For `continue: no (unrecorded messages after handoff)`, show the unrecorded message lines first
 (`AFTER HANDOFF:`) and wait. The user either records them in the old session or says to continue here.
@@ -295,7 +319,25 @@ the unrecorded messages. When the user says to continue here, the unrecorded lin
 decisions: apply them before Exact Next Step, and where one contradicts the file, it wins.
 
 Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue, whatever the
-`continue:` reason: the rest are not visible here, so ask the user to record them in the old session.
+`continue:` reason: the rest are not visible here. Run the Step 0 script once more with `--after-all` added to
+the same arguments; it prints every message and work line. Show them all and wait. After that full list, the
+user may record them in the old session or say to continue here, and continuing here applies the
+`unrecorded messages after handoff` paragraph above and the two work paragraphs below to every listed line.
+Even the full list leaves out what the checker does not count (`rm`, a `>` redirect into a work file,
+`gh pr merge`, a file a script wrote): check `git status` and the old session's last steps for those.
+
+For `continue: no (unrecorded work after handoff)`, show the work lines first (`AFTER HANDOFF:`) and wait.
+The user either records them in the old session or says to continue here. To record them, the user returns
+to the old session (`claude --resume <the **Session:** id>`), appends a line `- <kind> <key> → <what came of
+it>` to `## Work After Handoff` for every item the checker lists (Edit, append only), and reruns the checker
+until it exits 0; running `/handoff` there instead is not a fix. When the work lines end with `… and N more`,
+first get the full list with `--after-all`, as for the message lines.
+
+Whenever the script printed `WARNING: N work item(s) after the last /handoff are not in the handoff file`,
+whatever the `continue:` reason (a message and work together give `unrecorded messages after handoff`), the
+listed work was already done after the file once the user says to continue here: for a return, read its
+result; for a dispatch or a resent message, check that lane's state; for a write, check the file and
+`git log`; then carry out Exact Next Step. Never dispatch again what a listed dispatch already started.
 
 ## Warnings to include in the briefing
 
@@ -304,8 +346,10 @@ Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue,
   failing checker, a rules file section outside the override points, a newer handoff skipped with
   its reason, `N user message(s) after the last /handoff are not in the handoff file` with its
   quoted lines, `N user message(s) before the last /handoff are not in the handoff file`,
-  `after-handoff messages not checked: <reason>`) and a `handoff check: exit 1` with
-  its listed problems.
+  `after-handoff messages not checked: <reason>`,
+  `N work item(s) after the last /handoff are not in the handoff file` with its lines,
+  `after-handoff work not checked: <reason>`, `after-handoff work: baseline not confirmed, last /handoff input
+  used`) and a `handoff check: exit 1` with its listed problems.
 - Commits since the handoff: `WARNING: <N> commits since the handoff` when N is 10 or more. When the
   recorded commit is not in this repository, the `since handoff:` line reads
   `since handoff: unknown (commit not found)`; report that line as it is.

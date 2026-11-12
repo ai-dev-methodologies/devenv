@@ -17,7 +17,10 @@ command.
   else, apart from durable copies of live results that would otherwise sit under `~/.claude/jobs/`
   (Step 2) and the design file of Step 1 (a location the project decides, outside its
   `forbidden-writes`). The history file is appended to, never written over: the command never rewrites,
-  deletes, or edits existing lines in it.
+  deletes, or edits existing lines in it. A lane that writes the handoff file for the session may make the
+  same writes; only a design file outside `~/.claude/handoffs/` makes its dispatch and return count as work
+  (Step 6). The lines such a lane still has to add are written by the session with an Edit or handed to a
+  new lane; sending the same lane again makes another send and return.
 - It never stops subagents, background jobs, monitors, or scheduled tasks, and never tells them
   to stop.
 - It never runs `/compact`, opens or suggests a new session, or ends the session.
@@ -309,12 +312,13 @@ the body to absorb the decision: when a decision contradicts the body, this sect
 Append only; do not touch existing lines. When `/handoff` runs again (typed by the user or re-run
 through the Skill tool), first add a line for every user message since the previous run that has
 none, and carry every existing line over (as is, or folded into the body with its quote); the
-baseline then moves.
+baseline then moves, but only when a Write or a `>` redirect rewrites the whole file (an Edit or an append leaves
+it where it was).
 
 **Before Handoff.** When `CLAUDE_CODE_SESSION_ID` is a UUID, the checker lists the user messages that
-came right before the last `/handoff` input (the last 5, counted past earlier `/handoff` inputs) and
+came right before the baseline `/handoff` input (the last 5, counted past earlier `/handoff` inputs) and
 that input's arguments, at most 6. Add one line for each to `## Before Handoff`, right before
-`## After Handoff` (last in the file when there is no such section):
+`## Work After Handoff` or `## After Handoff`, whichever comes first (last in the file when there is neither):
 
 ```
 - 「<the user's own sentence>」 → reflected: <section title>
@@ -395,18 +399,60 @@ session can resume with one command.
 When `CLAUDE_CODE_SESSION_ID` is a UUID, the checker also reads this session's transcript, and these
 failures can appear. `contract-session` fires when the `**Session:**` line is missing or is not
 this session's id (message `**Session:** must be this session's id <id>`). `after-handoff` fires
-when a user message after the last `/handoff` is not quoted in `## After Handoff` (a message under 40
+when a user message after the baseline `/handoff` input is not quoted in `## After Handoff` (a message under 40
 characters must open its own `- 「` line; a longer one counts when its whole quote, or for one over 300
 characters its first 259 characters and its last 40, appears inside one line): it exits 1 and
 prints each missing message verbatim, at most 5 lines. Fix it by appending the missing lines to
 `## After Handoff` (`→ decision:` as in Step 5); do not rewrite the body.
-`before-handoff` fires when a message before the last `/handoff`, or an argument of it, is not in
+`before-handoff` fires when a message before the baseline `/handoff` input, or an argument of it, is not in
 `## Before Handoff` with a valid disposition (Step 5). `reviews` fires when a review run of this
 session has no valid row in `## Reviews`: a row copied as the checker shows it still fails until the
 verdict and the last cell are filled. `contract-next-step-deps` fires when a numbered step after the
-first 🔴 step of `## Exact Next Step` lacks `(independent)` or `(← n)`. When the transcript cannot be
+first 🔴 step of `## Exact Next Step` lacks `(independent)` or `(← n)`.
+`after-handoff-work` fires when work done after the baseline `/handoff` input is not recorded: a return, an
+Agent, Workflow or SendMessage call, a Write or Edit, a git call that changes state, a background runner, or a
+schedule. The baseline is the last `/handoff` input that a write of this handoff file follows: a call that writes
+it whole (a Write, a `>` redirect or `tee` without `-a` by this session, or the same by a lane it dispatched, even
+a lane that writes other files too). An Edit, an append (`>>`, `tee -a`), a write whose result is a refusal
+(a hook or permission refusal, a tool error) and a Write with no result at all do not move it; a shell call that
+exits non-zero counts as a write, because its redirect already happened. Without such a call, the baseline is
+the input before the first call that names the
+file's full path (the checker run on the file counts); without that either, the last input, and when there
+were two or more (a Skill call right after a typed `/handoff` line is one input with it) the checker prints `WARNING: after-handoff work: baseline not confirmed, last /handoff input used`.
+So a later `/handoff` that ended before writing the file does not move it, and `after-handoff` and
+`before-handoff` take the same baseline. A dispatch and a runner count as recorded only by the name value of a Live item (`<name> (<id>)`
+giving the lane's or runner's name or id), never by its other keys such as after-return or result, which are
+plans. When the Live item and the call both carry an id, only the id counts, so a new lane under an old name is
+counted; an Agent call without a `name` is recorded by a Live item only through its id, never through its
+subagent_type. A lane's first return counts as recorded the same way, or by its id among the `Closed (pointers)`
+keys; a lane whose last event before the baseline was a return is past its first return: a later notice with the
+same body (`result`, else `summary`) is that return again and is not counted, while another body is a new return
+and needs its line. An Agent call whose result is a refusal never launched and is not counted. A schedule (CronCreate, ScheduleWakeup) counts as recorded when a `Live scheduled` name equals
+its key. Anything else, a message sent to a lane and the return after it included, needs its own line in
+`## Work After Handoff`. The checker prints each missing item as `- <kind> <key> → `: copy the line there as it
+is (backticks may stay) and write after `→ ` what came of it. A teammate's plain-text message (a question, an
+FYI) is not a return. A Bash call is read per simple command (split on `&&`, `||`, `;`, `|` and newlines), past
+shell keywords (`if`, `then`, `for`, `do` …) and the wrappers `env`, `timeout`, `nice`, `nohup` and `sudo`; a
+`bash -c`, `sh -c` or `zsh -c` string is read again; a redirect is read before quotes are removed, so
+`grep '>' <file>` writes nothing. Not counted (limit): `gh pr merge`, `rm`, a `>` redirect
+into a work file, another tool's state command, a Skill call, TaskStop, and a failed lane's idle notice without
+a result. Not read either (limit): a command behind `gtimeout`, `caffeinate`, `xargs`, `eval`, a backtick
+substitution, `find -exec`, `| sh`, a here-document body a shell runs, or `uv run git`; the lines after
+`$((a<<b))`, read as a here-document body; a redirect into a variable such as `"$F"`, never taken for the
+handoff file; a handoff file written only by a relative or variable path (`cd <folder> && cat > <name>`,
+`"$H/<name>"`), found only by the checker run or not at all; a lane's `H=…; cat >> "$H"` and a checker run
+piped into `tee <log>`, which count as other writes of that lane; and a line added to the handoff file with a
+Write, which moves the baseline (add lines with an Edit or `>>`). The handoff procedure's own calls are not work:
+writes under `~/.claude/handoffs/` or to the handoff file's name; writes to a path with a component `tmp` (`/tmp` included), so real work there is not counted
+either; a simple command that runs one of the three handoff scripts (that command only: `git add` of a script
+is work); and the writer lane, whose transcript has a Write or Edit of the handoff file or a Bash redirect or
+`tee` into the handoff file (full path compared), writes nothing but such procedure writes or a handoff script's
+output and runs no git call that changes state, while a lane that only reads it, also writes another file, or
+writes it another way, is counted and needs its line. For a lane, a write under another home's handoffs folder
+or to a file of the same name elsewhere is another file. When the transcript cannot be
 read, it prints `WARNING: after-handoff messages not checked: <reason>` and
 `WARNING: reviews not checked: <reason>` after the result block and the exit code does not change.
+`WARNING: after-handoff work not checked: <reason>` appears only when the work check fails for another reason.
 One reason is `more than one transcript for the session`: two or more copies of the session's transcript
 under `~/.claude/projects/`, so none is trusted.
 A review launch whose result carries no `agentId` (`runId` for a Workflow) prints the same reviews
@@ -430,7 +476,7 @@ Resume: ready — run `/clear`, then `/resume-handoff <short-id>`
 
 The third line is the user's cue to switch sessions. Write `ready` only when all of these hold;
 otherwise write `not ready — <which condition failed>`, fix it, and run `/handoff` again (never to
-clear an after-handoff failure: append the lines instead):
+clear an after-handoff failure: append the lines instead; the same holds for `after-handoff-work`):
 
 - The checker above exited 0.
 - Every live item in the file names where its result lands (an absolute path that is not under
@@ -444,6 +490,8 @@ clear an after-handoff failure: append the lines instead):
 - Every message and argument the checker lists for `## Before Handoff` is there with its
   disposition (the checker tests this).
 - Every review run of this session has a row in `## Reviews` (the checker tests this).
+- All work after the last `/handoff` is in a Live field or in `## Work After Handoff` (the checker tests
+  this).
 - No write to the handoff file is still pending (a lane whose result you are about to fold in
   within the next minute: fold it in first, then report).
 
@@ -455,7 +503,9 @@ goes into its body section first (Edit), then the checker runs again; `## After 
 messages only.
 
 Then continue the task that was in progress. A user message that arrives after this report gets one
-line in `## After Handoff` (Edit, append only), and the checker runs again. If the user later points
+line in `## After Handoff` (Edit, append only), and the checker runs again. A return, a dispatch or a write
+after this report makes the next resume stop with `continue: no (unrecorded work after handoff)`: add its line
+to `## Work After Handoff` (Edit, append only) and run the checker again. If the user later points
 out a mistake in the file, append its line to `## After Handoff` with the correction after
 `→ decision:`; Edit the body only for a wrong fact (path, id, command), never Write the whole file, and
 run the checker again.
@@ -679,12 +729,21 @@ up, environment variable names that must be set. Names only, never values.]
 
 ## Before Handoff
 
-[Optional. Omit when the checker lists no message. Right before `## After Handoff`, or last when that
-section is absent. One line per message the user gave right before `/handoff` and per argument of
-`/handoff`, as the checker shows it:]
+[Optional. Omit when the checker lists no message. Right before `## Work After Handoff` or
+`## After Handoff`, whichever comes first, or last when both are absent. One line per message the user gave
+right before `/handoff` and per argument of `/handoff`, as the checker shows it:]
 
 - 「[the user's own sentence]」 → reflected: [the title of a `## ` section of this file]
 - 「[the user's own sentence]」 → unrelated
+
+---
+
+## Work After Handoff
+
+[Optional. Omit when the checker lists no work item. Right before `## After Handoff`, or last when that
+section is absent. One line per item the checker lists, as it shows it, with what came of it after `→ `:]
+
+- [return | agent | send | write | git | runner | scheduled] [key] → [what came of it]
 
 ---
 

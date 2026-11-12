@@ -1964,7 +1964,12 @@ class AfterHandoffTests(SignalCase):
         self.assertPasses(self.gate(self.with_after(said)))
 
     def test_AH2_undelivered_enqueue_not_counted(self):
-        self.put(self.lines[:CUT_BEFORE])
+        # fix pass 3: the checker's own call names the file, as it does at write time (the transcript holds a
+        # tool call before it runs), so the baseline is confirmed and no baseline note is printed
+        run = json.dumps({"type": "assistant", "timestamp": "2026-11-09T06:55:50.000Z", "sessionId": SID, "message": {
+            "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_chk", "name": "Bash", "input": {
+                "command": f"devenv-py scripts/check_handoff.py {self.tmp / 'handoff.md'} --git yes"}}]}})
+        self.put(self.lines[:CUT_BEFORE] + [run])
         proc = self.gate(self.text)
         self.assertPasses(proc)
         self.assertNotIn("/handoff", proc.stdout)
@@ -2833,10 +2838,12 @@ class WindowTests(GateCase):
         self.assertEqual(self.texts(msgs[:2] + [handoff_rec(), user_rec("late")], key="after"), ["late"])
         self.assertEqual(self.texts(msgs[:1] + [handoff_rec("  keep  the\nplan ")], key="args"), ["keep the plan"])
         self.assertEqual(self.read(msgs[:1] + [handoff_rec("keep the plan")])["args"], [("keep the plan", False, TS)])
-        for name, last in (("skill", skill_rec()), ("no args", handoff_rec()), ("empty args", handoff_rec("")),
-                           ("blank args", handoff_rec("  ")), ("args of an earlier /handoff", skill_rec())):
+        for name, last in (("no args", handoff_rec()), ("empty args", handoff_rec("")), ("blank args", handoff_rec("  "))):
             with self.subTest(case=name):
                 self.assertEqual(self.read(msgs[:1] + [handoff_rec("earlier"), last])["args"], [])
+        # r4 M: a Skill call right after a typed /handoff is the same input (the link command), its arguments stay
+        self.assertEqual(self.read(msgs[:1] + [handoff_rec("earlier"), skill_rec()])["args"], [("earlier", False, TS)])
+        self.assertEqual(self.read(msgs[:1] + [handoff_rec("earlier"), user_rec("said"), skill_rec()])["args"], [])
         noise = [user_rec("meta", isMeta=True), user_rec("system", promptSource="system"),
                  user_rec("peer", origin={"kind": "peer"}), user_rec("no origin", origin=None),
                  queued_rec("<task-notification>x</task-notification>", kind="task-notification")]
@@ -3161,6 +3168,776 @@ class ReviewsGateTests(GateCase):
             with self.subTest(row=row):
                 self.assertEqual(left([R2], row), [] if recorded else [R2])
         self.assertEqual(left([R1, R2, W1], self.section("reviews_ok.md").split("## Before Handoff")[0]), [])
+
+
+# --- M4: work after the last /handoff (returns, dispatches, writes, runners, schedules) ---------------------
+WORK_SID = "00000000-0000-4000-8000-000000000004"
+WORK_TS = "2026-11-12T13:40:00.000Z"
+WORK_HEAD = '[FAIL] {n} work item(s) after the last /handoff are not in "Work After Handoff"'
+
+
+def w_use(tid, tool, given, ts=WORK_TS):
+    """An assistant record holding one tool_use."""
+    return json.dumps({"type": "assistant", "timestamp": ts, "cwd": "/work/p", "sessionId": WORK_SID, "message": {
+        "role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": tool, "input": given}]}})
+
+
+def w_result(tid, result, ts=WORK_TS):
+    """The user record carrying a tool's result, `result` as toolUseResult."""
+    return json.dumps({"type": "user", "timestamp": ts, "sessionId": WORK_SID, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}, "toolUseResult": result})
+
+
+def w_notice(task_id, ts=WORK_TS, queued=False):
+    """A background task notification, as a user record or as a queued_command attachment."""
+    text = (f"<task-notification>\n<task-id>{task_id}</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n"
+            "<status>completed</status>\n</task-notification>")
+    origin = {"kind": "task-notification", "producer": "session-task"}
+    if queued:
+        return json.dumps({"type": "attachment", "timestamp": ts, "sessionId": WORK_SID, "attachment": {
+            "type": "queued_command", "prompt": text, "commandMode": "task-notification", "origin": origin,
+            "timestamp": ts}})
+    return json.dumps({"type": "user", "timestamp": ts, "sessionId": WORK_SID, "origin": origin,
+                       "message": {"role": "user", "content": text}})
+
+
+def w_teammate(name, body, ts=WORK_TS):
+    """A message from a teammate lane, as the harness delivers it (no origin)."""
+    text = (f'Another Claude session sent a message:\n<teammate-message teammate_id="{name}" color="red">\n{body}\n'
+            "</teammate-message>")
+    return json.dumps({"type": "user", "timestamp": ts, "sessionId": WORK_SID,
+                       "message": {"role": "user", "content": text}})
+
+
+def w_idle(name, result="DONE: the diff is ready"):
+    body = {"type": "idle_notification", "from": name, "timestamp": WORK_TS, "idleReason": "available"}
+    if result is not None:
+        body["result"] = result
+    return json.dumps(body, separators=(",", ":"))
+
+
+def w_skill(ts="2026-11-12T13:39:00.000Z"):
+    """The /handoff input as a Skill call."""
+    return w_use("toolu_handoff", "Skill", {"skill": "devenv:handoff"}, ts=ts)
+
+
+class WorkAfterHandoffTests(GateCase):
+    """M4-a (m4-after-handoff-plan.md section 3): work after the last /handoff input counts until a Live field or
+    an item of `## Work After Handoff` names its key."""
+    sid = WORK_SID
+
+    def setUp(self):
+        super().setUp()
+        self.handoff = self.home / ".claude" / "handoffs" / "2026-11-12-work-session.tmp"
+        self.handoff.parent.mkdir(parents=True)
+        self.start = [user_rec("do the work", ts="2026-11-12T13:38:00.000Z", sessionId=WORK_SID), w_skill(),
+                      w_use("toolu_hw", "Write", {"file_path": str(self.handoff), "content": "x"}),
+                      w_result("toolu_hw", {"type": "create"})]
+
+    def agent(self, tid, name, aid, prompt="add farewell(name) with a test", stype="demo-tools:builder", ts=WORK_TS):
+        given = {"description": "lane", "subagent_type": stype, "prompt": prompt, "run_in_background": True}
+        if name:
+            given["name"] = name
+        return [w_use(tid, "Agent", given, ts=ts), w_result(tid, {"status": "async_launched", "agentId": aid}, ts=ts)]
+
+    def work(self, extra, text=None, start=None):
+        """work_after_handoff on start + extra as (kind, key) pairs, with the reason."""
+        text = self.text if text is None else text
+        self.put_lines((self.start if start is None else start) + list(extra))
+        self.handoff.write_text(text, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            items, reason = self.mod.work_after_handoff(self.sid, self.handoff, text.split("\n"))
+        return [(kind, key) for kind, key, _ in items], reason
+
+    def with_work(self, *lines, text=None):
+        body = "\n".join(lines)
+        return (text or self.text).rstrip("\n") + f"\n\n## Work After Handoff\n\n{body}\n"
+
+    def test_M4_return_and_dispatch_count(self):
+        extra = ([w_notice("a271c9067b7ac5eb2")] + self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001")
+                 + [w_use("toolu_w1", "Write", {"file_path": "/work/p/app.py", "content": "x"}),
+                    w_use("toolu_b1", "Bash", {"command": "cd /work/p && git commit -m x"})])
+        self.assertEqual(self.work(extra), ([("return", "a271c9067b7ac5eb2"), ("agent", "farewell-sonnet-high"),
+                                             ("write", "/work/p/app.py"), ("git", "commit")], None))
+
+    def test_M4_composing_window_items_counted(self):
+        start = self.start[:2]  # the /handoff input, then work, then the handoff file Write
+        extra = (self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001")
+                 + [w_use("toolu_w1", "Write", {"file_path": "/work/p/app.py", "content": "x"})] + self.start[2:])
+        self.assertEqual(self.work(extra, start=start)[0], [("agent", "farewell-sonnet-high"), ("write", "/work/p/app.py")])
+
+    def test_M4_after_handoff_edit_does_not_record_work(self):
+        extra = self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001") + [
+            w_use("toolu_e1", "Edit", {"file_path": str(self.handoff), "old_string": "x", "new_string": "y"})]
+        text = self.text.rstrip("\n") + "\n\n## After Handoff\n\n- 「go on」 → decision: unchanged\n"
+        self.assertEqual(self.work(extra, text=text)[0], [("agent", "farewell-sonnet-high")])
+
+    def test_M4_mtime_ignored(self):
+        extra = self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001")
+        first = self.work(extra)
+        for stamp in (1_000_000_000, 4_000_000_000):
+            with self.subTest(mtime=stamp):
+                self.handoff.write_text(self.text, encoding="utf-8")
+                os.utime(self.handoff, (stamp, stamp))
+                with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+                    items, reason = self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n"))
+                self.assertEqual(([(k, key) for k, key, _ in items], reason), first)
+
+    def test_M4_named_first_return_not_counted(self):
+        # valid.md names `review-high (a1b2c3d4)` in Live subagents
+        self.assertEqual(self.work([w_notice("a1b2c3d4")]), ([], None))
+        self.assertEqual(self.work([w_teammate("review-high", w_idle("review-high"))]), ([], None))
+
+    def test_M4_send_to_named_lane_counts(self):
+        extra = [w_notice("a1b2c3d4"), w_use("toolu_s1", "SendMessage", {"to": "a1b2c3d4", "message": "check part 2"}),
+                 w_notice("a1b2c3d4", ts="2026-11-12T13:45:00.000Z")]
+        self.assertEqual(self.work(extra)[0], [("send", "a1b2c3d4"), ("return", "a1b2c3d4")])
+
+    def test_M4_carried_lane_resend_counts(self):
+        # no Agent call in this transcript: the lane came from an earlier session, joined by Live `<name> (<id>)`
+        same_round = [w_notice("a1b2c3d4"), w_teammate("review-high", w_idle("review-high"))]
+        self.assertEqual(self.work(same_round)[0], [])
+        extra = same_round + [w_use("toolu_s1", "SendMessage", {"to": "review-high", "message": "check part 2"}),
+                              w_notice("a1b2c3d4", ts="2026-11-12T13:45:00.000Z"),
+                              w_teammate("review-high", w_idle("review-high"), ts="2026-11-12T13:45:01.000Z")]
+        self.assertEqual(self.work(extra)[0], [("send", "review-high"), ("return", "a1b2c3d4")])
+
+    def test_M4_work_section_records_each_item(self):
+        twice = (self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001")
+                 + self.agent("toolu_a2", "farewell-sonnet-high", "a9f0000000000002"))
+        one = self.with_work("- agent farewell-sonnet-high → dispatched, returned FAREWELL-DONE")
+        self.assertEqual(self.work(twice, text=one)[0], [("agent", "farewell-sonnet-high")])
+        both = self.with_work("- agent `farewell-sonnet-high` → first", "- agent farewell-sonnet-high → second")
+        self.assertEqual(self.work(twice, text=both)[0], [])
+        write = [w_use("toolu_w1", "Write", {"file_path": "/work/p/src/app.py", "content": "x"})]
+        cases = {"- write /work/p/src/app.py → added farewell": [], "- write src/app.py → added farewell": [],
+                 "- write `/work/p/src/app.py` → added farewell": [],
+                 "- write app.py → added farewell": [("write", "/work/p/src/app.py")],
+                 "- write /work/p/src/app.pyc → x": [("write", "/work/p/src/app.py")],
+                 "- agent /work/p/src/app.py → x": [("write", "/work/p/src/app.py")],
+                 "  note: write /work/p/src/app.py": [("write", "/work/p/src/app.py")]}
+        for line, left in cases.items():
+            with self.subTest(item=line):
+                self.assertEqual(self.work(write, text=self.with_work(line))[0], left)
+
+    def test_M4_body_prose_is_not_a_record(self):
+        text = set_section(self.text, "Exact Next Step", "1. Wait for farewell-sonnet-high, then merge.", sep=False)
+        extra = self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001")
+        self.assertEqual(self.work(extra, text=text)[0], [("agent", "farewell-sonnet-high")])
+
+    def test_M4_writer_lane_excluded(self):
+        sub = self.home / ".claude" / "projects" / "-tmp-demo" / self.sid / "subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-w1.jsonl").write_text(w_use("toolu_x1", "Bash", {
+            "command": f"cat > {self.handoff} <<'EOF'\nbody\nEOF"}) + "\n", encoding="utf-8")
+        extra = (self.agent("toolu_a1", "handoffwriter-opus-high", "w1", prompt="write the handoff file")
+                 + [w_notice("w1"), w_use("toolu_s1", "SendMessage", {"to": "handoffwriter-opus-high", "message": "fix it"}),
+                    w_notice("w1", ts="2026-11-12T13:45:00.000Z")])
+        self.assertEqual(self.work(extra), ([], None))
+        (sub / "agent-w2.jsonl").write_text(w_use("toolu_x2", "Bash", {
+            "command": f"printf 'x' | tee -a {self.handoff}"}) + "\n", encoding="utf-8")
+        (sub / "agent-w3.jsonl").write_text(w_use("toolu_x3", "Edit", {
+            "file_path": str(self.handoff), "old_string": "a", "new_string": "b"}) + "\n", encoding="utf-8")
+        extra = self.agent("toolu_a2", "tee-sonnet-medium", "w2") + self.agent("toolu_a3", "edit-sonnet-medium", "w3")
+        self.assertEqual(self.work(extra), ([], None))
+
+    def test_M4_reading_lane_is_counted(self):
+        # fix pass M: only a write to the handoff file makes a writer lane; naming or reading it does not
+        sub = self.home / ".claude" / "projects" / "-tmp-demo" / self.sid / "subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-r1.jsonl").write_text(w_use("toolu_x1", "Bash", {
+            "command": f"grep -n Live {self.handoff} > /work/p/live.txt"}) + "\n", encoding="utf-8")
+        extra = (self.agent("toolu_a1", "reader-haiku-low", "r1", prompt=f"read {self.handoff} and list its Live items")
+                 + self.agent("toolu_a2", "notes-sonnet-medium", "r2",
+                              prompt="append the closed items to ~/.claude/handoffs/x.tmp")
+                 + [w_notice("r1"), w_teammate("notes-sonnet-medium", w_idle("notes-sonnet-medium"))])
+        self.assertEqual(self.work(extra)[0], [("agent", "reader-haiku-low"), ("agent", "notes-sonnet-medium"),
+                                               ("return", "r1"), ("return", "notes-sonnet-medium")])
+
+    def test_M4_live_plan_text_is_not_a_record(self):
+        # fix pass H: only the name value `<name> (<id>)` of a Live item records; after-return, result and the other
+        # keys are plans, and an unnamed Agent's subagent_type is no Live key
+        cases = {
+            "after-return": live_item("review-high", item_id="a1b2c3d4",
+                                      after_return="dispatch `farewell-sonnet-high` to add farewell(name)"),
+            "result": live_item("review-high", item_id="a1b2c3d4",
+                                result="/work/p/farewell-sonnet-high/result.md"),
+        }
+        extra = self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001")
+        for label, item in cases.items():
+            with self.subTest(field=label):
+                text = set_section(self.text, "Session State", state_section(subagents=item))
+                self.assertEqual(self.work(extra, text=text)[0], [("agent", "farewell-sonnet-high")])
+        text = set_section(self.text, "Session State", state_section(subagents=live_item(
+            "review-high", item_id="a1b2c3d4", does="runs an Explore pass over the diff")))
+        unnamed = self.agent("toolu_a2", None, "a9f0000000000002", stype="Explore")
+        self.assertEqual(self.work(unnamed, text=text)[0], [("agent", "Explore")])
+        named = set_section(self.text, "Session State", state_section(subagents=live_item(
+            "farewell-sonnet-high", item_id="a9f0000000000001")))
+        self.assertEqual(self.work(extra, text=named)[0], [])
+
+    def test_M4_plain_teammate_message_is_not_a_return(self):
+        # fix pass M: a teammate's plain text (a question, an FYI) does not close the round; its result notice does
+        self.assertEqual(self.work([w_teammate("lane-q", "Which file holds the parser?")])[0], [])
+        extra = [w_teammate("lane-q", "Which file holds the parser?"),
+                 w_use("toolu_s1", "SendMessage", {"to": "lane-q", "message": "src/parse.py"}),
+                 w_teammate("lane-q", w_idle("lane-q"))]
+        self.assertEqual(self.work(extra)[0], [("send", "lane-q"), ("return", "lane-q")])
+
+    def test_M4_closed_key_records_first_return(self):
+        text = self.text.rstrip("\n") + ("\n\n## Closed (pointers)\n\n- 1 items closed → /work/p/history.md "
+                                         "(keys: a5c0000000000001)\n")
+        self.assertEqual(self.work([w_notice("a5c0000000000001")], text=text)[0], [])
+        self.assertEqual(self.work([w_notice("a5c0000000000001")])[0], [("return", "a5c0000000000001")])
+
+    def test_M4_git_prefixes(self):
+        reads = ["git --no-pager log -3", "git --git-dir=/r/.git status", "env GIT_PAGER=cat git diff"]
+        writes = ["git --git-dir=/r/.git commit -m x", "env A=1 git commit -m y", "command git push",
+                  "sudo git checkout main", "sudo -u dev git pull", "git -c a=b --no-pager reset --hard"]
+        calls = [w_use(f"toolu_g{n}", "Bash", {"command": cmd}) for n, cmd in enumerate(reads + writes)]
+        self.assertEqual(self.work(calls)[0], [("git", "commit"), ("git", "commit"), ("git", "push"),
+                                               ("git", "checkout"), ("git", "pull"), ("git", "reset")])
+
+    def test_M4_unexpected_error_names_its_type(self):
+        self.put_lines(self.start)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}), \
+                mock.patch.object(self.mod, "work_items", side_effect=TypeError("boom")):
+            self.assertEqual(self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n")),
+                             ([], "transcript format unknown (TypeError)"))
+
+    def test_M4_teammate_protocol_json_excluded(self):
+        extra = [w_teammate("lane-a", json.dumps({"type": "shutdown_request", "reason": "done"}, separators=(",", ":"))),
+                 w_teammate("lane-b", json.dumps({"type": "plan_approval_request", "plan": "x"}, separators=(",", ":"))),
+                 w_teammate("lane-c", w_idle("lane-c", result=None)),
+                 w_teammate("lane-x", w_idle("lane-x")),
+                 w_use("toolu_s1", "SendMessage", {"to": "lane-a", "message": {"type": "shutdown_request"}}),
+                 w_use("toolu_s2", "SendMessage", {"to": "lane-b", "message": '{"type":"shutdown_response","approve":true}'})]
+        self.assertEqual(self.work(extra)[0], [("return", "lane-x")])
+
+    def test_M4_same_round_notices_counted_once(self):
+        extra = [w_notice("t1", queued=True), w_notice("t1"), w_teammate("lane-y", w_idle("lane-y")),
+                 w_teammate("lane-y", w_idle("lane-y", result="DONE again"))]
+        self.assertEqual(self.work(extra)[0], [("return", "t1"), ("return", "lane-y")])
+
+    def test_M4_runner_and_scheduled(self):
+        text = set_section(self.text, "Session State", state_section())
+        extra = [w_use("toolu_r1", "Bash", {"command": "pytest -q", "run_in_background": True, "description": "suite"}),
+                 w_result("toolu_r1", {"stdout": "", "backgroundTaskId": "bx1"}),
+                 w_use("toolu_k1", "ScheduleWakeup", {"delaySeconds": 600, "reason": "check the suite", "prompt": "go"}),
+                 w_use("toolu_k2", "ScheduleWakeup", {"stop": True})]
+        self.assertEqual(self.work(extra, text=text)[0], [("runner", "bx1"), ("scheduled", "check the suite")])
+        live = set_section(self.text, "Session State", state_section(runners=live_item("suite", item_id="bx1"),
+                                                                    scheduled=scheduled_item("check the suite")))
+        self.assertEqual(self.work(extra, text=live)[0], [])  # fix pass 2: the Live scheduled name is the schedule's key
+
+    def test_M4_git_table(self):
+        reads = ["git stash list", "git tag -l", "git apply --check p.diff", "git branch --show-current",
+                 "git add -A --dry-run", "git status", "git log --oneline -3 && git diff"]
+        writes = ["git branch -D x", "git pull", "git rm a", "git -C /r mv a b", "X=1 git commit -m y"]
+        calls = [w_use(f"toolu_g{n}", "Bash", {"command": cmd}) for n, cmd in enumerate(reads + writes)]
+        self.assertEqual(self.work(calls)[0],
+                         [("git", "branch"), ("git", "pull"), ("git", "rm"), ("git", "mv"), ("git", "commit")])
+
+    def test_M4_procedure_excluded(self):
+        results = self.home / ".claude" / "handoffs" / "results" / "x.md"
+        extra = [w_use("toolu_p1", "Write", {"file_path": str(results), "content": "x"}),
+                 w_use("toolu_p2", "Write", {"file_path": "/work/p/scratch/tmp/handoff-body.md", "content": "x"}),
+                 w_use("toolu_p3", "Bash", {"command": "devenv-py /x/scripts/check_handoff.py h.md --git yes && git add h"}),
+                 w_use("toolu_p4", "Read", {"file_path": "/work/p/app.py"}), w_use("toolu_p5", "ListAgents", {}),
+                 w_use("toolu_p6", "TaskStop", {"task_id": "a1"}),
+                 w_use("toolu_p7", "Edit", {"file_path": "/elsewhere/2026-11-12-work-session.tmp", "old_string": "a",
+                                            "new_string": "b"})]
+        # fix pass 2: only the script piece of toolu_p3 is the procedure; its `git add h` piece is work
+        self.assertEqual(self.work(extra), ([("git", "add")], None))
+
+    def test_M4_not_checked_reasons(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            self.assertEqual(self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n")),
+                             ([], "transcript not found"))
+        self.assertEqual(self.work([], start=self.start[:1] + self.start[2:]), ([], "no /handoff input in transcript"))
+        path = self.put_lines(self.start)
+        copy = self.home / ".claude" / "projects" / "zz-copy" / path.name
+        copy.parent.mkdir(parents=True)
+        copy.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            self.assertEqual(self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n")),
+                             ([], self.mod.COPIES_REASON))
+        copy.unlink()
+        with mock.patch.object(self.mod, "TRANSCRIPT_MAX_BYTES", 10):
+            self.assertEqual(self.work([]), ([], "transcript too large"))
+
+    def test_M4_writer_side_fails_until_recorded(self):
+        self.put_lines(self.start + self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001"))
+        text = self.text.rstrip("\n") + "\n\n## Before Handoff\n\n- 「do the work」 → unrelated\n"
+        proc = self.gate(text)
+        self.assertFailsWith(proc, WORK_HEAD.format(n=1))
+        self.assertIn("  - agent farewell-sonnet-high → ", proc.stdout.splitlines())
+        self.assertEqual(self.record()["fail_codes"], {"after-handoff-work": 1})
+        self.assertIn("after-handoff-work", self.mod.FAIL_CODES)
+        recorded = text.rstrip("\n") + "\n\n## Work After Handoff\n\n- agent farewell-sonnet-high → dispatched\n"
+        proc = self.gate(recorded)
+        self.assertPasses(proc)
+        self.assertNotIn("work item(s)", proc.stdout)
+
+    # --- fix pass 2 (m4-after-handoff-exec-judge-verdict.md, m4-after-handoff-exec-verdict.r2.md) -------------
+    def sub_lane(self, aid, *records):
+        """A subagent transcript for lane `aid` holding the given records."""
+        sub = self.home / ".claude" / "projects" / "-tmp-demo" / self.sid / "subagents"
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / f"agent-{aid}.jsonl").write_text("\n".join(records) + "\n", encoding="utf-8")
+
+    def test_M4_unwritten_later_handoff_keeps_window(self):
+        # judge H: a later /handoff input that dies before writing the file does not empty the window
+        work = (self.agent("toolu_a1", "impl-opus-high", "a9f0000000000009") + [
+            w_use("toolu_w1", "Write", {"file_path": "/work/p/app.py", "content": "x"}),
+            w_use("toolu_b1", "Bash", {"command": "cd /work/p && git commit -am x && git push"})])
+        found = [("agent", "impl-opus-high"), ("write", "/work/p/app.py"), ("git", "commit"), ("git", "push")]
+        again = [w_use("toolu_handoff2", "Skill", {"skill": "devenv:handoff"}, ts="2026-11-12T16:00:00.000Z"),
+                 w_use("toolu_hs", "Bash", {"command": "devenv-py scripts/handoff_state.py /work/p"},
+                       ts="2026-11-12T16:00:05.000Z")]
+        self.assertEqual(self.work(work + again), (found, None))
+        edited = again + [w_use("toolu_hw2", "Edit", {"file_path": str(self.handoff), "old_string": "x", "new_string": "y"},
+                                ts="2026-11-12T16:01:00.000Z")]
+        self.assertEqual(self.work(work + edited), (found, None))  # fix pass 3: an Edit does not move the baseline
+        written = again + [w_use("toolu_hw2", "Write", {"file_path": str(self.handoff), "content": "y"},
+                                 ts="2026-11-12T16:01:00.000Z"),
+                           w_result("toolu_hw2", {"type": "update"}, ts="2026-11-12T16:01:01.000Z")]
+        self.assertEqual(self.work(work + written), ([], None))  # the later /handoff wrote the file: it is the baseline
+        self.sub_lane("w9", w_use("toolu_x", "Write", {"file_path": str(self.handoff), "content": "x"}))
+        by_lane = again + self.agent("toolu_a9", "handoffwriter-opus-high", "w9", ts="2026-11-12T16:01:00.000Z")
+        self.assertEqual(self.work(work + by_lane), ([], None))  # ... and so does a writer lane's write
+
+    def test_M4_same_name_new_id_counts(self):
+        # judge M1 = r2 M: when the Live item and the call both carry an id, only the id matches
+        text = set_section(self.text, "Session State", state_section(subagents=live_item(
+            "x-sonnet-high", item_id="a9f0000000000001")))
+        extra = self.agent("toolu_a2", "x-sonnet-high", "a9f0000000000002") + [w_notice("a9f0000000000002")]
+        self.assertEqual(self.work(extra, text=text)[0], [("agent", "x-sonnet-high"), ("return", "a9f0000000000002")])
+        by_name = (self.agent("toolu_a2", "x-sonnet-high", "a9f0000000000002")
+                   + [w_teammate("x-sonnet-high", w_idle("x-sonnet-high"))])
+        self.assertEqual(self.work(by_name, text=text)[0], [("agent", "x-sonnet-high"), ("return", "x-sonnet-high")])
+        old = [w_notice("a9f0000000000001"), w_teammate("x-sonnet-high", w_idle("x-sonnet-high"))]
+        self.assertEqual(self.work(old, text=text)[0], [])  # the Live lane itself, by id and by name
+        no_id = set_section(self.text, "Session State", state_section(subagents=live_item("x-sonnet-high", item_id=None)))
+        self.assertEqual(self.work(extra, text=no_id)[0], [])  # one side without an id: the name decides
+        other = self.agent("toolu_a3", "y-sonnet-high", "a9f0000000000003")
+        self.assertEqual(self.work(other, text=text)[0], [("agent", "y-sonnet-high")])
+
+    def test_M4_writer_lane_writes_only_the_handoff(self):
+        # judge M (writer) + r2 L (basename): a lane counts as the writer only when every write it makes is the
+        # handoff file (full path) and it runs no git call that changes state
+        real = [w_use("toolu_x1", "Edit", {"file_path": str(self.handoff), "old_string": "a", "new_string": "b"})]
+        cases = {
+            "edit plus another write": real + [w_use("toolu_x2", "Write", {"file_path": "/work/p/app.py", "content": "x"})],
+            "edit plus a redirect elsewhere": real + [w_use("toolu_x3", "Bash", {"command": "echo x > /work/p/app.py"})],
+            "edit plus git commit": real + [w_use("toolu_x4", "Bash", {"command": "cd /work/p && git commit -am x"})],
+            "a copy of the same name": [w_use("toolu_x5", "Write", {
+                "file_path": f"/tmp/probe/home/.claude/handoffs/{self.handoff.name}", "content": "x"})],
+        }
+        for label, records in cases.items():
+            with self.subTest(lane=label):
+                self.sub_lane("c1", *records)
+                extra = self.agent("toolu_c", "replay-opus-high", "c1") + [w_notice("c1")]
+                self.assertEqual(self.work(extra)[0], [("agent", "replay-opus-high"), ("return", "c1")])
+        self.sub_lane("c1", *real, w_use("toolu_x6", "Bash", {"command": f"cat {self.handoff} >/dev/null 2>&1"}))
+        self.assertEqual(self.work(self.agent("toolu_c", "replay-opus-high", "c1") + [w_notice("c1")])[0], [])
+
+    def test_M4_script_pieces_only_skipped(self):
+        # judge M: only the piece that runs a handoff script is left out, judged by the end name of what it runs
+        cases = {
+            "cd /work/p && git add scripts/check_handoff.py && git commit -m x && git push origin main":
+                [("git", "add"), ("git", "commit"), ("git", "push")],
+            "python3 scripts/check_handoff.py F; git push origin main": [("git", "push")],
+            "devenv-py /x/scripts/handoff_state.py /work/p | tail -3": [],
+            "uv run --no-project python /x/scripts/run_report.py --last 3": [],
+        }
+        for command, found in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.work([w_use("toolu_b", "Bash", {"command": command})])[0], found)
+        bg = [w_use("toolu_b3", "Bash", {"command": "python3 -m unittest tests/test_check_handoff.py", "run_in_background": True}),
+              w_result("toolu_b3", {"backgroundTaskId": "bx1"}),
+              w_use("toolu_b4", "Bash", {"command": "cd /x && devenv-py scripts/check_handoff.py h.md", "run_in_background": True}),
+              w_result("toolu_b4", {"backgroundTaskId": "bx2"})]
+        self.assertEqual(self.work(bg)[0], [("runner", "bx1")])
+
+    def test_M4_shell_wrappers_and_reserved_words(self):
+        # judge M: reserved words and wrappers are skipped and `-c` strings are read again
+        cases = {"if true; then git commit -m x; fi": "commit", "for f in a b; do git add $f; done": "add",
+                 "timeout 60 git push": "push", "timeout -k 5 60 git push": "push", "bash -c 'git push'": "push",
+                 "sh -lc 'cd /r && git commit -m \"a; b\"'": "commit", "zsh -c \"git pull\"": "pull",
+                 "env -u GIT_DIR git commit -m x": "commit", "env -S 'git push' ": "push", "nice -n 5 git rebase main": "rebase",
+                 "nohup git push &": "push", "! git merge x": "merge", "while true; do git stash; done": "stash",
+                 "{ git reset --hard; }": "reset"}
+        for command, sub in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.work([w_use("toolu_b", "Bash", {"command": command})])[0], [("git", sub)])
+        quiet = ["command -v git", "echo 'git push'", "cat > /work/p/n.md <<'EOF'\ngit push\nEOF", "# git push"]
+        for command in quiet:
+            with self.subTest(command=command):
+                self.assertEqual(self.work([w_use("toolu_b", "Bash", {"command": command})])[0], [])
+
+    def test_M4_schedule_needs_a_live_scheduled_key(self):
+        # judge M: a Live scheduled field other than none records only the schedule its key names
+        sched = set_section(self.text, "Session State", state_section(scheduled=scheduled_item("check the suite")))
+        cron = [w_use("toolu_c1", "CronCreate", {"cron": "*/5 * * * *", "prompt": "merge every open PR and push main"})]
+        self.assertEqual(self.work(cron, text=sched)[0], [("scheduled", "merge every open PR and push main")])
+        wake = [w_use("toolu_k1", "ScheduleWakeup", {"delaySeconds": 600, "reason": "check the suite", "prompt": "go"})]
+        self.assertEqual(self.work(wake, text=sched)[0], [])
+        monitor = [w_use("toolu_m1", "Monitor", {"description": "watch the log", "command": "tail -f x"}),
+                   w_result("toolu_m1", {"taskId": "m77"})]
+        self.assertEqual(self.work(monitor, text=sched)[0], [("runner", "m77")])
+
+    def test_M4_backtick_keys_recordable(self):
+        # judge M: the checker's own line, backticks and all, records the item when copied
+        cases = [[w_use("toolu_r1", "Bash", {"command": "sleep 600", "run_in_background": True,
+                                             "description": "run `pytest` for the lane"}), w_result("toolu_r1", "Error")],
+                 [w_use("toolu_m1", "Monitor", {"description": "watch `log` file", "command": "tail -f x"}),
+                  w_result("toolu_m1", "Error")],
+                 [w_use("toolu_w1", "Write", {"file_path": "/work/p/a`b.md", "content": "x"})]]
+        for extra in cases:
+            with self.subTest(extra=extra[0][-120:]):
+                got, _ = self.work(extra)
+                self.assertEqual(len(got), 1)
+                line = f"- {self.mod.work_line(*got[0])} → done"
+                self.assertEqual(self.work(extra, text=self.with_work(line)), ([], None))
+
+    def test_M4_late_idle_of_a_lane_returned_before_baseline(self):
+        # judge M: a lane whose last event before the baseline is a return is already seen
+        pre = (self.agent("toolu_p1", "early-sonnet-high", "a9f0000000000005", ts="2026-11-12T13:38:10.000Z")
+               + [w_teammate("early-sonnet-high", w_idle("early-sonnet-high"), ts="2026-11-12T13:38:30.000Z")])
+        start = self.start[:1] + pre + self.start[1:]
+        late = [w_teammate("early-sonnet-high", w_idle("early-sonnet-high"))]  # fix pass 3: the same body again
+        self.assertEqual(self.work(late, start=start)[0], [])
+        resent = [w_use("toolu_s1", "SendMessage", {"to": "early-sonnet-high", "message": "part 2"}),
+                  w_teammate("early-sonnet-high", w_idle("early-sonnet-high", result="DONE part 2"))]
+        self.assertEqual(self.work(resent, start=start)[0], [("send", "early-sonnet-high"), ("return", "early-sonnet-high")])
+        waiting = start[:3] + start[4:]  # dispatched before the baseline, no return yet: the first return counts
+        self.assertEqual(self.work(late, start=waiting)[0], [("return", "early-sonnet-high")])
+
+    def test_M4_labels_name_the_lane(self):
+        # judge L: the resume shows a lane's name with its id; the label recorded verbatim also records the item
+        extra = (self.agent("toolu_a1", "farewell-sonnet-high", "a9f0000000000001") + [w_notice("a9f0000000000001")]
+                 + [w_use("toolu_r1", "Bash", {"command": "pytest -q", "run_in_background": True, "description": "suite"}),
+                    w_result("toolu_r1", {"backgroundTaskId": "bx1"})])
+        self.put_lines(self.start + extra)
+        self.handoff.write_text(self.text, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            items, _ = self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n"), labels=True)
+        shown = [(kind, key) for kind, key, _ in items]
+        self.assertEqual(shown, [("agent", "farewell-sonnet-high (a9f0000000000001)"),
+                                 ("return", "farewell-sonnet-high (a9f0000000000001)"), ("runner", "suite (bx1)")])
+        text = self.with_work(*(f"- {kind} {key} → done" for kind, key in shown))
+        self.assertEqual(self.work(extra, text=text), ([], None))
+
+    # --- fix pass 3 (m4-after-handoff-exec-judge-verdict.r2.md, m4-after-handoff-exec-verdict.r3.md) ----------
+    WORK3 = [("agent", "impl-opus-high"), ("write", "/work/p/app.py"), ("git", "commit"), ("git", "push")]
+
+    def work3(self):
+        return (self.agent("toolu_a1", "impl-opus-high", "a9f0000000000009") + [
+            w_use("toolu_w1", "Write", {"file_path": "/work/p/app.py", "content": "x"}),
+            w_use("toolu_b1", "Bash", {"command": "cd /work/p && git commit -am x && git push"})])
+
+    def dead(self):
+        """A later /handoff input that ends before writing the file."""
+        return [w_use("toolu_handoff2", "Skill", {"skill": "devenv:handoff"}, ts="2026-11-12T16:00:00.000Z"),
+                w_use("toolu_hs", "Bash", {"command": "devenv-py scripts/handoff_state.py /work/p"},
+                      ts="2026-11-12T16:00:05.000Z")]
+
+    def test_M4_baseline_moves_only_by_a_whole_write(self):
+        # judge M1 (B1-1..B1-4) = r3 H (probe_h H1): an append or a failed write after a later /handoff input
+        h = str(self.handoff)
+        later = {
+            "Edit": [w_use("toolu_e9", "Edit", {"file_path": h, "old_string": "x", "new_string": "x\n- note"})],
+            "MultiEdit": [w_use("toolu_e8", "MultiEdit", {"file_path": h, "edits": []})],
+            "cat >>": [w_use("toolu_b9", "Bash", {"command": f"cat >> {h} <<'EOF'\n- note\nEOF"})],
+            "tee -a": [w_use("toolu_b8", "Bash", {"command": f"echo x | tee -a {h} >/dev/null"})],
+            "rejected Write": [w_use("toolu_hw2", "Write", {"file_path": h, "content": "y"}),
+                               w_error("toolu_hw2", "PreToolUse:Write hook error: blocked")],
+            "rejected Bash >": [w_use("toolu_b7", "Bash", {"command": f"cat body.md > {h}"}),
+                                w_error("toolu_b7", "Permission to use Bash with command cat body.md")],
+        }
+        for label, records in later.items():
+            with self.subTest(write=label):
+                self.assertEqual(self.work(self.work3() + self.dead() + records), (self.WORK3, None))
+        whole = {
+            "Write": [w_use("toolu_hw2", "Write", {"file_path": h, "content": "y"}), w_result("toolu_hw2", {"type": "update"})],
+            "cat >": [w_use("toolu_b6", "Bash", {"command": f"cat body.md > {h}"})],
+            "tee": [w_use("toolu_b5", "Bash", {"command": f"cat body.md | tee {h} >/dev/null"})],
+            "bash -c": [w_use("toolu_b4", "Bash", {"command": f"bash -c 'cat body.md > {h}'"})],
+            "Exit code 1 after >": [w_use("toolu_b3", "Bash", {"command": f"cat body.md > {h} && false"}),
+                                    w_error("toolu_b3", "Exit code 1")],
+        }
+        for label, records in whole.items():
+            with self.subTest(write=label):
+                self.assertEqual(self.work(self.work3() + self.dead() + records), ([], None))
+
+    def test_M4_baseline_named_when_no_write_is_seen(self):
+        # judge H (B2a-1, B2b-1): no whole write of the file is seen; the first call naming its full path decides
+        hw = self.start[:2]
+        h = str(self.handoff)
+        script = [w_use("toolu_s1", "Write", {"file_path": "/work/p/scratch/tmp/assemble.py", "content": "x"}),
+                  w_use("toolu_s2", "Bash", {"command": "python3 /work/p/scratch/tmp/assemble.py && "
+                                                        f"devenv-py scripts/check_handoff.py {h} --git yes"})]
+        self.assertEqual(self.work(script + self.work3() + self.dead(), start=hw), (self.WORK3, None))
+        cp = [w_use("toolu_s3", "Bash", {"command": f"cp /work/p/scratch/tmp/body.md {h}"})]
+        self.assertEqual(self.work(cp + self.work3() + self.dead(), start=hw), (self.WORK3, None))
+        tilde = [w_use("toolu_s4", "Bash", {"command": f"cp body.md ~/.claude/handoffs/{self.handoff.name}"})]
+        self.assertEqual(self.work(tilde + self.work3() + self.dead(), start=hw), (self.WORK3, None))
+        later = self.work3() + self.dead() + cp  # named first after the dead input: that input is the baseline
+        self.assertEqual(self.work(later, start=hw), ([], None))
+        longer = [w_use("toolu_s5", "Bash", {"command": f"cp body.md {h}.bak"})]
+        self.assertEqual(self.work(self.work3() + self.dead() + longer + cp, start=hw), ([], None))
+
+    def test_M4_baseline_not_confirmed_falls_back_with_a_note(self):
+        # order item 1-4: no whole write and no call naming the file: the last input, and a note when there was a
+        # choice (two or more /handoff inputs)
+        hw = self.start[:2]
+
+        def run(records):
+            self.put_lines(records)
+            self.handoff.write_text(self.text, encoding="utf-8")
+            notes = []
+            with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+                items, reason = self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n"), notes=notes)
+            return [(k, key) for k, key, _ in items], reason, notes
+
+        self.assertEqual(run(hw + self.work3() + self.dead()), ([], None, [self.mod.BASELINE_NOTE]))
+        self.assertEqual(self.mod.BASELINE_NOTE, "baseline not confirmed, last /handoff input used")
+        self.assertEqual(run(hw + self.work3()), (self.WORK3, None, []))  # one input: nothing to choose
+        line = "WARNING: after-handoff work: baseline not confirmed, last /handoff input used"
+        self.put_lines(hw + self.work3() + self.dead())
+        self.assertIn(line, self.gate(self.text).stdout.splitlines())
+        written = [w_use("toolu_hx", "Write", {"file_path": str(self.tmp / "handoff.md"), "content": "x"})]
+        self.put_lines(hw + self.work3() + self.dead() + written)
+        self.assertNotIn("baseline not confirmed", self.gate(self.text).stdout)
+
+    def test_M4_baseline_lane_write_with_other_writes(self):
+        # judge H (B2c-1, B2d-1): a lane's Write of the file confirms the baseline even when the lane writes more
+        hw = self.start[:2]
+        hist = str(self.home / ".claude" / "handoffs" / "history" / "demo-1234.md")
+        self.sub_lane("w9", w_use("x1", "Write", {"file_path": str(self.handoff), "content": "x"}),
+                      w_use("x2", "Bash", {"command": f"cat >> \"{hist}\" <<'EOF'\n2026-11-12 · k · ended · none\nEOF"}))
+        lane = self.agent("toolu_a9", "handoffwriter-opus-high", "w9") + [w_notice("w9")]
+        self.assertEqual(self.work(lane + self.work3() + self.dead(), start=hw), (self.WORK3, None))
+        self.sub_lane("w8", w_use("x1", "Write", {"file_path": str(self.handoff), "content": "x"}),
+                      w_use("x3", "Write", {"file_path": "/work/p/scratch/plans/next-plan.md", "content": "x"}))
+        lane = self.agent("toolu_a8", "handoffwriter-opus-high", "w8") + [w_notice("w8")]
+        self.assertEqual(self.work(lane + self.work3() + self.dead(), start=hw),
+                         ([("agent", "handoffwriter-opus-high"), ("return", "w8")] + self.WORK3, None))
+        self.sub_lane("w7", w_use("x1", "Write", {"file_path": str(self.handoff), "content": "x"}),
+                      w_error("x1", "PreToolUse:Write hook error: blocked"))
+        lane = self.agent("toolu_a7", "handoffwriter-opus-high", "w7")
+        # the lane's only Write failed: the dead input is the last one, so the window starts there
+        self.assertEqual(self.work(lane + self.work3() + self.dead(), start=hw), ([], None))
+
+    def test_M4_writer_lane_procedure_writes(self):
+        # judge M2 (B2c-0, B2f, exp2_loop) = r3 M2 (probe W1): the procedure's own writes keep a lane the writer
+        hw = self.start[:2]
+        h = str(self.handoff)
+        write_h = w_use("x1", "Write", {"file_path": h, "content": "x"})
+        own = {
+            "history append": w_use("x2", "Bash", {"command": "cat >> \"{}\" <<'EOF'\n2026-11-12 · k · ended · none\nEOF".format(
+                self.home / ".claude" / "handoffs" / "history" / "demo-1234.md")}),
+            "results file": w_use("x3", "Write", {"file_path": str(self.home / ".claude/handoffs/results/abc-review.md"),
+                                                  "content": "r"}),
+            "checker output to a log": w_use("x4", "Bash", {"command": f"devenv-py scripts/check_handoff.py {h} "
+                                                                      "> /work/p/check.out 2>&1; tail -3 /work/p/check.out"}),
+            "redirect to /tmp": w_use("x5", "Bash", {"command": "grep -n x /work/p/a.py > /tmp/grep.out"}),
+            "a tmp component": w_use("x6", "Write", {"file_path": "/work/p/scratch/tmp/draft.md", "content": "d"}),
+        }
+        for label, record in own.items():
+            with self.subTest(write=label):
+                self.sub_lane("c1", write_h, record)
+                self.assertEqual(self.work(self.agent("toolu_c", "writer-opus-high", "c1") + [w_notice("c1")], start=hw),
+                                 ([], None))
+        elsewhere = {
+            "another home's handoffs": w_use("x7", "Write", {"file_path": "/tmp2/home/.claude/handoffs/x.md", "content": "x"}),
+            "a work file": w_use("x8", "Bash", {"command": "echo x > /work/p/app.py"}),
+        }
+        for label, record in elsewhere.items():
+            with self.subTest(write=label):
+                self.sub_lane("c1", write_h, record)
+                self.assertEqual(self.work(self.agent("toolu_c", "writer-opus-high", "c1") + [w_notice("c1")], start=hw)[0],
+                                 [("agent", "writer-opus-high"), ("return", "c1")])
+
+    def test_M4_late_notice_compared_by_body(self):
+        # judge M3 (exp2_late L1, L4): a pre-baseline returned lane's later notice counts unless its body is the same
+        name = "methodadv-opus-xhigh"
+        pre = [user_rec("do the work", ts="2026-11-12T13:20:00.000Z", sessionId=WORK_SID)] + self.agent(
+            "toolu_a1", name, "a9f0000000000001", ts="2026-11-12T13:30:00.000Z")
+        send = [w_use("sm1", "SendMessage", {"to": name, "message": "follow-up 1: review with this meaning"},
+                      ts="2026-11-12T13:31:00.000Z")]
+        ret0 = [w_teammate(name, w_idle(name, "methodadv 반환 · 수신한 추가 지시 0건\n**판정: 다시 재야 함.** H 5 · M 7"),
+                           ts="2026-11-12T13:35:00.000Z")]
+        ret1 = [w_teammate(name, w_idle(name, "methodadv 반환 · 수신한 추가 지시 1건\n판정이 바뀜: H 5 · M 1"),
+                           ts="2026-11-12T13:50:00.000Z")]
+        ho = self.start[1:]
+        self.assertEqual(self.work(ret1, start=pre + send + ret0 + ho)[0], [("return", name)])  # L1
+        self.assertEqual(self.work(ret1, start=pre + ret0 + ho)[0], [("return", name)])  # L4
+        self.assertEqual(self.work(ret0, start=pre + ret0 + ho)[0], [])  # L3: the same notice again
+        summary = json.dumps({"type": "idle_notification", "from": name, "idleReason": "available",
+                              "summary": "review done"}, separators=(",", ":"))
+        self.assertEqual(self.work([w_teammate(name, summary)], start=pre + [w_teammate(name, summary)] + ho)[0], [])
+        recorded = self.with_work(f"- return {name} → second verdict H 5 · M 1")
+        self.assertEqual(self.work(ret1, start=pre + ret0 + ho, text=recorded), ([], None))
+
+    def test_M4_message_gate_uses_the_baseline(self):
+        # judge M4 (exp2_state M1, M2) = r3 L3: the message gate takes the same baseline as the work check
+        said = user_rec("stop the merge, use plan B", ts="2026-11-12T13:45:00.000Z", sessionId=WORK_SID)
+        typed = user_rec("<command-name>/handoff</command-name>\n<command-args>keep plan B</command-args>",
+                         ts="2026-11-12T16:00:00.000Z", sessionId=WORK_SID)
+
+        def gates(records, path=self.handoff):
+            self.put_lines(records)
+            self.handoff.write_text(self.text, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+                got = self.mod.handoff_gates(self.sid, self.text.split("\n"), path)
+            return [text for text, _ in got["after"]], [text for text, _, _ in got["targets"]]
+
+        self.assertEqual(gates(self.start + [said] + self.dead()),
+                         (["stop the merge, use plan B"], ["do the work"]))  # M1
+        self.assertEqual(gates(self.start + self.work3() + [said] + self.dead())[0], ["stop the merge, use plan B"])  # M2
+        self.assertEqual(gates(self.start + [said, typed])[0], ["stop the merge, use plan B", "keep plan B"])
+        self.assertEqual(gates(self.start + [said] + self.dead(), path=None),
+                         ([], ["do the work", "stop the merge, use plan B"]))  # no path: the last input, as before
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            self.assertEqual(self.mod.handoff_gates(self.sid, self.text.split("\n"))["after"], [])
+
+    def test_M4_rejected_agent_not_counted(self):
+        # judge L2 (exp2_failed_write D1): an Agent call a hook rejected never launched
+        denied = [w_use("toolu_ax", "Agent", {"name": "x-sonnet-high", "subagent_type": "t", "prompt": "p"}),
+                  w_error("toolu_ax", "PreToolUse:Agent hook error: [gate] no order")]
+        self.assertEqual(self.work(denied), ([], None))
+        self.assertEqual(self.work(self.agent("toolu_ay", "y-sonnet-high", "a9f0000000000003")),
+                         ([("agent", "y-sonnet-high")], None))
+
+    def test_M4_redirects_read_before_quotes_are_removed(self):
+        # r3 L2 + judge L3: a quoted `>` is no redirect; `tee -a F >/dev/null` writes F; `bash -c` is read again
+        h = str(self.handoff)
+        forms = self.mod.handoff_forms(h)
+        cases = {
+            f"grep -c '>' {h}": (False, False),
+            f"grep -c \">\" {h}": (False, False),
+            f"echo x | tee -a {h} >/dev/null": (True, False),
+            f"echo x | tee {h} > /dev/null": (True, False),
+            f"bash -c 'echo x > {h}'": (True, False),
+            f"sh -c \"echo x >> {h}\" && echo y > /work/p/o.txt": (True, True),
+        }
+        for command, want in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.mod.handoff_writes({"command": command}, "Bash", forms, "/work/p"), want)
+
+    # --- fix pass 4 (m4-after-handoff-exec-judge-verdict.r3.md) -----------------------------------------------
+    @staticmethod
+    def typed_handoff(args, ts):
+        """A typed `/handoff <args>` record as the user-level link command leaves it (a Skill call follows)."""
+        return json.dumps({"type": "user", "timestamp": ts, "sessionId": WORK_SID, "origin": {"kind": "human"},
+                           "message": {"role": "user", "content": "<command-message>handoff</command-message>\n"
+                                       f"<command-name>/handoff</command-name>\n<command-args>{args}</command-args>"}})
+
+    def wrapped(self, args="keep the the plan", ts="2026-11-12T13:39:00.000Z", tid="toolu_sk1"):
+        """One /handoff run through the link command: the typed record, then the Skill call right after it."""
+        return [self.typed_handoff(args, ts), w_use(tid, "Skill", {"skill": "devenv:handoff"}, ts=ts)]
+
+    def test_M4_wrapper_arguments_stay_a_target(self):
+        # r4 M (exp3_msgs B): the typed record and the Skill call after it are one /handoff; its arguments stay
+        said = user_rec("do the work", ts="2026-11-12T13:38:00.000Z", sessionId=WORK_SID)
+        wrote = [w_use("toolu_hw", "Write", {"file_path": str(self.handoff), "content": "x"}),
+                 w_result("toolu_hw", {"type": "create"})]
+
+        def targets(records):
+            self.put_lines(records)
+            self.handoff.write_text(self.text, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+                got = self.mod.handoff_gates(self.sid, self.text.split("\n"), self.handoff)
+            return [text for text, _, _ in got["targets"]]
+
+        self.assertEqual(targets([said, self.typed_handoff("keep the the plan", "2026-11-12T13:39:00.000Z")] + wrote),
+                         ["do the work", "keep the the plan"])  # without the link command: the typed input itself
+        self.assertEqual(targets([said] + self.wrapped() + wrote), ["do the work", "keep the the plan"])
+        self.assertEqual(targets([said] + self.wrapped(args="") + wrote), ["do the work"])  # no arguments, none made up
+        later = self.wrapped("and note the rollback", "2026-11-12T16:00:00.000Z", "toolu_sk2")
+        wrote2 = [w_use("toolu_hw2", "Write", {"file_path": str(self.handoff), "content": "y"}),
+                  w_result("toolu_hw2", {"type": "update"})]
+        self.assertEqual(targets([said] + self.wrapped() + wrote + later + wrote2),
+                         ["do the work", "and note the rollback"])  # the second run's own arguments, not the first's
+
+    def test_M4_write_without_a_result_is_not_whole(self):
+        # r4 L (exp3_baseline): a Write the session ended on (no result at all) did not write the file
+        h = str(self.handoff)
+        bare = [w_use("toolu_hw2", "Write", {"file_path": h, "content": "y"}, ts="2026-11-12T16:01:00.000Z")]
+        done = bare + [w_result("toolu_hw2", {"type": "update"}, ts="2026-11-12T16:01:01.000Z")]
+        self.assertEqual(self.work(self.work3() + self.dead() + bare), (self.WORK3, None))
+        self.assertEqual(self.work(self.work3() + self.dead() + done), ([], None))
+        self.assertEqual(self.work(self.work3() + self.dead()
+                                   + [w_use("toolu_b2", "Bash", {"command": f"cat body.md > {h}"})]), ([], None))
+        self.sub_lane("w9", w_use("x1", "Write", {"file_path": h, "content": "x"}))  # a lane's Write: read as before
+        lane = self.agent("toolu_a9", "handoffwriter-opus-high", "w9", ts="2026-11-12T16:01:00.000Z")
+        self.assertEqual(self.work(self.work3() + self.dead() + lane), ([], None))
+
+    def test_M4_one_wrapper_run_is_one_input(self):
+        # r4 L (exp3_baseline (4)): a run through the link command is one input, so no `baseline not confirmed`
+        said = user_rec("do the work", ts="2026-11-12T13:38:00.000Z", sessionId=WORK_SID)
+
+        def notes_of(records):
+            self.put_lines(records)
+            self.handoff.write_text(self.text, encoding="utf-8")
+            notes = []
+            with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+                self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n"), notes=notes)
+            return notes
+
+        self.assertEqual(notes_of([said] + self.wrapped() + self.work3()), [])
+        self.put_lines([said] + self.wrapped() + self.work3())
+        self.assertNotIn("baseline not confirmed", self.gate(self.text).stdout)
+        twice = [said] + self.wrapped() + self.work3() + self.wrapped("again", "2026-11-12T16:00:00.000Z", "toolu_sk2")
+        self.assertEqual(notes_of(twice), [self.mod.BASELINE_NOTE])
+        between = [said, self.typed_handoff("a", "2026-11-12T13:39:00.000Z"), user_rec(
+            "wait", ts="2026-11-12T13:39:02.000Z", sessionId=WORK_SID),
+            w_use("toolu_sk1", "Skill", {"skill": "devenv:handoff"}, ts="2026-11-12T13:39:05.000Z")] + self.work3()
+        self.assertEqual(notes_of(between), [self.mod.BASELINE_NOTE])  # a message between: two inputs
+        self.assertEqual(notes_of([said] + self.dead() + self.work3() + self.dead()[:1]), [self.mod.BASELINE_NOTE])
+
+    def test_M4_lane_procedure_write_under_a_linked_home(self):
+        # r4 L (replay3b): a home reached through a link names the same folder by its real path too
+        link = self.tmp / "linked-home"
+        link.symlink_to(self.home, target_is_directory=True)
+        real = self.home.resolve()
+        h = str(self.handoff)
+        hist = f"{real}/.claude/handoffs/history/demo-1234.md"
+        self.sub_lane("c1", w_use("x1", "Write", {"file_path": h, "content": "x"}),
+                      w_use("x2", "Bash", {"command": f"cat >> \"{hist}\" <<'EOF'\n2026-11-12 · k · ended · none\nEOF"}))
+        records = self.start[:2] + self.agent("toolu_c", "writer-opus-high", "c1") + [w_notice("c1")]
+        self.put_lines(records)
+        self.handoff.write_text(self.text, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(link), "USERPROFILE": str(link)}):
+            items, reason = self.mod.work_after_handoff(self.sid, self.handoff, self.text.split("\n"))
+            self.assertTrue(self.mod.is_lane_procedure_write(hist, "/work/p", False))
+        self.assertEqual(([(kind, key) for kind, key, _ in items], reason), ([], None))
+
+    def test_M4_lane_transcript_split_over_two_session_folders(self):
+        # r4 L (dbg_whole): a lane whose transcript the harness split over two session folders is read whole
+        h = str(self.handoff)
+        other = self.home / ".claude" / "projects" / "-tmp-demo" / "11111111-1111-4111-8111-111111111111" / "subagents"
+        other.mkdir(parents=True)
+        (other / "agent-w9.jsonl").write_text(
+            w_use("x1", "Write", {"file_path": h, "content": "x"}) + "\n", encoding="utf-8")
+        hist = str(self.home / ".claude" / "handoffs" / "history" / "demo-1234.md")
+        self.sub_lane("w9", w_use("x2", "Bash", {"command": f"cat >> \"{hist}\" <<'EOF'\n2026-11-12 · k · ended · none\nEOF"}))
+        lane = self.agent("toolu_a9", "handoffwriter-opus-high", "w9") + [w_notice("w9")]
+        self.assertEqual(self.work(lane + self.work3() + self.dead(), start=self.start[:2]), (self.WORK3, None))
+        (other / "agent-w9.jsonl").write_text(  # the other half writes the work file too: not the writer
+            w_use("x1", "Write", {"file_path": h, "content": "x"}) + "\n"
+            + w_use("x3", "Write", {"file_path": "/work/p/app.py", "content": "x"}) + "\n", encoding="utf-8")
+        self.assertEqual(self.work(lane + self.work3() + self.dead(), start=self.start[:2])[0],
+                         [("agent", "handoffwriter-opus-high"), ("return", "w9")] + self.WORK3)
+
+
+def w_error(tid, text, ts=WORK_TS):
+    """The user record of a tool call that failed or was refused (is_error, toolUseResult an `Error: …` string)."""
+    return json.dumps({"type": "user", "timestamp": ts, "sessionId": WORK_SID, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "is_error": True, "content": text}]},
+        "toolUseResult": f"Error: {text}"})
 
 
 if __name__ == "__main__":

@@ -60,6 +60,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import sys
 import traceback
 import unicodedata
@@ -159,7 +160,7 @@ FAIL_CODES = (  # the closed vocabulary of the run log's fail_codes: constants o
     ("decisions-table", "contract-toplevel", "contract-continues", "contract-closed", "contract-live-chain",
      "contract-goal-missing", "contract-goal-drift", "contract-session-state", "contract-next-step",
      "usage", "unreadable", "internal", "secret:other", "after-handoff", "contract-session",
-     "contract-next-step-deps", "before-handoff", "reviews")
+     "contract-next-step-deps", "before-handoff", "reviews", "after-handoff-work")
     + tuple(f"secret:{code_slug(label)}" for label, _ in SECRET_PATTERNS) + (f"secret:{code_slug(KEY_KIND)}",)
     + tuple(f"item-incomplete:{code_slug(title)}" for title in SECTIONS)
 )
@@ -838,10 +839,12 @@ def handoff_args(rec: dict) -> "list[str]":
     return [m.group(1)] if m and m.group(1).strip() else []
 
 
-def scan_transcript(path: Path) -> dict:
-    """One pass over a session transcript (new-format-spec section 21). Raw (text, timestamp) of each message after
-    the last /handoff input (`after`) and of the BEFORE_MAX messages right before it, counted past earlier /handoff
-    inputs (`before`); that input's arguments as `(text, timestamp)`, none or one (`args`), and its timestamp
+def scan_transcript(path: Path, base: "int | None" = None) -> dict:
+    """One pass over a session transcript (new-format-spec section 21). The baseline is the /handoff input of index
+    `base` (0-based, handoff_baseline), the last one when None; the arguments of a later input are messages after
+    it. Raw (text, timestamp) of each message after the baseline (`after`) and of the BEFORE_MAX messages right
+    before it, counted past earlier /handoff inputs (`before`); its arguments as `(text, timestamp)`, none or one
+    (`args`), and its timestamp
     (`baseline_ts`); the review runs of the whole transcript as (id, type) in launch order (`reviews`); why the
     messages (`msg_reason`) or the review runs (`review_reason`) cannot be judged, else None; and why a review launch
     went uncounted (`review_note`, fold_review_run), else None. Never raises."""
@@ -850,7 +853,7 @@ def scan_transcript(path: Path) -> dict:
         if path.stat().st_size > TRANSCRIPT_MAX_BYTES:
             return dict(found, msg_reason="transcript too large", review_reason="transcript too large")
         after, recent, before, args, stamp = [], [], [], [], None
-        human, baseline, launched, runs, note = False, False, {}, {}, None
+        human, baseline, launched, runs, note, inputs, typed = False, False, {}, {}, None, 0, False
         with path.open(encoding="utf-8", errors="replace") as f:
             for n, line in enumerate(f):
                 if not any(key in line for key in TRANSCRIPT_KEYS):
@@ -864,14 +867,23 @@ def scan_transcript(path: Path) -> dict:
                 human = human or (rec.get("type") == "user" and isinstance(rec.get("origin"), dict))
                 note = fold_review_run(rec, n, launched, runs) or note
                 label = classify_record(rec)
-                if label == "baseline":
+                if label == "baseline" and base is not None and inputs > base:
+                    for text in handoff_args(rec):  # a later input than the baseline: its arguments were said after it
+                        msg = (text, message_time(rec))
+                        after.append(msg)
+                        recent = (recent + [msg])[-BEFORE_MAX:]
+                elif label == "baseline":
+                    kept = args if typed and rec.get("type") == "assistant" else []  # a link command's typed record
+                    # and the Skill call right after it are one /handoff: the arguments stay with the Skill call
                     after, before, baseline = [], recent[-BEFORE_MAX:], True
                     stamp = message_time(rec) or None
-                    args = [(text, stamp or "") for text in handoff_args(rec)]
+                    args = [(text, stamp or "") for text in handoff_args(rec)] or kept
                 elif label == "message":
                     msg = (record_text(rec), message_time(rec))
                     after.append(msg)
                     recent = (recent + [msg])[-BEFORE_MAX:]
+                inputs += label == "baseline"
+                typed = rec.get("type") == "user" if label == "baseline" else typed and label != "message"
         if not human:
             return dict(found, msg_reason="transcript format unknown", review_reason="transcript format unknown")
         reviews = [(rid, kind) for rid, (_, kind) in sorted(runs.items(), key=lambda run: run[1][0])]
@@ -925,13 +937,13 @@ def own_messages(pairs: "list[tuple[str, str]]") -> "list[tuple[str, bool, str]]
     return out
 
 
-def read_session(path: "Path | None") -> dict:
-    """scan_transcript with every message as own_messages gives it and the arguments as (normalized text, False,
-    timestamp). Both reasons are "transcript not found" when path is None. Never raises."""
+def read_session(path: "Path | None", base: "int | None" = None) -> dict:
+    """scan_transcript (baseline `base`) with every message as own_messages gives it and the arguments as
+    (normalized text, False, timestamp). Both reasons are "transcript not found" when path is None. Never raises."""
     if path is None:
         return {"after": [], "before": [], "args": [], "baseline_ts": None, "reviews": [], "review_note": None,
                 "msg_reason": "transcript not found", "review_reason": "transcript not found"}
-    got = scan_transcript(path)
+    got = scan_transcript(path, base)
     try:
         args = [(normalize(text), False, ts) for text, ts in got["args"]]
         return dict(got, after=own_messages(got["after"]), before=own_messages(got["before"]),
@@ -1070,24 +1082,32 @@ def session_failures(lines: "list[str]", session_id: str) -> "list[str]":
     return []
 
 
-def handoff_gates(session_id: str, lines: "list[str]") -> dict:
-    """The transcript gates of a handoff file on one read of the session's transcript (new-format-spec section 21):
-    `after` and `before`, the messages After Handoff and Before Handoff do not quote, as (text, timestamp); `reviews`,
+def handoff_gates(session_id: str, lines: "list[str]", handoff_path: "Path | str | None" = None) -> dict:
+    """The transcript gates of a handoff file on the session's transcript (new-format-spec section 21), the baseline
+    being handoff_baseline's for `handoff_path` (the last /handoff input without one):
+    `after` and `before`, the messages After Handoff and Before Handoff do not quote, as (text, timestamp); `targets`,
+    every message Before Handoff must record as (text, quote cut, timestamp); `reviews`,
     the review runs Reviews does not record, as (id, type); `msg_reason` and `review_reason`, why either side was not
     checked, else None; `review_note`, why a review launch went uncounted, else None; and the run-log counts
     `after_lines`, `before_lines`, `before_unrelated`, `reviews_found`, `reviews_recorded` (None for a side not
     checked) with `baseline_ts`. Never raises."""
-    empty = {"after": [], "before": [], "reviews": [], "after_lines": None, "before_lines": None,
+    empty = {"after": [], "before": [], "targets": [], "reviews": [], "after_lines": None, "before_lines": None,
              "before_unrelated": None, "reviews_found": None, "reviews_recorded": None, "baseline_ts": None,
              "review_note": None}
     try:
         if len(transcript_copies(session_id)) > 1:
             return dict(empty, msg_reason=COPIES_REASON, review_reason=COPIES_REASON)
-        got = read_session(find_transcript(session_id))
+        transcript, base = find_transcript(session_id), None
+        if transcript is not None and handoff_path is not None:
+            try:
+                base = handoff_baseline(transcript, handoff_forms(handoff_path))[0]
+            except OSError:  # read_session names the reason
+                pass
+        got = read_session(transcript, base)
         out = dict(empty, msg_reason=got["msg_reason"], review_reason=got["review_reason"], baseline_ts=got["baseline_ts"],
                    review_note=got["review_note"])
         if not got["msg_reason"]:
-            targets = got["before"] + got["args"]
+            targets = out["targets"] = got["before"] + got["args"]
             out["after"] = match_quotes(got["after"], section_body(lines, AFTER_SECTION) or "")[0]
             out["before"], out["before_unrelated"] = match_quotes(
                 targets, section_body(lines, BEFORE_SECTION) or "", reflect_titles(lines))
@@ -1105,6 +1125,967 @@ def after_handoff_check(session_id: str, lines: "list[str]") -> "tuple[list[tupl
     """(messages after the last /handoff missing from After Handoff, None), or ([], why they were not checked)."""
     gates = handoff_gates(session_id, lines)
     return ([], gates["msg_reason"]) if gates["msg_reason"] else (gates["after"], None)
+
+
+# --- work after the last /handoff input (m4-after-handoff-plan.md section 3) ---------------------------------
+WORK_SECTION = "Work After Handoff"
+WORK_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+WORK_SCRIPT_RE = re.compile(r"(?:^|[/\\])(?:handoff_state|check_handoff|run_report)\.py$")  # the procedure's scripts, by end name
+INTERPRETER_RE = re.compile(r"^(?:python[0-9.]*|pypy[0-9.]*|py|devenv-py|uv|uvx|run)$")  # words that run the script after them
+INTERPRETER_VALUE_OPTS = ("--directory", "--project", "--with", "--python", "-p", "--from", "-w", "-X", "-W")
+NEUTRAL_COMMANDS = ("cd", "pushd", "popd", "export", "set", "unset", "true", ":")  # a background call of only these runs nothing
+WORK_SCRATCH = "tmp"  # a directory component exactly this: drafts and helpers of the handoff (limit: real work there is missed)
+TASK_ID_RE = re.compile(r"<task-id>([^<\s]+)</task-id>")
+TEAMMATE_RE = re.compile(r'^\s*Another Claude session sent a message:\s*<teammate-message teammate_id="([^"]+)"[^>]*>(.*)',
+                         re.S)
+PROTOCOL_TYPES = ("shutdown_request", "shutdown_response", "shutdown_approved", "shutdown_rejected",
+                  "plan_approval_request", "plan_approval_response")
+JSON_TYPE_RE = re.compile(r'^\s*\{\s*"type"\s*:\s*"([a-z_]+)"')
+IDLE_RESULT_RE = re.compile(r'"(?:result|summary)"\s*:\s*"[^"]')
+RESULT_TAG_RE = re.compile(r"<(result|summary)>(.*?)</\1>", re.S)
+BASELINE_NOTE = "baseline not confirmed, last /handoff input used"
+RESULT_TOOLS = ("Agent", "Workflow", "Bash", "Monitor")  # the tools whose result carries an id the check needs
+RESULT_KEYS = ("agentId", "runId", "backgroundTaskId", "taskId")
+SCHEDULE_KEY_CHARS = 60
+SHELL_RESERVED = ("if", "then", "else", "elif", "fi", "for", "do", "done", "while", "until", "!", "{", "}")
+SHELLS = ("bash", "sh", "zsh", "dash", "ksh")  # `<shell> -c '<command>'` is read again
+HEREDOC_RE = re.compile(r"<<-?[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+REDIRECT_RE = re.compile(r"^(?:\d*|&)>{1,2}\|?(.*)$")
+NULL_TARGETS = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty")
+GIT_SKIP_OPTS = ("-C", "-c", "--git-dir", "--work-tree")  # global options that take the next word as their value
+SUDO_VALUE_OPTS = ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+DRY_RUN = ("-n", "--dry-run")
+GIT_BRANCH_WRITE = ("-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force")
+GIT_BRANCH_READ = ("-l", "--list", "--show-current", "--contains", "--merged", "--no-merged", "-a", "-r", "-v", "-vv")
+GIT_TAG_READ = ("-l", "--list", "-v", "--verify", "--contains", "--points-at")
+GIT_APPLY_READ = ("--check", "--stat", "--numstat", "--summary")
+# section 3.4: git subcommands that change state, each with the test that makes one call read-only
+GIT_READ = {
+    "commit": lambda a: "--dry-run" in a, "push": lambda a: any(x in DRY_RUN for x in a),
+    **{sub: (lambda a: False) for sub in ("pull", "merge", "rebase", "reset", "cherry-pick", "revert", "am",
+                                          "checkout", "switch", "restore")},
+    "stash": lambda a: bool(a) and a[0] in ("list", "show"),
+    "tag": lambda a: not a or any(x in GIT_TAG_READ for x in a),
+    "branch": lambda a: not any(x in GIT_BRANCH_WRITE for x in a) and (
+        not [x for x in a if not x.startswith("-")] or any(x in GIT_BRANCH_READ for x in a)),
+    "apply": lambda a: any(x in GIT_APPLY_READ for x in a),
+    "worktree": lambda a: not a or a[0] == "list",
+    **{sub: (lambda a: any(x in DRY_RUN for x in a)) for sub in ("add", "clean", "rm", "mv")},
+}
+
+
+def shell_pieces(command: str) -> "list[str]":
+    """The simple commands of a shell command line, split on unquoted `&&` `||` `;` `|` `&` newline `(` `)`. Quoted
+    text stays whole, a `#` comment and a here-document body are left out, and `>&` `&>` `2>&1` stay redirects."""
+    pieces, cur, heredocs, quote, i, n = [], [], [], None, 0, len(command)
+
+    def flush():
+        piece = "".join(cur).strip()
+        if piece:
+            pieces.append(piece)
+        cur.clear()
+
+    while i < n:
+        c = command[i]
+        if quote:
+            cur.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                cur.append(command[i + 1])
+                i += 1
+            elif c == quote:
+                quote = None
+            i += 1
+        elif c in "'\"":
+            quote = c
+            cur.append(c)
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            if command[i + 1] != "\n":  # a line continuation joins the lines
+                cur.append(command[i:i + 2])
+            i += 2
+        elif c == "#" and (not cur or cur[-1].isspace()):
+            j = command.find("\n", i)
+            i = n if j < 0 else j
+        elif command.startswith("<<", i) and not command.startswith("<<<", i) and HEREDOC_RE.match(command, i):
+            m = HEREDOC_RE.match(command, i)
+            heredocs.append(next(g for g in m.groups() if g is not None))
+            cur.append(m.group(0))
+            i = m.end()
+        elif c == "\n":
+            flush()
+            i += 1
+            for delim in heredocs:  # the body lines up to each delimiter line are data, not commands
+                while i < n:
+                    j = command.find("\n", i)
+                    j = n if j < 0 else j
+                    line, i = command[i:j], j + 1
+                    if line.strip() == delim:
+                        break
+            heredocs = []
+        elif c in ";|&()":
+            if c == "&" and ((cur and cur[-1] in "<>") or command[i + 1:i + 2] == ">"):
+                cur.append(c)  # >&2, 2>&1, &> file
+            elif c == "|" and cur and cur[-1] == ">":
+                cur.append(c)  # >| file
+            else:
+                flush()
+            i += 1
+        else:
+            cur.append(c)
+            i += 1
+    flush()
+    return pieces
+
+
+def split_words(piece: str) -> "list[str]":
+    try:
+        return shlex.split(piece)
+    except ValueError:
+        return piece.split()
+
+
+def skip_options(words: "list[str]", valued: "tuple[str, ...]") -> "list[str]":
+    """`words` past its leading options, the `valued` ones with their value."""
+    while words and words[0].startswith("-") and words[0] != "-":
+        words = words[2:] if words[0] in valued else words[1:]
+    return words
+
+
+def command_words(words: "list[str]") -> "list[str]":
+    """The words of a simple command from the command word on: shell reserved words, `VAR=value` words and the
+    wrappers env, timeout, nice, nohup, time, exec, command and sudo (with their options and values) are skipped.
+    Empty when nothing runs (`command -v`)."""
+    while words:
+        word = words[0]
+        if word in SHELL_RESERVED or ENV_ASSIGN_RE.match(word):
+            words = words[1:]
+        elif word == "env":
+            words = words[1:]
+            while words and (words[0].startswith("-") or ENV_ASSIGN_RE.match(words[0])):
+                opt = words[0]
+                if opt in ("-u", "--unset", "-C", "--chdir"):
+                    words = words[2:]
+                elif opt in ("-S", "--split-string"):
+                    words = split_words(words[1]) + words[2:] if len(words) > 1 else []
+                elif opt.startswith("-S") or opt.startswith("--split-string="):
+                    words = split_words(opt.split("=", 1)[1] if opt.startswith("--") else opt[2:]) + words[1:]
+                elif opt == "--":
+                    words = words[1:]
+                    break
+                else:
+                    words = words[1:]
+        elif word == "timeout":
+            words = skip_options(words[1:], ("-k", "--kill-after", "-s", "--signal"))[1:]  # then the duration
+        elif word == "nice":
+            words = skip_options(words[1:], ("-n", "--adjustment"))
+        elif word in ("nohup", "time", "exec"):
+            words = skip_options(words[1:], ("-a",))
+        elif word == "command":
+            if any(w in ("-v", "-V") for w in words[1:2]):
+                return []
+            words = skip_options(words[1:], ())
+        elif word == "sudo":
+            words = skip_options(words[1:], SUDO_VALUE_OPTS)
+        else:
+            break
+    return words
+
+
+def shell_c_string(words: "list[str]") -> "str | None":
+    """The command string of `bash|sh|zsh … -c '<command>'` (also `-lc`, `-ec`), else None."""
+    if not words or words[0].rsplit("/", 1)[-1] not in SHELLS:
+        return None
+    i = 1
+    while i < len(words) and words[i].startswith(("-", "+")) and words[i] not in ("-", "--"):
+        if words[i].startswith("-") and not words[i].startswith("--") and "c" in words[i][1:]:
+            return words[i + 1] if i + 1 < len(words) else None
+        i += 2 if words[i] in ("-o", "+o", "-O", "+O") else 1
+    return None
+
+
+def simple_commands(command: str, depth: int = 0) -> "list[list[str]]":
+    """The command words (command_words) of each simple command in a Bash command, a `<shell> -c` string read
+    again (up to 3 levels)."""
+    out = []
+    for piece in shell_pieces(command):
+        words = command_words(split_words(piece))
+        inner = shell_c_string(words) if depth < 3 else None
+        if inner is not None:
+            out.extend(simple_commands(inner, depth + 1))
+        elif words:
+            out.append(words)
+    return out
+
+
+def is_script_run(words: "list[str]") -> bool:
+    """True when a simple command runs a handoff script: its command word is one (by end name), or an interpreter
+    (python, devenv-py, uv run …) whose first argument that is not an option is one. `-m` and `-c` run no script."""
+    i = 0
+    while i < len(words):
+        if WORK_SCRIPT_RE.search(words[i]):
+            return True
+        if not INTERPRETER_RE.match(words[i].rsplit("/", 1)[-1]):
+            return False
+        i += 1
+        while i < len(words) and words[i].startswith("-"):
+            if words[i] in ("-m", "-c"):
+                return False
+            i += 2 if words[i] in INTERPRETER_VALUE_OPTS else 1
+    return False
+
+
+def git_change(words: "list[str]") -> "tuple[str, list[str]] | None":
+    """(subcommand, arguments) when a simple command's words are a git call that changes state (section 3.4).
+    Global options before the subcommand are skipped: the GIT_SKIP_OPTS ones with their value, and any other word
+    starting with `-` (`--opt=value`, `--no-pager`)."""
+    if not words or words[0].rsplit("/", 1)[-1] != "git":
+        return None
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_SKIP_OPTS else 1
+    if i >= len(words):
+        return None
+    sub, args = words[i], words[i + 1:]
+    read_only = GIT_READ.get(sub)
+    return (sub, args) if read_only is not None and not read_only(args) else None
+
+
+def git_changes(command: str) -> "list[tuple[str, list[str]]]":
+    """(subcommand, arguments) of each git call in a Bash command that changes state (simple_commands, git_change)."""
+    return [change for change in map(git_change, simple_commands(command)) if change]
+
+
+def raw_words(piece: str) -> "list[str]":
+    """The words of a simple command as written, quotes and backslashes kept: split on unquoted whitespace."""
+    words, cur, quote, i, n = [], [], None, 0, len(piece)
+    while i < n:
+        c = piece[i]
+        if quote:
+            cur.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                cur.append(piece[i + 1])
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+            cur.append(c)
+        elif c == "\\" and i + 1 < n:
+            cur.append(piece[i:i + 2])
+            i += 1
+        elif c.isspace():
+            if cur:
+                words.append("".join(cur))
+                cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if cur:
+        words.append("".join(cur))
+    return words
+
+
+def unquote(word: str) -> str:
+    """A raw word with its quotes removed, as the shell passes it on; the word itself when it does not parse."""
+    try:
+        got = shlex.split(word)
+    except ValueError:
+        return word
+    return got[0] if len(got) == 1 else word
+
+
+def shell_writes(command: str, depth: int = 0) -> "list[tuple[str, bool, bool]]":
+    """(target as written, written whole, by a simple command that runs a handoff script) for each file a Bash
+    command writes. A redirect is read on the words before quotes are removed (`grep '>' F` writes nothing): `>`,
+    `>|` and `&>` write whole, `>>` appends, a `>&n` duplicate is left out. `tee` writes the words that are not
+    redirects or options, whole unless `-a`. A `<shell> -c` string is read again (up to 3 levels)."""
+    out = []
+    for piece in shell_pieces(command):
+        raw, words, targets, i = raw_words(piece), [], [], 0
+        while i < len(raw):
+            m = REDIRECT_RE.match(raw[i])
+            if not m:
+                words.append(unquote(raw[i]))
+                i += 1
+                continue
+            target = m.group(1)
+            append = ">>" in raw[i][:len(raw[i]) - len(target)]
+            if not target and i + 1 < len(raw):
+                i += 1
+                target = raw[i]
+            if target and not target.startswith("&"):
+                targets.append((unquote(target), not append))
+            i += 1
+        run = command_words(words)
+        inner = shell_c_string(run) if depth < 3 else None
+        if inner is not None:
+            out += shell_writes(inner, depth + 1)
+        elif run and run[0].rsplit("/", 1)[-1] == "tee":
+            append = any(w == "--append" or (w[:1] == "-" and w[1:2] != "-" and "a" in w[1:]) for w in run[1:])
+            targets += [(w, not append) for w in run[1:] if not w.startswith("-")]
+        script = is_script_run(run)
+        out += [(target, whole, script) for target, whole in targets]
+    return out
+
+
+def call_writes(given: dict, tool: str) -> "list[tuple[str, bool, bool]]":
+    """shell_writes for one tool call, NULL_TARGETS left out: a Write (whole), Edit, MultiEdit or NotebookEdit
+    (not whole) by its path, a Bash call by its redirects and `tee`; nothing for any other call."""
+    if tool in WORK_TOOLS:
+        target = given.get("file_path") or given.get("notebook_path")
+        return [(target, tool == "Write", False)] if isinstance(target, str) and target else []
+    if tool == "Bash" and isinstance(given.get("command"), str):
+        return [w for w in shell_writes(given["command"]) if w[0] not in NULL_TARGETS]
+    return []
+
+
+def handoff_forms(handoff_path: "Path | str") -> "set[str]":
+    """The full paths the handoff file is written by: absolute as given, and with links resolved."""
+    path = Path(str(handoff_path)).expanduser()
+    forms = {clean_path(str(path.absolute()))}
+    try:
+        forms.add(clean_path(str(path.resolve())))
+    except (OSError, RuntimeError):
+        pass
+    return forms
+
+
+def is_handoff_target(target: str, forms: "set[str]", cwd: str) -> bool:
+    """True when a written path is the handoff file by its full path (`~/` and `$HOME/` expanded, a relative path
+    taken from cwd); another folder's file of the same name is not."""
+    t = full_target(target, cwd)
+    if t in forms:
+        return True
+    try:
+        return clean_path(str(Path(t).resolve())) in forms
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def handoff_writes(given: dict, tool: str, forms: "set[str]", cwd: str) -> "tuple[bool, bool]":
+    """(the call writes the handoff file, the call writes something else) for one tool call (call_writes)."""
+    hits = [is_handoff_target(target, forms, cwd) for target, _, _ in call_writes(given, tool)]
+    return any(hits), not all(hits)
+
+
+def full_target(target: str, cwd: str) -> str:
+    """A written path as a full path: `~/` and `$HOME/` expanded, a relative path taken from cwd, clean_path."""
+    t = target.strip()
+    home = str(Path.home()).rstrip("/")
+    for prefix in ("~/", "$HOME/", "${HOME}/"):
+        if t.startswith(prefix):
+            t = f"{home}/{t[len(prefix):]}"
+    if not is_absolute_path(t) and cwd:
+        t = f"{cwd.rstrip('/')}/{t}"
+    return clean_path(t)
+
+
+def is_lane_procedure_write(target: str, cwd: str, script: bool) -> bool:
+    """A writer lane's write that is the procedure's own, not another write (section 3.3): under this home's
+    ~/.claude/handoffs/ (history, results, the design file kept there), a path with a directory component exactly
+    WORK_SCRATCH (`/tmp` included), or a redirect of a simple command that runs a handoff script."""
+    if script:
+        return True
+    full = full_target(target, cwd)
+    homes = {clean_path(str(Path.home())).rstrip("/")}
+    try:
+        homes.add(clean_path(str(Path.home().resolve())).rstrip("/"))  # a home reached through a link
+    except (OSError, RuntimeError):
+        pass
+    if any(full.startswith(home + "/.claude/handoffs/") for home in homes):
+        return True
+    return WORK_SCRATCH in full.split("/")[:-1]
+
+
+def failed_calls(rec: dict) -> "list[str]":
+    """The tool_use ids of a user record's tool_result blocks that report a call which did not run: an error
+    result other than a shell's `Exit code N` (a hook or permission refusal, a tool error)."""
+    message = rec.get("message") if rec.get("type") == "user" else None
+    content = message.get("content") if isinstance(message, dict) else None
+    out = []
+    for block in content if isinstance(content, list) else []:
+        if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error") is True \
+                and isinstance(block.get("tool_use_id"), str):
+            text = block.get("content")
+            if not (text if isinstance(text, str) else content_text(text)).lstrip().startswith("Exit code"):
+                out.append(block["tool_use_id"])
+    return out
+
+
+def result_ids(rec: dict) -> "list[str]":
+    """The tool_use ids of a user record's tool_result blocks, whatever the result says."""
+    message = rec.get("message") if rec.get("type") == "user" else None
+    content = message.get("content") if isinstance(message, dict) else None
+    return [block["tool_use_id"] for block in content if isinstance(content, list) and isinstance(block, dict)
+            and block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str)]
+
+
+def lane_files(project: Path, lane: str) -> "list[Path]":
+    """Every transcript of lane `lane` under the project's session folders: a lane that wrote while the session id
+    changed has its records in two of them. [] for an id that is not a plain id."""
+    return sorted(project.glob(f"*/subagents/agent-{lane}.jsonl")) if ID_RE.match(lane) else []
+
+
+def handoff_names(forms: "set[str]") -> "re.Pattern[str]":
+    """The full paths of the handoff file as a call may name them (`~/`, `$HOME/` and `${HOME}/` forms included),
+    not followed by another path character (`<file>.bak` is another file)."""
+    home = clean_path(str(Path.home())).rstrip("/")
+    names = set(forms)
+    for form in forms:
+        if form.startswith(home + "/"):
+            rest = form[len(home):]
+            names |= {"~" + rest, "$HOME" + rest, "${HOME}" + rest}
+    alts = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    return re.compile(f"(?:{alts})(?![\\w.\\-/])")
+
+
+def names_handoff(value, names: "re.Pattern[str]") -> bool:
+    """True when a string anywhere in a tool input names the handoff file (handoff_names)."""
+    if isinstance(value, str):
+        return names.search(value) is not None or names.search(value.replace("\\", "/")) is not None
+    if isinstance(value, dict):
+        return any(names_handoff(v, names) for v in value.values())
+    if isinstance(value, list):
+        return any(names_handoff(v, names) for v in value)
+    return False
+
+
+def whole_writes(given: dict, tool: str, forms: "set[str]", cwd: str) -> bool:
+    """True when one tool call writes the handoff file whole (call_writes): a Write, or a `>` `>|` `&>` redirect
+    or `tee` without `-a`, by full path."""
+    return any(whole and is_handoff_target(target, forms, cwd) for target, whole, _ in call_writes(given, tool))
+
+
+def lane_whole_write(sub: "Path | list[Path]", forms: "set[str]") -> bool:
+    """True when a subagent transcript (or the transcripts of one lane, lane_files) holds a call that writes the
+    handoff file whole (whole_writes) and whose result is not a failure (failed_calls). Its other writes do not
+    matter."""
+    calls, failed = [], set()
+    try:
+        for one in [sub] if isinstance(sub, Path) else sub:
+            with one.open(encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"tool_use"' not in line and '"tool_result"' not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    failed.update(failed_calls(rec))
+                    cwd = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
+                    calls += [tid for tid, tool, given in tool_uses(rec) if whole_writes(given, tool, forms, cwd)]
+    except OSError:
+        return False
+    return any(tid not in failed for tid in calls)
+
+
+def handoff_baseline(path: Path, forms: "set[str]") -> "tuple[int | None, str | None]":
+    """(the 0-based index of the baseline among the transcript's /handoff inputs, how it was found) on one read,
+    the same records counted as scan_transcript and read_work_window count them. `written`: the input the last call
+    that writes the handoff file whole follows (whole_writes by the session, or the dispatch of a lane whose
+    transcript holds one, lane_whole_write); an Edit, MultiEdit, `>>`, `tee -a`, a call whose result is a failure
+    (failed_calls), and a Write of the session that has no result at all (the session ended on it) do not count. `named`: else the input the first call naming the file's full path follows
+    (names_handoff; a checker run on the file counts). `last`: else the last input. (None, None) when the transcript
+    has no /handoff input or is over TRANSCRIPT_MAX_BYTES (the callers say why). May raise OSError."""
+    if path.stat().st_size > TRANSCRIPT_MAX_BYTES:
+        return None, None
+    names = handoff_names(forms)
+    inputs, whole, failed, resulted, pending, named, cwd = 0, [], set(), set(), {}, None, ""
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not any(key in line for key in TRANSCRIPT_KEYS):
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            cwd = rec["cwd"] if isinstance(rec.get("cwd"), str) else cwd
+            if rec.get("type") == "assistant" and inputs:
+                for tid, tool, given in tool_uses(rec):
+                    if tool in ("Agent", "Workflow"):
+                        pending[tid] = inputs - 1
+                    if whole_writes(given, tool, forms, cwd):
+                        whole.append((tid, inputs - 1, tool))
+                    if named is None and names_handoff(given, names):
+                        named = inputs - 1
+            elif rec.get("type") == "user":
+                failed.update(failed_calls(rec))
+                resulted.update(result_ids(rec))
+                for tid, result in tool_results(rec):
+                    lane = result.get("agentId")
+                    if tid in pending and isinstance(lane, str) and ID_RE.match(lane) and \
+                            lane_whole_write(lane_files(path.parent, lane), forms):
+                        whole.append((tid, pending[tid], "Agent"))
+            if classify_record(rec) == "baseline":
+                inputs += 1
+    if not inputs:
+        return None, None
+    done = [seg for tid, seg, tool in whole if tid not in failed and (tool != "Write" or tid in resulted)]
+    if done:
+        return max(done), "written"
+    if named is not None:
+        return named, "named"
+    return inputs - 1, "last"
+
+
+def live_entries(lines: "list[str]") -> "list[tuple[str, str, str | None]]":
+    """(field, bare name, id or None) of every Live item's `name` value (`<name> (<id>)`, a name without an id
+    whole, backticks dropped), and of an inline `Live scheduled` value other than none. The other keys of a Live
+    item (does, result, after-return and the rest) are plans and descriptions: they record nothing."""
+    body = section_body(lines, "Session State")
+    fields = session_fields(body) if body else {}
+    out = []
+    for label in LIVE_FIELDS:
+        inline, rest = fields.get(label, ("", []))
+        names = [item.get("name", "").strip() for item in live_items(rest)]
+        value = inline.strip()
+        if label == "Live scheduled" and value.strip("` ") and \
+                value.strip("` ").lower().split("(")[0].strip() not in NONE_WORDS:
+            names.append(value)
+        for name in names:
+            if not name or is_placeholder(name):
+                continue
+            lid = item_id(name)
+            bare = (NAME_ID_RE.sub("", name) if lid else name).strip().strip("` ").replace("`", "")
+            out.append((label, bare, lid))
+    return out
+
+
+def live_pairs(lines: "list[str]") -> "list[tuple[str, str]]":
+    """(name, id) of every Live item named `<name> (<id>)`."""
+    return [(bare, lid) for _, bare, lid in live_entries(lines) if lid and bare]
+
+
+def path_forms(path: str, cwd: str) -> "set[str]":
+    """The forms a write item may name a path by: as given, `~/…`, relative to the session's cwd, or its last two
+    components (a file name alone is not enough)."""
+    forms = {path}
+    home = str(Path.home())
+    if path.startswith(home.rstrip("/") + "/"):
+        forms.add("~" + path[len(home.rstrip("/")):])
+    if cwd and path.startswith(cwd.rstrip("/") + "/"):
+        forms.add(path[len(cwd.rstrip("/")) + 1:])
+    parts = path.rstrip("/").split("/")
+    if len(parts) >= 2 and parts[-2]:
+        forms.add("/".join(parts[-2:]))
+    return {f for f in forms if f}
+
+
+def is_procedure_write(path: str, handoff_name: str) -> bool:
+    """A write of the handoff procedure (section 3.3): under ~/.claude/handoffs/, the handoff file's own name, or a
+    directory component exactly WORK_SCRATCH."""
+    clean = clean_path(path)
+    if "/.claude/handoffs/" in clean:  # ~/.claude/handoffs/… and every absolute form of it
+        return True
+    parts = clean.split("/")
+    return parts[-1] == handoff_name or WORK_SCRATCH in parts[:-1]
+
+
+def teammate_return(text: str) -> "str | None":
+    """The lane name of a teammate message that is a return: a JSON message that is not a protocol message, and an
+    idle_notification only with a non-empty result or summary. A plain-text message (a question, an FYI) is not a
+    return and does not close the lane's round. None for anything else."""
+    m = TEAMMATE_RE.match(text)
+    if not m:
+        return None
+    body = m.group(2)
+    kind = JSON_TYPE_RE.match(body)
+    kind = kind.group(1) if kind else None
+    if kind is None or kind in PROTOCOL_TYPES or (kind == "idle_notification" and not IDLE_RESULT_RE.search(body)):
+        return None
+    return m.group(1)
+
+
+def is_protocol(message) -> bool:
+    """A SendMessage `message` that is a protocol message (a dict or a JSON string of a PROTOCOL_TYPES type)."""
+    if isinstance(message, dict):
+        return message.get("type") in PROTOCOL_TYPES
+    m = JSON_TYPE_RE.match(message) if isinstance(message, str) else None
+    return bool(m) and m.group(1) in PROTOCOL_TYPES
+
+
+def return_of(rec: dict) -> "tuple[str, str | None] | None":
+    """(lane key, its id when the record gives one) of a record that is a return: a task notification (user record
+    or queued attachment) by its task id, a teammate return (teammate_return) by the lane name. None otherwise."""
+    if rec.get("type") == "user":
+        origin = rec.get("origin")
+        text = record_text(rec)
+        if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+            m = TASK_ID_RE.search(text)
+            return (m.group(1), m.group(1)) if m else None
+        if not isinstance(origin, dict):
+            name = teammate_return(text)
+            return (name, None) if name else None
+        return None
+    if rec.get("type") == "attachment":
+        att = rec.get("attachment")
+        origin = att.get("origin") if isinstance(att, dict) else None
+        if isinstance(att, dict) and att.get("type") == "queued_command" and isinstance(origin, dict) \
+                and origin.get("kind") == "task-notification":
+            m = TASK_ID_RE.search(content_text(att.get("prompt")))
+            return (m.group(1), m.group(1)) if m else None
+    return None
+
+
+def return_body(rec: dict) -> str:
+    """What a return says, normalized: a teammate message's JSON `result`, else its `summary`, else its whole body;
+    a task notification's `<result>`, else its `<summary>`, else its whole text."""
+    text = record_text(rec)
+    m = TEAMMATE_RE.match(text)
+    if m:
+        try:
+            obj = json.JSONDecoder().raw_decode(m.group(2).lstrip())[0]
+        except ValueError:
+            obj = None
+        said = [obj.get(k) for k in ("result", "summary")] if isinstance(obj, dict) else []
+        return normalize(next((v for v in said if isinstance(v, str) and v.strip()), m.group(2)))
+    tags = dict(RESULT_TAG_RE.findall(text))
+    return normalize(tags.get("result") or tags.get("summary") or text)
+
+
+def lane_writes(sub: "Path | list[Path]", forms: "set[str]") -> bool:
+    """True when a subagent transcript (or the transcripts of one lane, lane_files) is the writer lane (section
+    3.3): it writes the handoff file by its full path, every other write it makes (Write, Edit, MultiEdit,
+    NotebookEdit, a Bash redirect or `tee`) is the procedure's own (is_lane_procedure_write), and none of its Bash calls is a git call that changes state. Reading or naming the
+    file does not count; a write by another command (python, cp, mv, sed -i) is not seen."""
+    wrote = False
+    try:
+        for one in [sub] if isinstance(sub, Path) else sub:
+            with one.open(encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"tool_use"' not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    cwd = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
+                    for _, tool, given in tool_uses(rec):
+                        if tool == "Bash" and isinstance(given.get("command"), str) and git_changes(given["command"]):
+                            return False
+                        for target, _, script in call_writes(given, tool):
+                            if is_handoff_target(target, forms, cwd):
+                                wrote = True
+                            elif not is_lane_procedure_write(target, cwd, script):
+                                return False
+    except OSError:
+        return False
+    return wrote
+
+
+def tool_uses(rec: dict) -> "list[tuple[str, str, dict]]":
+    """(tool_use id, tool name, input) of each tool_use block of an assistant record."""
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    out = []
+    for block in content if isinstance(content, list) else []:
+        if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+            given = block.get("input")
+            out.append((block.get("id") if isinstance(block.get("id"), str) else "", block["name"],
+                        given if isinstance(given, dict) else {}))
+    return out
+
+
+def tool_results(rec: dict) -> "list[tuple[str, dict]]":
+    """(tool_use id, toolUseResult) of each tool_result block of a user record whose toolUseResult is a dict."""
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    result = rec.get("toolUseResult")
+    if not isinstance(result, dict):
+        return []
+    return [(block["tool_use_id"], result) for block in (content if isinstance(content, list) else [])
+            if isinstance(block, dict) and block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str)]
+
+
+def read_work_window(path: Path, forms: "set[str]", is_writer=None) -> dict:
+    """One pass over a transcript after handoff_baseline has found the baseline /handoff input (`is_writer` is
+    unused, kept for older callers). Gives the records after the baseline (`window`, later /handoff inputs
+    included), the Agent name -> agent id map as of the baseline (`ids`), every (name, agent id) pair of the
+    transcript (`pairs`), each tool_use id's toolUseResult (`results`), the ids of the calls that did not run
+    (`failed`, failed_calls), the lane events before the baseline as (kind, key, id or None, return body or "")
+    (`before`), the session's cwd (`cwd`), BASELINE_NOTE when the baseline is the last of two or more inputs only
+    because nothing confirmed one (`note`, else None; a Skill call right after a typed /handoff record is one input
+    with it), and why the transcript cannot be judged (`reason`, else
+    None)."""
+    found = {"window": [], "ids": {}, "pairs": set(), "results": {}, "failed": set(), "before": [], "cwd": "",
+             "note": None, "reason": None}
+    try:
+        if path.stat().st_size > TRANSCRIPT_MAX_BYTES:
+            return dict(found, reason="transcript too large")
+        base, how = handoff_baseline(path, forms)
+        window, events, ids, pairs, results, failed = [], [], {}, set(), {}, set()
+        cwd, pending, human, inputs, at_base = "", {}, False, 0, ({}, 0)
+        distinct, typed = 0, False  # /handoff inputs, a Skill call right after the typed record being one with it
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not any(key in line for key in TRANSCRIPT_KEYS):
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                human = human or (rec.get("type") == "user" and isinstance(rec.get("origin"), dict))
+                if not cwd and isinstance(rec.get("cwd"), str):
+                    cwd = rec["cwd"]
+                if rec.get("type") == "assistant":
+                    for tid, tool, given in tool_uses(rec):
+                        if tool in RESULT_TOOLS:
+                            pending[tid] = (tool, given.get("name") if tool == "Agent" and isinstance(given.get("name"), str) else None)
+                        elif tool == "SendMessage" and isinstance(given.get("to"), str) and not is_protocol(given.get("message")):
+                            events.append(("send", given["to"], None, ""))
+                elif rec.get("type") == "user":
+                    failed.update(failed_calls(rec))
+                    for tid, result in tool_results(rec):
+                        if tid not in pending:
+                            continue
+                        tool, name = pending.pop(tid)
+                        results[tid] = {k: result[k] for k in RESULT_KEYS if isinstance(result.get(k), str)}
+                        aid = results[tid].get("agentId") or results[tid].get("runId")
+                        if tool in ("Agent", "Workflow") and aid:
+                            events.append(("agent", aid, aid, ""))
+                            if name:
+                                ids[name] = aid
+                                pairs.add((name, aid))
+                got = return_of(rec)
+                if got:
+                    events.append(("return", got[0], got[1], return_body(rec)))
+                if base is not None and inputs > base:
+                    window.append(rec)
+                label = classify_record(rec)
+                if label == "baseline":
+                    if inputs == base:
+                        at_base = (dict(ids), len(events))
+                    inputs += 1
+                    distinct += not (rec.get("type") == "assistant" and typed)
+                    typed = rec.get("type") == "user"
+                elif label == "message":
+                    typed = False
+        if not human:
+            return dict(found, reason="transcript format unknown")
+        if base is None:
+            return dict(found, reason="no /handoff input in transcript")
+        return {"window": window, "ids": at_base[0], "pairs": pairs, "results": results, "failed": failed,
+                "before": events[:at_base[1]], "cwd": cwd, "note": BASELINE_NOTE if how == "last" and distinct > 1 else None,
+                "reason": None}
+    except OSError:
+        return dict(found, reason="transcript unreadable")
+    except Exception as exc:  # a record shape this code does not know: the work check steps aside, naming why
+        return dict(found, reason=f"transcript format unknown ({type(exc).__name__})")
+
+
+def work_items(rec: dict, results: dict, handoff_name: str,
+               failed: "set[str] | frozenset" = frozenset()) -> "list[tuple[str, str, set, str]]":
+    """(kind, shown key, other keys, aux) per work item a window record holds (section 3.1). aux is the lane key of
+    a return or a SendMessage, the `name` of an Agent call (empty when it has none), a runner's description, else
+    "". The other keys are the ids a call result or a task notification gives. An Agent or Workflow call whose id
+    is in `failed` never launched and is no item."""
+    out = []
+    got = return_of(rec)
+    if got:
+        return [("return", got[0], {got[1]} if got[1] else set(), got[0])]
+    if rec.get("type") != "assistant":
+        return out
+    for tid, tool, given in tool_uses(rec):
+        result = results.get(tid, {})
+        if tool in ("Agent", "Workflow"):
+            if tid in failed:
+                continue
+            name = given.get("name") if isinstance(given.get("name"), str) and given.get("name") else None
+            shown = name or (given.get("subagent_type") if isinstance(given.get("subagent_type"), str) else None) \
+                or tool.lower()
+            extra = {v for v in (result.get("agentId"), result.get("runId")) if isinstance(v, str) and v}
+            out.append(("agent", shown, extra, name or ""))
+        elif tool == "SendMessage":
+            to = given.get("to")
+            if isinstance(to, str) and to and not is_protocol(given.get("message")):
+                out.append(("send", to, set(), to))
+        elif tool in WORK_TOOLS:
+            path = given.get("file_path") or given.get("notebook_path")
+            if isinstance(path, str) and path and not is_procedure_write(path, handoff_name):
+                out.append(("write", path, set(), ""))
+        elif tool == "Bash":
+            command = given.get("command") if isinstance(given.get("command"), str) else ""
+            runs = [words for words in simple_commands(command) if not is_script_run(words)]
+            if given.get("run_in_background") is True and (
+                    not command.strip() or any(words[0] not in NEUTRAL_COMMANDS for words in runs)):
+                out.append(runner_item(given, result, command))
+            for sub, args in filter(None, map(git_change, runs)):
+                extra = {args[1]} if sub == "worktree" and len(args) > 1 else set()
+                out.append(("git", sub, extra, ""))
+        elif tool == "Monitor":
+            out.append(runner_item(given, result, ""))
+        elif tool == "CronCreate" or (tool == "ScheduleWakeup" and not given.get("stop") and not given.get("noop")):
+            what = next((v for v in (given.get("reason"), given.get("prompt")) if isinstance(v, str) and v.strip()), tool)
+            out.append(("scheduled", normalize(what)[:SCHEDULE_KEY_CHARS], set(), ""))
+    return out
+
+
+def runner_item(given: dict, result: dict, command: str) -> "tuple[str, str, set, str]":
+    """A runner keyed by its background id, else its description or command; its id as the other key and its
+    description as aux."""
+    bid = result.get("backgroundTaskId") or result.get("taskId")
+    desc = normalize(given.get("description"))[:SCHEDULE_KEY_CHARS] if isinstance(given.get("description"), str) else ""
+    if isinstance(bid, str) and bid:
+        return ("runner", bid, {bid}, desc)
+    return ("runner", desc or normalize(command or "runner")[:SCHEDULE_KEY_CHARS], set(), desc)
+
+
+def work_after_handoff(session_id: str, handoff_path: "Path | str", lines: "list[str]", labels: bool = False,
+                       notes: "list[str] | None" = None) -> "tuple[list[tuple[str, str, str]], str | None]":
+    """(work after the baseline /handoff input that the file does not record, as (kind, key, timestamp) in
+    transcript order, None), or ([], why it was not checked). The baseline is handoff_baseline's; when it is the
+    last of two or more inputs only because nothing confirmed one, BASELINE_NOTE is appended to `notes`. Work is a
+    return, a dispatch (Agent, Workflow, SendMessage), a
+    write (Write, Edit, a git call that changes state), a runner or a schedule; the handoff procedure's own calls are
+    left out (section 3.3). A dispatch and a runner are recorded by the `name` value of a Live item (`<name> (<id>)`):
+    when both the item and the call carry an id, by the id alone, else by the name. A return the same way, or by an
+    id among the `Closed (pointers)` keys, when it is that lane's first return and nothing was sent to the lane since
+    the baseline; a lane whose last event before the baseline was a return has had its first return, and a notice of
+    it with that return's body (return_body) is the same return, while another body is a new one. A schedule is
+    recorded by a `Live scheduled` name equal to its key. Everything else is recorded by an item
+    `- <kind> <key> …` of `## Work After Handoff`, one item per piece of work; backticks are ignored on both sides.
+    With `labels`, the key of a lane or runner is shown as `<name> (<id>)` (also accepted as an item key). File times
+    are never read. Never raises."""
+    try:
+        if len(transcript_copies(session_id)) > 1:
+            return [], COPIES_REASON
+        transcript = find_transcript(session_id)
+        if transcript is None:
+            return [], "transcript not found"
+        handoff_name = Path(str(handoff_path)).name
+        forms = handoff_forms(handoff_path)
+        writer_cache: dict = {}
+
+        def is_writer(lane: "str | None") -> bool:
+            if not lane:
+                return False
+            if lane not in writer_cache:
+                subs = lane_files(transcript.parent, lane)
+                writer_cache[lane] = bool(subs) and lane_writes(subs, forms)
+            return writer_cache[lane]
+
+        got = read_work_window(transcript, forms)
+        if got["reason"]:
+            return [], got["reason"]
+        if got["note"] and notes is not None:
+            notes.append(got["note"])
+        entries = live_entries(lines)
+        scheduled_keys = {normalize(bare).replace("`", "")[:SCHEDULE_KEY_CHARS] for label, bare, _ in entries
+                          if label == "Live scheduled"} | {lid for label, _, lid in entries if label == "Live scheduled" and lid}
+        closed = {key.strip("` ") for key in closed_keys(lines)}
+        running = dict(got["ids"])  # lane name -> agent id, as of the baseline, then as the window dispatches
+        for name, lid in live_pairs(lines):
+            running.setdefault(name, lid)
+        names_of: dict = {}
+        for name, aid in set(got["pairs"]) | set(live_pairs(lines)):
+            names_of.setdefault(aid, set()).add(name)
+
+        def ident_of(key: str, given: "str | None") -> "str | None":
+            return given or running.get(key) or (key if key in names_of else None)
+
+        def live_match(ident: "str | None", names: "set[str]") -> bool:
+            for _, bare, lid in entries:
+                if lid and ident:
+                    if lid == ident:
+                        return True
+                elif bare in names or (ident is not None and bare == ident):
+                    return True
+            return False
+
+        last: dict = {}
+        for kind, key, eid, body in got["before"]:  # a lane whose last event before the baseline is a return
+            last[ident_of(key, eid) or key] = (kind, body)
+        returned = {lane: body for lane, (kind, body) in last.items() if kind == "return"}
+        seen: set = set()
+        free = [normalize(item).replace("`", "") for item in items_of((section_body(lines, WORK_SECTION) or "").split("\n"))]
+        free = [item for item in free if item.startswith("- ")]
+
+        def take(kind: str, keys: "set[str]") -> bool:
+            for i, item in enumerate(free):
+                for key in keys:
+                    head = f"- {kind} {normalize(key).replace('`', '')}" if key else f"- {kind}"
+                    if item == head or item.startswith(head + " "):
+                        free.pop(i)
+                        return True
+            return False
+
+        def label_of(key: str, names: "set[str]", ident: "str | None") -> str:
+            name = sorted(names - {ident})[0] if names - {ident} else ""
+            return f"{name} ({ident})" if ident and name else key
+
+        missing, sent, writers = [], set(), set()
+        for rec in got["window"]:
+            ts = message_time(rec)
+            for kind, key, extra, aux in work_items(rec, got["results"], handoff_name, got["failed"]):
+                shown = key
+                if kind == "agent":
+                    ident = min(extra) if extra else None
+                    if aux and ident:
+                        running[aux] = ident
+                        names_of.setdefault(ident, set()).add(aux)
+                    if ident and is_writer(ident):
+                        writers.add(ident)
+                        continue
+                    names = {aux} if aux else set()
+                    shown = label_of(key, names, ident)
+                    if live_match(ident, names) or take(kind, {key, shown} | extra):
+                        continue
+                elif kind in ("return", "send"):
+                    ident = ident_of(aux, min(extra) if extra else None)
+                    lane = ident or aux
+                    if lane in writers or is_writer(ident):
+                        continue
+                    names = (names_of.get(ident, set()) if ident else set()) | ({aux} if aux != ident else set())
+                    shown = label_of(key, names, ident)
+                    keys = {key, lane, shown} | names
+                    if kind == "send":
+                        sent.add(lane)
+                        if take(kind, keys):
+                            continue
+                    else:
+                        resent = lane in sent
+                        if lane in returned and not resent and return_body(rec) == returned[lane]:
+                            continue  # the lane's last return before the baseline, noticed again
+                        if lane in seen and not resent:
+                            continue  # another notice of the same round
+                        first = lane not in seen and lane not in returned
+                        seen.add(lane)
+                        sent.discard(lane)
+                        if first and not resent and (live_match(ident, names) or keys & closed):
+                            continue  # the first return of a lane a Live name or a Closed key gives
+                        if take(kind, keys):
+                            continue
+                elif kind == "write":
+                    if take(kind, path_forms(key, got["cwd"])):
+                        continue
+                elif kind == "runner":
+                    ident = min(extra) if extra else None
+                    shown = f"{aux} ({ident})" if ident and aux else key
+                    if live_match(ident, {key}) or {key, aux.replace("`", "")} & scheduled_keys or take(kind, {key, shown}):
+                        continue
+                elif kind == "scheduled":
+                    if key.replace("`", "") in scheduled_keys or take(kind, {key, ""}):
+                        continue
+                elif take(kind, {key} | extra):
+                    continue
+                missing.append((kind, shown if labels else key, ts))
+        return missing, None
+    except Exception as exc:  # a code or record fault: not judged, and the reason names it
+        return [], f"transcript format unknown ({type(exc).__name__})"
+
+
+def work_line(kind: str, key: str) -> str:
+    """`<kind> <key>` with secret-like values masked: the line the checker and the resume show."""
+    return redact(f"{kind} {key}")
 
 
 def split_cells(line: str) -> "list[str]":
@@ -1220,12 +2201,16 @@ def main(argv: "list[str]") -> int:
     decisions = decisions_failures(lines)
     contract_pairs = resume_contract_parts(lines, git, path)
     session, after, after_reason, before, reviews, review_reason = writer_session(), [], None, [], [], None
+    work, work_reason, notes = [], None, []
     if session:  # the writing side: the head names this session, and its messages and review runs are recorded
         contract_pairs.insert(2, ("contract-session", session_failures(lines, session)))
         contract_pairs.insert(3, ("contract-next-step-deps", next_step_dep_failures(lines)))
-        gates = handoff_gates(session, lines)
+        gates = handoff_gates(session, lines, path)
         after, after_reason, before = gates["after"], gates["msg_reason"], gates["before"]
         reviews, review_reason = gates["reviews"], gates["review_reason"] or gates["review_note"]
+        work, work_reason = work_after_handoff(session, path, lines, notes=notes)
+        if work_reason == after_reason:  # the same transcript failed the same way: the messages WARNING says it
+            work_reason = None
         RUN["session"] = session
         RUN["counts"] = {"after_handoff_lines": gates["after_lines"], "before_handoff_lines": gates["before_lines"],
                          "before_unrelated": gates["before_unrelated"], "reviews_found": gates["reviews_found"],
@@ -1234,6 +2219,7 @@ def main(argv: "list[str]") -> int:
     RUN["parts"] = ([(secret_code(kind), [msg]) for kind, msg in secret_pairs]
                     + [(f"item-incomplete:{code_slug(title)}", [head]) for title, head in failures]
                     + [("decisions-table", decisions)] + contract_pairs + [("after-handoff", [t for t, _ in after])]
+                    + [("after-handoff-work", [work_line(kind, key) for kind, key, _ in work])]
                     + [("before-handoff", [t for t, _ in before]), ("reviews", [rid for rid, _ in reviews])])
     if secrets:  # first: the resume excerpt keeps only the first lines of this output
         print(f"[FAIL] {len(secrets)} secret-like value(s):")
@@ -1255,6 +2241,11 @@ def main(argv: "list[str]") -> int:
         print(f'[FAIL] {len(after)} user message(s) after the last /handoff are not in "{AFTER_SECTION}":')
         for line in shown_quotes(after):
             print(f"  - {line}")
+    if work:
+        print(f'[FAIL] {len(work)} work item(s) after the last /handoff are not in "{WORK_SECTION}" '
+              "(copy each line there and write what came of it after →):")
+        for kind, key, _ in work:
+            print(f"  - {work_line(kind, key)} → ")
     if before:
         print(f'[FAIL] {len(before)} user message(s) before the last /handoff are not in "{BEFORE_SECTION}" '
               f"(write - 「…」 → {REFLECTED}: <section> | {UNRELATED}):")
@@ -1265,7 +2256,7 @@ def main(argv: "list[str]") -> int:
               "(fill <verdict> and <adopted/rejected>):")
         for rid, kind in reviews:
             print(f"  - {rid} · {normalize(kind)} · <verdict> · <adopted/rejected>")
-    code = 1 if failures or decisions or contract or secrets or after or before or reviews else 0
+    code = 1 if failures or decisions or contract or secrets or after or work or before or reviews else 0
     if not code:
         print("[PASS] open items carry what/why/how or a design path; Decisions table and resume contract satisfied; "
               "no secret-like values")
@@ -1275,6 +2266,10 @@ def main(argv: "list[str]") -> int:
         print(f"WARNING: handoff file is {-(-size // 1024)} KiB (over {SIZE_LIMIT_KIB} KiB)")
     if after_reason:
         print(f"WARNING: after-handoff messages not checked: {after_reason}")
+    if work_reason:
+        print(f"WARNING: after-handoff work not checked: {work_reason}")
+    for note in notes:
+        print(f"WARNING: after-handoff work: {note}")
     if review_reason:
         print(f"WARNING: reviews not checked: {review_reason}")
     return code
