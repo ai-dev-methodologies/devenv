@@ -40,13 +40,14 @@ itself failed. A live SKIP does not change the exit code.
   `priority`, `work-paths`, `project-hook-scripts`): the files
   and values on this machine as the doctor read them. Evidence names keys, paths and counts, never a
   settings value.
-- `work-paths`: the `## paths` keys as resolved for this project, each with its layer. The engine has two
+- `work-paths`: the `## paths` keys as resolved for this project, each with its layer. The engine has three
   keys with defaults, which either layer overrides; any other key is one a layer wrote:
 
   | Key | Engine default |
   |---|---|
   | `improve_root` | `.improve` |
   | `artifacts_root` | `scratch` |
+  | `records_root` | `.claude/reports` |
 
 - `settings-names`: the `## doctor-settings` section of the user rules file lists one dotted settings path
   per list line, with no file name in front (`- env.API_TOKEN`). Each name is looked up in settings.json and

@@ -925,13 +925,17 @@ flowchart TD
 | 키 | 엔진 기본값 | 가리키는 것 |
 |---|---|---|
 | `improve_root` | `.improve` | 개선 규칙·게이트 도구·계획을 두는 폴더. git 밖에 둔다 |
-| `artifacts_root` | `scratch` | 다시 만들 수 있는 파일: 발주문·판정문·로그·증거 |
+| `artifacts_root` | `scratch` | 다시 만들 수 있는 파일: 로그·증거 |
+| `records_root` | `.claude/reports` | 영역마다 폴더 하나로 두는 보고서·등록부. 기본값은 git이 추적하고, 층이 `.improve`처럼 무시되는 폴더로 바꿀 수 있다 |
 
 - 프로젝트가 스스로 정하는 파일은 프로젝트가 자기 층에 키를 더해 적는다. 예: `ledger: .improve/state/ledger.tsv`, `backlog: docs/backlog.tsv`. 이 이름은 예시일 뿐이고 엔진은 이 이름을 모르며 기본값도 두지 않는다.
 - 키 이름은 영문 소문자로 시작하고 영문 소문자·숫자·`_`로 이루어지며 40자를 넘지 않는다. 다른 이름은 경고하고 건너뛴다. 엔진이 모르는 키는 경고하지 않는다.
 - 값은 프로젝트 toplevel 기준 상대 경로를 그대로 적는다. 값이 다른 키를 가리키지 않는다.
 - 잘못된 값은 아래 층 값을 유지하고 경고한다. 빈 값·`/`나 `~`로 시작하는 값·`..`이 든 값이 잘못된 값이다.
 - `improve_root`와 `artifacts_root`는 `.git`·`.claude`이거나 그 안의 폴더일 수 없다. git 자체 폴더와 Claude Code 폴더에는 작업 파일을 두지 않는다. 기본 모드는 경고하고 `--strict`는 exit 3으로 멈춘다. 프로젝트 자기 키는 이렇게 판정하지 않는다.
+- `records_root`는 `.claude` 안에 둘 수 있다(기본값이 그 안이다). `.git`이거나 그 안이면 안 된다. `.claude` 자체여도 안 된다. `.claude` 바로 아래에서 Claude Code가 읽거나 관리하는 폴더(`agents`·`commands`·`skills`·`rules`·`hooks`·`output-styles`·`agent-memory`·`agent-memory-local`·`worktrees`·`workflows`·`routines`·`plugins`·`checkpoints`·`mailbox`)이거나 그 안이어도 안 된다. `artifacts_root`와 겹치거나 `<improve_root>/state`이거나 그 안이어도 안 된다. 이름은 대소문자를 가리지 않고 비교한다.
+- `records_root`의 문제가 `--strict`를 멈추는 호출은 `--key records_root`가 있는 호출과 `--key`가 없는 호출뿐이다. `--key improve_root` 호출은 멈추지 않으므로 Agent 게이트가 계속 돈다.
+- 사용자 층에 `records_root`를 적으면 그 층을 읽는 모든 프로젝트의 기록 자리가 옮겨 간다.
 - 프로젝트 층에 엔진 기본값과 같은 값을 적으면 아무것도 적지 않았을 때와 같은 경로가 나온다.
 - 옛 이름 `handoff-rules.local.md` 파일의 `## paths`는 적용되지 않는다.
 
@@ -943,11 +947,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 | 인자 | 하는 일 |
 |---|---|
-| (없음) | `toplevel: <경로>`를 출력한다. git 밖이면 뒤에 ` (not a git repository)`를 붙인다. 이어서 엔진 키 2개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다 |
+| (없음) | `toplevel: <경로>`를 출력한다. git 밖이면 뒤에 ` (not a git repository)`를 붙인다. 이어서 엔진 키 3개와 층이 적은 키마다 `<key>: <절대 경로> (<층>)`를 출력한다 |
 | `--key <key>` | 그 키의 절대 경로만 출력한다 |
 | `--relative` | 위 두 형식에서 절대 경로 대신 루트 상대 값을 출력한다 |
 | `--json` | 한 번에 전부 출력한다: `toplevel`·`git`·`main_worktree`·`linked_worktree`·`keys`(각각 `value`·`path`·`layer`)·`warnings`. `--key`·`--relative`와 함께 쓰지 않는다 |
-| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침, 둘 가운데 하나가 `.git`·`.claude`이거나 그 안인 경우다. `--key`가 있으면 그 키만 판정하되, 파일 단위 문제와 겹침은 언제나 센다. git 밖은 허용하고 표시만 한다 |
+| `--strict` | 묻는 범위의 문제를 멈춤(exit 3)으로 바꾼다. 대상은 잘못된 값, 틀리거나 중복된 키 이름, `key: value`가 아닌 줄, 읽을 수 없는 층 파일, 옛 이름 파일의 `## paths`, `improve_root`와 `artifacts_root`의 겹침, 둘 가운데 하나가 `.git`·`.claude`이거나 그 안인 경우다. 허용되지 않는 `records_root`도 문제다(위 참고). `--key`가 있으면 그 키만 판정하되, 파일 단위 문제는 언제나 세고 `improve_root`와 `artifacts_root`의 겹침도 언제나 센다. git 밖은 허용하고 표시만 한다 |
 | `--require <keys>` | 나열한 키를 사용자 층이나 프로젝트 층이 정해야 한다. 엔진 기본값이나 값 없음이면 exit 3이다 |
 | `--main-worktree` | 연결된 worktree에서 불러도 기준 폴더와 프로젝트 규칙 파일을 모두 main worktree의 것으로 쓴다. git 밖에서 `--strict`와 함께면 exit 3이다 |
 | `--home <dir>` | 사용자 층의 홈 폴더를 바꾼다. `HOME`을 바꿀 수 없는 호출자용이고, 시험은 `HOME`을 바꾼다. 환경 변수로는 층을 바꿀 수 없다 |
@@ -979,6 +983,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
    "path": "/work/project-x/repo/scratch",
    "layer": "engine"
   },
+  "records_root": {
+   "value": ".claude/reports",
+   "path": "/work/project-x/repo/.claude/reports",
+   "layer": "engine"
+  },
   "ledger": {
    "value": ".improve/state/ledger.tsv",
    "path": "/work/project-x/repo/.improve/state/ledger.tsv",
@@ -992,7 +1001,7 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 doctor 줄 두 개가 결과를 검사한다.
 
-- `work-paths`는 잘못된 키 이름과 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다.
+- `work-paths`는 잘못된 키 이름과 값을 경고한다. `improve_root` 폴더가 있는데 git이 무시하지 않을 때도 경고한다. 기본값 `records_root` 폴더가 있는데 git이 무시할 때도 경고한다. 층이 적은 `records_root`는 판정하지 않는다.
 - `project-hook-scripts`는 프로젝트 `.claude/settings.json`·`.claude/settings.local.json` 훅 명령의 스크립트 경로가 없으면 경고한다. 폴더를 옮긴 훅은 메시지 없이 멈추고, 이 줄이 그것을 드러낸다.
 
 ### 고정 진입 스크립트

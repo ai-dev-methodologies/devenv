@@ -406,6 +406,37 @@ class WorkPathsTests(DoctorCase):
         self.assertEqual("WARN", r.status)
         self.assertIn("paths improve_root", r.evidence)
 
+    def test_ignored_default_records_root_warns(self):
+        self.git_init(self.proj)
+        self.write(self.proj / ".gitignore", ".claude/\n")
+        (self.proj / ".claude" / "reports" / "engine").mkdir(parents=True)
+        r = self.static()["work-paths"]
+        self.assertEqual("WARN", r.status, r.evidence)
+        self.assertIn(".claude/reports is ignored by git", r.evidence)
+
+    def test_ignored_default_records_root_that_does_not_exist_passes(self):
+        self.git_init(self.proj)
+        self.write(self.proj / ".gitignore", ".claude/\n")
+        r = self.static()["work-paths"]
+        self.assertEqual("PASS", r.status, r.evidence)
+
+    def test_records_root_from_a_layer_is_not_judged(self):
+        self.git_init(self.proj)
+        self.write(self.proj / ".claude" / "devenv.local.md", "## paths\nrecords_root: .improve\n")
+        self.write(self.proj / ".gitignore", ".improve/\n")
+        (self.proj / ".improve" / "engine").mkdir(parents=True)
+        r = self.static()["work-paths"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("records_root .improve (project)", r.evidence)
+
+    def test_tracked_default_records_root_passes(self):
+        self.git_init(self.proj)
+        registry = self.write(self.proj / ".claude" / "reports" / "engine" / "_registry.md", "# registry\n")
+        subprocess.run(["git", "-C", str(self.proj), "add", "--", str(registry)], check=True, capture_output=True)
+        r = self.static()["work-paths"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        self.assertIn("records_root .claude/reports (engine)", r.evidence)
+
 
 class LegacyFileSectionTests(DoctorCase):
     def test_new_sections_in_the_older_user_file_warn(self):

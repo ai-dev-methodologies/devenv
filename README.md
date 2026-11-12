@@ -809,12 +809,16 @@ A `## paths` section names where a project keeps the files of its improvement wo
 | Key | Engine default | What it names |
 |---|---|---|
 | `improve_root` | `.improve` | The folder for improvement rules, gate tools and plans. Keep it out of git |
-| `artifacts_root` | `scratch` | Files that can be made again: orders, verdicts, logs, and evidence |
+| `artifacts_root` | `scratch` | Files that can be made again: logs and evidence |
+| `records_root` | `.claude/reports` | Reports and registries, one folder per area. Git tracks the default; a layer may point it at an ignored folder such as `.improve` |
 
 - A project adds its own keys in its layer, for files only it decides on. For example, `ledger: .improve/state/ledger.tsv` and `backlog: docs/backlog.tsv`. These names are an example only: the engine does not know them and gives them no default.
 - A key name is lower-case letters, digits and `_`, starting with a letter, at most 40 characters. Another name is skipped with a warning. A key the engine does not know is not warned about.
 - Each value is a path relative to the project toplevel, written in full: a value never refers to another key. A value that is empty, starts with `/` or `~`, or has a `..` part keeps the value from the layer below, with a warning.
 - `improve_root` and `artifacts_root` may not be `.git` or `.claude` or a folder inside them: git's own folder and the Claude Code folder hold no work files. The default mode warns; `--strict` stops with exit 3. A project's own keys are not judged this way.
+- `records_root` may sit inside `.claude` (its default does). It may not be `.git` or inside it, `.claude` itself, or a folder Claude Code reads or manages directly under `.claude` (`agents`, `commands`, `skills`, `rules`, `hooks`, `output-styles`, `agent-memory`, `agent-memory-local`, `worktrees`, `workflows`, `routines`, `plugins`, `checkpoints`, `mailbox`) or inside one. It may not overlap `artifacts_root` or be `<improve_root>/state` or inside it. Names are compared without regard to letter case.
+- A `records_root` problem stops `--strict` only for a call with `--key records_root` or no `--key`. A call with `--key improve_root` is not stopped, so the Agent gate keeps working.
+- A `records_root` written in the user layer moves the records of every project that reads that layer.
 - Writing the engine default values in the project layer resolves to the same paths as writing nothing.
 - A file with the older name `handoff-rules.local.md` does not apply `## paths`.
 
@@ -826,11 +830,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 | Argument | What it does |
 |---|---|
-| (none) | Prints `toplevel: <path>` (with ` (not a git repository)` outside git), then `<key>: <absolute path> (<layer>)` for the two engine keys and every key a layer wrote |
+| (none) | Prints `toplevel: <path>` (with ` (not a git repository)` outside git), then `<key>: <absolute path> (<layer>)` for the three engine keys and every key a layer wrote |
 | `--key <key>` | Prints that key's absolute path only |
 | `--relative` | Prints the root-relative values instead of absolute paths, in either form above |
 | `--json` | Prints everything in one call: `toplevel`, `git`, `main_worktree`, `linked_worktree`, `keys` (each `value`, `path`, `layer`) and `warnings`. Not with `--key` or `--relative` |
-| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, `improve_root` and `artifacts_root` overlapping, and either of them being `.git` or `.claude` or inside one. With `--key`, only that key is judged, but the file-level problems and the overlap always count. Outside git is allowed and shown |
+| `--strict` | Turns every problem in the asked range into a stop (exit 3): a bad value, a bad or repeated key name, a line that is not `key: value`, an unreadable layer file, `## paths` in the older file name, `improve_root` and `artifacts_root` overlapping, and either of them being `.git` or `.claude` or inside one. A `records_root` that is not allowed (see above) is a problem too. With `--key`, only that key is judged, but the file-level problems and the overlap of `improve_root` and `artifacts_root` always counts. Outside git is allowed and shown |
 | `--require <keys>` | Each listed key must be set by the user layer or the project layer; an engine default or no value stops with exit 3 |
 | `--main-worktree` | Uses the main worktree for both the base folder and the project rules file, also from a linked worktree. With `--strict` outside git, exit 3 |
 | `--home <dir>` | Replaces the home folder of the user layer, for a caller that cannot change `HOME`. Tests change `HOME`. No environment variable changes the layers |
@@ -862,6 +866,11 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
    "path": "/work/project-x/repo/scratch",
    "layer": "engine"
   },
+  "records_root": {
+   "value": ".claude/reports",
+   "path": "/work/project-x/repo/.claude/reports",
+   "layer": "engine"
+  },
   "ledger": {
    "value": ".improve/state/ledger.tsv",
    "path": "/work/project-x/repo/.improve/state/ledger.tsv",
@@ -875,7 +884,7 @@ rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--req
 
 Two doctor lines check the result:
 
-- `work-paths` warns about a bad key name or value, and about an `improve_root` folder that exists while git does not ignore it.
+- `work-paths` warns about a bad key name or value, about an `improve_root` folder that exists while git does not ignore it, and about a default `records_root` folder that exists while git ignores it. A `records_root` a layer wrote is not judged.
 - `project-hook-scripts` warns when a script path in a hook command of the project's `.claude/settings.json` or `.claude/settings.local.json` does not exist. A hook whose folder moved stops without a message, and this line shows it.
 
 ### Fixed Entry Script

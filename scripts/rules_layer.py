@@ -17,8 +17,8 @@ value keeps the value from the layer below it (the engine default when no layer 
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
 
-`## paths` holds `key: relative path` lines. The engine sets the structure and two defaults (PATH_DEFAULTS:
-improve_root, artifacts_root); any other key is the project's own (a ledger, a backlog, ...) and the engine
+`## paths` holds `key: relative path` lines. The engine sets the structure and three defaults (PATH_DEFAULTS:
+improve_root, artifacts_root, records_root); any other key is the project's own (a ledger, a backlog, ...) and the engine
 neither names nor defaults it. A key name is PATH_KEY ([a-z][a-z0-9_]*, at most 40 characters); a later layer
 wins; a value that is not a relative path inside the project (empty, a leading / or ~, or a .. part) keeps the
 value from the layer below it and warns. A value never refers to another key.
@@ -57,7 +57,8 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
     linked_worktree, keys {value, path, layer} and warnings in one call. --strict stops (exit 3, one stderr
     line, no stdout) on a problem in the asked range: a bad value, key name or repeated key, a line that is not
     `key: value`, an unreadable layer file, `## paths` in the older file name, overlapping improve_root and
-    artifacts_root (the last four always count). --require: each listed key must be set by a layer (exit 3).
+    artifacts_root (the last four always count); a records_root problem stops only a call for records_root or
+    one without --key. --require: each listed key must be set by a layer (exit 3).
     --main-worktree: the main worktree is both the base folder and the project file. --home <dir> replaces the
     user layer's home; no environment variable changes it. Exit: 0 done, 1 --key not set, 2 usage, 3 config.
   rules_layer.py priority <dir> [--home <dir>]
@@ -119,8 +120,12 @@ LANE_TEXT_CHARS = 120
 LANE_FOOTER_WORDS = 10  # the stop matches a footer loosely; more words would let one line take seconds to judge
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
-PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch"}
-RESERVED_ROOTS = (".git", ".claude")  # the two engine roots may not be these folders or inside them
+PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch", "records_root": ".claude/reports"}
+RESERVED_ROOTS = (".git", ".claude")  # improve_root and artifacts_root may not be these folders or inside them
+# records_root may sit inside .claude (its default does) but not in a folder Claude Code reads or manages there.
+CLAUDE_TOOL_FOLDERS = ("agents", "commands", "skills", "rules", "hooks", "output-styles", "agent-memory",
+                       "agent-memory-local", "worktrees", "workflows", "routines", "plugins", "checkpoints",
+                       "mailbox")
 PATH_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
 EXIT_FAIL, EXIT_USAGE, EXIT_CONFIG = 1, 2, 3
@@ -157,6 +162,7 @@ Override points (copy a heading out of the block to use it):
 ## paths
 improve_root: .improve
 artifacts_root: scratch
+records_root: .claude/reports
 ## lean-limits
 read_bytes: 32768
 read_lines: 400
@@ -736,6 +742,26 @@ def roots_overlap(a: str, b: str) -> bool:
     return pa == pb or pa in pb.parents or pb in pa.parents
 
 
+def records_root_problem(value: str, improve: str, artifacts: str) -> str | None:
+    """Why `records_root` may not be `value`, or None. Compared with casefold: the file system of a PC may not tell
+    `.Claude/agents` from `.claude/agents`. `.git` and the Claude Code folders hold no records, artifacts_root is
+    for regenerable files, and improve_root/state holds the review ledger; the rest of improve_root is allowed."""
+    low = value.casefold()
+    parts = PurePosixPath(low).parts
+    if parts and parts[0] == ".git":
+        return f"records_root ({value}) is inside .git"
+    if parts == (".claude",):
+        return f"records_root ({value}) is the .claude folder itself"
+    if len(parts) >= 2 and parts[0] == ".claude" and parts[1] in CLAUDE_TOOL_FOLDERS:
+        return f"records_root ({value}) is a folder Claude Code reads or manages inside .claude"
+    if roots_overlap(low, artifacts.casefold()):
+        return f"records_root ({value}) and artifacts_root ({artifacts}) overlap"
+    state = PurePosixPath(improve.casefold()) / "state"
+    if state == PurePosixPath(low) or state in PurePosixPath(low).parents:
+        return f"records_root ({value}) is {improve}/state or inside it"
+    return None
+
+
 def describe_paths(folder: Path, home: Path | None = None, main_worktree: bool = False) -> dict:
     """Everything `paths` knows for the project holding `folder`: {"toplevel", "git", "main_worktree",
     "linked_worktree", "values": {key: (relative value, layer)}, "warnings", "issues"}. With `main_worktree`,
@@ -777,6 +803,10 @@ def describe_paths(folder: Path, home: Path | None = None, main_worktree: bool =
         reason = f"improve_root ({improve}) and artifacts_root ({artifacts}) overlap"
         warns.append(f"WARNING: paths: {reason}")
         issues.append(("resolved", None, None, reason))
+    reason = records_root_problem(values["records_root"][0], improve, artifacts)
+    if reason:  # always named records_root: an unnamed issue would stop `--key improve_root` (the Agent gate)
+        warns.append(f"WARNING: paths: {reason}")
+        issues.append((values["records_root"][1], None, "records_root", reason))
     return {"toplevel": base, "git": git_ok, "main_worktree": main_top,
             "linked_worktree": bool(git_ok and main_tree is not None), "values": values, "warnings": warns,
             "issues": issues}
