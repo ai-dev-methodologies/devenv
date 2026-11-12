@@ -1529,6 +1529,129 @@ class ChainLinesTests(StateTestCase):
 
 
 # --- 14.4: head line and commits since the handoff ------------------------------------------------
+# --- handoff history append: one command instead of an improvised script ---------------------
+class AppendHistoryTests(StateTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init_repo({"a.txt": "a\n"})
+        self.history = self.history_path()
+
+    def history_path(self):
+        return Path(self.lines_with(self.run_state().stdout, "history file:")[0][len("history file:"):].rsplit(" (", 1)[0].strip())
+
+    def append(self, text, cwd=None):
+        return subprocess.run(
+            [sys.executable, str(self.script), str(cwd or self.repo), "--append-history"],
+            input=text.encode("utf-8"), capture_output=True,
+            env=self.env(), cwd=str(self.tmp),
+        )
+
+    @staticmethod
+    def out(proc):
+        return proc.stdout.decode("utf-8"), proc.stderr.decode("utf-8")
+
+    def test_appends_to_the_history_file_of_default_mode_and_creates_it(self):
+        self.assertFalse(self.history.parent.exists())
+        proc = self.append("2026-11-12 · k1 · done one · /x\n2026-11-12 · k2 · done two · ok\n")
+        stdout, stderr = self.out(proc)
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertEqual(stdout.splitlines()[-1], f"history: appended 2 · skipped 0 · {self.history}")
+        self.assertEqual(self.history.read_bytes().decode("utf-8"),
+                         "2026-11-12 · k1 · done one · /x\n2026-11-12 · k2 · done two · ok\n")
+
+    def test_existing_key_is_skipped_and_old_lines_stay_byte_for_byte(self):
+        self.history.parent.mkdir(parents=True)
+        old = "2026-11-01 · k1 · old · /y\n".encode("utf-8")
+        self.history.write_bytes(old)
+        proc = self.append("2026-11-12 · k1 · again · /x\n2026-11-12 · k3 · new · /z\n")
+        self.assertEqual(self.out(proc)[0].splitlines()[-1], f"history: appended 1 · skipped 1 · {self.history}")
+        self.assertEqual(self.history.read_bytes(), old + "2026-11-12 · k3 · new · /z\n".encode("utf-8"))
+
+    def test_duplicate_key_inside_one_input_is_written_once(self):
+        proc = self.append("2026-11-12 · k1 · a · /x\n2026-11-12 · k1 · b · /y\n")
+        self.assertEqual(self.out(proc)[0].splitlines()[-1], f"history: appended 1 · skipped 1 · {self.history}")
+        self.assertEqual(self.history.read_text(encoding="utf-8"), "2026-11-12 · k1 · a · /x\n")
+
+    def test_missing_final_newline_gets_one_before_the_new_lines(self):
+        self.history.parent.mkdir(parents=True)
+        self.history.write_bytes("2026-11-01 · k0 · old · /y".encode("utf-8"))
+        proc = self.append("2026-11-12 · k1 · new · /z\n")
+        self.assertEqual(proc.returncode, 0, self.out(proc)[1])
+        self.assertEqual(self.history.read_text(encoding="utf-8"),
+                         "2026-11-01 · k0 · old · /y\n2026-11-12 · k1 · new · /z\n")
+
+    def test_input_without_final_newline_still_ends_the_line(self):
+        self.append("2026-11-12 · k1 · new · /z")
+        self.assertEqual(self.history.read_text(encoding="utf-8"), "2026-11-12 · k1 · new · /z\n")
+
+    def test_one_bad_line_writes_nothing_and_exits_2_with_its_line_number(self):
+        bad_lines = {
+            "three fields": "2026-11-12 · k2 · only three",
+            "five fields": "2026-11-12 · k2 · a · b · c",
+            "bad date": "12/11/2026 · k2 · a · b",
+            "empty key": "2026-11-12 ·  · a · b",
+        }
+        for name, bad in bad_lines.items():
+            with self.subTest(name):
+                proc = self.append(f"2026-11-12 · k1 · ok · /x\n{bad}\n")
+                stdout, stderr = self.out(proc)
+                self.assertEqual(proc.returncode, 2, stderr)
+                self.assertRegex(stderr, r"line 2\b")
+                self.assertFalse(self.history.exists(), "all or nothing")
+                self.assertNotIn("history: appended", stdout)
+
+    def test_five_field_line_names_the_comma_workaround(self):
+        proc = self.append("2026-11-12 · k1 · C1 · C2 done · /x\n")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("use ',' inside a field", self.out(proc)[1])
+
+    def test_key_match_is_exact_not_a_substring_of_the_old_file(self):
+        self.history.parent.mkdir(parents=True)
+        self.history.write_text("2026-11-01 · ab · mentions k9 here · /y\n", encoding="utf-8")
+        proc = self.append("2026-11-12 · a · x · /1\n2026-11-12 · k9 · y · /2\n")
+        self.assertEqual(self.out(proc)[0].splitlines()[-1], f"history: appended 2 · skipped 0 · {self.history}")
+
+    def test_impossible_calendar_date_is_refused(self):
+        proc = self.append("2026-13-45 · k1 · a · b\n")
+        self.assertEqual(proc.returncode, 2)
+        self.assertRegex(self.out(proc)[1], r"line 1\b")
+        self.assertFalse(self.history.exists())
+
+    def test_unwritable_history_folder_exits_2_with_one_line_and_no_traceback(self):
+        folder = self.history.parent
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        folder.write_text("a file where the folder should be\n", encoding="utf-8")
+        proc = self.append("2026-11-12 · k1 · a · b\n")
+        stderr = self.out(proc)[1]
+        self.assertEqual(proc.returncode, 2, stderr)
+        self.assertEqual(len(stderr.strip().splitlines()), 1, stderr)
+        self.assertNotIn("Traceback", stderr)
+
+    def test_extra_argument_is_refused_with_usage(self):
+        proc = subprocess.run(
+            [sys.executable, str(self.script), str(self.repo), "--append-history", "stray"],
+            input=b"2026-11-12 \xc2\xb7 k1 \xc2\xb7 a \xc2\xb7 b\n", capture_output=True, env=self.env(), cwd=str(self.tmp),
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--append-history", self.out(proc)[0] + self.out(proc)[1])
+        self.assertFalse(self.history.exists())
+
+    def test_empty_input_creates_no_file(self):
+        for text in ("", "\n\n"):
+            with self.subTest(text=text):
+                proc = self.append(text)
+                self.assertEqual(proc.returncode, 0, self.out(proc)[1])
+                self.assertEqual(self.out(proc)[0].splitlines()[-1], f"history: appended 0 · skipped 0 · {self.history}")
+                self.assertFalse(self.history.exists())
+
+    def test_linked_worktree_uses_the_main_worktrees_history_file(self):
+        wt = self.tmp / "proj-wt"
+        self.git("worktree", "add", "-q", str(wt), "-b", "side")
+        proc = self.append("2026-11-12 · k1 · a · b\n", cwd=wt)
+        self.assertEqual(proc.returncode, 0, self.out(proc)[1])
+        self.assertTrue(self.history.is_file())
+
+
 class HeadAndSinceTests(StateTestCase):
     SINCE = "since handoff:"
 
