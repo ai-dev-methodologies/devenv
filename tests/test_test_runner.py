@@ -1,0 +1,453 @@
+"""Tests for scripts/test_runner.py (runs every tests/test_*.py of a root as its own process and checks the count).
+
+Every test builds a temporary root with a `tests/` folder of small generated test files and runs the script as a
+process against it, so nothing here depends on the real test suite. A generated file that must run at the same time
+as another (or must not) waits on marker files in a shared folder instead of timing.
+"""
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "test_runner.py"
+SUMMARY = re.compile(r"^files (\d+)/(\d+) rc0 (\d+) ran (\d+) failed (\d+) timeout (\d+) skipped (\d+) log (.+)$")
+LINE = re.compile(r"^(\S+) rc=(-?\d+) ran=(\d+) (ok|failed|timeout|skipped) secs=\d+\.\d$")
+
+PASSING = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
+FAILING = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): self.fail('boom')\n"
+NO_TESTS = "import unittest\nclass Helper(unittest.TestCase):\n    pass\n"
+
+
+class RunnerCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.repo = self.tmp / "repo"
+        (self.repo / "tests").mkdir(parents=True)
+        self.marks = self.tmp / "marks"
+        self.marks.mkdir()
+        self.log = self.tmp / "run.log"
+
+    def add(self, name, body=PASSING):
+        (self.repo / "tests" / name).write_text(body, encoding="utf-8")
+
+    def run_runner(self, *args, timeout=60):
+        return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.repo), "--log", str(self.log), *args],
+                              capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+
+    def assert_gone(self, pid, what):
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        self.fail(f"{what} is still running")
+
+    def log_lines(self):
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+    def summary(self, proc):
+        lines = proc.stdout.splitlines()
+        self.assertEqual(1, len(lines), proc.stdout)
+        found = SUMMARY.match(lines[0])
+        self.assertIsNotNone(found, lines[0])
+        return found
+
+    def rendezvous(self, name, others, seconds=20):
+        """Body of a test file that passes only when every file in `others` has started while it still runs."""
+        return textwrap.dedent(f"""
+            import time, unittest
+            from pathlib import Path
+            MARKS = Path({str(self.marks)!r})
+            class T(unittest.TestCase):
+                def test_meets_the_others(self):
+                    (MARKS / {name!r}).write_text("up")
+                    end = time.time() + {seconds}
+                    while time.time() < end:
+                        if all((MARKS / o).exists() for o in {others!r}):
+                            return
+                        time.sleep(0.05)
+                    self.fail("the other files never ran at the same time")
+        """)
+
+    def spans(self, name):
+        """Body of a test file that records when it ran, to prove that two files did not overlap."""
+        return textwrap.dedent(f"""
+            import time, unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_span(self):
+                    start = time.time()
+                    time.sleep(0.6)
+                    Path({str(self.marks)!r}, {name!r}).write_text(f"{{start}} {{time.time()}}")
+        """)
+
+
+class CountAndStatusTests(RunnerCase):
+    def test_all_passing_files_give_one_log_line_each_and_the_summary(self):
+        self.add("test_a.py")
+        self.add("test_b.py")
+        self.add("helper.py")  # not named test_*.py: not a test file
+        proc = self.run_runner("--serial")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        found = self.summary(proc)
+        self.assertEqual(("2", "2", "2", "4", "0", "0", "0"), found.groups()[:7])
+        self.assertEqual(str(self.log), found.group(8))
+        lines = self.log_lines()
+        self.assertEqual(2, len(lines))
+        for line in lines:
+            self.assertRegex(line, LINE)
+        self.assertEqual(["test_a.py", "test_b.py"], sorted(line.split()[0] for line in lines))
+        self.assertIn("rc=0 ran=2 ok", lines[0])
+
+    def test_each_file_keeps_its_full_output_beside_the_log(self):
+        self.add("test_a.py")
+        self.add("test_f.py", FAILING)
+        proc = self.run_runner()
+        self.assertEqual(1, proc.returncode)
+        out = Path(str(self.log) + ".d")
+        self.assertTrue((out / "test_a.py.txt").is_file())
+        failed = (out / "test_f.py.txt").read_text(encoding="utf-8")
+        self.assertIn("boom", failed)
+        self.assertIn("FAILED", failed)
+
+    def test_a_failing_file_is_counted_and_makes_the_exit_nonzero(self):
+        self.add("test_a.py")
+        self.add("test_f.py", FAILING)
+        proc = self.run_runner()
+        self.assertEqual(1, proc.returncode)
+        found = self.summary(proc)
+        self.assertEqual(("2", "2", "1", "3", "1", "0"), found.groups()[:6])
+        by_name = {line.split()[0]: line for line in self.log_lines()}
+        self.assertRegex(by_name["test_f.py"], r"rc=1 ran=1 failed ")
+        self.assertRegex(by_name["test_a.py"], r"rc=0 ran=2 ok ")
+
+    def test_a_file_that_runs_no_test_is_not_a_pass(self):
+        self.add("test_none.py", NO_TESTS)
+        proc = self.run_runner()
+        self.assertNotEqual(0, proc.returncode)
+        self.assertRegex(self.log_lines()[0], r"ran=0 failed ")
+        self.assertEqual("1", self.summary(proc).group(5))
+
+    def test_a_file_that_cannot_be_imported_is_a_failure(self):
+        self.add("test_broken.py", "import no_such_module_anywhere\n")
+        proc = self.run_runner()
+        self.assertEqual(1, proc.returncode)
+        self.assertRegex(self.log_lines()[0], r"test_broken.py rc=1 ran=1 failed ")
+
+    def test_a_file_that_exits_zero_without_a_ran_line_is_a_failure(self):
+        self.add("test_quiet.py", "import os\nos._exit(0)\n")
+        proc = self.run_runner()
+        self.assertEqual(1, proc.returncode)
+        self.assertRegex(self.log_lines()[0], r"test_quiet.py rc=0 ran=0 failed ")
+
+    def test_a_file_that_runs_longer_than_the_limit_is_a_timeout_and_its_children_die(self):
+        pidfile = self.marks / "child.pid"
+        body = textwrap.dedent(f"""
+            import subprocess, sys, time, unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_hangs(self):
+                    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+                    Path({str(pidfile)!r}).write_text(str(child.pid))
+                    time.sleep(120)
+        """)
+        self.add("test_hang.py", body)
+        self.add("test_a.py")
+        started = time.time()
+        proc = self.run_runner("--timeout", "3")
+        self.assertLess(time.time() - started, 40)
+        self.assertEqual(1, proc.returncode)
+        self.assertEqual(("2", "2", "1", "2", "0", "1"), self.summary(proc).groups()[:6])
+        by_name = {line.split()[0]: line for line in self.log_lines()}
+        self.assertRegex(by_name["test_hang.py"], r"ran=0 timeout secs=3\.\d$")
+        self.assert_gone(int(pidfile.read_text()), "the grandchild of a timed-out file")
+
+    def test_a_file_added_while_the_run_is_going_is_a_count_mismatch(self):
+        late = self.repo / "tests" / "test_late.py"
+        self.add("test_adds_one.py", textwrap.dedent(f"""
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_adds(self):
+                    Path({str(late)!r}).write_text({PASSING!r})
+        """))
+        proc = self.run_runner("--serial")
+        self.assertNotEqual(0, proc.returncode)
+        self.assertEqual(("1", "2"), self.summary(proc).groups()[:2])
+        self.assertIn("rc0 1", proc.stdout)
+
+    def test_a_log_line_missing_from_the_log_file_is_a_count_mismatch(self):
+        # The runner counts the lines it reads back from the log, not the files it believes it ran.
+        self.add("test_a.py")
+        self.add("test_b.py", textwrap.dedent(f"""
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_cuts_the_log(self):
+                    log = Path({str(self.log)!r})
+                    log.write_text("")
+        """))
+        proc = self.run_runner("--serial")
+        self.assertNotEqual(0, proc.returncode)
+        found = self.summary(proc)
+        self.assertNotEqual(found.group(1), found.group(2))
+
+    def test_a_file_swapped_for_another_while_the_run_is_going_is_a_mismatch_with_equal_counts(self):
+        # test_z_swap.py runs last: it deletes test_a.py (already run) and adds test_late.py, so the counts stay
+        # 2 and 2 while the names differ.
+        self.add("test_a.py")
+        self.add("test_z_swap.py", textwrap.dedent(f"""
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_swaps(self):
+                    tests = Path({str(self.repo / "tests")!r})
+                    (tests / "test_a.py").unlink()
+                    (tests / "test_late.py").write_text({PASSING!r})
+        """))
+        proc = self.run_runner("--serial")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(("2", "2"), self.summary(proc).groups()[:2])
+        self.assertIn("test_a.py", proc.stderr)
+        self.assertIn("test_late.py", proc.stderr)
+
+    def test_a_file_whose_every_test_is_skipped_is_counted_apart_and_is_not_a_failure(self):
+        skipping = ("import unittest\nclass T(unittest.TestCase):\n"
+                    "    @unittest.skip('no tool')\n    def test_a(self): pass\n"
+                    "    @unittest.skip('no tool')\n    def test_b(self): pass\n")
+        partly = ("import unittest\nclass T(unittest.TestCase):\n"
+                  "    @unittest.skip('no tool')\n    def test_a(self): pass\n    def test_b(self): pass\n")
+        self.add("test_all_skipped.py", skipping)
+        self.add("test_partly.py", partly)
+        self.add("test_plain.py")
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        found = self.summary(proc)
+        self.assertEqual(("3", "3", "3", "6", "0", "0", "1"), found.groups()[:7])
+        by_name = {line.split()[0]: line for line in self.log_lines()}
+        self.assertRegex(by_name["test_all_skipped.py"], r"rc=0 ran=2 skipped ")
+        self.assertRegex(by_name["test_partly.py"], r"rc=0 ran=2 ok ")
+        self.assertRegex(by_name["test_plain.py"], r"rc=0 ran=2 ok ")
+
+    def test_test_files_in_sub_folders_of_tests_are_warned_about_once_and_not_run(self):
+        self.add("test_a.py")
+        sub = self.repo / "tests" / "pkg"
+        sub.mkdir()
+        (sub / "test_inner.py").write_text(FAILING, encoding="utf-8")
+        (sub / "test_inner2.py").write_text(FAILING, encoding="utf-8")
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual("1", self.summary(proc).group(2))
+        self.assertEqual(1, proc.stderr.count("sub-folder"), proc.stderr)
+        self.assertIn("pkg/test_inner.py", proc.stderr)
+        self.assertIn("pkg/test_inner2.py", proc.stderr)
+
+    def test_no_sub_folder_warning_without_such_files(self):
+        self.add("test_a.py")
+        (self.repo / "tests" / "fixtures").mkdir()
+        (self.repo / "tests" / "fixtures" / "data.json").write_text("{}", encoding="utf-8")
+        proc = self.run_runner()
+        self.assertEqual("", proc.stderr)
+
+    def test_the_same_log_path_twice_does_not_mix_the_runs(self):
+        self.add("test_a.py")
+        self.add("test_b.py")
+        first = self.run_runner()
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        stale = Path(str(self.log) + ".d") / "test_gone.py.txt"
+        stale.write_text("from an earlier run", encoding="utf-8")
+        second = self.run_runner()
+        self.assertEqual(0, second.returncode, second.stdout + second.stderr)
+        self.assertEqual(("2", "2", "2", "4", "0", "0", "0"), self.summary(second).groups()[:7])
+        self.assertEqual(2, len(self.log_lines()))
+        self.assertFalse(stale.exists())
+        self.assertEqual(["test_a.py.txt", "test_b.py.txt"], sorted(p.name for p in Path(str(self.log) + ".d").iterdir()))
+
+    def test_a_grandchild_left_running_by_a_file_that_ended_normally_is_killed(self):
+        pidfile = self.marks / "left.pid"
+        self.add("test_leaves.py", textwrap.dedent(f"""
+            import subprocess, sys, unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_leaves_a_process(self):
+                    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+                    Path({str(pidfile)!r}).write_text(str(child.pid))
+        """))
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assert_gone(int(pidfile.read_text()), "the grandchild of a file that ended normally")
+
+    def test_a_grandchild_that_ignores_sigterm_is_killed_after_a_short_wait(self):
+        pidfile, ready = self.marks / "stubborn.pid", self.marks / "stubborn.ready"
+        self.add("test_stubborn.py", textwrap.dedent(f"""
+            import subprocess, sys, time, unittest
+            from pathlib import Path
+            CODE = ("import signal, time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "Path({str(ready)!r}).write_text('up'); time.sleep(120)")
+            class T(unittest.TestCase):
+                def test_leaves_a_stubborn_process(self):
+                    child = subprocess.Popen([sys.executable, "-c", CODE])
+                    Path({str(pidfile)!r}).write_text(str(child.pid))
+                    end = time.time() + 20
+                    while not Path({str(ready)!r}).exists() and time.time() < end:
+                        time.sleep(0.05)
+                    self.assertTrue(Path({str(ready)!r}).exists())
+        """))
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assert_gone(int(pidfile.read_text()), "the SIGTERM-ignoring grandchild")
+
+
+class UsageTests(RunnerCase):
+    def test_no_test_files_is_exit_2(self):
+        proc = self.run_runner()
+        self.assertEqual(2, proc.returncode)
+        self.assertEqual("", proc.stdout)
+        self.assertIn("no tests/test_*.py", proc.stderr)
+
+    def test_a_root_that_is_not_a_folder_is_exit_2(self):
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.tmp / "missing")],
+                              capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("not a folder", proc.stderr)
+
+    def test_bad_jobs_and_timeout_values_are_usage_errors(self):
+        self.add("test_a.py")
+        for args in (("--jobs", "0"), ("--jobs", "x"), ("--timeout", "0"), ("--timeout", "-1"),
+                     ("--serial", "--jobs", "2")):
+            with self.subTest(args=args):
+                proc = self.run_runner(*args)
+                self.assertEqual(2, proc.returncode, proc.stderr)
+                self.assertEqual("", proc.stdout)
+
+    def test_the_default_log_is_outside_the_root(self):
+        self.add("test_a.py")
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.repo)],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        log = Path(self.summary(proc).group(8))
+        self.addCleanup(lambda: [p.unlink() for p in Path(str(log) + ".d").glob("*")] or Path(str(log) + ".d").rmdir()
+                        or log.unlink())
+        self.assertTrue(log.is_file())
+        self.assertNotIn(str(self.repo), str(log))
+        self.assertEqual([], [p.name for p in self.repo.iterdir() if p.name != "tests"])
+
+
+class ParallelTests(RunnerCase):
+    def test_default_runs_files_at_the_same_time(self):
+        self.add("test_a.py", self.rendezvous("a", ["b"]))
+        self.add("test_b.py", self.rendezvous("b", ["a"]))
+        proc = self.run_runner("--jobs", "2")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+
+    def test_serial_runs_one_file_at_a_time(self):
+        self.add("test_a.py", self.spans("a"))
+        self.add("test_b.py", self.spans("b"))
+        proc = self.run_runner("--serial")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        (a0, a1), (b0, b1) = ([float(x) for x in (self.marks / n).read_text().split()] for n in ("a", "b"))
+        self.assertTrue(a1 <= b0 or b1 <= a0, (a0, a1, b0, b1))
+
+    def test_jobs_one_is_the_same_as_serial(self):
+        self.add("test_a.py", self.spans("a"))
+        self.add("test_b.py", self.spans("b"))
+        proc = self.run_runner("--jobs", "1")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        (a0, a1), (b0, b1) = ([float(x) for x in (self.marks / n).read_text().split()] for n in ("a", "b"))
+        self.assertTrue(a1 <= b0 or b1 <= a0, (a0, a1, b0, b1))
+
+    def test_the_default_is_two_files_at_a_time(self):
+        for name, others in (("a", ["b", "c"]), ("b", ["a", "c"]), ("c", ["a", "b"])):
+            self.add(f"test_{name}.py", self.rendezvous(name, others, seconds=3))
+        proc = self.run_runner()
+        # three files each wait for the other two: the first two run together and cannot meet the third, which
+        # only starts when one of them has ended
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual("3", self.summary(proc).group(2))
+        self.assertEqual(3, len(self.log_lines()))
+        self.assertEqual(2, sum(" failed " in line for line in self.log_lines()), self.log_lines())
+
+    def test_two_files_meet_by_default(self):
+        self.add("test_a.py", self.rendezvous("a", ["b"]))
+        self.add("test_b.py", self.rendezvous("b", ["a"]))
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+
+    def test_jobs_above_the_default_are_allowed(self):
+        for name, others in (("a", ["b", "c"]), ("b", ["a", "c"]), ("c", ["a", "b"])):
+            self.add(f"test_{name}.py", self.rendezvous(name, others))
+        proc = self.run_runner("--jobs", "3")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+
+
+class NiceTests(RunnerCase):
+    def test_files_run_10_steps_lower_than_the_runner_whatever_the_runner_itself_runs_at(self):
+        # The runner is a child of this test, so it starts at this process's niceness; a file must be 10 above it
+        # (the system's upper limit, 19 or 20, ends the climb), which a runner that does not call `nice` fails even
+        # when the whole suite runs under `nice`.
+        base = os.getpriority(os.PRIO_PROCESS, 0)
+        self.add("test_nice.py", "import os, unittest\nclass T(unittest.TestCase):\n"
+                                 f"    def test_nice(self): self.assertGreaterEqual("
+                                 f"os.getpriority(os.PRIO_PROCESS, 0), {min(base + 10, 19)})\n")
+        proc = self.run_runner("--serial")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+
+
+class InterruptTests(RunnerCase):
+    def interrupted_by(self, sig):
+        pidfile = self.marks / f"hang-{sig.name}.pid"
+        log = self.tmp / f"run-{sig.name}.log"
+        self.add("test_a.py")
+        self.add("test_hang.py", textwrap.dedent(f"""
+            import os, time, unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_hangs(self):
+                    Path({str(pidfile)!r}).write_text(str(os.getpid()))
+                    time.sleep(120)
+        """))
+        # Started the way a background job of a shell is: with these signals ignored, which the runner must undo.
+        proc = subprocess.Popen(["sh", "-c", 'trap "" INT HUP TERM; exec "$0" "$@"', sys.executable, str(SCRIPT),
+                                 "--root", str(self.repo), "--log", str(log), "--jobs", "2"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(200):
+                if pidfile.exists() and log.exists() and "test_a.py" in log.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the hanging file never started")
+            proc.send_signal(sig)
+            out, err = proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertEqual(130, proc.returncode, err)
+        self.assertEqual("", out)
+        self.assertIn("interrupted", err)
+        self.assertIn("test_a.py", log.read_text(encoding="utf-8"))
+        self.assert_gone(int(pidfile.read_text()), "the running file")
+
+    def test_sigint_kills_the_running_files_and_leaves_the_log_written_so_far(self):
+        self.interrupted_by(signal.SIGINT)
+
+    def test_sigterm_does_the_same(self):
+        self.interrupted_by(signal.SIGTERM)
+
+    def test_sighup_does_the_same(self):
+        self.interrupted_by(signal.SIGHUP)
+
+
+if __name__ == "__main__":
+    unittest.main()

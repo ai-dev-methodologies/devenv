@@ -121,6 +121,7 @@ flowchart TD
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
 | `scripts/baseline_sync.py` | 기본 묶음 파일과 `CLAUDE.md` 블록을 분류하고 쓴다. 잠금·백업·되돌리기를 갖춘다 |
 | `scripts/cross_critic.py` | 교차 비판 선택을 읽고 저장한다. 묶음의 한도 확인 스크립트도 실행한다(「교차 비판」 참고) |
+| `scripts/test_runner.py` | 루트의 `tests/test_*.py`를 파일마다 별도 프로세스로 실행한다(`<python> <엔진>/scripts/test_runner.py --root <worktree> [--jobs N \| --serial] [--timeout 초] [--log 파일]`. 기본은 `nice` 10으로 동시에 2개, 파일마다 600초). 파일마다 로그 한 줄을 쓰고 요약 한 줄 `files <로그 줄>/<발견 파일> rc0 <n> ran <n> failed <n> timeout <n> skipped <n> log <경로>`만 출력한다(`skipped`는 모든 시험이 건너뛰어진 파일 수이고 실패가 아니다). 파일이 끝나면 그 파일의 프로세스 그룹을 멈춘다. 파일 실패·timeout이나 로그의 파일 이름이 실행 뒤 찾은 이름과 다르면 종료 코드 1, 사용법 오류와 시험 파일 없음은 2다. `tests/` 하위 폴더의 `test_*.py`는 실행하지 않고 표준 오류에 나열한다 |
 | `baseline/` · `baseline-candidates/` | 기본 묶음(`manifest`·`files/`·`CLAUDE.md` 블록 항목)과 검토용 후보다. 후보는 어느 도구도 읽지 않는다 |
 | `tests/` · `docs/field-map.md` | 위 동작을 고정하는 시험과, 옛 핸드오프 양식의 필드가 어디로 갔는지 남긴 기록이다 |
 

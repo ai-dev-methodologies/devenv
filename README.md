@@ -114,6 +114,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `scripts/doctor.py` | Static checks, a replay of every registered hook, and live hook firing |
 | `scripts/baseline_sync.py` | Classifies and writes the baseline files and the `CLAUDE.md` block, with a lock, backups, and roll-back |
 | `scripts/cross_critic.py` | Reads and saves your cross critic choice, and runs the bundled quota check (see "Cross Critic") |
+| `scripts/test_runner.py` | Runs every `tests/test_*.py` of a root as its own process (`<python> <engine>/scripts/test_runner.py --root <worktree> [--jobs N \| --serial] [--timeout S] [--log FILE]`; 2 at a time at `nice` 10 by default, 600 s per file), writes one log line per file, and prints one summary line `files <log lines>/<files found> rc0 <n> ran <n> failed <n> timeout <n> skipped <n> log <path>` (`skipped` counts files whose every test was skipped; they are not failures). Each file's process group is stopped when the file ends. Exit 1 when a file fails or times out or the file names in the log differ from the names found after the run, 2 on usage or no test files; `test_*.py` in sub-folders of `tests/` are not run and are listed on stderr |
 | `baseline/` · `baseline-candidates/` | The baseline bundle (`manifest`, `files/`, and the `CLAUDE.md` block items), and candidates kept for review that nothing reads |
 | `tests/` · `docs/field-map.md` | Tests that pin the behavior above, and a record of where each field of the old handoff format went |
 

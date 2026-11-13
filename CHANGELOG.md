@@ -113,6 +113,14 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- `scripts/test_runner.py` runs every `tests/test_*.py` of a root (`--root`) as its own `nice` 10 process, 2 at a
+  time by default (`--jobs N`, `--serial`), with a time limit per file (`--timeout`, default 600 s; a timed-out file
+  and everything it started are killed; what a file leaves running when it ends gets SIGTERM, then SIGKILL after one
+  second). It writes one log line per file (anew on every run) and the full output of each file beside the log, and
+  prints one summary line with a `skipped` count for files whose every test was skipped; it exits 1 on a failed or
+  timed-out file, a file that ran no test, or when the file names in the log differ from the names found after the
+  run. `test_*.py` in sub-folders of `tests/` are listed on stderr, not run. SIGINT, SIGTERM and SIGHUP stop the
+  running files.
 - `scripts/records_move.py` (`check`, `apply`) moves the records of a linked worktree under an ignored
   `records_root` into the main worktree after its branch is merged with `--no-ff`, and leaves them behind otherwise
   (a fast-forward, squash, cherry-pick, rebase onto the main branch, a branch with no commits of its own in the
