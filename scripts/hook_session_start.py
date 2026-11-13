@@ -36,7 +36,15 @@ pure check the doctor shares: total over the cap is FAIL.
    `[devenv] project-off: <devices> off for this repository ...` line joins the additionalContext and the
    `systemMessage`, so a device turned off there never goes unnoticed. Skipped with --root and no --home.
 
-`--root DIR` (tests and replay only) replaces the state folder for devenv_state and events.record. With
+7. Evidence seal (evidence_seal.start), after the baseline step so its writes are part of the seal: when this
+   session never had a seal (no seal and no marker of it), the fingerprint of the evidence files goes to <state
+   folder>/evidence-seal/<session id>.json, also when the session's project folder does not exist yet (the first
+   session of a new project). A compact or resume start never writes one, and no start replaces an existing seal
+   or one that was removed, so the Stop hook still finds a change made since its last compare. Nothing is printed
+   when it is written or skipped. A seal that cannot be written is one stderr line and a `systemMessage`, and
+   leaves the `<session id>.unsealed` marker for the first stop.
+
+`--root DIR` (tests and replay only) replaces the state folder for devenv_state, events.record and the seal. With
 `--root` and no `--home`, the baseline step is skipped, so a replay never writes into the real home folder.
 `--home DIR` and `--bundle DIR` (tests only) replace the home folder and the bundle of the baseline step.
 Exit codes: 0 done (with or without output). A usage error, input that is not a JSON object, a log line
@@ -176,6 +184,21 @@ def project_off_line(args, cwd, home: Path):
             f"~/.claude/devenv.local.md)")
 
 
+def evidence_seal_step(args, data, home: Path):
+    """Writes this session's evidence seal when it has none (evidence_seal.start); None when written or skipped,
+    else the reason, also printed as one stderr line. The seal goes under the state folder (--root, else
+    <home>/.claude/state)."""
+    base = Path(args.home) if args.home else Path(home)
+    state = Path(args.root) if args.root is not None else base / ".claude" / "state"
+    try:
+        error = load_sibling("evidence_seal").start(data, state, base)
+    except Exception as exc:  # a broken engine file must not stop the session start
+        error = f"{type(exc).__name__}: {exc}"
+    if error is not None:
+        print(f"hook_session_start: evidence seal not written ({error})", file=sys.stderr)
+    return error
+
+
 def run(args, data) -> int:
     budget = load_sibling("context_budget")
     raw_cwd = data.get("cwd")
@@ -209,6 +232,7 @@ def run(args, data) -> int:
     if off_line is not None:
         parts.append(off_line)
     block = priority_block(args, cwd, budget.home_dir())
+    seal_error = evidence_seal_step(args, data, budget.home_dir())  # after the baseline step: its writes are sealed
     context = "\n".join(p for p in (" · ".join(parts), block) if p)
     if context:
         out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": context}
@@ -219,6 +243,9 @@ def run(args, data) -> int:
         messages.append(baseline_error)
     if off_line is not None:
         messages.append(off_line)  # the user sees which devices are off here
+    if seal_error is not None:
+        messages.append(f"devenv: evidence seal not written ({one_line(seal_error)[:200]}); the first stop says it "
+                        f"could not compare")
     if messages:
         out["systemMessage"] = " · ".join(messages)
     if out:

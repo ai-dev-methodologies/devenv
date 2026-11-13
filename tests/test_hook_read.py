@@ -1477,6 +1477,21 @@ class HookStateGuardTests(HookReadCase):
                 self.assertAllowed(self.bash(cmd))
         self.assertAllowed(self.write(self.root / "scripts" / "my-own-tool.sh"))
 
+    def test_the_evidence_seal_folder_is_guarded(self):  # D2: the seal the Stop hook compares against
+        seal = self.root / "state" / "evidence-seal" / f"{self.SESSION}.json"
+        for data in (self.write(seal), self.edit(seal)):
+            with self.subTest(tool=data["tool_name"]):
+                self.assertIn("hooks' own state", self.assertDenied(data))
+        for cmd in ("rm -rf ~/.claude/state/evidence-seal", f"rm {seal}", f"echo '{{}}' > {seal}",
+                    "mv ~/.claude/state/evidence-seal /tmp/x"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+        self.assertAllowed(self.bash(f"cat {seal}"))
+
+    def test_the_hook_state_reason_names_the_evidence_seal_folder(self):  # rev L1, judge L1
+        seal = self.root / "state" / "evidence-seal" / f"{self.SESSION}.json"
+        self.assertIn("~/.claude/state/evidence-seal", self.assertDenied(self.write(seal)))
+
 
 class ReviewRoundsGuardTests(HookReadCase):
     """The review round ledger and its kept copies are evidence like the exemption file: only the engine's `review`

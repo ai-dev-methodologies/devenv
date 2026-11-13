@@ -74,7 +74,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     no such path, so it passes. Counter `guard` 10.
   - Entry script and hook state: a Write or Edit of the fixed entry script ~/.claude/scripts/devenv_engine.py
     (counter `guard` 12), or of anything under ~/.claude/state/context-guard/ (the context stop's block counts),
-    ~/.claude/state/agent-gate-off/ (the Agent gate's off-notice markers) or <plugin data folder>/handback/ (the
+    ~/.claude/state/agent-gate-off/ (the Agent gate's off-notice markers), ~/.claude/state/evidence-seal/ (the
+    seals the stop compares the evidence files against, evidence_seal.py) or <plugin data folder>/handback/ (the
     return gate's once-only markers, any folder under ~/.claude/plugins/data/) (counter `guard` 13), and a Bash
     command that writes there or removes or moves those folders or a folder above them, in the ways above (a glob in
     the scripts folder that fits the entry script's name counts). The hooks write these files themselves, and
@@ -838,10 +839,11 @@ ENGINE_REASON = ("[devenv] Denied: the fixed entry script ~/.claude/scripts/deve
                  "the session.")
 HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by the hooks, so a tool call may not change "
                      "it: the context stop's block counts (~/.claude/state/context-guard), the Agent gate's off-notice "
-                     "markers (~/.claude/state/agent-gate-off) and the return gate's once-only markers (the plugin data "
+                     "markers (~/.claude/state/agent-gate-off), the evidence check's seals "
+                     "(~/.claude/state/evidence-seal) and the return gate's once-only markers (the plugin data "
                      "folder's handback/).")
 ENGINE_NAME = "devenv_engine.py"
-HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off")  # under <claude>/state
+HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "evidence-seal")  # under <claude>/state
 HANDBACK = "handback"  # under <claude>/plugins/data/<plugin data folder>
 
 
