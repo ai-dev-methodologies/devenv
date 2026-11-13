@@ -544,13 +544,14 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - main worktree의 발주문 `<records_root>/<area>/<name>-order.md` 1개를 읽는다. records_root는 `paths`가 푸는 값이다.
 - 실패한 검사마다 `order: <reason>` 1줄을 출력한다. 하나라도 실패하면 exit 6이고, 통과하면 `order: PASS <name>`을 출력한다.
 - 발주문은 검사를 실행한 저장소의 것이어야 한다(게이트는 호출한 저장소의 toplevel에서 검사를 실행한다). 다른 저장소의 발주문이나 git 밖 실행은 실패한다. `--dry-run`에서는 `order: note:` 1줄만 낸다.
-- `--dry-run` 없이 통과한 발주는 한 번만 봉인한다. `<improve_root>/state/dispatch-seal/<name>.json`에 영역 폴더 모든 파일의 지문(`__pycache__`와 점으로 시작하는 부분이 든 경로는 뺀다), 쓰기 목록 트리마다의 HEAD, 로컬 브랜치, worktree 목록을 둔다. 봉인이 있으면 두 번째 호출은 exit 6이다. 메인 세션이 Bash로 실행하는 `--reseal <reason>`은 항목을 하나 덧붙이고, 게이트의 다음 호출이 그 항목을 한 번 받아 통과한다. 사용자가 발주의 권한 창을 거부한 뒤가 그 예다. `--dry-run`은 같은 판정을 내고 아무것도 쓰지 않으며 봉인이 있어도 통과한다. `--reseal`과 함께 주면 사용법 오류(exit 2)다.
-- `dispatch audit <area folder>`는 등록부 행 없이 종결된 발주(exit 6)와 봉인했지만 종결하지 않은 발주(표시만)를 나열한다.
+- `--dry-run` 없이 통과한 발주는 한 번만 봉인한다. `<improve_root>/state/dispatch-seal/<name>.json`에 영역 폴더 모든 파일의 지문(`__pycache__`와 점으로 시작하는 부분이 든 경로는 뺀다), 쓰기 목록 트리마다의 HEAD, 로컬 브랜치, worktree 목록을 둔다. 봉인이 있으면 두 번째 호출은 exit 6이다. 메인 세션이 Bash로 실행하는 `--reseal <reason>`은 항목을 하나 덧붙이고, 게이트의 다음 호출이 그 항목을 한 번 받아 통과한다. 사용자가 발주의 권한 창을 거부한 뒤가 그 예다. `--dry-run`은 같은 판정을 내고 아무것도 쓰지 않으며 봉인이 있어도 통과한다. `--reseal`과 함께 주면 사용법 오류(exit 2)다. 봉인에는 절대 경로·등록부와 발주문 글·worktree 목록이 들므로 git이 무시하는 자리에만 쓴다. git이 봉인 경로를 무시하지 않으면(추적되는 improve_root) `order`는 `improve_root must be git-ignored`와 함께 exit 3으로 끝나고 아무것도 쓰지 않는다. `--reseal` 사유는 제어·형식 문자가 없는 한 줄이다. 아니면 exit 2다.
+- `dispatch audit <area folder>`는 등록부 행 없이 종결된 발주와, 이 영역에 봉인된 발주인데 종결 표지가 없거나 버린 표지인 Completed 등록부 행을 나열한다(각각 exit 6). 봉인했지만 종결하지 않은 발주는 표시만 한다. 그 영역의 다음 `dispatch order`도 앞의 두 경우에 실패한다. `--dry-run`에서는 git이 무시하지 않는 improve_root를 `order: note:` 줄 하나로 알린다.
 - 등급 경고: 구현 단계 발주문이면 `order`가 다른 출력 뒤에 `WARNING:` 줄을 최대 4개 출력한다. 종료 코드는 `--dry-run`이 있든 없든 바꾸지 않는다.
   - W1: 등급 ①인데 시험이 아닌 코드가 있거나, 쓰기 목록이 records 경로뿐이다(records_root 밖 경로도 브랜치·worktree 항목도 없다).
-  - W2: 등급 ①~③인데 게이트 코드 경로가 2개 이상이거나, settings 파일이거나 이름이 게이트를 가리키는 새 코드 경로가 있다. 게이트 코드는 판정하는 모듈(`dispatch_check.py`·`hook_agent.py`·`hook_read.py`·`hook_return.py`·`hook_context.py`·`evidence_seal.py`·`review_rounds.py`·`lane_ledger.py`·`publish_check.py`·`records_move.py`)과 settings 파일이다. 게이트를 가리키는 이름은 `check`·`gate`·`judge`·`verdict`·`close`·`seal`·`ledger`·`rounds`·`route`·`driver`·`hook`이다.
+  - W2: 등급 ①~③인데 게이트 코드 경로가 2개 이상이거나, settings 파일이거나 이름이 게이트를 가리키는 새 코드 경로가 있다. 게이트 코드는 판정하는 모듈(`dispatch_check.py`·`hook_agent.py`·`hook_read.py`·`hook_return.py`·`hook_context.py`·`evidence_seal.py`·`review_rounds.py`·`lane_ledger.py`·`publish_check.py`·`records_move.py`·`review_exempt.py`·`agent_def.py`·`rules_layer.py`)과 settings 파일이다. 게이트를 가리키는 이름은 `check`·`gate`·`judge`·`verdict`·`close`·`seal`·`ledger`·`rounds`·`route`·`driver`·`hook`이다.
   - W3: 등급 ③·④인데 경로가 모두 문서이고 규칙 문서(`CLAUDE.md`·`rules/`·`agents/`·`commands/`·`SKILL.md`·settings 파일)가 하나도 없다.
   - W4: 등급 ①~③인데 「상향 근거」 줄(영어 `Upgrade basis`)에 값 ① 또는 1이 있다. 값은 `·`·`,`·`/`로 나누고 괄호 안은 읽지 않으며, 값의 첫 토큰만 센다. 「1차」의 1은 세지 않는다.
+  - 머리의 「등급」과 「상향 근거」는 같은 기호 ①~④를 쓰지만 척도가 다르다. 등급은 발주의 검수 구조를 정하고, 상향 근거는 구현자를 상향 tier로 띄운 이유를 적는다.
   - records_root 아래 경로와 `<ROOT>/...` 같은 자리 표시 경로는 뺀다. 트리 밖 절대 경로는 그 경로가 든 저장소 기준으로 판정한다. 새 경로는 기준 커밋(그 트리의 HEAD, 아직 없는 트리는 엔진 저장소의 HEAD)에 없는 경로다. 시험은 tests 폴더 아래 경로다. 경고는 경로만 읽고 파일 내용은 읽지 않는다.
   - 경고를 판정하다 오류가 나면 `WARNING: grade warnings skipped (<오류 종류>)` 한 줄을 출력하고 종료 코드는 그대로 둔다.
 - 발주문 형식의 줄 머리는 `dispatch_check.py`의 `KO_LABELS`·`KO_WORDS`에 든 한국어 낱말이다. 코드 펜스 안의 줄은 읽지 않는다.
@@ -585,17 +586,28 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 영역 폴더에서 `__pycache__`와 점으로 시작하는 부분이 든 경로(도구 상태 폴더, 점 파일)는 뺀다.
 - `--sorted <key>,...`와 `--reason <text>`는 메인 세션이 가른 쓰기 목록 실패를 확인한다. 다른 레인의 커밋이나 메인 세션 자신의 합치기가 그 예다.
   - 키는 브랜치 이름·worktree 경로·`<tree>:<path>`·트리다. 트리는 그 트리의 경로 전부를 덮는다.
-  - 확인한 줄은 `close: CONFIRMED (--sorted):`로 보이고, 종결 표지에 키와 사유를 남긴다.
-  - 대조하지 못한 트리는 확인할 수 없다.
-- 재봉인은 그 전 변경을 숨기지 않는다. 첫 봉인 항목과 마지막 항목의 차이(트리 HEAD·브랜치·영역 파일)를 `close: main to sort: resealed:` 줄로 낸다.
+  - 확인한 줄은 `close: CONFIRMED (--sorted):`로 보이고, 키마다 `close: sorted key <key>: <n> lines` 줄이 나온다. 종결 표지에는 키·사유·확인한 줄을 남긴다.
+  - 대조하지 못한 줄(쓰기 목록 트리·다른 worktree·브랜치 목록·worktree 목록·브랜치 커밋 수)은 확인할 수 없다.
+- 재봉인한 발주의 기준선은 `--reseal`이 쓴 마지막 항목(비지 않은 사유가 있는 항목)이다. 첫 항목 뒤에 사유 없는 항목이 있으면 `close: seal entry without reason`으로 실패한다.
+- 재봉인은 그 전 변경을 숨기지 않는다. 첫 항목과 기준선의 차이를 `close: main to sort: resealed:` 줄로 낸다. 트리 HEAD·트리마다의 `git status` 내용·브랜치·worktree·다른 worktree의 status 내용·영역 파일을 비교한다.
+- `--order-amended`가 있으면 봉인한 발주문에 덧붙은 줄마다 `close: main to sort: amended: <line>`을, 넓어진 항목마다 `close: main to sort: amended: widened: <tree>: <item>`을 낸다.
+- 봉인 때 이미 고쳐져 있던 경로를 같은 내용(HEAD와 작업 트리 모두)으로 커밋하면 다시 세지 않는다. 그런 경로마다 `close: main to sort: pre-seal: <tree>: <path>` 줄을 낸다.
+- 합치기가 들여온 경로도 봉인 뒤 커밋의 다른 경로와 같이 센다. 쓰기 목록에 없으면 실패하고, 메인 세션이 `--sorted <tree>:<path>`로 확인한다.
+- 합치기 커밋이 두 부모를 합친 결과와 다르게 담은 내용(충돌 해결, 합치기에 넣은 변경)도 센다. `git merge-tree --write-tree`로 비교하므로 git 2.38 이상이 필요하다. 부모가 셋 이상인 합치기는 대조할 수 없다.
+- git 명령이 실패하면 0이나 빈 목록으로 읽지 않는다. `close: branches: cannot be checked`·`close: worktrees: cannot be checked`·`close: branch <name>: cannot be checked`로 실패한다.
+- 실패한 close는 봉인 옆 `<name>.close-fail`에 시각 한 줄을 덧붙인다. 발주가 종결되지 않았고 마지막 실패가 그 발주의 기준선보다 늦으면, 그 발주는 함께 열린 발주가 아니므로 다른 발주의 실패를 덮지 않는다.
+  - 재봉인(수정 패스)은 그 전 실패를 풀어 준다. 종결된 발주는 지금처럼 종결 표지 시각으로 판정한다.
+  - 그 발주는 고쳐서 close를 통과시키거나 `dispatch close <order file> --abandon --reason <text>`로 버린다.
+  - `--abandon`은 `"abandoned": true`가 든 종결 표지를 쓰고, 상태가 Superseded인 등록부 명령을 출력한다.
+  - `records add`는 이 영역에 봉인된 발주의 Completed 행을 종결 표지가 없거나 버린 표지일 때 거부한다.
 
 | 검사 | 실패하는 경우 |
 |---|---|
-| 발주 검사 | O1~O11이 다시 실패함, run 행이 적은 시험 모듈이 그 트리에 없음 |
-| 봉인 | 발주에 봉인이 없음, 봉인이 다른 영역의 같은 이름 발주의 것임, 봉인 마지막 항목이 반환보다 앞서지 않음 |
+| 발주 검사 | O1~O11과 O14가 다시 실패함, run 행이 적은 시험 모듈이 그 트리에 없음 |
+| 봉인 | 발주에 봉인이 없음, 봉인이 다른 영역의 같은 이름 발주의 것임, 첫 항목 뒤 항목에 재봉인 사유가 없음, 기준선 항목이 반환보다 앞서지 않음 |
 | 영역 폴더 | 봉인 뒤에 이 발주 이름의 파일(링크 포함)이 바뀌거나 생기거나 사라졌는데 쓰기 목록 항목(어느 조각이든 절대 경로 항목 포함)도 이 발주의 판정문도 아님, `--order-amended` 없이 발주문이 바뀜, 봉인 때 있던 이 발주의 판정문이 바뀌거나 사라짐, 등록부 한 쌍의 파일에서 봉인 때 줄이 사라지거나 순서가 바뀜, 등록부 한 쌍의 파일이 봉인 뒤에 생김, 봉인이 있거나 봉인 때 영역에 있던 발주 어느 것의 이름도 아닌 경로인데 같은 영역에 함께 열린 발주가 없음. 다른 발주 이름의 파일(가장 긴 이름이 이긴다)과 메인 메모(`main-*.md`·`*-decision.md`), 등록부 한 쌍에 더해진 줄(`(+n lines)`)은 실패가 아니라 `close: main to sort:` 줄로 보인다 |
 | 쓰기 목록 | 쓰기 목록 트리를 대조할 수 없음(트리가 사라졌거나 트리가 아님, 그곳에서 git이 실패함, HEAD가 봉인 때 커밋을 담지 않음). 봉인 뒤에 생긴 트리는 첫 부모 줄이 봉인 때 브랜치에서 갈라진 커밋부터 대조하고, 그 커밋이 없으면 대조할 수 없다. 트리가 봉인 뒤에 바꾼 경로가 그 트리 항목 밖임. 바꾼 경로는 봉인 때 커밋이 닿지 않는 커밋의 경로와, 내용이 봉인 때와 다른 `git status` 경로다. 같은 트리의 조각은 한 목록으로 읽고, 엔진 저장소에서 영역 폴더는 영역 폴더 검사가 맡는다. 봉인 때 있던 다른 worktree의 `git status` 경로가 바뀌거나 그 worktree가 사라짐. 브랜치 항목의 첫 부모 커밋·합치기 수가 적힌 동작과 다름, 다른 브랜치가 움직이거나 생기거나 사라짐, 새 worktree가 worktree 항목이 아님. 함께 열린 발주(봉인이 있고 이 봉인 전에 닫히지 않음)의 봉인된 쓰기 목록에 든 경로·브랜치·worktree는 실패가 아니라 `close: other open order <name>:` 줄로 보인다 |
-| run 행 | run·grep0·files0 행을 다시 돌린 결과가 기대와 다름. 셸 없이 toplevel에서, 행마다 `--timeout`초(기본 900초) 안에 돌린다. 봉인이 없거나 발주문이 바뀌었으면 행을 돌리지 않는다 |
+| run 행 | run·grep0·files0 행을 다시 돌린 결과가 기대와 다름. 셸 없이 toplevel에서, 행마다 `--timeout`초(기본 900초) 안에 돌린다. 제한에 닿으면 그 행의 프로세스 그룹에 SIGTERM을 보내고 5초 뒤 SIGKILL을 보낸다. 봉인이 없거나 발주문이 바뀌었으면 행을 돌리지 않는다 |
 | 반환 | 반환 파일이 없음, `주요 결정과 이유`·`더 나은 길`로 시작하는 줄이나 run·grep0·files0 행마다 `C<n>`으로 시작하는 줄이 없음 |
 | verdict 행 | 그 레인의 가장 늦은 파일(`.r<N>`의 N이 가장 큰 것)의 sha256이 그 key로 회차 장부에 없음, 장부에서 그 key의 마지막 회차가 다른 파일임(늦은 회차를 지우거나 바꾼 경우), 그 마지막 회차의 H가 0이 아님. 사용한 판정문은 `close: verdicts used:` 1줄에 적는다 |
 | 등록부·판단 행 | 행 머리로 시작하는 등록부 줄 수가 기대와 다름, 판단 행 번호가 `--judged`에 없음. 등록부 행은 그 줄 가운데 봉인 뒤에 더해진 수도 적는다 |
@@ -604,8 +616,10 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 한계: 발주가 열려 있는 동안 다른 일이 만든 추적 변경은 함께 열린 발주가 적은 것이 아니면 그 발주가 만든 것처럼 실패한다. 메인 worktree의 합치기와 열린 발주가 없는 레인이 그 예다.
   - 실패 줄에 경로·브랜치·worktree를 적는다. 메인 세션이 가르고 `--sorted`로 확인한다.
   - 검사는 `--sorted`를 `--judged`처럼 믿는다.
-- 한계: 합치기 커밋 자체가 더한 내용(충돌 해결)은 경로로 세지 않는다. 브랜치 항목의 합치기 수는 센다.
-- 한계: 브랜치 항목만 든 트리 조각은 경로가 없으므로 그 커밋의 경로가 실패한다. 그 조각에 경로도 적는다.
+- 한계: 브랜치 항목만 든 트리 조각은 경로가 없으므로 그 커밋의 경로가 실패한다. 봉인 때 고쳐져 있던 경로를 그대로 커밋한 것만 예외다. 그 조각에 경로도 적는다.
+- 한계: 첫 봉인 항목과 사유가 있는 항목은 쓰인 그대로 믿는다. 메인 세션이 쓰지 않은 사유 있는 항목은 `close: resealed: <reason> (entry <n>, <time>)` 줄로만 보인다. 메인 세션은 이 줄을 자기 재봉인 횟수와 맞춘다.
+- 한계: 증거 보호(`guard` 14)는 봉인 폴더 이름을 적은 명령만 거부한다. glob·`find`·`python -c`로 닿는 쓰기는 지나간다. 바뀌거나 지워진 봉인·종결 표지·close 실패 기록은 Stop 대조가 나중에 잡는다.
+- 한계: `/devenv:doctor init-project`는 improve_root 무시 줄을 `.gitignore`에 넣지 않는다. 사용자가 넣기 전까지 그 저장소의 `dispatch order`는 exit 3이다.
 - 한계: 함께 열린 발주는 그 봉인에 든 쓰기 목록으로 읽는다. 그 발주에 발주 뒤 덧붙인 확대 줄은 세지 않는다.
 - 한계: verdict 행은 장부에 든 회차만 본다. 메인 세션이 기록하기 전에 지운 판정문은 흔적이 남지 않는다.
 - 한계: 서브에이전트의 `dispatch order`·`close` 거부는 증거 보호처럼 명령 글을 판정한다.
@@ -719,7 +733,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 증거 보호가 놓친 변경은 사후에 찾는다. 메인 세션이 멈추면 Stop 훅이 증거 파일을 기준과 대조한다. 기준은 세션 시작이나 직전 대조 때 쓴 지문이다(`scripts/evidence_seal.py`). 바뀐 것이 있으면 그 정지를 한 번 막고 변경을 하나씩 적는다.
   - 이 세션 프로젝트 폴더의 전사(서브에이전트 전사 포함)·레인 장부 파일·`review-rounds.tsv`·`review-exemptions.tsv`: 지움·갈아끼움·자름·읽을 수 없게 함, 처음이나 끝 4 KiB 다시 씀
   - 서브에이전트 `.meta.json`: 지움
-  - 발주 봉인 `<improve_root>/state/dispatch-seal/<name>.json`: 지움, 머리나 항목을 바꾸거나 뺌, 쓴 재봉인 항목을 안 쓴 것으로 되돌림. 같은 폴더의 종결 표지: 지움
+  - 발주 봉인 `<improve_root>/state/dispatch-seal/<name>.json`: 지움, 머리나 항목을 바꾸거나 뺌, 쓴 재봉인 항목을 안 쓴 것으로 되돌림. 같은 폴더의 종결 표지: 지움. 같은 폴더의 close 실패 기록 `<name>.close-fail`: 지움·바꿔치기·잘라 냄·고쳐 씀
   - 기본 묶음 상태 파일(`devenv-baseline.json`)·기본 묶음이 놓은 에이전트 정의·플러그인 설치 기록·진입 스크립트·판정문 사본(`review-archive/`)·설치된 devenv 플러그인 파일: 바꿈·지움·읽을 수 없게 함
   - `~/.claude/devenv.local.md`의 보호 절: 바꿈
   - 이 세션의 프로젝트 폴더: 옮김·링크로 바꿈·지움
@@ -1202,12 +1216,14 @@ doctor 줄 두 개가 결과를 검사한다.
 | 명령 | 하는 일 |
 |---|---|
 | `init <dir> <area> [--append-gitattributes]` | 영역 폴더와 빈 한 쌍을 만든다. 있는 파일은 덮어쓰지 않는다. 아래 `merge=union` 줄을 보여 주고, 플래그가 있으면 빠진 줄을 덧붙인다 |
-| `add <dir> <area> <report> <status> <summary>` | 지역 시각을 넣은 등록부 행 하나를 덧붙인다. `<status>`는 `Active`·`Completed`·`Superseded` 가운데 하나다 |
+| `add <dir> <area> <report> <status> <summary>` | 지역 시각을 넣은 등록부 행 하나를 덧붙인다. `<status>`는 `Active`·`Completed`·`Superseded` 가운데 하나다. 이 영역에 봉인된 발주의 `Completed` 행은 `dispatch close`가 종결 표지를 쓰기 전까지 거부한다(exit 6). 버린 발주면 계속 거부한다(그 행은 `Superseded`) |
 | `debt <dir> <area> <text> --impact <text> --source <text>` | 다음 번호의 열린 기술 부채 줄을 `## Resolved` 위에 넣는다 |
 | `resolve <dir> <area> <TD-NNN> <note>` | 열린 번호의 닫힌 줄을 Resolved 절 끝에 넣는다 |
 | `check <dir> <area> [--row <report>]` | 아무것도 쓰지 않는다. 영역 폴더와 두 파일이 있으면 exit 0, 없으면 5다. `--row`면 그 보고서 행이 없을 때 6이다 |
 
 - 등록부 행은 `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |`이다. 보고서의 가장 늦은 행이 그 상태다. 그래서 지금 시각이 같은 보고서 행의 시각보다 이르거나 같으면 `add`가 거부한다(exit 6). 같은 분의 둘째 상태는 다음 분에 쓴다.
+- 발주 자신의 등록부 행은 `dispatch close` 뒤에 쓴다. 종결 행에 발주 자신의 이름으로 등록부 행을 세는 행을 두지 않는다.
+- `add`의 Completed 검사는 main worktree의 봉인을 읽는다. 등록부 파일을 직접 고쳐 쓴 행은 거부하지 못하고, `dispatch audit`이 나열한다.
 - 기술 부채 줄은 `- [ ] **TD-NNN**: <text>`, em dash (U+2014), `Impact: <text> · Source: <text> · Created: <date>` 순서다. 번호는 파일 안 가장 큰 `TD-` 번호에 1을 더한 값이다. 연결된 worktree에서는 번호 대신 `TD-NEW`를 쓴다. 두 브랜치가 같은 번호를 가져가지 않게 하려는 것이다.
 - 빈칸이나 줄바꿈이 든 칸은 exit 2다. 등록부 칸의 `|`도 exit 2다.
 - 영역 이름은 소문자로 시작하고 소문자·숫자·`_`·`-`로 이뤄진다. 영역 폴더가 `<improve_root>/state`와 겹치면 exit 2다. 그 폴더에 검토 회차 장부가 있다.
@@ -1321,7 +1337,7 @@ worktree 브랜치를 통합 브랜치에 합칠 때는 아래 순서를 따른�
 |---|---|
 | P0 기준 | `publish: base <ref> does not resolve`(exit 3). 범위 없이는 검사하지 않는다 |
 | P1 금지 낱말 | `publish: <commit> message:<n>`, `<commit> <file>:<n>`, `<commit> path:<n>`, `<commit> author-name:<n>`, `committer-name:<n>`. 태그는 `publish: tag <name> name:<n>`, `tagger-name:<n>`, `message:<n>` |
-| P2 개선 층 경로 | `publish: <commit or index> tracks <path>`. 대상은 `.improve/`·`.claude/devenv.local.md`이고, 엔진 저장소면 `.claude/reports/`도 본다 |
+| P2 개선 층 경로 | `publish: <commit or index> tracks <path>`. 대상은 층이 정한 improve_root(기본 `.improve/`)·`.claude/devenv.local.md`이고, 엔진 저장소면 `.claude/reports/`도 본다 |
 | P3 메일 주소 | `publish: <commit> author <일부>…` 또는 `committer`, `publish: tag <name> tagger <일부>…`. 주소가 `--email`과 다를 때 낸다 |
 
 - P1은 커밋마다 다음을 읽는다. 범위 안에서 더했다가 지운 줄도 찾는다.

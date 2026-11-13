@@ -124,15 +124,6 @@ CHECK_SECONDS = 300  # from the hook's start, for all the commands of one call; 
 STARTED = time.monotonic()
 CHECK_LINES = 3  # output lines of a failing check shown in the reason
 WARNING_HEAD = "WARNING:"  # a passing check's output line that starts with this may be handed to the model
-# The only warning lines handed to the model (main decision 3): the engine's grade lines W1 to W4, exactly as
-# dispatch_check.grade_warnings prints them (tests/test_cumfix1.py holds the two equal), and its one variable line
-# with an error class name. Any other line, text a project layer command or an order's own words could put there
-# included, is not handed on.
-GRADE_WARNINGS = ("WARNING: grade \u2460 with non-test code or no write list (C-46)",
-                  "WARNING: gate code across modules below grade \u2463 (C-49)",
-                  "WARNING: heavy grade on docs only (C-45 \u300c\uc544\ub2c8\uc624\u300d)",
-                  "WARNING: Upgrade basis \u2460 is a state transition; grade below \u2463 (C-49)")
-SKIPPED_WARNING = re.compile(r"WARNING: grade warnings skipped \((?a:\w+)\)")
 ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cut to this many characters
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
 ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it from the account database (tests set it)
@@ -150,6 +141,17 @@ def load_sibling(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+# The only warning lines handed to the model (main decision 3): the engine's grade lines W1 to W4 and its one
+# variable line with an error class name, taken from dispatch_check (GRADE_WARNINGS, SKIPPED_WARNING), the one place
+# that prints them. Any other line, text a project layer command or an order's own words could put there included,
+# is not handed on; when the order check cannot be loaded, no line is.
+try:
+    _ORDER_CHECK = load_sibling("dispatch_check")
+    GRADE_WARNINGS, SKIPPED_WARNING = tuple(_ORDER_CHECK.GRADE_WARNINGS), _ORDER_CHECK.SKIPPED_WARNING
+except Exception:  # a broken sibling must not stop the gate: no warning line is handed on then
+    GRADE_WARNINGS, SKIPPED_WARNING = (), re.compile(r"(?!)")
 
 
 def deny(reason):

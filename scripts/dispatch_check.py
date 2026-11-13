@@ -2,7 +2,9 @@
 """Dispatch-time check of an order file and its seal, the closing check, and the audit of one records area.
 
   dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]
-  dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] [--timeout <seconds>] [--home <dir>]
+  dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] [--timeout <seconds>]
+                    [--sorted <key>[,<key>...] --reason <text>] [--home <dir>]
+  dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]
   dispatch_check.py audit <area folder> [--home <dir>]
 
 An order is `<records_root>/<area>/<name>-order.md` in the main worktree (records_root from `rules_layer.py paths`
@@ -48,7 +50,9 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
   O11  an order under improve_root needs the project layer file, and git ignoring both it and the order
        (improve_layer_ok). A records_root outside improve_root (tracked records) skips this.
   O12  a closed marker `<improve_root>/state/dispatch-seal/<name>.closed` of an order in this area needs a
-       registry row whose first cell is `<name>` or `<name>-order`.
+       registry row whose first cell is `<name>` or `<name>-order`, and a Completed registry row of an order
+       sealed for this area needs a closed marker that is not abandoned (completed_unclosed; the first cell read
+       with backticks and a `.md` and an `-order` ending dropped, report_name).
 
   O14  the raised-by line (KO_LABELS "raised", optional, read above the first `## ` heading) appears at most once
        and is `<T1|T2|T3> · <evidence path> · <added label> <value>` with the pair T1 -> the first value, T2 -> the
@@ -89,17 +93,22 @@ content of each path its `git status` names (a tree with no HEAD yet keeps the e
 base), every local branch with its commit, the `git worktree list` paths, and the `git status` paths and content
 of every other worktree. Left out of the area, at seal and at close: `__pycache__` and every path part that
 starts with a dot (a tool's state folder, dot files). A second `order` call exits 6 while the seal is there.
-`--reseal <reason>` (the main session, from Bash) runs the checks and appends a new entry with the reason; the
-earlier entries stay. The next `order` call (the Agent gate's) passes once on an entry that is a reseal not used
+The seal holds absolute paths, the registry and order texts and the worktree list, so it is written only where git
+ignores it: a seal path git does not ignore (an improve_root that is tracked) is exit 3, `improve_root must be
+git-ignored`, and nothing is written. A git command the seal needs (branches, worktrees) that fails is exit 3 too.
+`--reseal <reason>` (the main session, from Bash; one line, no control or format character, else exit 2) runs the
+checks and appends a new entry with the reason; the earlier entries stay. The next `order` call (the Agent gate's) passes once on an entry that is a reseal not used
 yet and marks it used. `--dry-run` writes nothing and passes when the checks pass, a seal there or not; with
 `--reseal` it is a usage error. A seal whose area is not this order's (an order of the same name in another area)
 fails `order` and `close` alike.
 
 Close (`close`, X0 to X7): the main session runs it after the return, before it writes the registry row.
-  X0  O1 to O11 again (the registry check O12 is left out), and each test module a run row names (`discover -p`,
-      `tests.<module>`) exists in the row's tree.
-  X1  the seal is there, belongs to this order's area, and its last entry is older than the return file; the area
-      folder against that entry (evidence_seal.compare, plus the files that are new). A pair file must keep every
+  X0  O1 to O11 and O14 again, O3 with its yes form (the registry check O12 is left out), and each test module a
+      run row names (`discover -p`, `tests.<module>`) exists in the row's tree.
+  X1  the seal is there, belongs to this order's area, and its baseline entry is older than the return file; the
+      area folder against that entry (evidence_seal.compare, plus the files that are new). The baseline (baseline)
+      is the last entry `--reseal` wrote, a reason that is not blank, else the first entry; any later entry
+      without such a reason fails (`close: seal entry without reason: entry <n>`) and is never the baseline. A pair file must keep every
       sealed line in order (rows are only added; records.py rewrites `_tech-debt.md` through os.replace, so the
       line rule decides, not the append rule), and a pair file new since the seal fails. A changed, removed or new
       file named after this order (a link counts as a file) fails unless it is a write list item (an absolute path
@@ -110,25 +119,37 @@ Close (`close`, X0 to X7): the main session runs it after the return, before it 
       another order (the longest order name wins) is listed for the main session when that order has a seal or
       was in the area at this seal, and so is a main note (`main-*.md`, `*-main.md`, `*-decision.md`). Any other
       path has no source: it fails, or is listed for the main session while another order of the area was open
-      (sealed, not closed before this seal).
+      (masks: sealed, and closed after this seal entry and not abandoned, or not closed and no close of it failed
+      after its own baseline).
   X2  each tree of the write list (fragments of one tree read as one list) must be readable: a tree that is gone or
       not a tree, a git command that fails there, or a HEAD that no longer holds the sealed commit is `close:
       <tree>: cannot be checked (<why>)`. The paths it changed after the seal (changed_since) are write list items
       of that tree (a folder item covers what is under it; with `--order-amended` the widening lines of the
       after-dispatch section count too, each item for the tree its head names, fragments_of): the paths of the
-      commits no sealed commit reaches (so a merge of work there at the seal brings none), and each `git status`
-      path whose content differs from the seal (so a path dirty before the seal counts only when it changes). The
-      start is the sealed HEAD; for a tree without one, fork_point. In tree `.` the area folder is X1's. Every
-      other worktree of the seal must keep its `git status` content and still be there. A branch item's
-      first-parent commits and merges since the seal match its action; any other branch that moved, appeared or
-      went fails, and so does a worktree that is new and not a worktree item. A path, branch or worktree the
-      sealed write list of an order open alongside names (open_alongside: sealed, not closed before this seal
-      entry) is a `close: other open order <name>: ...` line, not a failure. `--sorted <key>,...` with `--reason
-      <text>` confirms X2 failures the main session sorted (key: a branch name, a worktree path, `<tree>:<path>`,
-      or a tree for all its paths): each is shown as `close: CONFIRMED (--sorted): ...` and the closed marker keeps
-      the keys and the reason. A tree that cannot be checked is never confirmed.
+      commits no sealed commit reaches (so a merge of work there at the seal brings none, and a merge of work
+      made after it brings its paths), what such a merge commit holds apart from merging its two parents
+      (merge_changes, `git merge-tree --write-tree`: a conflict resolution or a change put into the merge; git
+      cannot tell for a merge of more parents, which cannot be checked), and each `git status` path whose content
+      differs from the seal (so a path dirty before the seal counts only when it changes). A path dirty at the seal
+      whose content at HEAD and in the tree is still the sealed one is not counted again and is shown as `close:
+      main to sort: pre-seal: <tree>: <path>`. The start is the sealed HEAD; for a tree without one, fork_point. In
+      tree `.` the area folder is X1's. Every other worktree of the seal must keep its `git status` content and
+      still be there. A branch item's first-parent commits and merges since the seal match its action; any other
+      branch that moved, appeared or went fails, and so does a worktree that is new and not a worktree item. A git
+      command that fails is never read as zero or an empty list: `close: branches: cannot be checked`, `close:
+      worktrees: cannot be checked`, `close: branch <name>: cannot be checked`. A path, branch or worktree the
+      sealed write list of an order open alongside names (open_alongside) is a `close: other open order <name>:
+      ...` line, not a failure. An order not closed whose close ran and failed after its own baseline (the last
+      line of `<name>.close-fail` beside the seal is later than its last reseal entry, else its first entry) masks
+      nothing; a reseal starts a fix pass and lifts the failures before it. An abandoned order masks nothing; a
+      closed one masks when it closed after this seal entry. `--sorted <key>,...` with `--reason <text>` confirms X2
+      failures the main session sorted (key: a branch name, a worktree path, `<tree>:<path>`, or a tree for all
+      its paths): each is shown as `close: CONFIRMED (--sorted): ...`, each key as `close: sorted key <key>: <n>
+      lines`, and the closed marker keeps the keys, the reason and the confirmed lines. A `cannot be checked` line
+      (a tree of the write list, another worktree, branches, worktrees, a branch count) is never confirmed.
   X3  run, grep0 and files0 rows run again, without a shell, in the toplevel, each within `--timeout` (default
-      DEFAULT_TIMEOUT seconds; the process group is killed at the limit). run: `exit <n>`; `OK` (exit 0, the last
+      DEFAULT_TIMEOUT seconds; at the limit the process group gets SIGTERM and, TERM_GRACE seconds later,
+      SIGKILL; TERM_GRACE seconds after that the pipes a process of another session still holds are closed). run: `exit <n>`; `OK` (exit 0, the last
       stderr line starts with OK) and `OK · Ran >= <n>`; `<n>` lines of stdout; stdout trimmed equal to `<n>` or
       to the backticked text, these three with exit 0. grep0 passes on exit 1 only. files0 passes when no path or
       glob matches. No row runs without a seal or after the order changed without `--order-amended`.
@@ -141,15 +162,27 @@ Close (`close`, X0 to X7): the main session runs it after the return, before it 
       detail names how many of them the sealed text did not hold.
   X7  judgement rows pass only when `--judged` names them (shown as CONFIRMED); one whose body names a verdict
       path is also judged as in X5.
-Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)` and `close: other
-open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for what differs between the first and
-the last seal entry (tree HEADs, branches, area files; reseal_changes), `close: CONFIRMED (--sorted): ...` lines, one line per row `C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`, `close:
-resealed: <reason>` per reseal entry, one `close: verdicts used: <path> (round <n>, sha256 <12 hex>), ...` line
-when X5 or X7 confirmed a verdict, then
-`close: PASS` (after it wrote `<name>.closed` beside the seal, and after `close: next:`, the registry command) or
-`close: FAIL <n>`.
+Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
+sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
+what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
+the status content of the other worktrees, area files; reseal_changes), with `--order-amended` `close: main to
+sort: amended: <line>` for every line appended to the sealed order and `close: main to sort: amended: widened:
+<tree>: <item>` for every widened item (amended_lines), `close: CONFIRMED (--sorted): ...` and `close: sorted key
+...` lines, one line per row `C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`, `close: resealed: <reason> (entry
+<n>, <time>)` per reseal entry (the main session matches them with its own reseals), one `close: verdicts used: <path> (round <n>, sha256 <12 hex>), ...` line when X5 or X7 confirmed a
+verdict, then `close: PASS` (after it wrote `<name>.closed` beside the seal, and after `close: next:`, the registry
+command) or `close: FAIL <n>`. A failed close of an order with its seal appends one line `<ns> <time> failed <n>`
+to `<name>.close-fail` beside the seal (record_close_fail; a file of its own, not a seal field: the seal's entries
+are the baseline and the Stop compare reads a changed seal header as a rewrite; the Stop compare watches the file
+as an append file). With `--dry-run`, an improve_root git does not ignore is one `order: note:` line. Text from files and arguments is printed on one line
+(one_line).
 
-`audit` lists, for one area folder, the closed orders without a registry row (each a failure) and the sealed
+`close --abandon --reason <text>` (the main session gives up a sealed order that is not closed) writes the closed
+marker with `"abandoned": true` and the reason, and prints the registry command with the status Superseded: the
+order no longer masks another one, and records.py takes no Completed row for it.
+
+`audit` lists, for one area folder, the closed orders without a registry row and the Completed registry rows of
+orders sealed for the area without a closed marker or with an abandoned one (each a failure), and the sealed
 orders not closed yet (shown only).
 
 `--home <dir>` replaces the home whose `.claude/devenv.local.md` is the user layer (tests and replay only).
@@ -188,13 +221,16 @@ REGISTRY = "_registry.md"
 PAIR = (REGISTRY, "_tech-debt.md")  # records.py REGISTRY, DEBT: the registry pair, whose rows are only added
 SEAL_VERSION = 1
 DEFAULT_TIMEOUT = 900  # seconds per closing row
+TERM_GRACE = 5  # seconds between SIGTERM and SIGKILL to the process group of a closing row that timed out
+CLOSE_FAIL = ".close-fail"  # `<name>.close-fail` beside the seal: the times a close of the order failed
 MAIN_OWNED = re.compile(r"main-.+\.md|.+-main\.md|.+-decision\.md")  # main notes and decision records
 ENTRY = "<python> ~/.claude/scripts/devenv_engine.py"
 LAYER_FILE = (".claude", "devenv.local.md")
 GRADES = "①②③④"
 GATE_MODULES = ("scripts/dispatch_check.py", "scripts/hook_agent.py", "scripts/hook_read.py", "scripts/evidence_seal.py",
                 "scripts/review_rounds.py", "scripts/lane_ledger.py", "scripts/publish_check.py",
-                "scripts/records_move.py", "scripts/hook_return.py", "scripts/hook_context.py")
+                "scripts/records_move.py", "scripts/hook_return.py", "scripts/hook_context.py",
+                "scripts/review_exempt.py", "scripts/agent_def.py", "scripts/rules_layer.py")
 # the modules of this repository that judge (refuse, block or compare); a hook that judges nothing is left out
 SETTINGS_FILES = ("settings.json", "settings.local.json")  # gate code too, wherever they sit
 GATE_TOKENS = {"check", "gate", "judge", "verdict", "close", "seal", "ledger", "rounds", "route", "driver", "hook"}
@@ -217,6 +253,13 @@ SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
 KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:"}
 KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}}
+# The warning lines W1 to W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py)
+# imports these to hand exactly these lines to the model.
+GRADE_WARNINGS = ("WARNING: grade ① with non-test code or no write list (C-46)",
+                  "WARNING: gate code across modules below grade ④ (C-49)",
+                  f"WARNING: heavy grade on docs only (C-45 「{KO_WORDS['no']}」)",
+                  "WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)")
+SKIPPED_WARNING = re.compile(r"WARNING: grade warnings skipped \((?a:\w+)\)")
 REQUIRED = ("title", "header", "goal", "grade_reason", "ambiguity", "role", "write_list", "closure")
 KINDS = ("run", "files0", "grep0", "verdict", "registry", KO_WORDS["judged"])
 ROW = re.compile(r"^- C(\d+) · (" + "|".join(map(re.escape, KINDS)) + r"): (.+) → (.+)$")
@@ -721,11 +764,46 @@ def closed_without_row(seal: Path, area: Path) -> list:
             and n not in heads and f"{n}-order" not in heads]
 
 
+def report_name(cell: str) -> str:
+    """The order name a registry row's first cell names: backticks, a `.md` ending and an `-order` ending dropped."""
+    name = cell.strip().strip("`").strip()
+    name = name[:-len(".md")] if name.endswith(".md") else name
+    return name[:-len("-order")] if name.endswith("-order") else name
+
+
+def completed_unclosed(seal: Path, area: Path) -> list:
+    """Names of the orders sealed for `area` (a seal there whose area is this one, or that cannot be read while the
+    order is in the area) with a Completed registry row but no closed marker, or an abandoned one."""
+    try:
+        text = (area / REGISTRY).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    found = []
+    for line in text.splitlines():
+        cells = line.strip().strip("|").split("|") if line.startswith("|") else []
+        if len(cells) < 2 or not cells[1].strip().startswith("Completed"):
+            continue
+        name = report_name(cells[0])
+        path = seal / f"{name}.json" if name and "/" not in name else None
+        if path is None or not path.is_file() or name in found:
+            continue
+        data = read_seal(path)
+        ours = (Path(data.get("area", "")).resolve() == area.resolve() if isinstance(data, dict)
+                else (area / f"{name}{ORDER_SUFFIX}").is_file())
+        marker = seal / f"{name}.closed"
+        if ours and (not marker.exists() or marker_of(marker).get("abandoned")):
+            found.append(name)
+    return found
+
+
 def check_registry(o: Order, out: list):
     if o.area is None or not o.area.is_dir():
         return
     for name in closed_without_row(o.improve.joinpath(*SEAL_PARTS), o.area):
         out.append(f"order: {name} closed without a registry row; write it first")
+    for name in completed_unclosed(o.improve.joinpath(*SEAL_PARTS), o.area):
+        out.append(f"order: {name} has a Completed registry row but no closed marker; close it, or abandon it and "
+                   f"write Superseded")
 
 
 def header_lines(o: Order):
@@ -748,6 +826,16 @@ def line_after(line: str, head: str):
 def clean_value(text: str) -> str:
     """NFC, without format characters (zero-width spaces, a byte order mark)."""
     return "".join(c for c in unicodedata.normalize("NFC", text) if unicodedata.category(c) != "Cf").strip()
+
+
+LINE_BREAKERS = ("Cc", "Cf", "Zl", "Zp")  # control and format characters, line and paragraph separators
+
+
+def one_line(text) -> str:
+    """`text` for one output line: control and format characters and line separators written as escapes, so text
+    from a file or an argument never starts another line or hides itself."""
+    return "".join(c.encode("unicode_escape").decode("ascii") if unicodedata.category(c) in LINE_BREAKERS else c
+                   for c in str(text))
 
 
 def check_ambiguity(o: Order, out: list):
@@ -811,6 +899,9 @@ def check_raised_by(o: Order, out: list):
         exists = written.is_file()
     except (OSError, RuntimeError):
         followed, exists = False, False
+    except ValueError as exc:  # a NUL in the path: no file has that name
+        out.append(f"order: line {name}: {one_line(text)} is not a path ({type(exc).__name__})")
+        return
     if not followed:
         out.append(f"order: line {name}: {text} is a link that does not lead to a file in the area folder "
                    f"{area.name}")
@@ -936,7 +1027,7 @@ def grade_warnings(o: Order) -> list:
     facts = [(tree, rel, folder, path_class(rel, folder)) for tree, rel, folder in paths]
     out = []
     if o.grade == "①" and (count == 0 or any(f["code"] for *_, f in facts)):
-        out.append("WARNING: grade ① with non-test code or no write list (C-46)")
+        out.append(GRADE_WARNINGS[0])
     if o.grade in "①②③":
         gate = {rel for _, rel, _, f in facts if f["gate"]}
         new_gate = any(
@@ -945,11 +1036,11 @@ def grade_warnings(o: Order) -> list:
             and in_base(o, tree, rel) is False
             for tree, rel, folder, f in facts)
         if len(gate) >= 2 or new_gate:
-            out.append("WARNING: gate code across modules below grade ④ (C-49)")
+            out.append(GRADE_WARNINGS[1])
     if o.grade in "③④" and facts and all(f["doc"] for *_, f in facts) and not any(f["rule"] for *_, f in facts):
-        out.append(f"WARNING: heavy grade on docs only (C-45 「{KO_WORDS['no']}」)")
+        out.append(GRADE_WARNINGS[2])
     if o.grade in "①②③" and "①" in upgrade_values(o):
-        out.append("WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)")
+        out.append(GRADE_WARNINGS[3])
     return out
 
 
@@ -1013,6 +1104,7 @@ def audit(folder: Path, home) -> tuple:
     seal = top / found["values"]["improve_root"][0]
     seal = seal.joinpath(*SEAL_PARTS)
     lines = [f"audit: {n} closed without a registry row; write it first" for n in closed_without_row(seal, folder)]
+    lines += [f"audit: {n} has a Completed registry row but no closed marker" for n in completed_unclosed(seal, folder)]
     failed = len(lines)
     if seal.is_dir():
         for p in sorted(seal.iterdir()):
@@ -1102,15 +1194,17 @@ def tree_path(o: Order, tree: str) -> Path:
     return o.top if tree == "." else under_top(o, tree).resolve()
 
 
-def branches(top: Path) -> dict:
-    text = git_out(top, "for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads") or ""
-    return dict(line.split("\t", 1) for line in text.splitlines() if "\t" in line)
+def branches(top: Path):
+    """{local branch: commit}, None when git fails (a failure is never an empty dict)."""
+    text = git_out(top, "for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads")
+    return None if text is None else dict(line.split("\t", 1) for line in text.splitlines() if "\t" in line)
 
 
-def worktrees(top: Path) -> list:
-    text = git_out(top, "worktree", "list", "--porcelain") or ""
-    return sorted(str(Path(line[len("worktree "):]).resolve()) for line in text.splitlines()
-                  if line.startswith("worktree "))
+def worktrees(top: Path):
+    """The sorted real paths of `git worktree list`, None when git fails (a failure is never an empty list)."""
+    text = git_out(top, "worktree", "list", "--porcelain")
+    return None if text is None else sorted(str(Path(line[len("worktree "):]).resolve())
+                                            for line in text.splitlines() if line.startswith("worktree "))
 
 
 def file_state(path: Path):
@@ -1162,12 +1256,16 @@ def snapshot(o: Order, reason) -> dict:
             base = git_out(o.top, "rev-parse", "--verify", "-q", "HEAD")
             trees[tree]["base"] = base.strip() if base else None
     listed = {t["path"] for t in trees.values()}
-    others = {p: tree_status(Path(p)) for p in worktrees(o.top) if p not in listed}
+    found, heads = worktrees(o.top), branches(o.top)
+    if found is None or heads is None:
+        raise Stop(f"order: cannot seal {o.name}: git {'worktree list' if found is None else 'for-each-ref'} failed "
+                   f"in {o.top}")
+    others = {p: tree_status(Path(p)) for p in found if p not in listed}
     now = time.time_ns()
     entry = {"made": datetime.fromtimestamp(now / 1e9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "made_ns": now, "reason": reason, "files": load_sibling("evidence_seal").fingerprint(files),
-             "links": sorted(area_links(o.area)), "texts": texts, "trees": trees, "branches": branches(o.top),
-             "worktrees": worktrees(o.top), "others": others}
+             "links": sorted(area_links(o.area)), "texts": texts, "trees": trees, "branches": heads,
+             "worktrees": found, "others": others}
     if reason is not None:
         entry["used"] = False
     return entry
@@ -1210,6 +1308,9 @@ def write_json(path: Path, data, exclusive=False) -> None:
 def seal_order(o: Order, reseal) -> tuple:
     """(exit code, lines) of the seal step after the checks passed (O13)."""
     path = seal_dir(o) / f"{o.name}.json"
+    if git_quiet(o.top, "check-ignore", "-q", "--", str(path)) != 0:  # the seal holds paths, texts and worktrees
+        return EXIT_CONFIG, [f"order: improve_root must be git-ignored ({shown(o, o.improve)}); the seal of {o.name} "
+                             f"is not written. Ignore it in .gitignore, or tell the user"]
     data = read_seal(path)
     try:
         if isinstance(data, dict) and data.get("area") != str(o.area):
@@ -1221,13 +1322,13 @@ def seal_order(o: Order, reseal) -> tuple:
                 return EXIT_FAIL, [f"order: seal {path} cannot be read; report it to the user"]
             data["entries"].append(snapshot(o, reseal))
             write_json(path, data)
-            return 0, [f"order: PASS {o.name} (reseal entry {len(data['entries'])} added: {reseal})"]
+            return 0, [f"order: PASS {o.name} (reseal entry {len(data['entries'])} added: {one_line(reseal)})"]
         if data is not None:
             last = data["entries"][-1] if data != "broken" else {}
             if last.get("reason") is not None and last.get("used") is False:
                 last["used"] = True
                 write_json(path, data)
-                return 0, [f"order: PASS {o.name} (resealed: {last['reason']})"]
+                return 0, [f"order: PASS {o.name} (resealed: {one_line(last['reason'])})"]
             made = data["entries"][0].get("made", "?") if data != "broken" else "?, unreadable"
             return EXIT_FAIL, [f"order: seal exists for {o.name} (sealed {made}); main may add --reseal <reason>"]
         try:
@@ -1280,6 +1381,62 @@ def widened(o: Order) -> list:
     return out
 
 
+def marker_of(path: Path) -> dict:
+    """The closed marker's data ({} when it holds no JSON object)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def last_close_fail(folder: Path, name: str):
+    """The time (ns) of the last failed close in `<name>.close-fail` (one line `<ns> <time> failed <n>` per failure),
+    None without a failure, and -1 for a file that cannot be read as such (it counts as a failure after any
+    baseline)."""
+    path = folder / f"{name}{CLOSE_FAIL}"
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        times = [int(ln.split()[0]) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError, ValueError, IndexError):
+        return -1
+    return max(times) if times else None
+
+
+def masks(folder: Path, name: str, made: int) -> bool:
+    """True when the sealed order `name` was open alongside a seal entry made at `made` and may still turn another
+    order's failures into notes. A closed order (a closed marker that is not abandoned) masks when it closed after
+    that entry; an abandoned one never. An order not closed masks unless a close of it failed after its own baseline
+    (its last reseal entry, else its first entry): a reseal starts a fix pass, and the failures before it lapse."""
+    marker = folder / f"{name}.closed"
+    if marker.exists():
+        return not marker_of(marker).get("abandoned") and marker.stat().st_mtime_ns > made
+    failed = last_close_fail(folder, name)
+    if failed is None:
+        return True
+    if failed == -1:
+        return False
+    data = read_seal(folder / f"{name}.json")
+    base = baseline(data)[0].get("made_ns", 0) if isinstance(data, dict) else 0
+    return not (isinstance(base, int) and failed > base)
+
+
+def baseline(seal: dict) -> tuple:
+    """(entry, failure lines) of a seal: the last entry `--reseal` wrote (a reason that is not blank), else the first
+    entry. A later entry without such a reason was not written by `--reseal`: it fails and is never the baseline."""
+    entries = seal["entries"]
+    base, fails = entries[0], []
+    for n, entry in enumerate(entries[1:], 2):
+        reason = entry.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            base = entry
+        else:
+            fails.append(f"close: seal entry without reason: entry {n} (not written by --reseal); report it to the "
+                         f"user")
+    return base, fails
+
+
 def owner_of(rel: str, names) -> str | None:
     """The longest order name the area path is named after (`<name>-…` or `<name>.…`)."""
     found = [n for n in names if rel.startswith(n + "-") or rel.startswith(n + ".")]
@@ -1321,12 +1478,8 @@ def area_changes(o: Order, entry: dict, amended: bool) -> tuple:
     names = {p.name[:-len(ORDER_SUFFIX)] for p in o.area.glob("*" + ORDER_SUFFIX)}
     names |= {Path(p).name[:-len(ORDER_SUFFIX)] for p in sealed if p.endswith(ORDER_SUFFIX)}
     made = entry.get("made_ns", 0)
-
-    def closed_before(name):
-        marker = seals / f"{name}.closed"
-        return marker.exists() and marker.stat().st_mtime_ns <= made
     open_orders = sorted(n for n in names if n != o.name and (o.area / f"{n}{ORDER_SUFFIX}").is_file()
-                         and (seals / f"{n}.json").is_file() and not closed_before(n))
+                         and (seals / f"{n}.json").is_file() and masks(seals, n, made))
     items = [(under_top(o, m.group(1)).resolve(), m.group(1).endswith("/"))
              for tree, its in fragments(o) + (widened(o) if amended else [])
              for m in (PATH_ITEM.match(i) for i in its)
@@ -1399,16 +1552,16 @@ def list_items(o: Order, frags) -> tuple:
 
 
 def open_alongside(o: Order, entry: dict) -> list:
-    """[(name, fragments)] of the other orders open while this one is: a seal in the seal folder whose closed marker
-    is not older than this seal entry, with the write list of the order text that seal holds (not the file now)."""
+    """[(name, fragments)] of the other orders open while this one is (masks: a seal in the seal folder, no failed
+    close, not abandoned, no closed marker older than this seal entry), with the write list of the order text that
+    seal's baseline entry holds (not the file now)."""
     folder, made, out = seal_dir(o), entry.get("made_ns", 0), []
     for p in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         name = p.name[:-len(".json")]
-        marker = folder / f"{name}.closed"
-        if name == o.name or (marker.exists() and marker.stat().st_mtime_ns <= made):
+        if name == o.name or not masks(folder, name, made):
             continue
         data = read_seal(p)
-        last = data["entries"][-1] if isinstance(data, dict) else {}
+        last = baseline(data)[0] if isinstance(data, dict) else {}
         texts = last.get("texts") if isinstance(last.get("texts"), dict) else {}
         text = next((t for k, t in texts.items() if Path(k).name == f"{name}{ORDER_SUFFIX}" and isinstance(t, str)),
                     None)
@@ -1437,31 +1590,103 @@ def fork_point(where: Path, sealed_tree: dict, entry: dict) -> tuple:
     return found.strip(), None
 
 
+def git_bytes(where, *args):
+    """stdout bytes of a git command in `where`, None when it fails or cannot run."""
+    try:
+        proc = subprocess.run(["git", "-C", str(where), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def head_state(where: Path, rel: str):
+    """file_state of `rel` as HEAD holds it: the sha256 of its blob, `link:<target>` for a link, `dir` for a tree or
+    a submodule, None when HEAD lacks it, False when git cannot tell."""
+    out = git_bytes(where, "ls-tree", "-z", "HEAD", "--", rel)
+    if out is None:
+        return False
+    if not out:
+        return None
+    meta = out.split(b"\t", 1)[0].split()
+    if len(meta) != 3:
+        return False
+    if meta[1] != b"blob":
+        return "dir"
+    data = git_bytes(where, "cat-file", "blob", meta[2].decode("ascii", "replace"))
+    if data is None:
+        return False
+    return "link:" + os.fsdecode(data) if meta[0] == b"120000" else hashlib.sha256(data).hexdigest()
+
+
+def merge_changes(where: Path, start: str, values):
+    """The paths the merge commits after `start` (none a sealed commit reaches) hold apart from what merging their
+    two parents gives (`git merge-tree --write-tree`, git 2.38 or later): a conflict resolution or a change put into
+    the merge itself. None when git cannot tell (a merge of more than two parents included)."""
+    merges = git_out(where, "rev-list", "--merges", "HEAD", "--not", start, *values)
+    if merges is None:
+        return None
+    out = set()
+    for commit in merges.split():
+        line = git_out(where, "rev-list", "--parents", "-n", "1", commit)
+        parents = line.split()[1:] if line else []
+        if len(parents) != 2:
+            return None
+        try:
+            proc = subprocess.run(["git", "-C", str(where), "merge-tree", "--write-tree", *parents],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        tree = proc.stdout.split("\n", 1)[0].strip() if proc.returncode in (0, 1) else ""
+        if not re.fullmatch(r"[0-9a-f]{40,64}", tree):
+            return None
+        diff = git_out(where, "diff", "--name-only", "-z", "--no-renames", tree, commit)
+        if diff is None:
+            return None
+        out.update(x for x in diff.split("\0") if x)
+    return out
+
+
 def changed_since(where: Path, start: str, sealed_status, values) -> tuple:
-    """(paths, None) a tree changed after the seal, or (None, why) when git cannot tell. Committed: the paths of
-    the commits after `start` that no sealed commit reaches (`git log --no-merges HEAD --not <start> <sealed branch
-    values>`), so a merge of work that was there at the seal brings no path. Not committed: a `git status` path
-    whose content (file_state) is not what it was at the seal, and a path dirty at the seal that changed since."""
+    """(paths, pre-seal paths, None) a tree changed after the seal, or (None, None, why) when git cannot tell.
+    Committed: the paths of the commits after `start` that no sealed commit reaches (`git log --no-merges HEAD --not
+    <start> <sealed branch values>`), so a merge of work that was there at the seal brings no path, and what the
+    merges after `start` hold apart from merging their parents (merge_changes). A path dirty at the seal whose
+    content at HEAD and in the tree is still the sealed one is not counted again (committed as it was) and is
+    returned as a pre-seal path. Not committed: a `git status` path whose content (file_state) is not what it was at
+    the seal, and a path dirty at the seal that changed since."""
     if git_out(where, "merge-base", "--is-ancestor", start, "HEAD") is None:
-        return None, f"HEAD no longer holds the sealed commit {start[:12]}"
+        return None, None, f"HEAD no longer holds the sealed commit {start[:12]}"
     log = git_out(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", "HEAD", "--not",
                   start, *values)
     now = status_paths(where)
     if log is None or now is None:
-        return None, "git log or git status failed"
+        return None, None, "git log or git status failed"
+    merged = merge_changes(where, start, values)
+    if merged is None:
+        return None, None, "git merge-tree failed for a merge since the seal"
     sealed_status = sealed_status if isinstance(sealed_status, dict) else {}
-    paths = {x.strip("\n") for x in log.split("\0") if x.strip("\n")}
+    paths, pre = set(merged), set()
+    for rel in {x.strip("\n") for x in log.split("\0") if x.strip("\n")} - merged:
+        if rel in sealed_status and file_state(where / rel) == sealed_status[rel] \
+                and head_state(where, rel) == sealed_status[rel]:
+            pre.add(rel)  # dirty at the seal and committed as it was
+            continue
+        paths.add(rel)
     for rel in now | set(sealed_status):
         if rel not in sealed_status or file_state(where / rel) != sealed_status[rel]:
             paths.add(rel)
-    return paths, None
+    return paths, pre - paths, None
 
 
 def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
     """X2: (failures, notes) of tracked paths, branches and worktrees against the seal entry. A failure is (key,
     line): `close --sorted <key>` confirms it (a branch name, a worktree path, `<tree>:<path>` or the tree for all
-    its paths); a key of None cannot be confirmed. A change another open order's write list names (open_alongside)
-    is a note `close: other open order <name>: ...`, not a failure."""
+    its paths); a key of None (cannot be checked) is never confirmed. A change another open order's write list
+    names (open_alongside) is a note `close: other open order <name>: ...`, not a failure; a path dirty at the seal
+    and committed as it was is a note `close: main to sort: pre-seal: <tree>: <path>`. Paths are printed through
+    one_line."""
     out, notes = [], []
     frags = fragments(o) + (widened(o) if amended else [])
     listed, branch_items, worktree_items = list_items(o, frags)
@@ -1470,6 +1695,9 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
     sealed_b = entry.get("branches") if isinstance(entry.get("branches"), dict) else {}
     values = [v for v in sealed_b.values() if isinstance(v, str)]
     area_rel = o.area.resolve().relative_to(o.top).as_posix() + "/" if o.area.resolve().is_relative_to(o.top) else None
+    now_b = branches(o.top)
+    if now_b is None:
+        out.append((None, "close: branches: cannot be checked (git for-each-ref failed)"))
 
     def path_line(tree, where, rel):
         if allowed_in(rel, listed.get(str(where), [])):
@@ -1478,9 +1706,9 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
             return
         owners = [n for n, paths, _, _ in other_items if allowed_in(rel, paths.get(str(where), []))]
         if owners:
-            notes.append(f"close: other open order {', '.join(owners)}: {tree}: {rel}")
+            notes.append(f"close: other open order {', '.join(owners)}: {tree}: {one_line(rel)}")
         else:
-            out.append((f"{tree}:{rel}", f"close: {tree}: {rel} changed outside the write list"))
+            out.append((f"{tree}:{rel}", f"close: {tree}: {one_line(rel)} changed outside the write list"))
     trees = []
     for tree, _ in frags:
         if tree not in trees:
@@ -1498,15 +1726,21 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
             if start is None:
                 out.append((None, f"close: {tree}: cannot be checked ({why})"))
                 continue
-        paths, why = changed_since(where, start, sealed.get("status") if head else {},
+        paths, pre, why = changed_since(where, start, sealed.get("status") if head else {},
                                    values + ([sealed["base"]] if isinstance(sealed.get("base"), str) else []))
         if paths is None:
             out.append((None, f"close: {tree}: cannot be checked ({why})"))
             continue
         for rel in sorted(paths):
             path_line(tree, where, rel)
+        notes += [f"close: main to sort: pre-seal: {tree}: {one_line(rel)}" for rel in sorted(pre)
+                  if not allowed_in(rel, listed.get(str(where), []))]
     sealed_others = entry.get("others") if isinstance(entry.get("others"), dict) else {}
-    now_trees = set(worktrees(o.top))
+    now_list = worktrees(o.top)
+    if now_list is None:
+        out.append((None, "close: worktrees: cannot be checked (git worktree list failed)"))
+        sealed_others = {}
+    now_trees = set(now_list or [])
     for path in sorted(sealed_others):  # worktrees outside the write list: their changes not committed
         owners = [n for n, _, _, items in other_items if path in items]
         if path not in now_trees:
@@ -1517,18 +1751,18 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
             continue
         now = status_paths(Path(path))
         if now is None or not isinstance(sealed_others[path], dict):
-            out.append((path, f"close: worktree {path}: cannot be checked (git status failed)"))
+            out.append((None, f"close: worktree {path}: cannot be checked (git status failed)"))
             continue
         for rel in sorted(now | set(sealed_others[path])):
             if rel in sealed_others[path] and file_state(Path(path) / rel) == sealed_others[path][rel]:
                 continue
             owners = [n for n, paths, _, _ in other_items if allowed_in(rel, paths.get(path, []))]
             if owners:
-                notes.append(f"close: other open order {', '.join(owners)}: {path}: {rel}")
+                notes.append(f"close: other open order {', '.join(owners)}: {path}: {one_line(rel)}")
             else:
-                out.append((f"{path}:{rel}", f"close: worktree {path}: {rel} changed outside the write list"))
-    now_b = branches(o.top)
-    for name in sorted(set(sealed_b) | set(now_b)):
+                out.append((f"{path}:{rel}", f"close: worktree {path}: {one_line(rel)} changed outside the write "
+                                             f"list"))
+    for name in sorted(set(sealed_b) | set(now_b or {})) if now_b is not None else []:
         before, after = sealed_b.get(name), now_b.get(name)
         if name in branch_items:
             want = [0, 0]
@@ -1540,8 +1774,12 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
                 out.append((name, f"close: branch {name} is gone, write list says {branch_items[name]}"))
                 continue
             span = [f"{before}..{after}"] if before else [after, "--not", *sealed_b.values()]
-            got = [int((git_out(o.top, "rev-list", "--first-parent", "--count", flag, *span) or "0").strip() or 0)
-                   for flag in ("--no-merges", "--merges")]
+            counts = [git_out(o.top, "rev-list", "--first-parent", "--count", flag, *span)
+                      for flag in ("--no-merges", "--merges")]
+            if any(c is None or not c.strip().isdigit() for c in counts):
+                out.append((None, f"close: branch {name}: cannot be checked (git rev-list failed)"))
+                continue
+            got = [int(c.strip()) for c in counts]
             if got != want:
                 out.append((name, f"close: branch {name} moved {sum(got)} commits ({got[1]} merges), write list "
                                   f"says {sum(want)} ({want[1]} merges)"))
@@ -1561,10 +1799,10 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
     return out, notes
 
 
-def reseal_changes(o: Order, seal: dict) -> list:
-    """`close: main to sort: resealed: ...` lines: what differs between the seal's first and last entry (tree HEADs,
-    branches, area files), so a reseal never hides what changed before it."""
-    first, last = seal["entries"][0], seal["entries"][-1]
+def reseal_changes(o: Order, first: dict, last: dict) -> list:
+    """`close: main to sort: resealed: ...` lines: what differs between the seal's first entry and its baseline
+    (tree HEADs, the git status content of each tree, branches, worktrees and the status content of the other
+    worktrees, area files), so a reseal never hides what changed before it."""
     if first is last:
         return []
     out = []
@@ -1573,11 +1811,25 @@ def reseal_changes(o: Order, seal: dict) -> list:
         a, b = (t0.get(tree) or {}).get("head"), (t1.get(tree) or {}).get("head")
         if a != b:
             out.append(f"close: main to sort: resealed: tree {tree} HEAD {str(a)[:12]} -> {str(b)[:12]}")
+        s0, s1 = (t0.get(tree) or {}).get("status") or {}, (t1.get(tree) or {}).get("status") or {}
+        for rel in sorted(set(s0) | set(s1)):
+            if s0.get(rel) != s1.get(rel):
+                out.append(f"close: main to sort: resealed: {tree}: {one_line(rel)} changed")
     b0, b1 = first.get("branches") or {}, last.get("branches") or {}
     for name in sorted(set(b0) | set(b1)):
         if b0.get(name) != b1.get(name):
-            out.append(f"close: main to sort: resealed: branch {name} {str(b0.get(name))[:12]} -> "
+            out.append(f"close: main to sort: resealed: branch {one_line(name)} {str(b0.get(name))[:12]} -> "
                        f"{str(b1.get(name))[:12]}")
+    w0, w1 = set(first.get("worktrees") or []), set(last.get("worktrees") or [])
+    for path in sorted(w0 ^ w1):
+        out.append(f"close: main to sort: resealed: worktree {one_line(path)} {'new' if path in w1 else 'gone'}")
+    o0, o1 = first.get("others") or {}, last.get("others") or {}
+    for path in sorted(set(o0) & set(o1)):
+        s0 = o0[path] if isinstance(o0[path], dict) else {}
+        s1 = o1[path] if isinstance(o1[path], dict) else {}
+        for rel in sorted(set(s0) | set(s1)):
+            if s0.get(rel) != s1.get(rel):
+                out.append(f"close: main to sort: resealed: worktree {one_line(path)}: {one_line(rel)} changed")
     f0, f1 = first.get("files") or {}, last.get("files") or {}
     changes = dict(load_sibling("evidence_seal").compare(f0, f1))
     for p in sorted(set(changes) | (set(f1) - set(f0))):
@@ -1618,19 +1870,35 @@ def missing_module(o: Order, tokens) -> str | None:
 
 
 def run_command(tokens, cwd: Path, timeout: int):
-    """(exit code, stdout, stderr) or None when the command timed out; its process group is killed at the limit.
-    Raises OSError when it cannot start."""
+    """(exit code, stdout, stderr) or None when the command timed out. At the limit its process group gets SIGTERM
+    (so a test runner can stop the files it started in their own sessions), and SIGKILL TERM_GRACE seconds later
+    when it is still running. Raises OSError when it cannot start."""
     proc = subprocess.Popen(tokens, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                             start_new_session=(os.name == "posix"))
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL) if os.name == "posix" else proc.kill()
-        except OSError:
+        if os.name != "posix":
             proc.kill()
-        proc.communicate()
+            proc.communicate()
+            return None
+        for sig, wait in ((signal.SIGTERM, TERM_GRACE), (signal.SIGKILL, TERM_GRACE)):
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:  # the group is gone already
+                pass
+            try:
+                proc.communicate(timeout=wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:  # a process of another session still holds the pipes: stop reading them
+            for pipe in (proc.stdout, proc.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
         return None
     return proc.returncode, out, err
 
@@ -1791,9 +2059,9 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         failures.insert(0, f"order: {elsewhere}")
     if o.name is None or o.area is None or not o.area.is_dir():
         return EXIT_FAIL, failures + [f"close: FAIL {len(failures)}"]
-    sort, extra, entry, used, confirmed = [], [], None, [], []
+    sort, extra, entry, used, confirmed, covered = [], [], None, [], [], {k: 0 for k in sorted_keys}
     seal = read_seal(seal_dir(o) / f"{o.name}.json")
-    no_run = None
+    no_run, own = None, False
     if not isinstance(seal, dict):
         failures.append(f"close: no seal for {o.name} (dispatched without the order check)" if seal is None
                         else f"close: seal of {o.name} cannot be read; report it to the user")
@@ -1802,7 +2070,9 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         failures.append(f"close: seal of {o.name} belongs to {seal.get('area')}")
         no_run = "the seal belongs to another order"
     else:
-        entry = seal["entries"][-1]
+        own = True
+        entry, bad = baseline(seal)
+        failures += bad
         ret = o.area / f"{o.name}{RETURN_SUFFIX}"
         if ret.is_file() and ret.stat().st_mtime_ns <= entry.get("made_ns", 0):
             failures.append("close: seal is newer than the return")
@@ -1811,14 +2081,20 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         fails, notes = tree_changes(o, entry, amended, open_alongside(o, entry))
         for key, line in fails:
             tree_key = key.split(":", 1)[0] if key and ":" in key else None
-            if key is not None and (key in sorted_keys or tree_key in sorted_keys):
+            by = key if key in sorted_keys else tree_key if tree_key in sorted_keys else None
+            if key is not None and by is not None:
                 confirmed.append(f"close: CONFIRMED (--sorted): {line[len('close: '):]}")
+                covered[by] += 1
             else:
                 failures.append(line)
-        sort += notes + reseal_changes(o, seal)
+        sort += notes + reseal_changes(o, seal["entries"][0], entry)
+        if amended:
+            sort += amended_lines(o, entry)
         if changed:
             no_run = "the order changed after dispatch"
-        extra = [f"close: resealed: {e['reason']}" for e in seal["entries"] if e.get("reason") is not None]
+        extra = [f"close: resealed: {one_line(e['reason'])} (entry {n}, {one_line(e.get('made', '?'))})"
+                 for n, e in enumerate(seal["entries"][1:], 2)
+                 if isinstance(e.get("reason"), str) and e["reason"].strip()]
     for row in o.rows:
         m = ROW.match(row)
         module = missing_module(o, row_command(m.group(3))) if m and m.group(2) == "run" else None
@@ -1829,13 +2105,17 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
     failed = len(failures) + sum(1 for ok, _ in rows if not ok)
     if used:
         extra.append("close: verdicts used: " + ", ".join(f"{p} (round {n}, sha256 {d[:12]})" for p, n, d in used))
-    lines = failures + sort + confirmed + [line for _, line in rows] + extra
+    keys = [f"close: sorted key {one_line(k)}: {n} lines" for k, n in covered.items()] if sorted_keys else []
+    lines = failures + sort + confirmed + keys + [line for _, line in rows] + extra
     if failed:
+        if own:  # a close that ran and failed: this order no longer masks another one's failures (masks)
+            lines += record_close_fail(o, failed)
         return EXIT_FAIL, lines + [f"close: FAIL {failed}"]
     marker = seal_dir(o) / f"{o.name}.closed"
     try:
         write_json(marker, {"order": o.name, "closed": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            "judged": sorted(judged), "sorted": sorted(sorted_keys), "reason": reason})
+                            "judged": sorted(judged), "sorted": sorted(sorted_keys), "reason": reason,
+                            "confirmed": confirmed})
     except OSError as exc:
         raise Stop(f"close: cannot write closed marker {marker} ({type(exc).__name__})")
     lines.append(f"close: next: write the registry row: {ENTRY} records add {shlex.quote(str(o.top))} "
@@ -1843,12 +2123,73 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
     return 0, lines + ["close: PASS"]
 
 
+def amended_lines(o: Order, entry: dict) -> list:
+    """`close: main to sort: amended: ...` lines with `--order-amended`: every line appended to the sealed order text
+    and every widened item the closing check reads (widened)."""
+    texts = entry.get("texts") if isinstance(entry.get("texts"), dict) else {}
+    old = next((t for k, t in texts.items() if Path(k) == o.path.resolve() and isinstance(t, str)), None)
+    new = read_text_or_none(o.path)
+    out = []
+    if old is not None and new is not None and new.startswith(old):
+        out += [f"close: main to sort: amended: {one_line(ln.rstrip())}" for ln in new[len(old):].splitlines()
+                if ln.strip()]
+    for tree, items in widened(o):
+        out += [f"close: main to sort: amended: widened: {one_line(tree)}: {one_line(item)}" for item in items]
+    return out
+
+
+def record_close_fail(o: Order, failed: int) -> list:
+    """Appends one line `<ns> <time> failed <n>` to `<name>.close-fail` beside the seal: a file of its own (the
+    seal's entries are the baseline, and the Stop compare reads a changed seal header as a rewrite), only ever
+    appended, so the Stop compare watches it as an append file. [] or one line when it cannot."""
+    path = seal_dir(o) / f"{o.name}{CLOSE_FAIL}"
+    now = time.time_ns()
+    line = f"{now} {datetime.fromtimestamp(now / 1e9, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} failed {failed}\n"
+    try:
+        if path.is_symlink():
+            raise OSError("a link")
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError as exc:
+        return [f"close: cannot record the failed close in {shown(o, path)} ({type(exc).__name__}); this order still "
+                f"masks other orders"]
+    return []
+
+
+def abandon(path: Path, home, reason: str) -> tuple:
+    """(exit code, lines) of `close --abandon`: the closed marker of a sealed order the main session gives up, marked
+    abandoned with the reason, so it no longer masks other orders and its registry row is Superseded."""
+    _, o = check_order(path, home, closing=True)
+    elsewhere = repository_problem(o, Path.cwd())
+    if elsewhere:
+        return EXIT_FAIL, [f"order: {elsewhere}", "close: FAIL 1"]
+    if o.name is None or o.area is None or not o.area.is_dir():
+        return EXIT_FAIL, ["close: the order names no area folder; nothing to abandon", "close: FAIL 1"]
+    seal = read_seal(seal_dir(o) / f"{o.name}.json")
+    marker = seal_dir(o) / f"{o.name}.closed"
+    why = (f"no seal for {o.name} (nothing to abandon)" if seal is None else
+           f"seal of {o.name} cannot be read; report it to the user" if seal == "broken" else
+           f"seal of {o.name} belongs to {seal.get('area')}" if seal.get("area") != str(o.area) else
+           f"{o.name} is closed already" if marker.exists() else None)
+    if why:
+        return EXIT_FAIL, [f"close: {why}", "close: FAIL 1"]
+    try:
+        write_json(marker, {"order": o.name, "closed": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "abandoned": True, "reason": reason, "judged": [], "sorted": []})
+    except OSError as exc:
+        raise Stop(f"close: cannot write closed marker {marker} ({type(exc).__name__})")
+    return 0, [f"close: ABANDONED {o.name}: {one_line(reason)}",
+               f"close: next: write the registry row: {ENTRY} records add {shlex.quote(str(o.top))} {o.area.name} "
+               f"{o.name} Superseded '<summary>'"]
+
+
 USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]\n"
          "       dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] "
          "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--home <dir>]\n"
+         "       dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]\n"
          "       dispatch_check.py audit <area folder> [--home <dir>]")
 TAKES = {"order": {"--dry-run", "--reseal"},
-         "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason"}, "audit": set()}
+         "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon"}, "audit": set()}
 
 
 def main(argv=None) -> int:
@@ -1866,6 +2207,9 @@ def main(argv=None) -> int:
             if arg == "--home":
                 home = Path(value)
                 continue
+            if arg in ("--reseal", "--reason") and any(unicodedata.category(c) in LINE_BREAKERS for c in value):
+                print(f"dispatch_check: {arg} takes one line without control characters\n{USAGE}", file=sys.stderr)
+                return EXIT_USAGE
             if arg == "--reseal":
                 reseal = value
             elif arg == "--sorted":
@@ -1885,7 +2229,7 @@ def main(argv=None) -> int:
                 timeout = int(value)
             seen.add(arg)
             continue
-        if arg in ("--dry-run", "--order-amended"):
+        if arg in ("--dry-run", "--order-amended", "--abandon"):
             seen.add(arg)
         elif arg.startswith("-"):
             print(f"dispatch_check: unknown option {arg}\n{USAGE}", file=sys.stderr)
@@ -1893,8 +2237,10 @@ def main(argv=None) -> int:
         else:
             rest.append(arg)
         i += 1
+    abandoning = "--abandon" in seen
     if len(rest) != 2 or rest[0] not in TAKES or not seen <= TAKES[rest[0]] or \
-            {"--dry-run", "--reseal"} <= seen or ("--sorted" in seen) != ("--reason" in seen):
+            {"--dry-run", "--reseal"} <= seen or \
+            (seen != {"--abandon", "--reason"} if abandoning else ("--sorted" in seen) != ("--reason" in seen)):
         print(USAGE, file=sys.stderr)
         return EXIT_USAGE
     dry = "--dry-run" in seen
@@ -1909,7 +2255,8 @@ def main(argv=None) -> int:
             print("\n".join(lines))
             return code
         if rest[0] == "close":
-            code, lines = close(target, home, judged, "--order-amended" in seen, timeout, sorted_keys, reason)
+            code, lines = (abandon(target, home, reason) if abandoning else
+                           close(target, home, judged, "--order-amended" in seen, timeout, sorted_keys, reason))
             print("\n".join(lines))
             return code
         failures, o = check_order(target, home)
@@ -1923,7 +2270,10 @@ def main(argv=None) -> int:
             print("\n".join(failures + warnings))
             return EXIT_FAIL
         if dry:
-            print("\n".join([f"order: PASS {o.name}"] + warnings))
+            note = [] if git_quiet(o.top, "check-ignore", "-q", "--", str(seal_dir(o) / f"{o.name}.json")) == 0 else [
+                f"order: note: improve_root must be git-ignored ({shown(o, o.improve)}); without --dry-run this "
+                f"writes no seal and exits 3"]
+            print("\n".join(note + [f"order: PASS {o.name}"] + warnings))
             return 0
         code, lines = seal_order(o, reseal)
         lines = lines + warnings
