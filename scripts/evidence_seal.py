@@ -20,17 +20,22 @@ kind, so moving `cwd` to another repository changes nothing and the ledgers left
   <claude>/scripts/devenv_engine.py, every file under `<improve_root>/state/review-archive/`, and every file of the
   running plugin when it is installed under <claude>/plugins/cache (`__pycache__` and `.pyc` left out; a checkout
   elsewhere is not watched).
-- present (may not vanish): the subagent `.meta.json` files of the session's project folder.
+- present (may not vanish): the subagent `.meta.json` files of the session's project folder, and the closed markers
+  `<name>.closed` in `<improve_root>/state/dispatch-seal/`.
+- entries (may only gain entries): the order seals `<name>.json` in `<improve_root>/state/dispatch-seal/`
+  (dispatch_check.py `dispatch order`; temporary files starting with `.` left out). Entries may be added at the end
+  and a reseal entry may turn from unused to used; any other change of the header or an entry is a change.
 - sections: the user layer (rules_layer.user_file): only the text of its guarded sections (hook_read.USER_SECTIONS,
   read by hook_read.guard_section) counts, so an edit of another section is no change.
 Not watched: the hooks' own state (review-running.tsv, context-guard, agent-gate-off, handback, lanes/stop, the
-seals), transcripts of other project folders, plugin code outside the devenv install, memory notes.
+evidence seals), transcripts of other project folders, plugin code outside the devenv install, memory notes.
 
 Compare (compare()): append: removed, replaced (another inode), truncated (smaller), rewritten (the first EDGE
 bytes or the last EDGE bytes of the sealed size differ). A same-length change in the middle of an append file is
-not seen (accepted limit). fixed: removed, changed (sha256). present: removed. sections: section changed. A path
-that is no longer a regular file (a FIFO or a folder in its place) is removed and is never opened. append and
-fixed: unreadable (the file can no longer be read); its entry keeps what was last read (key, sha256 or edges), and
+not seen (accepted limit). fixed: removed, changed (sha256). entries: removed, rewritten (seal_entries and
+entries_kept; a seal that was no JSON when sealed is compared by sha256). present: removed. sections: section changed. A path
+that is no longer a regular file (a FIFO or a folder in its place) is removed and is never opened. append, fixed
+and entries: unreadable (the file can no longer be read); its entry keeps what was last read (key, sha256 or edges), and
 once it reads again it is compared with that, so an unreadable spell hides no change and never blocks twice. A
 file never read (unreadable since it was first sealed) that reads again is "readable again", once. A file is
 read again only when its (device, inode, size, ctime_ns) moved, or when its ctime was within SETTLE_NS of the
@@ -81,7 +86,8 @@ PRUNE_SECONDS = 7 * 24 * 3600
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 SHOWN = 10  # changes named in one reason
 CHUNK = 1 << 20
-KINDS = ("append", "fixed", "present", "sections", "folder")
+KINDS = ("append", "fixed", "present", "sections", "folder", "entries")
+DISPATCH_SEALS = "dispatch-seal"  # dispatch_check.SEAL_PARTS[-1]: the order seals and closed markers
 SEAL_VERSION = 1
 PRUNED_KEEP_SECONDS = 30 * 24 * 3600
 CLEANUP_DAYS = 30  # Claude Code's transcript cleanup period when settings.json does not set cleanupPeriodDays
@@ -204,6 +210,11 @@ def targets(claude, state, *, transcript=None, cwd=None, home=None, plugin_root=
         if archive.is_dir():
             for path in walk(archive):
                 files[str(path)] = "fixed"
+        seals = st / DISPATCH_SEALS
+        if seals.is_dir():
+            for path in walk(seals):  # write_json's temporary files (`.<name>.…`) left out
+                if not path.name.startswith(".") and path.name.endswith((".json", ".closed")):
+                    files[str(path)] = "entries" if path.name.endswith(".json") else "present"
     fixed = [state / "devenv-baseline.json", claude / "plugins" / "installed_plugins.json",
              claude / "scripts" / "devenv_engine.py"] + [claude / "agents" / n for n in baseline_agents()]
     for path in fixed:
@@ -254,6 +265,35 @@ def sections_digest(path):
     return hashlib.sha256(json.dumps(found, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def seal_entries(path):
+    """{"head": sha256 of the order seal without its entries, "items": [[sha256 of an entry without "used", used],
+    ...]} of the order seal at `path`, or None when it is no JSON object with an entries list. Raises OSError."""
+    try:
+        data = json.loads(Path(path).read_bytes())
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list) or \
+            not all(isinstance(e, dict) for e in data["entries"]):
+        return None
+
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    head = digest({k: v for k, v in data.items() if k != "entries"})
+    return {"head": head, "items": [[digest({k: v for k, v in e.items() if k != "used"}), e.get("used") is True]
+                                    for e in data["entries"]]}
+
+
+def entries_kept(before, after) -> bool:
+    """True when the order seal `after` keeps `before`: the same header, every entry in place, entries only added
+    at the end, and a used reseal entry still used. A seal that was no JSON when sealed is compared by its bytes."""
+    old, new = before.get("entries"), after.get("entries")
+    if old is None:
+        return after.get("sha") == before.get("sha")
+    if new is None or new["head"] != old["head"] or len(new["items"]) < len(old["items"]):
+        return False
+    return all(n[0] == o[0] and (n[1] or not o[1]) for o, n in zip(old["items"], new["items"]))
+
+
 def last_read(entry):
     """What `entry` holds of the file's last read content: the entry itself when it was read, the `last` it carries
     when it was unreadable, or None (never read)."""
@@ -299,8 +339,10 @@ def entry_for(path, kind, prev, now, floor=None):
     entry = {"kind": kind, "key": key, "settled": settled, "mtime": mtime}
     ref = last_read(prev)
     try:
-        if kind == "fixed":
+        if kind in ("fixed", "entries"):
             entry["sha"] = digest_range(path, 0, st.st_size)
+        if kind == "entries":
+            entry["entries"] = seal_entries(path)
         elif kind == "append":
             entry["head"], entry["tail"] = edges(path, st.st_size)
             if ref is not None and ref["key"][:2] == key[:2] and st.st_size >= ref["key"][2]:
@@ -308,11 +350,11 @@ def entry_for(path, kind, prev, now, floor=None):
         elif kind == "sections":
             entry["digest"] = sections_digest(path)
     except OSError:
-        for name in ("sha", "head", "tail", "intact"):
+        for name in ("sha", "head", "tail", "intact", "entries"):
             entry.pop(name, None)
         entry["unreadable"] = True
         if ref is not None:  # what was last read, so a later read is compared with it
-            entry["last"] = {k: ref[k] for k in ("key", "sha", "head", "tail") if k in ref}
+            entry["last"] = {k: ref[k] for k in ("key", "sha", "head", "tail", "entries") if k in ref}
     return entry
 
 
@@ -354,12 +396,14 @@ def compare(before: dict, after: dict) -> list:
         elif a.get("unreadable"):
             if not b.get("unreadable"):
                 changes.append((path, "unreadable"))
-        elif kind not in ("fixed", "append"):
+        elif kind not in ("fixed", "append", "entries"):
             continue
         elif ref is None:
             changes.append((path, "readable again"))
         elif kind == "fixed" and a.get("sha") != ref.get("sha"):
             changes.append((path, "changed"))
+        elif kind == "entries" and not entries_kept(ref, a):
+            changes.append((path, "rewritten"))
         elif kind == "append":
             if a["key"][:2] != ref["key"][:2]:
                 changes.append((path, "replaced"))

@@ -535,7 +535,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - main worktree의 발주문 `<records_root>/<area>/<name>-order.md` 1개를 읽는다. records_root는 `paths`가 푸는 값이다.
 - 실패한 검사마다 `order: <reason>` 1줄을 출력한다. 하나라도 실패하면 exit 6이고, 통과하면 `order: PASS <name>`을 출력한다.
 - 발주문은 검사를 실행한 저장소의 것이어야 한다(게이트는 호출한 저장소의 toplevel에서 검사를 실행한다). 다른 저장소의 발주문이나 git 밖 실행은 실패한다. `--dry-run`에서는 `order: note:` 1줄만 낸다.
-- `--dry-run`은 같은 판정을 내고 아무것도 쓰지 않는다. 지금 판은 어느 쪽이든 아무것도 쓰지 않는다.
+- `--dry-run` 없이 통과한 발주는 한 번만 봉인한다. `<improve_root>/state/dispatch-seal/<name>.json`에 영역 폴더 모든 파일의 지문(`__pycache__`와 점으로 시작하는 부분이 든 경로는 뺀다), 쓰기 목록 트리마다의 HEAD, 로컬 브랜치, worktree 목록을 둔다. 봉인이 있으면 두 번째 호출은 exit 6이다. 메인 세션이 Bash로 실행하는 `--reseal <reason>`은 항목을 하나 덧붙이고, 게이트의 다음 호출이 그 항목을 한 번 받아 통과한다. 사용자가 발주의 권한 창을 거부한 뒤가 그 예다. `--dry-run`은 같은 판정을 내고 아무것도 쓰지 않으며 봉인이 있어도 통과한다. `--reseal`과 함께 주면 사용법 오류(exit 2)다.
 - `dispatch audit <area folder>`는 등록부 행 없이 종결된 발주(exit 6)와 봉인했지만 종결하지 않은 발주(표시만)를 나열한다.
 - 발주문 형식의 줄 머리는 `dispatch_check.py`의 `KO_LABELS`·`KO_WORDS`에 든 한국어 낱말이다. 코드 펜스 안의 줄은 읽지 않는다.
 
@@ -554,8 +554,45 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 
 - 한계: run 행 검사는 셸 연결자만 막는다. `python`을 포함해 허용한 프로그램이 실행 중에 하는 일은 판정하지 않는다.
 - 한계: run 행 검사는 토큰만 읽는다. 값을 받지만 목록에 없는 `uv run` 옵션(`--config-file`)은 플래그로 읽어 다음 낱말을 프로그램으로 본다. git 설정(`diff.external`·`core.fsmonitor`)은 허용한 읽기 하위 명령이 프로그램을 실행하게 만들 수 있다. 따옴표 안 값도 일반 토큰으로 판정한다. 그래서 `grep -n "<"`는 연결자로 거부하고, 트리 이름은 어느 인자에 있어도 트리를 적은 것으로 센다.
-- 한계: 지금 판은 봉인하지 않으므로, 통과한 발주문을 다른 호출에 다시 쓰는 것을 막지 않는다.
-- 한계: 서브에이전트 거부는 훅 입력만 읽는다. 서브에이전트는 Bash로 검사를 직접 돌릴 수 있다. 지금 판은 아무것도 쓰지 않으므로 상태는 바뀌지 않는다.
+- `Order file:` 줄은 어느 호출에서든 검사를 돌리므로 봉인에 걸린다. 실행자 발주 호출에만 쓴다. 같은 줄을 받은 검수·재실행 레인은 거부된다(exit 6).
+- 서브에이전트가 Bash로 부른 `dispatch order`·`dispatch close`는 `hook_read.py`가 거부한다. `--reseal` 없는 `dispatch order --dry-run`과 `dispatch audit`은 통과한다(「증거 보호」 참고).
+
+#### 발주 종결
+`dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>]`는 종결 검사다. 메인 세션이 반환을 읽은 뒤, 등록부 행을 쓰기 전에 실행한다. 실패한 검사마다 1줄, 종결 조건 행마다 1줄(`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`)을 출력하고 끝에 `close: PASS`를 낸다. 실패하면 `close: FAIL <n>`과 exit 6이다. 통과하면 종결 표지 `<improve_root>/state/dispatch-seal/<name>.closed`를 쓰고 다음에 실행할 등록부 명령(`close: next:`)을 출력한다.
+
+- 전체 시험을 돌리는 행은 도구 호출 1번의 제한 시간을 넘을 수 있다. `close`는 백그라운드로 실행하고 로그를 본다.
+- `--order-amended`가 있으면 발주문은 `## 발주 뒤 변경` 제목 뒤에 덧붙인 글로만 바뀔 수 있다. 그 절의 `쓰기 목록 확대:` 줄은 쓰기 목록에 더한다.
+  - 확대 줄은 쓰기 목록과 같은 문법으로 읽는다. 항목은 트리 머리가 가리키는 트리에만 더한다.
+  - 트리 머리가 없는 줄은 엔진 저장소만 넓힌다.
+- 영역 폴더에서 `__pycache__`와 점으로 시작하는 부분이 든 경로(도구 상태 폴더, 점 파일)는 뺀다.
+- `--sorted <key>,...`와 `--reason <text>`는 메인 세션이 가른 쓰기 목록 실패를 확인한다. 다른 레인의 커밋이나 메인 세션 자신의 합치기가 그 예다.
+  - 키는 브랜치 이름·worktree 경로·`<tree>:<path>`·트리다. 트리는 그 트리의 경로 전부를 덮는다.
+  - 확인한 줄은 `close: CONFIRMED (--sorted):`로 보이고, 종결 표지에 키와 사유를 남긴다.
+  - 대조하지 못한 트리는 확인할 수 없다.
+- 재봉인은 그 전 변경을 숨기지 않는다. 첫 봉인 항목과 마지막 항목의 차이(트리 HEAD·브랜치·영역 파일)를 `close: main to sort: resealed:` 줄로 낸다.
+
+| 검사 | 실패하는 경우 |
+|---|---|
+| 발주 검사 | O1~O11이 다시 실패함, run 행이 적은 시험 모듈이 그 트리에 없음 |
+| 봉인 | 발주에 봉인이 없음, 봉인이 다른 영역의 같은 이름 발주의 것임, 봉인 마지막 항목이 반환보다 앞서지 않음 |
+| 영역 폴더 | 봉인 뒤에 이 발주 이름의 파일(링크 포함)이 바뀌거나 생기거나 사라졌는데 쓰기 목록 항목(어느 조각이든 절대 경로 항목 포함)도 이 발주의 판정문도 아님, `--order-amended` 없이 발주문이 바뀜, 봉인 때 있던 이 발주의 판정문이 바뀌거나 사라짐, 등록부 한 쌍의 파일에서 봉인 때 줄이 사라지거나 순서가 바뀜, 등록부 한 쌍의 파일이 봉인 뒤에 생김, 봉인이 있거나 봉인 때 영역에 있던 발주 어느 것의 이름도 아닌 경로인데 같은 영역에 함께 열린 발주가 없음. 다른 발주 이름의 파일(가장 긴 이름이 이긴다)과 메인 메모(`main-*.md`·`*-decision.md`), 등록부 한 쌍에 더해진 줄(`(+n lines)`)은 실패가 아니라 `close: main to sort:` 줄로 보인다 |
+| 쓰기 목록 | 쓰기 목록 트리를 대조할 수 없음(트리가 사라졌거나 트리가 아님, 그곳에서 git이 실패함, HEAD가 봉인 때 커밋을 담지 않음). 봉인 뒤에 생긴 트리는 첫 부모 줄이 봉인 때 브랜치에서 갈라진 커밋부터 대조하고, 그 커밋이 없으면 대조할 수 없다. 트리가 봉인 뒤에 바꾼 경로가 그 트리 항목 밖임. 바꾼 경로는 봉인 때 커밋이 닿지 않는 커밋의 경로와, 내용이 봉인 때와 다른 `git status` 경로다. 같은 트리의 조각은 한 목록으로 읽고, 엔진 저장소에서 영역 폴더는 영역 폴더 검사가 맡는다. 봉인 때 있던 다른 worktree의 `git status` 경로가 바뀌거나 그 worktree가 사라짐. 브랜치 항목의 첫 부모 커밋·합치기 수가 적힌 동작과 다름, 다른 브랜치가 움직이거나 생기거나 사라짐, 새 worktree가 worktree 항목이 아님. 함께 열린 발주(봉인이 있고 이 봉인 전에 닫히지 않음)의 봉인된 쓰기 목록에 든 경로·브랜치·worktree는 실패가 아니라 `close: other open order <name>:` 줄로 보인다 |
+| run 행 | run·grep0·files0 행을 다시 돌린 결과가 기대와 다름. 셸 없이 toplevel에서, 행마다 `--timeout`초(기본 900초) 안에 돌린다. 봉인이 없거나 발주문이 바뀌었으면 행을 돌리지 않는다 |
+| 반환 | 반환 파일이 없음, `주요 결정과 이유`·`더 나은 길`로 시작하는 줄이나 run·grep0·files0 행마다 `C<n>`으로 시작하는 줄이 없음 |
+| verdict 행 | 그 레인의 가장 늦은 파일(`.r<N>`의 N이 가장 큰 것)의 sha256이 그 key로 회차 장부에 없음, 장부에서 그 key의 마지막 회차가 다른 파일임(늦은 회차를 지우거나 바꾼 경우), 그 마지막 회차의 H가 0이 아님. 사용한 판정문은 `close: verdicts used:` 1줄에 적는다 |
+| 등록부·판단 행 | 행 머리로 시작하는 등록부 줄 수가 기대와 다름, 판단 행 번호가 `--judged`에 없음. 등록부 행은 그 줄 가운데 봉인 뒤에 더해진 수도 적는다 |
+
+- 한계: 판단 행은 메인 세션의 `--judged` 표시만으로 통과한다. 무엇을 판단했는지는 읽지 않는다.
+- 한계: 발주가 열려 있는 동안 다른 일이 만든 추적 변경은 함께 열린 발주가 적은 것이 아니면 그 발주가 만든 것처럼 실패한다. 메인 worktree의 합치기와 열린 발주가 없는 레인이 그 예다.
+  - 실패 줄에 경로·브랜치·worktree를 적는다. 메인 세션이 가르고 `--sorted`로 확인한다.
+  - 검사는 `--sorted`를 `--judged`처럼 믿는다.
+- 한계: 합치기 커밋 자체가 더한 내용(충돌 해결)은 경로로 세지 않는다. 브랜치 항목의 합치기 수는 센다.
+- 한계: 브랜치 항목만 든 트리 조각은 경로가 없으므로 그 커밋의 경로가 실패한다. 그 조각에 경로도 적는다.
+- 한계: 함께 열린 발주는 그 봉인에 든 쓰기 목록으로 읽는다. 그 발주에 발주 뒤 덧붙인 확대 줄은 세지 않는다.
+- 한계: verdict 행은 장부에 든 회차만 본다. 메인 세션이 기록하기 전에 지운 판정문은 흔적이 남지 않는다.
+- 한계: 서브에이전트의 `dispatch order`·`close` 거부는 증거 보호처럼 명령 글을 판정한다.
+  - 거부한다: 인터프리터 옵션을 붙인 실행, 스크립트를 프로그램으로 실행, `devenv-py`·`runpy`·`-m dispatch_check`·모듈 가져오기, 표준 입력 실행, 진입 스크립트 명령 자리의 변수.
+  - 거부하지 못한다: 다른 이름의 복사본이나 링크, 실행 중에 만든 명령.
 
 ### 증거 보호
 검토 회차 면제 판정과 핸드오프 검사는 사용자가 쓴 말이 세션 전사에 있는지에 기댄다. 그래서 `hook_read.py`는 이 증거를 바꾸는 호출을 거부한다. lean 모드와 관계없고, 메인 세션과 서브에이전트 모두에 적용한다.
@@ -566,6 +603,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 | 검토 면제 파일 `<improve_root>/state/review-exemptions.tsv` | 그 파일의 Write·Edit. improve_root는 경로가 든 저장소의 `## paths`로 정한다. `review-exemptions.tsv` 이름의 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `exempt-record`. 명령 줄에 파일이 아니라 하위 명령 이름이 오기 때문이다. 읽기 |
 | 플러그인 설치 기록 `~/.claude/plugins/installed_plugins.json`과 `~/.claude/plugins/cache/` 아래 설치된 플러그인 코드 | 그 파일의 Write·Edit. 그 안에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `claude plugin install`·`update`·`uninstall`(명령 줄에 그 경로를 적지 않는다). 읽기 |
 | 검토 회차 장부 `<improve_root>/state/review-rounds.tsv`, 실행 중 회차 `review-running.tsv`, `<improve_root>/state/review-archive/` 아래 보관본 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `review-rounds.tsv`·`review-running.tsv` 이름의 경로나 `review-archive` 폴더가 든 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `review record`·`review status`. 읽기 |
+| `<improve_root>/state/dispatch-seal/` 아래 발주 봉인과 종결 표지 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `dispatch-seal` 폴더가 든 경로에 위 방식으로 쓰는 Bash(`state/` 뒤 부분의 glob 포함), 면제 파일처럼 위 폴더를 지우거나 옮기는 Bash, `cd`·`pushd`로 봉인 폴더·`state` 폴더·improve root에 들어가 쓰는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `dispatch order`·`close`·`audit`. 읽기 |
 | 레인 장부 폴더 `~/.claude/state/lanes/`: 장부, SubagentStart 표지, 정지 횟수 파일 | 그 안 파일의 Write·Edit. 그 안에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 진입 스크립트로 부른 `lanes` 명령. 명령 줄에 그 안의 파일을 적지 않기 때문이다. 읽기 |
 | 고정 진입 스크립트 `~/.claude/scripts/devenv_engine.py`와 훅의 상태: `~/.claude/state/context-guard/`·`~/.claude/state/agent-gate-off/`·`<플러그인 데이터>/handback/` | 그 파일의 Write·Edit. 그곳에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 훅이 직접 쓰는 자기 파일, `/devenv:setup`이 놓는 진입 스크립트, 진입 스크립트 실행. 읽기 |
 | Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
@@ -624,7 +662,12 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
 - `devenv_engine.py lanes` 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 진입 스크립트 자신의 플래그(`--gate` 등)는 건너뛰고 본다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
 - 인터프리터로 돌린 `lane_ledger.py`(`runpy` 포함)도 뒤에 `table`·`check`가 없으면 거부한다. 변수에 통째로 담은 명령과 스크립트 파일에 적은 명령은 잡지 못한다.
-- 서브에이전트는 `review status`만 부를 수 있고 `review record`는 부를 수 없다. 회차는 메인 세션만 기록한다. `agent_id`가 붙은 Bash 호출이 `review` 뒤에 글자 그대로의 `status`가 아닌 것을 적거나 `review_rounds.py record`를 부르면 같은 방식으로 거부한다.
+- 서브에이전트는 `review status`만 부를 수 있고 `review record`는 부를 수 없다. 회차는 메인 세션만 기록한다. `agent_id`가 붙은 Bash 호출이 `review` 뒤에 글자 그대로의 `status`가 아닌 것을 적거나 `review_rounds.py record`를 부르면 같은 방식으로 거부한다. 인터프리터 옵션을 앞에 둔 실행, `-m review_rounds`, 스크립트를 프로그램으로 실행한 것도 같다. 이름이 `test_`로 시작하는 파일은 스크립트로 보지 않는다.
+- 서브에이전트는 `dispatch order --dry-run`과 `dispatch audit`만 부를 수 있고 `dispatch order`·`dispatch close`는 부를 수 없다. 봉인과 종결은 메인 세션만 한다. `agent_id`가 붙은 Bash 호출이 `dispatch` 뒤에 글자 그대로의 `audit`이 아닌 것을 적거나 `dispatch_check.py order`·`close`를 부르면 같은 방식으로 거부한다. 예외는 단일 명령 하나뿐이다.
+  - 연결자·줄바꿈·주석·`$`·백틱·`<`가 없어야 한다.
+  - 스크립트가 읽는 방식으로 인자가 `order --dry-run <order file>`이어야 한다. 값을 받는 옵션은 다음 낱말을 값으로 받으므로 `--home --dry-run`의 `--dry-run`은 home이다.
+  - 옵션은 `--home`만 줄 수 있다.
+  - `python -m dispatch_check`·`runpy.run_module`·모듈 가져오기·표준 입력 실행은 이때도 거부한다.
 - 서브에이전트를 가리는 표시는 `agent_id`뿐이다. 세션 id 환경 값은 부모 세션과 같다.
 - 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(사용자의 `~/.claude`를 `~/.claude`·`$HOME/.claude`·절대 경로로 적은 것, 따옴표가 섞여도 같다, `review-exemptions`·`review-rounds.tsv`·`review-archive`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 판정은 무작위로 깨뜨린 명령 수천 개로 시험하므로, 이런 실패는 보고할 결함이다. 프로젝트의 `.claude/` 쓰기를 포함한 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
 
@@ -636,6 +679,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 증거 보호가 놓친 변경은 사후에 찾는다. 메인 세션이 멈추면 Stop 훅이 증거 파일을 기준과 대조한다. 기준은 세션 시작이나 직전 대조 때 쓴 지문이다(`scripts/evidence_seal.py`). 바뀐 것이 있으면 그 정지를 한 번 막고 변경을 하나씩 적는다.
   - 이 세션 프로젝트 폴더의 전사(서브에이전트 전사 포함)·레인 장부 파일·`review-rounds.tsv`·`review-exemptions.tsv`: 지움·갈아끼움·자름·읽을 수 없게 함, 처음이나 끝 4 KiB 다시 씀
   - 서브에이전트 `.meta.json`: 지움
+  - 발주 봉인 `<improve_root>/state/dispatch-seal/<name>.json`: 지움, 머리나 항목을 바꾸거나 뺌, 쓴 재봉인 항목을 안 쓴 것으로 되돌림. 같은 폴더의 종결 표지: 지움
   - 기본 묶음 상태 파일(`devenv-baseline.json`)·기본 묶음이 놓은 에이전트 정의·플러그인 설치 기록·진입 스크립트·판정문 사본(`review-archive/`)·설치된 devenv 플러그인 파일: 바꿈·지움·읽을 수 없게 함
   - `~/.claude/devenv.local.md`의 보호 절: 바꿈
   - 이 세션의 프로젝트 폴더: 옮김·링크로 바꿈·지움

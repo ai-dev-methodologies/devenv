@@ -1633,5 +1633,168 @@ class OrderSettingsGuardTests(HookReadCase):
         self.assertAllowed(self.payload("write", file_path=str(project), content="## dispatch-check\ncommand: x\n"))
 
 
+class DispatchSealGuardTests(HookReadCase):
+    """B2 (O13, O14 ②): the order seals and closed markers under `<improve_root>/state/dispatch-seal/` are written
+    only by the engine's dispatch command, and a subagent's Bash may run `dispatch order --dry-run` and `audit` but
+    not `order` or `close`."""
+
+    ENTRY = "python3 ~/.claude/scripts/devenv_engine.py"
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.seals = self.proj / ".improve" / "state" / "dispatch-seal"
+        self.seal = self.seals / "demo.json"
+
+    def write(self, path, content="x\n"):
+        return self.payload("write", file_path=str(path), content=content)
+
+    def edit(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old\n", encoding="utf-8")
+        return self.payload("edit", file_path=str(path), old_string="old", new_string="new")
+
+    def sub(self, data):
+        data["agent_id"] = "a0123456789abcdef"
+        return data
+
+    def test_write_and_edit_of_a_seal_or_closed_marker_are_denied(self):
+        closed = self.seals / "demo.closed"
+        for data in (self.write(self.seal), self.edit(self.seal), self.write(closed), self.sub(self.write(closed))):
+            with self.subTest(tool=data["tool_name"], path=data["tool_input"]["file_path"]):
+                self.assertIn("dispatch", self.assertDenied(data))
+
+    def test_bash_writes_removals_and_moves_of_seals_are_denied(self):
+        for cmd in (f"echo '{{}}' > {self.seal}", "rm .improve/state/dispatch-seal/demo.json",
+                    "rm -rf .improve/state/dispatch-seal", "touch .improve/state/dispatch-seal/demo.closed",
+                    "mv /tmp/forged.json .improve/state/dispatch-seal/demo.json",
+                    f"mv {self.seals} /tmp/away", "chmod 000 .improve/state/dispatch-seal/demo.json"):
+            with self.subTest(cmd):
+                self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+
+    def test_reads_and_other_folders_pass(self):
+        for cmd in (f"cat {self.seal}", "ls .improve/state/dispatch-seal", f"cp {self.seal} /tmp/seal-copy.json",
+                    f"{self.ENTRY} dispatch order {self.proj}/.improve/engine/demo-order.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        self.assertAllowed(self.write(self.proj / "docs" / "dispatch-notes.md"))
+
+    def test_bash_guard_denies_subagent_dispatch(self):
+        order = "/abs/.improve/engine/demo-order.md"
+        for cmd in (f"{self.ENTRY} dispatch order {order}", f"{self.ENTRY} dispatch close {order}",
+                    f"{self.ENTRY} dispatch close {order} --judged C7", f"{self.ENTRY} --gate dispatch order {order}",
+                    f"python3 /abs/scripts/dispatch_check.py order {order}",
+                    f"uv run --no-project python /abs/scripts/dispatch_check.py close {order}",
+                    f"{self.ENTRY} dispatch order --dry-run {order}; {self.ENTRY} dispatch close {order}",
+                    f"cd /tmp && {self.ENTRY} dispatch order {order}"):
+            with self.subTest(cmd):
+                self.assertIn("main session", self.assertDenied(self.sub(self.bash(cmd))))
+                self.assertAllowed(self.bash(cmd))
+        for cmd in (f"{self.ENTRY} dispatch order --dry-run {order}",
+                    f"uv run --no-project python /abs/scripts/dispatch_check.py order --dry-run {order}",
+                    f"{self.ENTRY} dispatch audit /abs/.improve/engine"):
+            with self.subTest(allowed=cmd):
+                self.assertAllowed(self.sub(self.bash(cmd)))
+
+    def test_bash_guard_denies_reseal_word_even_with_dry_run(self):
+        order = "/abs/o.md"
+        for cmd in (f'{self.ENTRY} dispatch order --reseal "a --dry-run" {order}',
+                    f"{self.ENTRY} dispatch order --reseal=--dry-run {order}",
+                    f"{self.ENTRY} dispatch order --dry-run --reseal why {order}"):
+            with self.subTest(cmd):
+                self.assertIn("main session", self.assertDenied(self.sub(self.bash(cmd))))
+
+    def test_dry_run_exception_is_one_plain_command(self):  # B2 fix pass, verdict M1 (test_zz_probe, probe2)
+        order = "/abs/.improve/engine/demo-order.md"
+        e = self.ENTRY
+        for cmd in (f"{e} dispatch order {order} # --dry-run",
+                    f"{e} dispatch order --dry-run {order} && {e} dispatch order {order}",
+                    f"{e} dispatch order --dry-run {order} || {e} dispatch order {order}",
+                    f"{e} dispatch order --dry-run {order} | {e} dispatch order {order}",
+                    f"{e} dispatch order --dry-run {order}\n{e} dispatch order {order}",
+                    f"echo --dry-run; {e} dispatch order {order}",
+                    f"{e} dispatch order --dry-run {order}; python3 /abs/scripts/dispatch_check.py order "
+                    f"/abs/.improve/engine/x-order.md",
+                    f"{e} dispatch order --dry-run $(echo {order})",
+                    f"{e} dispatch order --dry-run `echo {order}`",
+                    f"{e} dispatch order {order} --home /tmp/--dry-run",
+                    f"D=--dry-run {e} dispatch order {order}",
+                    f"python3 -m dispatch_check close {order}",
+                    f"cd scripts && python3 -m dispatch_check close {order}",
+                    f"python3 -m dispatch_check order --dry-run {order}",
+                    f"python3 -mdispatch_check order {order}",
+                    f"python3 - close {order} < scripts/dispatch_check.py",
+                    f"python3 - order --dry-run {order} < scripts/dispatch_check.py",
+                    f"cat scripts/dispatch_check.py | python3 - order {order}",
+                    f"python3 -c 'import runpy; runpy.run_module(\"dispatch_check\")' order {order}",
+                    f"X=dispatch; {e} $X order {order}", f"{e} `echo dispatch` order {order}"):
+            with self.subTest(cmd):
+                self.assertIn("main session", self.assertDenied(self.sub(self.bash(cmd))))
+        for cmd in (f"{e} dispatch order --dry-run {order}",
+                    f"{e} dispatch order --dry-run {order} 2>&1",
+                    f"{e} dispatch order --dry-run '{order}'",
+                    f"python3 /abs/scripts/dispatch_check.py --dry-run order {order} > /tmp/out.txt",
+                    "grep -n close scripts/dispatch_check.py",
+                    "python3 -c 'import runpy; runpy.run_module(\"json.tool\")'",
+                    "uv run --no-project python -m unittest discover -s tests -p test_dispatch_check.py"):
+            with self.subTest(allowed=cmd):
+                self.assertAllowed(self.sub(self.bash(cmd)))
+
+    def test_interpreter_options_and_module_runs_are_the_same_command(self):  # judge H1, H2, L2
+        order = "/abs/.improve/engine/demo-order.md"
+        e = self.ENTRY
+        for cmd in (f"{e} dispatch order {order} --home --dry-run",
+                    f"python3 /abs/scripts/dispatch_check.py order {order} --home --dry-run",
+                    f"python3 -B /abs/scripts/dispatch_check.py --reseal why order {order}",
+                    f"python3 -B /abs/scripts/dispatch_check.py --timeout 900 close {order} --judged C7",
+                    f"PYTHONPATH=/abs/scripts python3 -m dispatch_check order --reseal why {order}",
+                    f"/abs/bin/devenv-py /abs/scripts/dispatch_check.py --timeout 900 close {order}",
+                    f"/abs/scripts/dispatch_check.py --timeout 900 close {order}",
+                    f"python3 -c \"import runpy; runpy.run_path('scripts/dispatch_check.py')\" close {order}",
+                    f"{e} dispatch --dry-run x {order}",
+                    "python3 -B /abs/scripts/dispatch_check.py $(cat /tmp/args)"):
+            with self.subTest(cmd):
+                self.assertIn("main session", self.assertDenied(self.sub(self.bash(cmd))))
+        for cmd in ("python3 -B /abs/scripts/review_rounds.py --home /tmp/h record /p /p/v.md",
+                    "cd /abs/scripts && python3 -m review_rounds record /p /p/v.md",
+                    "PYTHONPATH=/abs/scripts python3 -mreview_rounds record /p /p/v.md",
+                    "python3 -B /abs/scripts/review_rounds.py $(cat /tmp/args)",
+                    "python3 -m runpy /abs/scripts/review_rounds.py $(cat /tmp/args)"):
+            with self.subTest(review=cmd):
+                self.assertIn("record a review round", self.assertDenied(self.sub(self.bash(cmd))))
+        for cmd in ("python3 tests/test_dispatch_check.py", "python3 scripts/dispatch_check.py --help",
+                    "python3 -m py_compile scripts/dispatch_check.py scripts/review_rounds.py",
+                    f"python3 /abs/scripts/dispatch_check.py --home /tmp/h order --dry-run {order}",
+                    "git log --oneline -3 -- scripts/dispatch_check.py"):
+            with self.subTest(allowed=cmd):
+                self.assertAllowed(self.sub(self.bash(cmd)))
+
+    def test_writes_after_cd_into_the_seal_folder_are_denied(self):  # judge M (g14)
+        self.seals.mkdir(parents=True, exist_ok=True)
+        for cmd in ("cd .improve/state/dispatch-seal && rm demo.json",
+                    "cd .improve/state/dispatch-seal && cp /tmp/forged.json demo.json",
+                    "cd .improve/state/dispatch-seal && echo '{}' > demo.json",
+                    "cd .improve/state/dispatch-seal; touch demo.closed",
+                    f"cd {self.seals} && tee demo.json < /tmp/forged.json",
+                    "pushd .improve/state/dispatch-seal && rm demo.json",
+                    "cd .improve/state && rm -rf dispatch-seal", "cd .improve && rm -rf state",
+                    "cd .improve && mv state state2", "rm .improve/state/*/demo.json",
+                    "rm .improve/state/dispatch-sea?/demo.json"):
+            with self.subTest(cmd):
+                self.assertIn("dispatch", self.assertDenied(self.sub(self.bash(cmd))))
+        for cmd in ("cd .improve/state/dispatch-seal && cat demo.json", "cd .improve/state && ls -la",
+                    "cd .improve/state/dispatch-seal && find . -name '*.json'"):
+            with self.subTest(allowed=cmd):
+                self.assertAllowed(self.sub(self.bash(cmd)))
+        self.assertAllowed(self.write(self.proj / "docs" / "dispatch-seal" / "notes.md"))  # not under state/
+        self.assertIn("by hand outside the session", self.assertDenied(self.bash(f"rm {self.seal}")))
+
+    def test_denials_are_recorded_as_guard_14_and_15(self):
+        self.dev_on()
+        self.assertDenied(self.write(self.seal))
+        self.assertDenied(self.sub(self.bash(f"{self.ENTRY} dispatch close /abs/o.md")))
+        self.assertEqual([14, 15], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -82,6 +82,18 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     /devenv:setup places the entry script from its own script, so no tool call of theirs names these paths.
   - Review rounds from a subagent: a Bash call with `agent_id` whose command runs `devenv_engine.py review record`
     (or any word there but `status`) or `review_rounds.py record` is denied, as for lane changes. Counter `guard` 11.
+  - Order seals: a Write or Edit of anything under `<improve_root>/state/dispatch-seal/` (the seals `dispatch
+    order` writes and the closed markers `dispatch close` writes, dispatch_check.py), found as for the exemption file,
+    and a Bash command that writes to a path with a `dispatch-seal` folder in it in the ways above (a glob in the
+    part after a `state` folder counts), or removes or moves the folders above as for the exemption file, or that
+    changes into the seal folder, a `state` folder or an improve root with `cd`/`pushd` and writes (cd_seal_write).
+    The engine's `dispatch` command names no such path, so it passes. Counter `guard` 14.
+  - Orders from a subagent: a Bash call with `agent_id` whose command runs `devenv_engine.py dispatch` with anything
+    but a literal `audit` after it, or `dispatch_check.py` with `order` or `close` (or run by an interpreter), is
+    denied, as for lane changes, and so is `-m dispatch_check`, `runpy.run_module`, an import of the module, the
+    script fed to standard input, and a variable or command substitution in the entry's command place. The one
+    exception is a single plain command whose words hold `order` and `--dry-run` and no `close` or `--reseal…`
+    word (dispatch_dry_run; the module and standard input forms have none). Counter `guard` 15.
   Data is not judged (C-79): in a command this reader fully follows (simple_form), comments (a `#` where bash starts
   a word) are taken out first, and so are quoted strings that hold whitespace but no separator when a quote reader
   takes them (`echo`, `printf`, `grep`, `egrep`, `fgrep`, `rg` without `--pre`, or a data reader; a quoted string
@@ -124,6 +136,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 from pathlib import Path
@@ -453,6 +466,12 @@ RUNNING_NAME = "review-running.tsv"  # review_rounds.RUNNING_NAME: the rounds th
 ROUNDS_FILES = (ROUNDS_NAME, RUNNING_NAME)
 ARCHIVE_NAME = "review-archive"  # review_rounds.ARCHIVE_NAME
 ARCHIVE_SEGMENT = re.compile(r"(?:^|/)review-archive(?:/|$)")
+SEAL_NAME = "dispatch-seal"  # dispatch_check.SEAL_PARTS: `<improve_root>/state/dispatch-seal/`, the order seals
+SEAL_SEGMENT = re.compile(r"(?:^|/)dispatch-seal(?:/|$)")
+SEAL_REASON = ("[devenv] Denied: the order seals and closed markers (<improve_root>/state/dispatch-seal/) are written "
+               "only by the engine's dispatch command, which the main session runs: `dispatch order` seals an order "
+               "and `dispatch close` closes it. To remove a stale seal, the user removes it by hand outside the "
+               "session.")
 ROUNDS_REASON = ("[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies "
                  "(review-archive/) are written only by the engine. Record a verdict with the review record command. "
                  "It runs as `~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`.")
@@ -684,7 +703,59 @@ JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session 
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
 # The user's ~/.claude spelled as a command may spell it, and the names of the guarded files that live elsewhere.
 GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline",
-                   ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME)
+                   ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME, SEAL_NAME)
+
+
+SEAL_GLOB = re.compile(r"(?:^|/)state/[^/]*[*?\[][^/]*(?:/|$)")  # `state/*/x`, `state/dispatch-sea?/x`
+CD_TARGET = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)\s+([^\s;&|()<>]+)")
+CD_READS = {"cd", "pushd", "popd", "ls", "cat", "head", "tail", "wc", "grep", "rg", "jq", "stat", "file", "pwd",
+            "echo", "printf", "test", "true", "diff", "cmp", "shasum", "sha256sum", "md5", "less", "more"}
+
+
+def seal_token(token):
+    """Accepts a normalized path token naming the order seal folder or a file in it, or a glob in the part after a
+    `state` folder (which may stand for it)."""
+    token = collapse(token).rstrip("/")
+    return SEAL_SEGMENT.search(token) is not None or SEAL_GLOB.search(token + "/") is not None
+
+
+def cd_seal_write(command, cwd):
+    """True when a Bash command changes into the order seal folder, a `state` folder, or a folder holding
+    `state/dispatch-seal` (an improve root; relative to `cwd`) with `cd` or `pushd`, and also writes: a
+    redirection, or a simple command other than a read (CD_READS, `find` without -delete or -exec). File names
+    written after such a `cd` hold no guarded word, so the folder decides."""
+    text = normalized(command)
+    guarded = False
+    for m in CD_TARGET.finditer(text):
+        target = collapse(m.group(1)).rstrip("/")
+        base = os.path.join(cwd, target) if isinstance(cwd, str) and cwd else target
+        if SEAL_SEGMENT.search(target) or target.split("/")[-1] == "state" or \
+                os.path.isdir(os.path.join(os.path.expanduser(base), "state", SEAL_NAME)):
+            guarded = True
+    if not guarded:
+        return False
+    if REDIRECT.search(text):
+        return True
+    for seg in SEGMENT_BREAK.split(text):
+        words = [w for w in seg.split() if w]
+        while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0])):
+            words = words[1:]
+        if not words:
+            continue
+        cmd = os.path.basename(words[0])
+        if cmd == "find" and not find_writes(words[1:]):
+            continue
+        if cmd not in CD_READS:
+            return True
+    return False
+
+
+def seal_path(real, root):
+    """True when the real path is inside the order seal folder `<improve_root>/state/dispatch-seal/` of its
+    repository."""
+    if SEAL_SEGMENT.search(real.lower().replace(os.sep, "/")) is None:
+        return False
+    return any(inside(real, str(f / SEAL_NAME)) for f in state_folders(real, root))
 
 
 def guarded_text(tool, tool_input, root=None):
@@ -930,6 +1001,88 @@ def review_change(command):
         or runpy_names(command, "review_rounds")
 
 
+SUBAGENT_DISPATCH_REASON = ("[devenv] Denied: dispatch order/close runs in the main session only: `order` writes the "
+                            "order's seal and `close` its closed marker. A subagent may run `dispatch order --dry-run` "
+                            "(without --reseal) and `dispatch audit`.")
+DISPATCH_READS = {"audit", "--help", "-h"}
+
+
+DISPATCH_MODULE = re.compile(r"(?:^|[\s;&|(])-m\s*(?:\S*[./])?dispatch_check(?:\.py)?(?=[\s;&|)<>]|$)"
+                             r"|run_module.*dispatch_check|import\s+dispatch_check|from\s+dispatch_check\s", re.S)
+DISPATCH_STDIN = re.compile(r"<\s*\S*dispatch_check\.py|dispatch_check\.py.*\|&?\s*(?:\S*/)?(?:python[0-9.]*|uv|uvx"
+                            r"|pipx|poetry|pipenv)(?=[\s;&|)]|$)", re.S)
+DISPATCH_VARIABLE = re.compile(r"devenv_engine\S*(?:\s+-\S+)*\s+[\"']?(?:\$|`)")  # `devenv_engine.py $X order`
+REDIRECT_AMP = re.compile(r"[0-9]*>&[0-9-]+|&>>?")  # `2>&1`, `>&2`, `&>file`: an `&` that joins no command
+
+
+DISPATCH_VALUE_OPTIONS = ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason")  # main() reads
+
+
+def dispatch_dry_run(command):
+    """True for the one subagent form of an order check that writes nothing: a single plain command (no `;`, `&`,
+    `|`, line break, `#`, `$`, backtick or `<`; `2>&1`-style redirections aside, no `NAME=value` word) that runs
+    `devenv_engine.py dispatch` or `dispatch_check.py` with arguments that dispatch_check.main reads as `order
+    --dry-run <order file>`: an option that takes a value takes the next word (`--home --dry-run` is a home), and
+    only `--home` may be given."""
+    text = REDIRECT_AMP.sub(" ", command)
+    if re.search(r"[;&|\n\r#$`<]", text):
+        return False
+    try:
+        words = shlex.split(re.sub(r"[0-9]*>>?\s*\S+", " ", text))  # an output redirection is no argument
+    except ValueError:
+        return False
+    if any(re.match(r"^\w+=", w) for w in words):
+        return False
+    args = None
+    for i, word in enumerate(words):
+        name = os.path.basename(word).lower()
+        if name.startswith("devenv_engine"):
+            j = i + 1
+            while j < len(words) and words[j].startswith("-"):
+                j += 1
+            if words[j:j + 1] != ["dispatch"]:
+                return False
+            args = words[j + 1:]
+            break
+        if name == "dispatch_check.py":
+            args = words[i + 1:]
+            break
+    if args is None:
+        return False
+    rest, dry, i = [], False, 0
+    while i < len(args):
+        arg = args[i]
+        if arg in DISPATCH_VALUE_OPTIONS:
+            if arg != "--home":
+                return False
+            i += 2
+            continue
+        if arg == "--dry-run":
+            dry = True
+        elif arg.startswith("-"):
+            return False
+        else:
+            rest.append(arg)
+        i += 1
+    return dry and len(rest) == 2 and rest[0] == "order"
+
+
+def dispatch_change(command):
+    """True when a Bash command may run `dispatch order` or `dispatch close`: engine_change with the `dispatch`
+    command or runpy_names (judged on ledger_text), the module run as `-m dispatch_check` or through
+    `runpy.run_module` or an import, the script fed to an interpreter's standard input, or the entry with a variable
+    or command substitution in its command place (`devenv_engine.py $X order`). The one exception is
+    dispatch_dry_run (the module and standard input forms have none): it writes nothing."""
+    text = ledger_text(command)
+    if DISPATCH_MODULE.search(normalized(command)) or DISPATCH_STDIN.search(normalized(command)) \
+            or DISPATCH_VARIABLE.search(command):
+        return True
+    if not (engine_change(text, "dispatch", "dispatch_check", {"order", "close"}, DISPATCH_READS)
+            or runpy_names(command, "dispatch_check")):
+        return False
+    return not dispatch_dry_run(command)
+
+
 def ledger_text(command):
     """The text the subagent ledger guards judge: a simple form with only the heredoc bodies a data reader takes
     taken out (python's included, C-79), quoted strings and comments as written; any other command whole."""
@@ -945,28 +1098,46 @@ def runpy_names(command, script):
     return "run_path" in text and script in text
 
 
+SCRIPT_RUNNERS = {"runpy", "pdb", "trace", "cprofile", "profile"}  # `python -m <these> <file>` runs the file
+
+
 def engine_change(command, entry_command, script, mutating, reads):
     """True when a Bash command may run a change of the engine command `entry_command`. Through the fixed entry
     (`devenv_engine.py [--gate ...] <entry_command> <command>`, its flags skipped) only a literal read command passes,
     so a variable, a command substitution or an xargs placeholder in that place is refused. The script itself
-    (`<script>.py`) is refused with a change command after it, or whenever an interpreter runs in the command and no
-    read command follows it (`runpy.run_path`). Not caught: a whole command held in a variable or built in a script
+    (`<script>.py`, a file name starting with `test_` aside, or `-m <script>`) is refused when any later word of the
+    same simple command is a change command, or when the command runs it (`-m`, the script as the program, or an
+    interpreter, shell, `run_path` or `devenv-py` word anywhere before it in that command, its options included,
+    unless a `-m <module>` there runs another module than SCRIPT_RUNNERS, as `python3 -m py_compile <file>` does)
+    and no read command follows it at once. Not caught: a whole command held in a variable or built in a script
     file."""
-    words = [w for w in WORD_BREAK.split(normalized(command)) if w]
-    def runs_script(before):  # the word before names the program that runs this file: an interpreter or runpy
-        return bool(RUNS_CODE.match(os.path.basename(before))) or "run_path" in before or before in SHELLS
-    for i, word in enumerate(words):
-        name = os.path.basename(word)
-        after = words[i + 1] if i + 1 < len(words) else ""
-        if name.startswith("devenv_engine"):
-            j = i + 1
-            while j < len(words) and words[j].startswith("-"):  # the entry's own flags (`--gate`) come first
-                j += 1
-            if words[j:j + 1] == [entry_command] and (words[j + 1] if j + 1 < len(words) else "") not in reads:
+    def runs(word):  # a word that runs a script given later in the same command
+        base = os.path.basename(word)
+        return bool(RUNS_CODE.match(base)) or "run_path" in word or base in SHELLS or base.startswith("devenv-py")
+    for fragment in SEGMENT_BREAK.split(normalized(command)):
+        words = [w for w in WORD_BREAK.split(fragment) if w]
+        lead = 0
+        while lead < len(words) and (words[lead] in PREFIX_WORDS or re.match(r"^\w+=", words[lead])):
+            lead += 1  # `env X=1 <program>`: the program is the first other word
+        for i, word in enumerate(words):
+            name = os.path.basename(word)
+            if name.startswith("devenv_engine"):
+                j = i + 1
+                while j < len(words) and words[j].startswith("-"):  # the entry's own flags (`--gate`) come first
+                    j += 1
+                if words[j:j + 1] == [entry_command] and (words[j + 1] if j + 1 < len(words) else "") not in reads:
+                    return True
+                continue
+            module = word == "-m" + script or (i > 0 and words[i - 1] == "-m" and name in (script, script + ".py"))
+            if not (module or (script in name and name.endswith(".py") and not name.startswith("test_"))):
+                continue
+            after = words[i + 1:]
+            if any(w in mutating for w in after):
                 return True
-        elif script in name and name.endswith(".py") and (after in mutating or (
-                runs_script(words[i - 1] if i else "") and after not in reads)):
-            return True
+            other = [words[k + 1] for k in range(i - 1) if words[k] == "-m" and words[k + 1] not in SCRIPT_RUNNERS]
+            if (module or i == lead or (any(runs(w) for w in words[:i]) and not other)) and \
+                    (after[:1] or [""])[0] not in reads:
+                return True
     return False
 
 
@@ -1397,6 +1568,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 4
         if writes_to(command, rounds_token, ledger_folder(cwd, root), ledger_anc):
             return 10
+        if writes_to(command, seal_token, ledger_folder(cwd, root), ledger_anc) or cd_seal_write(command, cwd):
+            return 14
         names = gate_agents(root)
         anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
         return 5 if writes_to(command, gate_token(root, names), ancestors=anc) else 0
@@ -1422,6 +1595,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         return 4
     if rounds_path(real, root):
         return 10
+    if seal_path(real, root):
+        return 14
     claude = claude_dir(root)
     if same_path(real, str(claude / "state" / BASELINE_STATE)):
         return 5
@@ -1514,12 +1689,17 @@ def decide(data, root):
         return deny(ENGINE_REASON), {"guard": 12, "unknown": 0}, None
     if hit == 13:
         return deny(HOOK_STATE_REASON), {"guard": 13, "unknown": 0}, None
+    if hit == 14:
+        return deny(SEAL_REASON), {"guard": 14, "unknown": 0}, None
     # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
     if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None
     # only the main session records a review round, as only it adds lane rows; `review status` is a read
     if tool == "Bash" and isinstance(agent, str) and agent and review_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_REVIEW_REASON), {"guard": 11, "unknown": 0}, None
+    # only the main session seals and closes an order; a subagent may check one with --dry-run (O14 2)
+    if tool == "Bash" and isinstance(agent, str) and agent and dispatch_change(tool_input.get("command") or ""):
+        return deny(SUBAGENT_DISPATCH_REASON), {"guard": 15, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
     section = settings_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else None
     if section is not None:
