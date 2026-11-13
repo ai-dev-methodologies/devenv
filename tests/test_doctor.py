@@ -799,7 +799,7 @@ class ReplayTests(DoctorCase):
                "        problem = None\n")
         r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
         self.assertIn("deny other name tokens", r.evidence)
-        mutate(self.plugin / "scripts" / "hook_agent.py", "    return run_checks(commands, order, top)\n",
+        mutate(self.plugin / "scripts" / "hook_agent.py", "    return run_checks(commands, order, top, advice)\n",
                "    return None\n")
         self.assertIn("deny a failing order check",
                       self.assertReplay("FAIL", "replay-agent")["replay-agent"].evidence)
