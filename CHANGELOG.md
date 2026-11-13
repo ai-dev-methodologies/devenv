@@ -7,6 +7,20 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- `dispatch close` (second cumulative review fix): the baseline of a resealed order is its last entry `--reseal`
+  wrote, an entry without a reason fails, and what differs from the first entry (git status of the trees and of the
+  other worktrees included) is listed. A failed close is kept in `<name>.close-fail`, after which the order masks no
+  other order's failures until a reseal or its own close (the Stop compare watches the record);
+  `close --abandon --reason <text>` gives up a sealed order. A path dirty at the seal and committed as it was is not
+  counted again (`pre-seal:` lines), a merged path and what a merge commit holds apart from merging its parents count
+  like any path, `--order-amended` lists the appended lines and widened items, a `cannot be checked` line is confirmed by no
+  `--sorted` key (the marker keeps the confirmed lines), a failed git command is `cannot be checked`, and a timed
+  out row gets SIGTERM before SIGKILL. `dispatch order` writes no seal where git does not ignore improve_root
+  (exit 3) and takes a `--reseal` reason on one line only. `records add` refuses a Completed row of a sealed order
+  without a closed marker (read in the main worktree) or with an abandoned one, `dispatch audit` and the next order
+  list such a row written directly, publish-check P2 reads the configured improve_root, the gate
+  takes its warning lines from `dispatch_check.py`, and the gate modules list `review_exempt.py`, `agent_def.py`
+  and `rules_layer.py`.
 - The order check prints grade warnings. For an order at the implementation stage, `dispatch order` adds `WARNING:`
   lines after its other output and never changes the exit code: W1 grade ① with code that is not a test or with a
   write list of records paths only, W2 grade ① to ③ with two or more gate code paths (the judging modules, hook_return.py and

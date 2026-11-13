@@ -18,8 +18,9 @@ nothing is found.
       against every parent), and the path names new to the commit, added or renamed (`<commit> path:<n>`). A line
       added and removed again inside the range is still found. Every tag name is read (`tag <name> name:<n>`) and
       every annotated tag's tagger name and message (`tag <name> tagger-name:<n>`, `tag <name> message:<n>`).
-  P2  improve layer paths: the index and the tree of every commit of the range must not track `.improve/` nor
-      `.claude/devenv.local.md`, and in the engine repository not `.claude/reports/` either
+  P2  improve layer paths: the index and the tree of every commit of the range must not track the improve root
+      (`improve_root` of `rules_layer.py paths` for the repository, `.improve/` by default; `.improve/` when the
+      value cannot be read) nor `.claude/devenv.local.md`, and in the engine repository not `.claude/reports/` either
       (`<commit|index> tracks <path>`). The engine repository is detected (`.claude-plugin/plugin.json` named
       `devenv` and a `baseline/manifest`, in the working tree or at HEAD); `--no-engine-repo` turns that off. A bare
       repository has no index: that part is skipped with a note line.
@@ -43,6 +44,7 @@ least one finding. Exit 4 is left out: the fixed entry script uses it for "engin
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -53,7 +55,8 @@ from pathlib import Path, PurePosixPath
 
 EXIT_USAGE, EXIT_CONFIG, EXIT_FAIL = 2, 3, 6
 DEFAULT_LIST = "tests/test_docs.py"
-LAYER_PATHS = (".improve/", ".claude/devenv.local.md")
+LAYER_FILE = ".claude/devenv.local.md"
+DEFAULT_IMPROVE = ".improve"
 ENGINE_PATHS = (".claude/reports/",)
 SHOWN = 3  # characters of an address that are printed at most
 SHORT = 7
@@ -346,6 +349,21 @@ def layer_hit(path: str, prefixes) -> bool:
     return False
 
 
+def layer_paths(top: Path) -> tuple:
+    """(`<improve_root>/`, the project layer file): the improve root as the layers set it for `top`, the default
+    when they cannot be read (a bare repository, an unreadable layer file)."""
+    try:
+        spec = importlib.util.spec_from_file_location("devenv_publish_rules_layer",
+                                                      Path(__file__).resolve().parent / "rules_layer.py")
+        rules = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rules)
+        value = rules.describe_paths(top)["values"]["improve_root"][0]
+    except Exception:  # the check never stops on a layer it cannot read: the default root is checked then
+        value = DEFAULT_IMPROVE
+    value = PurePosixPath(str(value).replace("\\", "/")).as_posix().strip("/")
+    return (f"{value or DEFAULT_IMPROVE}/", LAYER_FILE)
+
+
 def engine_repo(top: Path) -> bool:
     def named(data):
         try:
@@ -371,7 +389,8 @@ def check(top: Path, base_ref: str, email: str, rel: str, engine: bool, bare: bo
         notes.append(f"publish: note base {base_ref} is not a remote ref")
     if bare:
         notes.append("publish: note bare repository: the index is not checked")
-    prefixes = LAYER_PATHS + (ENGINE_PATHS if engine else ())
+    prefixes = (layer_paths(top) if not bare else (f"{DEFAULT_IMPROVE}/", LAYER_FILE)) + \
+        (ENGINE_PATHS if engine else ())
 
     # 1. Read everything a push would send before any list file runs.
     before = state(top)

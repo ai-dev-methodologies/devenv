@@ -185,6 +185,7 @@ class RepositoryTests(Case):
 
     def test_an_order_of_another_repository_is_refused(self):
         other, path = self.decoy()
+        (other / ".gitignore").write_text("/.improve/\n", encoding="utf-8")  # the seal is written only where ignored
         self.assertEqual(0, self.run_check("order", str(path), cwd=other).returncode)
         proc = self.run_check("order", str(path))
         self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)

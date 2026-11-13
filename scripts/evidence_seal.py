@@ -22,6 +22,8 @@ kind, so moving `cwd` to another repository changes nothing and the ledgers left
   elsewhere is not watched).
 - present (may not vanish): the subagent `.meta.json` files of the session's project folder, and the closed markers
   `<name>.closed` in `<improve_root>/state/dispatch-seal/`.
+- append, too: the failed close records `<name>.close-fail` in that folder (dispatch_check.py appends one line per
+  failed close; removing one would let the order mask other orders again).
 - entries (may only gain entries): the order seals `<name>.json` in `<improve_root>/state/dispatch-seal/`
   (dispatch_check.py `dispatch order`; temporary files starting with `.` left out). Entries may be added at the end
   and a reseal entry may turn from unused to used; any other change of the header or an entry is a change.
@@ -213,8 +215,9 @@ def targets(claude, state, *, transcript=None, cwd=None, home=None, plugin_root=
         seals = st / DISPATCH_SEALS
         if seals.is_dir():
             for path in walk(seals):  # write_json's temporary files (`.<name>.…`) left out
-                if not path.name.startswith(".") and path.name.endswith((".json", ".closed")):
-                    files[str(path)] = "entries" if path.name.endswith(".json") else "present"
+                if not path.name.startswith(".") and path.name.endswith((".json", ".closed", ".close-fail")):
+                    files[str(path)] = ("entries" if path.name.endswith(".json") else
+                                        "append" if path.name.endswith(".close-fail") else "present")
     fixed = [state / "devenv-baseline.json", claude / "plugins" / "installed_plugins.json",
              claude / "scripts" / "devenv_engine.py"] + [claude / "agents" / n for n in baseline_agents()]
     for path in fixed:

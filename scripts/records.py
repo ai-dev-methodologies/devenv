@@ -27,7 +27,12 @@ init     Makes the area folder and the empty pair (English headings); an existin
 add      Appends `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |` with the local time. <status> is Active,
          Completed or Superseded. Refused (exit 6) when a row of the same report has a time at or after now: a
          report's latest row is its state. Rows whose status cell is not `<status> <time>` are not compared. A cell
-         that is empty or holds `|` or a line break is exit 2.
+         that is empty or holds `|` or a line break is exit 2. A Completed row of an order the order check sealed
+         for this area (`<improve_root>/state/dispatch-seal/<name>.json` of the main worktree; the report `<name>`,
+         `<name>-order` or `<name>-order.md`, backticks dropped) is refused (exit 6) until `dispatch close` wrote its
+         closed marker `<name>.closed` (a JSON object naming the order), and for good when that marker says the
+         order was abandoned (`close --abandon`: its row is Superseded). Active and Superseded rows are taken without
+         a marker. A row written into the registry file directly is not judged here (`dispatch audit` lists it).
 debt     Puts `- [ ] **TD-NNN**: <text> <em dash> Impact: <t> · Source: <t> · Created: <YYYY-MM-DD>` after the last
          line above `## Resolved`. NNN is one more than the highest TD-<number> in the file (three digits at least);
          a linked worktree writes TD-NEW instead, so two branches never take one number. No `## Resolved` heading
@@ -62,6 +67,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.util
+import json
 import os
 import re
 import stat
@@ -72,6 +78,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 REGISTRY, DEBT = "_registry.md", "_tech-debt.md"
+SEAL_PARTS = ("state", "dispatch-seal")  # dispatch_check.SEAL_PARTS: under improve_root, the order seals and markers
 STATE_PART = "state"
 AREA_RE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 STATUSES = ("Active", "Completed", "Superseded")
@@ -359,11 +366,54 @@ def attributes(place: Place, append: bool, rl) -> tuple:
     return OK, out
 
 
+def unclosed(place: Place, report: str, rl) -> str | None:
+    """Why a Completed row of `report` is refused, or None. The report names an order as the registry reads its
+    first cell (backticks, a `.md` and an `-order` ending dropped, as dispatch_check.report_name). The seals are
+    the main worktree's (`<improve_root>/state/dispatch-seal/`, as the order check writes them, from a linked
+    worktree too). Refused: a seal of this area (its area is `<main toplevel>/<records_root>/<area>`; a seal that
+    cannot be read counts when the order file is in the area) and no closed marker, a marker that is not a JSON
+    object naming this order, or an abandoned one."""
+    name = report.strip().strip("`").strip()
+    name = name[:-len(".md")] if name.endswith(".md") else name
+    name = name[:-len("-order")] if name.endswith("-order") else name
+    if not name or "/" in name or "\\" in name:
+        return None
+    main = rl.describe_paths(place.top, main_worktree=True)
+    main_top = Path(main["toplevel"])
+    folder = main_top / main["values"]["improve_root"][0] / Path(*SEAL_PARTS)
+    area = (main_top / main["values"]["records_root"][0] / place.area).resolve()
+    seal = folder / f"{name}.json"
+    if not (seal.exists() or seal.is_symlink()):
+        return None
+    try:
+        ours = Path(json.loads(seal.read_text(encoding="utf-8")).get("area")).resolve() == area
+    except (OSError, UnicodeDecodeError, ValueError, AttributeError, TypeError):  # an unreadable seal counts
+        ours = (area / f"{name}-order.md").is_file() or (place.folder / f"{name}-order.md").is_file()
+    if not ours:
+        return None
+    marker = folder / f"{name}.closed"
+    if not marker.exists() and not marker.is_symlink():
+        return (f"{report}: the order {name} is sealed and has no closed marker; run dispatch close on it first "
+                f"(Active and Superseded rows are taken)")
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        data = None
+    if not isinstance(data, dict) or data.get("order") != name:
+        return f"{report}: the closed marker of {name} is not one dispatch close wrote; report it to the user"
+    if data.get("abandoned") is True:
+        return f"{report}: the order {name} was abandoned (close --abandon); write its row as Superseded"
+    return None
+
+
 def add(place: Place, report: str, status: str, summary: str, now: datetime, rl) -> list:
     cell("report", report, pipe=True)
     cell("summary", summary, pipe=True)
     if status not in STATUSES:
         raise Stop(USAGE, f"status must be one of {', '.join(STATUSES)}: {status!r}")
+    why = unclosed(place, report, rl) if status == "Completed" else None
+    if why:
+        raise Stop(REFUSED, why)
     need_pair(place)
     stamp = now.strftime("%Y-%m-%d %H:%M")
     path = place.file(REGISTRY)
