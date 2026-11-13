@@ -945,7 +945,8 @@ class DataIsNotJudgedTests(HookReadCase):
                     "cp /tmp/a /tmp/b; python3 - <<'X'\n# rm TT\nX", "ls 2>/dev/null; cat <<'X'\nrm TT\nX"), "allow")
 
     def test_inline_interpreter_writes_are_a_known_limit(self):
-        """C-79: code an interpreter runs is not judged, so these writes pass (README "Not refused")."""
+        """C-79: code an interpreter runs is not judged, so these writes pass (README "Not refused"); a subagent's
+        python heredoc that names a ledger script is closed by the allowlist (cumfix1 decision 20)."""
         t = str(self.root / "projects" / "-tmp-proj" / "s.jsonl")
         led = str(self.root / "state" / "lanes" / "proj-12345678.jsonl")
         rounds = str(self.proj / ".improve" / "state" / "review-rounds.tsv")
@@ -956,7 +957,7 @@ class DataIsNotJudgedTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertAllowed(self.bash(cmd))
         runpy = "python3 - <<'EOF'\nimport runpy; runpy.run_path('/x/scripts/lane_ledger.py')\nEOF"
-        self.assertAllowed(self.sub(self.bash(runpy)))
+        self.assertDenied(self.sub(self.bash(runpy)))
 
 
 class GuardSettingsTests(HookReadCase):

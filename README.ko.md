@@ -121,7 +121,7 @@ flowchart TD
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
 | `scripts/baseline_sync.py` | 기본 묶음 파일과 `CLAUDE.md` 블록을 분류하고 쓴다. 잠금·백업·되돌리기를 갖춘다 |
 | `scripts/cross_critic.py` | 교차 비판 선택을 읽고 저장한다. 묶음의 한도 확인 스크립트도 실행한다(「교차 비판」 참고) |
-| `scripts/test_runner.py` | 루트의 `tests/test_*.py`를 파일마다 별도 프로세스로 실행한다(`<python> <엔진>/scripts/test_runner.py --root <worktree> [--jobs N \| --serial] [--timeout 초] [--log 파일]`. 기본은 `nice` 10으로 동시에 2개, 파일마다 600초). 파일마다 로그 한 줄을 쓰고 요약 한 줄 `files <로그 줄>/<발견 파일> rc0 <n> ran <n> failed <n> timeout <n> skipped <n> log <경로>`만 출력한다(`skipped`는 모든 시험이 건너뛰어진 파일 수이고 실패가 아니다). 파일이 끝나면 그 파일의 프로세스 그룹을 멈춘다. 파일 실패·timeout이나 로그의 파일 이름이 실행 뒤 찾은 이름과 다르면 종료 코드 1, 사용법 오류와 시험 파일 없음은 2다. `tests/` 하위 폴더의 `test_*.py`는 실행하지 않고 표준 오류에 나열한다 |
+| `scripts/test_runner.py` | 루트의 `tests/test_*.py`를 파일마다 별도 프로세스로 실행한다(`<python> <엔진>/scripts/test_runner.py --root <worktree> [--jobs N \| --serial] [--timeout 초] [--log 파일]`. 기본은 `nice` 10으로 동시에 2개, 파일마다 600초). 파일마다 로그 한 줄을 쓰고 요약 한 줄 `files <로그 줄>/<발견 파일> rc0 <n> ran <n> failed <n> timeout <n> skipped <n> log <경로>`만 출력한다(`skipped`는 모든 시험이 건너뛰어진 파일 수이고 실패가 아니다). 파일이 끝나면 그 파일의 프로세스 그룹을 멈춘다. 파일 실패·timeout이나 로그의 파일 이름이 실행 뒤 찾은 이름과 다르면 종료 코드 1이다. 사용법 오류, 시험 파일 없음, 이 실행기의 로그가 아닌 `--log` 경로는 2다. 그런 경로(다른 파일·폴더·파이프)는 그대로 두고, `<log>.d/`는 실행기 자신의 로그 옆에서만 비운다. `tests/` 하위 폴더의 `test_*.py`는 실행하지 않고 표준 오류에 나열한다 |
 | `baseline/` · `baseline-candidates/` | 기본 묶음(`manifest`·`files/`·`CLAUDE.md` 블록 항목)과 검토용 후보다. 후보는 어느 도구도 읽지 않는다 |
 | `tests/` · `docs/field-map.md` | 위 동작을 고정하는 시험과, 옛 핸드오프 양식의 필드가 어디로 갔는지 남긴 기록이다 |
 
@@ -390,7 +390,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 - 빠지는 것: 사용자의 `~/.claude/CLAUDE.md`, 프로젝트의 `CLAUDE.md`와 `CLAUDE.local.md`, 경로 한정이 없는 사용자 규칙 파일. 경로 한정 규칙 파일과 managed 정책 파일은 그대로 로드된다.
 - 대신 받는 것: 정의 안의 `## Worker rules` 절과 발주문. 발주문에는 작업에 필요한 프로젝트 사실(경로·결정·형식·금지 사항)을 다 적는다.
-- 검수·판정 정의는 발주문에 `Verdict file: <path>` 줄이 있을 때만 판정문 전체를 그 파일에 쓴다. 발주문의 다른 곳에 있는 경로(메인이 반환을 저장할 곳 등)는 촉발하지 않는다. 그 줄이 있으면 반환은 첫 줄들과 경로만 담고 그 뒤에 맺음 줄 두 줄을 두며, 없으면 반환에 지적을 담는다. 파일은 그 경로로 가는 heredoc Bash 명령 하나로 쓰고, 이 정의들은 `review record`를 실행하지 않는다(판정문은 메인이 기록한다). 훅이 heredoc을 거부하면(보호 대상 명령·파일을 인용한 본문) 판정문 전체를 반환의 `--- verdict ---` 줄과 `--- end ---` 줄 사이에 싣고, 메인이 그 원문을 파일로 쓴다. 읽기 전용 탐색 정의는 파일을 쓰는 도구가 없어 파일을 쓰지 않으며 반환이 답 전부다. 정의 7개는 모두 반환의 맨 끝을 영어 고정 라벨 두 줄(`Key decision and why:`·`Order wrong or better way:`)로 맺으라고 작업자에게 지시한다. 발주문이 끝줄로 고정한 줄(경로 등)은 이 두 줄 앞에 둔다. 발주문이 같은 뜻의 줄을 요구하면 그 줄이 맺음 줄이다.
+- 검수·판정 정의는 발주문에 `Verdict file: <path>` 줄이 있을 때만 판정문 전체를 그 파일에 쓴다. 발주문의 다른 곳에 있는 경로(메인이 반환을 저장할 곳 등)는 촉발하지 않는다. 그 줄이 있으면 반환은 첫 줄들과 경로만 담고 그 뒤에 맺음 줄 두 줄을 두며, 없으면 반환에 지적을 담는다. 파일은 그 경로로 가는 heredoc Bash 명령 하나로 쓰고, 이 정의들은 `review record`를 실행하지 않는다(판정문은 메인이 기록한다). 검수 정의가 쓴 본문의 백틱·스크립트 이름·인용한 엔진 경로는 명령이 아니라 글이다. 다른 타입이 쓴 본문은 `~/.claude/` 같은 보호 대상을 함께 적으면 적힌 대로 판정한다. 훅이 heredoc을 거부하면 판정문 전체를 반환의 `--- verdict ---` 줄과 `--- end ---` 줄 사이에 싣고, 메인이 그 원문을 파일로 쓴다. 읽기 전용 탐색 정의는 파일을 쓰는 도구가 없어 파일을 쓰지 않으며 반환이 답 전부다. 정의 7개는 모두 반환의 맨 끝을 영어 고정 라벨 두 줄(`Key decision and why:`·`Order wrong or better way:`)로 맺으라고 작업자에게 지시한다. 발주문이 끝줄로 고정한 줄(경로 등)은 이 두 줄 앞에 둔다. 발주문이 같은 뜻의 줄을 요구하면 그 줄이 맺음 줄이다.
 - 어느 작업자든 지켜야 하는 규칙은 `devenv.local.md`의 `## worker-rules` 절에 둔다. 사용자 층과 프로젝트 층 어느 쪽에든, 둘 다에도 둘 수 있다. SubagentStart 훅 `scripts/hook_subagent_start.py`가 서브에이전트의 첫 프롬프트 앞에 넣는다.
 - 주입문은 `User layer (takes precedence):`와 `Project layer:`로 층을 나눈다. 그 앞에 「발주문과 에이전트 정의가 먼저이고, 프로젝트 층 줄은 사용자 층 줄이나 정의의 규칙을 취소하지 못한다」는 줄을 둔다.
 - 절은 다음 `## ` 제목까지라서, 그 안의 `# ` 제목도 함께 들어간다.
@@ -475,7 +475,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 검토 호출(프롬프트 줄 `Verdict file: <경로>`)인데 그 경로의 판정문이 그 key로 기록되지 않았거나, 같은 key의 예약된 회차가 판정문을 쓰고 기록되지 않았거나, `## review-rounds` 상한을 넘었는데 그 회차의 면제가 없거나(상한에 닿은 회차가 H 1 이상이면 뒤따르는 확인 회차 1회는 넘은 것이 아니다), 같은 key의 앞 호출이 아직 실행 중임 | key, 회차, 실행할 명령(「검토 회차」 참고) |
 | 프롬프트 줄 `Order file: <절대 경로>`가 있는 호출에서 `## dispatch-check` 명령이 0이 아닌 코드로 끝나거나 실행되지 못함 | 명령, 그 층, 종료 코드, 출력 앞 3줄(「발주문 검사」 참고) |
 | 서브에이전트의 호출(입력에 `agent_id`가 있음)인데 프롬프트에 `Order file:` 줄이 있거나 그 줄을 요구하는 타입을 부르고, `## dispatch-check` 명령이 걸려 있음 | 발주는 메인 세션만 한다는 것 |
-| 정의에 `devenv-requires-order-line: Order file`이 있는 타입을 프롬프트 줄 `Order file: <절대 경로>` 정확히 1개 없이 부른 호출. 호출 폴더에 `## dispatch-check` 명령이 걸려 있을 때만 해당한다. 기본 묶음은 위쪽 구현 tier 둘에 이 키를 둔다 | 키와 프롬프트에 있는 것 |
+| 정의에 `devenv-requires-order-line: Order file`이 있는 타입을 프롬프트 줄 `Order file: <절대 경로>` 정확히 1개 없이 부른 호출. 호출 폴더에 `## dispatch-check` 명령이 걸려 있을 때만 해당한다. 기본 묶음은 구현 tier 셋에 이 키를 둔다 | 키와 프롬프트에 있는 것 |
 | 게이트가 켜진 설치에서 판정할 수 없는 호출 | `the Agent gate cannot judge this call:`과 무엇이 깨졌는지 |
 
 - 타입 이름은 Claude Code처럼 비교한다. 앞뒤 공백은 빼고 대소문자는 가리지 않는다(`Worker-A`는 `worker-a` 정의다). 플러그인 접두와 예외 타입도 같고, `agent-def`도 같은 방식으로 비교한다.
@@ -517,18 +517,20 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 - 프롬프트에 `Order file: <절대 경로>` 줄이 1개 있으면(앞의 `- `와 경로를 감싼 백틱은 허용) 게이트가 명령마다 셸 줄처럼 나눠(셸은 쓰지 않는다) 발주문 경로를 마지막 인자로 붙여 실행한다. 작업 폴더는 프로젝트 toplevel이고, 표준 입력은 없다. 모든 명령은 훅이 시작한 뒤 300초 안에 끝나야 한다. 이 훅은 `timeout` 360초로 등록한다. PreToolUse 훅 자체가 시간 초과로 끝나면 Claude Code가 호출을 진행시키므로, 게이트가 그보다 먼저 거부한다.
 - 0이 아닌 종료 코드는 호출을 거부한다. 시작하지 못한 명령, 제한 시간 안에 끝나지 않은 명령, `Order file:` 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로도 거부한다. 사유에는 출력 앞 3줄을 싣는다.
-- 종료 코드 0으로 끝난 명령이 `WARNING:`으로 시작하는 줄을 출력할 수 있다. 호출은 그대로 진행하고, 그 줄(최대 10줄, 줄마다 300자까지)을 PreToolUse `additionalContext`로 돌려준다.
+- 종료 코드 0으로 끝난 명령이 엔진의 등급 줄을 출력할 수 있다. 등급 줄은 아래 W1~W4를 `dispatch order`가 출력한 글자 그대로 적은 줄과 `WARNING: grade warnings skipped (<error class>)`다. 호출은 그대로 진행하고, 그 줄(최대 10줄, 줄마다 300자까지)을 PreToolUse `additionalContext`로 돌려준다.
   - `additionalContext`는 Claude Code가 도구 결과 옆에 붙여 모델 맥락에 넣는 문자열이다.
   - `permissionDecision`은 넣지 않으므로 권한 흐름은 그대로다.
   - `systemMessage`는 사용자에게만 보이고, 허용된 호출의 `permissionDecisionReason`은 디버그 로그로만 간다. 그래서 둘 다 쓰지 않는다.
-  - 거부한 호출에는 이 맥락이 붙지 않는다.
+  - 거부한 호출에는 이 맥락이 붙지 않는다. 거부 사유는 모델이 본다. 사유에는 출력을 3줄, 줄마다 200자까지 싣고, 제어·형식 문자가 든 줄은 뺀다.
+  - 그 밖의 출력 줄은 넘기지 않는다. 다른 낱말이나 제어·형식 문자가 든 `WARNING:` 줄도 같다. 그래서 프로젝트 층 명령이나 발주문의 글이 이 길로 모델 맥락에 실리지 않는다.
   - 훅 문서는 Agent 도구에서 `additionalContext`가 모델에 닿는지 따로 적지 않았다. 설치한 뒤 실제 발주 한 번으로 확인한다.
 - 그 줄이 없는 프롬프트는 검사하지 않는다. 게이트는 발주문과 다른 프롬프트를 구별하지 못한다. 무엇이 발주문인지는 설정한 검사가 정한다(엔진 자체 발주문 형식은 아래 `dispatch order`가 판정하고, 이 절에 둘 수 있는 명령 하나다). 검사를 돌리는 것은 발주문 줄이나 그 줄을 요구하는 정의다.
 - 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 명령은 두 층의 명령을 모두 실행하므로 프로젝트 층이 뺄 수 없다. 사용자 층의 `## dispatch-check`는 `## project-off`처럼 보호한다. 그 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `dispatch-check`·`command` 가운데 하나를 함께 적은 Bash 명령은 거부한다. 반드시 지켜야 하는 검사는 사용자 층에 둔다.
+- 두 층에 같은 발주문 검사가 있으면 사용자 층의 것만 실행한다. 진입 형식 `devenv_engine.py dispatch order`와 모듈 형식 `dispatch_check.py order`는 같은 검사로 본다. `dispatch order`는 발주문을 한 번만 봉인하기 때문이다.
 - 한계: `Order file:` 줄이 없는 호출에는 프롬프트에 무엇이 있든 검사가 돌지 않는다.
 - doctor의 `dispatch-check` 줄은 두 층의 명령을 한 줄에 보이고, 프로그램과 인자로 나눌 수 없는 명령이나 `~` 인자가 든 명령(셸이 풀어 주지 않음)이 있으면 경고한다.
 - 명령이 걸려 있으면 프롬프트에 `Order file:` 줄이 있거나 그 줄을 요구하는 타입을 부르는 서브에이전트의 호출을 명령 실행 전에 거부한다. 발주는 메인 세션만 한다.
-- 정의는 별도 키 `devenv-requires-order-line: Order file`로 이 줄을 요구할 수 있다(값은 `Order file`만 받는다). 절대 경로를 적은 줄 1개를 요구하고, 호출 폴더에 `## dispatch-check` 명령이 걸려 있을 때만 요구한다. 그 밖에서는 요구하지 않는다. `devenv-requires-line`은 표지 하나를 그대로 받는다. 이 키보다 오래된 게이트는 키를 무시하므로, 옛 엔진으로 도는 세션이 이 키 때문에 거부되지 않는다. 기본 묶음은 위쪽 구현 tier 둘에 이 키를 둔다.
+- 정의는 별도 키 `devenv-requires-order-line: Order file`로 이 줄을 요구할 수 있다(값은 `Order file`만 받는다). 절대 경로를 적은 줄 1개를 요구하고, 호출 폴더에 `## dispatch-check` 명령이 걸려 있을 때만 요구한다. 그 밖에서는 요구하지 않는다. `devenv-requires-line`은 표지 하나를 그대로 받는다. 이 키보다 오래된 게이트는 키를 무시하므로, 옛 엔진으로 도는 세션이 이 키 때문에 거부되지 않는다. 기본 묶음은 구현 tier 셋에 이 키를 둔다.
 
 엔진 자체 검사는 `dispatch order`(`dispatch_check.py order`)다. 게이트가 한 저장소의 발주문에 이 검사를 돌리게 하려면 그 저장소의 프로젝트 층 `.claude/devenv.local.md`에 다음 줄을 넣는다. 명령은 셸 없이 실행하므로 절대 경로로 적는다. `<python>`은 설치 때 지정한 인터프리터이고, `<home>`은 홈 폴더다.
 
@@ -537,7 +539,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 ```
 
-- 사용자 층에 두면 명령이 모든 저장소에 걸린다. 그러면 모든 저장소의 위쪽 구현 tier 둘 호출에 그 저장소 기록 영역의 엔진 형식 발주문이 필요해진다. 모든 저장소가 이 형식을 쓸 때만 사용자 층에 둔다.
+- 사용자 층에 두면 명령이 모든 저장소에 걸린다. 그러면 모든 저장소의 구현 tier 셋 호출에 그 저장소 기록 영역의 엔진 형식 발주문이 필요해진다. 모든 저장소가 이 형식을 쓸 때만 사용자 층에 둔다.
 
 - main worktree의 발주문 `<records_root>/<area>/<name>-order.md` 1개를 읽는다. records_root는 `paths`가 푸는 값이다.
 - 실패한 검사마다 `order: <reason>` 1줄을 출력한다. 하나라도 실패하면 exit 6이고, 통과하면 `order: PASS <name>`을 출력한다.
@@ -635,6 +637,9 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 보호 경로를 적었을 수 있는 따옴표 문자열은 언제나 판정한다. `/`·`~`·`$`·`.`로 시작하거나 `/`·보호 이름(`.claude`·`.improve`·`.jsonl`·`review-`)이 들고, `<`·`>`·구분자가 없는 문자열이다.
   - heredoc 본문과 here-string은 데이터 판독 명령이 받을 때만 지운다.
     - 데이터 판독 명령: `cat`·`tee`·python(`python3 -`·`uv run python`)
+  - 따옴표 친 낱말(`<<'EOF'`)의 heredoc을 `cat`·`tee`가 받으면 그 본문은 어떤 명령에서든 데이터다. 본문의 백틱과 `$(`도 같다.
+    - 보호 대상(`~/.claude/`·`$HOME/.claude`·`.claude/`·보호 파일 이름)을 적은 본문은 예외로 판정한다.
+    - 그래서 `cat > <path> <<'DEVENV_VERDICT_EOF'`로 쓴 판정문은 대상 경로만 판정한다.
   - 두 판독 명령 모두 아래 조건을 지켜야 지운다.
     - 그 이름을 명령의 첫 낱말에 그대로 적어야 한다. 파이프는 같은 종류의 판독 명령으로만 이어야 한다.
     - 다른 디스크립터나 프로세스로 출력하면 지우지 않는다.
@@ -654,7 +659,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
     - heredoc이나 here-string이 있고, 어느 낱말에든 `$`·`*`·`?`·`[`·`{`나 대입·옵션 값이 아닌 `=`가 든 명령
     - `(`·`<`·`>` 바로 뒤에 `#`가 있는 명령
 - 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), `..`가 든 경로, 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 셸 구문(`if`·`then`·`do`) 안의 명령, `cp -t`·`--target-directory`, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
-- 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 그래서 다음도 거부하지 않는다.
+- 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 예외는 아래의 닫힌 허용 목록이다. 그래서 다음도 거부하지 않는다.
   - `python -c`·`node -e`·`ruby -e`·`uv run python -c`·python heredoc·python으로 파이프한 글(`cat <<EOF | python3`) 안의 쓰기
   - 서브에이전트가 python heredoc 안에서 `runpy.run_path`로 장부 스크립트를 부르는 것
   - 리다이렉션도 구분자도 없는 따옴표 문자열로 다른 프로그램(`find -exec`·`awk`·`ssh`·`osascript`·git 별칭 등 셸 코드를 실행하는 프로그램 전부)에 넘긴 셸 코드. 예: `ssh localhost 'rm …'`
@@ -676,7 +681,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.
 - 서브에이전트는 레인 장부를 읽을 수만 있다. `lanes table`·`lanes check`는 통과한다.
 - `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
-- `devenv_engine.py lanes` 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 진입 스크립트 자신의 플래그(`--gate` 등)는 건너뛰고 본다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
+- 같은 단순 명령에서 `devenv_engine.py` 뒤 어디에 `lanes`가 있든, 그 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 진입 스크립트 자신의 플래그(`--gate` 등)와 리다이렉션(`2>&1`·`>/dev/null`·`<<< x`·`3<&0` 등)은 건너뛰고 본다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
 - 인터프리터로 돌린 `lane_ledger.py`(`runpy` 포함)도 뒤에 `table`·`check`가 없으면 거부한다. 변수에 통째로 담은 명령과 스크립트 파일에 적은 명령은 잡지 못한다.
 - 서브에이전트는 `review status`만 부를 수 있고 `review record`는 부를 수 없다. 회차는 메인 세션만 기록한다. `agent_id`가 붙은 Bash 호출이 `review` 뒤에 글자 그대로의 `status`가 아닌 것을 적거나 `review_rounds.py record`를 부르면 같은 방식으로 거부한다. 인터프리터 옵션을 앞에 둔 실행, `-m review_rounds`, 스크립트를 프로그램으로 실행한 것도 같다. 이름이 `test_`로 시작하는 파일은 스크립트로 보지 않는다.
 - 서브에이전트는 `dispatch order --dry-run`과 `dispatch audit`만 부를 수 있고 `dispatch order`·`dispatch close`는 부를 수 없다. 봉인과 종결은 메인 세션만 한다. `agent_id`가 붙은 Bash 호출이 `dispatch` 뒤에 글자 그대로의 `audit`이 아닌 것을 적거나 `dispatch_check.py order`·`close`를 부르면 같은 방식으로 거부한다. 예외는 단일 명령 하나뿐이다.
@@ -684,8 +689,27 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 스크립트가 읽는 방식으로 인자가 `order --dry-run <order file>`이어야 한다. 값을 받는 옵션은 다음 낱말을 값으로 받으므로 `--home --dry-run`의 `--dry-run`은 home이다.
   - 옵션은 `--home`만 줄 수 있다.
   - `python -m dispatch_check`·`runpy.run_module`·모듈 가져오기·표준 입력 실행은 이때도 거부한다.
+- 진입 스크립트의 명령 자리에 실행 중에 만든 낱말(`$X`·백틱·glob·중괄호)이 있으면 리다이렉션 뒤여도 거부한다.
+- 닫힌 허용 목록(카운터 `guard` 14): 서브에이전트 Bash 명령이 아래 이름 가운데 하나를 적으면 허용 형식일 때만 통과한다. 그 밖은 `engine name in a subagent command outside the allowed forms` 사유로 거부한다.
+  - 엔진 스크립트(`devenv_engine`·`dispatch_check`·`review_rounds`·`lane_ledger`·`records.py`·`evidence_seal`·`publish_check`·`test_runner`, 이름에 맞는 glob 낱말 포함)
+  - 봉인 폴더 `dispatch-seal`, `<improve_root>/state`, 판정문 이름(`-verdict`)
+- 허용 형식은 `;`·`&&`·`||`·`|`로 이은 단순 명령이고, 명령마다 다음 가운데 하나여야 한다.
+  - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`
+  - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다.
+  - 엔진 읽기: `dispatch order --dry-run`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
+  - 구현 tier가 아닌 타입의 판정문 heredoc 하나: `cat > <path> <<'DEVENV_VERDICT_EOF'`
+- `$`·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
+- python heredoc 본문도 이름을 찾는다. 줄 전체가 `#` 주석인 줄은 빼고 본다.
+- 조각으로 만든 경로와 다른 이름의 링크로 닿는 경로는 잡지 못한다.
+- 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). Bash 쓰기는 닫힌 허용 목록이 거부한다.
+  - 구현 tier는 타입의 정의가 `devenv-requires-order-line`을 둔 서브에이전트다. 정의는 찾은 정의·놓인 파일·묶음 사본을 모두 본다.
+  - 검수 tier(Write를 막은 정의)의 판정문 heredoc은 본문을 데이터로 본다. 본문에 엔진 경로나 봉인 폴더를 인용해도 같다.
+- 서브에이전트 호출은 5초 안에 판정한다. 제한 시간은 SIGALRM으로 재며 Windows에는 제한 시간이 없다.
+  - 판정이 예외로 끝나거나 제한 시간을 넘기면 「could not be judged」 사유로 거부한다(카운터 `guard` 17).
+  - 읽을 수 없는 입력도 거부한다. 예: 객체가 아닌 `tool_input`, 문자열이 아닌 Bash 명령.
+  - 메인 세션 호출은 전과 같이 판정한다.
 - 서브에이전트를 가리는 표시는 `agent_id`뿐이다. 세션 id 환경 값은 부모 세션과 같다.
-- 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(사용자의 `~/.claude`를 `~/.claude`·`$HOME/.claude`·절대 경로로 적은 것, 따옴표가 섞여도 같다, `review-exemptions`·`review-rounds.tsv`·`review-archive`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 판정은 무작위로 깨뜨린 명령 수천 개로 시험하므로, 이런 실패는 보고할 결함이다. 프로젝트의 `.claude/` 쓰기를 포함한 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다.
+- 보호 훅이 판정하지 못하면(훅 코드의 결함) 명령이나 경로가 보호 대상(사용자의 `~/.claude`를 `~/.claude`·`$HOME/.claude`·절대 경로로 적은 것, 따옴표가 섞여도 같다, `review-exemptions`·`review-rounds.tsv`·`review-archive`·`devenv-baseline`)을 적었을 때만 「could not be judged」 사유로 거부한다. 판정은 무작위로 깨뜨린 명령 수천 개로 시험하므로, 이런 실패는 보고할 결함이다. 프로젝트의 `.claude/` 쓰기를 포함한 그 밖의 호출은 stderr 1줄을 남기고 진행한다. 결함이 상관없는 작업을 멈추지 않게 하기 위해서다. 이 동작은 메인 세션 호출에만 해당한다. 서브에이전트 호출은 판정하지 못하면 무엇을 적었든 거부한다.
 
 ### 훅이 막지 못하는 것
 - **출력 형식이 문서에 없는 도구의 큰 출력**은 막지 못한다. 에이전트 목록이 한 예다.

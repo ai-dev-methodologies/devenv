@@ -385,6 +385,25 @@ same value that every run writes to the run log as `version`.
   unexpected response shape or a failed save exits 2 instead of ending in a traceback.
 
 ### Fixed
+- The subagent guards of `hook_read.py` (lane changes, review records, order seal and close) skip redirections
+  wherever they stand (`2>&1`, `>/dev/null`, `>| f`, `<<< x`, `3<&0`, `&>f`), so a redirection between the entry
+  script and its command no longer opens them, and a word built at run time in the entry's command place is refused.
+  A quoted-word heredoc that `cat` or `tee` takes is data in any command (backticks and script names in a verdict
+  body no longer refuse it), unless the body names a guarded place; a heredoc a shell or python takes is judged as
+  before. A subagent command that names an engine script, the seal or state folder or a verdict file passes only in
+  a closed list of forms (reads, test runs, engine reads, a review lane's verdict heredoc; guard 14), and an
+  implementation tier's Write or Edit of a records-area verdict file is refused (guard 16). A subagent call is
+  judged within 5 seconds and one
+  the guard cannot judge (an error, the time limit, input it cannot read) is refused (guard 17); the order check's
+  standard input pattern and the brace expansion no longer take seconds on a long command.
+- The Agent gate hands only the engine's grade lines (W1 to W4 as `dispatch order` prints them, and the `skipped`
+  line with an error class) to the model; any other output line, with a control or format character or not, is not
+  handed on, and a refusal's reason leaves out a line with a control or format character. The same order check in
+  both layers (entry or module form) runs once, the user layer's.
+- `test_runner.py --log` refuses (exit 2) a path that is not this runner's log and leaves it and its `.d` folder as
+  they are. The mechanical-edit tier asks for the `Order file:` line like the two upper tiers, and `agent_def.py` reads
+  `devenv-requires-order-line` as a value. The routing rule says the entry script runs as `<python>
+  ~/.claude/scripts/devenv_engine.py …` and that a commit or merge order runs the whole suite with `test_runner.py`.
 - A file the hooks read or append to that is not a regular file (a FIFO, device, socket or folder, or a link to
   one) is no longer opened, so the hook does not hang on it: the rules layer files, the user layer in a Write or
   Edit, the evidence seal and its `.pruned` markers, `~/.claude/settings.json`, the lean state file, the baseline

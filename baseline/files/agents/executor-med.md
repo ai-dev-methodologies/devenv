@@ -3,6 +3,7 @@ name: executor-med
 description: Mid-effort implementation specialist for document editing, structuring, and routine implementation work. Use for doc edits, config changes, and well-scoped code changes that follow an existing pattern.
 model: sonnet
 effort: medium
+devenv-requires-order-line: Order file
 omitClaudeMd: true
 ---
 

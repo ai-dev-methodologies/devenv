@@ -1089,17 +1089,17 @@ class OrderLineTests(Case):
         mechanical = re.search(r"mechanical edits \u2192 `([^`]+)`", rule)
         return found.group(1), found.group(2), mechanical.group(1)
 
-    def test_the_bundle_asks_the_two_upper_implementation_tiers_for_the_order_line(self):
-        """The default implementer and the upgrade tier carry the key; the mechanical-edit tier does not (its
-        record and rerun lanes would be refused)."""
+    def test_the_bundle_asks_the_three_implementation_tiers_for_the_order_line(self):
+        """The default implementer, the upgrade tier and the mechanical-edit tier carry the key (cumfix1 decision 5);
+        the review, re-run and exploration tiers do not."""
         marked = {}
         for path in sorted((ROOT / "baseline" / "files" / "agents").glob("*.md")):
             for line in path.read_text(encoding="utf-8").split("\n---\n", 1)[0].splitlines():
                 if line.startswith(ORDER_MARK + ":"):
                     marked[path.stem] = line.split(":", 1)[1].strip()
         default, upgrade, mechanical = self.upper_tiers()
-        self.assertEqual({default: "Order file", upgrade: "Order file"}, marked)
-        self.assertNotIn(mechanical, marked)
+        self.assertEqual({default: "Order file", upgrade: "Order file", mechanical: "Order file"}, marked)
+        self.assertEqual(set(), set(marked) - {default, upgrade, mechanical})  # no review, re-run or exploration tier
         upgrade_text = (ROOT / "baseline" / "files" / "agents" / f"{upgrade}.md").read_text(encoding="utf-8")
         self.assertIn(f"\n{MARK}: Upgrade basis\n", upgrade_text)
 
