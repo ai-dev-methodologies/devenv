@@ -68,11 +68,13 @@ conflict, this exception wins.
      the table when the question is about progress. Both notes are word matches and can misfire; when
      a note is present, follow it.
 2. **Delegated work returns its core only.** Ask every agent for a return of 30 lines or fewer with
-   verdict, result and next action, and the full text as a file path. Do not ask for copies of the
-   return by message. Judge from the return. When a fact needed for the verdict is missing or unclear,
-   do not read the full file: ask the same agent for that item only, or extract only the needed part
-   with a script. Ask as many times as needed, narrowing each time (item, then evidence line, then the
-   source range).
+   verdict, result and next action. Ask for the full text as a file path only from an agent that can
+   write one: its definition's `tools` list holds Write, Edit or Bash, or the definition has no `tools`
+   list (every tool). An agent whose `tools` list names read tools only returns its core and writes no
+   file. Do not ask for copies of the return by message. Judge from the return. When a fact needed
+   for the verdict is missing or unclear, do not read the full file: ask the same agent for that item
+   only, or extract only the needed part with a script. Ask as many times as needed, narrowing each
+   time (item, then evidence line, then the source range).
 3. **No large output.** Run long jobs so that only a summary line comes back. Read only the line range
    you need. Call tools with large output (an agent listing, for example) only when the verdict needs
    them.

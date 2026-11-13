@@ -154,6 +154,15 @@ class LeanSkillTests(test_docs.Base):
         self.matches(r"(?s)When there is no measured duration to base an expected completion on, write\s+"
                      r"`expected completion: unknown \(no measured duration yet\)`; never invent an estimate\.")
 
+    def test_a_return_asks_for_a_file_only_from_an_agent_that_can_write_one(self):
+        text = flat(self.text)
+        self.assertIn("Ask every agent for a return of 30 lines or fewer with verdict, result and next action. "
+                      "Ask for the full text as a file path only from an agent that can write one: its "
+                      "definition's `tools` list holds Write, Edit or Bash, or the definition has no `tools` list "
+                      "(every tool). An agent whose `tools` list names read tools only returns its core and writes "
+                      "no file.", text)
+        self.assertNotIn("next action, and the full text as a file path", text)
+
     def test_enforcement_section_states_what_is_blocked_and_what_is_not(self):
         self.has("## What the hooks enforce")
         self.matches(r"(?s)Read of a large text file.{0,200}?is refused")
