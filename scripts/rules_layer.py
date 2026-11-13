@@ -242,10 +242,9 @@ def unfenced(lines):
 
 
 def sections(path: Path) -> list[tuple[str, list[str]]]:
-    """[(title, body lines)] for every `## ` section outside fences (fence_flags). Raises OSError or
-    UnicodeDecodeError."""
-    with Path(path).open("r", encoding="utf-8") as fh:
-        text = fh.read()
+    """[(title, body lines)] for every `## ` section outside fences (fence_flags). Raises OSError (a FIFO or another
+    file that is not a regular file included, devenv_state.regular_text) or UnicodeDecodeError."""
+    text = devenv_state().regular_text(path)
     out = []
     for ln, fenced in unfenced(text.splitlines()):
         if fenced:
@@ -698,11 +697,16 @@ def lean_full_keywords(path) -> tuple[list[str], bool, list[str]]:
 
 
 # --- git -----------------------------------------------------------------------------------------------
-def git(cwd: Path, *args: str) -> tuple[int, str]:
-    """(exit code, stripped stdout); exit 127 when git cannot be run."""
+CHECK_IGNORE_SECONDS = 10
+
+
+def git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
+    """(exit code, stripped stdout); exit 127 when git cannot be run, 124 when it ran past `timeout` seconds."""
     try:
         proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
+                              encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, ""
     except OSError:
         return 127, ""
     return proc.returncode, (proc.stdout or "").strip()
@@ -718,7 +722,8 @@ def ignore_state(path: Path | None) -> tuple[str, str]:
     code, inside = git(path.parent, "rev-parse", "--is-inside-work-tree")
     if code != 0 or inside != "true":
         return NOT_APPLICABLE, f"not a git repository ({path.parent})"
-    code, out = git(path.parent, "check-ignore", "-v", "--", path.name)
+    # git reads every .gitignore on the way; one that is a FIFO would hold it (and init-project, doctor) forever
+    code, out = git(path.parent, "check-ignore", "-v", "--", path.name, timeout=CHECK_IGNORE_SECONDS)
     if code == 0:
         return IGNORED, out
     if code == 1:
@@ -825,8 +830,7 @@ def resolve_paths(folder: Path, home: Path | None = None, main_worktree: bool = 
 # --- init-project --------------------------------------------------------------------------------------
 def append_line(gitignore: Path, line: str) -> None:
     try:
-        with gitignore.open("rb") as fh:
-            old = fh.read()
+        old = devenv_state().regular_bytes(gitignore)  # a FIFO raises OSError instead of blocking
     except FileNotFoundError:
         old = b""
     with gitignore.open("a", encoding="utf-8", newline="\n") as fh:

@@ -222,7 +222,7 @@ def last_text(path):
     """The text of the last main-thread assistant record with text in the transcript tail, or None."""
     try:
         size = os.path.getsize(path)
-        with open(path, "rb") as fh:
+        with load_sibling("devenv_state").regular_open(path) as fh:  # a FIFO raises OSError instead of blocking
             start = max(0, size - TAIL_FIRST)
             fh.seek(start)
             lines = fh.read(size - start).decode("utf-8", "replace").splitlines()
@@ -259,7 +259,7 @@ def tail_usage(path):
         return "no transcript_path"
     try:
         size = os.path.getsize(path)
-        with open(path, "rb") as fh:
+        with load_sibling("devenv_state").regular_open(path) as fh:  # a FIFO raises OSError instead of blocking
             want = TAIL_FIRST
             while True:
                 start = max(0, size - want)
@@ -310,7 +310,7 @@ def auto_compact_window(model, home=None):
     no such key is (None, None). Other settings files and the environment are not read."""
     path = (Path(home) if home is not None else Path.home()) / ".claude" / "settings.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(load_sibling("devenv_state").regular_text(path))  # a FIFO raises OSError, not blocks
     except FileNotFoundError:
         return None, None
     except (OSError, ValueError) as exc:
@@ -388,7 +388,7 @@ def state_dir(root):
 
 def load_state(folder, key):
     try:
-        data = json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
+        data = json.loads(load_sibling("devenv_state").regular_text(folder / f"{key}.json"))
     except (OSError, ValueError):
         return {"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}
     blocks = data.get("blocks") if isinstance(data, dict) else None
@@ -430,7 +430,7 @@ def handoff_written(session, since, home=None):
         return False
     for path in candidates:
         try:
-            with path.open("rb") as fh:
+            with load_sibling("devenv_state").regular_open(path) as fh:  # a FIFO raises OSError instead of blocking
                 head = fh.read(HEAD_BYTES).decode("utf-8", "replace")
         except OSError:
             continue
@@ -518,7 +518,7 @@ def load_lane_state(folder, key):
     more, `last_stop` a number) sets "damaged", so the stop says so instead of starting the count again."""
     damaged, found = False, True
     try:
-        data = json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
+        data = json.loads(load_sibling("devenv_state").regular_text(folder / f"{key}.json"))  # a FIFO: damaged
     except (FileNotFoundError, NotADirectoryError):  # no count yet (a save that fails then says so)
         data, found = {}, False
     except (OSError, ValueError):

@@ -18,7 +18,6 @@ event); add rotation like run_log.MAX_BYTES if a developer mode file ever grows 
 """
 import importlib.util
 import json
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,12 +74,9 @@ def record(kind, *, lean_on, root=None, **counters):
         data = build_line(kind, lean_on, load_sibling("run_log").VERSION, counters).encode("utf-8")
         path = events_path(root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        # one write call with O_APPEND, so lines from hooks running at the same time do not interleave
-        fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
-        try:
-            written = os.write(fd, data)
-        finally:
-            os.close(fd)
+        # one write call with O_APPEND, so lines from hooks running at the same time do not interleave; a FIFO or
+        # another file that is not a regular file raises OSError (the record is skipped) instead of blocking
+        written = load_sibling("devenv_state").regular_write(path, data, append=True)
         if written != len(data):
             return f"short write: {written} of {len(data)} bytes"
     except Exception as exc:  # a hook must never die on the record

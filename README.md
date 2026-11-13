@@ -1330,6 +1330,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - A Write, Edit or Bash call that changes the `## context-guard` section is refused, but a `cp` or `mv` that replaces `~/.claude/devenv.local.md` can still put `off: true` there. The doctor shows it.
 - A review round exemption row, a round ledger row or a transcript line can still be written by a path the evidence guard does not read (a path built at run time, a script file). `--verify-transcript` and settings deny rules narrow this; see "Evidence Guard".
 - The model can delete the review round reservation file (the evidence guard stops only a delete that spells out the file's name: a glob, `rm -rf` of the folder, `find -delete` and `git clean` pass).
+- A file the hooks read that is not a regular file (a FIFO, device, socket or folder, or a link to one) is not opened, so the hook does not hang on it: it reads as an unreadable file, and an evidence seal of this kind is a damaged seal that blocks the stop with `seal lost`. The lean state file is checked by path before it is read, so a file swapped for a FIFO in between can still make a hook wait. The review round ledgers and a few other files are not checked this way yet.
 
 ## License
 MIT. See [LICENSE](LICENSE).

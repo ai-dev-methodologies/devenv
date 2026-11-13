@@ -174,8 +174,9 @@ def append_line(path: Path, obj: dict) -> None:
     """One JSON line with one O_APPEND write. Raises OSError."""
     data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
+    ds = sibling("devenv_state")  # a FIFO or another file that is not a regular file raises OSError, never blocks
     try:  # a cut last line (a full disk, a short write) would swallow this event: end it first
-        with open(path, "rb") as fh:
+        with ds.regular_open(path) as fh:
             size = fh.seek(0, 2)
             if size:
                 fh.seek(size - 1)
@@ -183,12 +184,8 @@ def append_line(path: Path, obj: dict) -> None:
                     data = b"\n" + data
     except FileNotFoundError:
         pass
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
-    try:
-        if os.write(fd, data) != len(data):
-            raise OSError(f"short write to {path}")
-    finally:
-        os.close(fd)
+    if ds.regular_write(path, data, append=True, mode=0o600) != len(data):
+        raise OSError(f"short write to {path}")
 
 
 def append_event(path: Path, event: dict) -> None:
@@ -200,7 +197,7 @@ def read_events(path, damaged=None) -> list[tuple[dict, bytes]]:
     and their line numbers go to `damaged` (a list) so the caller can say so. A missing file is an empty ledger.
     Other OSErrors propagate."""
     try:
-        raw = Path(path).read_bytes()
+        raw = sibling("devenv_state").regular_bytes(path)  # a FIFO raises OSError instead of blocking
     except FileNotFoundError:
         return []
     out = []
@@ -290,7 +287,7 @@ def read_markers(root, sid: str, errors=None) -> dict:
     so instead of treating it as no marker."""
     out = {}
     try:
-        lines = marker_file(root, sid).read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = sibling("devenv_state").regular_text(marker_file(root, sid), errors="replace").splitlines()
     except FileNotFoundError:
         return out
     except OSError as exc:
@@ -316,7 +313,7 @@ def read_markers(root, sid: str, errors=None) -> dict:
 # --- transcripts -----------------------------------------------------------------------------------------
 def first_record(path) -> dict | None:
     try:
-        with open(path, "rb") as fh:
+        with sibling("devenv_state").regular_open(path) as fh:  # a FIFO raises OSError instead of blocking
             line = fh.readline(4 * 1024 * 1024)
         rec = json.loads(line.decode("utf-8", "replace"))
     except (OSError, ValueError):
@@ -331,7 +328,7 @@ def tail_records(path, size: int = TAIL_BYTES) -> list[dict]:
 def tail_window(path, size: int) -> tuple[list[dict], bool]:
     """(the records in the last `size` bytes, whether that was the whole file)."""
     try:
-        with open(path, "rb") as fh:
+        with sibling("devenv_state").regular_open(path) as fh:  # a FIFO raises OSError instead of blocking
             start = max(0, fh.seek(0, 2) - size)
             fh.seek(start)
             lines = fh.read().decode("utf-8", "replace").splitlines()
@@ -580,7 +577,7 @@ def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_
                 "state": UNJUDGED, "reason": "", "started": None, "returned_at": None, "transcript": transcript,
                 "other_session": aid in others}
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(sibling("devenv_state").regular_text(meta_path))  # a FIFO raises OSError
         except (OSError, ValueError, UnicodeDecodeError):
             meta = None
         if isinstance(meta, dict) and meta.get("parentAgentId"):
@@ -1296,7 +1293,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if session_dir.is_dir():
         for meta_path in session_dir.glob("agent-*.meta.json"):
             try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta = json.loads(sibling("devenv_state").regular_text(meta_path))  # a FIFO raises OSError
             except (OSError, ValueError, UnicodeDecodeError):
                 lane_meta = True
                 break

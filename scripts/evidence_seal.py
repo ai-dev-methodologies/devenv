@@ -257,7 +257,7 @@ def edges(path, size):
 def sections_digest(path):
     """The digest of the guarded sections of the user layer at `path` (None or an unreadable file: no text)."""
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace") if path is not None else ""
+        text = load_sibling("devenv_state").regular_text(path, errors="replace") if path is not None else ""
     except OSError:
         text = ""
     read = load_sibling("hook_read")
@@ -269,7 +269,7 @@ def seal_entries(path):
     """{"head": sha256 of the order seal without its entries, "items": [[sha256 of an entry without "used", used],
     ...]} of the order seal at `path`, or None when it is no JSON object with an entries list. Raises OSError."""
     try:
-        data = json.loads(Path(path).read_bytes())
+        data = json.loads(load_sibling("devenv_state").regular_bytes(path))  # a FIFO raises OSError, not blocks
     except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list) or \
@@ -456,9 +456,9 @@ def read_seal(state, session, with_blocked=False):
     without a `sections` entry, is broken."""
     path = seal_path(state, session)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(load_sibling("devenv_state").regular_text(path))
     except FileNotFoundError:
-        data = "missing"
+        data = "missing"  # a FIFO or another file that is not a regular file raises OSError: broken, never missing
     except (OSError, ValueError, RecursionError):
         data = None
     files = data.get("files") if isinstance(data, dict) else None
@@ -520,8 +520,9 @@ def prune(state, session):
         try:
             mtime = old.stat().st_mtime
             if suffix == ".json" and mtime < now - PRUNE_SECONDS:
-                note = json.dumps({"session": sid, "made": mtime, "pruned": now})
-                pruned_path(state, sid).write_text(note, encoding="utf-8")
+                note = json.dumps({"session": sid, "made": mtime, "pruned": now}).encode("utf-8")
+                # a marker that is not a regular file (a FIFO) raises OSError: this seal is left for the next prune
+                load_sibling("devenv_state").regular_write(pruned_path(state, sid), note)
                 old.unlink()
             elif suffix == ".unsealed" and mtime < now - PRUNE_SECONDS:
                 old.unlink()
@@ -537,7 +538,7 @@ def pruned_marker(state, session) -> bool:
     """A .pruned marker another session's write left in place of this session's old seal (an empty or made-up one
     is not)."""
     try:
-        note = json.loads(pruned_path(state, session).read_text(encoding="utf-8"))
+        note = json.loads(load_sibling("devenv_state").regular_text(pruned_path(state, session)))
         made, pruned = note["made"], note["pruned"]
         return note["session"] == session and all(isinstance(x, (int, float)) and not isinstance(x, bool)
                                                   for x in (made, pruned)) and made <= pruned - PRUNE_SECONDS
@@ -619,7 +620,8 @@ def reason_text(changes, home, lost):
 def cleanup_days(claude):
     """Claude Code's transcript cleanup period in days (settings.json `cleanupPeriodDays`, else CLEANUP_DAYS)."""
     try:
-        value = json.loads((Path(claude) / "settings.json").read_text(encoding="utf-8")).get("cleanupPeriodDays")
+        value = json.loads(load_sibling("devenv_state").regular_text(Path(claude) / "settings.json")) \
+            .get("cleanupPeriodDays")
     except (OSError, ValueError, RecursionError, AttributeError):
         return CLEANUP_DAYS
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else CLEANUP_DAYS

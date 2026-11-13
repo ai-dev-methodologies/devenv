@@ -146,8 +146,7 @@ def gate_on(claude: Path) -> bool:
     """True when the tier definitions' group is chosen with consent. Raises Skip when that cannot be read."""
     path = claude / "state" / "devenv-baseline.json"
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            state = json.load(fh)
+        state = json.loads(load_sibling("devenv_state").regular_text(path))  # a FIFO raises OSError, not blocks
     except FileNotFoundError:
         return False
     except (OSError, ValueError) as exc:
