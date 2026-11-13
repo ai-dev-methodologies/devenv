@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""Evidence seal: a fingerprint of the evidence files, written at session start and compared at every stop of the
+main session, so a change the evidence guard (hook_read.py) did not refuse is reported once at the end of that turn.
+
+No command line: hook_session_start.py calls start() and hook_context.py calls check() and commit(). Other modules
+may call targets(), fingerprint() and compare() for any set of files.
+
+Targets (targets(); a file that does not exist when the seal is made is not watched, so a new file is never a
+change). A compare watches the targets of this stop together with every path of the seal, each with its sealed
+kind, so moving `cwd` to another repository changes nothing and the ledgers left behind stay watched:
+- append (may only grow): the `.jsonl` files of the session's project folder (the folder of `transcript_path`
+  directly under <home>/.claude/projects, subagent transcripts included), the lane ledger folder <state>/lanes
+  (its `stop/` counts left out), and `review-rounds.tsv` and `review-exemptions.tsv` in `<improve_root>/state/` of
+  the repository at `cwd` (its main worktree and its own toplevel).
+- folder (may not move): the session's project folder itself while it is a real folder; a link or a missing folder
+  is "folder moved or removed" (once; the files under it are compared through the link, and their removal is not
+  listed again). A session folder that is a link is walked like a real one, but has no folder entry.
+- fixed (may not change): <state>/devenv-baseline.json, the agent definitions the baseline places (the `agents/`
+  targets with a group in the bundle manifest), <claude>/plugins/installed_plugins.json, the entry script
+  <claude>/scripts/devenv_engine.py, every file under `<improve_root>/state/review-archive/`, and every file of the
+  running plugin when it is installed under <claude>/plugins/cache (`__pycache__` and `.pyc` left out; a checkout
+  elsewhere is not watched).
+- present (may not vanish): the subagent `.meta.json` files of the session's project folder.
+- sections: the user layer (rules_layer.user_file): only the text of its guarded sections (hook_read.USER_SECTIONS,
+  read by hook_read.guard_section) counts, so an edit of another section is no change.
+Not watched: the hooks' own state (review-running.tsv, context-guard, agent-gate-off, handback, lanes/stop, the
+seals), transcripts of other project folders, plugin code outside the devenv install, memory notes.
+
+Compare (compare()): append: removed, replaced (another inode), truncated (smaller), rewritten (the first EDGE
+bytes or the last EDGE bytes of the sealed size differ). A same-length change in the middle of an append file is
+not seen (accepted limit). fixed: removed, changed (sha256). present: removed. sections: section changed. A path
+that is no longer a regular file (a FIFO or a folder in its place) is removed and is never opened. append and
+fixed: unreadable (the file can no longer be read); its entry keeps what was last read (key, sha256 or edges), and
+once it reads again it is compared with that, so an unreadable spell hides no change and never blocks twice. A
+file never read (unreadable since it was first sealed) that reads again is "readable again", once. A file is
+read again only when its (device, inode, size, ctime_ns) moved, or when its ctime was within SETTLE_NS of the
+moment it was sealed (a change in the same clock tick is then still read). ctime cannot be set back by a tool call,
+unlike mtime.
+
+Seal file: <state>/evidence-seal/<session id>.json {"version", "session", "made", "blocked", "cleanup_days",
+"files"}, written through a temporary file and os.replace; every entry keeps the file's mtime, which never goes
+back from the sealed one, and a file new to a seal gets at least the time it was first sealed. A seal of another
+version or session, or without a `sections` entry, is broken. Markers beside it:
+- <session id>.sealed: written with the session's first seal; while it is there, a missing seal is "seal lost".
+- <session id>.unsealed: left when the session start could not write a seal; its first stop reports "could not
+  compare" instead of a lost seal, but only while the session has no .sealed marker.
+- <session id>.pruned {"session", "made", "pruned"}: left by another session's write in place of a seal older than
+  PRUNE_SECONDS; the session's next stop reports "could not compare". Seals and markers of other sessions older than
+  PRUNE_SECONDS (.pruned: PRUNED_KEEP_SECONDS; .sealed: only once its seal is gone) are removed on write.
+The session start writes a seal only on a start that is not compact or resume, and only when the session has no
+seal and none of these markers, so a removed seal is never quietly made again.
+Claude Code removes transcripts older than `cleanupPeriodDays` (settings.json, else CLEANUP_DAYS): a removed
+transcript or `.meta.json` of the session folder whose sealed mtime is within one day of that period is a notice,
+not a block. The period is the one the first seal recorded (`cleanup_days`); a larger setting since then counts,
+a smaller one does not. At most one evidence block per turn: a change found after the check blocked a stop of
+the same turn is a notice, and that stop does not advance the seal (check() returns "capped" and the caller
+does not commit), so the next turn's first stop blocks on it. `blocked` holds the block turn: the transcript's
+last turn start record, or, without one, a chained stop within TURN_SECONDS. A lost seal is outside this cap
+(the turn lives in the seal), so a seal removed again in the same turn blocks again.
+Only a session id of SAFE_ID characters and a transcript whose folder sits directly under <home>/.claude/projects
+are sealed (the folder itself may be missing, as at the first session of a new project); any other input is
+skipped (start() and check() return None).
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+EDGE = 4096  # bytes hashed at each end of an append file
+SETTLE_NS = 2_000_000_000  # a file changed this close to its sealing is read again next time
+SEAL_FOLDER = "evidence-seal"
+PRUNE_SECONDS = 7 * 24 * 3600
+SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+SHOWN = 10  # changes named in one reason
+CHUNK = 1 << 20
+KINDS = ("append", "fixed", "present", "sections", "folder")
+SEAL_VERSION = 1
+PRUNED_KEEP_SECONDS = 30 * 24 * 3600
+CLEANUP_DAYS = 30  # Claude Code's transcript cleanup period when settings.json does not set cleanupPeriodDays
+CHANGE_COUNTERS = {"removed": "removed", "replaced": "replaced", "truncated": "truncated", "rewritten": "rewritten",
+                   "changed": "changed", "unreadable": "unreadable", "readable again": "readable_again",
+                   "section changed": "section_changed", "folder moved or removed": "folder_moved",
+                   "folder replaced": "folder_replaced", "seal lost": "seal_lost"}  # event counter names
+TURN_SECONDS = 600  # without a turn start record, a chained stop this close to an evidence block is the same turn
+SKIP_DIRS = {"__pycache__", ".git"}
+SCRIPTS_DIR = Path(__file__).resolve().parent
+PLUGIN_ROOT = SCRIPTS_DIR.parent
+DEFAULT = object()
+LEGITIMATE = ("Changes that are not tampering: /devenv:setup (baseline state, agent definitions, entry script), "
+              "`claude plugin update` (install record, plugin code), the user's own edit of a guarded section of "
+              "~/.claude/devenv.local.md, and Claude Code removing old transcripts.")
+
+
+def load_sibling(name):
+    spec = importlib.util.spec_from_file_location(f"devenv_{name}", SCRIPTS_DIR / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def inside(path, folder) -> bool:
+    real, base = os.path.realpath(path), os.path.realpath(folder)
+    if sys.platform in ("darwin", "win32"):  # case-insensitive by default
+        real, base = real.lower(), base.lower()
+    return real == base or real.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def walk(folder, skip_first=()):
+    """Regular files under `folder` (links not followed); a first-level folder named in `skip_first` is left out."""
+    folder = Path(folder)
+    for here, dirs, names in os.walk(folder):
+        rel = Path(here).relative_to(folder)
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (rel == Path(".") and d in skip_first)]
+        for name in names:
+            path = Path(here) / name
+            try:
+                if stat.S_ISREG(os.lstat(path).st_mode):
+                    yield path
+            except OSError:
+                continue
+
+
+# --- targets -------------------------------------------------------------------------------------------
+def session_place(claude, transcript):
+    """The session's project folder (the transcript's folder, directly under <claude>/projects), whether it is there
+    or not (a link or a missing folder counts), or None."""
+    transcript = os.fspath(transcript) if isinstance(transcript, (str, os.PathLike)) else None
+    if not transcript or "\x00" in transcript:
+        return None
+    folder = Path(os.path.abspath(transcript)).parent
+    if folder.name in ("", ".", "..") or \
+            os.path.realpath(folder.parent) != os.path.realpath(Path(claude) / "projects"):
+        return None
+    return folder
+
+
+def real_folder(path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def improve_state_folders(cwd, home):
+    """`<improve_root>/state` of the repository at `cwd`: from its main worktree and its own toplevel."""
+    cwd = os.fspath(cwd) if isinstance(cwd, (str, os.PathLike)) else None
+    if not cwd or "\x00" in cwd or not os.path.isdir(cwd):
+        return []
+    rules = load_sibling("rules_layer")
+    top, main_tree = rules.git_layers(Path(cwd))
+    if top is None:
+        return []
+    base = main_tree or top
+    project, _ = rules.project_file(base)
+    values, _ = rules.paths([rules.user_file(home)[0], project])
+    rel = Path(values["improve_root"][0]) / "state"
+    found = []
+    for folder in (base / rel, top / rel):
+        if folder not in found:
+            found.append(folder)
+    return found
+
+
+def baseline_agents():
+    """The file names of the agent definitions the baseline places (manifest targets `agents/*.md` with a group)."""
+    try:
+        _, groups = load_sibling("baseline_sync").read_manifest(PLUGIN_ROOT / "baseline")
+    except Exception:  # an unreadable bundle: the other targets still count
+        return []
+    return sorted(t.split("/", 1)[1] for t in groups if t.startswith("agents/") and t.endswith(".md"))
+
+
+def targets(claude, state, *, transcript=None, cwd=None, home=None, plugin_root=DEFAULT) -> dict:
+    """{path: kind} of the evidence files that exist now (the user layer is listed even when missing)."""
+    claude, state = Path(claude), Path(state)
+    home = Path(home) if home is not None else claude.parent
+    files = {}
+    folder = session_place(claude, transcript)
+    if folder is not None and folder.is_dir():  # a link to a folder is walked too
+        if real_folder(folder):
+            files[str(folder)] = "folder"
+        for path in walk(folder):
+            if path.name.endswith(".jsonl"):
+                files[str(path)] = "append"
+            elif path.name.endswith(".meta.json"):
+                files[str(path)] = "present"
+    lanes = state / "lanes"
+    if lanes.is_dir():
+        for path in walk(lanes, skip_first=("stop",)):
+            files[str(path)] = "append"
+    for st in improve_state_folders(cwd, home):
+        for name in ("review-rounds.tsv", "review-exemptions.tsv"):  # hook_read.ROUNDS_NAME and LEDGER_NAME
+            if (st / name).is_file():
+                files[str(st / name)] = "append"
+        archive = st / "review-archive"
+        if archive.is_dir():
+            for path in walk(archive):
+                files[str(path)] = "fixed"
+    fixed = [state / "devenv-baseline.json", claude / "plugins" / "installed_plugins.json",
+             claude / "scripts" / "devenv_engine.py"] + [claude / "agents" / n for n in baseline_agents()]
+    for path in fixed:
+        if path.is_file():
+            files[str(path)] = "fixed"
+    plugin = PLUGIN_ROOT if plugin_root is DEFAULT else plugin_root
+    cache = claude / "plugins" / "cache"
+    if plugin is not None and Path(plugin).is_dir() and cache.is_dir() and inside(plugin, cache):
+        for path in walk(plugin):
+            if not path.name.endswith(".pyc"):
+                files[str(path)] = "fixed"
+    user = load_sibling("rules_layer").user_file(home)[0]
+    files[str(user if user is not None else claude / "devenv.local.md")] = "sections"
+    return files
+
+
+# --- fingerprint and compare ---------------------------------------------------------------------------
+def digest_range(path, start, length):
+    h = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        fh.seek(start)
+        left = length
+        while left > 0:
+            block = fh.read(min(CHUNK, left))
+            if not block:
+                break
+            h.update(block)
+            left -= len(block)
+    return h.hexdigest()
+
+
+def edges(path, size):
+    """(sha256 of the first EDGE bytes, sha256 of the last EDGE bytes) of the first `size` bytes."""
+    return digest_range(path, 0, min(size, EDGE)), digest_range(path, max(0, size - EDGE), min(size, EDGE))
+
+
+def sections_digest(path):
+    """The digest of the guarded sections of the user layer at `path` (None or an unreadable file: no text)."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace") if path is not None else ""
+    except OSError:
+        text = ""
+    read = load_sibling("hook_read")
+    found = [read.guard_section(text, s) for s in read.USER_SECTIONS]
+    return hashlib.sha256(json.dumps(found, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def last_read(entry):
+    """What `entry` holds of the file's last read content: the entry itself when it was read, the `last` it carries
+    when it was unreadable, or None (never read)."""
+    if not isinstance(entry, dict):
+        return None
+    ref = entry.get("last") if entry.get("unreadable") else entry
+    return ref if isinstance(ref, dict) and valid_key(ref.get("key")) else None
+
+
+def entry_for(path, kind, prev, now, floor=None):
+    """The entry of `path` (None when it is missing, or is no regular file; the user layer always has one). Its
+    mtime never goes back from `prev`'s, and a file new to a seal (`floor` set) gets at least `floor`, so a
+    backdated mtime cannot make a removal look like Claude Code's cleanup."""
+    prev = prev if isinstance(prev, dict) and prev.get("kind") == kind else None
+    if kind == "folder":  # a real folder (not a link); its entries come and go, so only its identity counts
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        return {"kind": kind, "key": [st.st_dev, st.st_ino, 0, 0], "settled": True, "mtime": int(st.st_mtime)}
+    try:
+        st = os.stat(path)
+    except OSError:
+        st = None
+    if st is None or not stat.S_ISREG(st.st_mode):  # a FIFO or a folder in its place is never opened
+        if kind == "sections":
+            return {"kind": kind, "key": None, "settled": True, "digest": sections_digest(None)}
+        return None
+    key = [st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns]
+    settled = now - st.st_ctime_ns > SETTLE_NS
+    if prev is not None and prev.get("key") == key and prev.get("settled"):
+        reused = dict(prev)
+        if kind == "append":
+            reused["intact"] = True
+        return reused
+    mtime = int(st.st_mtime)
+    if prev is not None and isinstance(prev.get("mtime"), int) and not isinstance(prev.get("mtime"), bool):
+        mtime = max(mtime, prev["mtime"])
+    elif prev is None and floor is not None:
+        mtime = max(mtime, floor)
+    entry = {"kind": kind, "key": key, "settled": settled, "mtime": mtime}
+    ref = last_read(prev)
+    try:
+        if kind == "fixed":
+            entry["sha"] = digest_range(path, 0, st.st_size)
+        elif kind == "append":
+            entry["head"], entry["tail"] = edges(path, st.st_size)
+            if ref is not None and ref["key"][:2] == key[:2] and st.st_size >= ref["key"][2]:
+                entry["intact"] = edges(path, ref["key"][2]) == (ref.get("head"), ref.get("tail"))
+        elif kind == "sections":
+            entry["digest"] = sections_digest(path)
+    except OSError:
+        for name in ("sha", "head", "tail", "intact"):
+            entry.pop(name, None)
+        entry["unreadable"] = True
+        if ref is not None:  # what was last read, so a later read is compared with it
+            entry["last"] = {k: ref[k] for k in ("key", "sha", "head", "tail") if k in ref}
+    return entry
+
+
+def fingerprint(files: dict, previous: dict | None = None) -> dict:
+    """{path: entry} for `files` ({path: kind}); a missing file has no entry (the user layer has one). An entry of
+    `previous` whose file did not move is reused without reading; an append file read again records in "intact"
+    whether its sealed bytes are still there."""
+    previous = previous if isinstance(previous, dict) else {}
+    now = time.time_ns()
+    floor = now // 1_000_000_000 if previous else None  # a file new to an existing seal was not there before
+    out = {}
+    for path, kind in sorted(files.items()):
+        entry = entry_for(path, kind, previous.get(path), now, floor)
+        if entry is not None:
+            out[path] = entry
+    return out
+
+
+def compare(before: dict, after: dict) -> list:
+    """[(path, change)] for every file of `before` that `after` (fingerprint(files, before)) shows changed. A file
+    unreadable at both ends is no change, and one unreadable when sealed is compared by its key only (its content
+    was never read). The removal of a file under a folder that moved or vanished is not listed again."""
+    changes = []
+    for path, b in sorted(before.items()):
+        a, kind = after.get(path), b.get("kind")
+        if kind == "sections":
+            if a is None or a.get("digest") != b.get("digest"):
+                changes.append((path, "section changed"))
+            continue
+        if kind == "folder":
+            if a is None:
+                changes.append((path, "folder moved or removed"))
+            elif a["key"][:2] != b["key"][:2]:
+                changes.append((path, "folder replaced"))
+            continue
+        ref = last_read(b)  # sealed unreadable: what was read before it, if anything
+        if a is None:
+            changes.append((path, "removed"))
+        elif a.get("unreadable"):
+            if not b.get("unreadable"):
+                changes.append((path, "unreadable"))
+        elif kind not in ("fixed", "append"):
+            continue
+        elif ref is None:
+            changes.append((path, "readable again"))
+        elif kind == "fixed" and a.get("sha") != ref.get("sha"):
+            changes.append((path, "changed"))
+        elif kind == "append":
+            if a["key"][:2] != ref["key"][:2]:
+                changes.append((path, "replaced"))
+            elif a["key"][2] < ref["key"][2]:
+                changes.append((path, "truncated"))
+            elif a.get("intact") is False:
+                changes.append((path, "rewritten"))
+    gone = [p + os.sep for p, c in changes if c in ("folder moved or removed", "folder replaced")]
+    return [(p, c) for p, c in changes if not (c == "removed" and any(p.startswith(g) for g in gone))]
+
+
+# --- seal files ----------------------------------------------------------------------------------------
+def seal_folder(state):
+    return Path(state) / SEAL_FOLDER
+
+
+def seal_path(state, session):
+    return seal_folder(state) / f"{session}.json"
+
+
+def marker_path(state, session):
+    return seal_folder(state) / f"{session}.unsealed"
+
+
+def sealed_path(state, session):
+    return seal_folder(state) / f"{session}.sealed"
+
+
+def pruned_path(state, session):
+    return seal_folder(state) / f"{session}.pruned"
+
+
+def valid_key(key):
+    return isinstance(key, list) and len(key) == 4 and all(isinstance(k, int) and not isinstance(k, bool)
+                                                           for k in key)
+
+
+def valid_entry(entry):
+    if not isinstance(entry, dict) or entry.get("kind") not in KINDS:
+        return False
+    key = entry.get("key")
+    if entry["kind"] == "sections" and key is None:
+        return True
+    return valid_key(key)
+
+
+def read_seal(state, session, with_blocked=False):
+    """("ok", files) | ("missing", None) | ("broken", None); with `with_blocked` a third item, the seal's `blocked`
+    (a dict or None), and a fourth, its `cleanup_days` (an int or None). A seal of another version or session, or
+    without a `sections` entry, is broken."""
+    path = seal_path(state, session)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = "missing"
+    except (OSError, ValueError, RecursionError):
+        data = None
+    files = data.get("files") if isinstance(data, dict) else None
+    if data == "missing":
+        status, files = "missing", None
+    elif not isinstance(files, dict) or data.get("version") != SEAL_VERSION or data.get("session") != session \
+            or not all(isinstance(p, str) and valid_entry(e) for p, e in files.items()) \
+            or not any(e["kind"] == "sections" for e in files.values()):
+        status, files = "broken", None
+    else:
+        status = "ok"
+    if not with_blocked:
+        return status, files
+    blocked = data.get("blocked") if status == "ok" else None
+    days = data.get("cleanup_days") if status == "ok" else None
+    days = days if isinstance(days, int) and not isinstance(days, bool) and days > 0 else None
+    return status, files, blocked if isinstance(blocked, dict) else None, days
+
+
+def write_seal(state, session, files, blocked=None, cleanup_days=None):
+    """None when the seal was written, else the reason. After the write, the session's .sealed marker is made, its
+    .unsealed and .pruned markers are removed and other sessions' old seals and markers are pruned; a failure there
+    leaves the seal written and still returns None."""
+    folder = seal_folder(state)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=f".{session}.", suffix=".tmp", dir=str(folder))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"version": SEAL_VERSION, "session": session, "made": time.time(),
+                           "blocked": blocked if isinstance(blocked, dict) else None,
+                           "cleanup_days": cleanup_days if isinstance(cleanup_days, int) else None, "files": files}, fh)
+            os.replace(tmp, seal_path(state, session))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    try:  # the seal is written: what follows is upkeep, and its failure must not turn a block into a notice
+        sealed_path(state, session).touch()
+        for marker in (marker_path(state, session), pruned_path(state, session)):
+            marker.unlink(missing_ok=True)
+        prune(state, session)
+    except OSError:
+        pass
+    return None
+
+
+def prune(state, session):
+    """Removes other sessions' old seals (leaving a .pruned marker in their place) and old markers."""
+    folder, now = seal_folder(state), time.time()
+    for old in folder.iterdir():
+        sid, suffix = old.stem, old.suffix
+        if sid == session or not SAFE_ID.fullmatch(sid):
+            continue
+        try:
+            mtime = old.stat().st_mtime
+            if suffix == ".json" and mtime < now - PRUNE_SECONDS:
+                note = json.dumps({"session": sid, "made": mtime, "pruned": now})
+                pruned_path(state, sid).write_text(note, encoding="utf-8")
+                old.unlink()
+            elif suffix == ".unsealed" and mtime < now - PRUNE_SECONDS:
+                old.unlink()
+            elif suffix == ".sealed" and mtime < now - PRUNE_SECONDS and not seal_path(state, sid).exists():
+                old.unlink()
+            elif suffix == ".pruned" and mtime < now - PRUNED_KEEP_SECONDS:
+                old.unlink()
+        except OSError:
+            pass
+
+
+def pruned_marker(state, session) -> bool:
+    """A .pruned marker another session's write left in place of this session's old seal (an empty or made-up one
+    is not)."""
+    try:
+        note = json.loads(pruned_path(state, session).read_text(encoding="utf-8"))
+        made, pruned = note["made"], note["pruned"]
+        return note["session"] == session and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                  for x in (made, pruned)) and made <= pruned - PRUNE_SECONDS
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return False
+
+
+# --- hook entry points ---------------------------------------------------------------------------------
+def scope(data, home):
+    """(session id, claude folder, transcript, cwd) when this input is sealed, else None."""
+    sid, transcript = data.get("session_id"), data.get("transcript_path")
+    if not isinstance(sid, str) or not SAFE_ID.fullmatch(sid):
+        return None
+    claude = Path(home) / ".claude"
+    if session_place(claude, transcript) is None:
+        return None
+    cwd = data.get("cwd")
+    return sid, claude, transcript, cwd if isinstance(cwd, str) else None
+
+
+def current(claude, state, transcript, cwd, home, previous=None):
+    """The fingerprint of this stop's targets and of every path of `previous`, each with its sealed kind."""
+    files = targets(claude, state, transcript=transcript, cwd=cwd, home=home)
+    for path, entry in (previous or {}).items():
+        files.setdefault(path, entry.get("kind"))
+    return fingerprint(files, previous)
+
+
+def start(data, state, home):
+    """SessionStart: writes the seal when this session has none and never had one (no .sealed, .unsealed or .pruned
+    marker), on a start that is not compact or resume; so a seal removed during the session is never made again
+    quietly. None when written or skipped, else the reason; on failure the unsealed marker is left (when it can
+    be)."""
+    found = scope(data, home)
+    if found is None or data.get("source") in ("compact", "resume"):
+        return None
+    sid, claude, transcript, cwd = found
+    if any(os.path.lexists(p(state, sid)) for p in (seal_path, sealed_path, marker_path, pruned_path)):
+        return None
+    try:
+        error = write_seal(state, sid, current(claude, state, transcript, cwd, home), None, cleanup_days(claude))
+    except Exception as exc:  # never stop the session start; the marker tells the first stop
+        error = f"{type(exc).__name__}: {exc}"
+    if error is not None:
+        try:
+            seal_folder(state).mkdir(parents=True, exist_ok=True)
+            marker_path(state, sid).touch()
+        except OSError:
+            pass
+    return error
+
+
+def shown(path, home):
+    text = str(path)
+    base = str(home).rstrip(os.sep)
+    if text.startswith(base + os.sep):
+        text = "~" + text[len(base):]
+    return "".join("?" if ord(ch) < 32 or ord(ch) == 127 else ch for ch in text)
+
+
+def listed(changes, home):
+    lines = [f"- {kind}: {shown(path, home)}" for path, kind in changes[:SHOWN]]
+    if len(changes) > SHOWN:
+        lines.append(f"- and {len(changes) - SHOWN} more")
+    return lines
+
+
+def reason_text(changes, home, lost):
+    lines = ["[devenv] Evidence files changed since the last check (the end of the previous turn, or the session "
+             "start):"] + listed(changes, home)
+    if lost:
+        lines.append("The evidence check's seal was removed or damaged during the session (or the session started "
+                     "before this engine wrote seals), so the changes since the last check cannot be listed.")
+    lines.append("Tell the user in this turn which files changed and whether a call of this session did it. "
+                 + LEGITIMATE + " The check reports a change once and cannot undo it.")
+    return "\n".join(lines)
+
+
+def cleanup_days(claude):
+    """Claude Code's transcript cleanup period in days (settings.json `cleanupPeriodDays`, else CLEANUP_DAYS)."""
+    try:
+        value = json.loads((Path(claude) / "settings.json").read_text(encoding="utf-8")).get("cleanupPeriodDays")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return CLEANUP_DAYS
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else CLEANUP_DAYS
+
+
+def cleaned(changes, before, claude, transcript, days):
+    """(changes, removals Claude Code's cleanup explains): a transcript or .meta.json of the session folder removed
+    when its sealed mtime was within one day of the cleanup period (`days`)."""
+    folder = session_place(claude, transcript)
+    if folder is None:
+        return changes, []
+    edge = time.time() - (days - 1) * 86400
+    keep, old = [], []
+    for path, change in changes:
+        entry = before.get(path) or {}
+        mtime = entry.get("mtime")
+        if change == "removed" and entry.get("kind") in ("append", "present") \
+                and path.startswith(str(folder) + os.sep) and isinstance(mtime, int) and mtime < edge:
+            old.append((path, change))
+        else:
+            keep.append((path, change))
+    return keep, old
+
+
+def turn_key(transcript):
+    """This turn's start record key (lane_ledger.turn_facts), or None."""
+    try:
+        return load_sibling("lane_ledger").turn_facts(transcript, None)["key"]
+    except Exception:  # no turn key: the chained-stop rule decides
+        return None
+
+
+def same_turn(blocked, key, data, now):
+    if not isinstance(blocked, dict):
+        return False
+    if key is not None:
+        return blocked.get("turn") == key
+    at = blocked.get("at")
+    return data.get("stop_hook_active") is True and blocked.get("turn") is None and \
+        isinstance(at, (int, float)) and 0 <= now - at < TURN_SECONDS
+
+
+def check(data, state, home):
+    """Stop: compares against the seal without writing. None when this input is not sealed, else
+    {"session", "changes": [(path, change)] found, "reason": text or None, "message": text or None, "files": the new
+    fingerprint, "blocked": the block turn and "cleanup_days": the first seal's cleanup period, all three for
+    commit(), "capped": True when the changes were only shown because the check already blocked a stop of this turn
+    (the caller then does not commit, so the next turn blocks on them), "counts": {name: int} for the event}."""
+    found = scope(data, home)
+    if found is None:
+        return None
+    sid, claude, transcript, cwd = found
+    status, before, blocked, days = read_seal(state, sid, with_blocked=True)
+    days = days or cleanup_days(claude)  # the first seal's period; a period lowered since then is not used
+    notices, lost, old = [], False, []
+    if status == "ok":
+        after = current(claude, state, transcript, cwd, home, before)
+        changes, old = cleaned(compare(before, after), before, claude, transcript, max(days, cleanup_days(claude)))
+    else:
+        after = current(claude, state, transcript, cwd, home)
+        changes = []
+        if status == "missing" and pruned_marker(state, sid):
+            notices.append(f"[devenv] evidence check: this session's seal was removed after {PRUNE_SECONDS // 86400} "
+                           "days without a stop, so this stop could not compare; a seal is written now.")
+        elif status == "missing" and marker_path(state, sid).exists() and not sealed_path(state, sid).exists():
+            notices.append("[devenv] evidence check: no seal was written at session start, so this stop could not "
+                           "compare; a seal is written now.")
+        else:
+            changes, lost = [(str(seal_path(state, sid)), "seal lost")], True
+    if old:
+        notices.append("[devenv] evidence check: Claude Code's transcript cleanup (cleanupPeriodDays) removed "
+                       "files older than the cleanup period; not a block:\n" + "\n".join(listed(old, home)))
+    now, reason, capped = time.time(), None, False
+    if changes:
+        key = turn_key(transcript)
+        if same_turn(blocked, key, data, now):  # one evidence block per turn: shown now, blocked next turn
+            capped = True
+            notices.append("[devenv] evidence check: the check already blocked a stop in this turn, so these "
+                           "changes are shown without blocking; the seal is kept, so the next turn's first stop "
+                           "blocks on them:\n" + reason_text(changes, home, lost))
+        else:
+            reason = reason_text(changes, home, lost)
+            blocked = {"turn": key, "at": now}
+    counts = {"changes": len(changes), "blocked": int(reason is not None), "capped": int(capped),
+              "lost": int(lost), "cleanup": len(old)}
+    for path, change in changes:  # per change and per kind, for the false alarm count
+        name = CHANGE_COUNTERS.get(change, "other")
+        counts[name] = counts.get(name, 0) + 1
+        kind = (before or {}).get(path, {}).get("kind") if change != "seal lost" else None
+        if kind in KINDS:
+            counts[f"{kind}_kind"] = counts.get(f"{kind}_kind", 0) + 1
+    return {"session": sid, "changes": changes, "reason": reason, "message": "\n".join(notices) or None,
+            "files": after, "blocked": blocked, "capped": capped, "cleanup_days": days, "counts": counts}
+
+
+def commit(state, session, files, blocked=None, cleanup_days=None):
+    """Writes the new seal after a stop (with `blocked`, the turn the check last blocked, and `cleanup_days`, the
+    first seal's cleanup period); None when written, else the reason. A capped stop is not committed."""
+    return write_seal(state, session, files, blocked, cleanup_days)

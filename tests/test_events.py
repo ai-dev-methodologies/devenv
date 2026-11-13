@@ -93,7 +93,13 @@ class EventTest(EventsCase):
         self.assertNotIn("free text kind", reason)
         self.assertFalse(self.default_events.exists())
         self.assertEqual(set(events.KINDS), {"read_deny", "bash_replace", "return_block", "handback_deny",
-                                             "return_pass", "session_start"})
+                                             "return_pass", "session_start", "evidence_change"})
+
+    def test_evidence_change_is_a_kind(self):  # D2: the evidence check's changes, for the false alarm count
+        self.set_dev(self.home_state, '{"on": true}\n')
+        self.assertIsNone(events.record("evidence_change", lean_on=None, changes=2, blocked=1))
+        rec = self.records(self.default_events)[0]
+        self.assertEqual(("evidence_change", 2, 1), (rec["kind"], rec["changes"], rec["blocked"]))
 
     def test_event_skipped_when_dev_off(self):
         for label, text in (("no state file", None), ("state file off", '{"on": false}\n')):

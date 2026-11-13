@@ -894,5 +894,239 @@ class DuplicateKeyTests(unittest.TestCase):
         self.assertTrue(any("block given twice" in w for w in warns), warns)
 
 
+evidence_seal = load("evidence_seal")
+
+
+class EvidenceStopTests(LaneCase):
+    """The evidence check at the main session's stop (evidence_seal): one block per change, then the seal moves on.
+    The transcript sits in a session folder under the temporary home's projects folder and only grows by appends."""
+
+    def setUp(self):
+        super().setUp()
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"
+        folder.mkdir(parents=True)
+        self.transcript = folder / f"{SESSION}.jsonl"
+        self.at(10)
+        self.other = folder / "11111111-0000-4000-8000-000000000001.jsonl"
+        self.other.write_text("".join(json.dumps({"n": i}) + "\n" for i in range(50)), encoding="utf-8")
+        self.seal_file = self.root / "evidence-seal" / f"{SESSION}.json"
+        self.assertIsNone(evidence_seal.start(self.payload(), self.root, self.home))
+
+    def usage(self, percent):
+        """Appends a usage record (the transcript is evidence: it only grows)."""
+        self.records(usage_record(1_000_000 * percent // 100))
+
+    def cut(self):
+        self.other.write_text("cut\n", encoding="utf-8")
+
+    def test_stop_blocks_once_when_evidence_changed_and_advances_the_seal(self):
+        self.assert_silent(*self.stop())
+        self.cut()
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn(str(self.other).replace(str(self.home), "~"), reason)
+        self.assertIn("truncated", reason)
+        self.assert_silent(*self.stop(stop_hook_active=True))
+        self.assert_silent(*self.stop())
+
+    def test_evidence_and_lane_blocks_are_joined(self):
+        before = self.seal_file.read_bytes()
+        self.row("wu-3")
+        self.cut()
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn("truncated", reason)
+        self.assertIn("wu-3", reason)
+        self.assertLess(reason.index("truncated"), reason.index("wu-3"))
+        self.assertNotEqual(before, self.seal_file.read_bytes())
+
+    def test_a_subagent_stop_an_abort_and_a_context_block_do_not_advance_the_seal(self):
+        before = self.seal_file.read_bytes()
+        self.cut()
+        self.assert_silent(*self.stop(agent_id="a0123456789abcdef"))
+        self.assert_silent(*self.stop(stop_reason="user_cancel"))
+        self.usage(96)
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn("/devenv:handoff", reason)
+        self.assertNotIn("truncated", reason)
+        self.assertEqual(before, self.seal_file.read_bytes())
+        self.usage(10)
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn("truncated", reason)
+
+    def test_a_lost_seal_blocks_once(self):
+        self.seal_file.unlink()
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn("seal", reason)
+        self.assertTrue(self.seal_file.is_file())
+        self.assert_silent(*self.stop())
+
+    def test_a_context_notice_joins_the_evidence_block(self):
+        self.usage(75)
+        self.cut()
+        proc, out = self.stop()
+        self.assertEqual(("block", "context 75%"), (out.get("decision"), out.get("systemMessage")), out)
+        self.assertIn("truncated", out["reason"])
+
+    def test_a_seal_that_cannot_be_written_shows_the_change_without_blocking(self):
+        self.cut()
+        self.seal_file.unlink()
+        self.seal_file.mkdir()  # os.replace onto a folder fails
+        proc, out = self.stop()
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotEqual("block", (out or {}).get("decision"), out)
+        self.assertIn("seal", out["systemMessage"])
+
+
+
+class EvidenceFixPassTests(LaneCase):
+    """D2 fix pass at the Stop hook: an unreadable file never blocks every stop, a second evidence block in one turn
+    is a notice, the seal-write notice follows the lane result, and a change is recorded as an event."""
+
+    def setUp(self):
+        super().setUp()
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"
+        folder.mkdir(parents=True)
+        self.transcript = folder / f"{SESSION}.jsonl"
+        self.at(10)
+        self.other = folder / "11111111-0000-4000-8000-000000000001.jsonl"
+        self.other.write_text("".join(json.dumps({"n": i}) + "\n" for i in range(50)), encoding="utf-8")
+        self.seal_file = self.root / "evidence-seal" / f"{SESSION}.json"
+
+    def start(self):
+        self.assertIsNone(evidence_seal.start(self.payload(), self.root, self.home))
+
+    def blocks(self, stops):
+        found = []
+        for i in range(stops):
+            proc, out = self.stop(stop_hook_active=i > 0)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            found.append((out or {}).get("decision") == "block")
+        return found.count(True)
+
+    def test_an_unreadable_transcript_blocks_at_most_once_in_five_stops(self):  # judge H1 (t2)
+        self.addCleanup(os.chmod, self.other, 0o644)
+        os.chmod(self.other, 0)
+        if os.access(self.other, os.R_OK):
+            self.skipTest("running as a user that reads mode 000 files")
+        self.start()  # unreadable from before the session
+        self.assertEqual(0, self.blocks(5))
+        os.chmod(self.other, 0o644)
+        self.seal_file.unlink()
+        (self.root / "evidence-seal" / f"{SESSION}.sealed").unlink()
+        self.start()
+        self.assert_silent(*self.stop())
+        os.chmod(self.other, 0)  # unreadable in the middle of the session
+        self.assertLessEqual(self.blocks(5), 1)
+
+    def test_a_second_evidence_block_in_one_turn_is_a_notice(self):
+        self.start()
+        self.user_input()
+        self.other.write_text("cut\n", encoding="utf-8")
+        self.assert_blocked(*self.stop())
+        self.records(usage_record(100_000))
+        lanes = self.root / "lanes"
+        lanes.mkdir(parents=True, exist_ok=True)
+        ledger = lanes / "x-0123abcd.jsonl"
+        ledger.write_text('{"op":"add"}\n', encoding="utf-8")
+        self.assert_silent(*self.stop(stop_hook_active=True))
+        ledger.write_text("", encoding="utf-8")
+        proc, out = self.stop(stop_hook_active=True)
+        self.assertNotEqual("block", (out or {}).get("decision"), out)
+        self.assertIn("truncated", out["systemMessage"])
+        self.user_input("next")
+        self.other.write_text("rewritten\n", encoding="utf-8")  # a new turn blocks again
+        self.assert_blocked(*self.stop())
+
+    def test_a_seal_write_failure_beside_a_lane_block_does_not_say_this_stop_passes(self):  # judge L2
+        self.start()
+        self.row("wu-3")
+        self.other.write_text("cut\n", encoding="utf-8")
+        self.seal_file.unlink()
+        self.seal_file.mkdir()  # os.replace onto a folder fails
+        proc, out = self.stop()
+        self.assertEqual("block", out.get("decision"), out)
+        self.assertIn("wu-3", out["reason"])
+        self.assertIn("could not write its seal", out["systemMessage"])
+        self.assertNotIn("this stop passes", out["systemMessage"])
+
+    def test_an_evidence_change_is_recorded_as_an_event(self):  # rev M4, judge L1
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "devenv-dev.json").write_text('{"on": true}\n', encoding="utf-8")
+        self.start()
+        self.assert_silent(*self.stop())
+        self.other.write_text("cut\n", encoding="utf-8")
+        self.assert_blocked(*self.stop())
+        events = [json.loads(line) for line in (self.root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        found = [e for e in events if e.get("kind") == "evidence_change"]
+        self.assertEqual(1, len(found), events)
+        self.assertEqual((1, 1), (found[0].get("changes"), found[0].get("blocked")))
+
+
+class EvidenceFixPass2Tests(LaneCase):
+    """D2 fix pass 2 at the Stop hook: a capped stop does not advance the seal, a FIFO in place of a sealed file does
+    not stop the hook, and the event counts each kind of change."""
+
+    def setUp(self):
+        super().setUp()
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"
+        folder.mkdir(parents=True)
+        self.transcript = folder / f"{SESSION}.jsonl"
+        self.at(10)
+        self.other = folder / "11111111-0000-4000-8000-000000000001.jsonl"
+        self.other.write_text("".join(json.dumps({"n": i}) + "\n" for i in range(50)), encoding="utf-8")
+        self.seal_file = self.root / "evidence-seal" / f"{SESSION}.json"
+
+    def start(self):
+        self.assertIsNone(evidence_seal.start(self.payload(), self.root, self.home))
+
+    def test_a_change_shown_in_a_blocked_turn_blocks_the_next_turn(self):  # judge M4 (n11), rev M2 (x1 X3)
+        self.root.mkdir(parents=True, exist_ok=True)
+        baseline = self.root / "devenv-baseline.json"
+        baseline.write_text('{"version": "1.0.0"}', encoding="utf-8")
+        self.start()
+        self.user_input()
+        swap = self.tmp / "swap.jsonl"  # a cheap change: the same bytes under another inode
+        swap.write_bytes(self.other.read_bytes())
+        os.replace(swap, self.other)
+        self.assert_blocked(*self.stop())
+        sealed = self.seal_file.read_bytes()
+        baseline.write_text('{"version": "9.9.9"}', encoding="utf-8")
+        proc, out = self.stop(stop_hook_active=True)
+        self.assertNotEqual("block", (out or {}).get("decision"), out)
+        self.assertIn("changed", out["systemMessage"])
+        self.assertEqual(sealed, self.seal_file.read_bytes())  # a capped stop leaves the seal as it was
+        self.user_input("next")
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn("devenv-baseline.json", reason)
+        self.user_input("after")
+        self.assert_silent(*self.stop())
+
+    def test_a_sealed_transcript_replaced_by_a_fifo_blocks_and_the_hook_ends(self):  # judge M1 (n9 N9a)
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFO on this platform")
+        self.start()
+        self.assert_silent(*self.stop())
+        self.other.unlink()
+        os.mkfifo(self.other)
+        try:
+            proc, out = self.stop()
+        except subprocess.TimeoutExpired:
+            self.fail("the Stop hook hung on a FIFO")
+        reason = self.assert_blocked(proc, out)
+        self.assertIn("removed", reason)
+
+    def test_the_evidence_event_counts_each_kind_of_change(self):  # rev L2
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "devenv-dev.json").write_text('{"on": true}\n', encoding="utf-8")
+        self.start()
+        self.other.write_text("cut\n", encoding="utf-8")
+        self.assert_blocked(*self.stop())
+        self.seal_file.unlink()
+        self.assert_blocked(*self.stop())
+        events = [json.loads(line) for line in (self.root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        found = [e for e in events if e.get("kind") == "evidence_change"]
+        self.assertEqual(2, len(found), events)
+        self.assertEqual((1, 1), (found[0].get("truncated"), found[0].get("append_kind")))
+        self.assertEqual(1, found[1].get("seal_lost"))
+
 if __name__ == "__main__":
     unittest.main()

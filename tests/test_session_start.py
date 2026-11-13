@@ -250,5 +250,93 @@ class StartVerdictTests(unittest.TestCase):
         self.assertEqual(hook.start_verdict([])["status"], "PASS")
 
 
+class EvidenceSealStartTests(SessionStartTestCase):
+    """The SessionStart hook writes the evidence seal once per session; the Stop hook compares against it."""
+
+    def setUp(self):
+        super().setUp()
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"
+        folder.mkdir(parents=True)
+        self.transcript = folder / f"{SID}.jsonl"
+        self.transcript.write_text('{"type": "user"}\n', encoding="utf-8")
+        self.other = folder / "11111111-0000-4000-8000-000000000001.jsonl"
+        self.other.write_text("".join(json.dumps({"n": i}) + "\n" for i in range(50)), encoding="utf-8")
+        self.seal = self.root / "evidence-seal" / f"{SID}.json"
+
+    def start(self, source="startup"):
+        payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.proj),
+                   "hook_event_name": "SessionStart", "source": source}
+        proc = self.run_hook(payload=payload)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc
+
+    def test_session_start_writes_the_evidence_seal(self):
+        proc = self.start()
+        self.assertTrue(self.seal.is_file())
+        self.assertIn(str(self.other), json.loads(self.seal.read_text(encoding="utf-8"))["files"])
+        self.assertEqual("", proc.stdout)  # a written seal says nothing
+
+    def test_compact_and_resume_keep_the_existing_seal(self):
+        self.start()
+        first = self.seal.read_bytes()
+        self.other.write_text("cut\n", encoding="utf-8")
+        for source in ("compact", "resume", "clear"):
+            with self.subTest(source):
+                self.start(source)
+                self.assertEqual(first, self.seal.read_bytes())
+        stop = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.proj),
+                "hook_event_name": "Stop", "stop_hook_active": False}
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "hook_context.py"), "--root", str(self.root)],
+                              input=json.dumps(stop), capture_output=True, text=True, encoding="utf-8",
+                              env=self.env(), cwd=str(self.tmp), timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual("block", out.get("decision"), out)
+        self.assertIn("truncated", out["reason"])
+
+
+
+class EvidenceSealFixPassTests(SessionStartTestCase):
+    """D2 fix pass: the first session of a new project, and a compact start after the seal was removed."""
+
+    def setUp(self):
+        super().setUp()
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"
+        folder.mkdir(parents=True)
+        self.transcript = folder / f"{SID}.jsonl"
+        self.transcript.write_text('{"type": "user"}\n', encoding="utf-8")
+        self.other = folder / "11111111-0000-4000-8000-000000000001.jsonl"
+        self.other.write_text("".join(json.dumps({"n": i}) + "\n" for i in range(50)), encoding="utf-8")
+        self.seal = self.root / "evidence-seal" / f"{SID}.json"
+
+    start = EvidenceSealStartTests.start
+
+    def stop(self):
+        stop = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.proj),
+                "hook_event_name": "Stop", "stop_hook_active": False}
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "hook_context.py"), "--root", str(self.root)],
+                              input=json.dumps(stop), capture_output=True, text=True, encoding="utf-8",
+                              env=self.env(), cwd=str(self.tmp), timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout) if proc.stdout.strip() else None
+
+    def test_the_first_session_of_a_new_project_writes_a_seal(self):  # judge H2 (t4 E7)
+        self.transcript = self.home / ".claude" / "projects" / "-tmp-new" / f"{SID}.jsonl"
+        self.start()
+        self.assertTrue(self.seal.is_file())
+        self.transcript.parent.mkdir()
+        self.transcript.write_text('{"type": "user"}\n', encoding="utf-8")
+        self.assertIsNone(self.stop())
+
+    def test_a_compact_start_after_the_seal_was_removed_writes_none(self):  # judge M2 (t8 E23)
+        self.start()
+        self.seal.unlink()
+        self.other.write_text("cut\n", encoding="utf-8")
+        self.start("compact")
+        self.assertFalse(self.seal.exists())
+        out = self.stop()
+        self.assertEqual("block", (out or {}).get("decision"), out)
+        self.assertIn("seal lost", out["reason"])
+
 if __name__ == "__main__":
     unittest.main()

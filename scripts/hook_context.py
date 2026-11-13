@@ -68,8 +68,27 @@ check prints one `hook_context: lane check error ...` line on stderr and a `[dev
 systemMessage, and keeps the context output; a count file that cannot be written passes the stop with a
 `[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every stop.
 
+Evidence check (evidence_seal.check, see that module for the files and how they are compared), after the context
+part and before the lane check, only when usage is under the block level and the context part did not block (a
+subagent, an abort or a context-limit end skips it too); the seal is then left as it was and the next stop
+compares, so a session that ends in that state is never compared again. A change since the seal blocks the stop
+once: `{"decision": "block", "reason": ...}` naming each change, before a lane block's reason when both block;
+notices go into one `systemMessage` in context, evidence, lane order. At most one evidence block per turn: a change
+found after the check blocked a stop of the same turn is a notice, and that stop keeps the seal, so the next turn's
+first stop blocks on it; a lost seal is outside this cap. Every other compared stop writes a new seal (<state
+folder>/evidence-seal/<session id>.json), so a change is reported once. A seal that is gone or damaged is itself a
+change; a session whose start could not write one (its `.unsealed` marker) or whose seal another session pruned
+gets a `could not compare` notice instead, and the removal of a transcript whose sealed mtime is near the cleanup
+period (Claude Code's cleanup) is a notice. A seal that cannot be written turns the block into a notice, so one
+change never blocks every stop; an error inside the check prints one `hook_context: evidence check error ...`
+line on stderr and a systemMessage, and keeps the seal.
+Either notice says `this stop passes` only when the lane check does not block it. A stop with a change or a notice
+is recorded with events.record("evidence_change", changes, blocked, capped, lost, cleanup, unwritten, and one
+count per change name and per watched kind, such as removed, seal_lost or fixed_kind) (developer mode only).
+
 `--home DIR` (tests and replay only) replaces the home folder for the user rules layer, the handoffs folder,
-settings.json and the lane check (its `## lane-ledger` and `## project-off` values and the session folder search).
+settings.json, the lane check (its `## lane-ledger` and `## project-off` values and the session folder search) and
+the evidence check's home folder.
 `--root DIR` (tests and replay only; no environment variable changes it) replaces the state folder
 ~/.claude/state. The user rules layer and the handoffs folder follow the home folder.
 Exit codes: 0 with no output (pass) or one JSON object. Input that is not a JSON object or an internal error
@@ -561,6 +580,31 @@ def lane_part(data, root, home=None):
     return out
 
 
+def evidence_part(data, root, home=None):
+    """(result of evidence_seal.check or None, notice or None). See the docstring's `Evidence check` part."""
+    state_root = Path(root) if root is not None else Path.home() / ".claude" / "state"
+    try:
+        seal = load_sibling("evidence_seal")
+        return seal.check(data, state_root, Path(home) if home is not None else Path.home()), None
+    except Exception as exc:  # the seal stays as it was; the next stop compares again
+        warn(f"evidence check error ({type(exc).__name__}: {exc}); seal kept")
+        return None, f"[devenv] evidence check error ({type(exc).__name__}: {exc}); seal kept"
+
+
+def evidence_commit(found, root):
+    """Writes the new seal; None when written, else a notice."""
+    state_root = Path(root) if root is not None else Path.home() / ".claude" / "state"
+    try:
+        error = load_sibling("evidence_seal").commit(state_root, found["session"], found["files"],
+                                                      found.get("blocked"), found.get("cleanup_days"))
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    if error is None:
+        return None
+    warn(f"evidence seal not written ({error})")
+    return f"[devenv] evidence check could not write its seal ({error})"
+
+
 def decide(data, root, home=None):
     """One output object, or None to pass."""
     rules = load_sibling("rules_layer")
@@ -573,17 +617,55 @@ def decide(data, root, home=None):
     out, high = context_part(data, root, settings, home)
     if high or (out is not None and out.get("decision") == "block"):
         return out
+    found, evidence_notice = evidence_part(data, root, home)
     try:
         lane = lane_part(data, root, home)
     except Exception as exc:  # a lane check failure never removes the context output, and the user sees it
         warn(f"lane check error ({type(exc).__name__}: {exc}); context output kept")
         lane = {"systemMessage": f"[devenv] lane check error ({type(exc).__name__}: {exc}); this stop passes"}
+    lane_blocks = (lane or {}).get("decision") == "block"
+    passes = "; the evidence check does not block this stop" if lane_blocks else "; this stop passes"
+    evidence_reason = None
+    if found is None and evidence_notice is not None:  # an error inside the check
+        evidence_notice += passes
+    if found is not None:
+        evidence_reason, evidence_notice = found["reason"], found["message"]
+        failed = None if found.get("capped") else evidence_commit(found, root)  # a capped stop keeps the seal
+        if failed is not None:  # without a new seal the same change would block every stop: show it, do not block
+            evidence_notice = "\n".join(t for t in (failed + passes, evidence_notice, evidence_reason) if t)
+            evidence_reason = None
+        if found["changes"] or found["message"] or failed is not None:
+            evidence_event(found, failed, root)
+    if evidence_reason is not None or evidence_notice is not None:  # context, evidence, lane: one object
+        return joined(out, evidence_reason, evidence_notice, lane or {})
     if lane is None:
         return out
     if out is None:
         return lane
     merged = dict(lane)
     merged["systemMessage"] = out["systemMessage"] + ("\n" + lane["systemMessage"] if lane.get("systemMessage") else "")
+    return merged
+
+
+def evidence_event(found, failed, root):
+    """events.record("evidence_change", ...) for the false alarm count (developer mode only); never raises."""
+    counts = dict(found.get("counts") or {}, unwritten=int(failed is not None))
+    if failed is not None:
+        counts["blocked"] = 0
+    problem = load_sibling("events").record("evidence_change", lean_on=None, root=root, **counts)
+    if problem is not None:
+        warn(f"evidence event not recorded ({problem})")
+
+
+def joined(out, evidence_reason, evidence_notice, lane):
+    """The evidence change first, then a lane block, as one block; notices in context, evidence, lane order."""
+    merged = {}
+    reasons = [r for r in (evidence_reason, lane.get("reason") if lane.get("decision") == "block" else None) if r]
+    if reasons:
+        merged.update(decision="block", reason="\n\n".join(reasons))
+    notices = [m for m in ((out or {}).get("systemMessage"), evidence_notice, lane.get("systemMessage")) if m]
+    if notices:
+        merged["systemMessage"] = "\n".join(notices)
     return merged
 
 
