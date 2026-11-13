@@ -6,6 +6,8 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+## [2026.11.14-1] - 2026-11-14
+
 ### Changed
 - `dispatch close` (second cumulative review fix): the baseline of a resealed order is its last entry `--reseal`
   wrote, an entry without a reason fails, and what differs from the first entry (git status of the trees and of the
@@ -433,6 +435,9 @@ same value that every run writes to the run log as `version`.
 - The evidence guard refuses `mkfifo` and `mknod` on a guarded path, like `touch`.
 - `git check-ignore` (init-project, doctor) gives up after 10 seconds, so a `.gitignore` that is a FIFO reports the
   ignore state as unknown instead of holding the command.
+
+### Removed
+- Baseline no longer installs the `handoff` and `resume-handoff` command wrappers into `~/.claude/commands/`; use the plugin skills `devenv:handoff` and `devenv:resume-handoff` (the `lean` wrapper stays). Sync does not delete a `~/.claude/commands/handoff.md` or `resume-handoff.md` that is already installed, so delete them by hand.
 
 ## [2026.11.10-5] - 2026-11-10
 

@@ -1278,7 +1278,7 @@ class RunReportDocTests(unittest.TestCase):
         change = read(CHANGELOG).split("## [2026.11.09-3]", 1)
         self.assertEqual(2, len(change), "CHANGELOG lacks 2026.11.09-3")
         self.assertIn("after-handoff", change[1].split("\n## [", 1)[0])
-        self.assertTrue(read(CHANGELOG).split("## [", 1)[1].startswith("2026.11.10-5]"))
+        self.assertTrue(read(CHANGELOG).split("## [", 1)[1].startswith("2026.11.14-1]"))
 
     def test_BH52_readmes_changelog(self):
         for name, text in (("README.md", self.en), ("README.ko.md", self.ko)):
@@ -1730,7 +1730,7 @@ class LaneLedgerDocTests(unittest.TestCase):
     def test_changelog_ships_the_lane_ledger_with_the_pending_release(self):
         text = read(CHANGELOG)
         self.assertNotIn("## Next", text)
-        pending = text.split("\n## Unreleased\n", 1)[1].split("\n## [", 1)[0]
+        pending = text.split("\n## [2026.11.14-1] - 2026-11-14\n", 1)[1].split("\n## [", 1)[0]
         for needle in ("scripts/lane_ledger.py", "`capacity` blocker", "`## project-off` in the user layer",
                        "waiting rows go into the\n  lane ledger with `lanes add`"):
             self.assertIn(needle, pending)
@@ -1784,7 +1784,7 @@ class GuardedSectionDocTests(unittest.TestCase):
 
 class ChangelogFormatTests(unittest.TestCase):  # verify L-2
     def test_the_end_line_and_the_keys_are_current(self):
-        pending = read(CHANGELOG).split("\n## Unreleased\n", 1)[1].split("\n## [", 1)[0]
+        pending = read(CHANGELOG).split("\n## [2026.11.14-1] - 2026-11-14\n", 1)[1].split("\n## [", 1)[0]
         self.assertIn("remaining N min · done by HH:MM · rows R · ledger <hash>", pending)
         self.assertNotIn("done by HH:MM · ledger <hash>", pending)
         self.assertIn("`hand-footer`, `label-<column>`", pending)

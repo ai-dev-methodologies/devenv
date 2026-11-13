@@ -35,7 +35,7 @@ devenv는 스킬 7개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다.
 - 계획·검토·실행·검증의 기본 사이클을 돌리고, 자기 설치를 점검한다(`doctor`).
-- 사용자가 동의하면 공용 규칙 파일·에이전트 정의·연결 명령을 `~/.claude`에 놓고 최신으로 유지한다(`setup`).
+- 사용자가 동의하면 공용 규칙 파일·에이전트 정의·연결 명령 1개를 `~/.claude`에 놓고 최신으로 유지한다(`setup`).
 
 모든 훅과 스킬이 부르는 스크립트는 설치 때 지정한 Python 인터프리터로 실행한다.
 
@@ -166,7 +166,7 @@ echo '{"python": "/path/to/python3"}' | claude plugin configure devenv@devenv --
 1. 새 세션에서 `/devenv:doctor`를 실행한다. 각 줄은 `DOCTOR <id> PASS|WARN|FAIL|SKIP <근거>` 형식이다. 마지막 줄이 `fail=0`이어야 한다. 줄마다 무엇을 증명하는지는 [doctor 출력 읽는 법](#doctor-출력-읽는-법)에 있다.
 2. 훅을 적용할 곳에서 lean 모드를 켠다. `/devenv:lean`은 이 프로젝트에 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 끌 때는 `/devenv:lean-off`를 직접 입력한다.
 3. 세션을 넘기기 전이나 컨텍스트가 차기 전에 `/devenv:handoff`를 실행한다. 다음 세션에서 `/devenv:resume-handoff`를 실행한다. 브리핑 뒤 바로 이어서 일하려면 `--c`를 붙인다.
-4. 짧은 이름(`/handoff`·`/resume-handoff`·`/lean`)을 쓰려면 연결 명령을 만든다. 예시는 [핸드오프와 재개](#핸드오프와-재개)에 있다. `/devenv:setup`이 [기본 묶음](#기본-묶음)과 함께 놓게 해도 된다.
+4. 핸드오프 스킬은 `/devenv:handoff`·`/devenv:resume-handoff`로 부른다. 짧은 이름 `/lean`은 `/devenv:setup`이 [기본 묶음](#기본-묶음)과 함께 연결 명령으로 놓는다.
 
 ### 갱신과 제거
 | 명령 | 하는 일 |
@@ -207,16 +207,18 @@ devenv의 스킬은 7개다. 각각 `/devenv:<이름>`으로 부른다.
 
 인자 없음·날짜·slug로 고르는 후보는 `handoff_state.py`가 `project key:` 줄로 알리는 현재 프로젝트의 파일뿐이다. 경로를 직접 주었는데 다른 프로젝트의 파일이면 `continue: no (project mismatch)`로 계속하지 않고 경고한다.
 
-**짧은 이름은 연결 명령이 있어야 한다.** After Handoff와 Before Handoff 게이트는 전사에서 사용자의 `/handoff` 입력을 찾는다. `/devenv:handoff`는 찾지 못한다. 그래서 플러그인 이름으로 스킬을 부른 세션은 `WARNING: after-handoff messages not checked`를 받는다. 게이트를 살리려면 인자를 그대로 넘기는 연결 명령을 `~/.claude/commands/handoff.md`에 둔다.
+**스킬은 플러그인 이름으로 부른다.** `/devenv:handoff`와 `/devenv:resume-handoff`를 입력한다. After Handoff와 Before Handoff 게이트는 `/handoff` 입력을 찾듯 전사에서 `/devenv:handoff` 입력도 찾는다. 기본 묶음은 이 둘의 연결 명령을 더는 설치하지 않는다. 연결 명령은 `/lean` 하나만 남았고, 인자를 그대로 넘기는 `~/.claude/commands/lean.md`다. 이전 기본 묶음이 이미 놓은 `handoff.md`·`resume-handoff.md`는 `~/.claude/commands/`에 그대로 남으므로 직접 지운다.
 
 ```markdown
 ---
-description: Write a session handoff with devenv
+description: Invoke the devenv:lean skill, passing the arguments through unchanged.
 ---
-Run the devenv:handoff skill with these arguments, unchanged: $ARGUMENTS
+
+Call the `devenv:lean` skill with the Skill tool.
+Pass `$ARGUMENTS` through exactly as given.
 ```
 
-같은 방식으로 쓴 `~/.claude/commands/resume-handoff.md`가 `/resume-handoff`를 만든다. `~/.claude/commands/lean.md`는 `/lean`을 만든다. 계속 여부는 여전히 인자로만 정한다. 플러그인 명령에는 늘 `devenv:`가 붙는다. 그래서 짧은 이름은 이런 사용자 명령 파일로만 생긴다. `/devenv:lean-off`는 연결 명령으로 대신 부를 수 없다. 모델이 그 스킬을 부르지 못하기 때문이다. lean 모드는 `/devenv:lean-off`를 직접 입력해 끈다.
+`/devenv:resume-handoff`의 계속 여부는 여전히 인자로만 정한다. 플러그인 스킬은 `/devenv:handoff`·`/devenv:resume-handoff`로 부른다. `/devenv:lean-off`는 연결 명령으로 대신 부를 수 없다. 모델이 그 스킬을 부르지 못하기 때문이다. lean 모드는 `/devenv:lean-off`를 직접 입력해 끈다.
 
 ### 한 바퀴 흐름
 `/devenv:handoff`(세션 A)
@@ -326,7 +328,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 분류 | 무엇 | 놓는 곳 |
 |---|---|---|
-| 항상 설치 | 연결 명령 3개: `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` |
+| 항상 설치 | 연결 명령 1개: `/lean` | `~/.claude/commands/` |
 | 항상 설치 | devenv Stop 훅이 컨텍스트 때문에 막을 때의 규칙 `context-stop-handoff.md` | `~/.claude/rules/` |
 | 항상 설치 | 고정 진입 스크립트 `devenv_engine.py`(「고정 진입 스크립트」 참고) | `~/.claude/scripts/` |
 | 항상 설치 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
@@ -1571,7 +1573,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 2. 플러그인을 설치하고(「설치」 참고) 새 세션에서 `/devenv:doctor`를 실행한다. 옛 파일이 남아 있는 동안 `legacy-install`과 `legacy-budget-hook`이 경고한다.
 3. `/devenv:doctor dev on`을 실행한 뒤 `/devenv:handoff`를 한 번 실행한다. `runs.jsonl`의 마지막 줄에 플러그인 버전이 있으므로 옛 명령의 기록과 구분된다.
 4. 시험용 프로젝트에서 lean 모드를 켜고 Read 거부, Bash 출력 교체, 서브에이전트 반환 돌려보내기를 각 1회 확인한다. 그러면 `/devenv:doctor`에 `live` PASS 줄이 나온다. 시험을 마치려면 `/devenv:lean-off`를 입력한다.
-5. 백업한 뒤 옛 파일을 지운다. 스크립트 4개, `~/.claude/skills/` 아래에 직접 설치한 lean 스킬, `~/.claude/settings.json`을 `~/devenv-migration-backup/<날짜>/` 같은 백업 폴더에 복사한다. 그다음 스크립트 4개, 그 lean 스킬, `context_budget.py`를 실행하는 SessionStart 항목을 지운다. 명령 파일 2개는 연결 명령으로 바꾼다(「핸드오프와 재개」 참고).
+5. 백업한 뒤 옛 파일을 지운다. 스크립트 4개, `~/.claude/skills/` 아래에 직접 설치한 lean 스킬, `~/.claude/settings.json`을 `~/devenv-migration-backup/<날짜>/` 같은 백업 폴더에 복사한다. 그다음 스크립트 4개, 그 lean 스킬, `context_budget.py`를 실행하는 SessionStart 항목을 지운다. 명령 파일 2개도 지운다. 플러그인 스킬 `/devenv:handoff`·`/devenv:resume-handoff`가 대신한다(「핸드오프와 재개」 참고).
 6. `/devenv:doctor`를 다시 실행한다. `legacy-install`과 `legacy-budget-hook`이 통과해야 한다.
 
 ### 되돌리기
@@ -1592,7 +1594,6 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 반환 게이트는 줄 구분으로 `\n`과 `\r`만 센다. U+2028·U+0085·`\x0b`로만 나눈 글은 한 줄로 센다. 줄 길이는 보지 않는다.
 - 세션 한정 항목은 최근 32개만 남는다. 가장 오래된 항목부터 지운다.
 - 메인 세션 자신의 보고 길이는 규약으로 남는다.
-- 플러그인 이름으로 부른 `/devenv:handoff`는 After Handoff와 Before Handoff 게이트가 보지 못한다. 연결 명령을 쓴다.
 - 플러그인 경로에 공백이 있으면 `allowed-tools` 일치가 실패할 수 있다.
 - 대화형 세션에서 스킬의 스크립트 줄이 승인 창을 여는지는 확인하지 않았다. 헤드리스 실행에서만 확인했다.
 - `bin/devenv-py`가 POSIX 셸 스크립트라 Windows는 지원하지 않는다.
