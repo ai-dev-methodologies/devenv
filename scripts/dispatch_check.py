@@ -14,7 +14,12 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        not end with a reserved ending (RESERVED_ENDINGS: those files are verdicts and main notes) and does not
        start with `main-` (MAIN_NOTE_PREFIX: `main-<order>.md` is a main note).
   O2   the area folder `<records_root>/<area>/` is a folder and holds the order directly.
-  O3   the ambiguity line has a value.
+  O3   the ambiguity line has a value. The value is read as NFC without format characters (zero-width spaces, a
+       byte order mark). A value that starts with a yes word (KO_WORDS "yes" and "yes_more", or `yes` in any case,
+       not part of a longer word) is `<yes> · <grade><sep> <grade> · <chosen>` (sep `/` or one of the words in
+       KO_WORDS "and"; a space may follow it), optionally followed by a space and one parenthesis; the two grades
+       differ, and the chosen grade is the lower of them and the header grade (the lower grade stands when in
+       doubt). The yes word alone fails. A value that starts with the no word is not read further.
   O4   the header is `<area label> <area> · <grade label> <①..④> · <stage label> <stage>`, nothing else.
   O5   the role line is `<id> · <model> · <effort>`.
   O6   each closure row is `- C<n> · <kind>: <body> → <expectation>` with a kind of KINDS, numbers unique; run and
@@ -44,6 +49,31 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        (improve_layer_ok). A records_root outside improve_root (tracked records) skips this.
   O12  a closed marker `<improve_root>/state/dispatch-seal/<name>.closed` of an order in this area needs a
        registry row whose first cell is `<name>` or `<name>-order`.
+
+  O14  the raised-by line (KO_LABELS "raised", optional, read above the first `## ` heading) appears at most once
+       and is `<T1|T2|T3> · <evidence path> · <added label> <value>` with the pair T1 -> the first value, T2 -> the
+       second, T3 -> the third of KO_WORDS "raise_adds" (one parenthesis may follow the value). A `- `, `* ` or `+ `
+       marker, indentation, `**`/`__` emphasis, a full-width colon and spaces before the colon do not make another
+       label (header_lines, line_after). The evidence path is relative to the repository root and is judged as
+       written: its folder is the area folder and its name ends in `-return.md` or matches `*-verdict*.md` (not
+       a `main-*` note). It must exist, and the file a link leads to must be in the area folder too.
+
+Warnings (grade_warnings, the one place that judges them): `order` prints `WARNING: ...` lines after its other
+output, once for each of W1 to W4, and never changes the exit code: an error while judging them (warnings_of)
+is one `WARNING: grade warnings skipped (<error class>)` line. They are read only where the stage is
+implementation, from the grade and the write list (paths of the records folder and placeholder paths such as
+`<ROOT>/...` are left out; an absolute path outside its tree is judged against the repository that holds it; a path
+the base commit lacks is new; a test is a path under a tests folder, TEST_DIRS):
+  W1  grade ① and the write list holds code that is not a test, or holds nothing but records paths (no path
+      outside the records folder, no branch and no worktree item).
+  W2  grade ① to ③ and the write list holds two or more paths of gate code (GATE_MODULES and the settings files),
+      or a new code path (CODE_SUFFIXES) that is a settings file or whose name names a gate (GATE_TOKENS).
+  W3  grade ③ or ④ and every path of the write list is a document and none of them is a rule document.
+  W4  grade ① to ③ and a line above the first `## ` heading, `<upgrade label> <values>` or `Upgrade basis: <values>`
+      (label variants as in O14), has a value ① or 1: values split at `·`, `,` and `/`, text in parentheses left
+      out, and only the first token of a value counts (① to ④, or one digit 1 to 4 alone, not the 1 of 1st).
+Failure lines come before warning lines in one output. The Agent gate (hook_agent.py) hands the warning lines of a
+passing check to the model.
 
 Repository: the Agent gate runs the check in the calling repository's toplevel, so the order's main worktree
 (`git rev-parse --git-common-dir`) must be the current folder's. An order of another repository, or a current
@@ -130,6 +160,7 @@ entry script uses it for "engine not found".
 """
 from __future__ import annotations
 
+import fnmatch
 import glob
 import hashlib
 import importlib.util
@@ -142,6 +173,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -160,6 +192,20 @@ MAIN_OWNED = re.compile(r"main-.+\.md|.+-main\.md|.+-decision\.md")  # main note
 ENTRY = "<python> ~/.claude/scripts/devenv_engine.py"
 LAYER_FILE = (".claude", "devenv.local.md")
 GRADES = "①②③④"
+GATE_MODULES = ("scripts/dispatch_check.py", "scripts/hook_agent.py", "scripts/hook_read.py", "scripts/evidence_seal.py",
+                "scripts/review_rounds.py", "scripts/lane_ledger.py", "scripts/publish_check.py",
+                "scripts/records_move.py", "scripts/hook_return.py", "scripts/hook_context.py")
+# the modules of this repository that judge (refuse, block or compare); a hook that judges nothing is left out
+SETTINGS_FILES = ("settings.json", "settings.local.json")  # gate code too, wherever they sit
+GATE_TOKENS = {"check", "gate", "judge", "verdict", "close", "seal", "ledger", "rounds", "route", "driver", "hook"}
+UPGRADE_ENGLISH = "Upgrade basis:"  # the English label of the upgrade line (the Korean one is KO_LABELS "upgrade")
+CODE_SUFFIXES = (".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
+                 ".rb", ".json", ".toml", ".yml", ".yaml")  # ceiling: a list of suffixes, no content is read
+CODE_DIRS = ("scripts", "src", "lib", "bin", "hooks")  # a folder item counts as code under these, else unknown
+DOC_SUFFIXES = (".md", ".txt", ".rst")
+DOC_DIRS = ("docs", "doc")
+TEST_DIRS = ("tests", "test", "fixtures", "__tests__")  # a path is a test only under one of these folders
+YES_ENGLISH = "yes"
 VERDICTS_NEEDED = {"②": 1, "③": 1, "④": 2}
 CONNECTORS = ("&&", "||", ";", "|", ">", ">>", "<")
 GIT_READ = ("status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "check-ignore")
@@ -169,8 +215,8 @@ UV_VALUE_OPTIONS = ("--directory", "--project", "--with", "--python", "-p", "--w
 PROGRAMS = ("test", "grep", "python", "git")  # and `uv run` before one of them
 SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
-KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길"}
-KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐"}
+KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:"}
+KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}}
 REQUIRED = ("title", "header", "goal", "grade_reason", "ambiguity", "role", "write_list", "closure")
 KINDS = ("run", "files0", "grep0", "verdict", "registry", KO_WORDS["judged"])
 ROW = re.compile(r"^- C(\d+) · (" + "|".join(map(re.escape, KINDS)) + r"): (.+) → (.+)$")
@@ -186,6 +232,13 @@ ACTION = "(?:{new}|(?:{commit}|{merge}) \\d+{count})".format(
 BRANCH_ITEM = re.compile("^" + re.escape(KO_WORDS["branch"]) + r" `[^`]+`\(" + ACTION + r"(?: \+ " + ACTION
                          + r")*\)$")
 WORKTREE_ITEM = re.compile(r"^worktree `[^`]+`\(" + re.escape(KO_WORDS["new"]) + r"\)$")
+HANGUL_SYLLABLE = "[\uac00-\ud7a3]"
+YES_WORDS = "(?:" + "|".join(map(re.escape, (KO_WORDS["yes"], *KO_WORDS["yes_more"], YES_ENGLISH))) + ")"
+AMBIGUITY_YES = re.compile("^" + YES_WORDS + r" · ([①②③④])\s*(?:/|" + "|".join(map(re.escape, KO_WORDS["and"]))
+                           + r")\s*([①②③④]) · ([①②③④])(?: \([^()]*\))?$", re.I)
+YES_HEAD = re.compile(YES_WORDS + "(?![A-Za-z" + HANGUL_SYLLABLE[1:-1] + "])", re.I)  # the yes word, not a longer word
+GRADE_TOKEN = re.compile(r"([①②③④]|[1-4])(?![0-9A-Za-z" + HANGUL_SYLLABLE[1:-1] + "])")
+RAISED_VERDICT = "*-verdict*.md"
 
 
 class Stop(Exception):
@@ -675,6 +728,239 @@ def check_registry(o: Order, out: list):
         out.append(f"order: {name} closed without a registry row; write it first")
 
 
+def header_lines(o: Order):
+    """The lines above the first `## ` heading, outside ``` fences, read as a label line: NFC, `**` and `__` emphasis
+    dropped, the full-width colon made a colon, a `- `, `* ` or `+ ` list marker (and indentation) removed."""
+    for _, line in visible(o.lines):
+        if line.startswith("## "):
+            return
+        text = re.sub(r"\*\*|__", "", unicodedata.normalize("NFC", line).replace("\uff1a", ":")).strip()
+        yield re.sub(r"^(?:[-*+]\s+)+", "", text)
+
+
+def line_after(line: str, head: str):
+    """The text after the label `head` (a line head with its colon; spaces before the colon allowed) on a line read by
+    header_lines, or None when the line does not carry that label."""
+    m = re.match(re.escape(head.rstrip(":")) + r"\s*:\s*(.*)$", line)
+    return m.group(1).strip() if m else None
+
+
+def clean_value(text: str) -> str:
+    """NFC, without format characters (zero-width spaces, a byte order mark)."""
+    return "".join(c for c in unicodedata.normalize("NFC", text) if unicodedata.category(c) != "Cf").strip()
+
+
+def check_ambiguity(o: Order, out: list):
+    """O3, the part after the value exists: the yes form names two different grades and the lower one, which is the
+    header's. The value is read as NFC without format characters; the yes word is KO_WORDS "yes", "yes_more" or yes."""
+    value = o.value("ambiguity")
+    value = clean_value(value) if value else value
+    if not value or not YES_HEAD.match(value):
+        return
+    yes = KO_WORDS["yes"]
+    m = AMBIGUITY_YES.match(value)
+    if m is None:
+        out.append(f'order: line {label("ambiguity")} starting with {yes} must be "{yes} · <grade><sep> <grade> · '
+                   f'<chosen grade>" (sep: / or one of {", ".join(KO_WORDS["and"])}; one parenthesis may follow)')
+        return
+    low, high, chosen = m.group(1), m.group(2), m.group(3)
+    lower = min(low, high, key=GRADES.index)
+    if low == high:
+        out.append(f"order: line {label('ambiguity')} names the same grade twice ({low}); an ambiguity is "
+                   f"between two grades")
+    elif chosen != lower:
+        out.append(f"order: line {label('ambiguity')} chooses {chosen}, but the lower of {low} and {high} is "
+                   f"{lower} (the lower grade stands when in doubt)")
+    elif o.grade is not None and chosen != o.grade:
+        out.append(f"order: line {label('ambiguity')} chooses {chosen}, but the header grade is {o.grade}")
+
+
+def check_raised_by(o: Order, out: list):
+    """O14: the raised-by line is optional, appears once, and names a code, an evidence file of the area and the pair."""
+    head, name = KO_LABELS["raised"], label("raised")
+    lines = [r for r in (line_after(ln, head) for ln in header_lines(o)) if r is not None]
+    if not lines:
+        return
+    if len(lines) > 1:
+        out.append(f"order: line {name} appears {len(lines)} times")
+        return
+    adds = KO_WORDS["raise_adds"]
+    parts = [x.strip() for x in split_outside(lines[0], " · ")]
+    shape = (f'order: line {name} must be "<{"|".join(adds)}> · <evidence path> · {KO_WORDS["added"]} <value>" '
+             f'(T1 {adds["T1"]}, T2 {adds["T2"]}, T3 {adds["T3"]})')
+    if len(parts) != 3 or parts[0] not in adds or not parts[2].startswith(KO_WORDS["added"]):
+        out.append(shape)
+        return
+    value = parts[2][len(KO_WORDS["added"]):].strip()
+    if not re.fullmatch(re.escape(adds[parts[0]]) + r"(?:\s*\([^()]*\))?", value):
+        out.append(f"order: line {name}: {parts[0]} adds {adds[parts[0]]}, not \"{value}\"")
+    text = parts[1].strip("`").strip()
+    area = Path(os.path.normpath(o.area or o.path.parent))
+    if not text or Path(text).is_absolute():
+        out.append(f"order: line {name}: the evidence path is relative to the repository root ({o.top})")
+        return
+    written = Path(os.path.normpath(o.top / text))  # the path as written: its folder and name are judged as written
+    base = written.name
+    if written.parent != area or base.startswith(MAIN_NOTE_PREFIX) or not (
+            base.endswith(RETURN_SUFFIX) or fnmatch.fnmatch(base, RAISED_VERDICT)):
+        out.append(f"order: line {name}: {text} is not a return or verdict file directly in the area folder "
+                   f"{area.name} (<name>{RETURN_SUFFIX} or <name>-verdict*.md)")
+        return
+    try:  # a link must lead to a file of the area folder too; a loop or an unreadable link is a failure
+        followed = written.resolve().parent == area.resolve()
+        exists = written.is_file()
+    except (OSError, RuntimeError):
+        followed, exists = False, False
+    if not followed:
+        out.append(f"order: line {name}: {text} is a link that does not lead to a file in the area folder "
+                   f"{area.name}")
+    elif not exists:
+        out.append(f"order: line {name}: {text} does not exist")
+
+
+# --- grade warnings (W1 to W4: never a failure) ----------------------------------------------------------
+def locate(o: Order, tree, text: str) -> tuple:
+    """(tree, path relative to that tree) of a write list path. A path inside the tree it is listed under (the engine
+    repository when no head names one) is relative to it; an absolute path outside it is relative to the toplevel of
+    the repository that holds it (the tree then names that toplevel), or stays absolute when git names none."""
+    base = Path(os.path.normpath(o.top / tree)) if tree else o.top
+    full = Path(os.path.normpath(base / Path(text).expanduser()))
+    try:
+        return tree, full.relative_to(base).as_posix()
+    except ValueError:
+        pass
+    start = full
+    while not start.exists() and start != start.parent:
+        start = start.parent
+    start = start if start.is_dir() else start.parent
+    top, prefix = git_out(start, "rev-parse", "--show-toplevel"), git_out(start, "rev-parse", "--show-prefix")
+    if top is None or prefix is None:
+        return tree, full.as_posix()
+    rest = full.relative_to(start).as_posix()
+    return top.strip(), PurePosixPath(os.path.normpath(prefix.strip() + rest)).as_posix()
+
+
+def write_items(o: Order) -> tuple:
+    """([(tree or None, path relative to its tree, is a folder item)], write count) of the write list. The paths leave
+    out the records folder (the return file is in it) and placeholder paths (`<ROOT>/...`); the count is the paths left plus
+    the branch and worktree items, so a list of records paths only counts none."""
+    line = o.value("write_list")
+    paths, count = [], 0
+    if not line:
+        return paths, count
+    records = PurePosixPath(o.records_rel).as_posix().rstrip("/")
+    for fragment in split_outside(line, ";"):
+        fragment = fragment.strip()
+        head = TREE_HEAD.match(fragment)
+        tree = head.group(1) if head else None
+        if head:
+            fragment = fragment[head.end():]
+        for item in (x.strip() for x in split_outside(fragment, " · ")):
+            m = PATH_ITEM.match(item)
+            if not m:
+                count += bool(item)
+                continue
+            text = m.group(1)
+            if re.search(r"<[^<>/]*>", text):
+                continue
+            where, rel = locate(o, tree, text)
+            full = Path(os.path.normpath((o.top / where if where else o.top) / rel))
+            if rel == records or rel.startswith(records + "/") or o.records in full.parents:
+                continue
+            count += 1
+            paths.append((where, rel, text.endswith("/")))
+    return paths, count
+
+
+def path_class(rel: str, folder: bool) -> dict:
+    """The facts the warnings read from a path (no file content): test, code, document, rule document, gate code."""
+    parts = PurePosixPath(rel).parts
+    name = parts[-1] if parts else ""
+    dirs = parts if folder else parts[:-1]
+    suffix = PurePosixPath(name).suffix
+    test = any(d in TEST_DIRS for d in dirs)
+    if folder:
+        rule = name in ("rules", "agents", "commands") or "rules" in parts
+        doc = bool(parts) and parts[0] in DOC_DIRS or rule
+        code = bool(parts) and parts[0] in CODE_DIRS
+    else:
+        rule = name in SETTINGS_FILES or (suffix == ".md" and (
+            name.startswith("CLAUDE") or name == "SKILL.md" or "rules" in dirs
+            or (dirs and dirs[-1] in ("agents", "commands"))))
+        doc = suffix in DOC_SUFFIXES
+        code = suffix in CODE_SUFFIXES
+    gate = not folder and not test and (rel in GATE_MODULES or name in SETTINGS_FILES)
+    return {"test": test, "code": code and not test, "doc": doc or rule, "rule": rule, "gate": gate, "name": name,
+            "suffix": suffix}
+
+
+def in_base(o: Order, tree, rel: str):
+    """True when the base commit (HEAD of the tree; HEAD of the engine repository for a tree that is not there yet)
+    holds the path, False when it does not, None when that cannot be told."""
+    where = o.top
+    if tree:
+        folder = Path(os.path.normpath(o.top / tree))
+        if folder.is_dir() and git_quiet(folder, "rev-parse", "--verify", "-q", "HEAD") == 0:
+            where = folder
+    if Path(rel).is_absolute() or git_quiet(where, "rev-parse", "--verify", "-q", "HEAD") != 0:
+        return None
+    code = git_quiet(where, "cat-file", "-e", f"HEAD:{rel}")
+    return None if code == 127 else code == 0
+
+
+def upgrade_values(o: Order) -> set:
+    """The grades (as ①..④) the upgrade lines above the first `## ` heading name. Text in parentheses is left out;
+    the values are split at `·`, `,` and `/`, and only the first token of a value counts: ① to ④, or one digit 1 to 4
+    alone (not the 1 of a word like 1st)."""
+    found = set()
+    for line in header_lines(o):
+        for head in (KO_LABELS["upgrade"], UPGRADE_ENGLISH):
+            text = line_after(line, head)
+            if text is None:
+                continue
+            while re.search(r"\([^()]*\)", text):
+                text = re.sub(r"\([^()]*\)", "", text)
+            for value in re.split(r"\s*[·,/]\s*", text):
+                m = GRADE_TOKEN.match(value.strip())
+                if m:
+                    found.add(m.group(1) if m.group(1) in GRADES else GRADES[int(m.group(1)) - 1])
+    return found
+
+
+def grade_warnings(o: Order) -> list:
+    """The `WARNING:` lines W1 to W4 for an order at the implementation stage. The only place that judges them, so a
+    decision to drop the warnings changes this function alone."""
+    if o.stage != KO_WORDS["implementation"] or o.grade is None:
+        return []
+    paths, count = write_items(o)
+    facts = [(tree, rel, folder, path_class(rel, folder)) for tree, rel, folder in paths]
+    out = []
+    if o.grade == "①" and (count == 0 or any(f["code"] for *_, f in facts)):
+        out.append("WARNING: grade ① with non-test code or no write list (C-46)")
+    if o.grade in "①②③":
+        gate = {rel for _, rel, _, f in facts if f["gate"]}
+        new_gate = any(
+            not folder and not f["test"] and f["suffix"] in CODE_SUFFIXES and rel not in GATE_MODULES
+            and (f["name"] in SETTINGS_FILES or GATE_TOKENS & set(re.split(r"[_.\-]", PurePosixPath(rel).stem)))
+            and in_base(o, tree, rel) is False
+            for tree, rel, folder, f in facts)
+        if len(gate) >= 2 or new_gate:
+            out.append("WARNING: gate code across modules below grade ④ (C-49)")
+    if o.grade in "③④" and facts and all(f["doc"] for *_, f in facts) and not any(f["rule"] for *_, f in facts):
+        out.append(f"WARNING: heavy grade on docs only (C-45 「{KO_WORDS['no']}」)")
+    if o.grade in "①②③" and "①" in upgrade_values(o):
+        out.append("WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)")
+    return out
+
+
+def warnings_of(o: Order) -> list:
+    """grade_warnings, which never changes an exit code: an error while judging them is one warning line."""
+    try:
+        return grade_warnings(o)
+    except Exception as exc:  # a path the system cannot read (a link loop) must not turn a pass into a crash
+        return [f"WARNING: grade warnings skipped ({type(exc).__name__})"]
+
+
 def check_order(path: Path, home, closing=False) -> list:
     o = Order(path, home)
     out = []
@@ -683,6 +969,8 @@ def check_order(path: Path, home, closing=False) -> list:
     check_rows(o, out)
     check_prior(o, out)
     check_write_list(o, out)
+    check_ambiguity(o, out)
+    check_raised_by(o, out)
     check_layer(o, out)
     if not closing:  # O12 judges the next order, not the closing of this one
         check_registry(o, out)
@@ -1630,13 +1918,15 @@ def main(argv=None) -> int:
             print(f"order: note: {elsewhere} (without --dry-run this fails)")
         elif elsewhere:
             failures.insert(0, f"order: {elsewhere}")
+        warnings = warnings_of(o)  # after every other line, and never a reason for another exit code
         if failures:
-            print("\n".join(failures))
+            print("\n".join(failures + warnings))
             return EXIT_FAIL
         if dry:
-            print(f"order: PASS {o.name}")
+            print("\n".join([f"order: PASS {o.name}"] + warnings))
             return 0
         code, lines = seal_order(o, reseal)
+        lines = lines + warnings
     except Stop as exc:
         print(str(exc))
         return EXIT_CONFIG

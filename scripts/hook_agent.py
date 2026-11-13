@@ -62,6 +62,12 @@ Denied:
      order format is judged by `dispatch order`, one command this section can hold; rule 3b makes the types that
      ask for the line carry it). Where a command is set, a call from a subagent (the input carries agent_id) whose
      prompt has the line is denied before any command runs: only the main session dispatches an order.
+     Warnings: a check that exits 0 may print lines that start with `WARNING:` (the engine's order check does, for
+     the grade of an order). The call goes ahead and those lines (at most ADVICE_LINES, each cut to ADVICE_CHARS) are
+     returned as `hookSpecificOutput.additionalContext`, the string Claude Code adds to the model's context next to the
+     tool result; no `permissionDecision` is set, so the permission flow stays as it was. `systemMessage` and
+     `permissionDecisionReason` reach the user or a debug log, not the model, and are not used for this. A refused call
+     carries no warning context: the reason holds the first CHECK_LINES output lines, failure lines first.
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
@@ -111,6 +117,8 @@ DISPATCH_SECTION = "dispatch-check"
 CHECK_SECONDS = 300  # from the hook's start, for all the commands of one call; below the hook's `timeout` in hooks.json
 STARTED = time.monotonic()
 CHECK_LINES = 3  # output lines of a failing check shown in the reason
+WARNING_HEAD = "WARNING:"  # a passing check's output line that starts with this is handed to the model
+ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cut to this many characters
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
 ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it from the account database (tests set it)
 # `<task>-<model>-<effort>`: the model token is a family word (checked against the pin), the effort one of Claude
@@ -309,9 +317,10 @@ def dispatch_commands(rules, layers) -> list:
     return out
 
 
-def run_checks(commands, order: Path, top: Path) -> str | None:
+def run_checks(commands, order: Path, top: Path, advice: list | None = None) -> str | None:
     """Runs each command (split like a POSIX shell line, no shell) with the order path as its last argument in the
-    project toplevel, within CHECK_SECONDS for all of them. The refusal reason, or None when every one exits 0."""
+    project toplevel, within CHECK_SECONDS for all of them. The refusal reason, or None when every one exits 0; the
+    `WARNING:` lines of a command that exits 0 are added to `advice` when it is given."""
     deadline = STARTED + CHECK_SECONDS  # Claude Code lets a call through when the hook itself times out
     for layer, path, raw in commands:
         where = f"`## {DISPATCH_SECTION}` of the {layer} layer ({path})"
@@ -335,7 +344,20 @@ def run_checks(commands, order: Path, top: Path) -> str | None:
             shown = [ln.strip()[:200] for ln in text.splitlines() if ln.strip()][:CHECK_LINES]
             return (f"[devenv] Denied: the order check `{raw}` from {where} exited {proc.returncode} for {order}: "
                     f"{' / '.join(shown) or '(no output)'}. Fix the order, then call again.")
+        if advice is not None:
+            text = proc.stdout.decode("utf-8", errors="replace")
+            for ln in text.splitlines():
+                if ln.startswith(WARNING_HEAD) and ln.strip()[:ADVICE_CHARS] not in advice:
+                    advice.append(ln.strip()[:ADVICE_CHARS])
     return None
+
+
+def advise(out, advice: list):
+    """`out` with the warning lines added as PreToolUse `additionalContext`; a refusal (or no line) is left as it is."""
+    if not advice or (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
+        return out
+    spec = {"hookEventName": "PreToolUse", "additionalContext": "\n".join(advice[:ADVICE_LINES])}
+    return dict(out or {}, hookSpecificOutput=spec)
 
 
 def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
@@ -448,14 +470,17 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -
     return None
 
 
-def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None, subagent=False) -> str | None:
+def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None, subagent=False,
+                   advice: list | None = None) -> str | None:
     """The refusal reason from the order check (`## dispatch-check`) or the review round count, or None. The round
-    is judged last, so the round it reserves belongs to a call that goes ahead."""
+    is judged last, so the round it reserves belongs to a call that goes ahead. `advice` collects the warning lines
+    of the order checks."""
     session = session if isinstance(session, str) and SESSION_KEY.fullmatch(session) else "-"
-    return order_problem(prompt, claude, cwd, subagent) or review_problem(prompt, claude, cwd, notices, session)
+    return (order_problem(prompt, claude, cwd, subagent, advice)
+            or review_problem(prompt, claude, cwd, notices, session))
 
 
-def order_problem(prompt, claude: Path, cwd: Path, subagent=False) -> str | None:
+def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list | None = None) -> str | None:
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
@@ -474,7 +499,7 @@ def order_problem(prompt, claude: Path, cwd: Path, subagent=False) -> str | None
                 f"the order's absolute path.")
     if not order.is_file():
         return f"[devenv] Denied: `{ORDER_FIELD}: {orders[0]}` is not a file; write the order before dispatching it."
-    return run_checks(commands, order, top)
+    return run_checks(commands, order, top, advice)
 
 
 def subagent_refusal(why: str) -> str:
@@ -556,11 +581,12 @@ def decide(data: dict, claude: Path):
                         f"Add the line, or call a type with its own model and effort.")
     if kind.casefold() == FORK or kind.casefold() in EXEMPT:
         # the exemption covers model and effort (and so the pins and the name); rounds and order checks still hold
-        notices = []
+        notices, advice = [], []
         problem = prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices, data.get("session_id"),
-                                 bool(data.get("agent_id")))
+                                 bool(data.get("agent_id")), advice)
         out = deny(problem) if problem else None
-        return dict(out or {}, systemMessage="\n".join(notices)) if notices else out
+        out = dict(out or {}, systemMessage="\n".join(notices)) if notices else out
+        return advise(out, advice)
     forced = forced_model()
     given = {k: tool_input.get(k) for k in ("model", "effort")}
     missing = [k for k, v in given.items() if (not isinstance(v, str) or not v.strip())
@@ -578,7 +604,7 @@ def decide(data: dict, claude: Path):
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
-    warn, reference, notices = None, None, []
+    warn, reference, notices, advice = None, None, [], []
     if found.get("found"):
         reference = placed_reference(kind, claude, ad)
         if reference is not None and Path(found["path"]).resolve() != reference[0].resolve() \
@@ -616,12 +642,12 @@ def decide(data: dict, claude: Path):
             problem = order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude, cwd.resolve(),
                                          subagent)
         problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices,
-                                            data.get("session_id"), bool(data.get("agent_id")))
+                                            data.get("session_id"), bool(data.get("agent_id")), advice)
         out = deny(problem) if problem else None
     shown = [warn] if warn else []
     if shown or notices:
         out = dict(out or {}, systemMessage="\n".join(shown + notices))
-    return out
+    return advise(out, advice)
 
 
 def cannot(what: str) -> dict:

@@ -7,6 +7,21 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- The order check prints grade warnings. For an order at the implementation stage, `dispatch order` adds `WARNING:`
+  lines after its other output and never changes the exit code: W1 grade ① with code that is not a test or with a
+  write list of records paths only, W2 grade ① to ③ with two or more gate code paths (the judging modules, hook_return.py and
+  hook_context.py included) or a new code path that is a settings file or names a gate, W3 grade ③ or ④ with
+  documents only and no rule document, W4 an `Upgrade basis` line whose value is ① or 1 below grade ④ (first token of each value only).
+  A test is a path under a tests folder. An error while judging the warnings prints `WARNING: grade warnings skipped (<error class>)`
+  and keeps the exit code. Paths under records_root
+  are left out; a path the base commit lacks is new. The Agent gate (`hook_agent.py`) hands the `WARNING:` lines of a
+  passing order check to the model as PreToolUse `additionalContext` (at most 10 lines of 300 characters; no
+  `permissionDecision`), and a refused call carries none.
+- The ambiguity line of an order (O3) is read as NFC without zero-width characters and further when its value starts with the yes word (also the other Korean yes word and `yes`): `<yes> · <grade><sep>
+  <grade> · <chosen grade>` with two different grades, one parenthesis at most, the chosen grade being the lower of the two and the header grade. The new optional
+  raised-by line (O14, a `- ` marker allowed) is `<T1|T2|T3> · <evidence path> · <added label> <value>` and names a
+  return or verdict file that exists in the area folder (a link must lead to a file of the folder too); label variants (list marker, `**`,
+  full-width colon) are the same line, and a second one fails the order.
 - Agent definitions and the lean skill agree on who writes a file. The read-only exploration definition writes no file
   and returns the whole answer within the line limit; the review and adjudication definitions write the `Verdict file:`
   with one Bash heredoc and never run `review record` (the hook refuses it from a subagent); when the hook refuses the heredoc, the verdict goes in the return between `--- verdict ---` and `--- end ---` for the main session to write. Lean rule 2 asks for the
