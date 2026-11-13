@@ -8,7 +8,7 @@ This document owns the overall design of devenv: what it is for, how its parts f
 
 devenv is a Claude Code plugin with 7 skills and 9 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It does three things:
 
-- It places one shared baseline (rules files, agent definitions, link commands, an entry script, a marked block of `CLAUDE.md`) under `~/.claude`, only after your consent, and keeps it current with each plugin version.
+- It places one shared baseline (rules files, agent definitions, a link command, an entry script, a marked block of `CLAUDE.md`) under `~/.claude`, only after your consent, and keeps it current with each plugin version.
 - It turns working rules into devices: hooks that refuse or block, and scripts that check. A rule that exists only as a sentence in an instruction file is not counted on.
 - It carries what a session knew into the next session through a handoff file, so a session can end without losing its decisions.
 
@@ -264,7 +264,7 @@ flowchart TD
 ```
 
 - The four questions are the delegation group, the main-session group, the `CLAUDE.md` block sections, and the cross critic.
-- What the engine itself relies on (link commands, the context stop rule, the entry script, the user rules file when missing) is installed without a question once you consent.
+- What the engine itself relies on (the `/lean` link command, the context stop rule, the entry script, the user rules file when missing) is installed without a question once you consent.
 - A file you changed, or one that existed before without a record, is a conflict and is overwritten only when you pick it in `/devenv:setup`.
 
 ### 4.7 Review Rounds: Each Verdict Is Counted Before the Next Review
@@ -330,7 +330,7 @@ Details: [What the Hooks Enforce](../README.md#what-the-hooks-enforce).
 
 | Kind | Items | Placed at | Installed |
 |---|---|---|---|
-| Link commands | `/handoff`, `/resume-handoff`, `/lean` | `~/.claude/commands/` | Always |
+| Link command | `/lean` | `~/.claude/commands/` | Always |
 | Rule for the context stop | `context-stop-handoff.md` | `~/.claude/rules/` | Always |
 | Fixed entry script | `devenv_engine.py` | `~/.claude/scripts/` | Always |
 | User rules file | `devenv.local.md` with the handoff additions and `## doctor-settings` | `~/.claude/` | Always, only when missing, never tracked |
@@ -440,11 +440,11 @@ Details: [Lane Ledger](../README.md#lane-ledger), [Review Rounds](../README.md#r
 
 ### 6.4 Handing a Session Over
 
-1. In session A, run `/devenv:handoff` (or `/handoff` through the link command). It reports the file path and whether it is `Resume: ready`.
+1. In session A, run `/devenv:handoff`. It reports the file path and whether it is `Resume: ready`.
 2. Answer anything the session asks while it writes. Each message you send after `/handoff` starts must be quoted in the file's `## After Handoff`; when the checker can read this session's transcript, it fails the file otherwise.
 3. In session B, in the same project, run `/devenv:resume-handoff` to brief and wait, or `/devenv:resume-handoff --c` to continue with `Exact Next Step` after the briefing.
 
-Call the skill as `/handoff` through the link command: the after-handoff and before-handoff gates find the `/handoff` input in the transcript and do not see `/devenv:handoff`. Details: [Handoff and Resume](../README.md#handoff-and-resume).
+Call the skills by their plugin names, `/devenv:handoff` and `/devenv:resume-handoff`: the after-handoff and before-handoff gates read both the `/handoff` and the `/devenv:handoff` input in the transcript as a handoff call. The only link command is `/lean`. Details: [Handoff and Resume](../README.md#handoff-and-resume).
 
 ### 6.5 Fitting a Project
 

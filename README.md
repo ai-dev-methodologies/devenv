@@ -30,7 +30,7 @@ Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md]
 The blueprint [docs/blueprint.md](docs/blueprint.md) shows the whole design in one place: the problems, the principles, six diagrams, the procedures, and every guard with its limits.
 
 ## What devenv Is
-devenv is a Claude Code plugin with seven skills and nine hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and link commands current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+devenv is a Claude Code plugin with seven skills and nine hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and a link command current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
 
 ### At a Glance
 #### Install
@@ -159,7 +159,7 @@ devenv writes no run log line (`runs.jsonl`) while developer mode is off. To kee
 1. Run `/devenv:doctor` in a new session. Each line reads `DOCTOR <id> PASS|WARN|FAIL|SKIP <evidence>`, and the last line must show `fail=0`. What each line proves is in [Reading the Doctor Output](#reading-the-doctor-output).
 2. Turn lean mode on where you want the hooks to act. `/devenv:lean` turns it on for this project, and `/devenv:lean session` for this session only. `/devenv:lean status` reports the state and turns nothing on. To turn it off, type `/devenv:lean-off`.
 3. Run `/devenv:handoff` before you hand the session over or before the context fills. In the next session, run `/devenv:resume-handoff`. Add `--c` to keep working right after the briefing.
-4. To use the short names `/handoff`, `/resume-handoff`, and `/lean`, add the link commands described in [Handoff and Resume](#handoff-and-resume), or let `/devenv:setup` place them with the [Baseline](#baseline).
+4. The handoff skills are called as `/devenv:handoff` and `/devenv:resume-handoff`. For the short name `/lean`, `/devenv:setup` places a link command with the [Baseline](#baseline).
 
 ### Update and Remove
 | Command | What it does |
@@ -196,16 +196,18 @@ The Korean continue word (listed in CHANGELOG 2026.11.10-5) is a supported input
 
 With no argument, a date, or a slug, the only candidates are the files of the current project, which `handoff_state.py` reports on the `project key:` line. If a path is given and the file belongs to another project, the script prints `continue: no (project mismatch)`, does not continue, and warns.
 
-**Short names need link commands.** The After Handoff and Before Handoff gates find the user's `/handoff` input in the transcript. They do not detect `/devenv:handoff`, so a session that calls the skill by its plugin name gets `WARNING: after-handoff messages not checked`. To keep the gates working, put a link command in `~/.claude/commands/handoff.md` that passes its arguments on unchanged:
+**Call the skills by their plugin names.** Type `/devenv:handoff` and `/devenv:resume-handoff`. The After Handoff and Before Handoff gates find the `/devenv:handoff` input in the transcript, as they find a `/handoff` input. The baseline no longer installs link commands for these two; only `/lean` keeps one, a `~/.claude/commands/lean.md` that passes its arguments on unchanged. A `handoff.md` or `resume-handoff.md` that an earlier baseline already placed in `~/.claude/commands/` stays there, so delete it by hand:
 
 ```markdown
 ---
-description: Write a session handoff with devenv
+description: Invoke the devenv:lean skill, passing the arguments through unchanged.
 ---
-Run the devenv:handoff skill with these arguments, unchanged: $ARGUMENTS
+
+Call the `devenv:lean` skill with the Skill tool.
+Pass `$ARGUMENTS` through exactly as given.
 ```
 
-A `~/.claude/commands/resume-handoff.md` written the same way gives `/resume-handoff`, and a `~/.claude/commands/lean.md` gives `/lean`. The continue decision still comes only from the arguments. Plugin commands always carry the `devenv:` prefix, so a short name exists only as a user command file like these. `/devenv:lean-off` cannot be called through a link command, because the model cannot invoke that skill. Type `/devenv:lean-off` to turn lean mode off.
+The continue decision of `/devenv:resume-handoff` still comes only from the arguments. Plugin skills are called as `/devenv:handoff` and `/devenv:resume-handoff`. `/devenv:lean-off` cannot be called through a link command, because the model cannot invoke that skill. Type `/devenv:lean-off` to turn lean mode off.
 
 ### One Round Trip
 `/devenv:handoff` (session A)
@@ -315,7 +317,7 @@ Setup installs what the engine itself relies on without a question, and asks onl
 
 | Kind | What | Placed at |
 |---|---|---|
-| Always installed | Three link commands: `/handoff`, `/resume-handoff`, and `/lean` | `~/.claude/commands/` |
+| Always installed | One link command: `/lean` | `~/.claude/commands/` |
 | Always installed | The rule for when devenv's Stop hook blocks for context, `context-stop-handoff.md` | `~/.claude/rules/` |
 | Always installed | The fixed entry script `devenv_engine.py` (see "Fixed Entry Script") | `~/.claude/scripts/` |
 | Always installed | The user rules file with the handoff additions and `## doctor-settings`, placed only when missing | `~/.claude/devenv.local.md` |
@@ -1306,7 +1308,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 2. Install the plugin (see "Install") and run `/devenv:doctor` in a new session. `legacy-install` and `legacy-budget-hook` warn while the older files are present.
 3. Run `/devenv:doctor dev on`, then `/devenv:handoff` once. The last line of `runs.jsonl` carries the plugin version, which tells it apart from the older command.
 4. Turn lean mode on in a test project and check one refused Read, one replaced Bash output, and one returned subagent reply. Then `/devenv:doctor` shows `live` PASS lines. Type `/devenv:lean-off` to end the test.
-5. Back up, then remove the older files: copy the four scripts, any lean skill you installed under `~/.claude/skills/`, and `~/.claude/settings.json` to a backup folder such as `~/devenv-migration-backup/<date>/`. Then remove the four scripts, that lean skill, and a SessionStart entry that runs `context_budget.py`. Replace the two command files with the link commands (see "Handoff and Resume").
+5. Back up, then remove the older files: copy the four scripts, any lean skill you installed under `~/.claude/skills/`, and `~/.claude/settings.json` to a backup folder such as `~/devenv-migration-backup/<date>/`. Then remove the four scripts, that lean skill, and a SessionStart entry that runs `context_budget.py`. Remove the two command files too: the plugin skills `/devenv:handoff` and `/devenv:resume-handoff` replace them (see "Handoff and Resume").
 6. Run `/devenv:doctor` again. `legacy-install` and `legacy-budget-hook` must pass.
 
 ### Roll Back
@@ -1324,7 +1326,6 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - The return gate counts only `\n` and `\r` as line breaks. Text split only by U+2028, U+0085 or `\x0b` counts as one line, and line length is not checked.
 - Up to 32 this-session-only entries are kept. The oldest is dropped first.
 - The length of the main session's own reports stays a convention.
-- `/devenv:handoff` called by its plugin name is not seen by the After Handoff and Before Handoff gates. Use the link commands.
 - An `allowed-tools` match may fail when the plugin path holds a space.
 - Whether a skill's script line opens an approval prompt in an interactive session has not been checked. Headless runs were checked.
 - Windows is not supported, because `bin/devenv-py` is a POSIX shell script.

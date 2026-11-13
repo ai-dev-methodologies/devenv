@@ -17,7 +17,7 @@ version by itself, within the stored choices, and names what changed in one line
 
 | Kind | What | Asked |
 |---|---|---|
-| Always installed | the three link commands, `rules/context-stop-handoff.md`, the fixed entry script `scripts/devenv_engine.py`, and `devenv.local.md` (placed once, only when missing) | never |
+| Always installed | the `/lean` link command, `rules/context-stop-handoff.md`, the fixed entry script `scripts/devenv_engine.py`, and `devenv.local.md` (placed once, only when missing) | never |
 | Asked | 1. the delegation group, 2. the main-session group, 3. the CLAUDE.md block sections, 4. the cross critic | Step 1 |
 | Asked when there is one | an existing file of the same name, a line outside the block that says the same as a chosen item | Steps 3 and 4 |
 | Defaults, not asked | the context stop levels, lean keywords and limits, `## paths`, `## priority`, `## worker-rules` | the note under "After setup" |

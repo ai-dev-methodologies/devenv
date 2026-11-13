@@ -1355,6 +1355,8 @@ def dangling_references(texts, targets, skills=None, commands=(), layer_ids=(), 
             if m.group(1) not in skills:
                 found.append(f"{where}: devenv:{m.group(1)}")
         for m in REF_COMMAND.finditer(text):
+            if text.startswith(" Step", m.end()):  # `/handoff` Step N names a skill step; REF_STEP checks it
+                continue
             if m.group(1) not in commands and m.group(1) not in BUILTIN_COMMANDS:
                 found.append(f"{where}: /{m.group(1)}")
         for m in REF_STEP.finditer(text):
@@ -1400,7 +1402,7 @@ class ShippedBundleTests(unittest.TestCase):
     def test_shipped_bundle_parses_with_the_plugin_version(self):
         self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"],
                          self.bundle.version)
-        self.assertEqual(18, len(self.bundle.files))
+        self.assertEqual(16, len(self.bundle.files))
 
     def test_every_source_exists_and_targets_stay_in_the_allowed_places(self):
         for src, target in self.bundle.files:
@@ -1422,7 +1424,7 @@ class ShippedBundleTests(unittest.TestCase):
         self.assertEqual(["rules/parallel-first-main-role.md", "rules/user-input-visibility.md"],
                          sorted(groups["main-session"]))
         self.assertEqual([f"scripts/{TOOL}_quota.py"], groups[TOOL])
-        self.assertEqual(sorted(["commands/handoff.md", "commands/resume-handoff.md", "commands/lean.md",
+        self.assertEqual(sorted(["commands/lean.md",
                                  "rules/context-stop-handoff.md", "scripts/devenv_engine.py", "devenv.local.md"]),
                          sorted(groups[None]), "always installed")
         self.assertEqual({"cm-29": "delegation", "cm-31": "delegation", "cm-58": "delegation"},
@@ -1695,6 +1697,12 @@ class ShippedBundleTests(unittest.TestCase):
                           "x.md: rules layer id no-such-id"], found)
 
 
+    def test_a_short_skill_name_is_dangling_unless_a_step_follows_it(self):
+        found = dangling_references({Path("x.md"): "Run `/setup` now. See `/handoff` Step 1. Or `/handoff`."}, set(),
+                                    skills={"handoff": {"Step 1: Load"}}, commands=())
+        self.assertEqual(["x.md: /setup", "x.md: /handoff"], found)
+
+
 class ShippedApplyTests(unittest.TestCase):
     """The real bundle applied to a temporary home folder."""
 
@@ -1715,21 +1723,21 @@ class ShippedApplyTests(unittest.TestCase):
 
     def test_empty_home_without_groups_gets_the_always_installed_files_only(self):
         m, _ = self.sync("--apply")
-        self.assertEqual(("6", "12", "6", "none"), (m["new"], m["unchosen"], m["writes"], m["block"]))
+        self.assertEqual(("4", "12", "4", "none"), (m["new"], m["unchosen"], m["writes"], m["block"]))
         self.assertFalse((self.home / ".claude" / "agents").exists())
         self.assertFalse((self.home / ".claude" / "scripts" / f"{TOOL}_quota.py").exists())
         self.assertTrue((self.home / ".claude" / "scripts" / "devenv_engine.py").exists())
 
     def test_empty_home_with_every_group_gets_all_files_and_the_delegation_items(self):
         m, _ = self.sync("--apply", "--groups", ALL_GROUPS)
-        self.assertEqual(("18", "19", "new"), (m["new"], m["writes"], m["block"]))
+        self.assertEqual(("16", "17", "new"), (m["new"], m["writes"], m["block"]))
         for src, target in self.files:
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
         block = (self.home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
         self.assertEqual(["## Delegation", "## Lessons: Scope"], re.findall(r"(?m)^## .*$", block))
         self.assertEqual(3, len(re.findall(r"(?m)^- ", block)), "the three items that come with the group")
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "17", "1", "0", "same"), (m["new"], m["same"], m["kuf"], m["writes"], m["block"]))
+        self.assertEqual(("0", "15", "1", "0", "same"), (m["new"], m["same"], m["kuf"], m["writes"], m["block"]))
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -1740,7 +1748,7 @@ class ShippedApplyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
         m, out = self.sync("--apply", "--groups", ALL_GROUPS)
-        self.assertEqual(("0", "17", "1", "1", "new"), (m["new"], m["cu"], m["kuf"], m["writes"], m["block"]),
+        self.assertEqual(("0", "15", "1", "1", "new"), (m["new"], m["cu"], m["kuf"], m["writes"], m["block"]),
                          "only the block of the delegation items is written")
         self.assertIn("kept-user-file devenv.local.md", out)
         for _, target in self.files:

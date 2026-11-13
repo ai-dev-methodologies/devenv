@@ -8,7 +8,7 @@
 
 devenv는 스킬 7개와 훅 등록 9개를 담은 Claude Code 플러그인이다. 여러 머신·여러 프로젝트에서 Claude Code를 쓰며 어디서나 같은 작업 환경을 원하는 사람을 위한 것이다. 하는 일은 세 가지다.
 
-- 공용 기본 묶음을 `~/.claude`에 놓고 플러그인 버전마다 최신으로 유지한다. 묶음은 규칙 파일·에이전트 정의·연결 명령·진입 스크립트·`CLAUDE.md` 표시 블록이다. 사용자가 동의한 뒤에만 놓는다.
+- 공용 기본 묶음을 `~/.claude`에 놓고 플러그인 버전마다 최신으로 유지한다. 묶음은 규칙 파일·에이전트 정의·연결 명령 1개·진입 스크립트·`CLAUDE.md` 표시 블록이다. 사용자가 동의한 뒤에만 놓는다.
 - 작업 규칙을 장치로 바꾼다. 장치는 거부하거나 막는 훅과 검사하는 스크립트다. 지침 파일에 문장으로만 있는 규칙에는 기대지 않는다.
 - 한 세션이 알던 것을 핸드오프 파일로 다음 세션에 넘긴다. 세션이 끝나도 결정이 사라지지 않는다.
 
@@ -275,7 +275,7 @@ flowchart TD
 ```
 
 - 질문 네 개는 위임 구조 묶음, 메인 세션 묶음, `CLAUDE.md` 블록 절, 교차 비판이다.
-- 엔진이 기대는 것은 동의하면 묻지 않고 설치한다. 연결 명령·컨텍스트 정지 규칙·진입 스크립트·사용자 규칙 파일(없을 때만)이 그것이다.
+- 엔진이 기대는 것은 동의하면 묻지 않고 설치한다. 연결 명령 `/lean`·컨텍스트 정지 규칙·진입 스크립트·사용자 규칙 파일(없을 때만)이 그것이다.
 - 사용자가 고친 파일이나 기록 없이 원래 있던 파일은 충돌이다. `/devenv:setup`에서 고를 때만 덮어쓴다.
 
 ### 4.7 검토 회차: 다음 검토 전에 판정문마다 센다
@@ -343,7 +343,7 @@ flowchart TD
 
 | 종류 | 항목 | 놓는 곳 | 설치 |
 |---|---|---|---|
-| 연결 명령 | `/handoff`·`/resume-handoff`·`/lean` | `~/.claude/commands/` | 항상 |
+| 연결 명령 | `/lean` | `~/.claude/commands/` | 항상 |
 | 컨텍스트 정지 규칙 | `context-stop-handoff.md` | `~/.claude/rules/` | 항상 |
 | 고정 진입 스크립트 | `devenv_engine.py` | `~/.claude/scripts/` | 항상 |
 | 사용자 규칙 파일 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 `devenv.local.md` | `~/.claude/` | 항상. 없을 때만 놓고 추적하지 않는다 |
@@ -453,11 +453,11 @@ macOS와 Linux를 지원한다. `bin/devenv-py`가 POSIX 셸 스크립트라 Win
 
 ### 6.4 세션 넘기기
 
-1. 세션 A에서 `/devenv:handoff`(연결 명령으로는 `/handoff`)를 실행한다. 파일 경로와 `Resume: ready` 여부를 알린다.
+1. 세션 A에서 `/devenv:handoff`를 실행한다. 파일 경로와 `Resume: ready` 여부를 알린다.
 2. 쓰는 동안 세션이 묻는 것에 답한다. `/handoff` 시작 뒤 보낸 메시지는 파일의 `## After Handoff`에 모두 인용해야 한다. 이 세션의 전사를 읽을 수 있으면 검사기는 빠진 파일을 실패시킨다.
 3. 같은 프로젝트의 세션 B에서 `/devenv:resume-handoff`를 실행하면 브리핑한 뒤 기다린다. `/devenv:resume-handoff --c`는 브리핑 뒤 `Exact Next Step`을 이어 간다.
 
-스킬은 연결 명령 `/handoff`로 부른다. After Handoff·Before Handoff 게이트는 전사에서 `/handoff` 입력을 찾으며 `/devenv:handoff`는 보지 못한다. 자세한 내용: [핸드오프와 재개](../README.ko.md#핸드오프와-재개).
+스킬은 플러그인 이름 `/devenv:handoff`·`/devenv:resume-handoff`로 부른다. After Handoff·Before Handoff 게이트는 전사에서 `/handoff`와 `/devenv:handoff` 입력을 모두 핸드오프 호출로 본다. 연결 명령은 `/lean` 하나다. 자세한 내용: [핸드오프와 재개](../README.ko.md#핸드오프와-재개).
 
 ### 6.5 프로젝트에 맞추기
 

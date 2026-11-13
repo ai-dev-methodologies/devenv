@@ -451,7 +451,7 @@ def block_reason(pct, window, block, count, limit, configured, compact):
     else:
         level += f"; auto-compaction at about {int(compact)}%"
     return (f"[devenv] Context is at {pct}% of a {window}-token window ({level}). Run "
-            f"/devenv:handoff now (the /handoff link command is the same skill) and end the turn. Run /compact "
+            f"/devenv:handoff now and end the turn. Run /compact "
             f"only when the user asks for it. Do not stop running subagents or runners: list them in the "
             f"handoff. This is block {count} of {limit} for this session.")
 
