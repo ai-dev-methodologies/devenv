@@ -1444,6 +1444,7 @@ LEGACY_INPUT_LINES = {
     "scripts/handoff_state.py": ("CONTINUE_WORD = ",),
     "scripts/lane_ledger.py": ("KO_STATE_WORDS = ", "KO_BLOCKER_WORDS = "),
     "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = ("),
+    "scripts/dispatch_check.py": ("KO_LABELS = ", "KO_WORDS = "),
 }
 
 

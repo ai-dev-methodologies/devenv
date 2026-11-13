@@ -690,5 +690,66 @@ class FixPass2Tests(SealCase):
         self.seal_file().unlink()
         self.assertEqual(1, self.stop()["counts"]["seal_lost"])
 
+
+class DispatchSealTests(SealCase):
+    """B2 fix pass, verdict M2: the order seals (`<improve_root>/state/dispatch-seal/<name>.json`) are an entries
+    kind (entries may be added and an unused reseal entry marked used, nothing else), the closed markers present."""
+
+    def setUp(self):
+        super().setUp()
+        self.seals = self.repo / ".improve" / "state" / "dispatch-seal"
+        self.order_seal = self.put(self.seals / "demo.json", json.dumps(self.data(2)))
+        self.closed = self.put(self.seals / "demo.closed", '{"order": "demo"}\n')
+        self.temp = self.put(self.seals / ".demo.json.abc", "{}")  # write_json's temporary file
+
+    @staticmethod
+    def data(n, used=False):
+        entries = [{"made": f"t{i}", "reason": None if i == 0 else f"r{i}", "files": {"a": i}} for i in range(n)]
+        if n > 1:
+            entries[-1]["used"] = used
+        return {"version": 1, "order": "demo", "area": "/x/.improve/engine", "entries": entries}
+
+    def write(self, data):
+        self.order_seal.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_the_seal_folder_kinds(self):
+        files = self.files()
+        self.assertEqual("entries", files.get(str(self.order_seal)))
+        self.assertEqual("present", files.get(str(self.closed)))
+        self.assertNotIn(str(self.temp), files)
+
+    def test_an_added_entry_or_a_used_reseal_is_no_change(self):
+        before = self.sealed()
+        self.write(self.data(2, used=True))
+        self.assertEqual({}, self.changes(before))
+        before = self.sealed()
+        grown = self.data(3)
+        grown["entries"][1]["used"] = True  # `--reseal` adds an entry after the used one
+        self.write(grown)
+        self.assertEqual({}, self.changes(before))
+
+    def test_a_rewritten_dropped_or_reopened_entry_and_removals_are_changes(self):
+        for label, data in (("rewritten", dict(self.data(2), entries=[{"made": "forged"}] + self.data(2)["entries"][1:])),
+                            ("dropped", self.data(1)), ("header", dict(self.data(2), area="/y")),
+                            ("broken", None)):
+            with self.subTest(label):
+                self.write(self.data(2, used=True))
+                before = self.sealed()
+                if data is None:
+                    self.order_seal.write_text("{not json", encoding="utf-8")
+                else:
+                    self.write(data)
+                self.assertEqual({str(self.order_seal): "rewritten"}, self.changes(before))
+        self.write(self.data(2, used=True))
+        before = self.sealed()
+        self.write(self.data(2, used=False))  # a used reseal entry made usable again
+        self.assertEqual({str(self.order_seal): "rewritten"}, self.changes(before))
+        self.write(self.data(2, used=True))
+        before = self.sealed()
+        self.order_seal.unlink()
+        self.closed.unlink()
+        self.assertEqual({str(self.order_seal): "removed", str(self.closed): "removed"}, self.changes(before))
+
+
 if __name__ == "__main__":
     unittest.main()

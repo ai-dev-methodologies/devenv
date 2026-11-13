@@ -398,8 +398,8 @@ Then the dry-run shows each write. Existing files and lines outside the block th
    - It names `model` and `effort`, matching the type's pins.
    - A `name` goes only on a type that pins both, as `<task>-<model>-<effort>` with the pinned values.
    - A `fork` call carries the prompt line `FORK_REASON: conversation-context`.
-   - A type whose definition sets `devenv-requires-line: <label>` needs one prompt line `<label>: <number>`; the bundle sets it on its upgrade tier with the label `Upgrade basis`.
-3. Where a layer holds `## dispatch-check` commands, put one line `Order file: <absolute path>` in the prompt. The gate runs every command with that path as the last argument and refuses the call on any exit but 0; fix the order and call again.
+   - A type whose definition sets `devenv-requires-line: <label>` needs one prompt line `<label>: <number>`; the bundle sets it on its upgrade tier with the label `Upgrade basis`. The order line has a key of its own, `devenv-requires-order-line` (step 3).
+3. Where a layer holds `## dispatch-check` commands, put one line `Order file: <absolute path>` in the prompt. A type whose definition sets `devenv-requires-order-line: Order file` (the bundle's two upper implementation tiers) is refused there without it, and a subagent's call that carries it is refused. The gate runs every command with that path as the last argument and refuses the call on any exit but 0; fix the order and call again.
 4. Give each review call one line `Verdict file: <path>`. When the verdict is back, record it before the next review with the same file. `<python>` is the interpreter named at install:
 
    ```sh
@@ -481,7 +481,7 @@ A project hook or gate tool calls the engine through the fixed entry script, nev
 <python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]
 ```
 
-- The commands are a closed list: `paths`, `exempt-record`, `exempt-check`, `agent-def`, `records`, `lanes`, `review`.
+- The commands are a closed list: `paths`, `exempt-record`, `exempt-check`, `agent-def`, `records`, `lanes`, `review`, `dispatch`, `publish-check`.
 - `--gate` keeps exit 0 and turns every other exit into 2, which a PreToolUse hook reads as a block. Exit 4 (engine not found) is always a block in a gate.
 - A hook that needs another pass code (`agent-def` exit 1, no definition) calls without `--gate` and folds the codes itself.
 - A Stop hook does not use `--gate`, and it passes on exit 4 with a message to the user: blocking there would block every turn end.
@@ -559,7 +559,7 @@ What devenv does not do:
 - It picks no model and no effort for the cross critic, and it never calls the outside review tool itself; the project names that command.
 - It does not run on Windows.
 - It does not measure how much context the enforcement saves; developer mode counts how often enforcement acted.
-- It owns no order format. What an order is, and what it must hold, is decided by the command a layer puts in `## dispatch-check`; a call without the `Order file:` line runs no check.
+- The gate owns no order format. What an order is, and what it must hold, is decided by the command a layer puts in `## dispatch-check` (the engine's own format is judged by `dispatch order`, one such command); a call without the `Order file:` line runs no check.
 - It does not read what a verdict or an answer means. A verdict counts by its `H n · M n · L n` line, and a yes for one more review round is only the fixed label `Run round <N> once`.
 - It does not carry an earlier session's waiting rows into a new session. The new table shows `other sessions: N open rows`; add the rows again with `lanes add` to carry them.
 

@@ -433,6 +433,8 @@ The hooks act only in a project or session where lean mode is on; the context st
 | A call of a type whose definition sets `devenv-requires-line: <label>`, without exactly one prompt line `<label>: <number>` (the bundle sets it on its upgrade tier, with the label `Upgrade basis`) | The label and what the prompt holds |
 | A review call (a prompt line `Verdict file: <path>`) while the verdict at that path is not recorded under that key, while a reserved round of that key wrote its verdict and is not recorded, past the `## review-rounds` cap without an exemption for that round (the one confirmation round after a round that reached the cap with H above 0 is not past it), or while the previous call of that key is still running | The key, the round, and the command to run (see "Review Rounds") |
 | A call with a prompt line `Order file: <absolute path>` when a `## dispatch-check` command exits other than 0 or cannot run | The command, its layer, the exit code and the first 3 output lines (see "Order Check") |
+| A call from a subagent (the input carries `agent_id`) whose prompt has an `Order file:` line, or of a type that asks for that line, while a `## dispatch-check` command is set | That only the main session dispatches an order |
+| A call of a type whose definition sets `devenv-requires-order-line: Order file`, without exactly one prompt line `Order file: <absolute path>`, while a `## dispatch-check` command is set for the call's folder (the bundle sets it on its two upper implementation tiers) | The key and what the prompt holds |
 | Where the gate is on, a call it cannot judge | `the Agent gate cannot judge this call:` and what broke |
 
 - Type names are compared as Claude Code compares them: surrounding space dropped and case ignored (`Worker-A` is the `worker-a` definition), the plugin prefix and the exempt types included. `agent-def` compares the same way.
@@ -440,7 +442,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 - Calls made inside a subagent are checked too: the hook input then carries `agent_id`, and Claude Code lets a subagent start subagents up to its depth limit.
 - Fail-closed: where the gate is on, a call it cannot judge is refused, and the reason names what broke: an unreadable or malformed state file, an unreadable manifest (the bundle's, or a plugin's `plugin.json` that is there), definition, install record, rules file, round ledger or verdict, a link in the round ledger's path, bad input, unknown arguments, or an error in the hook. A call goes ahead unjudged only where the gate is off, or where the state file does not exist. The doctor line `replay-agent` checks the gate. To keep working in one repository while a cause is fixed, list it under `## project-off`.
 - A state file whose `consent` is not true or false, or whose `groups` is not a list of names, is such a refusal, not a silent off. The evidence guard refuses tool calls that change the state file or the agent definitions the baseline placed (see "Evidence Guard").
-- Another definition with the name of one the baseline placed (in a project `.claude/agents/` folder, or a second file under `~/.claude/agents/`) that drops or changes the pins does not loosen the gate: the call is judged on the placed definition's pins and its `devenv-requires-line`, with one warning line naming the hiding file when the pins differ. The placed file itself, changed by hand, is the reference.
+- Another definition with the name of one the baseline placed (in a project `.claude/agents/` folder, or a second file under `~/.claude/agents/`) that drops or changes the pins does not loosen the gate: the call is judged on the placed definition's pins and its `devenv-requires-line` and `devenv-requires-order-line`, with one warning line naming the hiding file when the pins differ. The placed file itself, changed by hand, is the reference.
 - Off for one repository with `## project-off` in the user layer (see "project-off"). The first call there that the gate skips in a session shows one notice that the gate is off in that repository; a marker under `~/.claude/state/agent-gate-off/` remembers it per session. Without a session id, or when the marker cannot be written, the notice shows on every call.
 - Not checked: managed settings and the `--agents` flag (their definitions are not read), and whether the model a call names is the one that ran.
 
@@ -471,10 +473,73 @@ A call whose prompt has one line `Verdict file: <path>` (the field the review ag
 
 - On a call whose prompt has one line `Order file: <absolute path>` (a `- ` marker and backticks allowed), the gate runs each command split like a shell line (no shell runs it), with the order path as its last argument, in the project toplevel, without stdin. All of them must end within 300 seconds of the hook's start. The hook is registered with a 360-second `timeout`, because Claude Code lets a call through when a PreToolUse hook itself times out; the gate refuses before that.
 - Any exit other than 0 refuses the call, and so do a command that cannot start or does not finish in time, two `Order file:` lines, and a path that is not absolute or not a file. The reason quotes the first 3 output lines.
-- A prompt without the line runs no check: the engine owns no order format, so the project's check decides what an order is, and the order line is what asks for it.
+- A prompt without the line runs no check: the gate cannot tell an order from any other prompt. The configured check decides what an order is (the engine's own order format is judged by `dispatch order`, below, one command this section can hold), and the order line, or a definition that asks for it, is what makes it run.
 - Limit: a command in the project layer file changes with that file, which the model can edit like any file in the repository; a check written there can be replaced by one that passes everything, or removed. A command in the user layer cannot be dropped by the project layer, because both layers' commands run, and the user layer's `## dispatch-check` is guarded like `## project-off`: a Write or Edit that changes it, and a Bash command that names the user layer file with `dispatch-check` or `command`, are refused. A check that must hold belongs in the user layer.
 - Limit: a call without the `Order file:` line runs no check, whatever its prompt holds.
-- The doctor line `dispatch-check` shows the commands of both layers on one line, and warns for one that cannot be split into a program and its arguments.
+- The doctor line `dispatch-check` shows the commands of both layers on one line, and warns for one that cannot be split into a program and its arguments, or that holds a `~` argument (no shell expands it).
+- A call from a subagent whose prompt has the `Order file:` line, or of a type that asks for the line, is refused before any command runs, while a command is set: only the main session dispatches an order.
+- A definition can ask for the line with a key of its own, `devenv-requires-order-line: Order file` (the only value it takes): one line with an absolute path, only where a `## dispatch-check` command is set for the call's folder; elsewhere it asks for nothing. `devenv-requires-line` keeps its one label. A gate older than the key ignores it, so a session still running an older engine is not refused for it. The bundle sets it on its two upper implementation tiers.
+
+The engine's own check is `dispatch order` (`dispatch_check.py order`). To make the gate run it on the orders of one repository, put these lines in that repository's project layer `.claude/devenv.local.md`. No shell runs the command, so write absolute paths: `<python>` is the interpreter named at install, `<home>` the home folder.
+
+```
+## dispatch-check
+command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
+```
+
+- In the user layer the command reaches every repository: every call of the two upper implementation tiers in any repository then needs an order in this format, in that repository's records area. Put it there only when every repository uses the format.
+
+- It reads one order `<records_root>/<area>/<name>-order.md` of the main worktree (records_root as `paths` resolves it) and prints one `order: <reason>` line per failed check. Exit 6 means at least one check failed; a pass prints `order: PASS <name>`.
+- The order belongs to the repository the check runs from (the gate runs it in the calling repository's toplevel). An order of another repository, or a run outside git, fails; with `--dry-run` it is one `order: note:` line.
+- Without `--dry-run`, an order that passes is sealed once: `<improve_root>/state/dispatch-seal/<name>.json` keeps the fingerprint of every file of the area folder (`__pycache__` and paths with a part that starts with a dot left out), the HEAD of each tree of the write list, the local branches and the worktrees. A second call exits 6 while the seal is there. `--reseal <reason>`, run by the main session from Bash, appends an entry that the gate's next call takes once, for example after the user refused the permission prompt of a dispatch. `--dry-run` gives the same verdict, writes nothing and passes with a seal there; with `--reseal` it is a usage error (exit 2).
+- `dispatch audit <area folder>` lists the orders closed without a registry row (exit 6) and the sealed orders not closed yet (shown only).
+- The line heads of the order format are Korean words held in `dispatch_check.py` (`KO_LABELS`, `KO_WORDS`); lines inside a code fence are not read.
+
+| Check | Refused when |
+|---|---|
+| Required lines | The title, header, goal, grade reason, ambiguity, role and write list lines do not appear once each, the closure section has no `- C<n>` row, the goal line has no clause mark, or the name ends with `-judge`, `-goal` or `-main` or starts with `main-` |
+| Area folder | `<records_root>/<area>/` is not a folder, or does not hold the order directly |
+| Header and role | The header is not area, grade (① to ④) and stage, or the role line is not `<id> · <model> · <effort>` |
+| Closure rows | A row is not `- C<n> · <kind>: <body> → <expectation>`, a number repeats, or an expectation is outside its kind's grammar |
+| Run rows | Text outside the backticks, a shell connector token, a program outside `test`, `grep`, `python`, `git` read subcommands and `uv run`, a missing tree name, `discover -t`, or a `tests.<module>` that imports a sibling module |
+| Verdict rows | Grade ① with a judgement row; an implementation with fewer verdict paths than its grade needs; a path other than `<name>-verdict.md` (and `<name>-judge-verdict.md` at grade ④); a `main-*.md` note |
+| Prior review | An implementation at grade ③ or ④ whose goal verdict, read at its latest `.r<N>` file, does not say H 0 on line 2 (an inheriting order takes its parent's, named by its name alone). The verdict sits in the area folder and is named `<order>-goal-verdict.md` or `<order>-goal-verdict.r<N>.md`. H above 0 passes only when the round cap closed it: the area holds `main-<order>.md`, and the round ledger holds that file under its key with as many rounds as the cap |
+| Write list | An item outside the grammar, or no return file `<name>-return.md` |
+| Improve layer | An order under improve_root while git does not ignore the project layer file and the order |
+| Registry | An order of the area closed without a registry row |
+
+- Limit: the run row check stops shell connectors only. What an allowed program does when it runs, `python` included, is not judged.
+- Limit: the run row check reads tokens only. A `uv run` option that takes a value but is not in its list (`--config-file`) is read as a flag, so the next word is taken for the program; git configuration (`diff.external`, `core.fsmonitor`) can make an allowed read subcommand start a program; a quoted value is judged as plain tokens, so `grep -n "<"` is refused as a connector, and a tree name in any argument counts as naming the tree.
+- An `Order file:` line runs the check, and so meets the seal, on any call: write it on the executor's dispatch call only. A review or rerun lane given the same line is refused (exit 6).
+- A subagent's Bash call of `dispatch order` or `dispatch close` is refused by `hook_read.py`; `dispatch order --dry-run` without `--reseal` and `dispatch audit` pass (see "Evidence Guard").
+
+#### Closing an Order
+`dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>]` is the closing check. The main session runs it after it has read the return and before it writes the registry row. It prints one line per failed check, one line per closure row (`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`) and then `close: PASS`, or `close: FAIL <n>` with exit 6. A pass writes the closed marker `<improve_root>/state/dispatch-seal/<name>.closed` and prints the registry command to run next (`close: next:`).
+
+- A row that runs a whole test suite can take longer than one tool call may; run `close` in the background with a log.
+- `--order-amended` lets the order change only by text appended after its after-dispatch section heading (`KO_LABELS["after"]`); the write list widening lines there (`KO_LABELS["widen"]`) join the write list. They are read as the write list is: an item joins the tree its tree head names, and a line without a tree head widens the engine repository only.
+- `__pycache__` and paths with a part that starts with a dot (a tool's state folder, dot files) are left out of the area folder.
+- `--sorted <key>,...` with `--reason <text>` confirms write list failures the main session has sorted, such as another lane's commit or its own merge. A key is a branch name, a worktree path, `<tree>:<path>`, or a tree for all its paths. Each such line shows as `close: CONFIRMED (--sorted):`, and the closed marker keeps the keys and the reason. A tree that cannot be checked is never confirmed.
+- A reseal does not hide what changed before it: what differs between the first and the last seal entry (tree HEADs, branches, area files) is listed as `close: main to sort: resealed:`.
+
+| Check | Fails when |
+|---|---|
+| Order checks | O1 to O11 fail again, or a test module a run row names is missing from its tree |
+| Seal | The order has no seal, the seal belongs to an order of the same name in another area, or the seal's last entry is not older than the return |
+| Area folder | Since the seal: a file named after this order (a link counts) changed, appeared or went and is neither a write list item (an absolute path item of any fragment included) nor a verdict of this order; the order changed without `--order-amended`; a verdict of this order that was there at the seal changed or went; a registry pair file lost a sealed line or reordered one, or appeared after the seal; a path is named after no order that had a seal or was in the area at the seal, while no other order of the area was open. Files named after another order (the longest name wins) and main notes (`main-*.md`, `*-decision.md`) are listed as `close: main to sort:`, not failed, and so are lines added to a registry pair file (`(+n lines)`) |
+| Write list | A tree of the write list cannot be checked: it is gone or not a tree, git fails there, or its HEAD no longer holds the sealed commit (a tree made after the seal starts from the commit its first-parent line left the sealed branches at; without one it cannot be checked). A path the tree changed after the seal lies outside that tree's items: a path of a commit no sealed commit reaches, or a `git status` path whose content is not what it was at the seal. Fragments of one tree are one list, and in the engine repository the area folder is left to the area check. Another worktree of the seal changed a `git status` path or went. A branch item's first-parent commits and merges differ from its action; another branch moved, appeared or went; a new worktree is not a worktree item. A path, branch or worktree that the sealed write list of an order open alongside names (sealed, not closed before this seal) is a `close: other open order <name>:` line instead |
+| Run rows | A run, grep0 or files0 row does not meet its expectation when run again: no shell, in the toplevel, at most `--timeout` seconds each (900 by default). No row runs without a seal or after the order changed |
+| Return | The return file is missing, or lacks a line that starts with each of the two closing labels (`KO_LABELS` `decisions` and `better`) or with `C<n>` for each run, grep0 and files0 row |
+| Verdict rows | The latest file of the row's lane (the largest `.r<N>`) has no round ledger row with its sha256 under its key; the ledger's last round of that key is another file, as after a later round was removed or changed; or that last round's H is not 0. The verdicts used are listed on one `close: verdicts used:` line |
+| Registry and judgement rows | The number of registry lines that start with the row head differs from the expected count; a judgement row is not named in `--judged`. A registry row also names how many of those lines were added after the seal |
+
+- Limit: a judgement row passes on the main session's `--judged` mark alone; the check does not read what was judged.
+- Limit: tracked changes another job makes while the order is open fail as if the order made them, unless an order open alongside names them. A merge in the main worktree and a lane without an open order are such jobs. The line names the path, branch or worktree; the main session sorts it and confirms it with `--sorted`, which the check trusts as it trusts `--judged`.
+- Limit: what a merge commit itself adds (a conflict resolution) is not counted as a path; the merges of a branch item are.
+- Limit: a tree fragment that holds only a branch item lists no path, so the paths of its commits fail. Name the paths in that fragment too.
+- Limit: an order open alongside is read from the write list its seal holds. Widening lines added to that order after its dispatch do not count.
+- Limit: the verdict rows see only the rounds the ledger holds. A verdict file removed before the main session records it leaves no trace.
+- Limit: the refusal of a subagent's `dispatch order` or `close` judges the command text, as the evidence guard does. The script with interpreter options, run as the program, through `devenv-py`, `runpy`, `-m dispatch_check` or an import, from standard input, and a variable in the entry's command place are refused. Not refused: a copy of the script under another name or a link to it, and a command built at run time.
 
 ### Evidence Guard
 The review round exemption check and the handoff checks rely on what the session transcript says the user wrote. `hook_read.py` therefore refuses a change to that evidence, whether lean mode is on or off, in the main session and in subagents.
@@ -485,6 +550,7 @@ The review round exemption check and the handoff checks rely on what the session
 | The review exemption file `<improve_root>/state/review-exemptions.tsv` | A Write or Edit of it (improve_root from `## paths`, for the repository that holds the path). A Bash command that writes to a path named `review-exemptions.tsv` in the ways above, or copies or moves a file of that name into `<improve_root>/state/` | `exempt-record` through the entry script or the plugin script: its command line names the subcommand, not the file. Reading |
 | The plugin install record `~/.claude/plugins/installed_plugins.json` and the installed plugin code under `~/.claude/plugins/cache/` | A Write or Edit of them, and a Bash command that writes there or removes or moves a folder above them | `claude plugin install`, `update` and `uninstall` (their command lines name no such path). Reading |
 | The review round ledger `<improve_root>/state/review-rounds.tsv`, its running rounds `review-running.tsv` and its kept copies under `<improve_root>/state/review-archive/` | A Write or Edit of them (improve_root as for the exemption file). A Bash command that writes to a path named `review-rounds.tsv` or `review-running.tsv` or with a `review-archive` folder in it in the ways above, or copies or moves a file of that name into `<improve_root>/state/` | `review record` and `review status` through the entry script or the plugin script. Reading |
+| The order seals and closed markers under `<improve_root>/state/dispatch-seal/` | A Write or Edit of them (improve_root as for the exemption file). A Bash command that writes to a path with a `dispatch-seal` folder in it in the ways above (a glob in the part after `state/` counts), removes or moves the folders above as for the exemption file, or changes into the seal folder, a `state` folder or an improve root with `cd` or `pushd` and then writes | `dispatch order`, `close` and `audit` through the entry script or the plugin script. Reading |
 | The lane ledger folder `~/.claude/state/lanes/`: the ledger, the SubagentStart markers and the stop counts | A Write or Edit of anything in it, and a Bash command that writes there or removes or moves the folder or a folder above it | The `lanes` command through the entry script: its command line names no file there. Reading |
 | The fixed entry script `~/.claude/scripts/devenv_engine.py`, and the hooks' own state: `~/.claude/state/context-guard/`, `~/.claude/state/agent-gate-off/` and `<plugin data>/handback/` | A Write or Edit of them, and a Bash command that writes there or removes or moves them or a folder above them | The hooks writing their own files, `/devenv:setup` placing the entry script, and running the entry script. Reading |
 | What the Agent gate reads: `~/.claude/state/devenv-baseline.json`, and, while the gate is on, the agent definitions the baseline placed under `~/.claude/agents/` | A Write or Edit of them, and a Bash command that writes to them or removes or moves a folder above them | `/devenv:setup` and the baseline scripts (their command lines name no such file). Reading. Your own other agent definitions |
@@ -498,7 +564,8 @@ The review round exemption check and the handoff checks rely on what the session
 - Also refused although nothing guarded is written: a git command with `-C` and a writing word anywhere after it (`git -C … log --grep reset`), `find -exec cp` copying out of a guarded folder, `tar -C` on a guarded folder for a backup, `xattr -l`, a name that only contains a guarded name (`review-rounds.tsv.bak`), a relative path that starts with `home/.claude`, `ruby -I` (read as `-i`), a heredoc body or a quoted string with a guarded write in its text that a program other than a reader takes (a `git commit -F -` message included), and a subagent's search for a ledger command (`rg 'devenv_engine.py lanes add' README.md`: the subagent ledger guards read quoted text as written). The settings guard and the lean-off guard look at words anywhere in the command, so a command where their words only appear together is refused too.
 - A cleanup you asked for is refused too, for example `rm -rf ~/.claude/projects/<slug>`. Run such a command yourself in a terminal.
 - A subagent may read the lane ledger (`lanes table`, `lanes check`) but not change it: a Bash call that carries `agent_id` and runs `lanes add`, `defer`, `done`, `drop` or `baseline` (through the entry script or `lane_ledger.py`) is refused. `agent_id` is the only sign of a subagent call; the session id variable is the parent's. After `devenv_engine.py lanes` (its own flags such as `--gate` skipped) only a literal `table` or `check` passes, so a variable, a command substitution or an xargs placeholder there is refused, and `lane_ledger.py` run by an interpreter (`runpy` included) is refused unless `table` or `check` follows it. Not caught: a whole command held in a variable or written into a script file.
-- A subagent may run `review status` but not `review record`: only the main session records a round. A Bash call that carries `agent_id` and runs `review` with anything but a literal `status` after it, or `review_rounds.py record`, is refused the same way.
+- A subagent may run `review status` but not `review record`: only the main session records a round. A Bash call that carries `agent_id` and runs `review` with anything but a literal `status` after it, or `review_rounds.py record`, is refused the same way. The script with interpreter options before it, run as `-m review_rounds` or as the program itself, counts the same; a file whose name starts with `test_` is not the script.
+- A subagent may run `dispatch order --dry-run` and `dispatch audit` but not `dispatch order` or `dispatch close`: only the main session seals and closes an order. A Bash call that carries `agent_id` and runs `dispatch` with anything but a literal `audit` after it, or `dispatch_check.py order` or `close`, is refused the same way. The one exception is a single plain command (no connector, line break, comment, `$`, backtick or `<`) whose arguments the script reads as `order --dry-run <order file>`: an option that takes a value takes the next word, so `--home --dry-run` is a home, and only `--home` may be given. `python -m dispatch_check`, `runpy.run_module`, an import of the module and a run from standard input are refused even then.
 - When the guard cannot judge a call (a defect in its own code), it refuses the call if the command or path names a guarded place (the user's `~/.claude` as `~/.claude`, `$HOME/.claude` or its absolute path, quoted or not, `review-exemptions`, `review-rounds.tsv`, `review-archive`, `devenv-baseline`), with the reason "could not be judged". The judgement is tested against thousands of random broken commands, so such a failure is a defect to report, not an expected path. Any other call, writes to a project's own `.claude/` folder included, goes on with one stderr line, so a defect never stops unrelated work.
 
 ### What the Hooks Do Not Stop
@@ -509,6 +576,7 @@ The review round exemption check and the handoff checks rely on what the session
 - What the evidence guard lets through is found after the fact. At a stop of the main session, the Stop hook compares the evidence files with the seal written at session start or at the last compare (`scripts/evidence_seal.py`). A stop at or over the context block level, a user abort and a context-limit end skip the compare, so a session that ends that way is never compared. The ledgers of a repository the session left stay watched. A change blocks that stop once and is listed:
   - a transcript of this session's project folder (subagent transcripts included), a lane ledger file, or `review-rounds.tsv` or `review-exemptions.tsv`: removed, replaced, truncated, rewritten in its first or last 4 KiB, or made unreadable
   - a subagent `.meta.json`: removed
+  - an order seal `<improve_root>/state/dispatch-seal/<name>.json`: removed, its header or an entry changed or dropped, or a used reseal entry made unused; a closed marker there: removed
   - the baseline state, an agent definition the baseline placed, the plugin install record, the entry script, a kept verdict copy (`review-archive/`), or a file of the installed devenv plugin: changed, removed or made unreadable
   - a guarded section of `~/.claude/devenv.local.md`: changed
   - this session's project folder: moved, replaced by a link, or removed
@@ -973,13 +1041,13 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check") and `publish-check` (`publish_check.py`, see "Before a Public Push"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records` and `lanes`, 7 from the exemption commands and `lanes watch`) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records`, `lanes`, `dispatch` and `publish-check`, 7 from the exemption commands and `lanes watch`) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, no engine script at the entry's `installPath`, or a path that cannot be checked (an OS error such as a name too long or a folder it may not read). One stderr line says which, and it starts with `devenv_engine: engine not found:` for an OS error too |
 
@@ -999,10 +1067,56 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `records` | 0 | Block: merge not `union` after `--append-gitattributes` (1), usage or a bad cell (2), configuration or a link out of the project (3), missing file (5), refused (6) |
 | `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6), `watch` timed out (7) |
 | `review` | 0 | Block: usage or a verdict without its count line (2), configuration (3), ledger file (5) |
+| `dispatch` | 0 | Block: usage (2), configuration or an order that cannot be read (3), a failed check (6) |
+| `publish-check` | 0 | Block: usage (2), a base or forbidden list that cannot be read (3), a finding (6) |
 | Any, engine not found | - | Exit 4: block |
 
 - A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.
 - `--gate` keeps no state and adds nothing else. A hook that needs another pass code (for `agent-def`, 1) calls without it and folds the codes itself.
+
+### Before a Public Push
+`publish-check` reads what a push would publish: the commits not on the remote yet, every tag, and the index. The main session runs it before it asks the user to confirm a push, and reports its lines as they are. No hook runs it.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py publish-check --base origin/<branch> --email <address>
+```
+
+- `--base` is the remote's ref. The range is `git rev-list <base>..HEAD`, in the repository of the current folder. A base outside `refs/remotes/` gets the note `publish: note base <ref> is not a remote ref`.
+- `--email` is the address public commits and tags carry.
+- `--forbidden <py file>` names the list file, a path from the toplevel. The default is `tests/test_docs.py`.
+- `--no-engine-repo` turns off the engine repository check of P2.
+
+| Check | Finding line |
+|---|---|
+| P0 Base | `publish: base <ref> does not resolve` (exit 3): there is no check without a range |
+| P1 Forbidden words | `publish: <commit> message:<n>`, `<commit> <file>:<n>`, `<commit> path:<n>`, `<commit> author-name:<n>` or `committer-name:<n>`; `publish: tag <name> name:<n>`, `tagger-name:<n>` or `message:<n>` |
+| P2 Improve layer paths | `publish: <commit or index> tracks <path>` for `.improve/` or `.claude/devenv.local.md`, and `.claude/reports/` in the engine repository |
+| P3 Address | `publish: <commit> author <part>…` or `committer`, `publish: tag <name> tagger <part>…`, when an address differs from `--email` |
+
+- P1 reads these per commit. A line added and removed again inside the range is still found.
+  - The message lines
+  - The author and committer names
+  - The lines the commit adds. Of a merge, only lines added against every parent count
+  - The path names it adds or renames
+- P1 also reads every tag name, and the tagger name and message of every annotated tag. Tags outside the range count too, because a push of tags sends them all.
+- The list is `FORBIDDEN` of the list file at the base and at HEAD together, so a range cannot shorten it. No label at all exits 3.
+- Exemptions (`forbidden_exempt`) come from the base. Only when the base has no such function are HEAD's asked. Every exempted finding is counted: `publish: note exempt <n> <count> by base` or `by HEAD`.
+- Output names no forbidden text:
+  - A label is named by its place in the merged list (`F01`, base labels first), never by its text
+  - A path or tag name shows `***` where a forbidden word matched
+  - An address shows at most its first 3 characters, and never more than a third of it
+  - An error line names no absolute path
+- Do not copy output lines into a commit message, a pull request or a public document. They are for the session only.
+- The engine repository is detected: `.claude-plugin/plugin.json` named `devenv` and a `baseline/manifest`. A bare repository has no index, so the index check is skipped with a note line.
+- Exit 0 prints `publish: PASS <n> commits <base>..HEAD (base <id>, HEAD <id>), list <file> at base and HEAD, <count> labels`. A list missing at one side gets a note line. Exit 6 means at least one finding. Exit 3 means the range or a list cannot be read.
+- Findings in the history are removed by the release rewrite, which squashes the range into one commit. Run the check again after the rewrite.
+- Order: commits, trees, diffs, tags and the index are read first. Then the list files run, each side in a separate interpreter. A list file still runs as a program, as the range's tests do: it cannot change what was read, and a change to HEAD, the base or the tags while it ran exits 3.
+- Git runs without replace refs and grafts, so the objects read are the ones a push sends. A file git classifies as binary is read as text.
+- Limit: P2 checks the folders at the toplevel only. P3 compares addresses only; names are read for forbidden words.
+- Limit: content is read as UTF-8, so a CP949 or UTF-16 file does not match labels written in Korean. The `mergetag` header of a merge commit is not read.
+- Limit: a list pattern does not match full-width letters, decomposed (NFD) letters or URL-encoded text unless it is written for them.
+- Limit: a tag is read as a tag object only. A commit a tag points to outside the range is not read.
+- Limit: each list file runs as a copy in a temporary folder. A list that imports a module from its own folder, or reads a file next to `__file__`, does not load and exits 3.
 
 ### Agent Definition Lookup
 A spawn gate needs to know whether a subagent type has a definition and which model and effort it pins. It asks the engine once per process instead of reading the install record itself:

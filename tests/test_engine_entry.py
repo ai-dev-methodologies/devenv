@@ -116,6 +116,34 @@ class DelegationTests(EntryCase):
             self.assertEqual(code, self.run_entry("records", "check", ".", "engine", "--exit", str(code)).returncode)
         self.assertEqual(2, self.run_entry("--gate", "records", "check", ".", "engine", "--exit", "5").returncode)
 
+    def test_dispatch_runs_the_order_check(self):
+        with (self.engine / "scripts" / "dispatch_check.py").open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(STUB)
+        proc = self.run_entry("dispatch", "order", "--dry-run", "/some repo/.improve/engine/a b-order.md")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(("dispatch_check.py", ["order", "--dry-run", "/some repo/.improve/engine/a b-order.md"]),
+                         (out["script"], out["args"]))
+        for code in (2, 3, 6):
+            self.assertEqual(code, self.run_entry("dispatch", "audit", ".", "--exit", str(code)).returncode)
+        proc = self.run_entry("--gate", "dispatch", "order", "x-order.md", "--exit", "6")
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("devenv_engine: --gate: dispatch exited 6; refused", proc.stderr)
+
+    def test_publish_check_runs_the_push_check(self):
+        with (self.engine / "scripts" / "publish_check.py").open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(STUB)
+        proc = self.run_entry("publish-check", "--base", "origin/main", "--email", "a b", "--no-engine-repo")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(("publish_check.py", ["--base", "origin/main", "--email", "a b", "--no-engine-repo"]),
+                         (out["script"], out["args"]))
+        for code in (2, 3, 6):
+            self.assertEqual(code, self.run_entry("publish-check", "--exit", str(code)).returncode)
+        proc = self.run_entry("--gate", "publish-check", "--exit", "6")
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("devenv_engine: --gate: publish-check exited 6; refused", proc.stderr)
+
     def test_exit_code_and_streams_pass_through(self):
         for code in (0, 1, 2, 3):
             with self.subTest(code=code):

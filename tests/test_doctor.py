@@ -351,6 +351,15 @@ class DispatchCheckLineTests(DoctorCase):
         self.assertEqual("WARN", r.status)
         self.assertIn("cannot run", r.evidence)
 
+    def test_a_command_with_a_tilde_warns(self):
+        """No shell runs the command, so `~` stays a literal folder name and the check cannot start."""
+        self.write(self.claude / "devenv.local.md",
+                   "## dispatch-check\ncommand: /usr/bin/python3 ~/.claude/scripts/devenv_engine.py dispatch order\n")
+        r = self.static()["dispatch-check"]
+        self.assertEqual("WARN", r.status, r.evidence)
+        self.assertIn("~/.claude/scripts/devenv_engine.py", r.evidence)
+        self.assertIn("absolute path", r.evidence)
+
 
 class RulesIgnoredTests(DoctorCase):
     def test_not_git_skips(self):

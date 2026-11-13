@@ -710,8 +710,8 @@ def check_project_off(ctx):
 
 def check_dispatch_check(ctx):
     """The `## dispatch-check` commands the Agent gate runs on a call with an `Order file:` line, both layers on one
-    line; WARN for a command that cannot be split into a program and its arguments, or a layer file that cannot be
-    read."""
+    line; WARN for a command that cannot be split into a program and its arguments, one with a `~` argument (no
+    shell expands it), or a layer file that cannot be read."""
     rl = sibling("rules_layer")
     user, project, _ = rule_files(ctx)
     try:
@@ -724,10 +724,15 @@ def check_dispatch_check(ctx):
     for layer, _path, raw in commands:
         shown.append(f"{layer}: `{raw}`")
         try:
-            if not shlex.split(raw):
+            argv = shlex.split(raw)
+            if not argv:
                 raise ValueError("empty")
         except ValueError as exc:
             problems.append(f"{layer}: `{raw}` cannot run ({exc}); every call with an Order file line is refused")
+            continue
+        if any(a.startswith("~") for a in argv):  # no shell runs it: `~` stays a folder name and the check fails
+            problems.append(f"{layer}: `{raw}` holds `~`, which nothing expands (the gate runs the command without a "
+                            f"shell); write the absolute path, else every call with an Order file line is refused")
     text = "; ".join(shown) + " (run on a call with one `Order file:` line"
     if any(layer == "project" for layer, _, _ in commands):
         text += "; a project layer command is in a file the model can change"
