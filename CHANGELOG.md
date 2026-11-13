@@ -109,6 +109,17 @@ same value that every run writes to the run log as `version`.
   `expected completion: unknown (no measured duration yet)` when no measured duration exists.
 
 ### Added
+- `scripts/records_move.py` (`check`, `apply`) moves the records of a linked worktree under an ignored
+  `records_root` into the main worktree after its branch is merged with `--no-ff`, and leaves them behind otherwise
+  (a fast-forward, squash, cherry-pick, rebase onto the main branch, a branch with no commits of its own in the
+  merge by its reflogs, or a detached HEAD is exit 6; `commit`, `revert`, a `cherry-pick` that is not a
+  fast-forward, and `rebase` or `pull --rebase` picks count as its own commits). It copies new files without
+  overwriting and does not bring back a moved file the main worktree removed, appends missing registry rows, numbers
+  `TD-NEW` lines above `## Resolved`, records each copy in `<improve_root>/state/records-move.tsv`, writes under the
+  `records.py` lock through temporary files, and writes nothing on a conflict (exit 5), including a TD number the
+  main file holds with another text. It skips `.DS_Store` and temporary files, and stops with exit 3 when
+  `records_root` is ignored only in part or not in the worktree's branch. The README section "Moving Records When a
+  Worktree Is Merged" gives the merge steps.
 - Work after a handoff: the baseline `/handoff` input (below) starts a window in which returns, dispatches (Agent, Workflow,
   SendMessage), writes (Write, Edit, git calls that change state), background runners and schedules are counted;
   the handoff procedure's own calls are not. Each must be named by the name value `<name> (<id>)` of a Live item

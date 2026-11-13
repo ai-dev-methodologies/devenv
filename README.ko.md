@@ -1105,6 +1105,34 @@ doctor 줄 두 개가 결과를 검사한다.
 - git이 기록 폴더를 무시하면 `init`은 대신 `gitattributes: not applicable (ignored by git)`을 찍는다.
 - `records_root`에 공백이나 `# ! \ * ? [` 가운데 하나가 있으면 이 줄이 다른 경로와 맞는다. 그때 `init`은 덧붙이지 않고 이유를 찍는다.
 
+### worktree를 합칠 때 기록 옮기기
+git이 `records_root`를 무시하면 연결된 worktree의 기록은 그 worktree에 남는다. `git merge`는 이 기록을 나르지 않는다. 엔진 스크립트 `scripts/records_move.py`가 브랜치를 합친 뒤 기록을 main worktree로 복사한다. 합치지 않은 브랜치의 기록은 worktree에 남고, worktree를 지울 때 함께 사라진다. 진입 명령은 아니다. main worktree에서 엔진의 Python으로 부른다.
+
+```
+<python> <engine>/scripts/records_move.py check <worktree>
+<python> <engine>/scripts/records_move.py apply <worktree>
+```
+
+worktree 브랜치를 통합 브랜치에 합칠 때는 아래 순서를 따른다.
+
+1. 두 worktree에서 `git status`와 `git branch -vv`를 돌린다.
+2. `records_move.py check <worktree>`를 돌린다. exit 0일 때만 다음으로 간다. 5(충돌)나 3(설정)이면 합치지 않고 멈춘다.
+3. `git merge --no-ff --no-edit <branch>`를 돌린다. 충돌이면 `git merge --abort`를 돌리고 멈춘다. 기록은 worktree에 그대로 남는다.
+4. `records_move.py apply <worktree>`를 돌린다. exit 1이면 원인을 고치고 같은 명령을 다시 돌린다. exit 6이면 멈추고 이유 줄을 보고한다.
+5. 전체 시험을 돌린다.
+6. worktree 삭제는 사용자가 확인하는 별도 단계다.
+
+- `check`는 계획을 항목마다 한 줄로 찍고 아무것도 쓰지 않는다. 줄은 `copy`·`skip`·`append <area>/_registry.md <n> rows`·`number <area>/_tech-debt.md TD-NEW -> TD-031`·`add`·`conflict`·`stale`로 시작한다.
+- `apply`는 브랜치가 합쳐졌을 때만 쓴다. 합쳐짐의 조건은 네 가지다. worktree에 커밋하지 않은 파일과 추적 밖 파일이 없어야 한다. main worktree에 진행 중인 합치기가 없어야 한다. main 브랜치의 first-parent 줄에 worktree HEAD를 둘째 부모로 둔 `--no-ff` 합친 커밋이 있어야 한다. 브랜치나 worktree의 reflog가 그 합치기 안의 자기 커밋을 가리켜야 한다. 자기 커밋으로 세는 항목은 `commit`·`revert`·fast-forward가 아닌 `cherry-pick`·`rebase`와 `pull --rebase`의 pick이다. fast-forward·squash·cherry-pick·main 브랜치 위 rebase, 자기 커밋이 없는 브랜치, detached HEAD, 합친 뒤 더 나아간 커밋은 exit 6이다.
+- 복사는 덮어쓰지 않는다. main worktree에 없는 파일은 복사하고, 바이트가 같은 파일은 건너뛴다. 이 브랜치에서 전에 복사했고 main worktree에서만 바뀐 파일도 건너뛴다. 전에 복사한 뒤 main worktree에서 지우거나 archive로 옮긴 파일도 건너뛰고 되살리지 않는다. 그 밖의 차이는 충돌이고, 그때 `apply`는 아무것도 쓰지 않는다.
+- main 등록부에 없는 등록부 행은 끝에 덧붙인다. 열린 `TD-NEW` 줄은 main 파일의 다음 번호를 받아 `## Resolved` 위에 들어간다. main worktree에 없는 영역은 한 쌍과 함께 복사한다. 그 영역의 열린 `TD-NEW` 줄은 그 파일의 가장 큰 TD 번호 다음 번호를 받는다. 번호가 없으면 1부터 받는다. 닫힌 `TD-NEW` 줄은 충돌이다. main 파일에 번호와 상태가 같고 글이 다른 줄이 있는 번호 줄도 충돌이다.
+- `<improve_root>/state` 폴더는 옮기지 않는다. `records_root` 바로 아래의 다른 폴더는 등록부 한 쌍이 있어야 하고, 이름이 영역 이름(`[a-z][a-z0-9_-]`)이어야 한다. 아니면 exit 3이다. `.DS_Store`와 이 도구·`records.py`의 임시 파일은 `skip <path> (not a record)`로 건너뛴다.
+- `records_root`는 main worktree와 worktree 브랜치 양쪽에서 폴더 전체가 무시되어야 한다. main worktree가 일부만 무시하거나(`/.improve/engine/`) 브랜치에 무시 규칙이 없으면 `check`와 `apply`가 exit 3으로 멈춘다.
+- 복사한 파일과 바이트가 같아 건너뛴 파일마다 main worktree의 `<improve_root>/state/records-move.tsv`에 한 줄을 더한다. worktree의 파일은 읽기만 한다.
+- 쓰기는 `records.py`와 같은 잠금을 잡고 임시 파일을 거친다. 쓰기가 실패해도 main 파일은 그대로이고, 같은 `apply`가 남은 것을 마저 쓴다.
+- 종료 코드: 0 완료, 1 읽거나 쓰는 중 OS 오류, 2 사용법이나 연결된 worktree가 아님, 3 설정(전체가 무시되지 않은 `records_root`, 추적된 기록, 빠진 한 쌍, `records_root` 바로 아래 파일, 영역 이름이 아닌 폴더, 링크, 이름 안의 탭·줄바꿈, UTF-8이 아닌 한 쌍, `## Resolved` 없음, 하드 링크 없음), 5 충돌, 6 합쳐지지 않음이나 detached HEAD.
+- 한계: 옮김 단위는 worktree다. 그래서 합친 뒤 버린 작업(reset·다른 브랜치로 전환)의 기록도 다음 `apply`가 옮긴다. 버릴 기록은 사용자 확인을 받아 worktree에서 지운 뒤 돌린다. reflog를 복사했거나(`git branch -c`) 손으로 쓴 브랜치는 통과한다. 90일이 지나 만료되었거나 꺼진 reflog, 자체 `GIT_REFLOG_ACTION`을 쓰는 도구의 커밋, 안쪽 합치기로만 들어온 브랜치는 exit 6이다. 합친 커밋을 revert해도 통과한다. TD 줄은 그 줄만 옮기고 이어지는 줄은 옮기지 않는다. 둘째 합치기에서 `TD-NEW` 줄은 main 파일의 번호 매긴 줄이 그대로일 때만 건너뛴다. 그 줄을 고쳤으면 새 번호를 다시 받는다.
+
 ### 고정 진입 스크립트
 프로젝트 훅에는 `${CLAUDE_PLUGIN_ROOT}`가 없고, 세션이 플러그인을 로드하지 않았을 수도 있다. 그래서 기본 묶음이 고정 경로에 스크립트 하나를 놓고, 프로젝트 훅과 게이트 도구는 그 경로만 부른다.
 
