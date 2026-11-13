@@ -937,6 +937,34 @@ Two branches append to the same two files, so git merges them with `merge=union`
 - When git ignores the records folder, `init` prints `gitattributes: not applicable (ignored by git)` instead.
 - When `records_root` holds whitespace or one of `# ! \ * ? [`, the lines would match other paths. `init` then appends nothing and prints the reason.
 
+### Moving Records When a Worktree Is Merged
+When git ignores `records_root`, a linked worktree's records stay in that worktree, and `git merge` does not carry them. The engine script `scripts/records_move.py` copies them into the main worktree after the branch is merged. When the branch is not merged, the records stay behind and go away with the worktree. It is not an entry command; run it with the engine's Python from the main worktree:
+
+```
+<python> <engine>/scripts/records_move.py check <worktree>
+<python> <engine>/scripts/records_move.py apply <worktree>
+```
+
+Merging a worktree branch into the integration branch takes these steps, in this order:
+
+1. Run `git status` and `git branch -vv` in both worktrees.
+2. Run `records_move.py check <worktree>`. Go on only on exit 0; on 5 (conflict) or 3 (configuration), stop without merging.
+3. Run `git merge --no-ff --no-edit <branch>`. On a conflict, run `git merge --abort` and stop; the records stay in the worktree.
+4. Run `records_move.py apply <worktree>`. On exit 1, fix the cause and run the same command again. On exit 6, stop and report its reason line.
+5. Run the full test suite.
+6. Removing the worktree is a separate step that the user confirms.
+
+- `check` prints the plan, one line per item, and writes nothing: `copy`, `skip`, `append <area>/_registry.md <n> rows`, `number <area>/_tech-debt.md TD-NEW -> TD-031`, `add`, `conflict`, `stale`.
+- `apply` writes only when the branch is merged: the worktree has no uncommitted or untracked files, the main worktree has no merge in progress, a `--no-ff` merge commit on the main branch's first-parent line has the worktree HEAD as its second parent, and the branch or worktree reflog names a commit of its own inside that merge (a `commit`, a `revert`, a `cherry-pick` that is not a fast-forward, or a pick of `rebase` or `pull --rebase`). A fast-forward, squash, cherry-pick or rebase onto the main branch, a branch with no commits of its own, a detached HEAD, and commits after the merge are exit 6.
+- Copying never overwrites. A file the main worktree lacks is copied; the same bytes are skipped. A file copied from this branch before and changed only in the main worktree is skipped. A file copied from this branch before and since removed or archived in the main worktree is skipped too; it is not brought back. Any other difference is a conflict, and `apply` then writes nothing.
+- Registry rows the main registry lacks are appended at its end. An open `TD-NEW` line gets the next number of the main file and goes above `## Resolved`. An area the main worktree lacks is copied with its pair, its open `TD-NEW` lines numbered after the highest TD number in that file (from 1 when it has none). A closed `TD-NEW` line, and a numbered line whose number and state the main file holds with another text, are conflicts.
+- The folder `<improve_root>/state` is never moved. Any other folder right under `records_root` must hold the registry pair and have an area name (`[a-z][a-z0-9_-]`), or it is exit 3. `.DS_Store` and the temporary files of this tool and of `records.py` are skipped as `skip <path> (not a record)`.
+- `records_root` must be ignored as a whole in the main worktree and in the worktree's branch. When the main worktree ignores only part of it (`/.improve/engine/`), or the branch lacks the ignore rule, `check` and `apply` stop with exit 3.
+- Every file copied, or found with the same bytes, adds one line to `<improve_root>/state/records-move.tsv` of the main worktree. The worktree's files are only read.
+- Writes take the same lock as `records.py` and go through a temporary file. A failed write leaves the main file whole, and the same `apply` finishes the rest.
+- Exit codes: 0 done, 1 an OS error while reading or writing, 2 usage or not a linked worktree, 3 configuration (`records_root` not ignored as a whole, a tracked record, a missing pair, a file right under `records_root`, a folder that is not an area name, a link, a tab or line break in a name, a pair that is not UTF-8, no `## Resolved`, no hard links), 5 conflict, 6 not merged or a detached HEAD.
+- Limits: the unit is the worktree, so the records of work dropped after a merge (a reset, or a switch to another branch) move with the next `apply`. Remove such records from the worktree, after the user confirms, before running it. A branch whose reflog was copied (`git branch -c`) or written by hand passes. An expired (90 days) or disabled reflog, commits made by a tool that sets its own `GIT_REFLOG_ACTION`, and a branch that came in only through an inner merge are exit 6. A reverted merge still passes. Only a TD line itself moves, not lines that continue it. A `TD-NEW` line is skipped on a second merge only when the main file holds its numbered line unchanged; an edited line is numbered again.
+
 ### Fixed Entry Script
 A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loaded the plugin. The baseline therefore places one script at a fixed path, and project hooks and gate tools call only that path:
 
