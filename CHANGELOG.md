@@ -7,6 +7,10 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Changed
+- Agent definitions and the lean skill agree on who writes a file. The read-only exploration definition writes no file
+  and returns the whole answer within the line limit; the review and adjudication definitions write the `Verdict file:`
+  with one Bash heredoc and never run `review record` (the hook refuses it from a subagent); when the hook refuses the heredoc, the verdict goes in the return between `--- verdict ---` and `--- end ---` for the main session to write. Lean rule 2 asks for the
+  full text as a file path only from an agent whose definition lists a tool that writes files.
 - Lane check fixes from the second dogfood run. A remaining-work table is found by its header only (the table's
   first line, or the line right above a delimiter row), with the state column and the blocker column in two
   different cells, each named by the whole cell or a piece in `()`, `（）`, `[]` or `/`, with spaces, `*`, `_`,

@@ -1553,6 +1553,31 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertNotIn("names a verdict or report file path", ret)
         self.assertIn("line 2, the verdict line and the path", bodies["judge" + "-max"])
 
+    def test_review_definitions_name_the_one_way_to_write_the_verdict_file(self):
+        bodies = {name: " ".join(body.split()) for name, _, body in self.agent_bodies()}
+        for name in ("reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max"):
+            ret = bodies[name].split("## Return", 1)[1].split("## Worker rules", 1)[0]
+            with self.subTest(agent=name):
+                for needle in ("The verdict file is written with one Bash command, a heredoc into that path "
+                               "(`cat > <path> <<'DEVENV_VERDICT_EOF'`, ended by a line `DEVENV_VERDICT_EOF`).",
+                               "Never run `review record`: the main session records each verdict, and the hook "
+                               "refuses it from a subagent.",
+                               "If the hook refuses the heredoc, put the whole verdict in the return, unchanged, "
+                               "between a line `--- verdict ---` and a line `--- end ---`; the main session writes "
+                               "that text to the verdict file."):
+                    self.assertIn(needle, ret)
+
+    def test_the_read_only_explorer_writes_no_file_and_returns_the_whole_answer(self):
+        body = " ".join(dict((n, b) for n, _, b in self.agent_bodies())["explorer" + "-low"].split())
+        ret = body.split("## Return", 1)[1]
+        for needle in ("You have no tool that writes a file. Write no file, not even a detail file: the return is "
+                       "the whole deliverable, within the line limit.",
+                       "If the order asks you to write a file or to give the path of one to write, return the "
+                       "core and say in one line that no file was written.",
+                       "Reporting the paths you found, with line numbers, is your normal work and is not such a "
+                       "request."):
+            self.assertIn(needle, ret)
+
     def test_every_definition_ends_its_return_with_the_two_closing_lines(self):
         for name, _, body in self.agent_bodies():
             ret = " ".join(body.split()).split("## Return", 1)[1].split("## Worker rules", 1)[0]
