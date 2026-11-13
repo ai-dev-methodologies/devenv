@@ -4,6 +4,7 @@ description: Upgrade-tier implementation specialist (opus). Use only when the or
 model: opus
 effort: high
 devenv-requires-line: Upgrade basis
+devenv-requires-order-line: Order file
 omitClaudeMd: true
 ---
 

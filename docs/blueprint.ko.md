@@ -411,8 +411,8 @@ macOS와 Linux를 지원한다. `bin/devenv-py`가 POSIX 셸 스크립트라 Win
    - type의 고정값과 같은 `model`·`effort`를 적는다.
    - `name`은 둘 다 고정한 type에만 붙인다. 형식은 고정값을 담은 `<task>-<model>-<effort>`다.
    - `fork` 호출에는 프롬프트 줄 `FORK_REASON: conversation-context`를 넣는다.
-   - 정의에 `devenv-requires-line: <label>`이 있는 type에는 프롬프트 줄 `<label>: <번호>`를 1개 넣는다. 기본 묶음은 상향 tier에 `Upgrade basis` 라벨을 둔다.
-3. 어느 층에 `## dispatch-check` 명령이 있으면 프롬프트에 `Order file: <absolute path>` 줄을 1개 넣는다. 게이트는 그 경로를 마지막 인자로 붙여 명령을 모두 실행하고, 0이 아닌 종료 코드면 호출을 거부한다. 발주문을 고친 뒤 다시 부른다.
+   - 정의에 `devenv-requires-line: <label>`이 있는 type에는 프롬프트 줄 `<label>: <번호>`를 1개 넣는다. 기본 묶음은 상향 tier에 `Upgrade basis` 라벨을 둔다. 발주문 줄은 별도 키 `devenv-requires-order-line`이 요구한다(3번).
+3. 어느 층에 `## dispatch-check` 명령이 있으면 프롬프트에 `Order file: <absolute path>` 줄을 1개 넣는다. 그곳에서는 정의에 `devenv-requires-order-line: Order file`이 있는 type(기본 묶음의 위쪽 구현 tier 둘)을 이 줄 없이 부르면 거부하고, 이 줄을 단 서브에이전트의 호출도 거부한다. 게이트는 그 경로를 마지막 인자로 붙여 명령을 모두 실행하고, 0이 아닌 종료 코드면 호출을 거부한다. 발주문을 고친 뒤 다시 부른다.
 4. 검토 호출마다 `Verdict file: <path>` 줄을 1개 넣는다. 판정문이 돌아오면 같은 파일로 다음 검토를 부르기 전에 기록한다. `<python>`은 설치 때 지정한 인터프리터다.
 
    ```sh
@@ -499,7 +499,7 @@ macOS와 Linux를 지원한다. `bin/devenv-py`가 POSIX 셸 스크립트라 Win
 <python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]
 ```
 
-- 명령은 닫힌 목록이다. `paths`·`exempt-record`·`exempt-check`·`agent-def`·`records`·`lanes`·`review`다.
+- 명령은 닫힌 목록이다. `paths`·`exempt-record`·`exempt-check`·`agent-def`·`records`·`lanes`·`review`·`dispatch`다.
 - `--gate`는 종료 코드 0을 그대로 두고 나머지를 모두 2로 바꾼다. PreToolUse 훅은 2를 차단으로 읽는다. 게이트에서 종료 코드 4(엔진 없음)는 언제나 차단이다.
 - 다른 통과 코드가 필요한 훅은 `--gate` 없이 불러 코드를 직접 나눈다. 예: `agent-def`의 종료 코드 1(정의 없음).
 - Stop 훅은 `--gate`를 쓰지 않는다. 종료 코드 4에서는 사용자에게 알리고 통과시킨다. 거기서 막으면 모든 턴 종료가 막힌다.
@@ -577,7 +577,7 @@ devenv가 하지 않는 것:
 - 교차 비판의 model·effort를 고르지 않는다. 외부 검토 도구를 직접 부르지도 않는다. 그 명령은 프로젝트가 정한다.
 - Windows에서 돌지 않는다.
 - 강제가 컨텍스트를 얼마나 아끼는지 재지 않는다. 개발자 모드는 강제가 동작한 횟수를 센다.
-- 발주문 형식을 갖지 않는다. 무엇이 발주문이고 무엇을 담아야 하는지는 층이 `## dispatch-check`에 둔 명령이 정한다. `Order file:` 줄이 없는 호출은 검사하지 않는다.
+- 게이트는 발주문 형식을 갖지 않는다. 무엇이 발주문이고 무엇을 담아야 하는지는 층이 `## dispatch-check`에 둔 명령이 정한다(엔진 자체 형식은 그런 명령 하나인 `dispatch order`가 판정한다). `Order file:` 줄이 없는 호출은 검사하지 않는다.
 - 판정문이나 답의 뜻을 읽지 않는다. 판정문은 `H n · M n · L n` 줄로만 센다. 검토 한 회차를 더 돌리는 「예」는 고정 라벨 `Run round <N> once`뿐이다.
 - 앞 세션의 대기 행을 새 세션으로 넘기지 않는다. 새 표는 `other sessions: N open rows`만 보인다. 넘기려면 `lanes add`로 다시 더한다.
 

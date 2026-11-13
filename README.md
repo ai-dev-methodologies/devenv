@@ -433,6 +433,8 @@ The hooks act only in a project or session where lean mode is on; the context st
 | A call of a type whose definition sets `devenv-requires-line: <label>`, without exactly one prompt line `<label>: <number>` (the bundle sets it on its upgrade tier, with the label `Upgrade basis`) | The label and what the prompt holds |
 | A review call (a prompt line `Verdict file: <path>`) while the verdict at that path is not recorded under that key, while a reserved round of that key wrote its verdict and is not recorded, past the `## review-rounds` cap without an exemption for that round (the one confirmation round after a round that reached the cap with H above 0 is not past it), or while the previous call of that key is still running | The key, the round, and the command to run (see "Review Rounds") |
 | A call with a prompt line `Order file: <absolute path>` when a `## dispatch-check` command exits other than 0 or cannot run | The command, its layer, the exit code and the first 3 output lines (see "Order Check") |
+| A call from a subagent (the input carries `agent_id`) whose prompt has an `Order file:` line, or of a type that asks for that line, while a `## dispatch-check` command is set | That only the main session dispatches an order |
+| A call of a type whose definition sets `devenv-requires-order-line: Order file`, without exactly one prompt line `Order file: <absolute path>`, while a `## dispatch-check` command is set for the call's folder (the bundle sets it on its two upper implementation tiers) | The key and what the prompt holds |
 | Where the gate is on, a call it cannot judge | `the Agent gate cannot judge this call:` and what broke |
 
 - Type names are compared as Claude Code compares them: surrounding space dropped and case ignored (`Worker-A` is the `worker-a` definition), the plugin prefix and the exempt types included. `agent-def` compares the same way.
@@ -440,7 +442,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 - Calls made inside a subagent are checked too: the hook input then carries `agent_id`, and Claude Code lets a subagent start subagents up to its depth limit.
 - Fail-closed: where the gate is on, a call it cannot judge is refused, and the reason names what broke: an unreadable or malformed state file, an unreadable manifest (the bundle's, or a plugin's `plugin.json` that is there), definition, install record, rules file, round ledger or verdict, a link in the round ledger's path, bad input, unknown arguments, or an error in the hook. A call goes ahead unjudged only where the gate is off, or where the state file does not exist. The doctor line `replay-agent` checks the gate. To keep working in one repository while a cause is fixed, list it under `## project-off`.
 - A state file whose `consent` is not true or false, or whose `groups` is not a list of names, is such a refusal, not a silent off. The evidence guard refuses tool calls that change the state file or the agent definitions the baseline placed (see "Evidence Guard").
-- Another definition with the name of one the baseline placed (in a project `.claude/agents/` folder, or a second file under `~/.claude/agents/`) that drops or changes the pins does not loosen the gate: the call is judged on the placed definition's pins and its `devenv-requires-line`, with one warning line naming the hiding file when the pins differ. The placed file itself, changed by hand, is the reference.
+- Another definition with the name of one the baseline placed (in a project `.claude/agents/` folder, or a second file under `~/.claude/agents/`) that drops or changes the pins does not loosen the gate: the call is judged on the placed definition's pins and its `devenv-requires-line` and `devenv-requires-order-line`, with one warning line naming the hiding file when the pins differ. The placed file itself, changed by hand, is the reference.
 - Off for one repository with `## project-off` in the user layer (see "project-off"). The first call there that the gate skips in a session shows one notice that the gate is off in that repository; a marker under `~/.claude/state/agent-gate-off/` remembers it per session. Without a session id, or when the marker cannot be written, the notice shows on every call.
 - Not checked: managed settings and the `--agents` flag (their definitions are not read), and whether the model a call names is the one that ran.
 
@@ -471,10 +473,45 @@ A call whose prompt has one line `Verdict file: <path>` (the field the review ag
 
 - On a call whose prompt has one line `Order file: <absolute path>` (a `- ` marker and backticks allowed), the gate runs each command split like a shell line (no shell runs it), with the order path as its last argument, in the project toplevel, without stdin. All of them must end within 300 seconds of the hook's start. The hook is registered with a 360-second `timeout`, because Claude Code lets a call through when a PreToolUse hook itself times out; the gate refuses before that.
 - Any exit other than 0 refuses the call, and so do a command that cannot start or does not finish in time, two `Order file:` lines, and a path that is not absolute or not a file. The reason quotes the first 3 output lines.
-- A prompt without the line runs no check: the engine owns no order format, so the project's check decides what an order is, and the order line is what asks for it.
+- A prompt without the line runs no check: the gate cannot tell an order from any other prompt. The configured check decides what an order is (the engine's own order format is judged by `dispatch order`, below, one command this section can hold), and the order line, or a definition that asks for it, is what makes it run.
 - Limit: a command in the project layer file changes with that file, which the model can edit like any file in the repository; a check written there can be replaced by one that passes everything, or removed. A command in the user layer cannot be dropped by the project layer, because both layers' commands run, and the user layer's `## dispatch-check` is guarded like `## project-off`: a Write or Edit that changes it, and a Bash command that names the user layer file with `dispatch-check` or `command`, are refused. A check that must hold belongs in the user layer.
 - Limit: a call without the `Order file:` line runs no check, whatever its prompt holds.
-- The doctor line `dispatch-check` shows the commands of both layers on one line, and warns for one that cannot be split into a program and its arguments.
+- The doctor line `dispatch-check` shows the commands of both layers on one line, and warns for one that cannot be split into a program and its arguments, or that holds a `~` argument (no shell expands it).
+- A call from a subagent whose prompt has the `Order file:` line, or of a type that asks for the line, is refused before any command runs, while a command is set: only the main session dispatches an order.
+- A definition can ask for the line with a key of its own, `devenv-requires-order-line: Order file` (the only value it takes): one line with an absolute path, only where a `## dispatch-check` command is set for the call's folder; elsewhere it asks for nothing. `devenv-requires-line` keeps its one label. A gate older than the key ignores it, so a session still running an older engine is not refused for it. The bundle sets it on its two upper implementation tiers.
+
+The engine's own check is `dispatch order` (`dispatch_check.py order`). To make the gate run it on the orders of one repository, put these lines in that repository's project layer `.claude/devenv.local.md`. No shell runs the command, so write absolute paths: `<python>` is the interpreter named at install, `<home>` the home folder.
+
+```
+## dispatch-check
+command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
+```
+
+- In the user layer the command reaches every repository: every call of the two upper implementation tiers in any repository then needs an order in this format, in that repository's records area. Put it there only when every repository uses the format.
+
+- It reads one order `<records_root>/<area>/<name>-order.md` of the main worktree (records_root as `paths` resolves it) and prints one `order: <reason>` line per failed check. Exit 6 means at least one check failed; a pass prints `order: PASS <name>`.
+- The order belongs to the repository the check runs from (the gate runs it in the calling repository's toplevel). An order of another repository, or a run outside git, fails; with `--dry-run` it is one `order: note:` line.
+- `--dry-run` gives the same verdict and writes nothing. This version writes nothing in either case.
+- `dispatch audit <area folder>` lists the orders closed without a registry row (exit 6) and the sealed orders not closed yet (shown only).
+- The line heads of the order format are Korean words held in `dispatch_check.py` (`KO_LABELS`, `KO_WORDS`); lines inside a code fence are not read.
+
+| Check | Refused when |
+|---|---|
+| Required lines | The title, header, goal, grade reason, ambiguity, role and write list lines do not appear once each, the closure section has no `- C<n>` row, the goal line has no clause mark, or the name ends with `-judge`, `-goal` or `-main` or starts with `main-` |
+| Area folder | `<records_root>/<area>/` is not a folder, or does not hold the order directly |
+| Header and role | The header is not area, grade (① to ④) and stage, or the role line is not `<id> · <model> · <effort>` |
+| Closure rows | A row is not `- C<n> · <kind>: <body> → <expectation>`, a number repeats, or an expectation is outside its kind's grammar |
+| Run rows | Text outside the backticks, a shell connector token, a program outside `test`, `grep`, `python`, `git` read subcommands and `uv run`, a missing tree name, `discover -t`, or a `tests.<module>` that imports a sibling module |
+| Verdict rows | Grade ① with a judgement row; an implementation with fewer verdict paths than its grade needs; a path other than `<name>-verdict.md` (and `<name>-judge-verdict.md` at grade ④); a `main-*.md` note |
+| Prior review | An implementation at grade ③ or ④ whose goal verdict, read at its latest `.r<N>` file, does not say H 0 on line 2 (an inheriting order takes its parent's, named by its name alone). The verdict sits in the area folder and is named `<order>-goal-verdict.md` or `<order>-goal-verdict.r<N>.md`. H above 0 passes only when the round cap closed it: the area holds `main-<order>.md`, and the round ledger holds that file under its key with as many rounds as the cap |
+| Write list | An item outside the grammar, or no return file `<name>-return.md` |
+| Improve layer | An order under improve_root while git does not ignore the project layer file and the order |
+| Registry | An order of the area closed without a registry row |
+
+- Limit: the run row check stops shell connectors only. What an allowed program does when it runs, `python` included, is not judged.
+- Limit: the run row check reads tokens only. A `uv run` option that takes a value but is not in its list (`--config-file`) is read as a flag, so the next word is taken for the program; git configuration (`diff.external`, `core.fsmonitor`) can make an allowed read subcommand start a program; a quoted value is judged as plain tokens, so `grep -n "<"` is refused as a connector, and a tree name in any argument counts as naming the tree.
+- Limit: this version seals nothing, so an order that passed is not kept from being reused for further calls.
+- Limit: the subagent refusal reads the hook input. A subagent can still run the check from Bash; this version writes nothing, so that changes no state.
 
 ### Evidence Guard
 The review round exemption check and the handoff checks rely on what the session transcript says the user wrote. `hook_read.py` therefore refuses a change to that evidence, whether lean mode is on or off, in the main session and in subagents.
@@ -934,13 +971,13 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records` and `lanes`, 7 from the exemption commands and `lanes watch`) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records`, `lanes` and `dispatch`, 7 from the exemption commands and `lanes watch`) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, no engine script at the entry's `installPath`, or a path that cannot be checked (an OS error such as a name too long or a folder it may not read). One stderr line says which, and it starts with `devenv_engine: engine not found:` for an OS error too |
 
@@ -960,6 +997,7 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `records` | 0 | Block: merge not `union` after `--append-gitattributes` (1), usage or a bad cell (2), configuration or a link out of the project (3), missing file (5), refused (6) |
 | `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6), `watch` timed out (7) |
 | `review` | 0 | Block: usage or a verdict without its count line (2), configuration (3), ledger file (5) |
+| `dispatch` | 0 | Block: usage (2), configuration or an order that cannot be read (3), a failed check (6) |
 | Any, engine not found | - | Exit 4: block |
 
 - A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.

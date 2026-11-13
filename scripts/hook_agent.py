@@ -29,6 +29,11 @@ Denied:
      file is read, so another definition of that name cannot drop it) without exactly one prompt line
      `<label>: <value>` (a `- ` or `* ` marker allowed) whose value starts with a criterion number (CRITERION: ① to
      ⑳ or a digit). The baseline sets it on the upgrade tier, whose routing rule asks for that line.
+     A definition that sets `devenv-requires-order-line: Order file` (ORDER_KEY, read the same way; `Order file` is
+     the only value it takes) asks for one prompt line `Order file: <absolute path>`, only where `## dispatch-check`
+     holds a command for the call's cwd (rule 5 then checks that file); elsewhere it asks for nothing. It is a key of
+     its own so that a gate older than it ignores it. The baseline sets it on the high and upgrade implementation
+     tiers. From a subagent (the input carries agent_id) such a call is denied with rule 5's subagent reason at once.
   4. Review rounds: a call whose prompt has a `Verdict file: <path>` line (relative to the call's folder) is a round
      of the review key that file names (review_rounds.key_of: `x-verdict.md` and `x-verdict.r2.md` are both `x`).
      Denied: two such lines, a name that is no key, a verdict already at that path whose bytes have no row of that
@@ -53,8 +58,10 @@ Denied:
      start (hooks.json gives this hook a longer `timeout`: Claude Code lets the call through when a PreToolUse hook
      itself times out, so the gate must refuse first); a command that
      cannot start or does not finish in time is a refusal too. The reason quotes the first CHECK_LINES output lines.
-     A prompt without the line runs no check (the engine owns no order format, so it cannot tell an order from any
-     other prompt).
+     A prompt without the line runs no check: the gate cannot tell an order from any other prompt (the engine's own
+     order format is judged by `dispatch order`, one command this section can hold; rule 3b makes the types that
+     ask for the line carry it). Where a command is set, a call from a subagent (the input carries agent_id) whose
+     prompt has the line is denied before any command runs: only the main session dispatches an order.
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
@@ -99,6 +106,7 @@ LINE_KEY = "devenv-requires-line"  # a definition key: the label of one prompt l
 CRITERION = re.compile(r"[\u2460-\u2473]|[0-9]")  # the line's value starts with a criterion number (① or 1)
 NAME_MAX = 64
 ORDER_FIELD = "Order file"  # the prompt line naming the order a `## dispatch-check` command checks
+ORDER_KEY = "devenv-requires-order-line"  # a definition key whose value `Order file` asks for that prompt line
 DISPATCH_SECTION = "dispatch-check"
 CHECK_SECONDS = 300  # from the hook's start, for all the commands of one call; below the hook's `timeout` in hooks.json
 STARTED = time.monotonic()
@@ -440,14 +448,14 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -
     return None
 
 
-def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None) -> str | None:
+def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None, subagent=False) -> str | None:
     """The refusal reason from the order check (`## dispatch-check`) or the review round count, or None. The round
     is judged last, so the round it reserves belongs to a call that goes ahead."""
     session = session if isinstance(session, str) and SESSION_KEY.fullmatch(session) else "-"
-    return order_problem(prompt, claude, cwd) or review_problem(prompt, claude, cwd, notices, session)
+    return order_problem(prompt, claude, cwd, subagent) or review_problem(prompt, claude, cwd, notices, session)
 
 
-def order_problem(prompt, claude: Path, cwd: Path) -> str | None:
+def order_problem(prompt, claude: Path, cwd: Path, subagent=False) -> str | None:
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
@@ -455,6 +463,8 @@ def order_problem(prompt, claude: Path, cwd: Path) -> str | None:
     commands = dispatch_commands(rules, layers)
     if not commands:
         return None
+    if subagent:
+        return subagent_refusal(f"its prompt has an `{ORDER_FIELD}:` line")
     if len(orders) != 1:
         return (f"[devenv] Denied: the prompt has {len(orders)} `{ORDER_FIELD}:` lines; an order check reads one "
                 f"order.")
@@ -467,9 +477,15 @@ def order_problem(prompt, claude: Path, cwd: Path) -> str | None:
     return run_checks(commands, order, top)
 
 
-def required_line(kind: str, found: dict, reference, ad) -> str | None:
-    """The label of the prompt line the definition asks for (`devenv-requires-line: <label>`), or None. A placed
-    tier is read from the placed file, so another definition of that name cannot drop the key."""
+def subagent_refusal(why: str) -> str:
+    return (f"[devenv] Denied: a subagent does not dispatch orders: this call comes from a subagent (its input "
+            f"carries agent_id) and {why} while `## {DISPATCH_SECTION}` holds a command here. Only the main session "
+            f"dispatches an order; say in your return what should be dispatched.")
+
+
+def required_line(kind: str, found: dict, reference, ad, key=LINE_KEY) -> str | None:
+    """The label of the prompt line the definition asks for (`devenv-requires-line: <label>`, or the `key` given), or
+    None. A placed tier is read from the placed file, so another definition of that name cannot drop the key."""
     if reference is not None:
         fields = reference[2]
     elif found.get("found") and found.get("path"):
@@ -479,7 +495,7 @@ def required_line(kind: str, found: dict, reference, ad) -> str | None:
             raise Skip(f"definition of {kind} unreadable: {found['path']} ({type(exc).__name__})")
     else:
         return None
-    label = fields.get(LINE_KEY)
+    label = fields.get(key)
     return label.strip() if isinstance(label, str) and label.strip() else None
 
 
@@ -491,6 +507,25 @@ def line_problem(prompt, kind: str, label: str, where) -> str | None:
     return (f"[devenv] Denied: subagent_type {kind} is called with one prompt line `- {label}: <number>` naming the "
             f"criterion that sends the work to it ({where} sets `{LINE_KEY}: {label}`); this call has {found}. "
             f"Add the line, or use the default type.")
+
+
+def order_line_problem(prompt, kind: str, where, value: str, claude: Path, cwd: Path, subagent: bool) -> str | None:
+    """Rule 3b for `devenv-requires-order-line`: None where `## dispatch-check` holds no command for this cwd."""
+    if value != ORDER_FIELD:
+        raise Skip(f"{where} sets `{ORDER_KEY}: {value}`; the only value it takes is `{ORDER_FIELD}`")
+    rules, _, layers = layer_files(claude, cwd)
+    if not dispatch_commands(rules, layers):
+        return None
+    if subagent:
+        return subagent_refusal(f"subagent_type {kind} asks for an `{ORDER_FIELD}:` line ({where} sets "
+                                f"`{ORDER_KEY}: {ORDER_FIELD}`)")
+    values = field_values(prompt, ORDER_FIELD)
+    if len(values) == 1 and values[0] and Path(values[0]).is_absolute():
+        return None
+    found = "none" if not values else (f"{len(values)} lines" if len(values) > 1 else f"`{values[0]}`")
+    return (f"[devenv] Denied: subagent_type {kind} is called with one prompt line `- {ORDER_FIELD}: <absolute path>` "
+            f"naming its order while `## {DISPATCH_SECTION}` holds a command here ({where} sets `{ORDER_KEY}: "
+            f"{ORDER_FIELD}`); this call has {found}. Add the line; the order check then runs on that file.")
 
 
 def decide(data: dict, claude: Path):
@@ -522,7 +557,8 @@ def decide(data: dict, claude: Path):
     if kind.casefold() == FORK or kind.casefold() in EXEMPT:
         # the exemption covers model and effort (and so the pins and the name); rounds and order checks still hold
         notices = []
-        problem = prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices, data.get("session_id"))
+        problem = prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices, data.get("session_id"),
+                                 bool(data.get("agent_id")))
         out = deny(problem) if problem else None
         return dict(out or {}, systemMessage="\n".join(notices)) if notices else out
     forced = forced_model()
@@ -568,11 +604,19 @@ def decide(data: dict, claude: Path):
     else:
         problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"), forced)
         label = None if problem else required_line(kind, found, reference, ad)
-        if label:
-            problem = line_problem(tool_input.get("prompt"), kind, label,
-                                   reference[0] if reference is not None else found.get("path"))
+        order_label = None if problem else required_line(kind, found, reference, ad, ORDER_KEY)
+        where = reference[0] if reference is not None else found.get("path")
+        subagent = bool(data.get("agent_id"))
+        if order_label and subagent:  # the subagent reason first: adding a line would only be refused next
+            problem = order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude, cwd.resolve(),
+                                         True)
+        if label and not problem:
+            problem = line_problem(tool_input.get("prompt"), kind, label, where)
+        if order_label and not problem:
+            problem = order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude, cwd.resolve(),
+                                         subagent)
         problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices,
-                                            data.get("session_id"))
+                                            data.get("session_id"), bool(data.get("agent_id")))
         out = deny(problem) if problem else None
     shown = [warn] if warn else []
     if shown or notices:

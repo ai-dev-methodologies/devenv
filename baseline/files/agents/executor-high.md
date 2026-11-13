@@ -3,6 +3,7 @@ name: executor-high
 description: High-effort implementation specialist for general feature implementation and debugging. Use for multi-file changes, non-trivial logic, or bugs whose root cause isn't obvious yet.
 model: sonnet
 effort: high
+devenv-requires-order-line: Order file
 omitClaudeMd: true
 ---
 

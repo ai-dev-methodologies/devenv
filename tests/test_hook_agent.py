@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 from unittest import mock
 import subprocess
@@ -36,6 +37,7 @@ GROUP = tier_group()
 FORCE_VARS = ("CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE")
 FORK_PROMPT = "FORK_REASON: conversation-context\nCarry on from here."
 MARK = "devenv-requires-line"  # the definition key that asks the gate for one prompt line
+ORDER_MARK = "devenv-requires-order-line"  # the definition key that asks for the `Order file` line
 
 
 def definition(name, model=None, effort=None):
@@ -981,6 +983,142 @@ class ReviewRoundTests(Case):
         for needle in ("is gone", "Ask the user to delete", "never write a verdict yourself", "record it first"):
             self.assertIn(needle, reason)
         self.assertNotIn("wrote its verdict", reason)
+
+
+
+
+class OrderLineTests(Case):
+    """The order line where `## dispatch-check` holds a command: a definition asks for it with
+    `devenv-requires-order-line: Order file` (a key of its own, so a gate that predates it ignores it), and a
+    subagent's call that carries it, or that a definition asks it for, is refused (only the main session dispatches
+    an order)."""
+
+    def setUp(self):
+        super().setUp()
+        self.checker = self.tmp / "checker.py"
+        self.checker.write_text(CHECKER, encoding="utf-8")
+        self.good = self.tmp / "orders" / "good-order.md"
+        self.good.parent.mkdir()
+        self.good.write_text("fine\n", encoding="utf-8")
+        path = self.agent("worker-a", "opus", "high")
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "effort: high\n", f"effort: high\n{MARK}: Upgrade basis\n{ORDER_MARK}: Order file\n"), encoding="utf-8")
+
+    def configure(self, layer="project"):
+        line = f"## dispatch-check\ncommand: {sys.executable} {self.checker} {self.proj}\n"
+        if layer == "project":
+            (self.proj / ".claude").mkdir(exist_ok=True)
+            (self.proj / ".claude" / "devenv.local.md").write_text(line, encoding="utf-8")
+        else:
+            (self.root / "devenv.local.md").write_text(line, encoding="utf-8")
+
+    def worker(self, prompt, **extra):
+        return self.call("worker-a", model="opus", effort="high", prompt=prompt, **extra)
+
+    def test_rule5_denies_order_file_from_subagent(self):
+        self.configure()
+        prompt = f"Work.\nOrder file: {self.good}\n"
+        reason = self.denied(self.call("general-purpose", model="sonnet", effort="high", prompt=prompt,
+                                       agent_id="a1"))
+        self.assertIn("a subagent does not dispatch orders", reason)
+        self.assertIn("a subagent does not dispatch orders",
+                      self.denied(self.worker(f"- Upgrade basis: 1\n{prompt}", agent_id="a1")))
+        self.assertIsNone(self.passed(self.call("general-purpose", model="sonnet", effort="high", prompt=prompt)))
+        self.assertIsNone(self.passed(self.call("general-purpose", model="sonnet", effort="high", prompt="Work.",
+                                                agent_id="a1")))
+
+    def test_rule5_subagent_refusal_needs_a_dispatch_check_command(self):
+        prompt = f"Work.\nOrder file: {self.good}\n"
+        self.assertIsNone(self.passed(self.call("general-purpose", model="sonnet", effort="high", prompt=prompt,
+                                                agent_id="a1")))
+
+    def test_a_subagent_gets_the_subagent_refusal_first(self):
+        """A subagent calling a type that asks for the order line is told at the first refusal that it does not
+        dispatch orders, not to add a line that would be refused next."""
+        self.configure()
+        for prompt in ("Work.\n", "- Upgrade basis: 1\nWork.\n", f"- Order file: {self.good}\n"):
+            with self.subTest(prompt=prompt):
+                reason = self.denied(self.worker(prompt, agent_id="a1"))
+                self.assertIn("a subagent does not dispatch orders", reason)
+                self.assertNotIn("Add the line", reason)
+
+    def test_order_key_asks_for_the_order_line(self):
+        for layer in ("project", "user"):
+            with self.subTest(layer=layer):
+                self.configure(layer)
+                self.assertIsNone(self.passed(self.worker(f"- Upgrade basis: \u2460\n- Order file: `{self.good}`\n")))
+                reason = self.denied(self.worker(f"- Order file: {self.good}\n"))
+                self.assertIn("Upgrade basis: <number>", reason)
+                reason = self.denied(self.worker("- Upgrade basis: 1\nWork.\n"))
+                self.assertIn("Order file: <absolute path>", reason)
+                self.assertIn("worker-a", reason)
+                self.assertIn(f"{ORDER_MARK}: Order file", reason)
+                (self.proj / ".claude" / "devenv.local.md").unlink(missing_ok=True)
+                (self.root / "devenv.local.md").unlink(missing_ok=True)
+
+    def test_the_old_key_keeps_its_one_label_grammar(self):
+        """`devenv-requires-line` names one label; a `;` in its value is part of that label, never a list."""
+        self.configure()
+        path = self.root / "agents" / "worker-a.md"
+        path.write_text(path.read_text(encoding="utf-8").replace(f"{ORDER_MARK}: Order file\n", "").replace(
+            f"{MARK}: Upgrade basis\n", f"{MARK}: Upgrade basis; Order file\n"), encoding="utf-8")
+        reason = self.denied(self.worker(f"- Upgrade basis: 1\n- Order file: {self.good}\n"))
+        self.assertIn("`- Upgrade basis; Order file: <number>`", reason)
+
+    def test_order_file_label_needs_absolute_path(self):
+        self.configure()
+        for value in ("orders/good-order.md", "\u2460", "", f"{self.good}\n- Order file: {self.good}"):
+            with self.subTest(value=value):
+                reason = self.denied(self.worker(f"- Upgrade basis: 1\n- Order file: {value}\n"))
+                self.assertIn("Order file: <absolute path>", reason)
+                self.assertIn("subagent_type worker-a", reason)
+
+    def test_order_file_not_required_without_dispatch_check(self):
+        self.assertIsNone(self.passed(self.worker("- Upgrade basis: 1\nWork.\n")))
+        self.assertIn("Upgrade basis: <number>", self.denied(self.worker("Work.\n")))
+        (self.proj / ".claude").mkdir()
+        (self.proj / ".claude" / "devenv.local.md").write_text("## dispatch-check\nNo command here.\n",
+                                                              encoding="utf-8")
+        self.assertIsNone(self.passed(self.worker("- Upgrade basis: 1\nWork.\n")))
+
+    @staticmethod
+    def upper_tiers():
+        """(default implementer, upgrade tier, mechanical-edit tier) as the bundle's routing rule names them."""
+        rule = (ROOT / "baseline" / "files" / "rules" / "subagent-model-routing.md").read_text(encoding="utf-8")
+        found = re.search(r"the default implementer is `([^`]+)`.*?Move to `([^`]+)`", rule)
+        mechanical = re.search(r"mechanical edits \u2192 `([^`]+)`", rule)
+        return found.group(1), found.group(2), mechanical.group(1)
+
+    def test_the_bundle_asks_the_two_upper_implementation_tiers_for_the_order_line(self):
+        """The default implementer and the upgrade tier carry the key; the mechanical-edit tier does not (its
+        record and rerun lanes would be refused)."""
+        marked = {}
+        for path in sorted((ROOT / "baseline" / "files" / "agents").glob("*.md")):
+            for line in path.read_text(encoding="utf-8").split("\n---\n", 1)[0].splitlines():
+                if line.startswith(ORDER_MARK + ":"):
+                    marked[path.stem] = line.split(":", 1)[1].strip()
+        default, upgrade, mechanical = self.upper_tiers()
+        self.assertEqual({default: "Order file", upgrade: "Order file"}, marked)
+        self.assertNotIn(mechanical, marked)
+        upgrade_text = (ROOT / "baseline" / "files" / "agents" / f"{upgrade}.md").read_text(encoding="utf-8")
+        self.assertIn(f"\n{MARK}: Upgrade basis\n", upgrade_text)
+
+    def test_a_placed_tier_keeps_the_order_line_when_another_definition_hides_it(self):
+        self.configure()
+        for tier in self.upper_tiers()[:2]:
+            with self.subTest(tier=tier):
+                placed = ROOT / "baseline" / "files" / "agents" / f"{tier}.md"
+                (self.root / "agents" / f"{tier}.md").write_text(placed.read_text(encoding="utf-8"),
+                                                                 encoding="utf-8")
+                fields = dict(ln.split(": ", 1) for ln in
+                              placed.read_text(encoding="utf-8").split("\n---\n")[0].splitlines() if ": " in ln)
+                (self.proj / ".claude" / "agents").mkdir(parents=True, exist_ok=True)
+                (self.proj / ".claude" / "agents" / f"{tier}.md").write_text(
+                    f"---\nname: {tier}\ndescription: copy\nmodel: {fields['model']}\neffort: {fields['effort']}\n"
+                    f"---\n", encoding="utf-8")
+                reason = self.denied(self.call(tier, model=fields["model"], effort=fields["effort"],
+                                               prompt="- Upgrade basis: 1\nWork."))
+                self.assertIn("Order file: <absolute path>", reason)
 
 
 if __name__ == "__main__":
