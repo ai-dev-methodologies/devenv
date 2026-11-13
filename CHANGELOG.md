@@ -361,6 +361,23 @@ same value that every run writes to the run log as `version`.
   the same account keys as `--save`, reset times use the local time zone with its UTC offset, and an
   unexpected response shape or a failed save exits 2 instead of ending in a traceback.
 
+### Fixed
+- A file the hooks read or append to that is not a regular file (a FIFO, device, socket or folder, or a link to
+  one) is no longer opened, so the hook does not hang on it: the rules layer files, the user layer in a Write or
+  Edit, the evidence seal and its `.pruned` markers, `~/.claude/settings.json`, the lean state file, the baseline
+  state file, the context stop hook's state files, the transcript tail the context stop hook and the lane check
+  read, the handoff heads, the lane ledger with its markers and lane meta files, and `events.jsonl`. Each takes
+  its reader's existing error path: a rules file warns `rules file unreadable`, the user layer guard reads no
+  text, a seal of this kind is damaged and blocks the stop with `seal lost` (never the notice of a missing seal),
+  another session's `.pruned` marker of this kind leaves that old seal for the next prune, the lean state is
+  unknown, the Agent gate cannot judge the call, and the event is not recorded while the hook's decision is still
+  printed. A folder in such a place is reported as before (`IsADirectoryError`). The opened file is checked
+  again, so a file swapped for a FIFO after the check is refused too; the lean state file and the review round
+  ledgers still read by path.
+- The evidence guard refuses `mkfifo` and `mknod` on a guarded path, like `touch`.
+- `git check-ignore` (init-project, doctor) gives up after 10 seconds, so a `.gitignore` that is a FIFO reports the
+  ignore state as unknown instead of holding the command.
+
 ## [2026.11.10-5] - 2026-11-10
 
 ### Changed

@@ -38,9 +38,11 @@ CLI (prints one JSON line; exit 0, 2 usage error, 3 state file unknown, 1 write 
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -172,9 +174,84 @@ def clean_since(value):
 
 
 # --- reading -------------------------------------------------------------------------------------------
-def read_json(path: Path):
-    """Parsed content, or None when the file does not exist. Raises StateError for anything else."""
+# A special file is opened without waiting (a FIFO without a writer) and never becomes the controlling terminal.
+SPECIAL_SAFE = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_BINARY", 0)
+
+
+def not_regular(mode, path) -> OSError:
+    """The error for a file that is not a regular file: IsADirectoryError for a folder (as open() would raise), else
+    OSError EINVAL. Never FileNotFoundError, so a reader's "missing" branch is not taken."""
+    if stat.S_ISDIR(mode):
+        return IsADirectoryError(errno.EISDIR, "Is a directory", str(path))
+    return OSError(errno.EINVAL, "not a regular file", str(path))
+
+
+def regular_check(path) -> None:
+    """Raises not_regular when `path` (a link followed) is not a regular file, FileNotFoundError when it is missing.
+    A path check only: a reader that opens the file afterwards keeps a window in which the file can be swapped
+    (regular_open closes it)."""
+    mode = os.stat(path).st_mode
+    if not stat.S_ISREG(mode):
+        raise not_regular(mode, path)
+
+
+def regular_fd(path, flags=os.O_RDONLY, mode=0o666) -> int:
+    """A descriptor of `path` that is a regular file: a FIFO, device, socket or folder (or a link to one) raises
+    not_regular. A file that already exists is checked by path first, so a special file is not opened at all; the
+    opened descriptor is checked again (fstat), so a file swapped between the check and the open is refused without
+    blocking. Raises OSError."""
     try:
+        regular_check(path)
+    except FileNotFoundError:
+        if not flags & os.O_CREAT:
+            raise
+    fd = os.open(path, flags | SPECIAL_SAFE, mode)
+    try:
+        found = os.fstat(fd).st_mode
+        if not stat.S_ISREG(found):
+            raise not_regular(found, path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def regular_open(path):
+    """A binary read handle of a regular file (regular_fd). Raises OSError."""
+    return os.fdopen(regular_fd(path), "rb")
+
+
+def regular_bytes(path) -> bytes:
+    """The bytes of a regular file (regular_fd). Raises OSError."""
+    with regular_open(path) as fh:
+        return fh.read()
+
+
+def regular_text(path, errors: str = "strict") -> str:
+    """The text of a regular file (regular_fd), read as UTF-8 with universal newlines like Path.read_text. Raises
+    OSError, or UnicodeDecodeError when `errors` is "strict"."""
+    with os.fdopen(regular_fd(path), "r", encoding="utf-8", errors=errors) as fh:
+        return fh.read()
+
+
+def regular_write(path, data: bytes, append: bool = False, mode=0o666) -> int:
+    """One write of `data` to a regular file, created when missing (regular_fd); the bytes written. With `append` the
+    write is O_APPEND (one call, so lines from processes writing at once do not interleave), else the file's content
+    is replaced. A FIFO raises OSError instead of waiting for a reader. Raises OSError."""
+    fd = regular_fd(path, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC), mode)
+    try:
+        return os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def read_json(path: Path):
+    """Parsed content, or None when the file does not exist. Raises StateError for anything else (a FIFO or another
+    file that is not a regular file included, regular_check). Deliberate shortcut: a path check, then
+    Path.read_bytes (test_devenv_state patches that read), so a swap between the two can still block; read with
+    regular_bytes once that test patches the descriptor read instead."""
+    try:
+        regular_check(path)
         raw = path.read_bytes()
     except FileNotFoundError:
         return None

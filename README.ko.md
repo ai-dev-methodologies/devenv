@@ -1569,6 +1569,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - `## context-guard` 절을 바꾸는 Write·Edit·Bash 호출은 거부된다. 그래도 `~/.claude/devenv.local.md`를 바꿔치는 `cp`·`mv`로는 `off: true`를 넣을 수 있다. doctor가 이를 보여 준다.
 - 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행·회차 장부 행·전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).
 - 모델이 검토 회차 예약 파일을 지울 수 있다(증거 보호는 파일 이름을 그대로 쓴 삭제만 막는다. glob·폴더 `rm -rf`·`find -delete`·`git clean`은 통과한다).
+- 훅이 읽는 파일이 정규 파일이 아니면 열지 않는다. 대상은 FIFO·장치·소켓·폴더와 그리로 가는 링크다. 그 파일은 읽을 수 없는 파일로 보므로 훅이 멈추지 않는다. 이런 증거 봉인은 손상된 봉인이라 `seal lost`로 종료를 막는다. lean 상태 파일은 경로로 검사한 뒤에 읽는다. 그래서 그 사이에 FIFO로 바뀌면 훅이 여전히 기다릴 수 있다. 검토 회차 장부 등 몇몇 파일은 아직 이렇게 검사하지 않는다.
 
 ## 라이선스
 MIT다. [LICENSE](LICENSE)를 본다.

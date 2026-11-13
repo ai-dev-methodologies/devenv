@@ -353,8 +353,8 @@ def guard_section(text, section=GUARD_SECTION):
 
 def file_text(path):
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            return fh.read()
+        # a FIFO: the guard sees no text, as for a missing file; what follows is the stop's `section changed`
+        return load_sibling("devenv_state").regular_text(path, errors="replace")
     except OSError:
         return ""
 
@@ -549,8 +549,8 @@ def segment_writes(words, matches, folder, ancestors, depth):
         return True  # a link to a guarded file (hard or symbolic) would let a later write reach it by another name
     if not any(matches(a) for a in args):
         return False
-    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS | {"touch", "mkdir"}:
-        return True
+    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS | {"touch", "mkdir", "mkfifo", "mknod"}:
+        return True  # mkfifo and mknod: a special file in a guarded place would make the hooks reading it wait
     if cmd in TARGET_COMMANDS and plain and matches(plain[-1]):
         return True
     if cmd == "sed" and any(a.startswith("-i") or a.startswith("--in-place") for a in args):
