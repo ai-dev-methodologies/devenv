@@ -94,11 +94,25 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     script fed to standard input, and a variable or command substitution in the entry's command place. The one
     exception is a single plain command whose words hold `order` and `--dry-run` and no `close` or `--reseal…`
     word (dispatch_dry_run; the module and standard input forms have none). Counter `guard` 15.
+    In guards 7, 11 and 15 a redirection and its word (`2>&1`, `>/dev/null`, `>| f`, `<<< x`, `3<&0`, `&>f`) are skipped
+    wherever they stand, the entry's command word may stand anywhere after it in the same simple command, and a word
+    built at run time in the entry's command place (`$`, a backtick, a glob, braces) is refused (entry_word_unsure).
+  - Closed allow list (main decision 16): a subagent Bash command that names an engine script, the seal folder,
+    `<improve_root>/state` or a verdict file (closed_names) passes only in an allowed form: reads, test runs, engine
+    reads, and a verdict heredoc from a type that is not an implementation tier (closed_out). Counter `guard` 14.
+    A review tier's verdict heredoc (verdict_form, review_tier) skips guards 7, 11 and 15: its body is data.
+  - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
+    `.r<N>.md`) by a subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
+  - A subagent call is judged within TIME_LIMIT seconds (SIGALRM, POSIX); a judgement that raises or runs out of
+    time, and input it cannot read, deny the call (judged). Counter `guard` 17. A main session call is judged as
+    before.
   Data is not judged (C-79): in a command this reader fully follows (simple_form), comments (a `#` where bash starts
   a word) are taken out first, and so are quoted strings that hold whitespace but no separator when a quote reader
   takes them (`echo`, `printf`, `grep`, `egrep`, `fgrep`, `rg` without `--pre`, or a data reader; a quoted string
   that may name a guarded path keeps its text: keeps_text), and a heredoc body or here-string a data reader takes
-  (`cat`, `tee`, python: data_ops). Nothing is taken out of a command with a group (`(`, `{`, `if`, `for` ...) or
+  (`cat`, `tee`, python: data_ops); the body of a quoted-word heredoc `cat` or `tee` takes is data in any command,
+  unless it names a guarded place (literal_data_cut). Nothing is taken out of a command with a group (`(`, `{`, `if`,
+  `for` ...) or
   one that renames a command or changes PATH. Any other quoted string, heredoc body or here-string (git's and gh's
   included) is judged as written. A command with `$(`, `$[`, `${`, `$'`, a backtick, an escaped blank or
   `((`, a shell, `source` or `eval` word anywhere, a command word built at run time (`$`, a glob, braces, zsh's `=`)
@@ -137,13 +151,15 @@ import json
 import os
 import re
 import shlex
+import signal
 import stat
 import sys
+import threading
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 STATE_STEM = "devenv_stat"  # the state tool's name without its last letter, so `devenv_stat?.py` matches too
-BRACE_LIST = re.compile(r"(\S*?)\{([^{}\s]*,[^{}\s]*)\}(\S*)")  # an innermost `{a,b}` list and its word
+BRACE_LIST = re.compile(r"\{([^{}\s]*,[^{}\s]*)\}")  # an innermost `{a,b}` list (its word: expand_braces)
 BRACE_ROUNDS = 64  # expansions per command; a command with more lists keeps the rest unexpanded
 DROPPED = re.compile(r"[\"'$\\`{},]")
 WORD_BREAK = re.compile(r"[\s;&|()<>]+")
@@ -1009,10 +1025,17 @@ DISPATCH_READS = {"audit", "--help", "-h"}
 
 DISPATCH_MODULE = re.compile(r"(?:^|[\s;&|(])-m\s*(?:\S*[./])?dispatch_check(?:\.py)?(?=[\s;&|)<>]|$)"
                              r"|run_module.*dispatch_check|import\s+dispatch_check|from\s+dispatch_check\s", re.S)
-DISPATCH_STDIN = re.compile(r"<\s*\S*dispatch_check\.py|dispatch_check\.py.*\|&?\s*(?:\S*/)?(?:python[0-9.]*|uv|uvx"
-                            r"|pipx|poetry|pipenv)(?=[\s;&|)]|$)", re.S)
+# Written so that no part can match the same text two ways (judge M6: `.*` and `\S*` made it backtrack with the cube
+# of the length): between the script and the pipe, any character but a line break, `|`, `;` and `&`, or the `&` and
+# `|` of a redirection (`2>&1`, `&>`, `>|`).
+DISPATCH_STDIN = re.compile(r"<\s*[^\s<]*dispatch_check\.py|dispatch_check\.py(?:[^\n|;&]|(?<=[<>])&|&(?=>)|(?<=>)\|)*"
+                            r"\|&?\s*(?:[^\s|]*/)?(?:python[0-9.]*|uv|uvx|pipx|poetry|pipenv)(?=[\s;&|)]|$)")
 DISPATCH_VARIABLE = re.compile(r"devenv_engine\S*(?:\s+-\S+)*\s+[\"']?(?:\$|`)")  # `devenv_engine.py $X order`
 REDIRECT_AMP = re.compile(r"[0-9]*>&[0-9-]+|&>>?")  # `2>&1`, `>&2`, `&>file`: an `&` that joins no command
+# A redirection operator (a descriptor number before it included) and its word: `2>&1`, `>| f`, `<<< x`, `3<&0`,
+# `&>/dev/null`, `<> f`. Neither is an argument of the command, wherever it stands (main decision 1).
+REDIRECTION = re.compile(r"\d*(?:<<<|<<-?|<>|>>|>\||>&|<&|&>>|&>|>|<)[ \t]*[^\s;&|()<>]*")
+UNSURE_WORD = re.compile(r"[$`*?\[{\\]")  # a word the shell builds at run time: a variable, a substitution, a glob
 
 
 DISPATCH_VALUE_OPTIONS = ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason")  # main() reads
@@ -1072,10 +1095,11 @@ def dispatch_change(command):
     command or runpy_names (judged on ledger_text), the module run as `-m dispatch_check` or through
     `runpy.run_module` or an import, the script fed to an interpreter's standard input, or the entry with a variable
     or command substitution in its command place (`devenv_engine.py $X order`). The one exception is
-    dispatch_dry_run (the module and standard input forms have none): it writes nothing."""
-    text = ledger_text(command)
-    if DISPATCH_MODULE.search(normalized(command)) or DISPATCH_STDIN.search(normalized(command)) \
-            or DISPATCH_VARIABLE.search(command):
+    dispatch_dry_run (the module and standard input forms have none): it writes nothing. The entry with a word built
+    at run time in its command place, after its flags and redirections (entry_word_unsure), counts too."""
+    text, base = ledger_text(command), literal_data_cut(command)
+    if DISPATCH_MODULE.search(normalized(base)) or DISPATCH_STDIN.search(normalized(base)) \
+            or DISPATCH_VARIABLE.search(base) or entry_word_unsure(base):
         return True
     if not (engine_change(text, "dispatch", "dispatch_check", {"order", "close"}, DISPATCH_READS)
             or runpy_names(command, "dispatch_check")):
@@ -1083,11 +1107,69 @@ def dispatch_change(command):
     return not dispatch_dry_run(command)
 
 
+def entry_word_unsure(command):
+    """True when the word after the fixed entry `devenv_engine*` (its flags and redirections skipped) is built at run
+    time: it holds `$`, a backtick, a glob character, a brace or a backslash, so this reader cannot name the engine
+    command it runs (main decision 1, fail-closed)."""
+    text = re.sub(r"[\"']", "", command.replace("\\\r\n", "").replace("\\\n", "").lower())
+    for fragment in SEGMENT_BREAK.split(REDIRECTION.sub(" ", text)):
+        words = [w for w in re.split(r"[\s()]+", fragment) if w]
+        for i, word in enumerate(words):
+            if os.path.basename(word).startswith("devenv_engine"):
+                j = i + 1
+                while j < len(words) and words[j].startswith("-"):
+                    j += 1
+                if j < len(words) and UNSURE_WORD.search(words[j]):
+                    return True
+    return False
+
+
 def ledger_text(command):
     """The text the subagent ledger guards judge: a simple form with only the heredoc bodies a data reader takes
-    taken out (python's included, C-79), quoted strings and comments as written; any other command whole."""
+    taken out (python's included, C-79), quoted strings and comments as written; any other command whole, without
+    the bodies literal_data_cut takes out."""
+    command = literal_data_cut(command)
     text = scan(command, bodies_only=True) if simple_form(command) else None
     return command if text is None else text
+
+
+def literal_data_cut(command):
+    """The command with the body of each heredoc that is data whatever else the command holds taken out: its word is
+    quoted (bash expands nothing in the body), a data reader takes it (data_ops: `cat`, `tee`, and no shell or other
+    program after a pipe), python does not (python runs its input) and the body names no guarded place
+    (GUARDED_NEEDLES, or `.claude/`; such a body is judged as before). So backticks and script names in a verdict
+    written with `cat > <path> <<'DEVENV_VERDICT_EOF'` are not commands (main decision 2, TD-057); the target path
+    stays. Any other heredoc, and a command this reader cannot parse, is left as written."""
+    if not isinstance(command, str) or "<<" not in command:
+        return command
+    parsed = parse(command)
+    if parsed is None:
+        return command
+    allowed = data_ops(command, parsed)
+    skel = parsed["skel"]
+    segs = segments(skel)
+    cuts = []
+    for op, start, stop in parsed["bodies"]:
+        m = HEREDOC_OPEN.match(command, parsed["ops"][op][1])
+        if op not in allowed or m is None or m.group(4) is not None:
+            continue
+        pos = parsed["ops"][op][1]
+        chain = [next(k for k, (a, b, _) in enumerate(segs) if a <= pos < b)]
+        while segs[chain[-1]][2] in ("|", "|&"):
+            chain.append(chain[-1] + 1)
+        names = [skel[segs[k][0]:segs[k][1]].split()[:2] for k in chain]
+        if any(w and (PYTHON.fullmatch(w[0]) or w == ["uv", "run"]) for w in names):
+            continue
+        body = command[start:stop].lower()
+        if any(n in variant for variant in (body, normalized(body)) for n in GUARDED_NEEDLES + ("home/.claude",
+                                                                                                ".claude/")):
+            continue
+        cuts.append((start, stop))
+    out, at = [], 0
+    for start, stop in cuts:
+        out.append(command[at:start])
+        at = stop
+    return "".join(out) + command[at:]
 
 
 def runpy_names(command, script):
@@ -1114,7 +1196,8 @@ def engine_change(command, entry_command, script, mutating, reads):
     def runs(word):  # a word that runs a script given later in the same command
         base = os.path.basename(word)
         return bool(RUNS_CODE.match(base)) or "run_path" in word or base in SHELLS or base.startswith("devenv-py")
-    for fragment in SEGMENT_BREAK.split(normalized(command)):
+    # a redirection and its word are no argument wherever they stand, and the `&` of `2>&1` joins no command
+    for fragment in SEGMENT_BREAK.split(REDIRECTION.sub(" ", normalized(command))):
         words = [w for w in WORD_BREAK.split(fragment) if w]
         lead = 0
         while lead < len(words) and (words[lead] in PREFIX_WORDS or re.match(r"^\w+=", words[lead])):
@@ -1122,10 +1205,9 @@ def engine_change(command, entry_command, script, mutating, reads):
         for i, word in enumerate(words):
             name = os.path.basename(word)
             if name.startswith("devenv_engine"):
-                j = i + 1
-                while j < len(words) and words[j].startswith("-"):  # the entry's own flags (`--gate`) come first
-                    j += 1
-                if words[j:j + 1] == [entry_command] and (words[j + 1] if j + 1 < len(words) else "") not in reads:
+                # wherever `entry_command` stands after the entry in this command, the word after it is a read
+                if any(w == entry_command and (words[k + 1] if k + 1 < len(words) else "") not in reads
+                       for k, w in enumerate(words) if k > i):
                     return True
                 continue
             module = word == "-m" + script or (i > 0 and words[i - 1] == "-m" and name in (script, script + ".py"))
@@ -1530,7 +1612,9 @@ def without_data(command):
     """A simple form without its heredoc bodies, comments and whitespace-holding quoted strings (scan). Any other
     command whole and unchanged, followed by the quoted text it pipes or here-string feeds into a shell (as script
     lines) and by a copy with command substitutions turned into line breaks, so the commands inside are judged on
-    their own. The parts are joined by a `:` line, so the added text only adds commands to judge."""
+    their own. The parts are joined by a `:` line, so the added text only adds commands to judge. The bodies
+    literal_data_cut takes out are data in either case."""
+    command = literal_data_cut(command)
     if simple_form(command):
         return scan(command)
     parts = [command]
@@ -1618,8 +1702,15 @@ def expand_braces(text):
         m = BRACE_LIST.search(text)
         if m is None:
             break
-        pre, alts, post = m.groups()
-        text = text[:m.start()] + " ".join(pre + alt + post for alt in alts.split(",")) + text[m.end():]
+        # the word around the list, found by hand: a lazy `\S*?` before the list made each search scan the rest of
+        # a long word from every position (seconds for a 14 KB word, judge M6)
+        start, end = m.start(), m.end()
+        while start and not text[start - 1].isspace():
+            start -= 1
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        pre, post = text[start:m.start()], text[m.end():end]
+        text = text[:start] + " ".join(pre + alt + post for alt in m.group(1).split(",")) + text[end:]
     return text
 
 
@@ -1651,6 +1742,337 @@ def guard_hit(tool, tool_input, root):
     return same_path(path, str(state_file(root)))
 
 
+CLOSED_REASON = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command "
+                 "that names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or "
+                 "a verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, "
+                 "git diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, "
+                 "dispatch audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$`, "
+                 "backtick, other heredoc or write into those places. Say in your return what should be run.")
+ORDER_KEY = "devenv-requires-order-line"  # hook_agent.ORDER_KEY: the definition key of the implementation tiers
+VERDICT_FILE = re.compile(r".+-verdict(?:\.r\d+)?\.md")  # the names review_rounds.key_of reads
+VERDICT_REASON = ("[devenv] Denied: an implementation tier (its definition sets `devenv-requires-order-line`) does not "
+                  "write a verdict file (`<key>-verdict.md`, `.r<N>.md`) in a records area: a verdict is written by the "
+                  "review lane the main session called for it. Put what you found in your return.")
+SUBAGENT_UNJUDGED_REASON = ("[devenv] Denied: this subagent call could not be judged ({}), so it does not go ahead. "
+                            "Report the command in your return; a defect of the guard is not a reason to work around "
+                            "it.")
+TIME_LIMIT = 5.0  # seconds for the judgement of one subagent call (main decision 6); POSIX only (SIGALRM)
+# The names that close a subagent command (main decision 16): the engine scripts, the seal folder, a verdict file.
+ENGINE_SCRIPTS = ("devenv_engine.py", "dispatch_check.py", "review_rounds.py", "lane_ledger.py", "records.py",
+                  "evidence_seal.py", "publish_check.py", "test_runner.py")
+CLOSED_NAMES = ("devenv_engine", "dispatch_check", "review_rounds", "lane_ledger", "records.py", "evidence_seal",
+                "publish_check", "test_runner", SEAL_NAME, "-verdict")
+VERDICT_DELIM = "DEVENV_VERDICT_EOF"
+VERDICT_HEAD = re.compile(r"cat[ \t]+>[ \t]*([^\s;&|<>()$`'\"*?\[{\\]+)[ \t]+<<[ \t]*'" + VERDICT_DELIM + "'")
+PLAIN_READS = {"cat", "head", "tail", "wc", "ls", "jq", "pwd", "cd", "pushd", "popd", "diff", "cmp", "stat", "file",
+               "true", "grep", "egrep", "fgrep"}
+GIT_READS = {"diff", "log", "show", "status", "blame", "grep", "ls-files", "rev-parse"}
+FIND_WRITES = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
+SED_WRITE = re.compile(r"(?:^|[;{}\s/0-9,$])[wWe](?:\s|$)")  # a `w`, `W` or `e` command in a sed script
+PY_PROGRAM = re.compile(r"^(?:python[0-9.]*|devenv-py\S*)$")
+VALUE_OPTIONS = {"--home", "--py", "--timeout", "--root", "--jobs", "--key", "--base", "--email", "--forbidden",
+                 "--since"}
+ENGINE_READS = {"dispatch": None, "review": {"status"}, "lanes": {"table", "check", "watch"}, "doctor": None,
+                "paths": None, "publish-check": None}
+REDIR_WORD = re.compile(r"^(\d*)(<<<|<<-?|<>|>>|>\||>&|<&|&>>|&>|>|<)(.*)$")
+
+
+class OutOfTime(BaseException):
+    """SIGALRM past TIME_LIMIT. A BaseException, so no `except Exception` inside a judgement takes it for a failed
+    judgement and goes on."""
+
+
+def state_rel(cwd, root):
+    """`<improve_root>/state` (lower case) for the repository at `cwd` (user layer and the main worktree's project
+    layer), or from the user layer alone outside a repository."""
+    rules = load_sibling("rules_layer")
+    project = None
+    if isinstance(cwd, str) and os.path.isdir(cwd):
+        top, main_tree = rules.git_layers(Path(cwd))
+        if top is not None:
+            project, _ = rules.project_file(main_tree or top)
+    values, _ = rules.paths([user_layer(root), project])
+    return values["improve_root"][0].strip("/").lower() + "/state"
+
+
+def verdict_form(command):
+    """True for one verdict heredoc and nothing else: `cat > <path> <<'DEVENV_VERDICT_EOF'`, the body, then a line
+    `DEVENV_VERDICT_EOF` that is the first such line and the last line, where <path> is a plain word whose file name
+    holds `-verdict` and ends in `.md`."""
+    if not isinstance(command, str):
+        return False
+    lines = command.rstrip("\n").split("\n")
+    m = VERDICT_HEAD.fullmatch(lines[0].strip())
+    if m is None or len(lines) < 2 or lines[-1] != VERDICT_DELIM or VERDICT_DELIM in lines[1:-1]:
+        return False
+    name = os.path.basename(m.group(1)).lower()
+    return "-verdict" in name and name.endswith(".md")
+
+
+def tier_fields(data, root):
+    """The frontmatter of the definitions the subagent's type (`agent_type`) names: the one it resolves to (agent_def),
+    the one the baseline placed under ~/.claude/agents/ and the bundle's copy, those that exist. A definition that
+    cannot be read raises, and the subagent call is refused (judged)."""
+    kind = data.get("agent_type")
+    if not isinstance(kind, str) or not kind.strip():
+        return []
+    kind, ad, claude = kind.strip(), load_sibling("agent_def"), claude_dir(root)
+    cwd = data.get("cwd")
+    cwd = Path(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else Path.cwd()
+    found, _ = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
+    paths = [Path(found["path"])] if found.get("found") and found.get("path") else []
+    if re.fullmatch(r"[A-Za-z0-9_.-]+", kind):
+        paths += [claude / "agents" / f"{kind}.md", SCRIPTS_DIR.parent / "baseline" / "files" / "agents" / f"{kind}.md"]
+    return [ad.frontmatter(p) for p in paths if p.is_file()]
+
+
+def review_tier(data, root):
+    """True when the subagent's type is a review tier: a definition of it denies Write (`disallowedTools`) and none
+    sets ORDER_KEY."""
+    fields = tier_fields(data, root)
+    return bool(fields) and not any(f.get(ORDER_KEY) for f in fields) and any(
+        "write" in re.split(r"[\s,]+", " ".join(f.get("disallowedTools") if isinstance(f.get("disallowedTools"), list)
+                                               else [str(f.get("disallowedTools") or "")]).lower()) for f in fields)
+
+
+def writes_verdict(tool_input, root):
+    """True when a Write or Edit path is a verdict file (VERDICT_FILE) inside an improve root of its repository."""
+    path = tool_input.get("file_path")
+    if not isinstance(path, str) or not path or "\x00" in path or not VERDICT_FILE.fullmatch(os.path.basename(path)):
+        return False
+    real = os.path.realpath(path)
+    return any(inside(real, str(folder.parent)) for folder in state_folders(real, root))
+
+
+def closed_names(command, cwd, root):
+    """True when the command names what the closed allow list guards: an engine script (a glob word that fits one
+    counts), the seal folder, `<improve_root>/state`, or a verdict file, in its text as written or normalized; or an
+    interpreter whose script word is built at run time (`python3 "$E" review record`). Full-line `#` comments of a
+    python heredoc body are not read (a comment runs nothing)."""
+    text = command
+    parsed = parse(command)
+    if parsed is not None:
+        skel, segs = parsed["skel"], segments(parsed["skel"])
+        cuts = []
+        for op, start, stop in parsed["bodies"]:
+            pos = parsed["ops"][op][1]
+            first = skel[next(a for a, b, _ in segs if a <= pos < b):pos].split()[:2]
+            if first and (PYTHON.fullmatch(first[0]) or first == ["uv", "run"]):
+                cuts.append((start, stop))
+        for start, stop in reversed(cuts):
+            body = "\n".join(ln for ln in command[start:stop].split("\n") if not ln.lstrip().startswith("#"))
+            text = text[:start] + body + text[stop:]
+    state = re.compile(r"(?:^|[^\w.-])" + re.escape(state_rel(cwd, root)) + r"(?![\w.-])")
+    for variant in (text.lower(), normalized(text)):
+        if any(n in variant for n in CLOSED_NAMES) or state.search(variant):
+            return True
+    words = [w for w in re.split(r"[\s;&|()<>'\"]+", text.lower()) if w]
+    for i, word in enumerate(words):
+        if any(c in word for c in "*?[") and any(fnmatch.fnmatch(n, os.path.basename(word))
+                                                 for n in ENGINE_SCRIPTS + (SEAL_NAME,)):
+            return True
+        if PY_PROGRAM.match(os.path.basename(word)):
+            j = i + 1
+            while j < len(words) and words[j].startswith("-") and words[j] not in ("-m", "-c", "-"):
+                j += 1
+            if j < len(words) and re.search(r"[$`*?\[{]", words[j]):
+                return True
+    return False
+
+
+def sensitive_target(word, cwd, root):
+    return closed_names(word, cwd, root) or "$" in word or "`" in word
+
+
+def engine_read(script, args):
+    """True when the words after an engine script are a read: the entry with dispatch order --dry-run (no --reseal,
+    no close), dispatch audit, review status, lanes table/check/watch, doctor, paths or publish-check; dispatch_check
+    with order --dry-run, audit or help; review_rounds status; lane_ledger table/check/watch; test_runner with no
+    `--log` into a guarded place (checked by the caller)."""
+    words, i = [], 0
+    while i < len(args):
+        if args[i] in VALUE_OPTIONS:
+            i += 2
+            continue
+        if not args[i].startswith("-"):
+            words.append(args[i])
+        i += 1
+    flags = [a for a in args if a.startswith("-")]
+    if any(a.startswith("--reseal") or a in ("--judged", "--sorted", "--reason") for a in args):
+        return False
+    if script == "devenv_engine.py":
+        if not words:
+            return False
+        cmd, rest = words[0], words[1:]
+        if cmd not in ENGINE_READS:
+            return False
+        if cmd == "dispatch":
+            return rest[:1] == ["audit"] or (rest[:1] == ["order"] and "--dry-run" in flags and "close" not in rest) \
+                or (not rest and bool({"--help", "-h"} & set(flags)))
+        return ENGINE_READS[cmd] is None or bool(rest[:1] and rest[0] in ENGINE_READS[cmd])
+    if script == "dispatch_check.py":
+        return (words[:1] == ["order"] and "--dry-run" in flags and "close" not in words) or words[:1] == ["audit"] \
+            or (not words and bool({"--help", "-h"} & set(flags)))
+    if script == "review_rounds.py":
+        return words[:1] == ["status"]
+    if script == "lane_ledger.py":
+        return bool(words[:1]) and words[0] in ("table", "check", "watch")
+    return script == "test_runner.py"
+
+
+def python_form(argv, cwd, root):
+    """True for an interpreter call the closed list allows: `-m unittest`, `-m py_compile`, `-m json.tool`, a test
+    file (`test_*.py`), or an engine script (or `-m` module) with a read (engine_read)."""
+    i = 0
+    while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-m", "-c", "-") \
+            and not argv[i].startswith("-m"):
+        i += 1
+    if i >= len(argv):
+        return False
+    if argv[i].startswith("-m"):
+        module = argv[i][2:] or (argv[i + 1] if i + 1 < len(argv) else "")
+        rest = argv[i + 1:] if argv[i][2:] else argv[i + 2:]
+        if module in ("unittest", "py_compile", "json.tool"):
+            return True
+        script = module.rsplit(".", 1)[-1] + ".py"
+        return script in ENGINE_SCRIPTS and engine_read(script, rest)
+    if argv[i] in ("-c", "-"):
+        return False
+    script, rest = os.path.basename(argv[i]), argv[i + 1:]
+    if re.fullmatch(r"test_\w*\.py", script) and "/tests/" in "/" + argv[i]:
+        return True
+    if script == "test_runner.py":
+        return not any(a.startswith("--log") and sensitive_target(a, cwd, root) for a in rest) and not any(
+            rest[k] == "--log" and k + 1 < len(rest) and sensitive_target(rest[k + 1], cwd, root)
+            for k in range(len(rest)))
+    return script in ENGINE_SCRIPTS and engine_read(script, rest)
+
+
+def segment_allowed(text, skel, cwd, root):
+    """True when one simple command is an allowed form: its redirections only duplicate a descriptor, read a file or
+    write outside the guarded places, and its words are a read, a test run or an engine read. `skel` is the command's
+    skeleton (parse): an operator outside quotes is set apart first, so `->file` is `-` and `>file` as bash reads it."""
+    spaced, at = [], 0
+    for m in REDIR.finditer(skel):
+        spaced += [text[at:m.start()], " ", text[m.start():m.end()], " "]
+        at = m.end()
+    try:
+        words = shlex.split("".join(spaced) + text[at:])
+    except ValueError:
+        return False
+    argv, k = [], 0
+    while k < len(words):
+        m = REDIR_WORD.match(words[k])
+        if m is None:
+            argv.append(words[k])
+            k += 1
+            continue
+        target = m.group(3) or (words[k + 1] if k + 1 < len(words) else "")
+        k += 1 if m.group(3) else 2
+        op = m.group(2)
+        if op in ("<<", "<<-", "<<<") or not target:
+            return False
+        if op in (">&", "<&") and re.fullmatch(r"\d+|-", target):
+            continue
+        if op == "<" or not sensitive_target(target, cwd, root):
+            continue
+        return False
+    if argv[:1] == ["nice"]:  # `nice [-n N]` runs the rest unchanged
+        argv = argv[3:] if argv[1:2] == ["-n"] else argv[2:] if re.fullmatch(r"-n?-?\d+", "".join(argv[1:2])) \
+            else argv[1:]
+    if not argv or re.match(r"^\w+=", argv[0]):
+        return False
+    prog, args = os.path.basename(argv[0]), argv[1:]
+    if prog in PLAIN_READS:
+        return True
+    if prog == "rg":
+        return not any(a.startswith("--pre") for a in args)
+    if prog == "sed":
+        return "-n" in args and not any(a.startswith("-i") or a.startswith("--in-place") or SED_WRITE.search(a)
+                                        for a in args)
+    if prog == "find":
+        return not FIND_WRITES & set(args)
+    if prog == "git":
+        while args[:1] in (["--no-pager"], ["-C"]):
+            args = args[2:] if args[0] == "-C" else args[1:]
+        return bool(args) and args[0] in GIT_READS and not any(a.startswith("--output") for a in args)
+    if prog == "uv" and args[:1] == ["run"]:
+        args = args[1:]
+        while args and args[0].startswith("-"):
+            args = args[2:] if args[0] in ("--directory", "--with", "--python", "--project") else args[1:]
+        if not args or not PY_PROGRAM.match(os.path.basename(args[0])):
+            return False
+        return python_form(args[1:], cwd, root)
+    if PY_PROGRAM.match(prog):
+        return python_form(args, cwd, root)
+    if prog in ENGINE_SCRIPTS:  # a script run as the program itself
+        return engine_read(prog, args)
+    return False
+
+
+def closed_out(command, data, root):
+    """True when a subagent's Bash command names what the closed allow list guards (closed_names) and is not an
+    allowed form: a verdict heredoc (not from an implementation tier), or simple commands joined by `;`, `&&`, `||`
+    or `|`, each one an allowed form (segment_allowed), with no `$`, backtick, group, background job, heredoc or
+    here-string. Main decision 16."""
+    if not isinstance(command, str):
+        return True
+    cwd = data.get("cwd")
+    if not closed_names(command, cwd, root):
+        return False
+    if verdict_form(command):
+        return implementation_tier(data, root)
+    if "$" in command or "`" in command:
+        return True
+    parsed = parse(command)
+    if parsed is None or parsed["ops"] or re.search(r"[(){}]", parsed["skel"]):
+        return True
+    for a, b, sep in segments(parsed["skel"]):
+        if sep in ("&", "&|", ";;", ";&"):
+            return True
+        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)  # a comment is no word
+        if command[a:stop].strip() and not segment_allowed(command[a:stop], parsed["skel"][a:stop], cwd, root):
+            return True
+    return False
+
+
+def implementation_tier(data, root):
+    """True when the subagent's type is an implementation tier: a definition of it (tier_fields) sets ORDER_KEY."""
+    return any(f.get(ORDER_KEY) for f in tier_fields(data, root))
+
+
+def judged(data, root):
+    """decide() with a time limit and fail-closed for a subagent call (`agent_id`): a judgement that raises, or that
+    does not end within TIME_LIMIT seconds (SIGALRM on the main thread; none on Windows), refuses the call (counter
+    `guard` 17). A main session call is decided as before, its errors raised to main()."""
+    agent = data.get("agent_id")
+    if not (isinstance(agent, str) and agent):
+        return decide(data, root)
+    timer = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+    judging = [True]
+
+    def expired(signum, frame):
+        if judging[0]:
+            raise OutOfTime()
+    old = signal.signal(signal.SIGALRM, expired) if timer else None
+    try:
+        if timer:
+            signal.setitimer(signal.ITIMER_REAL, TIME_LIMIT)
+        result = decide(data, root)
+        judging[0] = False
+        return result
+    except OutOfTime:
+        why = f"no decision within {TIME_LIMIT:g} s"
+    except Exception as exc:  # a defect here must not let a subagent call through unjudged
+        why = type(exc).__name__
+    finally:
+        judging[0] = False
+        if timer:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+    return deny(SUBAGENT_UNJUDGED_REASON.format(why)), {"guard": 17, "unknown": 0}, None
+
+
 def decide(data, root):
     """(output dict or None, event counters or None, lean_on) for one PreToolUse input."""
     tool = data.get("tool_name")
@@ -1662,6 +2084,8 @@ def decide(data, root):
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input is not an object")
+    if tool == "Bash" and isinstance(agent, str) and agent and not isinstance(tool_input.get("command"), str):
+        raise ValueError("Bash input has no command string")  # judged() refuses it
     # transcripts and the exemption file are guarded whether lean mode is on or off, in subagents too
     try:
         hit = evidence_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else 0
@@ -1691,15 +2115,28 @@ def decide(data, root):
         return deny(HOOK_STATE_REASON), {"guard": 13, "unknown": 0}, None
     if hit == 14:
         return deny(SEAL_REASON), {"guard": 14, "unknown": 0}, None
+    sub_bash = tool == "Bash" and isinstance(agent, str) and bool(agent)
+    # a review lane's verdict heredoc (one `cat > <name>-verdict*.md <<'DEVENV_VERDICT_EOF'`): its body is data, so the
+    # subagent guards below do not read it (main decision 17); the target path was judged above
+    if sub_bash and verdict_form(tool_input.get("command")) and review_tier(data, root):
+        sub_bash = False
     # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
-    if tool == "Bash" and isinstance(agent, str) and agent and lanes_change(tool_input.get("command") or ""):
+    if sub_bash and lanes_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None
     # only the main session records a review round, as only it adds lane rows; `review status` is a read
-    if tool == "Bash" and isinstance(agent, str) and agent and review_change(tool_input.get("command") or ""):
+    if sub_bash and review_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_REVIEW_REASON), {"guard": 11, "unknown": 0}, None
     # only the main session seals and closes an order; a subagent may check one with --dry-run (O14 2)
-    if tool == "Bash" and isinstance(agent, str) and agent and dispatch_change(tool_input.get("command") or ""):
+    if sub_bash and dispatch_change(tool_input.get("command") or ""):
         return deny(SUBAGENT_DISPATCH_REASON), {"guard": 15, "unknown": 0}, None
+    # closed allow list (main decision 16): a subagent command that names an engine script, the seal or state folder
+    # or a verdict file passes only in an allowed form
+    if sub_bash and closed_out(tool_input.get("command"), data, root):
+        return deny(CLOSED_REASON), {"guard": 14, "unknown": 0}, None
+    # a verdict is the review lane's: an implementation tier does not write one with Write or Edit (decision 12)
+    if tool in ("Write", "Edit") and isinstance(agent, str) and agent and writes_verdict(tool_input, root) \
+            and implementation_tier(data, root):
+        return deny(VERDICT_REASON), {"guard": 16, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
     section = settings_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else None
     if section is not None:
@@ -1740,7 +2177,7 @@ def main(argv=None):
         print("hook_read: stdin is not a JSON object; call passed unchecked", file=sys.stderr)
         return 1
     try:
-        out, counters, lean_on = decide(data, args.root)
+        out, counters, lean_on = judged(data, args.root)
     except ValueError as exc:
         print(f"hook_read: unexpected input ({exc}); call passed unchecked", file=sys.stderr)
         return 1

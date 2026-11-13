@@ -71,17 +71,32 @@ class TestWarningContext(unittest.TestCase):
         return json.loads(proc.stdout) if proc.stdout.strip() else None
 
     def test_a_passing_check_hands_its_warning_lines_to_the_model(self):
+        # fixed grade lines are handed on, in order; the other WARNING lines are not (cumfix1 decision 13)
+        W2 = "WARNING: gate code across modules below grade ④ (C-49)"
+        W4 = "WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)"
+        (self.tmp / "w2.py").write_text(f"import sys; print('WARNING: first fact'); print({W2!r}); "
+                                        f"print('order: PASS demo'); print({W4!r}); "
+                                        f"print('WARNING: second fact', sys.argv[-1])\n", encoding="utf-8")
+        (self.proj / ".claude" / "devenv.local.md").write_text(
+            f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'w2.py'}\n", encoding="utf-8")
         out = self.run_hook(self.order("WARN\n"))
         self.assertEqual({"hookSpecificOutput"}, set(out), out)
         spec = out["hookSpecificOutput"]
         self.assertEqual("PreToolUse", spec["hookEventName"])
-        self.assertEqual("WARNING: first fact\nWARNING: second fact", spec["additionalContext"])
+        self.assertEqual(W2 + "\n" + W4, spec["additionalContext"])
         self.assertNotIn("permissionDecision", spec)  # the allow flow is not changed
         self.assertNotIn("permissionDecisionReason", spec)
 
     def test_the_same_holds_for_a_fork_call(self):
+        W2 = "WARNING: gate code across modules below grade ④ (C-49)"
+        W4 = "WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)"
+        (self.tmp / "w2.py").write_text(f"import sys; print('WARNING: first fact'); print({W2!r}); "
+                                        f"print('order: PASS demo'); print({W4!r}); "
+                                        f"print('WARNING: second fact', sys.argv[-1])\n", encoding="utf-8")
+        (self.proj / ".claude" / "devenv.local.md").write_text(
+            f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'w2.py'}\n", encoding="utf-8")
         out = self.run_hook(self.order("WARN\n"), kind="fork")
-        self.assertEqual("WARNING: first fact\nWARNING: second fact", out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(W2 + "\n" + W4, out["hookSpecificOutput"]["additionalContext"])
 
     def test_no_warning_line_means_no_output(self):
         self.assertIsNone(self.run_hook(self.order("fine\n")))

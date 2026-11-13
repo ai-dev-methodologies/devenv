@@ -97,7 +97,8 @@ class Nested:
 
 
 # Keys whose values the engine reads; a nested mapping under one of them cannot be read as a value.
-READ_KEYS = ("name", "description", "model", "effort", "tools", "omitClaudeMd", "devenv-requires-line")
+READ_KEYS = ("name", "description", "model", "effort", "tools", "omitClaudeMd", "devenv-requires-line",
+             "devenv-requires-order-line")
 INDICATORS = "&*!{}?%@`|>"  # a plain value cannot start with these: anchors, aliases, tags, flow maps, reserved
 ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r",
            "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0", "L": " ",

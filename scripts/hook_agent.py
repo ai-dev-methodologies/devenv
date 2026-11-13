@@ -32,8 +32,9 @@ Denied:
      A definition that sets `devenv-requires-order-line: Order file` (ORDER_KEY, read the same way; `Order file` is
      the only value it takes) asks for one prompt line `Order file: <absolute path>`, only where `## dispatch-check`
      holds a command for the call's cwd (rule 5 then checks that file); elsewhere it asks for nothing. It is a key of
-     its own so that a gate older than it ignores it. The baseline sets it on the high and upgrade implementation
-     tiers. From a subagent (the input carries agent_id) such a call is denied with rule 5's subagent reason at once.
+     its own so that a gate older than it ignores it. The baseline sets it on the three implementation tiers
+     (mechanical edit, default and upgrade). From a subagent (the input carries agent_id) such a call is denied
+     with rule 5's subagent reason at once.
   4. Review rounds: a call whose prompt has a `Verdict file: <path>` line (relative to the call's folder) is a round
      of the review key that file names (review_rounds.key_of: `x-verdict.md` and `x-verdict.r2.md` are both `x`).
      Denied: two such lines, a name that is no key, a verdict already at that path whose bytes have no row of that
@@ -51,7 +52,8 @@ Denied:
      passes this rule, and one `systemMessage` line says so (the other rules still apply).
   5. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
      then the project layer's devenv.local.md; every layer's commands run, so the project layer adds a check and cannot
-     drop the user's) and the prompt has an `Order file: <path>` line (a `- ` marker and backticks allowed), a call
+     drop the user's; a project layer command that is the same check as a user layer one is left out: command_key)
+     and the prompt has an `Order file: <path>` line (a `- ` marker and backticks allowed), a call
      whose prompt has two such lines, a path that is not absolute or not a file, or any command that exits other than
      0 is denied. Each command is split like a POSIX shell line (no shell runs it), gets the order path as its last
      argument, runs in the project toplevel with no stdin, and all of them end within CHECK_SECONDS of the hook's
@@ -62,12 +64,15 @@ Denied:
      order format is judged by `dispatch order`, one command this section can hold; rule 3b makes the types that
      ask for the line carry it). Where a command is set, a call from a subagent (the input carries agent_id) whose
      prompt has the line is denied before any command runs: only the main session dispatches an order.
-     Warnings: a check that exits 0 may print lines that start with `WARNING:` (the engine's order check does, for
-     the grade of an order). The call goes ahead and those lines (at most ADVICE_LINES, each cut to ADVICE_CHARS) are
-     returned as `hookSpecificOutput.additionalContext`, the string Claude Code adds to the model's context next to the
-     tool result; no `permissionDecision` is set, so the permission flow stays as it was. `systemMessage` and
-     `permissionDecisionReason` reach the user or a debug log, not the model, and are not used for this. A refused call
-     carries no warning context: the reason holds the first CHECK_LINES output lines, failure lines first.
+     Warnings: a check that exits 0 may print the engine's grade lines (GRADE_WARNINGS, exactly as the engine's order
+     check prints them, and SKIPPED_WARNING); any other output line is not handed on. The call goes ahead and those
+     lines (at most ADVICE_LINES, each cut to ADVICE_CHARS) are returned as `hookSpecificOutput.additionalContext`,
+     the string Claude Code adds to the model's context next to the tool result; no `permissionDecision` is set, so
+     the permission flow stays as it was. `systemMessage` and
+     an allowed call's `permissionDecisionReason` reach the user or a debug log, not the model, and are not used for
+     this. A refused call carries no warning context: its reason, which the model sees, holds the first CHECK_LINES
+     output lines (each cut to 200 characters), failure lines first, leaving out any line with a control or format
+     character (Unicode Cc, Cf).
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
@@ -98,6 +103,7 @@ import shlex
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -117,7 +123,16 @@ DISPATCH_SECTION = "dispatch-check"
 CHECK_SECONDS = 300  # from the hook's start, for all the commands of one call; below the hook's `timeout` in hooks.json
 STARTED = time.monotonic()
 CHECK_LINES = 3  # output lines of a failing check shown in the reason
-WARNING_HEAD = "WARNING:"  # a passing check's output line that starts with this is handed to the model
+WARNING_HEAD = "WARNING:"  # a passing check's output line that starts with this may be handed to the model
+# The only warning lines handed to the model (main decision 3): the engine's grade lines W1 to W4, exactly as
+# dispatch_check.grade_warnings prints them (tests/test_cumfix1.py holds the two equal), and its one variable line
+# with an error class name. Any other line, text a project layer command or an order's own words could put there
+# included, is not handed on.
+GRADE_WARNINGS = ("WARNING: grade \u2460 with non-test code or no write list (C-46)",
+                  "WARNING: gate code across modules below grade \u2463 (C-49)",
+                  "WARNING: heavy grade on docs only (C-45 \u300c\uc544\ub2c8\uc624\u300d)",
+                  "WARNING: Upgrade basis \u2460 is a state transition; grade below \u2463 (C-49)")
+SKIPPED_WARNING = re.compile(r"WARNING: grade warnings skipped \((?a:\w+)\)")
 ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cut to this many characters
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
 ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it from the account database (tests set it)
@@ -303,7 +318,10 @@ def layer_files(claude: Path, cwd: Path):
 
 def dispatch_commands(rules, layers) -> list:
     """[(layer, file, command)] for every `command:` line of `## dispatch-check`, user layer first. Every layer's
-    commands run: the project layer adds a check and cannot drop the user's. Raises Skip for an unreadable file."""
+    commands run: the project layer adds a check and cannot drop the user's. A project layer command that is the same
+    check as a user layer one (command_key: the entry form `devenv_engine.py dispatch order` and the module form
+    `dispatch_check.py order` are one) is left out, so `dispatch order`, which seals once, is not run twice (main
+    decision 4). Raises Skip for an unreadable file."""
     out = []
     for layer, path in layers:
         if path is None or not Path(path).is_file() or Path(path).name != rules.NEW_NAME:
@@ -313,7 +331,37 @@ def dispatch_commands(rules, layers) -> list:
         except (OSError, UnicodeDecodeError) as exc:
             raise Skip(f"rules file unreadable: {path} ({type(exc).__name__})")
         out += [(layer, path, raw) for key, raw, _ in found if key == "command"]
-    return out
+    user = {command_key(raw) for layer, _, raw in out if layer == "user"}
+    return [c for c in out if c[0] == "user" or command_key(c[2]) is None or command_key(c[2]) not in user]
+
+
+DISPATCH_SUBCOMMANDS = ("order", "close", "audit")
+
+
+def command_key(raw: str):
+    """What a `## dispatch-check` command runs, for telling two layers' commands apart: for the engine's order check
+    (`devenv_engine*` with `dispatch`, `dispatch_check.py`, or `-m dispatch_check`) `("dispatch_check", <its first
+    order, close or audit word>)`, the interpreter and the other arguments aside; for any other command its argument
+    list. None when the line does not split (run_checks then refuses it)."""
+    try:
+        argv = shlex.split(raw)
+    except ValueError:
+        return None
+    for i, word in enumerate(argv):
+        base = os.path.basename(word).lower()
+        rest = None
+        if base.startswith("devenv_engine"):
+            j = i + 1
+            while j < len(argv) and argv[j].startswith("-"):
+                j += 1
+            if argv[j:j + 1] == ["dispatch"]:
+                rest = argv[j + 1:]
+        elif base in ("dispatch_check.py", "dispatch_check"):
+            rest = argv[i + 1:]
+        if rest is not None:
+            sub = next((w for w in rest if w in DISPATCH_SUBCOMMANDS), None)
+            return ("dispatch_check", sub) if sub else ("dispatch_check",) + tuple(rest)
+    return tuple(argv)
 
 
 def run_checks(commands, order: Path, top: Path, advice: list | None = None) -> str | None:
@@ -340,14 +388,16 @@ def run_checks(commands, order: Path, top: Path, advice: list | None = None) -> 
                     f"{exc}). A configured check that cannot run does not pass; fix the command.")
         if proc.returncode != 0:
             text = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
-            shown = [ln.strip()[:200] for ln in text.splitlines() if ln.strip()][:CHECK_LINES]
+            shown = [ln.strip()[:200] for ln in text.split("\n") if ln.strip()
+                     and not any(unicodedata.category(c) in ("Cc", "Cf") for c in ln.strip())][:CHECK_LINES]
             return (f"[devenv] Denied: the order check `{raw}` from {where} exited {proc.returncode} for {order}: "
                     f"{' / '.join(shown) or '(no output)'}. Fix the order, then call again.")
         if advice is not None:
             text = proc.stdout.decode("utf-8", errors="replace")
-            for ln in text.splitlines():
-                if ln.startswith(WARNING_HEAD) and ln.strip()[:ADVICE_CHARS] not in advice:
-                    advice.append(ln.strip()[:ADVICE_CHARS])
+            for ln in text.split("\n"):
+                ln = ln[:-1] if ln.endswith("\r") else ln
+                if (ln in GRADE_WARNINGS or SKIPPED_WARNING.fullmatch(ln)) and ln[:ADVICE_CHARS] not in advice:
+                    advice.append(ln[:ADVICE_CHARS])
     return None
 
 

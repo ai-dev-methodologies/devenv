@@ -10,7 +10,10 @@
 --timeout  seconds one file may run (default 600). A file past it is stopped with everything it started and logged as
            `timeout`.
 --log      the log file (default: a new `devenv-test-<date>-<pid>.log` in the system temp folder, outside the root).
-           Every run writes the log anew and empties `<log>.d/` of `*.txt` first, so a path can be used again.
+           Every run writes the log anew and empties `<log>.d/` of `*.txt` first, so a path can be used again. A path
+           that already exists is used only when it is a regular file whose every line is a log line of this runner
+           (an empty file too); anything else (another file, a folder, a pipe) is left as it is and the run stops with
+           exit 2. `<log>.d/` is emptied only beside such a log; beside a new log its files are kept.
 
 Each file runs as `nice -n 10 <this python> -m unittest discover -s tests -p <file>` with the root as working
 directory (without `nice` when the system has none), in a process group of its own. When the file ends, whatever it
@@ -31,14 +34,16 @@ named test_*.py in sub-folders of tests/ are not run; when there are any, one st
 
 Exit codes: 0 every file ok or skipped and the names in the log equal the names found; 1 any file failed or timed out,
 or the names differ (a file added, removed or swapped during the run, or a log line lost); 2 usage, a root that is not
-a folder, or no tests/test_*.py; 130 stopped by SIGINT, SIGTERM or SIGHUP (running files are stopped, the log keeps
-what it has). Limit: SIGKILL of the runner cannot be handled; the files it started then run on without a time limit.
+a folder, no tests/test_*.py, or a `--log` path that is not a log of this runner; 130 stopped by SIGINT, SIGTERM or
+SIGHUP (running files are stopped, the log keeps what it has). Limit: SIGKILL of the runner cannot be handled; the
+files it started then run on without a time limit.
 """
 import argparse
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,6 +59,7 @@ NICE = shutil.which("nice")
 RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 SKIPPED = re.compile(r"^(?:OK|FAILED) \(.*?\bskipped=(\d+)", re.MULTILINE)
 GRACE = 1.0  # seconds between SIGTERM and SIGKILL for what a file left running
+LOG_LINE = re.compile(r"\S+ rc=-?\d+ ran=\d+ (?:ok|failed|timeout|skipped) secs=\d+(?:\.\d+)?")  # run_file writes these
 
 
 def positive(kind):
@@ -109,13 +115,36 @@ def reap_group(pgid, leader=None):
         pass
 
 
+def log_problem(log_path):
+    """Why `log_path` may not be written (a path that exists and is not a regular file holding only this runner's log
+    lines), or None. The file is read line by line and never when it is not a regular file, so a pipe never blocks."""
+    try:
+        mode = os.stat(log_path).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"cannot be checked ({type(exc).__name__})"
+    if not stat.S_ISREG(mode):
+        return "not a regular file"
+    try:
+        with open(log_path, encoding="utf-8") as f:
+            for line in f:
+                if not LOG_LINE.fullmatch(line.rstrip("\n")):
+                    return "not a runner log (a line is not `<file> rc=N ran=N <status> secs=N`)"
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"not a runner log ({type(exc).__name__})"
+    return None
+
+
 class Runner:
     def __init__(self, root, timeout, log_path):
         self.root, self.timeout = root, timeout
         self.out_dir = Path(str(log_path) + ".d")
+        ours = log_path.is_file()  # main() checked it: an existing log is this runner's
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        for old in self.out_dir.glob("*.txt"):
-            old.unlink()
+        if ours:
+            for old in self.out_dir.glob("*.txt"):
+                old.unlink()
         self.log = open(log_path, "w", encoding="utf-8")
         self.lock = threading.Lock()
         self.active = {}  # process group id -> the file's process, for the files running now
@@ -191,6 +220,11 @@ def main(argv=None):
         return 2
     log_path = args.log or Path(tempfile.gettempdir()) / f"devenv-test-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.log"
     log_path = log_path.resolve()
+    problem = log_problem(log_path)
+    if problem is not None:
+        print(f"test_runner: --log {log_path}: {problem}; it is left as it is. Give a new path or a log of this "
+              f"runner.", file=sys.stderr)
+        return 2
     if args.serial:
         jobs = 1
     elif args.jobs is not None:
