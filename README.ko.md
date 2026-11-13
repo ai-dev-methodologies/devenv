@@ -516,6 +516,12 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 - 프롬프트에 `Order file: <절대 경로>` 줄이 1개 있으면(앞의 `- `와 경로를 감싼 백틱은 허용) 게이트가 명령마다 셸 줄처럼 나눠(셸은 쓰지 않는다) 발주문 경로를 마지막 인자로 붙여 실행한다. 작업 폴더는 프로젝트 toplevel이고, 표준 입력은 없다. 모든 명령은 훅이 시작한 뒤 300초 안에 끝나야 한다. 이 훅은 `timeout` 360초로 등록한다. PreToolUse 훅 자체가 시간 초과로 끝나면 Claude Code가 호출을 진행시키므로, 게이트가 그보다 먼저 거부한다.
 - 0이 아닌 종료 코드는 호출을 거부한다. 시작하지 못한 명령, 제한 시간 안에 끝나지 않은 명령, `Order file:` 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로도 거부한다. 사유에는 출력 앞 3줄을 싣는다.
+- 종료 코드 0으로 끝난 명령이 `WARNING:`으로 시작하는 줄을 출력할 수 있다. 호출은 그대로 진행하고, 그 줄(최대 10줄, 줄마다 300자까지)을 PreToolUse `additionalContext`로 돌려준다.
+  - `additionalContext`는 Claude Code가 도구 결과 옆에 붙여 모델 맥락에 넣는 문자열이다.
+  - `permissionDecision`은 넣지 않으므로 권한 흐름은 그대로다.
+  - `systemMessage`는 사용자에게만 보이고, 허용된 호출의 `permissionDecisionReason`은 디버그 로그로만 간다. 그래서 둘 다 쓰지 않는다.
+  - 거부한 호출에는 이 맥락이 붙지 않는다.
+  - 훅 문서는 Agent 도구에서 `additionalContext`가 모델에 닿는지 따로 적지 않았다. 설치한 뒤 실제 발주 한 번으로 확인한다.
 - 그 줄이 없는 프롬프트는 검사하지 않는다. 게이트는 발주문과 다른 프롬프트를 구별하지 못한다. 무엇이 발주문인지는 설정한 검사가 정한다(엔진 자체 발주문 형식은 아래 `dispatch order`가 판정하고, 이 절에 둘 수 있는 명령 하나다). 검사를 돌리는 것은 발주문 줄이나 그 줄을 요구하는 정의다.
 - 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 명령은 두 층의 명령을 모두 실행하므로 프로젝트 층이 뺄 수 없다. 사용자 층의 `## dispatch-check`는 `## project-off`처럼 보호한다. 그 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `dispatch-check`·`command` 가운데 하나를 함께 적은 Bash 명령은 거부한다. 반드시 지켜야 하는 검사는 사용자 층에 둔다.
 - 한계: `Order file:` 줄이 없는 호출에는 프롬프트에 무엇이 있든 검사가 돌지 않는다.
@@ -537,6 +543,13 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 발주문은 검사를 실행한 저장소의 것이어야 한다(게이트는 호출한 저장소의 toplevel에서 검사를 실행한다). 다른 저장소의 발주문이나 git 밖 실행은 실패한다. `--dry-run`에서는 `order: note:` 1줄만 낸다.
 - `--dry-run` 없이 통과한 발주는 한 번만 봉인한다. `<improve_root>/state/dispatch-seal/<name>.json`에 영역 폴더 모든 파일의 지문(`__pycache__`와 점으로 시작하는 부분이 든 경로는 뺀다), 쓰기 목록 트리마다의 HEAD, 로컬 브랜치, worktree 목록을 둔다. 봉인이 있으면 두 번째 호출은 exit 6이다. 메인 세션이 Bash로 실행하는 `--reseal <reason>`은 항목을 하나 덧붙이고, 게이트의 다음 호출이 그 항목을 한 번 받아 통과한다. 사용자가 발주의 권한 창을 거부한 뒤가 그 예다. `--dry-run`은 같은 판정을 내고 아무것도 쓰지 않으며 봉인이 있어도 통과한다. `--reseal`과 함께 주면 사용법 오류(exit 2)다.
 - `dispatch audit <area folder>`는 등록부 행 없이 종결된 발주(exit 6)와 봉인했지만 종결하지 않은 발주(표시만)를 나열한다.
+- 등급 경고: 구현 단계 발주문이면 `order`가 다른 출력 뒤에 `WARNING:` 줄을 최대 4개 출력한다. 종료 코드는 `--dry-run`이 있든 없든 바꾸지 않는다.
+  - W1: 등급 ①인데 시험이 아닌 코드가 있거나, 쓰기 목록이 records 경로뿐이다(records_root 밖 경로도 브랜치·worktree 항목도 없다).
+  - W2: 등급 ①~③인데 게이트 코드 경로가 2개 이상이거나, settings 파일이거나 이름이 게이트를 가리키는 새 코드 경로가 있다. 게이트 코드는 판정하는 모듈(`dispatch_check.py`·`hook_agent.py`·`hook_read.py`·`hook_return.py`·`hook_context.py`·`evidence_seal.py`·`review_rounds.py`·`lane_ledger.py`·`publish_check.py`·`records_move.py`)과 settings 파일이다. 게이트를 가리키는 이름은 `check`·`gate`·`judge`·`verdict`·`close`·`seal`·`ledger`·`rounds`·`route`·`driver`·`hook`이다.
+  - W3: 등급 ③·④인데 경로가 모두 문서이고 규칙 문서(`CLAUDE.md`·`rules/`·`agents/`·`commands/`·`SKILL.md`·settings 파일)가 하나도 없다.
+  - W4: 등급 ①~③인데 「상향 근거」 줄(영어 `Upgrade basis`)에 값 ① 또는 1이 있다. 값은 `·`·`,`·`/`로 나누고 괄호 안은 읽지 않으며, 값의 첫 토큰만 센다. 「1차」의 1은 세지 않는다.
+  - records_root 아래 경로와 `<ROOT>/...` 같은 자리 표시 경로는 뺀다. 트리 밖 절대 경로는 그 경로가 든 저장소 기준으로 판정한다. 새 경로는 기준 커밋(그 트리의 HEAD, 아직 없는 트리는 엔진 저장소의 HEAD)에 없는 경로다. 시험은 tests 폴더 아래 경로다. 경고는 경로만 읽고 파일 내용은 읽지 않는다.
+  - 경고를 판정하다 오류가 나면 `WARNING: grade warnings skipped (<오류 종류>)` 한 줄을 출력하고 종료 코드는 그대로 둔다.
 - 발주문 형식의 줄 머리는 `dispatch_check.py`의 `KO_LABELS`·`KO_WORDS`에 든 한국어 낱말이다. 코드 펜스 안의 줄은 읽지 않는다.
 
 | 검사 | 거부하는 경우 |
@@ -548,6 +561,8 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 | run 행 | 백틱 밖 글, 셸 연결자 토큰, 허용 밖 프로그램(`test`·`grep`·`python`·`git` 읽기 하위 명령·`uv run`만 허용), 트리 이름 빠짐, `discover -t`, 형제 모듈을 import하는 `tests.<module>` |
 | verdict 행 | 등급 ①의 판단 행, 등급 요구보다 적은 구현 판정문 경로, `<name>-verdict.md`(등급 ④는 `<name>-judge-verdict.md`도)가 아닌 경로, `main-*.md` 메모 |
 | 선행 검토 | 등급 ③·④ 구현인데 목표 검토 판정문의 가장 늦은 `.r<N>` 파일 둘째 줄이 H 0이 아님. 이어받는 발주는 이름만으로 적은 부모 발주로 본다. 판정문은 영역 폴더 바로 아래에 있고 이름이 `<order>-goal-verdict.md`나 `<order>-goal-verdict.r<N>.md`다. H가 0보다 크면 회차 상한이 닫은 경우만 통과한다. 영역에 `main-<order>.md`가 있고, 회차 장부가 그 파일을 그 키로 기록했으며 회차 수가 상한 이상이어야 한다 |
+| 등급 애매 줄 | 값(NFC로 바꾸고 폭 없는 문자를 지워 읽는다)이 「예」·「네」·`yes`(대소문자 무관)로 시작하는데 `예 · <단><구분> <단> · <고른 단>` 형식이 아님(구분은 `/`나 「와」·「과」, 뒤에 괄호 하나 허용), 두 단이 같음, 고른 단이 둘 중 낮은 단이 아님, 고른 단이 머리 줄 등급과 다름. 「아니오」로 시작하는 값은 더 읽지 않는다 |
+| 올린 계기 줄 | 선택 줄이다(첫 `##` 제목 위. 목록 표지·들여쓰기·`**` 굵게·전각 콜론·콜론 앞 공백은 같은 라벨로 읽는다). 줄이 2번 나옴, `<T1\|T2\|T3> · <근거 경로> · 더한 것: <값>` 형식이 아님(T1은 구현 뒤 검수 1, T2는 둘째 판정 1, T3는 계획부터 다시), 근거 경로(저장소 루트 기준 상대 경로, 적은 그대로 판정)가 영역 폴더 바로 아래 실재하는 `<name>-return.md`나 `<name>-verdict*.md` 파일이 아님, 또는 영역 폴더 밖 파일을 가리키는 링크임 |
 | 쓰기 목록 | 문법 밖 항목이 있거나 반환 파일 `<name>-return.md`가 없음 |
 | 개선 층 | improve_root 아래 발주문인데 git이 프로젝트 층 파일과 발주문을 무시하지 않음 |
 | 등록부 | 같은 영역의 발주가 등록부 행 없이 종결됨 |
