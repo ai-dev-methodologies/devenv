@@ -1645,6 +1645,35 @@ class ShippedBundleTests(unittest.TestCase):
             src = dict((t, s) for s, t in self.bundle.files)[target]
             self.assertIn(line, " ".join(src.read_text(encoding="utf-8").split()), target)
 
+    def test_routing_rules_say_how_to_use_the_order_check(self):  # B4: six lines, one file
+        src = dict((t, s) for s, t in self.bundle.files)["rules/subagent-model-routing.md"]
+        text = " ".join(src.read_text(encoding="utf-8").split())
+        for needle in ("carries one line `Order file: <absolute path>`",
+                       "A review, re-run or exploration lane prompt never carries that line",
+                       "Put the return file's path in the order's write list",
+                       "Before the main session writes a registry row for the order, it runs "
+                       "`~/.claude/scripts/devenv_engine.py dispatch close <order file>`",
+                       "Before it asks the user to confirm a push, it runs "
+                       "`~/.claude/scripts/devenv_engine.py publish-check",
+                       "A verdict file holds the verdict the review lane wrote to it, or, when the hook refused that write, "
+                       "the text the lane returned between `--- verdict ---` and `--- end ---`, unchanged",
+                       "`~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`",
+                       "never appended to the verdict file",
+                       "`main-<order>.md`",
+                       "keeps the grade reason line and the ambiguity line in its header block",
+                       "the raised-by line `<T1|T2|T3> · <evidence path> · <added label> <value>`",
+                       "relative to the repository root",
+                       "`KO_LABELS`, `KO_WORDS`",
+                       "a records folder failure and a tree that cannot be checked are never confirmed",
+                       "add `--forbidden <py file>` when the repository has no `tests/test_docs.py`",
+                       "order check itself refuses an order whose required lines",
+                       "They appear for implementation orders only",
+                       "The `WARNING:` lines `dispatch order` prints after its other output are facts for the main "
+                       "session's judgment of the grade, not a gate",
+                       "`--sorted <key>,... --reason <text>`",
+                       "A `close: other open order <name>` line is a note, not a failure"):
+            self.assertIn(needle, text, needle)
+
     def test_references_in_the_shipped_bundle_resolve(self):
         targets = {t for _, t in self.bundle.files}
         commands = {Path(t).stem for t in targets if t.startswith("commands/")}
