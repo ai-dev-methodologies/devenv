@@ -1136,12 +1136,13 @@ doctor 줄 두 개가 결과를 검사한다.
   - `lanes`: `lane_ledger.py`(「레인 장부」 참고)
   - `review`: `review_rounds.py`(「검토 회차」 참고)
   - `dispatch`: `dispatch_check.py`(「발주문 검사」 참고)
+  - `publish-check`: `publish_check.py`(「공개 push 전 검사」 참고)
 - 찾는 위치는 `HOME`만 정한다. 시험은 가짜 홈에 가짜 `installed_plugins.json`과 스텁 엔진을 둔다. 시험 전용 인자는 없다.
 - 자체 규칙을 담지 않으므로 옛 사본도 설치된 엔진을 실행한다. 놓인 사본이 묶음보다 옛것이면 doctor의 `baseline-drift` 줄이 경고한다.
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`records`·`lanes`·`review`가, 6은 면제 명령·`records`·`lanes`·`dispatch`가, 7은 면제 명령과 `lanes watch`가 낸다 |
+| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`records`·`lanes`·`review`가, 6은 면제 명령·`records`·`lanes`·`dispatch`·`publish-check`가, 7은 면제 명령과 `lanes watch`가 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음, 경로를 확인할 수 없음(이름이 너무 길거나 읽을 수 없는 폴더 같은 OS 오류). stderr 1줄이 어느 경우인지 적는다. OS 오류일 때도 이 줄은 `devenv_engine: engine not found:`로 시작한다 |
 
@@ -1162,10 +1163,55 @@ doctor 줄 두 개가 결과를 검사한다.
 | `lanes` | 0 | 차단: 장부를 쓰지 못함(1), 사용법(2), 세션 id 없음(3), 행이나 레인 없음(5), 맞는 차단 사유 없음이나 `check`가 찾은 문제(6), `watch` 시간 초과(7) |
 | `review` | 0 | 차단: 사용법이나 둘째 줄이 없는 판정문(2), 설정(3), 장부 파일(5) |
 | `dispatch` | 0 | 차단: 사용법(2), 설정이나 읽을 수 없는 발주문(3), 실패한 검사(6) |
+| `publish-check` | 0 | 차단: 사용법(2), 읽을 수 없는 기준이나 금지 낱말 목록(3), 찾은 건(6) |
 | 모든 명령, 엔진 없음 | - | exit 4: 차단 |
 
 - Stop 훅은 엔진이 없다고 막지 않는다. 막으면 모든 턴 종료가 막힌다. 통과시키고 사유를 사용자에게 보인다. 예: `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. 여기서는 `--gate`를 쓰지 않는다.
 - `--gate`는 상태를 두지 않고 다른 일은 하지 않는다. 다른 합격 코드가 필요한 훅(`agent-def`의 1)은 `--gate` 없이 부르고 종료 코드를 직접 접는다.
+
+### 공개 push 전 검사
+`publish-check`는 push가 공개할 내용을 읽는다. 대상은 원격에 아직 없는 커밋·모든 태그·색인이다. 메인 세션은 사용자에게 push 확인을 묻기 전에 이 명령을 부르고, 출력 줄을 그대로 보고한다. 훅은 이 명령을 부르지 않는다.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py publish-check --base origin/<branch> --email <address>
+```
+
+- `--base`는 원격 ref다. 범위는 현재 폴더 저장소의 `git rev-list <base>..HEAD`다. 기준이 `refs/remotes/` 밖이면 `publish: note base <ref> is not a remote ref` 줄을 낸다.
+- `--email`은 공개 커밋과 태그에 쓰는 메일 주소다.
+- `--forbidden <py 파일>`은 목록 파일을 toplevel 기준 경로로 가리킨다. 기본값은 `tests/test_docs.py`다.
+- `--no-engine-repo`는 P2의 엔진 저장소 검사를 끈다.
+
+| 검사 | 찾은 건 줄 |
+|---|---|
+| P0 기준 | `publish: base <ref> does not resolve`(exit 3). 범위 없이는 검사하지 않는다 |
+| P1 금지 낱말 | `publish: <commit> message:<n>`, `<commit> <file>:<n>`, `<commit> path:<n>`, `<commit> author-name:<n>`, `committer-name:<n>`. 태그는 `publish: tag <name> name:<n>`, `tagger-name:<n>`, `message:<n>` |
+| P2 개선 층 경로 | `publish: <commit or index> tracks <path>`. 대상은 `.improve/`·`.claude/devenv.local.md`이고, 엔진 저장소면 `.claude/reports/`도 본다 |
+| P3 메일 주소 | `publish: <commit> author <일부>…` 또는 `committer`, `publish: tag <name> tagger <일부>…`. 주소가 `--email`과 다를 때 낸다 |
+
+- P1은 커밋마다 다음을 읽는다. 범위 안에서 더했다가 지운 줄도 찾는다.
+  - 메시지 줄
+  - 작성자와 커미터 이름
+  - 그 커밋이 더한 줄. 합치기 커밋에서는 모든 부모에 대해 더한 줄만 센다
+  - 더하거나 이름을 바꾼 경로 이름
+- P1은 모든 태그 이름과 주석 태그의 tagger 이름·메시지도 읽는다. 태그 push는 태그를 모두 보내므로 범위 밖 태그도 센다.
+- 목록은 기준과 HEAD 두 쪽 목록 파일의 `FORBIDDEN`을 합친 것이다. 그래서 범위가 목록을 줄일 수 없다. 라벨이 하나도 없으면 exit 3이다.
+- 예외(`forbidden_exempt`)는 기준 쪽 것을 쓴다. 기준에 이 함수가 없을 때만 HEAD 쪽 것을 묻는다. 면제한 건은 모두 센다. 예: `publish: note exempt <n> <count> by base` 또는 `by HEAD`.
+- 출력에는 금지 원문을 싣지 않는다.
+  - 라벨은 원문 대신 합친 목록의 순서 번호(`F01`, 기준 라벨이 먼저)로 적는다
+  - 경로와 태그 이름은 금지 낱말이 걸린 자리를 `***`로 가린다
+  - 주소는 앞 3글자까지만, 그리고 전체의 3분의 1을 넘지 않게 보인다
+  - 오류 줄에는 절대 경로를 적지 않는다
+- 출력 줄을 커밋 메시지·PR·공개 문서에 옮기지 않는다. 출력은 세션 안에서만 쓴다.
+- 엔진 저장소는 자동으로 판정한다. 조건은 `.claude-plugin/plugin.json`의 이름이 `devenv`이고 `baseline/manifest`가 있는 것이다. bare 저장소에는 색인이 없어서 색인 검사만 건너뛰고 note 줄을 낸다.
+- exit 0이면 `publish: PASS <n> commits <base>..HEAD (base <id>, HEAD <id>), list <file> at base and HEAD, <count> labels`를 찍는다. 목록이 한쪽에 없으면 note 줄을 낸다. exit 6은 찾은 건이 하나 이상이라는 뜻이다. exit 3은 범위나 목록을 읽을 수 없다는 뜻이다.
+- 이력에서 찾은 건은 배포 고쳐 쓰기로 없앤 뒤 다시 검사한다. 배포 고쳐 쓰기는 범위를 한 커밋으로 합친다.
+- 순서: 커밋·트리·diff·태그·색인을 먼저 모두 읽는다. 그다음 목록 파일을 쪽마다 별도 인터프리터에서 실행한다. 목록 파일은 범위의 시험처럼 프로그램으로 실행되지만, 이미 읽은 내용은 바꾸지 못한다. 실행 중에 HEAD·기준·태그가 바뀌면 exit 3이다.
+- git은 replace ref와 graft 없이 돈다. 그래서 push가 보내는 객체 그대로 읽는다. git이 바이너리로 분류한 파일도 텍스트로 읽는다.
+- 한계: P2는 toplevel 바로 아래 폴더만 본다. P3는 주소만 비교하고, 이름은 금지 낱말만 훑는다.
+- 한계: 내용은 UTF-8로 읽는다. 그래서 CP949·UTF-16 파일은 한글 라벨에 맞지 않는다. 합치기 커밋의 `mergetag` 머리말은 읽지 않는다.
+- 한계: 목록에 그 형식의 패턴을 따로 적지 않았으면 전각 문자·NFD로 분해한 글자·URL 인코딩 글은 잡지 못한다.
+- 한계: 태그는 태그 객체만 읽는다. 태그가 가리키는 범위 밖 커밋은 읽지 않는다.
+- 한계: 목록 파일은 임시 폴더에 복사해 실행한다. 같은 폴더의 모듈을 import하거나 `__file__` 옆 파일을 읽는 목록은 읽히지 않아 exit 3이 된다.
 
 ### 에이전트 정의 조회
 스폰 게이트는 서브에이전트 타입에 정의가 있는지와 정의가 고정한 model·effort를 알아야 한다. 게이트는 설치 기록을 직접 읽지 않고 엔진에 프로세스당 한 번 묻는다.

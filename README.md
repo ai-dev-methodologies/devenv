@@ -971,13 +971,13 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check") and `publish-check` (`publish_check.py`, see "Before a Public Push"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records`, `lanes` and `dispatch`, 7 from the exemption commands and `lanes watch`) |
+| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records`, `lanes`, `dispatch` and `publish-check`, 7 from the exemption commands and `lanes watch`) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, no engine script at the entry's `installPath`, or a path that cannot be checked (an OS error such as a name too long or a folder it may not read). One stderr line says which, and it starts with `devenv_engine: engine not found:` for an OS error too |
 
@@ -998,10 +998,55 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), no blocker holds or `check` found a problem (6), `watch` timed out (7) |
 | `review` | 0 | Block: usage or a verdict without its count line (2), configuration (3), ledger file (5) |
 | `dispatch` | 0 | Block: usage (2), configuration or an order that cannot be read (3), a failed check (6) |
+| `publish-check` | 0 | Block: usage (2), a base or forbidden list that cannot be read (3), a finding (6) |
 | Any, engine not found | - | Exit 4: block |
 
 - A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.
 - `--gate` keeps no state and adds nothing else. A hook that needs another pass code (for `agent-def`, 1) calls without it and folds the codes itself.
+
+### Before a Public Push
+`publish-check` reads what a push would publish: the commits not on the remote yet, every tag, and the index. The main session runs it before it asks the user to confirm a push, and reports its lines as they are. No hook runs it.
+
+```
+<python> ~/.claude/scripts/devenv_engine.py publish-check --base origin/<branch> --email <address>
+```
+
+- `--base` is the remote's ref. The range is `git rev-list <base>..HEAD`, in the repository of the current folder. A base outside `refs/remotes/` gets the note `publish: note base <ref> is not a remote ref`.
+- `--email` is the address public commits and tags carry.
+- `--forbidden <py file>` names the list file, a path from the toplevel. The default is `tests/test_docs.py`.
+- `--no-engine-repo` turns off the engine repository check of P2.
+
+| Check | Finding line |
+|---|---|
+| P0 Base | `publish: base <ref> does not resolve` (exit 3): there is no check without a range |
+| P1 Forbidden words | `publish: <commit> message:<n>`, `<commit> <file>:<n>`, `<commit> path:<n>`, `<commit> author-name:<n>` or `committer-name:<n>`; `publish: tag <name> name:<n>`, `tagger-name:<n>` or `message:<n>` |
+| P2 Improve layer paths | `publish: <commit or index> tracks <path>` for `.improve/` or `.claude/devenv.local.md`, and `.claude/reports/` in the engine repository |
+| P3 Address | `publish: <commit> author <part>…` or `committer`, `publish: tag <name> tagger <part>…`, when an address differs from `--email` |
+
+- P1 reads these per commit. A line added and removed again inside the range is still found.
+  - The message lines
+  - The author and committer names
+  - The lines the commit adds. Of a merge, only lines added against every parent count
+  - The path names it adds or renames
+- P1 also reads every tag name, and the tagger name and message of every annotated tag. Tags outside the range count too, because a push of tags sends them all.
+- The list is `FORBIDDEN` of the list file at the base and at HEAD together, so a range cannot shorten it. No label at all exits 3.
+- Exemptions (`forbidden_exempt`) come from the base. Only when the base has no such function are HEAD's asked. Every exempted finding is counted: `publish: note exempt <n> <count> by base` or `by HEAD`.
+- Output names no forbidden text:
+  - A label is named by its place in the merged list (`F01`, base labels first), never by its text
+  - A path or tag name shows `***` where a forbidden word matched
+  - An address shows at most its first 3 characters, and never more than a third of it
+  - An error line names no absolute path
+- Do not copy output lines into a commit message, a pull request or a public document. They are for the session only.
+- The engine repository is detected: `.claude-plugin/plugin.json` named `devenv` and a `baseline/manifest`. A bare repository has no index, so the index check is skipped with a note line.
+- Exit 0 prints `publish: PASS <n> commits <base>..HEAD (base <id>, HEAD <id>), list <file> at base and HEAD, <count> labels`. A list missing at one side gets a note line. Exit 6 means at least one finding. Exit 3 means the range or a list cannot be read.
+- Findings in the history are removed by the release rewrite, which squashes the range into one commit. Run the check again after the rewrite.
+- Order: commits, trees, diffs, tags and the index are read first. Then the list files run, each side in a separate interpreter. A list file still runs as a program, as the range's tests do: it cannot change what was read, and a change to HEAD, the base or the tags while it ran exits 3.
+- Git runs without replace refs and grafts, so the objects read are the ones a push sends. A file git classifies as binary is read as text.
+- Limit: P2 checks the folders at the toplevel only. P3 compares addresses only; names are read for forbidden words.
+- Limit: content is read as UTF-8, so a CP949 or UTF-16 file does not match labels written in Korean. The `mergetag` header of a merge commit is not read.
+- Limit: a list pattern does not match full-width letters, decomposed (NFD) letters or URL-encoded text unless it is written for them.
+- Limit: a tag is read as a tag object only. A commit a tag points to outside the range is not read.
+- Limit: each list file runs as a copy in a temporary folder. A list that imports a module from its own folder, or reads a file next to `__file__`, does not load and exits 3.
 
 ### Agent Definition Lookup
 A spawn gate needs to know whether a subagent type has a definition and which model and effort it pins. It asks the engine once per process instead of reading the install record itself:
