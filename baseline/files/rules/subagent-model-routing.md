@@ -12,6 +12,7 @@ Model names in agent definitions and rules are family aliases (haiku, sonnet, op
    - Exploration, file search, simple aggregation → `explorer-low` (haiku); mechanical edits → `executor-med` (sonnet)
    - General implementation, ordinary debugging, first-pass review, document structuring → `sonnet`
    - Review → `reviewer-high` (opus·high). When a structural change gets a single review lane → `reviewer-xhigh` (opus·xhigh)
+   - Plan lane of a grade ③ change → `executor-high` (sonnet·high), of a grade ④ change → `executor-max` (opus·high, upgrade basis ①). The review before implementation and the goal review → `reviewer-high` (opus·high)
    - Adversarial judgment, batch audits, money, permissions, concurrency, security → `opus`. The second adversarial lane `judge-max` (fable·xhigh) is used only for changes that meet upgrade criterion ① and for ADR, release-gate, legal, money, permission and security verdicts
    - Final release-gate verdict → `fable` (first-pass evidence gathering may use opus)
    - When fable is not available, change the judge-max definition to `model: opus` and `effort: xhigh`, so a call that states the pin states those values, and use opus·xhigh wherever these rules name fable.
@@ -26,6 +27,18 @@ Model names in agent definitions and rules are family aliases (haiku, sonnet, op
      - The `model` in `meta.json` is the requested value; decide the actual value from the `.jsonl`. For a record with no `effort` key (haiku), write "effort undeterminable".
    - **Orders carry the facts.** Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task needs (paths, decisions, formats, prohibitions).
    - **Delegate only to types whose definition fixes the effort.** Whether a call's `effort` applies to an unnamed spawn has not been measured; if you passed one, confirm the actual value with the check after the return.
+
+## Decision points
+At a decision point, and only there, the main session writes five lines in `main-<order>.md`: goal, criterion, deciding fact and how it was checked, judgment, what would overturn it. A verdict with H 0 that sends the work to the next step needs no such lines. The default decision points are:
+1. Passing on the verdict of a goal review that still has H at the round cap
+2. Leaving out the plan lane
+3. Raising a grade, or going back to the plan
+4. The direction after two failed fix passes on the same unit
+5. Running a failed closing check again
+6. Making the options to put to the user
+7. Not accepting an H or M finding or a recommendation of a review
+8. Reversing a decision the main session wrote earlier
+A project adds decision points in its own rules; taking one away is the user's decision.
 
 ## Using the order check
 Where a project sets a `## dispatch-check` command, an order file is checked when it is dispatched and again when its work is closed. The order check itself refuses an order whose required lines (the header block, the grade reason and ambiguity lines, the return file in the write list) are missing or malformed, or whose optional raised-by line is malformed, and the Agent gate asks for the order line on the three implementation tiers; the rest of these lines are a convention the main session keeps.

@@ -13,6 +13,10 @@ Review, don't fix. This is the only review lane for the change: there is no seco
 
 Don't trust self-reports at face value: verify the central claim yourself before endorsing it. If you can't verify something, say so explicitly rather than assuming it's fine. Treat wiring (what reads the changed value, what breaks if it is wrong) as part of the change.
 
+## Findings across rounds
+When the order says it is a confirm round, look only at whether each earlier H is closed and at the places the fix or revision added or changed, and put one tag at the very start of every H finding: `[H new]` is something the fix or revision created or an earlier round missed, `[H not closed]` is an earlier H that is still there as it was, and `[H same cause]` is another form of an earlier H with the same cause (the same function or the same branch of a decision). When unsure between `[H new]` and `[H same cause]`, use `[H same cause]`.
+In every round, when a fix sentence you write creates a condition the order did not have, end that sentence with `(adds a condition)`.
+
 ## Worker rules
 
 This agent does not load CLAUDE.md or the user's rules files. The dispatch prompt carries the project facts it needs; if a needed fact is missing, say so in the return instead of guessing.
