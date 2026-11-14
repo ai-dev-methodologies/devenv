@@ -1489,6 +1489,21 @@ class HookStateGuardTests(HookReadCase):
                 self.assertDenied(self.bash(cmd))
         self.assertAllowed(self.bash(f"cat {seal}"))
 
+    def test_the_report_turn_and_read_plan_folders_are_guarded(self):  # leanfix judge M1: hook_prompt and handoff_state
+        for folder in ("report-turn", "read-plan"):  # write these; a tool call does not
+            path = self.root / "state" / folder / f"{self.SESSION}.json"
+            for agent in (None, "a1b2c3d4"):
+                calls = [self.write(path), self.edit(path), self.bash(f"rm {path}"),
+                         self.bash(f"rm -rf ~/.claude/state/{folder}"), self.bash(f"echo '{{}}' > {path}")]
+                for data in calls:
+                    if agent:
+                        data["agent_id"] = agent
+                    with self.subTest(folder=folder, agent=agent, tool=data["tool_name"],
+                                      call=data["tool_input"].get("command")):
+                        reason = self.assertDenied(data)
+                        if not agent and data["tool_name"] != "Bash":  # a folder removal may name the entry script first
+                            self.assertIn("hooks' own state", reason)
+
     def test_the_hook_state_reason_names_the_evidence_seal_folder(self):  # rev L1, judge L1
         seal = self.root / "state" / "evidence-seal" / f"{self.SESSION}.json"
         self.assertIn("~/.claude/state/evidence-seal", self.assertDenied(self.write(seal)))

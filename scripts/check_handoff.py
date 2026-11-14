@@ -2155,6 +2155,32 @@ def passes(item: str) -> bool:
     return not missing_labels(item)
 
 
+# Right after the size WARNING, each line over LONG_LINE_CHARS characters prints
+# `WARNING: handoff line <n> is <N> characters (over 2000)` (at most LONG_LINE_SHOWN lines, then
+# `WARNING: handoff line … and N more`); the exit code is unchanged, so an older file still resumes. The head, the
+# UNWRAPPED_SECTIONS and quote lines are left out: /handoff never wraps them (long_lines). handoff_state.py --resume
+# drops these lines from its excerpt and plans the lines instead (its `read plan:` lines). Kept out of the module
+# docstring, which is the usage text the base-checker comparison pins.
+LONG_LINE_CHARS = 2000  # a gauge of one line's read size (whether the Read tool cuts a line here is not checked)
+LONG_LINE_SHOWN = 5
+LONG_LINE_WARNING = "WARNING: handoff line "
+UNWRAPPED_SECTIONS = (AFTER_SECTION, BEFORE_SECTION, WORK_SECTION)  # quoted or copied as written: never wrapped
+
+
+def long_lines(lines: "list[str]") -> "list[tuple[int, int]]":
+    """(line number, characters) of each line over LONG_LINE_CHARS that /handoff wraps: not in the head (before the
+    first `## `), not in UNWRAPPED_SECTIONS, not a quote line (`- 「`)."""
+    found, section = [], None
+    for number, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            section = line[3:].strip()
+        if section is None or section in UNWRAPPED_SECTIONS or line.lstrip().startswith("- \u300c"):
+            continue
+        if len(line) > LONG_LINE_CHARS:
+            found.append((number, len(line)))
+    return found
+
+
 def parse_argv(argv: "list[str]") -> "tuple[str, bool | None] | None":
     """(session file, git flag or None), or None on a usage error."""
     files, git, i = [], None, 0
@@ -2264,6 +2290,11 @@ def main(argv: "list[str]") -> int:
     RUN["size"] = size
     if size > SIZE_LIMIT_KIB * 1024:
         print(f"WARNING: handoff file is {-(-size // 1024)} KiB (over {SIZE_LIMIT_KIB} KiB)")
+    long = long_lines(text.split("\n"))
+    for number, chars in long[:LONG_LINE_SHOWN]:
+        print(f"{LONG_LINE_WARNING}{number} is {chars} characters (over {LONG_LINE_CHARS})")
+    if len(long) > LONG_LINE_SHOWN:
+        print(f"{LONG_LINE_WARNING}… and {len(long) - LONG_LINE_SHOWN} more")
     if after_reason:
         print(f"WARNING: after-handoff messages not checked: {after_reason}")
     if work_reason:

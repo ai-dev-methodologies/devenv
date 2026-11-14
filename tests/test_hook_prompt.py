@@ -156,7 +156,7 @@ class KeywordTests(PromptCase):
 
     def test_section_can_replace_the_defaults(self):
         self.user_rules("## lean-full-keywords\ndefaults: off\n- deep dive\n")
-        self.assert_nothing("full report")
+        self.assert_nothing("full answer")  # `full report` is also a report phrase (leanfix D8), which this section does not set
         self.assert_full("deep dive")
 
     def test_bad_section_line_warns_and_the_rest_works(self):
@@ -220,8 +220,10 @@ class QuestionTests(PromptCase):
 
     def test_question_text_asks_for_the_table_on_progress(self):
         text, _ = self.context("status")
-        self.assertIn("answer has no line cap", text)
+        self.assertIn("short and complete, conclusion first", text)  # leanfix: no line cap is lifted any more
+        self.assertNotIn("no line cap", text)
         self.assertIn("table of remaining work", text)
+        self.assertIn("subagent", text)
 
     def test_plain_instructions_print_nothing(self):
         for prompt in ("run the tests", "update the statuses", "진행해", "진행 해줘",

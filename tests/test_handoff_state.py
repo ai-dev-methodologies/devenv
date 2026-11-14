@@ -1346,7 +1346,8 @@ class BrokenCheckerRecordTests(StateTestCase):
                         capture_output=True, text=True, encoding="utf-8", errors="replace",
                         env=self.env(HANDOFF_LOG=str(logs[label])), cwd=str(self.tmp))
                 new, base = runs["new"], runs["base"]
-                self.assertEqual((new.returncode, new.stdout), (base.returncode, base.stdout))
+                plan_free = "".join(ln for ln in new.stdout.splitlines(True) if not ln.startswith("read plan:"))
+                self.assertEqual((new.returncode, plan_free), (base.returncode, base.stdout))  # the read plan is new
                 self.assertIn("WARNING: placeholder check unavailable", new.stdout)
                 recs = [json.loads(ln) for ln in logs["new"].read_text(encoding="utf-8").splitlines()]
                 self.assertEqual(len(recs), 1, new.stderr)
@@ -2177,7 +2178,9 @@ class ResumeGateTests(StateTestCase):
                                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                                            env=self.env(HANDOFF_LOG="off", **env), cwd=str(self.tmp))
                             for script in (old / "handoff_state.py", self.script)]
-                    self.assertEqual((runs[1].returncode, runs[1].stdout), (runs[0].returncode, runs[0].stdout))
+                    # the read plan (leanfix) is new output of every resume; everything else stays as it was
+                    new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith("read plan:"))
+                    self.assertEqual((runs[1].returncode, new), (runs[0].returncode, runs[0].stdout))
         default = [subprocess.run([sys.executable, str(script), str(self.repo)], capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", env=self.env(HANDOFF_LOG="off"), cwd=str(self.tmp))
                    for script in (old / "handoff_state.py", self.script)]
@@ -2318,7 +2321,9 @@ class ResumeBeforeTests(StateTestCase):
                                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                                            env=self.env(HANDOFF_LOG="off", **env), cwd=str(self.tmp))
                             for script in (old / "handoff_state.py", SCRIPT)]
-                    self.assertEqual((runs[1].returncode, runs[1].stdout), (runs[0].returncode, runs[0].stdout))
+                    # the read plan (leanfix) is new output of every resume; everything else stays as it was
+                    new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith("read plan:"))
+                    self.assertEqual((runs[1].returncode, new), (runs[0].returncode, runs[0].stdout))
 
     def test_BH35_privacy(self):
         self.put()

@@ -50,6 +50,13 @@ need the user's input, to the answer to what the user asked, or to the progress 
 rules require in every report. Lean never summarizes or drops them. When two sentences of these rules
 conflict, this exception wins.
 
+**The main thread does not read sources to build them.** A full table, a full plan report and the answer
+to a question keep their full length, but the main thread does not read source files, handoff files or
+return cards to make them. When the user asks for a full table or a full plan report, have a subagent
+that can write files (rule 2) build the table and print the table it returns as it is. A table over 30
+lines comes back as a file plus its first lines and the file's path: print what came back and the path.
+When the table lacks an item, ask the same agent for that item only (rule 2).
+
 1. **Short reports.** A progress report is at most 5 lines: one line per lane whose state changed, in
    the form `lane · result · next · expected completion`. Give the full table of remaining work when
    the user asks, when a batch ends, or when the user's own rules require it in every report. A turn
@@ -58,15 +65,15 @@ conflict, this exception wins.
    `date +%H:%M`); never estimate them. When there is no measured duration to base an expected
    completion on, write `expected completion: unknown (no measured duration yet)`; never invent an
    estimate.
-   - Answers to the user's questions have no line cap. Keep them short but complete, conclusion
-     first. The 5-line cap applies to progress reports and notification replies only.
+   - Answer the user's questions short but complete, conclusion first. A table in the answer is
+     built by a subagent, as above. The 5-line cap applies to progress reports and notification replies.
    - Two hook notes mark such turns for you. When the user's message holds a full-answer keyword
      (English and Korean ones by default, more in `## lean-full-keywords` of the user rules file; the
-     list is in the README), a note says the turn has no line cap: answer in full, with the full table
-     of remaining work. When the message is a question (it ends with a question mark, or it holds a
-     word for progress, status or remaining work), a note says the answer has no line cap and asks for
-     the table when the question is about progress. Both notes are word matches and can misfire; when
-     a note is present, follow it.
+     list is in the README), a note asks for the full table of remaining work, built by a subagent
+     and printed as it returns. When the message is a question (it ends with a question mark, or it
+     holds a word for progress, status or remaining work), a note asks for a short, complete answer and,
+     when the answer needs the full table, the table a subagent built. Both notes are word matches and
+     can misfire; when a note is present, follow it.
 2. **Delegated work returns its core only.** Ask every agent for a return of 30 lines or fewer with
    verdict, result and next action. Ask for the full text as a file path only from an agent that can
    write one: its definition's `tools` list holds Write, Edit or Bash, or the definition has no `tools`
@@ -103,13 +110,22 @@ The Read and Bash hooks act on the main thread only, so subagents can still read
 needs.
 
 - A Read of a large text file (over 32 KiB or 400 lines by default) is refused unless it asks for a
-  line range within the limit. The refusal names offset, limit and delegation as the ways forward.
-  Binary files and `~/.claude/handoffs/` are not refused.
+  line range within the limit: at most 400 lines and at most 32 KiB of the lines it selects. The
+  refusal names offset, limit and delegation as the ways forward. Binary files and
+  `~/.claude/handoffs/` are not refused.
+- A report turn: when the user's message asks for a full table or a full report (a report phrase such
+  as `full table` or `full report`; the list is in the README), the main thread's Reads are refused
+  until the user's next message, except the ranges and rules files of the `/devenv:resume-handoff`
+  read plan. The refusal says to delegate the table to a subagent. A return notice that reopens the
+  turn keeps the restriction. Without a usable read plan, a handoff file is still readable.
+- A handoff is read by its read plan: `/devenv:resume-handoff` reads each `read plan:` range once,
+  in order.
 - Bash output over the limit is replaced (over 16 KiB or 200 lines by default): the conversation gets
   the first 40 lines and the path of a file holding the full output, to read with offset and limit.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter.
 - At session start, a notice says lean mode is on and points back to these rules.
-- A full-answer keyword or a question in the user's message adds the note of rule 1 for that turn.
+- A full-answer keyword, a report phrase or a question in the user's message adds the note of rule 1
+  for that turn.
 - Writing the state file with Write or Edit and running the state tool's off command are refused, in
   subagents too.
 
@@ -119,7 +135,15 @@ The limits come from the rules layer: a `## lean-limits` section in `~/.claude/d
 times its default; a larger value is cut to that cap with a warning.
 
 What the hooks do not cover: tools whose output format is not documented (an agent listing, for
-example) and the length of the main session's own reports. Those follow the rules above by
-convention only. A shell command that changes the state file directly is not refused either: a
+example), the length of the main session's own reports, and a file read through Bash in a report
+turn. Those follow the rules above by convention only. A report phrase anywhere in a message starts a
+report turn, also in a message that mainly hands over work ("carry on and give the full report at the
+end"); return notices do not end it, so the main thread can Read only the read plan until the user's
+next message or for up to 60 minutes. Delegate reads in such a turn. Measured once
+(Claude Code 2.1.321, `claude -p`): a subagent's SendMessage to the main thread fires PreToolUse inside
+the subagent and reaches the main thread as a UserPromptSubmit prompt (`<agent-message …>`), and a
+background task's completion notice reaches it as a UserPromptSubmit prompt (`<task-notification>`);
+no hook limits the length of either. Whether a hook fires for an idle notification's `result` was not
+measured. A shell command that changes the state file directly is not refused either: a
 redirection, `rm`, `mv`, `chmod`, or a run through one more shell or interpreter that builds the command
 at run time.

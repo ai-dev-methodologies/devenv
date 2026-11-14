@@ -238,7 +238,7 @@ Pass `$ARGUMENTS` through exactly as given.
    - 인자에 `--c`·`--continue`·`계속`이 있을 때만 `continue: yes`를 낸다.
    - 고른 파일과 같거나 더 새로운 파일이 빠지면 `WARNING: newer handoff skipped (<reason>): <파일 이름>`과 `continue: no (newer handoff skipped)`를 낸다. `--c`가 있어도 계속하지 않는다. 이유는 `no usable Exact Next Step`·`empty file`·`project unknown`·`not valid UTF-8` 중 하나다. 다른 프로젝트로 확인된 파일은 올리지 않고, 경로 인자에는 영향이 없다.
    - 서브에이전트마다 `live subagent: … -> returned / running? / lost / unknown`을 최대 5줄 낸다.
-2. 규칙 파일(0~2개)을 읽은 뒤 핸드오프 파일 전체를 읽는다.
+2. 규칙 파일(0~2개)을 읽은 뒤 읽기 계획대로 핸드오프 파일을 읽는다. `read plan: <k>/<n> file=… offset=… limit=…` 범위를 순서대로 한 번씩 읽는다. 한 범위는 어림값으로 20,000토큰 이하이고, 되도록 `## ` 머리글에서 끝난다. 2,000자를 넘는 줄은 혼자 한 범위가 된다. 25,000토큰을 넘는 줄은 `~/.claude/handoffs/.state/<파일 이름>.long.txt`에 나눠 쓴 조각으로 읽는다.
 3. 돌고 있는 작업의 상태를 읽기 전용으로 확인한다.
    - 서브에이전트: `ListAgents`와 `live subagent:` 줄로 정한다.
    - 러너: 읽기 전용 에이전트 1개가 `done-when`을 보고 정한다.
@@ -301,6 +301,7 @@ Pass `$ARGUMENTS` through exactly as given.
 - 2026.11.10-5부터 표지의 정본은 영어이고, 옛 한글 표지도 그대로 받는다. 대응은 `결정` → `decision`·`변경 없음` → `unchanged`·`반영` → `reflected`·`무관` → `unrelated`·`독립` → `independent`·`채택/기각` → `adopted/rejected`이다. 계속 인자 `계속`도 그대로 받는다.
 - 재개: `handoff_state.py --resume`이 `before handoff: N user message(s)`와 메시지(최대 6개)를 출력한다. 표시만 하므로 `continue:`는 바뀌지 않는다. 브리핑에는 `BEFORE HANDOFF:` 블록과 `REVIEWS:` 블록이 있다.
 - 크기: 검사기는 24 KiB를 넘으면 경고한다(`WARNING: handoff file is <N> KiB (over 24 KiB)`).
+- 긴 줄: 검사기는 2,000자를 넘는 줄을 경고한다(`WARNING: handoff line <n> is <N> characters (over 2000)`, 최대 5줄). 종료 코드는 바뀌지 않는다. `/devenv:handoff`는 그런 줄을 공백 하나에서 끊고 이어지는 줄을 두 칸 더 들여쓴다. 내용은 줄이지 않는다. 머리, 인용 줄, `## Before Handoff`·`## Work After Handoff`·`## After Handoff`는 줄바꿈하지 않는다. 읽는 쪽은 줄바꿈한 값을 공백 하나로 이어 붙이므로 같은 값을 읽는다.
 
 ### 종료 코드
 `handoff_state.py`의 종료 코드다.
@@ -448,17 +449,17 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
-| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·검토 회차 장부와 보관본·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경·회차 기록은 언제나 거부한다(「증거 보호」 참고) |
+| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. 기준은 줄 수와 고른 줄의 바이트 수로 잰다. 보고 턴에는 `/devenv:resume-handoff` 읽기 계획 밖의 메인 스레드 Read를 거부한다(「전체 응답 키워드」 참고). lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·검토 회차 장부와 보관본·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경·회차 기록은 언제나 거부한다(「증거 보호」 참고) |
 | `hook_bash.py` | PostToolUse(Bash) | 16 KiB 또는 200줄을 넘는 출력을 앞 40줄과 전체 출력 파일 경로로 바꾼다 |
 | `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 30줄을 넘는 서브에이전트 반환을 한 번 돌려보내 줄이게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
-| `hook_prompt.py` | UserPromptSubmit | 사용자 메시지에 전체 응답 키워드가 있거나 질문이면 그 턴의 줄 수 제한을 푸는 안내를 넣는다(「전체 응답 키워드」 참고) |
+| `hook_prompt.py` | UserPromptSubmit | 사용자 메시지에 전체 응답 키워드나 보고 구절이 있거나 질문이면 그 턴에 안내를 넣는다. 보고 구절이면 그 턴을 보고 턴으로 표시한다(「전체 응답 키워드」 참고) |
 | `hook_context.py` | Stop | lean 모드와 관계없다. 컨텍스트 정지(「컨텍스트 정지 훅」 참고)와 레인 검사(「턴 종료 레인 검사」 참고)를 한다 |
 | `hook_subagent_start.py` | SubagentStart | lean 모드와 관계없다. tier 서브에이전트에 `## worker-rules`를 넘기고(「서브에이전트와 지침」 참고), 시작한 서브에이전트마다 레인 표지 1줄을 남긴다 |
 | `hook_agent.py` | PreToolUse(Agent, Task) | lean 모드와 관계없다. 위임 구조 묶음을 설치한 곳에서 다음 서브에이전트 호출을 거부한다: `model`·`effort`가 없거나 정의가 고정한 값과 다른 호출, 규칙을 어긴 이름이나 fork, 판정문이 기록되지 않았거나 회차 상한을 넘었는데 면제가 없는 검토 호출(이때 `exempt-check`를 실행한다), `## dispatch-check` 명령이 실패한 발주문, 판정할 수 없는 호출(「Agent 게이트」 참고) |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
-- 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다.
+- 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다. 다른 큰 파일의 줄 범위는 400줄 이하이고 고른 줄이 32 KiB 이하일 때만 통과한다.
 - 기준값은 규칙 층의 `## lean-limits` 절에서 온다(「규칙 층」 참고).
 - 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. 호출은 보이는 경고와 함께 진행한다.
 - 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다.
@@ -816,8 +817,9 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 
 | 찾은 것 | 그 턴의 안내 |
 |---|---|
-| 전체 응답 키워드 | 줄 수 제한이 없다. 남은 작업 전체 표와 함께 전체로 답한다 |
-| 질문 | 답에 줄 수 제한이 없다. 진행을 물으면 남은 작업 전체 표로 답한다 |
+| 보고 구절 | 남은 작업 전체 표를 서브에이전트가 만들고, 메인은 받은 표를 그대로 출력한다. 그 턴은 보고 턴이 된다 |
+| 전체 응답 키워드 | 남은 작업 전체 표를 서브에이전트가 만들고, 메인은 받은 표를 그대로 출력한다 |
+| 질문 | 결론부터 짧고 완결되게 답한다. 전체 표가 필요하면 서브에이전트가 만든 표를 출력한다 |
 
 - 기본 키워드는 영어 3개와 한국어 4개다.
   - 영어: `full report`·`full answer`·`status table`
@@ -834,6 +836,18 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 한국어 낱말 바로 뒤에 `해`·`하`·`시`·`합`이 오면 질문으로 치지 않는다. 예: `진행해`.
 - 사용자가 붙여 넣은 글(`<pasted_content>` 줄 사이)은 읽지 않는다.
 - 낱말 목록은 `scripts/hook_prompt.py` 한 곳에만 둔다.
+- 보고 구절은 영어 `full table`·`full plan report`·`full plan table`·`full report`와 한국어 `전체 표`·`전체표`·`전체 계획 보고`·`전체 계획 표`·`전체 계획표`·`전체 보고`다.
+  - 한국어 세 낱말 구절은 가운데 낱말 뒤에 `을`·`를`·`의` 한 글자가 붙어도 맞는다. 예: `전체 계획을 보고`.
+  - 키워드와 별개라서 `## lean-full-keywords`로 바뀌지 않는다.
+  - 영어 구절은 낱말 경계가 맞아야 한다.
+  - 한국어 구절 바로 뒤에 한글이 오면 그 글자가 `를 은 는 이 가 도 만 로 좀 와 과 에 의 해 하 줘 주` 중 하나일 때만 맞는다. 그래서 `전체 표준`·`전체 계획 보고서`는 걸리지 않는다.
+- 보고 턴: 보고 구절이 있으면 그 세션의 표지 `~/.claude/state/report-turn/<세션>.json`을 쓴다.
+  - 사용자의 다음 메시지까지, 길어야 60분 동안 `hook_read.py`는 메인 스레드의 Read를 거부한다.
+  - 예외는 그 세션 읽기 계획의 범위와 규칙 파일이다. 계획은 `CLAUDE_CODE_SESSION_ID`가 UUID일 때 `handoff_state.py --resume`이 `~/.claude/state/read-plan/<세션>.json`에 쓴다.
+  - 거부 문구는 표를 서브에이전트에 맡기라고 안내한다.
+  - 반환 알림이나 에이전트 메시지로 다시 열린 턴은 표지를 그대로 둔다.
+  - 쓸 수 있는 계획이 없으면 `~/.claude/handoffs/` 아래 파일의 Read는 평소대로 판정한다.
+  - 서브에이전트의 Read에는 걸지 않는다.
 
 ## 레인 장부
 레인 장부는 메인 세션의 남은 작업 표를 사실에 맞게 지킨다. 대기 행마다 아직 띄우지 않는 이유와 엔진이 확인할 근거를 적는다. 근거가 맞지 않는 동안 Stop 훅이 턴 종료를 막는다.
@@ -1622,6 +1636,9 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
   - 두 Stop 훅이 동시에 막을 때 Claude Code가 합치는 방식
 - 컨텍스트 사용량으로 턴 종료를 막는 다른 플러그인의 Stop 훅이 함께 설치되면 둘 다 막을 수 있다. 다른 훅이 먼저 막은 턴의 다음 Stop은 `stop_hook_active`로 들어오므로 devenv 가드는 통과시킨다.
 - `context N%` 알림은 사용자에게 보인다. 모델이 보는지는 재지 않았다.
+- 보고 턴에도 Bash로 파일을 읽는 것은 거부하지 않는다. 보고 턴 판정은 Read 호출만 본다.
+- 메시지 어디에든 보고 구절이 있으면 보고 턴이 된다. 일을 맡기는 메시지(예: 「발주를 끝까지 진행하고 마지막에 전체 보고 해줘」)도 같다. 반환 알림은 보고 턴을 끝내지 않으므로 사용자의 다음 메시지까지, 길어야 60분 동안 메인 스레드는 읽기 계획만 Read할 수 있다. 거부 문구가 이를 알린다.
+- `claude -p`(Claude Code 2.1.321)로 한 번 쟀다. 서브에이전트가 메인에 보내는 SendMessage는 서브에이전트 안에서 PreToolUse를 발화하고, 메인에는 UserPromptSubmit 프롬프트(`<agent-message …>`)로 들어온다. 백그라운드 작업의 완료 알림도 UserPromptSubmit 프롬프트(`<task-notification>`)로 들어온다. 둘 다 길이를 막는 훅은 없다. idle 알림의 `result`에 훅이 발화하는지는 재지 못했다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - `## context-guard` 절을 바꾸는 Write·Edit·Bash 호출은 거부된다. 그래도 `~/.claude/devenv.local.md`를 바꿔치는 `cp`·`mv`로는 `off: true`를 넣을 수 있다. doctor가 이를 보여 준다.
 - 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행·회차 장부 행·전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).

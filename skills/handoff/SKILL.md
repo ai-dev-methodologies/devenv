@@ -261,6 +261,17 @@ file would exceed it, shorten in this order and stop as soon as it fits:
 Never trim these: `Goal (carried)`, `Live` items, `What Did NOT Work`, `Discarded Hypotheses`,
 `Exact Next Step`, and the what, why and how of an open item.
 
+**Long lines.** Keep every line at 2,000 characters or fewer by wrapping, never by cutting content.
+Wrap only a `- ` list line or a paragraph line over 2,000 characters. Break it at a single space
+(never where two spaces meet, never inside a run without spaces), and turn that space into a newline
+followed by the line's own indentation plus two spaces. Never break inside the line's lead (the `- `
+and a `**Label:**` with the first word after it), and never right before a word that would read as a
+new line of its own: `-`, `*`, `+`, `1.`, `|`, `#`, `>`, a code fence, `「`, or a lower-case `key:`
+word. Every line after the break keeps those two spaces. The readers join the indented lines back
+with one space, so the value stays the same. Do not wrap the head (before the first `## `), a table
+row, a code block, a quote line (`- 「…」`), or any line of `## Before Handoff`, `## Work After Handoff`
+and `## After Handoff`.
+
 **History file.** Append one line per forgotten item to the file named on the `history file:` line
 of Step 0, in this form; the command below skips keys already in the file, so do not read the file:
 
@@ -392,7 +403,13 @@ a user message, Step 5). The checker also prints
 (`[PASS]` or `[FAIL]` and its list); the exit code does not change. Shorten the file as Step 5
 describes. Keep the never-trim list; a file that still exceeds the cap after that is left as it
 is. The checker's limit is fixed at 24 KiB. The project `values` size cap is used only for the
-Step 5 shortening order, and the checker never reads it.
+Step 5 shortening order, and the checker never reads it. Right after that line, the checker prints
+`WARNING: handoff line <n> is <N> characters (over 2000)` for each line Step 5's long-line rule
+would wrap (at most 5, then `WARNING: handoff line … and N more`); the exit code does not change.
+Wrap those lines as Step 5 describes and check again. A warned line that has no place to break is
+left as it is; `/resume-handoff` reads it as a range of its own. The head, quote lines and the lines of
+`## Before Handoff`, `## Work After Handoff` and `## After Handoff` are never warned and stay inside
+their ranges (only a line over 25,000 tokens is cut into pieces, wherever it stands).
 `/resume-handoff` runs the same checker on load, so a file that passes here is a file the next
 session can resume with one command.
 
