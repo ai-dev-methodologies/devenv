@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Return length gate for subagents: a reply longer than `return_lines` goes back once to be rewritten.
+"""Return gate for subagents: a reply longer than `return_lines` lines or `return_chars` characters, or one without a
+mark that says how its results were checked, goes back once to be rewritten; the full reply is saved first.
 
-Two hook points, one rule (count_lines over the reply text, blank lines included):
+Two hook points, one rule (count_lines over the reply text, blank lines included; count_chars, Python characters after
+`\r\n` and `\r` become `\n`; the mark check below):
   hook_return.py stop [--root DIR]
       SubagentStop. Reads `last_assistant_message`. Blocks with {"decision": "block", "reason": ...} when
       the reply is too long. Passes when `stop_hook_active` is true (so it blocks at most once), when
@@ -13,15 +15,31 @@ Two hook points, one rule (count_lines over the reply text, blank lines included
       `agent_id`; the subagent then calls the tool again. The once-only marker is DIR/handback/<agent_id>
       (DIR is the plugin data folder) holding {"session_id", "agent_id"} of the denial; a marker there with
       other content (one planted before the first report, another session's) is written over and that call is
-      denied, so only this gate's own denial lets the retry pass. When the marker cannot be written or read the
+      denied, so only this gate's own denial lets the retry pass. A marker place that is a FIFO, socket, device or
+      link (seen with lstat) is removed and made again as a new file, and the call denied; a folder there is left
+      alone and the call is not denied (one stderr line). When the marker cannot be written or read the
       call is not denied, so a broken data folder can never deny every retry. The PreToolUse guard (hook_read.py)
       refuses tool calls that write the handback folder.
 
+Mark check: while lean mode is on, a reply from a type whose definition (found as can_write finds it) has
+`(unverified)` in its `## Return` section must hold at least one of METHOD_MARKS or KO_METHOD_MARKS; a reply without any
+goes back once like a long one. Not checked: other types, a definition that cannot be read, and a review
+definition's verdict-file reply (a section with the VERDICT_RULE: line 1, the `H n · M n · L n` line, the verdict line
+when the section has VERDICT_LINE_RULE, the path, then the closing lines). Lines are not checked one by one. Length and mark go back together in one request that names each.
+
+Saved replies: while lean mode is on, both points write the reply text, as it came, to
+`<state folder>/returns/<session_id>/<agent_id>-<n>.md` (n the first free number from 1; folders 0o700, the file 0o600
+and only ever a new file) before judging, within the limits or not. Nothing is saved, and the judgement goes on with one
+stderr line, for an id outside SAFE_ID, a reply over SAVE_MAX bytes, a `returns` or session place that is not a real
+folder, or a failed write. Each save removes at most PRUNE_MAX saved replies older than KEEP_SECONDS: regular files named
+`<agent_id>-<n>.md` directly in a real session folder (no link is followed or removed). A send-back for length names
+the saved path and asks for a `full text: <path>` line.
+
 Both points act only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict).
 An unreadable lean state does not block: the hook shows a `systemMessage` warning and records the pass.
-The limit comes from rules_layer.limits (user layer, then project layer; default 30).
+The limits come from rules_layer.limits (user layer, then project layer; defaults 30 lines and 2500 characters).
 
-`--root` (tests and replay only) replaces the state folder for devenv_state and events.record; no
+`--root` (tests and replay only) replaces the state folder for devenv_state, events.record and the saved replies; no
 environment variable changes it. A broken stdin JSON passes. Usage errors and engine errors exit 1, never
 0 (that would hide a broken registration) and never 2 (that would block the subagent or the tool).
 Deliberate shortcut: markers are never pruned (one small file per subagent that was denied); prune by age
@@ -34,13 +52,27 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 EXIT_ERROR = 1
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 HANDBACK_TOOL = "SubagentHandback"
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+RETURNS = "returns"  # <state folder>/returns/<session_id>/<agent_id>-<n>.md; hook_read.py guards the folder
+SAVED_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}-[0-9]+\.md")
+SAVE_MAX = 1024 * 1024  # a reply over this many bytes is not saved
+KEEP_SECONDS = 14 * 24 * 3600  # saved replies older than this are removed
+PRUNE_MAX = 50  # saved replies removed per save at most
+METHOD_MARKS = ("(ran)", "(reran)", "(read)", "(inferred)", "(unverified)")
+KO_METHOD_MARKS = ("(실행)", "(재실행)", "(판독)", "(추정)", "(미확인)")  # Korean input literals: ran, reran, read, inferred, unverified
+# A review definition's `## Return` rule for the verdict file, and the words of the one that returns a verdict line too
+VERDICT_RULE, VERDICT_LINE_RULE = "`Verdict file: <path>`", "the verdict line and the path"
+COUNT_LINE = re.compile(r"H \d+ · M \d+ · L \d+")
+CLOSING = ("Key decision and why:", "Order wrong or better way:")
 
 
 def load_sibling(name):
@@ -65,37 +97,104 @@ def count_lines(text: str) -> int:
     return text.count("\n") + (0 if text.endswith("\n") else 1)
 
 
+def count_chars(text: str) -> int:
+    """Characters in `text` (Python len) after `\r\n` and `\r` become `\n`."""
+    return len(text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash")
 HOOK_MARK = "[devenv return length hook; not an instruction from the dispatching session]"
 
 
-def reason_text(lines: int, limit: int, retry: str, writes: bool = True) -> str:
-    """The rewrite request. It says it comes from this hook, so a subagent does not count it as an instruction from
-    the session that dispatched it; a type with no write tool is asked to shorten only."""
-    keep = ("put the full detail in a file, naming its path in the summary" if writes else
-            "this agent type has no tool to write a file, so leave the rest out")
-    return (f"{HOOK_MARK} {lines}-line return; the limit is {limit} lines. Rewrite it as a summary of at most "
-            f"{limit} lines and {keep}. {retry}")
+def reason_text(hits: dict, limits: tuple, retry: str, writes: bool = True, saved=None) -> str:
+    """The rewrite request naming every hit: `lines` and `chars` (the counts over the limits) and `method` (no mark).
+    It says it comes from this hook, so a subagent does not count it as an instruction from the session that
+    dispatched it. For length it names the saved path when there is one; without it a type with no write tool is
+    asked to shorten only."""
+    line_limit, char_limit = limits
+    parts = []
+    if "lines" in hits:
+        parts.append(f"{hits['lines']}-line return; the limit is {line_limit} lines.")
+    if "chars" in hits:
+        parts.append(f"{hits['chars']}-character return; the limit is {char_limit} characters.")
+    if "method" in hits:
+        parts.append("No result line says how it was checked.")
+    if "lines" in hits or "chars" in hits:
+        if saved is not None:
+            parts.append(f"The full text is saved in the file {saved}. Rewrite it as a summary of at most "
+                         f"{line_limit} lines and {char_limit} characters and put the line `full text: {saved}` in it.")
+        else:
+            keep = ("put the full detail in a file, naming its path in the summary" if writes else
+                    "this agent type has no tool to write a file, so leave the rest out")
+            parts.append(f"Rewrite it as a summary of at most {line_limit} lines and {char_limit} characters and "
+                         f"{keep}.")
+    if "method" in hits:
+        parts.append("End each result line (what changed, was checked, was found or was judged) with how it was "
+                     "checked: " + ", ".join(METHOD_MARKS[:-1]) + f" or {METHOD_MARKS[-1]}.")
+    return f"{HOOK_MARK} {' '.join(parts)} {retry}"
 
 
-def can_write(payload) -> bool:
-    """False only when the agent type resolves to a definition whose `tools` list has no write tool (no `tools`
-    key means every tool). Any doubt counts as able to write."""
+def resolved(payload):
+    """agent_def's answer for the input's agent type (a dict), or None without a type or when it cannot be read."""
     kind = payload.get("agent_type")
     if not (isinstance(kind, str) and kind.strip()):
-        return True
+        return None
     try:
         ad = load_sibling("agent_def")
         claude = Path.home() / ".claude"
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) and Path(payload["cwd"]).is_dir() else "."
         found, _ = ad.resolve(kind.strip(), ad.local_definitions(Path(cwd).resolve(), claude), claude, {})
-    except Exception:  # an unreadable definition: keep the default request
-        return True
+    except Exception:  # an unreadable definition: no answer
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def can_write(payload, found=False) -> bool:
+    """False only when the agent type resolves to a definition whose `tools` list has no write tool (no `tools`
+    key means every tool). Any doubt counts as able to write. `found` is resolved(payload) when the caller has it."""
+    found = resolved(payload) if found is False else found
     tools = found.get("tools") if isinstance(found, dict) and found.get("found") else None
     if tools is None:
         return True
     names = tools if isinstance(tools, list) else re.split(r"[,\s]+", str(tools))
     return any(str(n).strip().split("(")[0] in WRITE_TOOLS for n in names)
+
+
+def return_section(found):
+    """The `## Return` section of the resolved definition, or None when it cannot be read or has none."""
+    if not (isinstance(found, dict) and found.get("found") and isinstance(found.get("path"), str)):
+        return None
+    try:
+        text = devenv_state.regular_text(found["path"])
+    except (OSError, UnicodeDecodeError):
+        return None
+    parts = text.split("\n## Return", 1)
+    return parts[1].split("\n## ", 1)[0] if len(parts) == 2 else None
+
+
+def verdict_file_reply(text: str, section: str) -> bool:
+    """A review definition's verdict-file reply: its section has the `Verdict file:` rule (the review types), and the
+    reply is line 1, the count line, the verdict line when the rule returns one, the path (a token ending in .md), then
+    the closing lines; nothing else, so it has no result line to mark."""
+    if VERDICT_RULE not in section:
+        return False
+    lines = [ln.strip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
+    while lines and lines[-1].startswith(CLOSING):
+        lines.pop()
+    middle = 2 if VERDICT_LINE_RULE in section else 1
+    if len(lines) != 2 + middle or not lines[0].startswith("Additional instructions received:") \
+            or not COUNT_LINE.fullmatch(lines[1]):
+        return False
+    return lines[-1].split()[-1].strip("`'\"").endswith(".md")
+
+
+def needs_mark(text: str, found) -> bool:
+    """True when the definition asks for marks (`(unverified)` in its `## Return` section) and the reply holds none
+    (see the docstring's mark check)."""
+    section = return_section(found)
+    if section is None or "(unverified)" not in section or verdict_file_reply(text, section):
+        return False
+    return not any(mark in text for mark in METHOD_MARKS + KO_METHOD_MARKS)
 
 
 # --- input ---------------------------------------------------------------------------------------------
@@ -108,8 +207,8 @@ def git_out(cwd: Path, *args: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def limit_for(cwd) -> int:
-    """`return_lines` from the user layer, then the project layer of `cwd` (none outside git)."""
+def limit_for(cwd) -> tuple:
+    """(`return_lines`, `return_chars`) from the user layer, then the project layer of `cwd` (none outside git)."""
     files = [rules_layer.user_file()[0]]
     if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
         top = git_out(Path(cwd), "rev-parse", "--show-toplevel")
@@ -121,7 +220,7 @@ def limit_for(cwd) -> int:
     values, warns = rules_layer.limits(files)
     for warn in warns:
         print(f"hook_return: {warn}", file=sys.stderr)
-    return values["return_lines"]
+    return values["return_lines"], values["return_chars"]
 
 
 def text_or_none(value):
@@ -132,6 +231,91 @@ def utf8_size(text: str) -> int:
     """Bytes of `text` in UTF-8, for the event record only (the gate judges lines). A lone surrogate (JSON
     `\\ud800`) counts as its 3 bytes instead of raising before the length check."""
     return len(text.encode("utf-8", "surrogatepass"))
+
+
+# --- saved replies -------------------------------------------------------------------------------------
+def real_folder(place: Path) -> None:
+    """Makes `place` (0o700) when missing; raises OSError when it is there and not a folder (a link included)."""
+    try:
+        found = os.lstat(place)
+    except FileNotFoundError:
+        try:
+            os.mkdir(place, 0o700)
+            return
+        except FileExistsError:
+            found = os.lstat(place)
+    if not stat.S_ISDIR(found.st_mode):
+        raise OSError(f"{place} is not a folder")
+
+
+def prune(base: Path, now: float) -> None:
+    """Removes at most PRUNE_MAX saved replies older than KEEP_SECONDS (see the docstring); failures are ignored.
+    Deliberate shortcut: every save scans the whole returns folder; keep an index if it ever holds tens of thousands
+    of files."""
+    removed = 0
+    try:
+        sessions = [e for e in os.scandir(base) if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for session in sessions:
+        try:
+            entries = list(os.scandir(session.path))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if not (entry.is_file(follow_symlinks=False) and SAVED_NAME.fullmatch(entry.name)
+                        and now - entry.stat(follow_symlinks=False).st_mtime > KEEP_SECONDS):
+                    continue
+                os.unlink(entry.path)
+            except OSError:
+                continue
+            removed += 1
+            if removed >= PRUNE_MAX:
+                return
+
+
+def save_reply(payload, text: str, root):
+    """Writes the reply to a new `<state folder>/returns/<session_id>/<agent_id>-<n>.md` and returns its path, or
+    prints one stderr line and returns None (see the docstring); it never raises OSError."""
+    session, agent = payload.get("session_id"), payload.get("agent_id")
+    if not all(isinstance(v, str) and SAFE_ID.fullmatch(v) for v in (session, agent)):
+        print("hook_return: reply not saved (no usable session_id or agent_id)", file=sys.stderr)
+        return None
+    data = text.encode("utf-8", "surrogatepass")
+    if len(data) > SAVE_MAX:
+        print(f"hook_return: reply not saved ({len(data)} bytes, over {SAVE_MAX})", file=sys.stderr)
+        return None
+    base = (Path(root) if root is not None else devenv_state.default_root()) / RETURNS
+    try:
+        base.parent.mkdir(parents=True, exist_ok=True)
+        real_folder(base)
+        prune(base, time.time())
+        real_folder(base / session)
+        n = 1
+        while True:
+            target = base / session / f"{agent}-{n}.md"
+            try:
+                os.lstat(target)
+                n += 1
+                continue
+            except FileNotFoundError:
+                pass
+            try:
+                fd = devenv_state.regular_fd(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
+            except FileExistsError:
+                n += 1
+                continue
+            try:
+                written = 0
+                while written < len(data):
+                    written += os.write(fd, data[written:])
+            finally:
+                os.close(fd)
+            return target
+    except OSError as exc:
+        print(f"hook_return: reply not saved ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
 
 
 # --- decisions -----------------------------------------------------------------------------------------
@@ -151,26 +335,44 @@ def lean_gate(payload, root):
     return bool(status["on"]), None
 
 
+def hits_for(text: str, payload) -> tuple:
+    """(hits, limits, resolved definition): hits names what is over the limits or missing (reason_text)."""
+    limits = limit_for(payload.get("cwd"))
+    lines, chars = count_lines(text), count_chars(text)
+    hits = {}
+    if lines > limits[0]:
+        hits["lines"] = lines
+    if chars > limits[1]:
+        hits["chars"] = chars
+    found = resolved(payload)
+    if needs_mark(text, found):
+        hits["method"] = True
+    return hits, limits, found
+
+
 def decide_stop(payload, root):
     text = text_or_none(payload.get("last_assistant_message"))
     if text is None:
         return None  # auto mode: the report went through SubagentHandback
-    size = utf8_size(text)
+    size, chars = utf8_size(text), count_chars(text)
     lean_on, warning = lean_gate(payload, root)
     if warning:
-        record("return_pass", None, root, bytes=size, lean_unknown=1)
+        record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
         return warning
+    saved = save_reply(payload, text, root) if lean_on else None
     agent_type = payload.get("agent_type")
     if (not lean_on or payload.get("stop_hook_active") is True
             or not (isinstance(agent_type, str) and agent_type.strip())):
-        record("return_pass", lean_on, root, bytes=size)
+        record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
-    lines, limit = count_lines(text), limit_for(payload.get("cwd"))
-    if lines <= limit:
-        record("return_pass", lean_on, root, bytes=size)
+    hits, limits, found = hits_for(text, payload)
+    if not hits:
+        record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
-    record("return_block", lean_on, root, lines=lines, bytes=size)
-    return {"decision": "block", "reason": reason_text(lines, limit, "Then finish again.", can_write(payload))}
+    record("return_block", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
+           no_method=int("method" in hits))
+    return {"decision": "block",
+            "reason": reason_text(hits, limits, "Then finish again.", can_write(payload, found), saved)}
 
 
 def mark_once(data, agent_id, session_id=None) -> bool:
@@ -185,26 +387,37 @@ def mark_once(data, agent_id, session_id=None) -> bool:
         print(f"hook_return: --data is not an absolute path ({data!r}); not denying", file=sys.stderr)
         return False
     folder = Path(data) / "handback"
+    marker = str(folder / agent_id)
     mine = json.dumps({"session_id": session_id if isinstance(session_id, str) else None, "agent_id": agent_id},
                       sort_keys=True)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(folder / agent_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
-    except FileExistsError:
         try:
-            with os.fdopen(os.open(str(folder / agent_id), os.O_RDONLY | nofollow), "rb") as fh:
-                found = fh.read(4096)
-            try:
-                same = json.dumps(json.loads(found.decode("utf-8")), sort_keys=True) == mine
-            except (UnicodeDecodeError, ValueError, TypeError):
-                same = False
-            if same:
-                return False
-            fd = os.open(str(folder / agent_id), os.O_WRONLY | os.O_TRUNC | nofollow)
-        except OSError as exc:
-            print(f"hook_return: cannot check the marker ({exc}); not denying", file=sys.stderr)
+            place = os.lstat(marker).st_mode
+        except FileNotFoundError:
+            place = None
+        if place is not None and stat.S_ISDIR(place):  # it may hold data: left alone, and no retry is ever blocked
+            print(f"hook_return: the marker {marker} is a folder; not denying", file=sys.stderr)
             return False
+        if place is not None and not stat.S_ISREG(place):  # a FIFO, socket, device or link: never opened
+            os.unlink(marker)
+            place = None
+        if place is None:
+            fd = devenv_state.regular_fd(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o666)
+        else:
+            try:
+                with os.fdopen(devenv_state.regular_fd(marker, os.O_RDONLY | NOFOLLOW), "rb") as fh:
+                    found = fh.read(4096)
+                try:
+                    same = json.dumps(json.loads(found.decode("utf-8")), sort_keys=True) == mine
+                except (UnicodeDecodeError, ValueError, TypeError):
+                    same = False
+                if same:
+                    return False
+                fd = devenv_state.regular_fd(marker, os.O_WRONLY | os.O_TRUNC | NOFOLLOW)
+            except OSError as exc:
+                print(f"hook_return: cannot check the marker ({exc}); not denying", file=sys.stderr)
+                return False
     except OSError as exc:
         print(f"hook_return: cannot write the marker ({exc}); not denying", file=sys.stderr)
         return False
@@ -220,23 +433,26 @@ def decide_handback(payload, root, data):
     text = text_or_none(tool_input.get("message")) if isinstance(tool_input, dict) else None
     if text is None:
         return None
-    size = utf8_size(text)
+    size, chars = utf8_size(text), count_chars(text)
     lean_on, warning = lean_gate(payload, root)
     if warning:
-        record("return_pass", None, root, bytes=size, lean_unknown=1)
+        record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
         return warning
     if not lean_on:
-        record("return_pass", lean_on, root, bytes=size)
+        record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
-    lines, limit = count_lines(text), limit_for(payload.get("cwd"))
-    if lines <= limit or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
-        record("return_pass", lean_on, root, bytes=size)
+    saved = save_reply(payload, text, root)
+    hits, limits, found = hits_for(text, payload)
+    if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
+        record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
-    record("handback_deny", lean_on, root, lines=lines, bytes=size)
+    record("handback_deny", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
+           no_method=int("method" in hits))
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": reason_text(lines, limit, f"Then call {HANDBACK_TOOL} again.", can_write(payload)),
+        "permissionDecisionReason": reason_text(hits, limits, f"Then call {HANDBACK_TOOL} again.",
+                                                can_write(payload, found), saved),
     }}
 
 

@@ -137,6 +137,7 @@ flowchart TD
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
 | `<플러그인 데이터>/handback/<agent id>` | 반환 길이 훅 | 보고를 한 번 돌려보낸 서브에이전트마다 표지 하나. 표지에는 그 세션과 에이전트를 적는다 |
+| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | 반환 길이 훅(lean 모드가 켜져 있을 때) | 판정 전에 받은 서브에이전트 반환 전문을 그대로 저장한다. 14일 뒤 지운다 |
 | `~/.claude/state/lanes/<프로젝트 폴더>-<해시>.jsonl` · `~/.claude/state/lanes/started/<세션 id>` · `~/.claude/state/lanes/stop/<세션 id>.json` | `lane_ledger.py`, SubagentStart 훅, Stop 훅 | 레인 장부 줄, 시작한 서브에이전트마다 표지 1줄, 이번 턴의 레인 차단 횟수 |
 | `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | 반영한 기본 묶음 버전, 사용자 동의, 고른 묶음과 블록 항목, 이 도구가 쓴 파일과 블록의 해시 |
 | `~/.claude/backups/devenv-baseline/<UTC 시각>/` | `baseline_sync.py` | 기본 묶음 실행이 덮어쓴 파일의 사본 |
@@ -451,7 +452,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 |---|---|---|
 | `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. 기준은 줄 수와 고른 줄의 바이트 수로 잰다. 보고 턴에는 `/devenv:resume-handoff` 읽기 계획 밖의 메인 스레드 Read를 거부한다(「전체 응답 키워드」 참고). lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·검토 회차 장부와 보관본·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경·회차 기록은 언제나 거부한다(「증거 보호」 참고) |
 | `hook_bash.py` | PostToolUse(Bash) | 16 KiB 또는 200줄을 넘는 출력을 앞 40줄과 전체 출력 파일 경로로 바꾼다 |
-| `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 30줄을 넘는 서브에이전트 반환을 한 번 돌려보내 줄이게 한다 |
+| `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 서브에이전트 반환을 저장하고, 30줄이나 2,500자를 넘거나 확인 방법 표기가 없는 반환을 한 번 돌려보내 다시 쓰게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
 | `hook_prompt.py` | UserPromptSubmit | 사용자 메시지에 전체 응답 키워드나 보고 구절이 있거나 질문이면 그 턴에 안내를 넣는다. 보고 구절이면 그 턴을 보고 턴으로 표시한다(「전체 응답 키워드」 참고) |
 | `hook_context.py` | Stop | lean 모드와 관계없다. 컨텍스트 정지(「컨텍스트 정지 훅」 참고)와 레인 검사(「턴 종료 레인 검사」 참고)를 한다 |
@@ -640,7 +641,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 | 검토 회차 장부 `<improve_root>/state/review-rounds.tsv`, 실행 중 회차 `review-running.tsv`, `<improve_root>/state/review-archive/` 아래 보관본 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `review-rounds.tsv`·`review-running.tsv` 이름의 경로나 `review-archive` 폴더가 든 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `review record`·`review status`. 읽기 |
 | `<improve_root>/state/dispatch-seal/` 아래 발주 봉인과 종결 표지 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `dispatch-seal` 폴더가 든 경로에 위 방식으로 쓰는 Bash(`state/` 뒤 부분의 glob 포함), 면제 파일처럼 위 폴더를 지우거나 옮기는 Bash, `cd`·`pushd`로 봉인 폴더·`state` 폴더·improve root에 들어가 쓰는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `dispatch order`·`close`·`audit`. 읽기 |
 | 레인 장부 폴더 `~/.claude/state/lanes/`: 장부, SubagentStart 표지, 정지 횟수 파일 | 그 안 파일의 Write·Edit. 그 안에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 진입 스크립트로 부른 `lanes` 명령. 명령 줄에 그 안의 파일을 적지 않기 때문이다. 읽기 |
-| 고정 진입 스크립트 `~/.claude/scripts/devenv_engine.py`와 훅의 상태: `~/.claude/state/context-guard/`·`~/.claude/state/agent-gate-off/`·`<플러그인 데이터>/handback/` | 그 파일의 Write·Edit. 그곳에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 훅이 직접 쓰는 자기 파일, `/devenv:setup`이 놓는 진입 스크립트, 진입 스크립트 실행. 읽기 |
+| 고정 진입 스크립트 `~/.claude/scripts/devenv_engine.py`와 훅의 상태: `~/.claude/state/context-guard/`·`~/.claude/state/agent-gate-off/`·`~/.claude/state/returns/`·`<플러그인 데이터>/handback/` | 그 파일의 Write·Edit. 그곳에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 훅이 직접 쓰는 자기 파일, `/devenv:setup`이 놓는 진입 스크립트, 진입 스크립트 실행. 읽기 |
 | Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
@@ -842,10 +843,10 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
   - 영어 구절은 낱말 경계가 맞아야 한다.
   - 한국어 구절 바로 뒤에 한글이 오면 그 글자가 `를 은 는 이 가 도 만 로 좀 와 과 에 의 해 하 줘 주` 중 하나일 때만 맞는다. 그래서 `전체 표준`·`전체 계획 보고서`는 걸리지 않는다.
 - 보고 턴: 보고 구절이 있으면 그 세션의 표지 `~/.claude/state/report-turn/<세션>.json`을 쓴다.
-  - 사용자의 다음 메시지까지, 길어야 60분 동안 `hook_read.py`는 메인 스레드의 Read를 거부한다.
+  - 그 턴이 끝날 때까지, 길어야 60분 동안 `hook_read.py`는 메인 스레드의 Read를 거부한다.
+  - 메인 스레드의 턴이 끝나면 Stop 훅이 표지를 지운다. 다만 보고 턴에 띄우거나 깨운 서브에이전트가 아직 돌아오지 않았으면 그 반환 알림을 받은 턴이 끝날 때까지 표지를 남긴다. 판정할 수 없는 정지도 표지를 남긴다.
   - 예외는 그 세션 읽기 계획의 범위와 규칙 파일이다. 계획은 `CLAUDE_CODE_SESSION_ID`가 UUID일 때 `handoff_state.py --resume`이 `~/.claude/state/read-plan/<세션>.json`에 쓴다.
   - 거부 문구는 표를 서브에이전트에 맡기라고 안내한다.
-  - 반환 알림이나 에이전트 메시지로 다시 열린 턴은 표지를 그대로 둔다.
   - 쓸 수 있는 계획이 없으면 `~/.claude/handoffs/` 아래 파일의 Read는 평소대로 판정한다.
   - 서브에이전트의 Read에는 걸지 않는다.
 
@@ -1108,13 +1109,13 @@ flowchart TD
 | `state-files` | 추가로 읽을 상태 파일과 설계 파일 경로 | `/devenv:handoff` Step 1 · `/devenv:resume-handoff` Step 3 |
 | `forbidden-writes` | 쓰기 금지 경로 | `/devenv:handoff` Step 3 |
 | `values` | 항목 단위 이름 · 세션 파일 크기 상한 · short-id 형식 | `/devenv:handoff` Step 4 · Step 5 |
-| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines` | 훅 |
+| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars` | 훅 |
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 |
 | 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` · Agent 게이트가 `review-rounds`의 `rounds:`와 `dispatch-check`의 `command:`를 읽는다 |
 | `lane-ledger`(사이클 지점의 하나) | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 |
 
 - 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. 예외는 엔진이 읽는다: `lane-ledger`, `review-rounds`의 `rounds:` 줄(프로젝트 층은 낮추기만 한다. 「검토 회차」 참고), `dispatch-check`의 `command:` 줄(모든 층의 명령을 실행한다. 「발주문 검사」 참고). `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
-- `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120.
+- `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000.
 - 더 큰 값은 상한으로 잘라 쓰고 경고를 낸다. `/devenv:doctor`는 이를 `rules-limits` 줄에 WARN으로 보고한다.
 - 상한을 두는 이유: lean 모드가 켜져 있어도 모델이 규칙 파일을 쓸 수 있다. 상한이 없으면 값 하나로 기준이 꺼진다.
 
@@ -1604,8 +1605,14 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 셸 명령으로 lean 상태 파일을 직접 바꾸는 것은 거부하지 않는다. 리다이렉션·`rm`·`mv`·`chmod`가 그 예다. 셸이나 다른 인터프리터를 한 번 더 거쳐 실행 중에 명령을 만드는 것도 같다.
 - lean 모드가 켜져 있으면 상태 도구 이름과 `lean`·`off` 낱말이 함께 든 Bash 명령은 상태를 바꾸지 않아도 거부한다. 예: 상태 도구를 `grep`으로 읽는 명령.
 - 세션 중 작업 폴더를 다른 프로젝트로 옮기면 lean 판정이 그 폴더를 따른다.
-- 자동 모드의 반환 거부는 에이전트당 1회다.
-- 반환 게이트는 줄 구분으로 `\n`과 `\r`만 센다. U+2028·U+0085·`\x0b`로만 나눈 글은 한 줄로 센다. 줄 길이는 보지 않는다.
+- 반환 게이트는 에이전트마다 한 번만 돌려보낸다(자동 모드에서는 보고를 한 번 거부한다). 그 한 번에 걸린 사유를 줄 수·글자 수·확인 방법 표기 없음까지 모두 적는다.
+- 반환 게이트는 줄 구분으로 `\n`과 `\r`만 센다. U+2028·U+0085·`\x0b`로만 나눈 글은 한 줄로 센다. 줄 길이는 보지 않고, 2,500자 한도는 반환 전체를 센다.
+- 저장된 반환(`~/.claude/state/returns/`)에는 받은 반환이 그대로 남는다. 반환에 비밀값이 들어 있었다면 그것도 14일 뒤 지워질 때까지 남는다.
+- 확인 방법 표기 검사는 반환 어디에든 표기가 하나 있는지만 본다. 결과 줄마다 보지 않는다.
+- 설치된 에이전트 정의에 표기 문단이 들어가기 전에는 그 타입의 표기 검사가 꺼져 있다. `/devenv:setup`으로 기준 정의를 맞춘다.
+- 보고 턴에 띄우거나 깨운 서브에이전트가 있으면 표와 무관해도 그 반환 알림을 받은 턴이 끝날 때까지 메인 스레드의 Read 제한이 이어진다(길어야 60분).
+- 보고 턴 표지 폴더 `~/.claude/state/report-turn`이 링크이면 Stop 훅이 표지를 지우지 않아 60분까지 남는다.
+- 반환 게이트는 SubagentStop과 SubagentHandback에서만 동작한다. 같은 반환이 idle 알림의 `result`로 메인 스레드에 다시 들어올 수 있고(에이전트를 다시 깨우면 네 번까지 들어온 일이 있다), 게이트는 그 사본을 저장하지도 줄이지도 않는다.
 - 세션 한정 항목은 최근 32개만 남는다. 가장 오래된 항목부터 지운다.
 - 메인 세션 자신의 보고 길이는 규약으로 남는다.
 - 플러그인 경로에 공백이 있으면 `allowed-tools` 일치가 실패할 수 있다.
@@ -1637,7 +1644,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 컨텍스트 사용량으로 턴 종료를 막는 다른 플러그인의 Stop 훅이 함께 설치되면 둘 다 막을 수 있다. 다른 훅이 먼저 막은 턴의 다음 Stop은 `stop_hook_active`로 들어오므로 devenv 가드는 통과시킨다.
 - `context N%` 알림은 사용자에게 보인다. 모델이 보는지는 재지 않았다.
 - 보고 턴에도 Bash로 파일을 읽는 것은 거부하지 않는다. 보고 턴 판정은 Read 호출만 본다.
-- 메시지 어디에든 보고 구절이 있으면 보고 턴이 된다. 일을 맡기는 메시지(예: 「발주를 끝까지 진행하고 마지막에 전체 보고 해줘」)도 같다. 반환 알림은 보고 턴을 끝내지 않으므로 사용자의 다음 메시지까지, 길어야 60분 동안 메인 스레드는 읽기 계획만 Read할 수 있다. 거부 문구가 이를 알린다.
+- 메시지 어디에든 보고 구절이 있으면 보고 턴이 된다. 일을 맡기는 메시지(예: 「발주를 끝까지 진행하고 마지막에 전체 보고 해줘」)도 같다. 그 턴에 띄우거나 깨운 서브에이전트가 있으면 그 반환 알림을 받은 턴이 끝날 때까지, 길어야 60분 동안 메인 스레드는 읽기 계획만 Read할 수 있다. 거부 문구가 이를 알린다.
 - `claude -p`(Claude Code 2.1.321)로 한 번 쟀다. 서브에이전트가 메인에 보내는 SendMessage는 서브에이전트 안에서 PreToolUse를 발화하고, 메인에는 UserPromptSubmit 프롬프트(`<agent-message …>`)로 들어온다. 백그라운드 작업의 완료 알림도 UserPromptSubmit 프롬프트(`<task-notification>`)로 들어온다. 둘 다 길이를 막는 훅은 없다. idle 알림의 `result`에 훅이 발화하는지는 재지 못했다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - `## context-guard` 절을 바꾸는 Write·Edit·Bash 호출은 거부된다. 그래도 `~/.claude/devenv.local.md`를 바꿔치는 `cp`·`mv`로는 `off: true`를 넣을 수 있다. doctor가 이를 보여 준다.

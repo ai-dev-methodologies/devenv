@@ -312,10 +312,10 @@ SESSION_NAME = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 DEFAULT_READ_LINES = 2000  # the Read tool's own line count when `limit` is missing
 REPORT_TURN_REASON = ("[devenv] Read denied: the user asked for a full table or report this turn, so the main thread "
                       "reads only the /resume-handoff read plan (its ranges and rules files) and nothing else until "
-                      "the user's next message, or for at most 60 minutes when no message comes (a return notice "
-                      "does not end the turn). To build the table, delegate the table to a subagent that can write "
-                      "files, print the table it returns as it is, and ask the same agent again for an item that is "
-                      "missing. Refused: {}")
+                      "this turn ends; when it started or woke a subagent, until the turn that receives that "
+                      "subagent's return notice ends, and for at most 60 minutes. To build the table, delegate the "
+                      "table to a subagent that can write files, print the table it returns as it is, and ask the "
+                      "same agent again for an item that is missing. Refused: {}")
 
 
 def number(value):
@@ -1071,10 +1071,12 @@ ENGINE_REASON = ("[devenv] Denied: the fixed entry script ~/.claude/scripts/deve
 HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by the hooks, so a tool call may not change "
                      "it: the context stop's block counts (~/.claude/state/context-guard), the Agent gate's off-notice "
                      "markers (~/.claude/state/agent-gate-off), the evidence check's seals "
-                     "(~/.claude/state/evidence-seal) and the return gate's once-only markers (the plugin data "
-                     "folder's handback/).")
+                     "(~/.claude/state/evidence-seal), the report-turn markers and read plans "
+                     "(~/.claude/state/report-turn, ~/.claude/state/read-plan), the return gate's saved returns "
+                     "(~/.claude/state/returns) and its once-only markers (the plugin data folder's handback/).")
 ENGINE_NAME = "devenv_engine.py"
-HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "evidence-seal", "report-turn", "read-plan")  # <claude>/state
+HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "evidence-seal", "report-turn", "read-plan",
+                      "returns")  # <claude>/state
 HANDBACK = "handback"  # under <claude>/plugins/data/<plugin data folder>
 
 

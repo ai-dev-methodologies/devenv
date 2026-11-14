@@ -86,6 +86,24 @@ Either notice says `this stop passes` only when the lane check does not block it
 is recorded with events.record("evidence_change", changes, blocked, capped, lost, cleanup, unwritten, and one
 count per change name and per watched kind, such as removed, seal_lost or fixed_kind) (developer mode only).
 
+Report turn (end_report_turn), after the parts above, only when they did not block, without an `agent_id`, and lean
+mode on or off: the stop removes this session's report-turn marker (<state folder>/report-turn/<session id>.json,
+written by hook_prompt.py, read by hook_read.py), so the main thread's Read restriction of a report turn ends with the
+turn, unless the turn is not over yet. A marker whose `at` (T) is not a finite number, or is REPORT_TURN_SECONDS old or
+more, is removed without judging. Otherwise it stays when a lane of this session (lane_ledger.read_lanes at the stop,
+with the SubagentStart markers and `background_tasks`) is active at or after T (the latest of its `started`, the first
+record or, without a meta, the SubagentStart marker, and its transcript's prompt records) and is running, stale or
+unjudged; or is active at or after
+T, returned, is not a foreground lane, and no turn start record of the main transcript (lane_ledger.is_turn_start)
+comes at or after its return; or was named in a SendMessage `to` of a main-thread assistant record at or after T that
+is later than the lane's activity (woken, its prompt not written yet); or when `background_tasks` lists a running
+subagent that is no lane. It stays with one `hook_context: report-turn ...` stderr line when the stop cannot be judged:
+no `transcript_path`, an unreadable SubagentStart marker file, an error while reading the lanes, a lane that is not
+returned and has no activity time, or a main transcript tail that does not reach back to T. The `## lane-ledger` and
+`## project-off` settings do not change this judgement. A marker is removed only when its folder is a real folder and
+it is a regular file (both seen with lstat); any other place is left with one stderr line, and a missing one is
+silence. An error inside this part prints one stderr line and keeps the stop's output and exit code.
+
 `--home DIR` (tests and replay only) replaces the home folder for the user rules layer, the handoffs folder,
 settings.json, the lane check (its `## lane-ledger` and `## project-off` values and the session folder search) and
 the evidence check's home folder.
@@ -101,8 +119,10 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -669,6 +689,147 @@ def joined(out, evidence_reason, evidence_notice, lane):
     return merged
 
 
+# --- report turn ---------------------------------------------------------------------------------------
+LIVE_STATES = ("running", "stale", "unjudged")
+
+
+def finite_number(value):
+    """`value` when it is a finite int or float (not a bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def lane_activity(lane, lanes):
+    """The latest of the lane's `started` and the prompt records' times in its transcript tail, or None."""
+    times = [lane.get("started")]
+    if lane.get("transcript") is not None:
+        times += [lanes.parse_ts(rec.get("timestamp")) for rec in lanes.tail_records(lane["transcript"])
+                  if lanes.is_prompt(rec)]
+    known = [t for t in times if finite_number(t) is not None]
+    return max(known) if known else None
+
+
+def sent_to(rec):
+    """The `to` of each SendMessage tool use in a main-thread assistant record."""
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if rec.get("type") != "assistant" or rec.get("isSidechain") is True or not isinstance(content, list):
+        return []
+    return [b["input"]["to"] for b in content if isinstance(b, dict) and b.get("type") == "tool_use"
+            and b.get("name") == "SendMessage" and isinstance(b.get("input"), dict)
+            and isinstance(b["input"].get("to"), str)]
+
+
+def report_turn_holds(data, at, state_root, now):
+    """(holds, why): holds is True while the turn that set the marker at `at` is not over (see the docstring's
+    `Report turn` part); why is the reason when the stop cannot be judged (holds is then True)."""
+    lanes = load_sibling("lane_ledger")
+    transcript = data.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        return True, "no transcript_path"
+    errors = []
+    markers = lanes.read_markers(state_root, data["session_id"], errors)
+    if errors:
+        return True, f"SubagentStart markers unreadable ({errors[0]})"
+    tasks = data.get("background_tasks")
+    try:
+        found, _ = lanes.read_lanes(Path(transcript).with_suffix("") / "subagents", now=now,
+                                    stale_minutes=lanes.default_settings()["stale-minutes"], markers=markers,
+                                    at_stop=True, background_tasks=tasks)
+        activity = {lane["agent_id"]: lane_activity(lane, lanes) for lane in found}
+    except Exception as exc:  # a lane that cannot be read keeps the marker
+        return True, f"lanes unreadable ({type(exc).__name__}: {exc})"
+    why = None
+    for lane in found:
+        when = activity[lane["agent_id"]]
+        if when is None and lane["state"] != "returned":
+            why = f"lane {lane['agent_id']} has no activity time"
+        elif when is not None and when >= at and lane["state"] in LIVE_STATES:
+            return True, None  # (1) started or woken in the report turn and not back
+    ids = {lane["agent_id"] for lane in found}
+    if isinstance(tasks, list) and any(isinstance(t, dict) and t.get("type") == "subagent"
+                                       and t.get("status") == "running" and t.get("id") not in ids for t in tasks):
+        return True, None  # (4) a running subagent with no lane: its time is unknown
+    records, whole = lanes.tail_window(transcript, lanes.MAIN_TAIL_BYTES)
+    stamps = [t for t in (lanes.parse_ts(r.get("timestamp")) for r in records) if t is not None]
+    starts = [lanes.parse_ts(r.get("timestamp")) for r in records if lanes.is_turn_start(r)]
+    for lane in found:
+        when = activity[lane["agent_id"]]
+        if lane["state"] != "returned" or lane["shape"] == "foreground" or when is None or when < at:
+            continue
+        back = lane["returned_at"]
+        if back is None or not any(s is not None and s >= back for s in starts):
+            return True, None  # (2) its return notice has not opened a main turn yet
+    for rec in records:
+        sent = lanes.parse_ts(rec.get("timestamp"))
+        if sent is None or sent < at:
+            continue
+        for to in sent_to(rec):
+            lane = lanes.find_lane(found, to)
+            if lane is not None and (activity[lane["agent_id"]] is None or activity[lane["agent_id"]] < sent):
+                return True, None  # (3) woken by a message whose prompt is not in its transcript yet
+    if not whole and (not stamps or min(stamps) > at):
+        why = "the main transcript tail does not reach back to the marker"
+    return (True, why) if why else (False, None)
+
+
+def drop_report_marker(marker: Path) -> None:
+    """Removes the marker when its folder is a real folder and it is a regular file (both lstat); a missing one is
+    silence, any other place one stderr line."""
+    try:
+        folder = os.lstat(marker.parent)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(folder.st_mode):
+        warn(f"report-turn marker not removed: {marker.parent} is not a folder (a link, FIFO or file)")
+        return
+    try:
+        found = os.lstat(marker)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(found.st_mode):
+        warn(f"report-turn marker not removed: {marker} is not a regular file")
+        return
+    try:
+        os.unlink(marker)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        warn(f"report-turn marker not removed ({type(exc).__name__}: {exc})")
+
+
+def end_report_turn(data, root, home=None):
+    """At the end of a main-thread turn: removes this session's report-turn marker unless the turn is not over (see
+    the docstring's `Report turn` part). `home` is not read: the marker and the lanes live in the state folder and the
+    session folder, and the `## lane-ledger` settings do not change this judgement."""
+    marker = load_sibling("hook_prompt").marker_path(data.get("session_id"), root)
+    if marker is None:
+        return
+    state = load_sibling("devenv_state")
+    try:
+        text = state.regular_text(marker)
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeDecodeError):  # not a regular file or not text: the removal rule decides
+        drop_report_marker(marker)
+        return
+    try:
+        found = json.loads(text)
+    except (ValueError, RecursionError):
+        found = None
+    at = finite_number(found.get("at")) if isinstance(found, dict) else None
+    now = time.time()
+    if at is None or not 0 <= now - at < load_sibling("hook_read").REPORT_TURN_SECONDS:
+        drop_report_marker(marker)  # hook_read does not count this marker either
+        return
+    holds, why = report_turn_holds(data, at, Path(root) if root is not None else state.default_root(), now)
+    if why:
+        warn(f"report-turn marker kept: this stop cannot be judged ({why})")
+    if not holds:
+        drop_report_marker(marker)
+
+
 def main(argv=None):
     try:
         parser = Parser(prog="hook_context.py", description="devenv Stop hook (context usage)")
@@ -691,6 +852,12 @@ def main(argv=None):
     except Exception as exc:  # report every engine error; never exit 0 over it, never 2
         warn(f"internal error ({type(exc).__name__}: {exc}); stop not blocked")
         return 1
+    agent = data.get("agent_id")
+    if (out is None or out.get("decision") != "block") and not (isinstance(agent, str) and agent):
+        try:
+            end_report_turn(data, args.root, args.home)
+        except Exception as exc:  # the stop's output and exit code stay as decided
+            warn(f"report-turn error ({type(exc).__name__}: {exc}); marker kept")
     if out is not None:
         print(json.dumps(out, ensure_ascii=False))
     return 0

@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -1127,6 +1128,362 @@ class EvidenceFixPass2Tests(LaneCase):
         self.assertEqual(2, len(found), events)
         self.assertEqual((1, 1), (found[0].get("truncated"), found[0].get("append_kind")))
         self.assertEqual(1, found[1].get("seal_lost"))
+
+
+def iso(ts):
+    """A transcript timestamp (UTC, milliseconds, `Z`) for epoch seconds."""
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+class ReportTurnCase(ContextCase):
+    """The report-turn marker's life at the Stop hook (order leanfix2 D7): a synthetic session folder, SubagentStart
+    markers and a main transcript in a temporary folder; hook_prompt.py, hook_context.py and hook_read.py run as
+    child processes on the same state folder. T is the marker's `at`."""
+
+    LANE = "a1111111111111111"
+    MATE = "a2222222222222222"
+
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+        self.T = self.now - 600
+        self.main = []
+        self.folder = self.transcript.with_suffix("") / "subagents"
+
+    # --- the marker ---------------------------------------------------------------------------------------------
+    def marker(self, root=None):
+        return (root or self.root) / "report-turn" / f"{SESSION}.json"
+
+    def put_marker(self, at=None, root=None):
+        path = self.marker(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"at": self.T if at is None else at, "written": "2026-11-14T00:00:00Z"}),
+                        encoding="utf-8")
+        return path
+
+    # --- lanes and the main transcript --------------------------------------------------------------------------
+    @staticmethod
+    def prompt(ts, text="work"):
+        return {"type": "user", "timestamp": iso(ts), "message": {"content": text}}
+
+    @staticmethod
+    def end(ts):
+        return {"type": "assistant", "timestamp": iso(ts),
+                "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}}
+
+    def lane(self, aid, records, shape="background", teammate=False, name=None, finished=None, quiet_since=None):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        meta = {"agentType": "worker", "name": name or aid, "description": name or aid, "requestShape": shape}
+        if teammate:
+            meta["taskKind"] = "in_process_teammate"
+        if finished is not None:
+            meta["finished"] = finished
+        meta_path = self.folder / f"agent-{aid}.meta.json"
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        path = self.folder / f"agent-{aid}.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        if quiet_since is not None:
+            for p in (meta_path, path):
+                os.utime(p, (quiet_since, quiet_since))
+
+    def running(self, *ids, kind="subagent"):
+        return [{"id": aid, "type": kind, "status": "running", "description": "x"} for aid in ids]
+
+    def send(self, ts, to):
+        self.main.append({"type": "assistant", "timestamp": iso(ts), "isSidechain": False,
+                          "message": {"model": BIG, "role": "assistant", "content": [
+                              {"type": "tool_use", "id": f"toolu_{int(ts)}", "name": "SendMessage",
+                               "input": {"to": to, "message": "go on"}}]}})
+
+    def notification(self, ts):
+        self.main.append({"type": "user", "timestamp": iso(ts),
+                          "message": {"content": "<task-notification>\n<status>completed</status>\n"
+                                                 "</task-notification>"}})
+
+    def write_main(self, percent=10):
+        last = dict(usage_record(1_000_000 * percent // 100), timestamp=iso(self.now))
+        self.write_transcript(*self.main, last)
+
+    # --- running ------------------------------------------------------------------------------------------------
+    def stop(self, percent=10, root="default", env=None, **changes):
+        self.write_main(percent)
+        args = [sys.executable, str(SCRIPT)]
+        if root == "default":
+            root = self.root
+        if root is not None:
+            args += ["--root", str(root)]
+        args += ["--home", str(self.home)]
+        payload = self.payload(**changes)
+        for key in [k for k, v in changes.items() if v is DROP]:
+            del payload[key]
+        proc = subprocess.run(args, input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
+                              env=env or dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+                              cwd=str(self.tmp), timeout=20)
+        out = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return proc, out
+
+    def lean_on(self, root=None):
+        devenv_state.lean_set(True, str(self.proj), root=root or self.root)
+
+    def prompt_hook(self, text, root="default", env=None):
+        data = json.loads((FIXTURES / "hooks" / "prompt_submit.json").read_text(encoding="utf-8"))
+        data.update(cwd=str(self.proj), prompt=text, session_id=SESSION)
+        args = [sys.executable, str(SCRIPTS / "hook_prompt.py")]
+        if root == "default":
+            args += ["--root", str(self.root)]
+        proc = subprocess.run(args, input=json.dumps(data), capture_output=True, text=True, encoding="utf-8",
+                              env=env or dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+                              cwd=str(self.tmp), timeout=20)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def read_hook(self):
+        """The decision hook_read.py gives a main-thread Read of a small file outside any read plan."""
+        small = self.proj / "small.txt"
+        small.write_text("one line\n", encoding="utf-8")
+        data = json.loads((FIXTURES / "hooks" / "read_read.json").read_text(encoding="utf-8"))
+        data.update(cwd=str(self.proj), session_id=SESSION, tool_input={"file_path": str(small)})
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "hook_read.py"), "--root", str(self.root)],
+                              input=json.dumps(data), capture_output=True, text=True, encoding="utf-8",
+                              env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+                              cwd=str(self.proj), timeout=20)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        return (out.get("hookSpecificOutput") or {}).get("permissionDecision")
+
+    def report_lines(self, proc):
+        return [ln for ln in proc.stderr.splitlines() if ln.startswith("hook_context: report-turn")]
+
+    def assert_kept(self, proc, root=None, judged=True):
+        """The marker stayed; `judged`: by a judgement, not because the stop could not be judged."""
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertTrue(self.marker(root).is_file(), proc.stderr)
+        if judged:
+            self.assertEqual([], self.report_lines(proc))
+
+    def assert_removed(self, proc, root=None):
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertFalse(self.marker(root).exists(), proc.stderr)
+
+
+DROP = object()  # a payload field to remove
+
+
+class ReportTurnStopTests(ReportTurnCase):
+    def test_01_a_stop_without_lanes_ends_the_report_turn_for_the_next_read(self):
+        self.lean_on()
+        self.prompt_hook("give the full report")
+        self.assertTrue(self.marker().is_file())
+        self.assertEqual("deny", self.read_hook())
+        proc, out = self.stop()
+        self.assertIsNone(out)
+        self.assert_removed(proc)
+        self.assertIsNone(self.read_hook())
+
+    def test_02_without_root_the_prompt_hook_and_the_stop_meet_under_home(self):
+        state = self.home / ".claude" / "state"
+        self.lean_on(root=state)
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        self.prompt_hook("give the full report", root=None, env=env)
+        self.assertTrue(self.marker(state).is_file())
+        self.assert_removed(self.stop(root=None, env=env)[0], root=state)
+
+    def test_03_a_lane_started_after_t_and_still_running_keeps_it(self):
+        self.lean_on()
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T + 60)])
+        self.assert_kept(self.stop(background_tasks=self.running(self.LANE))[0])
+        self.assertEqual("deny", self.read_hook())
+
+    def test_04_a_subagent_start_marker_after_t_without_meta_keeps_it(self):
+        self.put_marker()
+        lane_ledger.record_start(self.root, SESSION, self.LANE, now=self.T + 60)
+        self.assert_kept(self.stop()[0])
+
+    def test_05_a_background_lane_after_t_missing_from_background_tasks_keeps_it(self):
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T + 60)])
+        self.assert_kept(self.stop(background_tasks=[])[0])
+
+    def test_06_a_teammate_started_after_t_and_quiet_for_30_minutes_keeps_it(self):
+        self.T = self.now - 45 * 60
+        self.put_marker()
+        self.lane(self.MATE, [self.prompt(self.T + 300)], teammate=True, name="mate",
+                  quiet_since=self.now - 40 * 60)
+        self.assert_kept(self.stop()[0])
+
+    def test_07_lanes_started_before_t_and_still_running_do_not_keep_it(self):  # M2
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T - 300)])
+        self.assert_removed(self.stop(background_tasks=self.running(self.LANE))[0])
+
+    def test_08_a_teammate_woken_after_t_and_not_back_keeps_it(self):
+        self.put_marker()
+        self.lane(self.MATE, [self.prompt(self.T - 300), self.end(self.T - 200), self.prompt(self.T + 60)],
+                  teammate=True, name="mate")
+        self.assert_kept(self.stop()[0])
+
+    def test_09_a_message_sent_after_t_to_a_teammate_before_its_prompt_is_written_keeps_it(self):
+        self.user_rules("## lane-ledger\noff: true\n")
+        self.put_marker()
+        self.lane(self.MATE, [self.prompt(self.T - 300), self.end(self.T - 200)], teammate=True, name="mate")
+        self.send(self.T + 60, "mate")
+        self.assert_kept(self.stop()[0])
+
+    def test_10_a_message_to_main_or_to_no_lane_does_not_keep_it(self):
+        self.put_marker()
+        self.send(self.T + 60, "main")
+        self.send(self.T + 70, "nobody-here")
+        self.assert_removed(self.stop()[0])
+
+    def test_11_a_background_return_after_t_whose_notice_has_not_opened_a_turn_keeps_it(self):
+        self.user_rules("## lane-ledger\noff: true\n")
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T + 60), self.end(self.T + 120)])
+        self.assert_kept(self.stop()[0])
+
+    def test_12_a_background_return_after_t_with_its_notice_turn_removes_it(self):
+        self.user_rules("## lane-ledger\noff: true\n")
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T + 60), self.end(self.T + 120)])
+        self.notification(self.T + 180)
+        self.assert_removed(self.stop()[0])
+
+    def test_13_a_foreground_return_after_t_removes_it(self):
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T + 60), self.end(self.T + 120)], shape="foreground")
+        self.assert_removed(self.stop()[0])
+
+    def test_14_a_running_background_task_that_is_no_lane_keeps_it(self):
+        self.put_marker()
+        self.assert_kept(self.stop(background_tasks=self.running("a9999999999999999"))[0])
+
+    def test_15_lane_ledger_off_and_project_off_do_not_change_the_judgement(self):
+        self.user_rules(f"## lane-ledger\noff: true\n\n## project-off\n{self.proj}: lane-check\n")
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T + 60)])
+        self.assert_kept(self.stop(background_tasks=self.running(self.LANE))[0])
+
+    def test_16_a_context_block_keeps_it(self):
+        self.put_marker()
+        proc, out = self.stop(percent=96)
+        self.assert_blocked(proc, out)
+        self.assert_kept(proc)
+
+    def test_17_an_evidence_block_keeps_it(self):
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"
+        folder.mkdir(parents=True)
+        self.transcript = folder / f"{SESSION}.jsonl"
+        self.put_marker()
+        proc, out = self.stop()
+        self.assertIn("seal", self.assert_blocked(proc, out))
+        self.assert_kept(proc)
+
+    def test_18_a_lane_block_keeps_it(self):
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T - 300), self.end(self.T - 200)])
+        proc, out = self.stop()
+        self.assertIn("lane check", self.assert_blocked(proc, out))
+        self.assert_kept(proc)
+
+    def test_19_a_block_level_stop_that_does_not_block_after_max_blocks_removes_it(self):
+        self.user_rules("## context-guard\nmax-blocks: 1\n")
+        self.put_marker()
+        proc, out = self.stop(percent=96)
+        self.assert_blocked(proc, out)
+        self.assert_kept(proc)
+        proc, out = self.stop(percent=96)
+        self.assertNotEqual("block", (out or {}).get("decision"), out)
+        self.assert_removed(proc)
+
+    def test_20_a_stop_with_an_agent_id_keeps_it(self):
+        self.put_marker()
+        self.assert_kept(self.stop(agent_id="a0123456789abcdef")[0])
+
+    def test_21_lean_off_still_removes_it(self):
+        self.assertFalse(devenv_state.lean_status(str(self.proj), SESSION, root=self.root)["on"])
+        self.put_marker()
+        self.assert_removed(self.stop()[0])
+
+    def test_22_no_marker_leaves_the_stop_as_it_was(self):
+        proc, out = self.stop()
+        self.assertEqual((0, None, ""), (proc.returncode, out, proc.stderr))
+        self.assertFalse((self.root / "report-turn").exists())
+
+    def test_23_a_marker_or_folder_that_is_not_a_regular_place_is_left_with_one_line(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / f"{SESSION}.json").write_text(json.dumps({"at": self.T}), encoding="utf-8")
+        cases = ["folder-link", "folder-file", "marker-folder"]
+        if hasattr(os, "mkfifo"):
+            cases += ["folder-fifo", "marker-fifo"]
+        for case in cases:
+            with self.subTest(case=case):
+                folder = self.root / "report-turn"
+                if folder.is_symlink() or folder.is_file() or (folder.exists() and not folder.is_dir()):
+                    folder.unlink()
+                elif folder.is_dir():
+                    shutil.rmtree(folder)
+                self.root.mkdir(parents=True, exist_ok=True)
+                place, kind = case.split("-")
+                if place == "folder":
+                    if kind == "link":
+                        folder.symlink_to(outside, target_is_directory=True)
+                    elif kind == "file":
+                        folder.write_text("x", encoding="utf-8")
+                    else:
+                        os.mkfifo(folder)
+                else:
+                    folder.mkdir()
+                    if kind == "folder":
+                        self.marker().mkdir()
+                    else:
+                        os.mkfifo(self.marker())
+                started = time.monotonic()
+                proc, out = self.stop()
+                self.assertLess(time.monotonic() - started, 20)
+                self.assertEqual((0, None), (proc.returncode, out), proc.stderr)
+                self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+                self.assertEqual(1, len(self.report_lines(proc)), proc.stderr)
+                self.assertTrue((outside / f"{SESSION}.json").is_file())
+                if place == "marker":
+                    self.assertTrue(os.path.lexists(self.marker()))
+
+    def test_24_a_marker_past_60_minutes_or_without_a_number_is_removed_without_judging(self):
+        for at in (self.now - 3601, "soon", True, None):
+            with self.subTest(at=at):
+                self.lane(self.LANE, [self.prompt(self.now - 30)])
+                path = self.marker()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"at": at} if at is not None else {"written": "x"}), encoding="utf-8")
+                self.assert_removed(self.stop(background_tasks=self.running(self.LANE))[0])
+
+    def test_25_a_stop_that_cannot_be_judged_keeps_it_with_one_line(self):
+        self.put_marker()
+        proc, _ = self.stop(transcript_path=DROP)
+        self.assert_kept(proc, judged=False)
+        self.assertEqual(1, len(self.report_lines(proc)), proc.stderr)
+        if hasattr(os, "mkfifo"):
+            started = lane_ledger.marker_file(self.root, SESSION)
+            started.parent.mkdir(parents=True, exist_ok=True)
+            os.mkfifo(started)
+            proc, _ = self.stop()
+            self.assert_kept(proc, judged=False)
+            self.assertEqual(1, len(self.report_lines(proc)), proc.stderr)
+
+    def test_26_an_error_inside_end_report_turn_keeps_the_stop_output_and_exit_code(self):
+        self.put_marker()
+        self.write_main()
+        module = load("hook_context")
+        payload = json.dumps(self.payload())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(module, "drop_report_marker", side_effect=RuntimeError("boom")), \
+                mock.patch("sys.stdin", io.StringIO(payload)), redirect_stdout(out), redirect_stderr(err):
+            code = module.main(["--root", str(self.root), "--home", str(self.home)])
+        self.assertEqual((0, ""), (code, out.getvalue()), err.getvalue())
+        self.assertIn("hook_context: report-turn", err.getvalue())
+        self.assertIn("boom", err.getvalue())
+        self.assertTrue(self.marker().is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

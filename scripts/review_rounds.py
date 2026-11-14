@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 """Review round ledger: one row per review verdict, so a gate can count the rounds of each review target.
 
-  review_rounds.py record <dir> <verdict file> [--key K] [--home DIR]
+  review_rounds.py record <dir> <verdict file> [--key K] [--home DIR] [--from-file SAVED --line2 TEXT]
   review_rounds.py status <dir> [--key K] [--home DIR]
+
+`record --from-file SAVED --line2 TEXT` first copies a return the return gate saved (hook_return.py) into the verdict
+file, byte for byte, then records it as below, so the main session never writes the verdict text again. SAVED must be a
+regular file under `<state folder>/returns/` once both paths are resolved (the state folder is `DIR/.claude/state` with
+`--home DIR`, else devenv_state.default_root()); TEXT must equal SAVED's second line (the second line of the return the
+main session received, so a summary or another round's saved return is not taken); the verdict file must not exist.
+Otherwise nothing is copied or recorded (exit 2). SAVED stays where it is. The caller picks SAVED: the path a send-back
+or a `full text:` line names, else the `returns/<session_id>/<agent_id>-<n>.md` whose first lines are the return's.
 
 The ledger is `<improve_root>/state/review-rounds.tsv`, with improve_root from `rules_layer.py paths` in strict mode
 and from the main worktree (as review_exempt.py finds its file), so a linked worktree reads and writes the same file.
@@ -52,7 +60,9 @@ the same ledger and cap.
 Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
   0  record: written, or already recorded · status: printed
   2  usage: a missing or unknown argument, a folder that does not exist, a verdict that cannot be read as UTF-8 or
-     has no `H <n> · M <n> · L <n>` second line, or a key that is not a key
+     has no `H <n> · M <n> · L <n>` second line, or a key that is not a key; with --from-file also a saved return
+     outside the returns folder or not a regular file, a --line2 that is missing or differs, or a verdict file that
+     is already there
   3  configuration: the paths do not resolve (rules_layer.py paths --strict --main-worktree), or not in git
   5  ledger: unreadable, a line that does not parse, or a kept copy with other bytes
 Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
@@ -76,6 +86,7 @@ STATE_PART = "state"
 LEDGER_NAME = "review-rounds.tsv"
 ARCHIVE_NAME = "review-archive"
 RUNNING_NAME = "review-running.tsv"
+RETURNS_PART = "returns"  # <state folder>/returns/: the return gate's saved returns (hook_return.py)
 RUNNING_HEADER = "# devenv running review rounds: key, round, verdict path, sha256 of the verdict then or -, session, epoch\n"
 RESERVE_SECONDS = 3600  # a reserved round lapses after this; provisional value, listed for the user to confirm
 COUNT_MAX = 999999  # NUMBER_RE holds six digits
@@ -276,8 +287,16 @@ def read_verdict(path: Path) -> tuple:
     """(bytes, h, m, l). Raises Stop(USAGE)."""
     try:
         data = Path(path).read_bytes()
+    except OSError as exc:
+        raise Stop(USAGE, f"verdict unreadable: {path} ({type(exc).__name__})")
+    return verdict_counts(data, path)
+
+
+def verdict_counts(data: bytes, path: Path) -> tuple:
+    """(data, h, m, l) from the second line. Raises Stop(USAGE)."""
+    try:
         lines = data.decode("utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
+    except UnicodeDecodeError as exc:
         raise Stop(USAGE, f"verdict unreadable: {path} ({type(exc).__name__})")
     m = COUNT_RE.fullmatch(lines[1].strip()) if len(lines) >= 2 else None
     if m is None:
@@ -393,12 +412,55 @@ def write_running(state: Path, top: Path, running: list) -> None:
         fh.write(RUNNING_HEADER + "".join("\t".join(str(x) for x in r) + "\n" for r in running))
 
 
+def copy_saved(args, verdict: Path) -> tuple:
+    """Copies the saved return `args.from_file` into `verdict` (see the docstring) and returns (data, h, m, l).
+    Raises Stop(USAGE) before writing anything when a check fails."""
+    ds = load_sibling("devenv_state")
+    base = (Path(args.home) / ".claude" / "state" if args.home is not None else ds.default_root()) / RETURNS_PART
+    try:
+        real = Path(args.from_file).expanduser().resolve(strict=True)
+        allowed = base.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise Stop(USAGE, f"--from-file is not a saved return under {base}: {args.from_file} ({type(exc).__name__})")
+    if allowed not in real.parents:
+        raise Stop(USAGE, f"--from-file is not under {base}: {args.from_file}")
+    try:
+        data = ds.regular_bytes(real)  # a FIFO, folder or device raises before it is opened
+    except OSError as exc:
+        raise Stop(USAGE, f"--from-file is not a regular file: {args.from_file} ({type(exc).__name__})")
+    try:
+        lines = data.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise Stop(USAGE, f"--from-file unreadable: {args.from_file} ({type(exc).__name__})")
+    if len(lines) < 2 or lines[1].strip() != args.line2.strip():
+        raise Stop(USAGE, f"--line2 is not the second line of {args.from_file}; pick the saved return of this round "
+                          f"(nothing copied)")
+    counts = verdict_counts(data, real)
+    try:
+        os.lstat(verdict)
+        raise Stop(USAGE, f"the verdict file is already there: {verdict}; --from-file never overwrites it")
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise Stop(USAGE, f"verdict place unreadable: {verdict} ({type(exc).__name__})")
+    try:
+        fd = ds.regular_fd(str(verdict), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        raise Stop(USAGE, f"verdict not written: {verdict} ({type(exc).__name__})")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    return counts
+
+
 def record(args, state: Path, top: Path) -> str:
-    data, h, m, l = read_verdict(Path(args.verdict))
     key = args.key if args.key is not None else key_of(Path(args.verdict))
     if not KEY_RE.fullmatch(key):
         raise Stop(USAGE, f"not a key {key!r} (letters, digits and ._:/@+-, at most 200 characters); give one with "
                           f"--key")
+    if args.from_file is not None:
+        data, h, m, l = copy_saved(args, Path(args.verdict))
+    else:
+        data, h, m, l = read_verdict(Path(args.verdict))
     digest = hashlib.sha256(data).hexdigest()
     ledger = state / LEDGER_NAME
     user, project = layer_files(Path(args.dir), args.home)
@@ -450,11 +512,16 @@ def parse(argv: list) -> argparse.Namespace:
         p.add_argument("dir")
         if name == "record":
             p.add_argument("verdict")
+            p.add_argument("--from-file", default=None)
+            p.add_argument("--line2", default=None)
         p.add_argument("--key", default=None)
         p.add_argument("--home", default=None)
     args = parser.parse_args(argv)
     if args.command is None:
         raise Stop(USAGE, "usage: review_rounds.py <record|status> <dir> ...")
+    if args.command == "record" and (args.from_file is None) != (args.line2 is None):
+        raise Stop(USAGE, "--from-file and --line2 go together: the saved return and the second line of the return "
+                          "you received")
     if not Path(args.dir).expanduser().is_dir():
         raise Stop(USAGE, f"not a folder: {args.dir}")
     args.home = Path(args.home).expanduser() if args.home else None

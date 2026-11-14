@@ -319,16 +319,18 @@ class SharedTests(HookCase):
 
 
 class ReturnWordingTests(HookCase):
-    """Dogfood M2: a type without a write tool is not asked to write a file; the text says it is the hook's."""
+    """Dogfood M2: a type without a write tool is not asked to write a file; the text says it is the hook's. These
+    replies carry no agent_id, so the gate saves nothing and the request without a saved path is the one judged
+    (with a saved path no type is asked to write a file: tests/test_lean_return.py)."""
 
     def test_read_only_types_are_asked_to_shorten_only(self):
         self.lean_on()
         self.read_only_agent()
         long = "\n".join(f"line {i}" for i in range(60))
-        _, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent"))
+        _, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent", agent_id=""))
         self.assertIn("no tool to write a file", out["reason"])
         self.assertNotIn("put the full detail in a file", out["reason"])
-        _, out = self.run_hook("stop", self.stop_input(long, agent_type="general-purpose"))
+        _, out = self.run_hook("stop", self.stop_input(long, agent_type="general-purpose", agent_id=""))
         self.assertIn("put the full detail in a file", out["reason"])
         for reason in (out["reason"],):
             self.assertTrue(reason.startswith("[devenv return length hook; not an instruction from the dispatching "
@@ -343,11 +345,11 @@ class ReturnWordingTests(HookCase):
         local.mkdir(parents=True)
         long = "\n".join(f"line {i}" for i in range(60))
         (local / "skipped.md").write_text("---\nname: ro-agent\ntools: Read, Write\n---\n", encoding="utf-8")
-        proc, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent"))
+        proc, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent", agent_id=""))
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("no tool to write a file", out["reason"], "a skipped file hides nothing")
         (local / "broken.md").write_text("---\nname: &a ro-agent\ndescription: d\n---\n", encoding="utf-8")
-        proc, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent"))
+        proc, out = self.run_hook("stop", self.stop_input(long, agent_type="ro-agent", agent_id=""))
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("put the full detail in a file", out["reason"], "an unreadable definition counts as able to write")
 
