@@ -105,6 +105,24 @@ no usable Exact Next Step is named on a `WARNING: newer handoff skipped (<reason
 another project are not affected. The checker's `WARNING: handoff file is … KiB` line is left out of
 the resume excerpt (a resume cannot shrink the file); the checker's own run record keeps it.
 
+In resume mode, after those lines and before `handoff age:`, the read plan of the chosen file: one
+`read plan: <k>/<n> file=<path> offset=<o> limit=<l> (~<T> tokens, <section heading | head | long line>)` line per
+range, then `read plan: <n> ranges, ~<T> tokens`, then one `WARNING: long line <n> (...)` line per line planned on
+its own. /resume-handoff reads each range once, in order. Tokens are estimated (line_tokens): a Hangul, CJK or kana
+character is one token, four other characters are one (rounded up), newlines not counted. Ranges cover the file
+from line 1 to its end without gaps or overlaps; a range holds at most PLAN_TOKENS tokens, is cut at a `## ` heading
+when the next section does not fit, else at a line. A line over 2000 characters that the checker warns about
+(check_handoff.long_lines) or over PLAN_TOKENS tokens is a range of its own; a line over SPLIT_TOKENS tokens is cut
+into pieces of at most PLAN_TOKENS tokens, written in order with one newline between them to
+~/.claude/handoffs/.state/<handoff file name>.long.txt (replaced on each run; the pieces joined give the line's bytes),
+and its ranges name that file instead; the handoff itself is never changed. The checker's
+`WARNING: handoff line …` lines are left out of the excerpt, as the size WARNING is. When CLAUDE_CODE_SESSION_ID is a
+UUID and the file is inside ~/.claude/handoffs/ the plan is also written to <state folder>/read-plan/<session id>.json (devenv_state.default_root(), read by
+hook_read.py in a report turn): {"version", "session", "handoff", "files": {path: {"size", "mtime_ns"}}, "ranges":
+[{"file", "offset", "limit"}], "rules": [the `user rules file:` and `rules file:` paths]}; otherwise nothing is
+written and nothing is printed about it. Every resume first removes the session's older plan file, so a resume
+that stores none (no handoff found, no plan made, a path outside ~/.claude/handoffs/) leaves none.
+
 Each kind of WARNING line is capped at 3 lines; the third then says how many more there were.
 Every run appends one record to the run log (run_log.py next to this file).
 
@@ -169,6 +187,13 @@ OUTSIDE_WARNING = "WARNING: rules file section outside override points:"
 UNREADABLE_WARNING = "WARNING: unreadable handoff skipped:"
 SKIPPED_WARNING = "WARNING: newer handoff skipped"
 SIZE_WARNING = "WARNING: handoff file is "
+LONG_LINE_WARNING = "WARNING: handoff line "  # = check_handoff.LONG_LINE_WARNING; the plan carries these lines
+PLAN_TOKENS = 20000  # one Read range, below the Read tool's 25,000-token output cap
+SPLIT_TOKENS = 25000  # a line over this cannot be read in one Read: its pieces go to the long-line file
+READ_PLAN = "read-plan"  # folder under the state folder; hook_read.py reads the same name
+LONG_SUFFIX = ".long.txt"
+WIDE_RE = re.compile("[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
+                     "\ua960-\ua97f\uac00-\ud7a3\ud7b0-\ud7ff\uf900-\ufaff\uff66-\uff9f]")
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")  # = run_log.SESSION_ID
 UNRECORDED = "no (unrecorded messages after handoff)"
 NOT_CHECKED_WARNING = "WARNING: after-handoff messages not checked:"
@@ -300,6 +325,7 @@ def state_block(cwd: Path, with_diffstat: bool) -> tuple[bool, str | None]:
     """Print the state block. Returns (inside a git repository, current branch or None)."""
     user_rules, user_warns = rules_layer().user_file(HOME)
     print(f"user rules file: {user_rules if user_rules else 'none'}")
+    RUN["rules_files"] = [str(user_rules)] if user_rules else []
     for warn in user_warns:
         print(warn)
     found = devenv_state().git_project(cwd)  # the one place the project key is computed
@@ -325,6 +351,8 @@ def state_block(cwd: Path, with_diffstat: bool) -> tuple[bool, str | None]:
 
     rules, both_warns = rules_layer().project_file(top, main_tree if linked else None)
     print(f"rules file: {rules if rules else 'none'}")
+    if rules:
+        RUN["rules_files"] = RUN.get("rules_files", []) + [str(rules)]
     for warn in both_warns:
         print(warn)
     if rules:
@@ -674,11 +702,19 @@ def unrecorded_work_lines(path: Path, after_all: bool = False) -> tuple[bool, li
 
 
 def recorded_field(path: Path, label: str) -> str | None:
-    """Value of the first `- **<label>:**` line in the file, or None when absent or empty."""
+    """Value of the first `- **<label>:**` line in the file, its indented continuation lines joined with one space
+    (a wrapped value reads as the one-line value, as check_handoff.session_fields reads it), or None when absent or
+    empty."""
     prefix = f"- **{label}:**"
-    for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for i, ln in enumerate(lines):
         if ln.startswith(prefix):
-            return ln.split(prefix, 1)[1].strip() or None
+            parts = [ln.split(prefix, 1)[1].strip()]
+            for more in lines[i + 1:]:
+                if not more.startswith((" ", "\t")) or not more.strip():
+                    break
+                parts.append(more.strip())
+            return " ".join(part for part in parts if part) or None
     return None
 
 
@@ -785,6 +821,152 @@ def live_subagent_lines(path: Path) -> None:
         print(ln)
 
 
+def line_tokens(line: str) -> int:
+    """Estimated tokens of one line: a Hangul, CJK or kana character is one, four other characters are one."""
+    wide = len(WIDE_RE.findall(line))
+    return wide + -(-(len(line) - wide) // 4)
+
+
+def line_pieces(line: str) -> list[str]:
+    """`line` cut, in order, into pieces of at most PLAN_TOKENS tokens; the pieces joined are the line."""
+    pieces, start, wide, other = [], 0, 0, 0
+    for i, char in enumerate(line):
+        is_wide = bool(WIDE_RE.match(char))
+        if wide + is_wide + -(-(other + (not is_wide)) // 4) > PLAN_TOKENS:
+            pieces.append(line[start:i])
+            start, wide, other = i, 0, 0
+        wide, other = wide + is_wide, other + (not is_wide)
+    pieces.append(line[start:])
+    return pieces
+
+
+def plan_ranges(path: Path, long_path: Path) -> tuple[list[dict], list[str], list[str]]:
+    """(ranges, WARNING lines, long-line pieces) of the read plan for `path` (module docstring). A range is
+    {"file", "offset", "limit", "tokens", "label"}; the pieces are what the long-line file must hold."""
+    lines = path.read_bytes().decode("utf-8").split("\n")
+    if lines[-1] == "":
+        lines.pop()  # the file's final newline ends the last line; it starts none
+    long_fn = getattr(checker_module(), "long_lines", None)
+    warned = {n for n, _ in long_fn(lines)} if long_fn else set()
+    cost = [line_tokens(ln) for ln in lines]
+    alone = {n for n in range(1, len(lines) + 1) if n in warned or cost[n - 1] > PLAN_TOKENS}
+    title, titles = "head", []  # the heading each line sits under
+    for ln in lines:
+        if ln.startswith("## "):
+            title = ln[3:].strip()
+        titles.append(title)
+    ranges, warns, pieces, cur = [], [], [], None
+
+    def heading(n):
+        return "head" if titles[n - 1] == "head" else f"## {titles[n - 1]}"
+
+    def close():
+        nonlocal cur
+        if cur is not None:
+            cur["label"] = cur["label"] or heading(cur["offset"])
+            ranges.append(cur)
+            cur = None
+    sections = {}  # first line of a section -> tokens of its lines that are not planned alone
+    start = 1
+    for n, ln in enumerate(lines, 1):
+        if ln.startswith("## "):
+            start = n
+        if n not in alone:
+            sections[start] = sections.get(start, 0) + cost[n - 1]
+    for n, ln in enumerate(lines, 1):
+        if ln.startswith("## "):
+            if cur is not None and cur["tokens"] + sections.get(n, 0) > PLAN_TOKENS:
+                close()
+        if n in alone:
+            close()
+            warns.append(f"WARNING: long line {n} ({len(ln)} characters, ~{cost[n - 1]} tokens)")
+            if cost[n - 1] <= SPLIT_TOKENS:
+                ranges.append({"file": str(path), "offset": n, "limit": 1, "tokens": cost[n - 1], "label": "long line"})
+                continue
+            parts = line_pieces(ln)
+            first = len(pieces) + 1
+            pieces.extend(parts)
+            for k, part in enumerate(parts, 1):
+                ranges.append({"file": str(long_path), "offset": first + k - 1, "limit": 1,
+                               "tokens": line_tokens(part), "label": f"long line {n}, part {k}/{len(parts)}"})
+            continue
+        if cur is not None and cur["tokens"] + cost[n - 1] > PLAN_TOKENS:
+            close()
+        if cur is None:
+            cur = {"file": str(path), "offset": n, "limit": 0, "tokens": 0, "label": None}
+        if cur["label"] is None and (ln.strip() or cur["limit"]):  # named by its first line that is not blank
+            cur["label"] = heading(n)
+        cur["limit"] += 1
+        cur["tokens"] += cost[n - 1]
+    close()
+    return ranges, warns, pieces
+
+
+def drop_plan() -> None:
+    """Remove this session's stored read plan (a UUID session only), so a resume that stores none leaves no older plan
+    behind for hook_read.py to judge the new handoff by."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not SESSION_ID.fullmatch(sid):
+        return
+    try:
+        (devenv_state().default_root() / READ_PLAN / f"{sid}.json").unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"WARNING: old read plan file not removed ({type(exc).__name__})")
+
+
+def under_handoffs(path: Path) -> bool:
+    """True when `path` (links followed) is inside the handoffs folder."""
+    try:
+        path.resolve().relative_to(HANDOFF_DIR.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return True
+
+
+def read_plan_lines(path: Path) -> None:
+    """Print the read plan of the chosen handoff, write its long-line file when a line needs one, and write the
+    plan file for a UUID session (module docstring)."""
+    long_path = STATE_DIR / f"{path.name}{LONG_SUFFIX}"
+    try:
+        ranges, warns, pieces = plan_ranges(path, long_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"WARNING: read plan not made ({type(exc).__name__}); read the file in parts")
+        return
+    ds = devenv_state()
+    if pieces:
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            data = "\n".join(pieces).encode("utf-8")
+            if ds.regular_write(long_path, data) != len(data):
+                raise OSError("short write")
+        except OSError as exc:
+            print(f"WARNING: long-line file not written ({type(exc).__name__}); read the long lines in parts")
+            return
+    total = sum(r["tokens"] for r in ranges)
+    for k, r in enumerate(ranges, 1):
+        print(f"read plan: {k}/{len(ranges)} file={r['file']} offset={r['offset']} limit={r['limit']} "
+              f"(~{r['tokens']} tokens, {r['label']})")
+    print(f"read plan: {len(ranges)} ranges, ~{total} tokens")
+    for warn in capped(warns, "WARNING: long line"):
+        print(warn)
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not SESSION_ID.fullmatch(sid) or not under_handoffs(path):
+        return  # a path argument outside the handoffs folder is planned on screen only: no stored plan opens it
+    files = {}
+    for name in dict.fromkeys(r["file"] for r in ranges):
+        st = Path(name).stat()
+        files[name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    plan = {"version": 1, "session": sid, "handoff": str(path), "files": files,
+            "ranges": [{"file": r["file"], "offset": r["offset"], "limit": r["limit"]} for r in ranges],
+            "rules": RUN.get("rules_files", [])}
+    try:
+        ds.write_json(ds.default_root() / READ_PLAN / f"{sid}.json", plan)
+    except OSError as exc:
+        print(f"WARNING: read plan file not written ({type(exc).__name__})")
+
+
 def cut_stderr(text: str) -> list[str]:
     lines = text[:STDERR_CHARS].splitlines()[:STDERR_LINES]
     if len(text) > STDERR_CHARS or len(text.splitlines()) > STDERR_LINES:
@@ -805,7 +987,8 @@ def run_checker(path: Path, in_git: bool) -> int:
     )
     RUN["checker"] = proc.returncode
     out = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
-    out = [ln for ln in out if not ln.lstrip().startswith(SIZE_WARNING)]  # a resume cannot shrink the file
+    # a resume cannot shrink the file, and the read plan carries the long lines
+    out = [ln for ln in out if not ln.lstrip().startswith((SIZE_WARNING, LONG_LINE_WARNING))]
     crashed_1 = proc.returncode == 1 and not any(ln.startswith("[FAIL]") for ln in out)
     if proc.returncode not in (0, 1) or crashed_1:
         why = " without a [FAIL] line" if crashed_1 else ""
@@ -822,6 +1005,7 @@ def run_checker(path: Path, in_git: bool) -> int:
 
 
 def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
+    drop_plan()  # read_plan_lines stores the new one; a resume that stores none keeps no older one
     after_all = AFTER_ALL in args
     token, selector, ignored = parse_args([arg for arg in args if arg != AFTER_ALL])
     explicit = bool(selector) and Path(selector).expanduser().is_file()
@@ -862,6 +1046,7 @@ def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
         print(f"WARNING: handoff project differs: {mismatch}")
     for ln in gate + work + before:
         print(ln)
+    read_plan_lines(path)
     age_days = (time.time() - path.stat().st_mtime) / 86400
     warn = "  WARNING: handoff is older than 7 days" if age_days > OLD_DAYS else ""
     print(f"handoff age: {age_days:.1f} days{warn}")

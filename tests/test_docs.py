@@ -471,6 +471,29 @@ class HandoffDocTests(Base):
         self.matches(r"(?is)Resume: ready.{0,2000}## Before Handoff.{0,600}## Reviews", step6)
 
 
+# The enumerated differences of "What Steps 0–3 do" from the older releases: leanfix replaced "Read the whole handoff
+# file, at most 3 Reads" with the read plan (one Read per `read plan:` range, plus at most 2 rules files).
+READ_PLAN_EDITS = (
+    ("| Step 2, Read: the handoff file (1) | The path from `handoff:` | Everything else in the briefing |",
+     "| Step 2, Read: each `read plan:` range, once (the plan's range count) | `file=`, `offset=` and `limit=` of each "
+     "`read plan:` line | Everything else in the briefing |"),
+    ("Read is called at most 3 times: the handoff file plus at most 2 rules files. When `ListAgents` is",
+     "Read is called at most once per `read plan:` range plus at most 2 rules files: the range count the\n"
+     "plan prints, plus 2. When `ListAgents` is"),
+    ("`TOOLS USED (Steps 0–3): bash N · read N · listagents N · agent N`.",
+     "`TOOLS USED (Steps 0–3): bash N · read N of plan M · listagents N · agent N`,\n"
+     "where `read N` counts every Read call and `plan M` is the range count of the `read plan:` total line."),
+)
+
+
+def read_plan_edits(text):
+    """`text` with each READ_PLAN_EDITS pair replaced once (each must be there exactly once)."""
+    for old, new in READ_PLAN_EDITS:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
 class ResumeDocTests(Base):
     @classmethod
     def setUpClass(cls):
@@ -520,8 +543,10 @@ class ResumeDocTests(Base):
     def test_L5_example_slug_is_generic(self):
         self.lacks("rebuild" + "coord")
 
-    def test_M9_reads_at_most_three(self):
-        self.matches(r"(?i)(at most 3|up to 3|max(imum)? 3)")
+    def test_M9_reads_at_most_the_plan_ranges_plus_two(self):  # leanfix: the read plan replaced "at most 3"
+        self.matches(r"(?s)Read is called at most once per `read plan:` range plus at most 2 rules files")
+        self.has("read N of plan M")
+        self.lacks("Read is called at most 3 times")
 
     def test_L11_listagents_may_be_unavailable(self):
         self.matches(r"(?is)listagents.{0,40}(not available|unavailable)")
@@ -681,7 +706,7 @@ class ResumeDocTests(Base):
             return text.split("#### What Steps 0–3 do", 1)[1].split("### Step 1", 1)[0]
 
         base = read(BASE / "0970c23" / "commands" / "resume-handoff.md")
-        self.assertEqual(steps_0_3(base).encode("utf-8"), steps_0_3(self.text).encode("utf-8"))
+        self.assertEqual(read_plan_edits(steps_0_3(base)).encode("utf-8"), steps_0_3(self.text).encode("utf-8"))
         block = self._briefing_block()
         self.assertLess(block.index("AFTER HANDOFF:"), block.index("BEFORE HANDOFF:"))
         self.assertLess(block.index("BEFORE HANDOFF:"), block.index("GOAL (carried):"))
@@ -700,7 +725,7 @@ class ResumeDocTests(Base):
             return text.split("#### What Steps 0–3 do", 1)[1].split("### Step 1", 1)[0]
 
         base = read(BASE / "1c6bbeb" / "commands" / "resume-handoff.md")
-        self.assertEqual(steps_0_3(base).encode("utf-8"),
+        self.assertEqual(read_plan_edits(steps_0_3(base)).encode("utf-8"),
                          steps_0_3(self.text).encode("utf-8"))
         block = self._briefing_block()
         self.assertLess(block.index("AFTER HANDOFF:"), block.index("GOAL (carried):"))
@@ -1443,7 +1468,8 @@ LEGACY_INPUT_LINES = {
                                  "DEP_RE = re.compile(", 'startswith(("- none", '),
     "scripts/handoff_state.py": ("CONTINUE_WORD = ",),
     "scripts/lane_ledger.py": ("KO_STATE_WORDS = ", "KO_BLOCKER_WORDS = "),
-    "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = ("),
+    "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = (",
+                               "KO_REPORT_PHRASES = (", "KO_REPORT_FOLLOWERS = ", "KO_INNER_PARTICLES = "),
     "scripts/dispatch_check.py": ("KO_LABELS = ", "KO_WORDS = "),
 }
 

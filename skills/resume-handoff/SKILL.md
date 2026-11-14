@@ -49,6 +49,24 @@ line (the commits and changed files since the `**HEAD:**` the file recorded), an
 `Live subagents` (Step 3), after `since handoff:` and before `handoff check:`, at most five lines
 (then `live subagent: … and N more`). Every `WARNING:` it prints is a briefing warning.
 
+Before the age line it prints the file's read plan (Step 2): one line per range, then the total,
+then one `WARNING: long line <n> (…)` per line planned on its own (at most 3 lines, then `… and N more`):
+
+```
+read plan: <k>/<n> file=<path> offset=<o> limit=<l> (~<T> tokens, <section heading | head | long line>)
+read plan: <n> ranges, ~<T> tokens
+```
+
+A range holds at most about 20,000 tokens (a Hangul, CJK or kana character counts as one token, four
+other characters as one) and ends at a `## ` heading when the next section does not fit. A line over
+2,000 characters that the checker warns about is a range of its own (the head, quote lines and the
+lines of `## Before Handoff`, `## Work After Handoff` and `## After Handoff` are not warned and stay in
+their ranges). A line over 25,000 tokens is cut into pieces in
+`~/.claude/handoffs/.state/<file name>.long.txt`, and its ranges name that file; the handoff itself is
+never changed. The checker's `WARNING: handoff line …` lines are not repeated under `handoff check:`.
+When `CLAUDE_CODE_SESSION_ID` is a UUID the script also stores the plan for the lean hooks; nothing is
+printed about it.
+
 When the lean skill's state file `~/.claude/state/lean-mode.json` exists, the script also prints one
 `lean-mode:` line right after the state block (`lean-mode: on (since <UTC time>)`, `lean-mode: off`, or
 `lean-mode: unknown` when the file cannot be read). The mode is project-scoped: the line says `on` only
@@ -133,7 +151,7 @@ others:
 |---|---|---|
 | Step 0, Bash: `handoff_state.py <cwd> --resume [<argument>]`, once | cwd, optional argument | State block, `project key:`, `user rules file:` and `rules file:` paths, `status file:` path, `continue:` line, resolved handoff path, warnings, checker result, `live subagent:` lines |
 | Step 0, Read: the rules files named above (0 to 2) | The paths from `user rules file:` and `rules file:` | User-layer and project-layer rule text |
-| Step 2, Read: the handoff file (1) | The path from `handoff:` | Everything else in the briefing |
+| Step 2, Read: each `read plan:` range, once (the plan's range count) | `file=`, `offset=` and `limit=` of each `read plan:` line | Everything else in the briefing |
 | Step 3, ListAgents, once | none | `running` status of this session's subagents |
 | Step 3, one read-only agent returning at most 40 lines | The `result` and `done-when` paths of each live runner item, the `status file:` path, the `state-files` paths if the project layer sets them, plus `runner-completion` if the project layer sets it, plus the history file path from `Closed (pointers)` only when an open item's `how` names a history key | `returned` / `running` / `lost` per runner item, with the line that decides it; a summary of each `state-files` file; the file names from `status file:` |
 
@@ -141,10 +159,12 @@ The history file is not read by default. It goes into the read-only agent's inpu
 open item's `how` names a key that lives in the history file; the path comes from the handoff's
 `Closed (pointers)` section.
 
-Read is called at most 3 times: the handoff file plus at most 2 rules files. When `ListAgents` is
+Read is called at most once per `read plan:` range plus at most 2 rules files: the range count the
+plan prints, plus 2. When `ListAgents` is
 not available in this environment, record 0 calls and go on; the transcript then decides alone.
 
-The briefing reports the calls actually made as `TOOLS USED (Steps 0–3): bash N · read N · listagents N · agent N`.
+The briefing reports the calls actually made as `TOOLS USED (Steps 0–3): bash N · read N of plan M · listagents N · agent N`,
+where `read N` counts every Read call and `plan M` is the range count of the `read plan:` total line.
 If the resume needed something this table does not yield, add it to `handoff_state.py`, to
 `check_handoff.py` (so `/handoff` writes it next time), or to the read-only agent's brief, then
 update this table. The table grows by what the resume needs, never by what went wrong once.
@@ -192,9 +212,20 @@ overall belongs to another project, the script also prints
 When only skipped files exist, the script prints the same `newer handoff skipped` WARNING lines
 with it; report them too.
 
-### Step 2: Read the whole file
+### Step 2: Read the file by its read plan
 
-Read the complete file before summarizing anything.
+Read every range the `read plan:` lines name, in order, each once: one `Read` with that line's
+`file=`, `offset=` and `limit=`. Do not merge ranges, read a range again, or read the whole file in
+one call. Read all of them before summarizing anything. A range whose file is the long-line file
+(`.long.txt`) holds the pieces of one long line of the handoff in order; joined without the newlines
+between them, they are that line. When the script printed `WARNING: read plan not made …` or
+`WARNING: long-line file not written …` instead of a plan (no `read plan:` line at all), read the file
+in ranges of at most 400 lines.
+In a lean report turn (a full table or report request), the hook refuses Reads outside the stored
+plan. A session with no usable stored plan (`CLAUDE_CODE_SESSION_ID` not a UUID, or a plan the file
+has changed since) can still read files under `~/.claude/handoffs/`, but its rules files are refused
+in that turn: read them in the next turn, or have a subagent report them. A handoff outside
+`~/.claude/handoffs/` (a path argument) is never planned for the hook, so it is refused in that turn.
 
 ### Step 3: Check the live work it lists
 
@@ -255,7 +286,7 @@ LIVE WORK:
 
 STATE:
 [branch · uncommitted (the recorded file names against the `status file:` names) · unpushed · lockfile changed (install first if yes) · since handoff (the `since handoff:` line)]
-TOOLS USED (Steps 0–3): bash N · read N · listagents N · agent N
+TOOLS USED (Steps 0–3): bash N · read N of plan M · listagents N · agent N
 
 OPEN WORK:
 [in-progress and not-started files or tasks]

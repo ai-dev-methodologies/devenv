@@ -899,6 +899,18 @@ class ClosedPointersTest(CheckerCase):
 
 
 # --- 14.5: length budget -----------------------------------------------------------------------
+def pad_lines(count):
+    """`count` bytes of `x x x` lines, each ending in a newline and at most 1000 characters long: padding that reaches a
+    size without one line over the long-line WARNING's 2000 characters (leanfix), which a single padding line now draws.
+    The spaces keep the lines from reading as a private key body."""
+    out = []
+    while count > 0:
+        take = min(count, 1001)
+        out.append(("x " * take)[:take - 1] + "\n")
+        count -= take
+    return "".join(out)
+
+
 class SizeWarningTest(CheckerCase):
     LIMIT = 24 * 1024
     WARNING = re.compile(r"^WARNING: handoff file is (\d+) KiB \(over 24 KiB\)$", re.M)
@@ -908,7 +920,7 @@ class SizeWarningTest(CheckerCase):
         text = (base or self.base).rstrip("\n") + "\n"
         pad = size - len(text.encode("utf-8"))
         self.assertGreater(pad, 0)
-        return text + "x" * (pad - 1) + "\n"
+        return text + pad_lines(pad)
 
     def test_C5_over_24_kib_warns_once_and_keeps_exit_0(self):
         text = self.sized(self.LIMIT + 1)
@@ -2354,7 +2366,7 @@ class SizeLimitTest(CheckerCase):
         text = self.base.rstrip("\n") + "\n"
         pad = size - len(text.encode("utf-8"))
         self.assertGreater(pad, 0)
-        return text + "x" * (pad - 1) + "\n"
+        return text + pad_lines(pad)
 
     def test_BH22_size_limit(self):
         self.assertEqual(load_checker().SIZE_LIMIT_KIB, 24)
@@ -3034,7 +3046,7 @@ class OutputOrderTests(GateCase):
         self.assertEqual(self.record()["fail_codes"],
                          {"secret:github-token": 1, "after-handoff": 1, "before-handoff": 1, "reviews": 3})
         (self.home / ".claude" / "projects" / "-tmp-demo" / f"{self.sid}.jsonl").unlink()
-        big = self.text.rstrip("\n") + "\n" + "x" * (25 * 1024) + "\n"
+        big = self.text.rstrip("\n") + "\n" + pad_lines(25 * 1024 + 1)
         proc = self.gate(big)
         self.assertPasses(proc)
         out = proc.stdout.splitlines()

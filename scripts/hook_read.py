@@ -5,10 +5,21 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
 (devenv_state.lean_status, strict, for the input's `cwd` and `session_id`); every other call passes with no output.
 
 - Read (main thread only: a subagent call, with `agent_id` in the input, passes): a text file over
-  `read_bytes` or `read_lines` (rules_layer.limits) is denied when `allow_large` is true, `limit` is missing,
-  or `limit` is over `read_lines`. Files under the handoffs folder and binary files (a NUL byte in the first
-  8 KiB) pass. The reason names the size, the offset/limit way to read a part and delegation; it never says
-  how to turn enforcement off.
+  `read_bytes` or `read_lines` (rules_layer.limits) passes only when `allow_large` is not true, `limit` (2000 when
+  missing, the harness default) is at most `read_lines`, and the lines `offset` (from 1) and `limit` select are at
+  most `read_bytes` bytes, counted in the same single scan that counts the file's lines. Files under the handoffs
+  folder and binary files (a NUL byte in the first 8 KiB) pass. The reason names the size, the offset/limit way to
+  read a part and delegation; it never says how to turn enforcement off.
+- Report turn (main thread Read only, before the judgement above): while hook_prompt.py's marker
+  `<state>/report-turn/<session_id>.json` is less than REPORT_TURN_SECONDS old, a Read passes on only when the
+  session's read plan `<state>/read-plan/<session_id>.json` (handoff_state.py --resume) names it: a range of a
+  planned file under the handoffs folder (a handoff or its long-line file) that holds the whole offset/limit span,
+  or a planned rules file.
+  Anything else is denied with REPORT_TURN_REASON (counter `report_turn` 1). When the plan is missing, unreadable,
+  or a planned file's size or mtime differs from the plan, a Read under the handoffs folder takes the ordinary
+  judgement instead and anything else is still denied. A marker that cannot be read (a FIFO, a folder, broken
+  JSON) counts as no marker. `<state>` is the --root folder, else devenv_state.default_root(): the folder the
+  writers use. A Bash read is outside this judgement.
 - Lean-off guard (main thread and subagents): a Write or Edit of the lean state file is denied, and so is a
   Bash command whose normalized text names the state tool (the stem `devenv_stat`, so `devenv_stat?.py`,
   `DEVENV_STATE.PY` and `python -m devenv_state` count) and has both `lean` and `off` as words anywhere.
@@ -148,6 +159,7 @@ import argparse
 import fnmatch
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -155,6 +167,7 @@ import signal
 import stat
 import sys
 import threading
+import time
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -241,28 +254,50 @@ def project_layer(cwd):
     return found
 
 
-def measure(path):
-    """(bytes, lines, binary) of a regular file, or None when it cannot be read.
-    Deliberate shortcut: counts every line of a large file (about 0.1 s per 100 MiB); cap the scan if
-    hooks ever time out on huge files."""
+def nth_newline(chunk, n):
+    """Index of the n-th (from 1) newline in `chunk`."""
+    at = -1
+    for _ in range(n):
+        at = chunk.index(b"\n", at + 1)
+    return at
+
+
+def measure(path, offset=None, limit=None):
+    """(bytes, lines, binary, range bytes, range lines) of a regular file, or None when it cannot be read. The range
+    is the `limit` lines from line `offset` (1-based; the whole file when both are None), cut at the end of the file.
+    One scan counts both. Deliberate shortcut: counts every line of a large file (about 0.1 s per 100 MiB); cap the
+    scan if hooks ever time out on huge files."""
+    first = max(1, int(offset)) if offset is not None else 1
+    last_line = first + int(limit) - 1 if limit is not None else None
     try:
         if not os.path.isfile(path):
             return None
         size = os.path.getsize(path)
-        lines, last = 0, b""
+        lines, pos, last = 0, 0, b""
+        start = 0 if first == 1 else None
+        end = None
         with open(path, "rb") as fh:
             head = fh.read(SNIFF_BYTES)
             if b"\x00" in head:
-                return size, 0, True
+                return size, 0, True, 0, 0
             chunk = head
             while chunk:
-                lines += chunk.count(b"\n")
+                count = chunk.count(b"\n")
+                if start is None and lines + count >= first - 1:
+                    start = pos + nth_newline(chunk, first - 1 - lines) + 1
+                if end is None and last_line is not None and lines + count >= last_line:
+                    end = pos + nth_newline(chunk, last_line - lines) + 1
+                lines += count
+                pos += len(chunk)
                 last = chunk[-1:]
                 chunk = fh.read(CHUNK)
         if size and last != b"\n":
             lines += 1
-        return size, lines, False
-    except OSError:
+        start = size if start is None else start
+        end = size if end is None else end
+        stop = lines if last_line is None else min(last_line, lines)
+        return size, lines, False, max(0, end - start), max(0, stop - first + 1)
+    except (OSError, ValueError):
         return None
 
 
@@ -271,29 +306,138 @@ def deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-def read_decision(tool_input, cwd, root):
+REPORT_TURN, READ_PLAN = "report-turn", "read-plan"  # folders under the state folder (hook_prompt, handoff_state)
+REPORT_TURN_SECONDS = 3600  # a marker older than this is ignored, so a turn the hook never saw end does not block
+SESSION_NAME = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+DEFAULT_READ_LINES = 2000  # the Read tool's own line count when `limit` is missing
+REPORT_TURN_REASON = ("[devenv] Read denied: the user asked for a full table or report this turn, so the main thread "
+                      "reads only the /resume-handoff read plan (its ranges and rules files) and nothing else until "
+                      "the user's next message, or for at most 60 minutes when no message comes (a return notice "
+                      "does not end the turn). To build the table, delegate the table to a subagent that can write "
+                      "files, print the table it returns as it is, and ask the same agent again for an item that is "
+                      "missing. Refused: {}")
+
+
+def number(value):
+    """`value` when it is a finite int or float (not a bool), else None: JSON's 1e999 reads as infinity."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def state_root(root):
+    """The state folder the report-turn marker and the read plan live in (devenv_state.default_root(), or --root)."""
+    return Path(root) if root is not None else load_sibling("devenv_state").default_root()
+
+
+def state_json(path):
+    """Parsed JSON of a regular file, or None when it is missing, not a regular file, or not JSON."""
+    try:
+        return json.loads(load_sibling("devenv_state").regular_text(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def report_turn(root, session) -> bool:
+    """True while the session's report-turn marker is less than REPORT_TURN_SECONDS old."""
+    if not isinstance(session, str) or not SESSION_NAME.fullmatch(session):
+        return False
+    data = state_json(state_root(root) / REPORT_TURN / f"{session}.json")
+    at = data.get("at") if isinstance(data, dict) else None
+    if not isinstance(at, (int, float)) or isinstance(at, bool):
+        return False
+    return 0 <= time.time() - at < REPORT_TURN_SECONDS
+
+
+def usable_plan(root, session):
+    """The session's read plan when every planned file still has the size and mtime the plan recorded, else None."""
+    data = state_json(state_root(root) / READ_PLAN / f"{session}.json")
+    if not isinstance(data, dict) or not isinstance(data.get("files"), dict) or not isinstance(data.get("ranges"), list):
+        return None
+    for name, seen in data["files"].items():
+        try:
+            st = os.stat(name)
+        except (OSError, ValueError, TypeError):
+            return None
+        if not isinstance(seen, dict) or seen.get("size") != st.st_size or seen.get("mtime_ns") != st.st_mtime_ns:
+            return None
+    return data
+
+
+def plan_allows(plan, path, tool_input, root) -> bool:
+    """True when the Read is a planned rules file, or a span of a planned file under the handoffs folder (a handoff or
+    its long-line file) inside one of its ranges. A planned file elsewhere opens nothing: `--resume <path>` takes any
+    path, so a plan alone must not open the gate for it."""
+    rules = plan.get("rules") if isinstance(plan.get("rules"), list) else []
+    if any(isinstance(r, str) and same_path(path, r) for r in rules):
+        return True
+    offset, limit = tool_input.get("offset"), tool_input.get("limit")
+    first = int(number(offset)) if (number(offset) or 0) >= 1 else 1
+    count = int(number(limit)) if (number(limit) or 0) >= 1 else DEFAULT_READ_LINES
+    if not inside(path, handoffs_dir(root)):
+        return False
+    last = None
+    for rng in plan["ranges"]:
+        if not isinstance(rng, dict) or not isinstance(rng.get("file"), str) or not same_path(path, rng["file"]):
+            continue
+        start, size = rng.get("offset"), rng.get("limit")
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (start, size)):
+            continue
+        if last is None:  # the Read stops at the end of the file, so a missing limit fits the last range
+            found = measure(path)
+            last = min(first + count - 1, max(found[1] if found else first + count - 1, first))
+        if start <= first and last <= start + size - 1:
+            return True
+    return False
+
+
+def report_turn_decision(tool_input, path, root, session):
+    """(deny output, counters) when a report turn refuses this Read, (None, None) when it goes on to the ordinary
+    judgement."""
+    if not report_turn(root, session):
+        return None, None
+    plan = usable_plan(root, session)
+    if plan is not None and plan_allows(plan, path, tool_input, root):
+        return None, None
+    if plan is None and inside(path, handoffs_dir(root)):
+        return None, None  # no usable plan: a handoff stays readable (the user's decision 1)
+    return deny(REPORT_TURN_REASON.format(path)), {"report_turn": 1, "guard": 0, "unknown": 0}
+
+
+def read_decision(tool_input, cwd, root, session=None):
     """(deny output, counters) for a Read, or (None, None) when it passes."""
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not path:
         raise ValueError("Read input has no file_path string")
+    out, counters = report_turn_decision(tool_input, path, root, session)
+    if out is not None:
+        return out, counters
     if inside(path, handoffs_dir(root)):
         return None, None
-    size = measure(path)
+    limit = tool_input.get("limit")
+    has_limit = number(limit) is not None
+    offset = tool_input.get("offset")
+    has_offset = number(offset) is not None
+    bad_offset = offset is not None and not has_offset  # infinity or NaN: the range cannot be measured
+    count = int(limit) if has_limit and limit >= 1 else DEFAULT_READ_LINES
+    size = measure(path, int(offset) if has_offset else 1, count)
     if size is None or size[2]:
         return None, None
-    nbytes, nlines, _ = size
+    nbytes, nlines, _, picked_bytes, picked_lines = size
     limits, _ = load_sibling("rules_layer").limits([user_layer(root), project_layer(cwd)])
     max_bytes, max_lines = limits["read_bytes"], limits["read_lines"]
     if nbytes <= max_bytes and nlines <= max_lines:
         return None, None
-    limit = tool_input.get("limit")
-    has_limit = isinstance(limit, (int, float)) and not isinstance(limit, bool)
-    if tool_input.get("allow_large") is not True and has_limit and limit <= max_lines:
+    if tool_input.get("allow_large") is not True and has_limit and limit <= max_lines and picked_bytes <= max_bytes \
+            and not bad_offset:
         return None, None
     reason = (f"[devenv] Read denied: {path} is {nlines} lines / {nbytes} bytes, over the lean limit of "
               f"{max_lines} lines / {max_bytes} bytes for one read. Read it in parts with offset and limit "
               f"(limit at most {max_lines}), e.g. offset=1 limit={min(200, max_lines)}, then the next range; "
               f"or delegate reading and summarizing it to a subagent and keep only the summary here.")
+    if has_limit and limit <= max_lines and tool_input.get("allow_large") is not True:
+        reason += (f" The selected lines are {picked_bytes} bytes ({picked_lines} lines), over the byte limit of "
+                   f"{max_bytes} bytes: choose a smaller limit.")
     return deny(reason), {"lines": nlines, "bytes": nbytes, "guard": 0, "unknown": 0}
 
 
@@ -930,7 +1074,7 @@ HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by t
                      "(~/.claude/state/evidence-seal) and the return gate's once-only markers (the plugin data "
                      "folder's handback/).")
 ENGINE_NAME = "devenv_engine.py"
-HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "evidence-seal")  # under <claude>/state
+HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "evidence-seal", "report-turn", "read-plan")  # <claude>/state
 HANDBACK = "handback"  # under <claude>/plugins/data/<plugin data folder>
 
 
@@ -2154,7 +2298,7 @@ def decide(data, root):
     if status.get("on") is not True:
         return None, None, False
     if tool == "Read":
-        out, counters = read_decision(tool_input, cwd, root)
+        out, counters = read_decision(tool_input, cwd, root, session)
         return out, counters, True
     return deny(BASH_GUARD_REASON if tool == "Bash" else GUARD_REASON), {"guard": 1, "unknown": 0}, True
 

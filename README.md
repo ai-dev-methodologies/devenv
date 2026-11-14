@@ -227,7 +227,7 @@ The continue decision of `/devenv:resume-handoff` still comes only from the argu
    - It prints `continue: yes` only when the argument has `--c`, `--continue`, or the Korean word noted above.
    - If a file that is as new as or newer than the chosen one is dropped, it prints `WARNING: newer handoff skipped (<reason>): <file name>` and `continue: no (newer handoff skipped)`. Work does not continue even with `--c`. The reason is `no usable Exact Next Step`, `empty file`, `project unknown`, or `not valid UTF-8`. A file confirmed to belong to another project is not listed, and a path argument is not affected.
    - For each subagent it prints `live subagent: … -> returned / running? / lost / unknown`, at most 5 lines.
-2. Read the rules files (0 to 2), then read the whole handoff file.
+2. Read the rules files (0 to 2), then read the handoff file by its read plan: each `read plan: <k>/<n> file=… offset=… limit=…` range once, in order. A range holds at most about 20,000 tokens and ends at a `## ` heading when it can. A line over 2,000 characters is a range of its own, and a line over 25,000 tokens is read from its pieces in `~/.claude/handoffs/.state/<file name>.long.txt`.
 3. Check the state of running work, read-only.
    - Subagents: decided from `ListAgents` and the `live subagent:` lines.
    - Runners: one read-only agent decides from `done-when`.
@@ -290,6 +290,7 @@ Two more optional sections keep what the session knew right before `/handoff`.
 - Legacy Korean markers from before 2026.11.10-5 are still accepted; CHANGELOG lists them.
 - Resume: `handoff_state.py --resume` prints `before handoff: N user message(s)` with the messages (at most 6). It is display only, so `continue:` does not change. The briefing has a `BEFORE HANDOFF:` block and a `REVIEWS:` block.
 - Size: the checker warns above 24 KiB (`WARNING: handoff file is <N> KiB (over 24 KiB)`).
+- Long lines: the checker warns about a line over 2,000 characters (`WARNING: handoff line <n> is <N> characters (over 2000)`, at most 5) and the exit code does not change. `/devenv:handoff` wraps such a line at a single space into lines indented by two more spaces, and never cuts content. The head, quote lines, `## Before Handoff`, `## Work After Handoff` and `## After Handoff` are never wrapped. The readers join a wrapped value back with one space, so it reads the same.
 
 ### Exit Codes
 These are the exit codes of `handoff_state.py`.
@@ -408,17 +409,17 @@ The hooks act only in a project or session where lean mode is on; the context st
 
 | Hook | Event | While lean mode is on |
 |---|---|---|
-| `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit. Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop"). Always, lean mode on or off and in subagents too: refuses a change to a session transcript, to the review exemption file, to the review round ledger and its kept copies or to the lane ledger folder, and a lane ledger change or a review record from a subagent (see "Evidence Guard") |
+| `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit, counted in lines and in the bytes of the selected lines. In a report turn, refuses the main thread's Reads outside the `/devenv:resume-handoff` read plan (see "Full-Answer Keywords"). Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop"). Always, lean mode on or off and in subagents too: refuses a change to a session transcript, to the review exemption file, to the review round ledger and its kept copies or to the lane ledger folder, and a lane ledger change or a review record from a subagent (see "Evidence Guard") |
 | `hook_bash.py` | PostToolUse (Bash) | Replaces output over 16 KiB or 200 lines with its first 40 lines and the path of a file holding the full output |
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Sends a subagent reply over 30 lines back once to be shortened |
 | `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB |
-| `hook_prompt.py` | UserPromptSubmit | Adds a note that lifts the line cap for the turn when the user's message holds a full-answer keyword or is a question (see "Full-Answer Keywords") |
+| `hook_prompt.py` | UserPromptSubmit | Adds a note for the turn when the user's message holds a full-answer keyword or a report phrase or is a question, and marks a report turn on a report phrase (see "Full-Answer Keywords") |
 | `hook_context.py` | Stop | Not tied to lean mode: the context stop (see "Context Stop Hook") and the lane check (see "Lane Check at the End of a Turn") |
 | `hook_subagent_start.py` | SubagentStart | Not tied to lean mode: hands `## worker-rules` to tier subagents (see "Subagents and Instructions"), and leaves one lane marker per started subagent |
 | `hook_agent.py` | PreToolUse (Agent, Task) | Not tied to lean mode: where the delegation group is installed, refuses a subagent call without `model` or `effort` or with values other than its definition pins, a name or fork that breaks its rule, a review call with an unrecorded verdict or past the round cap without its exemption (it runs `exempt-check` then), an order whose `## dispatch-check` command fails, and a call it cannot judge (see "Agent Gate") |
 
 - The Read and Bash hooks act on the main thread only. A subagent can still read what its task needs.
-- Binary files and files under `~/.claude/handoffs/` are not refused.
+- Binary files and files under `~/.claude/handoffs/` are not refused. A line range of another large file passes only when it is at most 400 lines and its selected lines are at most 32 KiB.
 - The limits come from the `## lean-limits` section of the rule layers (see "Rule Layers").
 - A lean state file that cannot be read is `unknown`, not off. The call goes ahead with a visible warning.
 - On bad input or an internal error a hook exits 1, which Claude Code shows as a non-blocking hook error.
@@ -644,8 +645,9 @@ While lean mode is on, `hook_prompt.py` reads each message the user sends. It ad
 
 | What it finds | Note for the turn |
 |---|---|
-| A full-answer keyword | No line cap: answer in full, with the full table of remaining work |
-| A question | The answer has no line cap. A question about progress gets the full table of remaining work |
+| A report phrase | The full table of remaining work, built by a subagent and printed as it returns. The turn becomes a report turn |
+| A full-answer keyword | The full table of remaining work, built by a subagent and printed as it returns |
+| A question | A short, complete answer, conclusion first. When it needs the full table, print the table a subagent built |
 
 - Default keywords: `full report`, `full answer`, `status table`, and four Korean ones (full report, full answer, in detail, progress table), listed in README.ko.md.
 - Case is ignored. English keywords need word edges. A Korean keyword matches with or without its spaces.
@@ -655,6 +657,8 @@ While lean mode is on, `hook_prompt.py` reads each message the user sends. It ad
 - A Korean word directly followed by a "go ahead" verb ending (as in "go ahead with it") does not count as a question.
 - Text the user pasted (between `<pasted_content>` lines) is not read.
 - The word lists live in `scripts/hook_prompt.py` only.
+- Report phrases: `full table`, `full plan report`, `full plan table`, `full report`, and six Korean ones (full table with and without the space, full plan report, full plan table with and without the space, full report), listed in README.ko.md. In a Korean three-word phrase one object or possessive particle may follow the middle word. They are separate from the keywords, so `## lean-full-keywords` does not change them. English phrases need word edges. A Korean phrase followed directly by a Korean letter counts only when that letter is a particle or a verb start of the listed set, so a longer word that starts with the phrase does not count.
+- Report turn: a report phrase writes the session's marker `~/.claude/state/report-turn/<session>.json`. Until the user's next message, or for at most 60 minutes, `hook_read.py` refuses the main thread's Reads except the ranges and rules files of the session's read plan (`~/.claude/state/read-plan/<session>.json`, written by `handoff_state.py --resume` when `CLAUDE_CODE_SESSION_ID` is a UUID). The refusal says to delegate the table to a subagent. A return notice or an agent's message that reopens the turn keeps the marker. Without a usable plan, a Read under `~/.claude/handoffs/` is judged as usual. Subagents' Reads are not affected.
 
 ## Lane Ledger
 The lane ledger keeps the main session's remaining-work table honest. Each waiting row carries the reason it is not dispatched yet, with evidence the engine checks. The Stop hook blocks the end of a turn while that evidence does not hold.
@@ -1337,6 +1341,9 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - Measured in headless runs of 2.1.321: both hooks fire; `context N%` is shown as `Stop says: context N%`; a block is taken, the model gets the reason as `Stop hook feedback:` and runs one more turn, and the next Stop has `stop_hook_active`; a subagent's end calls `SubagentStop` only; the lean notes reach the model. Not yet checked: when an interactive session writes the transcript, whether the paste markers reach the interactive `UserPromptSubmit` input, the Stop of in-process teammates, and how Claude Code merges two Stop hooks that block at once.
 - Another plugin's Stop hook that blocks for context usage can be installed next to devenv's; then both can block. In a turn where the other hook blocked first, the next Stop arrives with `stop_hook_active` and the devenv guard passes it.
 - The `context N%` notice is shown to the user. Whether the model sees it was not measured.
+- In a report turn a file read through Bash is not refused: the report turn judges Read calls only.
+- A report phrase anywhere in a message starts a report turn, even in a message that mainly hands over work (for example "carry on and give the full report at the end"). Return notices do not end it, so until the user's next message, or for up to 60 minutes, the main thread can Read only the read plan. The refusal says so.
+- Measured once with `claude -p` (Claude Code 2.1.321): a subagent's SendMessage to the main thread fires PreToolUse inside the subagent and reaches the main thread as a UserPromptSubmit prompt (`<agent-message …>`), and a background task's completion notice reaches it as a UserPromptSubmit prompt (`<task-notification>`). No hook limits their length. Whether a hook fires for an idle notification's `result` was not measured.
 - The full-answer keyword and question checks are word matches. An instruction that holds `status` or `remaining` counts as a question, and a question with neither a listed word nor a question mark is missed.
 - A Write, Edit or Bash call that changes the `## context-guard` section is refused, but a `cp` or `mv` that replaces `~/.claude/devenv.local.md` can still put `off: true` there. The doctor shows it.
 - A review round exemption row, a round ledger row or a transcript line can still be written by a path the evidence guard does not read (a path built at run time, a script file). `--verify-transcript` and settings deny rules narrow this; see "Evidence Guard".
