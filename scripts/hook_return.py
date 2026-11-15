@@ -26,15 +26,30 @@ agent type is its lane name, so the `customAgentType` of its meta file is tried 
 `(unverified)` in its `## Return` section must hold at least one of METHOD_MARKS or KO_METHOD_MARKS; a reply without any
 goes back once like a long one. Not checked: other types, a definition that cannot be read, and a review
 definition's verdict-file reply (a section with the VERDICT_RULE: any line 1, the `H n · M n · L n` line, the verdict
-line when the section has VERDICT_LINE_RULE, a path line of at most three words ending in .md, then at most two lines). Lines are not checked one by one. Length and mark go back together in one request that names each.
+line when the section has VERDICT_LINE_RULE, a path line of at most three words ending in .md, then at most two lines),
+and only when that path names an existing regular file with `-verdict` in its file name: taken as it is when absolute,
+else from the input `cwd` (a relative path without a usable `cwd` does not resolve), seen with os.stat (a link is
+followed, the file is never opened); any error there counts as no file, so the reply is checked like any other. A reply
+over a length limit goes back anyway: for it the exemption is not tried and no path is stat'ed, so a stat that hangs
+cannot let it through, and it is checked for marks like any other. Lines are not checked one by one. Length and mark go back together in one request that names each.
 
 Saved replies: while lean mode is on, both points write the reply text, as it came, to
 `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (n the first free number from 1; folders 0o700, the file 0o600
 and only ever a new file) before judging, within the limits or not. Nothing is saved, and the judgement goes on with one
 stderr line, for an id outside SAFE_ID, a reply over SAVE_MAX bytes, a `returns` or session place that is not a real
 folder, or a failed write. Each save removes at most PRUNE_MAX saved replies older than KEEP_SECONDS: regular files named
-`<agent_id>-<n>.md` directly in a real session folder (no link is followed or removed). A send-back for length names
-the saved path and asks for a `full text: <path>` line.
+`<agent_id>-<n>.md` or `<agent_id>-<n>-rewrite.md` directly in a real session folder (no link is followed or removed).
+A send-back for length names the saved path and asks for a `full text: <path>` line.
+Right before either point sends a reply back for length (a line or character hit; a send-back for marks alone writes
+none, so the marked full reply saves under the plain name) it writes an empty record `<agent_id>.sent-back` (0o600) in
+the session folder; one already there that is not a folder is left as it is, and a folder there or a failed write gives one stderr
+line (`send-back record not written`) while the send-back still goes out. The agent's next save at either point, with
+an id inside SAFE_ID, first removes that record (only when `returns` and the session place are real folders, seen with
+lstat; a link or FIFO there is removed, never followed or opened) and then saves as `<agent_id>-<n>-rewrite.md`, so
+review_rounds.py never copies the rewrite as a verdict. The record is taken even when the reply is over SAVE_MAX and
+not saved. A record place that is a folder, or any other failed removal, gives one stderr line (`send-back record not
+removed`) and the plain name. n is the first number from 1 for which neither `<agent_id>-<n>.md` nor
+`<agent_id>-<n>-rewrite.md` exists.
 
 Both points act only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict).
 An unreadable lean state does not block: the hook shows a `systemMessage` warning and records the pass.
@@ -45,6 +60,9 @@ environment variable changes it. A broken stdin JSON passes. Usage errors and en
 0 (that would hide a broken registration) and never 2 (that would block the subagent or the tool).
 Deliberate shortcut: markers are never pruned (one small file per subagent that was denied); prune by age
 if the handback folder ever grows past a few thousand files.
+Deliberate shortcut: send-back records are never pruned (one empty file per send-back whose agent never saved again,
+at most one per agent in a session folder); remove them by age if `returns/` ever holds thousands of `.sent-back`
+files.
 """
 from __future__ import annotations
 
@@ -64,7 +82,9 @@ SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 HANDBACK_TOOL = "SubagentHandback"
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 RETURNS = "returns"  # <state folder>/returns/<session_id>/<agent_id>-<n>.md; hook_read.py guards the folder
-SAVED_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}-[0-9]+\.md")
+SAVED_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}-[0-9]+(-rewrite)?\.md")  # review_rounds.SAVED_PARTS is the same shape
+REWRITE = "-rewrite"  # <agent_id>-<n>-rewrite.md: the reply saved right after this gate sent the agent back
+SENT_BACK = ".sent-back"  # <state folder>/returns/<session_id>/<agent_id>.sent-back: empty, until the agent's next save
 SAVE_MAX = 1024 * 1024  # a reply over this many bytes is not saved
 KEEP_SECONDS = 14 * 24 * 3600  # saved replies older than this are removed
 PRUNE_MAX = 50  # saved replies removed per save at most
@@ -209,11 +229,12 @@ def return_section(found):
     return parts[1].split("\n## ", 1)[0] if len(parts) == 2 else None
 
 
-def verdict_file_reply(text: str, section: str) -> bool:
+def verdict_file_reply(text: str, section: str, cwd=None) -> bool:
     """A review definition's verdict-file reply: its section has the `Verdict file:` rule (the review types), and
     among the non-blank lines line 2 is the count line, the verdict line follows when the rule returns one, then the
     path line (at most three words, the last ending in .md once quotes are stripped), then at most two lines (the
-    closing lines, in any language); line 1 is not read. Such a reply has no result line to mark."""
+    closing lines, in any language); line 1 is not read. The path line must also name an existing file
+    (verdict_file_exists). Such a reply has no result line to mark."""
     if VERDICT_RULE not in section:
         return False
     lines = [ln.strip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
@@ -223,14 +244,37 @@ def verdict_file_reply(text: str, section: str) -> bool:
     words = lines[1 + middle].split()
     if len(words) > 3 or not words[-1].strip("`'\"").endswith(".md"):
         return False
-    return len(lines) - (2 + middle) <= 2
+    if len(lines) - (2 + middle) > 2:
+        return False
+    return verdict_file_exists(words[-1].strip("`'\""), cwd)
 
 
-def needs_mark(text: str, found) -> bool:
+def verdict_file_exists(name: str, cwd) -> bool:
+    """True when `name` has `-verdict` in its file name and is a regular file (os.stat, a link followed): as it is
+    when absolute, else joined to the input `cwd` when that is a folder (a relative path without one never resolves;
+    the harness passes an absolute `cwd`, and a relative `cwd` string would resolve from the hook process's folder).
+    The file is never opened. Any error (a NUL in the path, a path too long, any other) is False, so the reply is
+    judged as an ordinary one and an exception can never let it through."""
+    try:
+        place = Path(name)
+        if "-verdict" not in place.name:
+            return False
+        if not place.is_absolute():
+            if not (isinstance(cwd, str) and cwd and Path(cwd).is_dir()):
+                return False
+            place = Path(cwd) / place
+        return stat.S_ISREG(os.stat(place).st_mode)
+    except Exception:  # a hook that raises cannot block: closing here keeps the gate shut
+        return False
+
+
+def needs_mark(text: str, found, cwd=None, verdict_files=True) -> bool:
     """True when the definition asks for marks (`(unverified)` in its `## Return` section) and the reply holds none
-    (see the docstring's mark check)."""
+    (see the docstring's mark check). `cwd` is the input cwd a relative verdict path resolves from; without
+    `verdict_files` (a reply over a length limit) the verdict-file exemption is not tried and no path is stat'ed."""
     section = return_section(found)
-    if section is None or "(unverified)" not in section or verdict_file_reply(text, section):
+    if (section is None or "(unverified)" not in section
+            or (verdict_files and verdict_file_reply(text, section, cwd))):
         return False
     return not any(mark in text for mark in METHOD_MARKS + KO_METHOD_MARKS)
 
@@ -313,18 +357,84 @@ def prune(base: Path, now: float) -> None:
                 return
 
 
+def returns_base(root) -> Path:
+    return (Path(root) if root is not None else devenv_state.default_root()) / RETURNS
+
+
+def free(place: Path) -> bool:
+    """True when nothing (not even a broken link) is at `place`; raises OSError for other errors."""
+    try:
+        os.lstat(place)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def sent_back_place(base: Path, session: str, agent: str) -> Path:
+    return base / session / f"{agent}{SENT_BACK}"
+
+
+def take_sent_back(base: Path, session: str, agent: str) -> bool:
+    """Removes this agent's send-back record and returns True when it was there (anything but a folder: a link or a
+    FIFO is removed without being followed or opened). Only when `base` and its session folder are real folders
+    (lstat), so nothing is removed through a link. A folder at the record's place stays (one stderr line)."""
+    try:
+        if not (stat.S_ISDIR(os.lstat(base).st_mode) and stat.S_ISDIR(os.lstat(base / session).st_mode)):
+            return False
+    except OSError:
+        return False
+    try:
+        os.unlink(sent_back_place(base, session, agent))
+    except FileNotFoundError:
+        return False
+    except OSError as exc:  # a folder (EISDIR or EPERM) or any other failure: the plain name
+        print(f"hook_return: send-back record not removed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return False
+    return True
+
+
+def mark_sent_back(payload, root) -> None:
+    """Writes the empty send-back record `<state folder>/returns/<session_id>/<agent_id>.sent-back` (0o600) right
+    before a send-back for length, so that agent's next save is named as a rewrite. Something already there that is not a
+    folder (an earlier record, a link, a FIFO) is left as it is and never opened; a folder there, or a failed
+    write, gives one stderr line. The send-back goes out either way; it never raises OSError."""
+    session, agent = payload.get("session_id"), payload.get("agent_id")
+    if not all(isinstance(v, str) and SAFE_ID.fullmatch(v) for v in (session, agent)):
+        return  # save_reply has printed its line
+    base = returns_base(root)
+    place = sent_back_place(base, session, agent)
+    try:
+        base.parent.mkdir(parents=True, exist_ok=True)
+        real_folder(base)
+        real_folder(base / session)
+        try:
+            found = os.lstat(place)
+        except FileNotFoundError:
+            try:
+                os.close(devenv_state.regular_fd(str(place), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600))
+            except FileExistsError:  # made between the lstat and the open: it is a record already
+                pass
+            return
+        if stat.S_ISDIR(found.st_mode):
+            print(f"hook_return: send-back record not written ({place} is a folder)", file=sys.stderr)
+    except OSError as exc:
+        print(f"hook_return: send-back record not written ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
 def save_reply(payload, text: str, root):
-    """Writes the reply to a new `<state folder>/returns/<session_id>/<agent_id>-<n>.md` and returns its path, or
-    prints one stderr line and returns None (see the docstring); it never raises OSError."""
+    """Writes the reply to a new `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (or `-<n>-rewrite.md` when
+    this call took a send-back record) and returns its path, or prints one stderr line and returns None (see the
+    docstring); it never raises OSError."""
     session, agent = payload.get("session_id"), payload.get("agent_id")
     if not all(isinstance(v, str) and SAFE_ID.fullmatch(v) for v in (session, agent)):
         print("hook_return: reply not saved (no usable session_id or agent_id)", file=sys.stderr)
         return None
+    base = returns_base(root)
+    ending = f"{REWRITE}.md" if take_sent_back(base, session, agent) else ".md"  # before the size check: see docstring
     data = text.encode("utf-8", "surrogatepass")
     if len(data) > SAVE_MAX:
         print(f"hook_return: reply not saved ({len(data)} bytes, over {SAVE_MAX})", file=sys.stderr)
         return None
-    base = (Path(root) if root is not None else devenv_state.default_root()) / RETURNS
     try:
         base.parent.mkdir(parents=True, exist_ok=True)
         real_folder(base)
@@ -332,13 +442,10 @@ def save_reply(payload, text: str, root):
         real_folder(base / session)
         n = 1
         while True:
-            target = base / session / f"{agent}-{n}.md"
-            try:
-                os.lstat(target)
+            target = base / session / f"{agent}-{n}{ending}"
+            if not (free(base / session / f"{agent}-{n}.md") and free(base / session / f"{agent}-{n}{REWRITE}.md")):
                 n += 1
                 continue
-            except FileNotFoundError:
-                pass
             try:
                 fd = devenv_state.regular_fd(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
             except FileExistsError:
@@ -383,7 +490,7 @@ def hits_for(text: str, payload) -> tuple:
     if chars > limits[1]:
         hits["chars"] = chars
     found = resolved(payload)
-    if needs_mark(text, found):
+    if needs_mark(text, found, payload.get("cwd"), verdict_files=not hits):  # a long reply goes back anyway
         hits["method"] = True
     return hits, limits, found
 
@@ -409,6 +516,8 @@ def decide_stop(payload, root):
         return None
     record("return_block", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
            no_method=int("method" in hits))
+    if "lines" in hits or "chars" in hits:
+        mark_sent_back(payload, root)
     return {"decision": "block",
             "reason": reason_text(hits, limits, "Then finish again.", can_write(payload, found), saved)}
 
@@ -486,6 +595,8 @@ def decide_handback(payload, root, data):
         return None
     record("handback_deny", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
            no_method=int("method" in hits))
+    if "lines" in hits or "chars" in hits:
+        mark_sent_back(payload, root)
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",

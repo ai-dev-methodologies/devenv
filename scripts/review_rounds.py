@@ -9,10 +9,18 @@ file, byte for byte, then records it as below, so the main session never writes 
 regular file under `<state folder>/returns/` once both paths are resolved (the state folder is `DIR/.claude/state` with
 `--home DIR`, else devenv_state.default_root()); TEXT must equal SAVED's second line (the second line of the return the
 main session received, so a summary or another round's saved return is not taken); SAVED must hold no line that starts
-with `full text:` (a short return after a send-back; the refusal names the line); the verdict file must not exist (the
-refusal says to record it without --from-file when an earlier call copied it and then failed). Otherwise nothing is
-copied or recorded (exit 2). SAVED stays where it is. The caller picks SAVED: the path a send-back
-or a `full text:` line names, else the `returns/<session_id>/<agent_id>-<n>.md` whose first lines are the return's.
+with `full text:` (a short return after a send-back; the refusal names the line). SAVED's name is the name of its own
+entry in its folder (the entry with the same st_dev and st_ino), not the letters the caller typed, so a volume that
+ignores case cannot turn `-rewrite.md` or `.md` into another name; it must not be `<agent_id>-<n>-rewrite.md`, the
+reply the gate saved right after it sent the agent back for length (the refusal says to pick the agent's earlier
+`<agent_id>-<n>.md` or to record without --from-file); when it is `<agent_id>-<n>.md`, no earlier saved return of the
+same agent in SAVED's own folder (a lower number, either name, a regular file by lstat and opened with O_NOFOLLOW, so
+a link, FIFO or folder is never opened; one over READ_MAX bytes, or one that cannot be read or decoded as UTF-8 with
+surrogatepass, is skipped) may have the same second line and more bytes (the refusal names that file); the verdict
+file must not exist (the refusal says to record it without --from-file when an earlier call copied it and then
+failed). Otherwise nothing is copied or recorded (exit 2). SAVED stays where it is. The caller picks SAVED: the path a
+send-back or a `full text:` line names, else the `returns/<session_id>/<agent_id>-<n>.md` whose first lines are the
+return's.
 
 The ledger is `<improve_root>/state/review-rounds.tsv`, with improve_root from `rules_layer.py paths` in strict mode
 and from the main worktree (as review_exempt.py finds its file), so a linked worktree reads and writes the same file.
@@ -63,8 +71,8 @@ Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
   0  record: written, or already recorded · status: printed
   2  usage: a missing or unknown argument, a folder that does not exist, a verdict that cannot be read as UTF-8 or
      has no `H <n> · M <n> · L <n>` second line, or a key that is not a key; with --from-file also a saved return
-     outside the returns folder or not a regular file, a --line2 that is missing or differs, or a verdict file that
-     is already there
+     outside the returns folder or not a regular file, a --line2 that is missing or differs, a rewrite name, an earlier
+     larger saved return with the same second line, or a verdict file that is already there
   3  configuration: the paths do not resolve (rules_layer.py paths --strict --main-worktree), or not in git
   5  ledger: unreadable, a line that does not parse, or a kept copy with other bytes
 Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
@@ -78,6 +86,7 @@ import hashlib
 import importlib.util
 import os
 import re
+import stat
 import sys
 import time
 from datetime import datetime, timezone
@@ -89,6 +98,10 @@ LEDGER_NAME = "review-rounds.tsv"
 ARCHIVE_NAME = "review-archive"
 RUNNING_NAME = "review-running.tsv"
 RETURNS_PART = "returns"  # <state folder>/returns/: the return gate's saved returns (hook_return.py)
+# a saved return's name, the same shape as hook_return.SAVED_NAME: <agent>-<n>.md, or <agent>-<n>-rewrite.md for the
+# reply saved right after a send-back
+SAVED_PARTS = re.compile(r"(?P<agent>[A-Za-z0-9_-]{1,128})-(?P<n>[0-9]+)(?P<rewrite>-rewrite)?\.md")
+READ_MAX = 1024 * 1024  # an earlier saved return over this many bytes is not read (hook_return.SAVE_MAX)
 RUNNING_HEADER = "# devenv running review rounds: key, round, verdict path, sha256 of the verdict then or -, session, epoch\n"
 RESERVE_SECONDS = 3600  # a reserved round lapses after this; provisional value, listed for the user to confirm
 COUNT_MAX = 999999  # NUMBER_RE holds six digits
@@ -414,6 +427,66 @@ def write_running(state: Path, top: Path, running: list) -> None:
         fh.write(RUNNING_HEADER + "".join("\t".join(str(x) for x in r) + "\n" for r in running))
 
 
+def entry_names(real: Path) -> list:
+    """The names of the entries in `real`'s folder that are `real` (os.stat: the same st_dev and st_ino), sorted, or
+    [real.name] when none is found: on a volume that ignores case the letters the caller typed can differ from the
+    entry's. Raises Stop(USAGE) when `real` or its folder cannot be read."""
+    try:
+        mine = os.stat(real)
+        entries = list(os.scandir(real.parent))
+    except OSError as exc:
+        raise Stop(USAGE, f"cannot list the folder of --from-file: {real.parent} ({type(exc).__name__}); nothing "
+                          f"copied; record without --from-file")
+    names = []
+    for entry in entries:
+        try:
+            seen = os.stat(entry.path)
+        except (OSError, ValueError):
+            continue
+        if (seen.st_dev, seen.st_ino) == (mine.st_dev, mine.st_ino):
+            names.append(entry.name)
+    return sorted(names) or [real.name]
+
+
+def earlier_larger(real: Path, parts, size: int, line2: str):
+    """The path of an earlier saved return that refuses `real`, else None: in `real`'s own folder, a name of the same
+    agent with a lower number (either name), a regular file by lstat and opened with O_NOFOLLOW (a link, FIFO or
+    folder is never opened) of more than `size` bytes and at most READ_MAX, whose second line, read as UTF-8 with surrogatepass (as the
+    gate saves), equals `line2`. A candidate that cannot be read or decoded is skipped. Raises Stop(USAGE) when the
+    folder cannot be listed."""
+    ds = load_sibling("devenv_state")
+    try:
+        entries = sorted(os.scandir(real.parent), key=lambda e: e.name)
+    except OSError as exc:
+        raise Stop(USAGE, f"cannot list the folder of --from-file: {real.parent} ({type(exc).__name__}); nothing "
+                          f"copied; record without --from-file")
+    for entry in entries:
+        found = SAVED_PARTS.fullmatch(entry.name)
+        if found is None or found.group("agent") != parts.group("agent"):
+            continue
+        if int(found.group("n")) >= int(parts.group("n")):
+            continue
+        try:
+            seen = os.lstat(entry.path)
+            if not stat.S_ISREG(seen.st_mode):
+                continue
+            if seen.st_size <= size:
+                continue
+            if seen.st_size > READ_MAX:
+                continue
+            with os.fdopen(ds.regular_fd(entry.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as fh:
+                data = fh.read(READ_MAX)  # bounded even when the file grew after the lstat
+        except OSError:
+            continue
+        try:
+            lines = data.decode("utf-8", "surrogatepass").splitlines()
+        except UnicodeDecodeError:
+            continue
+        if len(lines) >= 2 and lines[1].strip() == line2.strip():
+            return Path(entry.path)
+    return None
+
+
 def copy_saved(args, verdict: Path) -> tuple:
     """Copies the saved return `args.from_file` into `verdict` (see the docstring) and returns (data, h, m, l).
     Raises Stop(USAGE) before writing anything when a check fails."""
@@ -441,6 +514,16 @@ def copy_saved(args, verdict: Path) -> tuple:
     if len(lines) < 2 or lines[1].strip() != args.line2.strip():
         raise Stop(USAGE, f"--line2 is not the second line of {args.from_file}; pick the saved return of this round "
                           f"(nothing copied)")
+    named = [p for p in (SAVED_PARTS.fullmatch(n) for n in entry_names(real)) if p is not None]
+    if any(p.group("rewrite") for p in named):
+        raise Stop(USAGE, f"--from-file is the reply saved right after a send-back (a rewrite name): {args.from_file}; "
+                          f"pick the earlier `<agent id>-<n>.md` full text of the same agent in the same session "
+                          f"folder, or record without --from-file when no full text was saved (nothing copied)")
+    for parts in named:
+        earlier = earlier_larger(real, parts, len(data), args.line2)
+        if earlier is not None:
+            raise Stop(USAGE, f"--from-file is smaller than the earlier saved return {earlier} of the same agent with "
+                              f"the same second line; pick that file, or record without --from-file (nothing copied)")
     counts = verdict_counts(data, real)
     try:
         os.lstat(verdict)

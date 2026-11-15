@@ -87,7 +87,8 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    saved return is the file a send-back names (the short return's `full text:` line), else the
    `~/.claude/state/returns/<session id>/<agent id>-<n>.md` whose first two lines are the first two lines
    of the return you received; an agent woken again saves its short answers too, so the highest number
-   is not always the verdict. When a fact needed
+   is not always the verdict. The reply saved right after a send-back for length is named `<agent id>-<n>-rewrite.md`;
+   `review record` refuses it, so pick the agent's earlier `<agent id>-<n>.md` or record without `--from-file`. When a fact needed
    for the verdict is missing or unclear, do not read the full file: ask the same agent for that item
    only, or extract only the needed part with a script. Ask as many times as needed, narrowing each
    time (item, then evidence line, then the source range).
