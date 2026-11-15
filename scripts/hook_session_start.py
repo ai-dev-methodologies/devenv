@@ -44,6 +44,12 @@ pure check the doctor shares: total over the cap is FAIL.
    when it is written or skipped. A seal that cannot be written is one stderr line and a `systemMessage`, and
    leaves the `<session id>.unsealed` marker for the first stop.
 
+8. Latest handoff: on a `startup` or `clear` start (no `source` counts as startup), when this project has a
+   handoff file (handoff_state.resolve_handoff, the file /devenv:resume-handoff picks with no argument, from the
+   handoff folder of HOME), one `[devenv] latest handoff of this project: <path> (not read in this session)` line
+   joins the additionalContext after the project-off line; it is not a `systemMessage`. Nothing is printed for
+   `compact` or `resume`, with no handoff file, or with --root and no --home. A failure is one stderr line.
+
 `--root DIR` (tests and replay only) replaces the state folder for devenv_state, events.record and the seal. With
 `--root` and no `--home`, the baseline step is skipped, so a replay never writes into the real home folder.
 `--home DIR` and `--bundle DIR` (tests only) replace the home folder and the bundle of the baseline step.
@@ -55,7 +61,9 @@ never used.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -184,6 +192,29 @@ def project_off_line(args, cwd, home: Path):
             f"~/.claude/devenv.local.md)")
 
 
+def handoff_line(args, data, given, home: Path):
+    """The `[devenv] latest handoff of this project: <path> (not read in this session)` line, or None. Only a
+    startup or clear start (no `source` counts as startup) names it: a compact or resume session may have read the
+    handoff already. Skipped with --root and no --home (replay). The file is the one /devenv:resume-handoff picks
+    with no argument (handoff_state.resolve_handoff) from the handoff folder of HOME; --home does not move it.
+    A failure here is one stderr line."""
+    if args.root is not None and args.home is None:
+        return None
+    source = data.get("source", "startup")
+    if source not in ("startup", "clear"):
+        return None
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):  # a load WARNING prints to stdout, which is the hook's JSON
+            project = load_sibling("devenv_state").git_project(given)["project"]
+            chosen = load_sibling("handoff_state").resolve_handoff(None, project)[0]  # its warnings are dropped
+    except (Exception, SystemExit) as exc:  # a broken engine file never stops the session start
+        print(f"hook_session_start: latest handoff not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+    if chosen is None:
+        return None
+    return f"[devenv] latest handoff of this project: {shown_path(chosen, home)} (not read in this session)"
+
+
 def evidence_seal_step(args, data, home: Path):
     """Writes this session's evidence seal when it has none (evidence_seal.start); None when written or skipped,
     else the reason, also printed as one stderr line. The seal goes under the state folder (--root, else
@@ -231,6 +262,9 @@ def run(args, data) -> int:
     off_line = project_off_line(args, given, budget.home_dir())
     if off_line is not None:
         parts.append(off_line)
+    handoff = handoff_line(args, data, given, budget.home_dir())
+    if handoff is not None:
+        parts.append(handoff)  # additionalContext only: the user's screen does not need it at every start
     block = priority_block(args, cwd, budget.home_dir())
     seal_error = evidence_seal_step(args, data, budget.home_dir())  # after the baseline step: its writes are sealed
     context = "\n".join(p for p in (" · ".join(parts), block) if p)
