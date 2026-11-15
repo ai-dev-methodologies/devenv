@@ -490,7 +490,7 @@ class RegistryTests(Case):
 class UsageTests(Case):
     def test_usage_and_file_errors(self):
         path = self.order()
-        for args in ((), ("order",), ("close",), ("order", "--reseal", str(path)), ("close", "--dry-run", str(path)),
+        for args in ((), ("order",), ("close",), ("order", "--reseal", str(path)),
                      ("close", "--judged", "X1", str(path)), ("close", "--timeout", "0", str(path)),
                      ("order", "--order-amended", str(path)), ("audit", "--judged", "C1", str(self.area)),
                      ("order", "--dry-run", "--reseal", "why", str(path)), ("order", str(path), str(path)),

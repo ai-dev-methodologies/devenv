@@ -3,7 +3,7 @@
 
   dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]
   dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] [--timeout <seconds>]
-                    [--sorted <key>[,<key>...] --reason <text>] [--home <dir>]
+                    [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]
   dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]
   dispatch_check.py audit <area folder> [--home <dir>]
 
@@ -180,6 +180,13 @@ as an append file). With `--dry-run`, an improve_root git does not ignore is one
 `close --abandon --reason <text>` (the main session gives up a sealed order that is not closed) writes the closed
 marker with `"abandoned": true` and the reason, and prints the registry command with the status Superseded: the
 order no longer masks another one, and records.py takes no Completed row for it.
+
+`close --dry-run` runs no run, grep0 or files0 row, writes no closed marker and no close-fail record, and exits 0 only when every other check passes. A merge commit made after the seal is still read through git merge-tree, which may write git objects, as in a real close.
+It checks in the order `close` does and prints the same lines in the same order, except that a row it did not run
+shows `not run: dry run` (or the reason an earlier check gave) and no `close: next:` line is printed. The last line
+is `close: DRY-RUN PASS (<k> rows not run)` with exit 0, or `close: DRY-RUN FAIL <f> (<k> rows not run)` with exit 6;
+k counts the run, grep0 and files0 rows and f the failure lines and the verdict, registry and judgement rows that
+fail (the rows not run are not in f). It takes the options of `close` except `--abandon` (a usage error, exit 2).
 
 `audit` lists, for one area folder, the closed orders without a registry row and the Completed registry rows of
 orders sealed for the area without a closed marker or with an abandoned one (each a failure), and the sealed
@@ -2050,15 +2057,19 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
     return out
 
 
-def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_keys=(), reason=None) -> tuple:
+def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_keys=(), reason=None,
+          dry=False) -> tuple:
     """(exit code, lines) of `close`. `sorted_keys` (`--sorted`, with `--reason`) are X2 failures the main session
-    sorted: each matching line is shown as CONFIRMED and does not fail; the closed marker keeps them."""
+    sorted: each matching line is shown as CONFIRMED and does not fail; the closed marker keeps them. With `dry`
+    (`--dry-run`) no run, grep0 or files0 row runs, the closed marker and the close-fail record are not written, and
+    the last line is `close: DRY-RUN PASS|FAIL`."""
     failures, o = check_order(path, home, closing=True)
     elsewhere = repository_problem(o, Path.cwd())
     if elsewhere:
         failures.insert(0, f"order: {elsewhere}")
     if o.name is None or o.area is None or not o.area.is_dir():
-        return EXIT_FAIL, failures + [f"close: FAIL {len(failures)}"]
+        return EXIT_FAIL, failures + [f"close: DRY-RUN FAIL {len(failures)} (0 rows not run)" if dry
+                                      else f"close: FAIL {len(failures)}"]
     sort, extra, entry, used, confirmed, covered = [], [], None, [], [], {k: 0 for k in sorted_keys}
     seal = read_seal(seal_dir(o) / f"{o.name}.json")
     no_run, own = None, False
@@ -2101,12 +2112,18 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         if module:
             failures.append(f"close: C{m.group(1)}: test module {module} does not exist")
     failures += return_problems(o)
-    rows = close_rows(o, judged, timeout, no_run, entry, used)
+    rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used)
     failed = len(failures) + sum(1 for ok, _ in rows if not ok)
     if used:
         extra.append("close: verdicts used: " + ", ".join(f"{p} (round {n}, sha256 {d[:12]})" for p, n, d in used))
     keys = [f"close: sorted key {one_line(k)}: {n} lines" for k, n in covered.items()] if sorted_keys else []
     lines = failures + sort + confirmed + keys + [line for _, line in rows] + extra
+    if dry:  # a row it did not run is no failure: f counts the failure lines and the other rows that failed
+        kinds = [m.group(2) for m in map(ROW.match, o.rows) if m]
+        skipped = [ok for (ok, _), kind in zip(rows, kinds) if kind in ("run", "grep0", "files0")]
+        f = failed - len(skipped) + sum(skipped)
+        return (EXIT_FAIL if f else 0), lines + [f"close: DRY-RUN {'FAIL ' + str(f) if f else 'PASS'} "
+                                                f"({len(skipped)} rows not run)"]
     if failed:
         if own:  # a close that ran and failed: this order no longer masks another one's failures (masks)
             lines += record_close_fail(o, failed)
@@ -2185,11 +2202,12 @@ def abandon(path: Path, home, reason: str) -> tuple:
 
 USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]\n"
          "       dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] "
-         "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--home <dir>]\n"
+         "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]\n"
          "       dispatch_check.py audit <area folder> [--home <dir>]")
 TAKES = {"order": {"--dry-run", "--reseal"},
-         "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon"}, "audit": set()}
+         "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon", "--dry-run"},
+         "audit": set()}
 
 
 def main(argv=None) -> int:
@@ -2256,7 +2274,7 @@ def main(argv=None) -> int:
             return code
         if rest[0] == "close":
             code, lines = (abandon(target, home, reason) if abandoning else
-                           close(target, home, judged, "--order-amended" in seen, timeout, sorted_keys, reason))
+                           close(target, home, judged, "--order-amended" in seen, timeout, sorted_keys, reason, dry))
             print("\n".join(lines))
             return code
         failures, o = check_order(target, home)

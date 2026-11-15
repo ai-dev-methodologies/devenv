@@ -6,6 +6,9 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+### Changed
+- `dispatch close --dry-run` runs the closing check without its run, grep0 and files0 rows and writes no state.
+
 ## [2026.11.14-1] - 2026-11-14
 
 ### Changed
