@@ -208,7 +208,8 @@ class SectionTests(Case):
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)
         self.assertEqual(defaults, {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384,
-                                    "bash_lines": 200, "bash_head_lines": 40, "return_lines": 30})
+                                    "bash_lines": 200, "bash_head_lines": 40, "return_lines": 30,
+                                    "return_chars": 2500})
         self.assertEqual(self.rl.limits([]), (defaults, []))
         self.assertEqual(self.rl.limits([None, self.tmp / "missing.md"]), (defaults, []))
         user = self.put(self.home / NEW, "## lean-limits\n- read_lines: 100\nbash_lines: 300\n")

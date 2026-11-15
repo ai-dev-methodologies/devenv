@@ -85,7 +85,7 @@ ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority")
 USER_ONLY_IDS = ("doctor-settings", "project-off")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
-                  "bash_head_lines": 40, "return_lines": 30}
+                  "bash_head_lines": 40, "return_lines": 30, "return_chars": 2500}
 # A layer may raise a limit to at most 4 x its default (read_lines 1600, return_lines 120, ...). The rules files
 # are not guarded while lean mode is on, so this cap is what keeps a written value from switching enforcement
 # off; 4 x leaves room for a project with long files while one read still stays a bounded part of the context.
@@ -170,6 +170,7 @@ bash_bytes: 16384
 bash_lines: 200
 bash_head_lines: 40
 return_lines: 30
+return_chars: 2500
 ```
 
 Read from ~/.claude/devenv.local.md only, never from this file: `context-guard`, `lean-full-keywords`,

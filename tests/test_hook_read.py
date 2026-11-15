@@ -1504,6 +1504,21 @@ class HookStateGuardTests(HookReadCase):
                         if not agent and data["tool_name"] != "Bash":  # a folder removal may name the entry script first
                             self.assertIn("hooks' own state", reason)
 
+    def test_the_saved_returns_folder_is_guarded_and_readable(self):  # leanfix2 D2: the return gate's full returns
+        path = self.root / "state" / "returns" / self.SESSION / "a0123456789abcdef-1.md"
+        for agent in (None, "a1b2c3d4"):
+            calls = [self.write(path), self.edit(path), self.bash(f"rm {path}"),
+                     self.bash("rm -rf ~/.claude/state/returns"), self.bash(f"echo x > {path}")]
+            for data in calls:
+                if agent:
+                    data["agent_id"] = agent
+                with self.subTest(agent=agent, tool=data["tool_name"], call=data["tool_input"].get("command")):
+                    reason = self.assertDenied(data)
+                    if not agent and data["tool_name"] != "Bash":
+                        self.assertIn("~/.claude/state/returns", reason)
+        self.assertAllowed(self.bash(f"cat {path}"))
+        self.assertAllowed(self.bash("ls ~/.claude/state/returns"))
+
     def test_the_hook_state_reason_names_the_evidence_seal_folder(self):  # rev L1, judge L1
         seal = self.root / "state" / "evidence-seal" / f"{self.SESSION}.json"
         self.assertIn("~/.claude/state/evidence-seal", self.assertDenied(self.write(seal)))

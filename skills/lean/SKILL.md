@@ -78,7 +78,16 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    verdict, result and next action. Ask for the full text as a file path only from an agent that can
    write one: its definition's `tools` list holds Write, Edit or Bash, or the definition has no `tools`
    list (every tool). An agent whose `tools` list names read tools only returns its core and writes no
-   file. Do not ask for copies of the return by message. Judge from the return. When a fact needed
+   file. The return also stays within 2,500 characters, and each of its result lines ends with how it
+   was checked: `(ran)`, `(reran)`, `(read)`, `(inferred)` or `(unverified)`. Do not ask for copies of
+   the return by message. Judge from the return. The return gate saves every return in full, so never
+   write a review verdict out again with Write: record it with the engine's `review record` command,
+   `review record <dir> <verdict file> --from-file <saved return> --line2 "<second line>"`
+   (`review_rounds.py record`), where `<second line>` is the second line of the return you received. The
+   saved return is the file a send-back names (the short return's `full text:` line), else the
+   `~/.claude/state/returns/<session id>/<agent id>-<n>.md` whose first two lines are the first two lines
+   of the return you received; an agent woken again saves its short answers too, so the highest number
+   is not always the verdict. When a fact needed
    for the verdict is missing or unclear, do not read the full file: ask the same agent for that item
    only, or extract only the needed part with a script. Ask as many times as needed, narrowing each
    time (item, then evidence line, then the source range).
@@ -101,7 +110,7 @@ Code, commands, paths, error messages, numbers and negations are never shortened
 
 Besides what the user must be told, only two things are exempt from the short report cap: security
 warnings and the confirmation block before an irreversible action. Write both in full sentences. The 30-line return gate for subagents has
-no exceptions.
+no exceptions. Its 2,500-character limit has none either: no agent type is exempt.
 
 ## What the hooks enforce
 
@@ -115,14 +124,21 @@ needs.
   `~/.claude/handoffs/` are not refused.
 - A report turn: when the user's message asks for a full table or a full report (a report phrase such
   as `full table` or `full report`; the list is in the README), the main thread's Reads are refused
-  until the user's next message, except the ranges and rules files of the `/devenv:resume-handoff`
-  read plan. The refusal says to delegate the table to a subagent. A return notice that reopens the
-  turn keeps the restriction. Without a usable read plan, a handoff file is still readable.
+  until the turn ends, except the ranges and rules files of the `/devenv:resume-handoff` read plan.
+  When the turn started or woke a subagent, the restriction lasts until the turn that receives that
+  subagent's return notice ends; it lapses after at most 60 minutes. The refusal says to delegate the
+  table to a subagent. Without a usable read plan, a handoff file is still readable.
 - A handoff is read by its read plan: `/devenv:resume-handoff` reads each `read plan:` range once,
   in order.
 - Bash output over the limit is replaced (over 16 KiB or 200 lines by default): the conversation gets
   the first 40 lines and the path of a file holding the full output, to read with offset and limit.
-- A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter.
+- A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;
+  so is one longer than 2,500 characters. Every return is first saved in full at
+  `~/.claude/state/returns/<session id>/<agent id>-<n>.md` (removed after 14 days), and a send-back
+  names that file and asks for a `full text: <path>` line in the shorter return. A return from a type
+  whose definition asks for the check marks (the baseline definitions do) is sent back when it holds
+  none of them; a review's return that holds only its first lines and the verdict file path needs
+  none. One send-back per agent names every reason at once.
 - At session start, a notice says lean mode is on and points back to these rules.
 - A full-answer keyword, a report phrase or a question in the user's message adds the note of rule 1
   for that turn.
@@ -131,15 +147,16 @@ needs.
 
 The limits come from the rules layer: a `## lean-limits` section in `~/.claude/devenv.local.md` or
 `<toplevel>/.claude/devenv.local.md` holds `key: number` lines (`read_bytes`, `read_lines`,
-`bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines`). A value can raise a limit to at most 4
+`bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines`, `return_chars`). A value can raise a limit to at most 4
 times its default; a larger value is cut to that cap with a warning.
 
 What the hooks do not cover: tools whose output format is not documented (an agent listing, for
 example), the length of the main session's own reports, and a file read through Bash in a report
 turn. Those follow the rules above by convention only. A report phrase anywhere in a message starts a
 report turn, also in a message that mainly hands over work ("carry on and give the full report at the
-end"); return notices do not end it, so the main thread can Read only the read plan until the user's
-next message or for up to 60 minutes. Delegate reads in such a turn. Measured once
+end"); a subagent started or woken in that turn keeps it, even one unrelated to the table, so the
+main thread can Read only the read plan until the turn that receives the subagent's return notice
+ends, or for up to 60 minutes. Delegate reads in such a turn. Measured once
 (Claude Code 2.1.321, `claude -p`): a subagent's SendMessage to the main thread fires PreToolUse inside
 the subagent and reaches the main thread as a UserPromptSubmit prompt (`<agent-message …>`), and a
 background task's completion notice reaches it as a UserPromptSubmit prompt (`<task-notification>`);
