@@ -96,7 +96,8 @@ record or, without a meta, the SubagentStart marker, and its transcript's prompt
 unjudged; or is active at or after
 T, returned, is not a foreground lane, and no turn start record of the main transcript (lane_ledger.is_turn_start)
 comes at or after its return; or was named in a SendMessage `to` of a main-thread assistant record at or after T that
-is later than the lane's activity (woken, its prompt not written yet); or when `background_tasks` lists a running
+is later than the lane's activity (woken, its prompt not written yet), unless the lane returned at or after that
+record and a turn start record comes at or after its return; or when `background_tasks` lists a running
 subagent that is no lane. It stays with one `hook_context: report-turn ...` stderr line when the stop cannot be judged:
 no `transcript_path`, an unreadable SubagentStart marker file, an error while reading the lanes, a lane that is not
 returned and has no activity time, or a main transcript tail that does not reach back to T. The `## lane-ledger` and
@@ -767,7 +768,13 @@ def report_turn_holds(data, at, state_root, now):
             continue
         for to in sent_to(rec):
             lane = lanes.find_lane(found, to)
-            if lane is not None and (activity[lane["agent_id"]] is None or activity[lane["agent_id"]] < sent):
+            if lane is None:
+                continue
+            back = lane["returned_at"]
+            if lane["state"] == "returned" and back is not None and back >= sent \
+                    and any(s is not None and s >= back for s in starts):
+                continue  # back after the message and its notice opened a turn (its prompt may be past the tail)
+            if activity[lane["agent_id"]] is None or activity[lane["agent_id"]] < sent:
                 return True, None  # (3) woken by a message whose prompt is not in its transcript yet
     if not whole and (not stamps or min(stamps) > at):
         why = "the main transcript tail does not reach back to the marker"

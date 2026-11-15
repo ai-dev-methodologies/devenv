@@ -538,6 +538,151 @@ class MethodMarkTests(LeanReturnCase):
         last = self.records()[-1]
         self.assertEqual(("return_block", 1), (last["kind"], last["no_method"]))
 
+    # --- fix pass 1 (judge H2, M1, M5; review M1, M3, L3): the verdict-file exemption, condition by condition ------
+    CLOSING = "Key decision and why: none\nOrder wrong or better way: none"
+
+    def review_reply(self, kind, text):
+        return self.run_hook("stop", self.stop_input(text, agent_type=kind))
+
+    def test_n1_a_verdict_file_shape_whose_second_line_is_not_the_count_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        text = f"Additional instructions received: 0\nno findings\n/tmp/w/plan-review-verdict.md\n{self.CLOSING}"
+        self.assert_blocked(*self.review_reply(REVIEWER, text))
+
+    def test_n2_a_path_line_of_four_words_ending_in_md_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        text = f"Additional instructions received: 0\nH 1 · M 0 · L 2\nsee the verdict /tmp/w/v.md\n{self.CLOSING}"
+        self.assert_blocked(*self.review_reply(REVIEWER, text))
+
+    def test_n3_a_path_line_that_does_not_end_in_md_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        text = f"Additional instructions received: 0\nH 1 · M 0 · L 2\n/tmp/w/plan-review-verdict.txt\n{self.CLOSING}"
+        self.assert_blocked(*self.review_reply(REVIEWER, text))
+
+    def test_n4_three_lines_after_the_path_are_sent_back(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        text = (f"Additional instructions received: 0\nH 1 · M 0 · L 2\n/tmp/w/plan-review-verdict.md\none more\n"
+                f"{self.CLOSING}")
+        self.assert_blocked(*self.review_reply(REVIEWER, text))
+
+    def test_n5_zero_one_or_two_lines_after_the_path_pass_and_korean_closing_lines_too(self):
+        self.lean_on()
+        self.install_agents(REVIEWER, JUDGE)
+        head = "Additional instructions received: 0\nH 1 · M 0 · L 2\n"
+        cases = {"none": (REVIEWER, f"{head}/tmp/w/plan-review-verdict.md"),
+                 "one": (REVIEWER, f"{head}/tmp/w/plan-review-verdict.md\n주요 결정과 이유: 없음"),
+                 "two": (REVIEWER, f"{head}/tmp/w/plan-review-verdict.md\n주요 결정과 이유: 없음\n더 나은 길: 없음"),
+                 "judge": (JUDGE, f"{head}통과\n`/tmp/w/plan-judge-verdict.md`\n주요 결정과 이유: 없음\n더 나은 길: 없음")}
+        for case, (kind, text) in cases.items():
+            with self.subTest(case=case):
+                self.assert_passed(*self.review_reply(kind, text))
+
+    def test_n6_a_korean_first_line_passes(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        text = f"수신한 추가 지시 0건\nH 1 · M 0 · L 2\n/tmp/w/plan-review-verdict.md\n{self.CLOSING}"
+        self.assert_passed(*self.review_reply(REVIEWER, text))
+
+    def test_n7_finding_lines_whose_last_line_is_a_two_word_md_line_are_sent_back(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        text = ("Additional instructions received: 0\nH 0 · M 1 · L 1\n{M, x is wrong, grep x, a.py:3}\n"
+                "{L, y, read y, b.py:4}\nsee a.md")
+        self.assert_blocked(*self.review_reply(REVIEWER, text))
+
+    def test_n8_a_judge_verdict_file_reply_without_the_verdict_line_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(JUDGE)
+        text = f"Additional instructions received: 0\nH 0 · M 0 · L 0\n/tmp/w/plan-judge-verdict.md\n{self.CLOSING}"
+        self.assert_blocked(*self.review_reply(JUDGE, text))
+
+    def test_n9_one_finding_line_of_four_words_or_more_ending_in_md_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        text = f"Additional instructions received: 0\nH 0 · M 0 · L 1\nL wording is off in docs/a.md\n{self.CLOSING}"
+        self.assert_blocked(*self.review_reply(REVIEWER, text))
+
+    @staticmethod
+    def return_part(name):
+        text = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+        return text.split("\n## Return", 1)[1].split("\n## ", 1)[0]
+
+    def test_n10_every_definition_return_section_names_the_five_marks(self):
+        for name in (EXPLORER, EXEC_MED, EXEC_HIGH, EXEC_MAX, REVIEWER, REVIEWER_X, JUDGE):
+            with self.subTest(name=name):
+                part = self.return_part(name)
+                for mark in MARKS:
+                    self.assertIn(f"`{mark}`", part)
+
+    def test_n11_the_review_definitions_have_the_verdict_file_rule_and_only_the_judge_the_verdict_line(self):
+        for name in REVIEW_TYPES:
+            with self.subTest(name=name):
+                part = self.return_part(name)
+                self.assertIn("`Verdict file: <path>`", part)
+                self.assertEqual(name == JUDGE, "the verdict line and the path" in part)
+
+    def teammate(self, kind=None, raw=None):
+        """A teammate's meta file (its agentType is its lane name) at <tmp>/sess/subagents/agent-<id>.meta.json;
+        (the stop input's agent_transcript_path, the handback input's transcript_path)."""
+        folder = self.tmp / "sess" / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        meta = folder / f"agent-{AGENT}.meta.json"
+        if raw is None:
+            found = {"agentType": "fixlane-opus-high", "taskKind": "in_process_teammate"}
+            if kind is not None:
+                found["customAgentType"] = kind
+            meta.write_text(json.dumps(found), encoding="utf-8")
+        elif raw == "fifo":
+            os.mkfifo(meta)
+        else:
+            meta.write_text(raw, encoding="utf-8")
+        own = str(folder / f"agent-{AGENT}.jsonl")
+        return (self.stop_input("Tests pass", agent_type="fixlane-opus-high", agent_transcript_path=own,
+                                transcript_path=str(self.tmp / "elsewhere.jsonl")),
+                self.handback_input("Tests pass", agent_type="fixlane-opus-high",
+                                    transcript_path=str(self.tmp / "sess.jsonl")))
+
+    def test_n12_a_teammate_whose_agent_type_is_its_name_is_checked_by_its_meta_custom_type(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        stop, handback = self.teammate(EXEC_HIGH)
+        self.assertIn("(unverified)", self.assert_blocked(*self.run_hook("stop", stop)))
+        self.assertIn("(unverified)", self.assert_denied(*self.run_hook("handback", handback)))
+
+    def test_n13_a_meta_without_a_custom_type_or_with_an_unknown_one_is_not_checked(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        for kind in (None, "no-such-type"):
+            with self.subTest(kind=kind):
+                stop, handback = self.teammate(kind)
+                self.assert_passed(*self.run_hook("stop", stop))
+                self.assert_passed(*self.run_hook("handback", handback, data=self.tmp / f"data-{kind}"))
+
+    def test_n14_a_meta_that_is_a_fifo_or_over_1_mib_is_not_opened_and_not_checked(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        big = json.dumps({"customAgentType": EXEC_HIGH, "pad": "x" * (1024 * 1024)})
+        cases = ["big"] + (["fifo"] if hasattr(os, "mkfifo") else [])
+        for case in cases:
+            with self.subTest(case=case):
+                shutil.rmtree(self.tmp / "sess", ignore_errors=True)
+                stop, _ = self.teammate(raw="fifo" if case == "fifo" else big)
+                started = time.monotonic()
+                self.assert_passed(*self.run_hook("stop", stop))
+                self.assertLess(time.monotonic() - started, TIMEOUT)
+
+    def test_n15_a_type_that_resolves_ignores_the_meta(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        self.own_agent("plain-agent", "- Line 1 is the count.")
+        stop, _ = self.teammate("plain-agent")
+        stop["agent_type"] = EXEC_HIGH
+        self.assert_blocked(*self.run_hook("stop", stop))
+
 
 # ======================================================================================================================
 class RecordFromFileTests(LeanReturnCase):
@@ -658,6 +803,26 @@ class RecordFromFileTests(LeanReturnCase):
         proc = self.record("--from-file", saved, "--line2", "H 1 · M 0 · L 2", env=env, home=False)
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertEqual(saved.read_bytes(), self.target.read_bytes())
+
+    # --- fix pass 1 (judge M3, L5; review L2) ---------------------------------------------------------------------
+    def test_n16_a_saved_short_return_with_a_full_text_line_is_refused_and_its_path_named(self):
+        full = self.state / "returns" / SESSION / f"{AGENT}-1.md"
+        short = self.put_saved("Additional instructions received: 0\nH 1 · M 0 · L 2\n"
+                               f"full text: {full}\nKey decision and why: x\n", name=f"{AGENT}-2.md")
+        proc = self.record("--from-file", short, "--line2", "H 1 · M 0 · L 2")
+        self.assert_refused(proc)
+        self.assertIn(str(full), proc.stderr)
+        self.assertFalse(self.target.exists())
+
+    def test_n18_the_existing_verdict_refusal_says_to_record_without_from_file_and_that_records(self):
+        saved = self.put_saved()
+        self.target.write_bytes(saved.read_bytes())  # an earlier call copied it, then its ledger step failed
+        proc = self.record("--from-file", saved, "--line2", "H 1 · M 0 · L 2")
+        self.assert_refused(proc)
+        self.assertIn("without --from-file", proc.stderr)
+        proc = self.record()
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("recorded: plan-review round 1: H 1 · M 0 · L 2", proc.stdout)
 
 
 if __name__ == "__main__":

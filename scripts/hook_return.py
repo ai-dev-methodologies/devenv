@@ -21,11 +21,12 @@ Two hook points, one rule (count_lines over the reply text, blank lines included
       call is not denied, so a broken data folder can never deny every retry. The PreToolUse guard (hook_read.py)
       refuses tool calls that write the handback folder.
 
-Mark check: while lean mode is on, a reply from a type whose definition (found as can_write finds it) has
+Mark check: while lean mode is on, a reply from a type whose definition (found as can_write finds it; a teammate's
+agent type is its lane name, so the `customAgentType` of its meta file is tried when the type finds none) has
 `(unverified)` in its `## Return` section must hold at least one of METHOD_MARKS or KO_METHOD_MARKS; a reply without any
 goes back once like a long one. Not checked: other types, a definition that cannot be read, and a review
-definition's verdict-file reply (a section with the VERDICT_RULE: line 1, the `H n · M n · L n` line, the verdict line
-when the section has VERDICT_LINE_RULE, the path, then the closing lines). Lines are not checked one by one. Length and mark go back together in one request that names each.
+definition's verdict-file reply (a section with the VERDICT_RULE: any line 1, the `H n · M n · L n` line, the verdict
+line when the section has VERDICT_LINE_RULE, a path line of at most three words ending in .md, then at most two lines). Lines are not checked one by one. Length and mark go back together in one request that names each.
 
 Saved replies: while lean mode is on, both points write the reply text, as it came, to
 `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (n the first free number from 1; folders 0o700, the file 0o600
@@ -72,7 +73,6 @@ KO_METHOD_MARKS = ("(실행)", "(재실행)", "(판독)", "(추정)", "(미확�
 # A review definition's `## Return` rule for the verdict file, and the words of the one that returns a verdict line too
 VERDICT_RULE, VERDICT_LINE_RULE = "`Verdict file: <path>`", "the verdict line and the path"
 COUNT_LINE = re.compile(r"H \d+ · M \d+ · L \d+")
-CLOSING = ("Key decision and why:", "Order wrong or better way:")
 
 
 def load_sibling(name):
@@ -135,8 +135,45 @@ def reason_text(hits: dict, limits: tuple, retry: str, writes: bool = True, save
 
 
 def resolved(payload):
-    """agent_def's answer for the input's agent type (a dict), or None without a type or when it cannot be read."""
-    kind = payload.get("agent_type")
+    """agent_def's answer for the input's agent type (a dict), or None without a type or when it cannot be read. A
+    teammate's agent type is its lane name: when that finds no definition, the `customAgentType` of its meta file
+    (meta_type) is looked up once more."""
+    found = definition(payload.get("agent_type"), payload)
+    if isinstance(found, dict) and found.get("found"):
+        return found
+    custom = meta_type(payload)
+    other = definition(custom, payload) if custom is not None else None
+    return other if isinstance(other, dict) and other.get("found") else found
+
+
+META_MAX = 1024 * 1024  # a meta file over this many bytes is not read
+META_ID = re.compile(r"[A-Za-z0-9_.-]{1,200}")
+
+
+def meta_type(payload):
+    """The `customAgentType` text of this agent's meta file, or None: the file is the input's agent_transcript_path
+    with .jsonl replaced by .meta.json, else subagents/agent-<agent_id>.meta.json in the folder of transcript_path
+    without .jsonl (lane_ledger's session folder). A file that is not regular, is over META_MAX bytes, cannot be read
+    or is not JSON gives None without being opened or waited on."""
+    own, main, agent = payload.get("agent_transcript_path"), payload.get("transcript_path"), payload.get("agent_id")
+    if isinstance(own, str) and own.endswith(".jsonl"):
+        meta = Path(own[:-len(".jsonl")] + ".meta.json")
+    elif isinstance(main, str) and main.endswith(".jsonl") and isinstance(agent, str) and META_ID.fullmatch(agent):
+        meta = Path(main[:-len(".jsonl")]) / "subagents" / f"agent-{agent}.meta.json"
+    else:
+        return None
+    try:
+        if os.stat(meta).st_size > META_MAX:
+            return None
+        found = json.loads(devenv_state.regular_text(meta))  # a FIFO raises OSError instead of blocking
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    kind = found.get("customAgentType") if isinstance(found, dict) else None
+    return kind if isinstance(kind, str) and kind.strip() else None
+
+
+def definition(kind, payload):
+    """agent_def's answer for one agent type name (see resolved)."""
     if not (isinstance(kind, str) and kind.strip()):
         return None
     try:
@@ -173,19 +210,20 @@ def return_section(found):
 
 
 def verdict_file_reply(text: str, section: str) -> bool:
-    """A review definition's verdict-file reply: its section has the `Verdict file:` rule (the review types), and the
-    reply is line 1, the count line, the verdict line when the rule returns one, the path (a token ending in .md), then
-    the closing lines; nothing else, so it has no result line to mark."""
+    """A review definition's verdict-file reply: its section has the `Verdict file:` rule (the review types), and
+    among the non-blank lines line 2 is the count line, the verdict line follows when the rule returns one, then the
+    path line (at most three words, the last ending in .md once quotes are stripped), then at most two lines (the
+    closing lines, in any language); line 1 is not read. Such a reply has no result line to mark."""
     if VERDICT_RULE not in section:
         return False
     lines = [ln.strip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
-    while lines and lines[-1].startswith(CLOSING):
-        lines.pop()
     middle = 2 if VERDICT_LINE_RULE in section else 1
-    if len(lines) != 2 + middle or not lines[0].startswith("Additional instructions received:") \
-            or not COUNT_LINE.fullmatch(lines[1]):
+    if len(lines) < 2 + middle or not COUNT_LINE.fullmatch(lines[1]):
         return False
-    return lines[-1].split()[-1].strip("`'\"").endswith(".md")
+    words = lines[1 + middle].split()
+    if len(words) > 3 or not words[-1].strip("`'\"").endswith(".md"):
+        return False
+    return len(lines) - (2 + middle) <= 2
 
 
 def needs_mark(text: str, found) -> bool:

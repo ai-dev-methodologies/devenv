@@ -415,7 +415,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Saves each subagent reply and sends one over 30 lines or 2,500 characters, or one without a check mark, back once to be rewritten |
 | `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB |
 | `hook_prompt.py` | UserPromptSubmit | Adds a note for the turn when the user's message holds a full-answer keyword or a report phrase or is a question, and marks a report turn on a report phrase (see "Full-Answer Keywords") |
-| `hook_context.py` | Stop | Not tied to lean mode: the context stop (see "Context Stop Hook") and the lane check (see "Lane Check at the End of a Turn") |
+| `hook_context.py` | Stop | Not tied to lean mode: the context stop (see "Context Stop Hook") and the lane check (see "Lane Check at the End of a Turn"), then the removal of the report-turn marker when a main-thread turn ends |
 | `hook_subagent_start.py` | SubagentStart | Not tied to lean mode: hands `## worker-rules` to tier subagents (see "Subagents and Instructions"), and leaves one lane marker per started subagent |
 | `hook_agent.py` | PreToolUse (Agent, Task) | Not tied to lean mode: where the delegation group is installed, refuses a subagent call without `model` or `effort` or with values other than its definition pins, a name or fork that breaks its rule, a review call with an unrecorded verdict or past the round cap without its exemption (it runs `exempt-check` then), an order whose `## dispatch-check` command fails, and a call it cannot judge (see "Agent Gate") |
 
@@ -1335,6 +1335,12 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - A subagent started or woken in a report turn keeps the main thread's Read restriction until the turn that receives its return notice ends, even when it has nothing to do with the table (at most 60 minutes).
 - When the report-turn marker folder `~/.claude/state/report-turn` is a link, the Stop hook does not remove the marker, so it stays for up to 60 minutes.
 - The return gate acts at SubagentStop and SubagentHandback only. The same return can reach the main thread again as an idle notification's `result` (up to four times when an agent is woken again); the gate neither saves nor limits those copies.
+- Prompt records count as a lane's activity whoever sent them: a teammate woken by another teammate's message after the report turn began keeps the main thread's Read restriction until the turn that receives its return notice ends (at most 60 minutes), though the main thread neither started nor woke it.
+- When another plugin's Stop hook blocks the same stop, this hook has already removed the report-turn marker, so the turn that goes on has no report-turn Read restriction.
+- With lean mode off the return gate judges nothing, but its events still carry the character count (`chars`, developer mode only).
+- A return from an agent id that holds a dot (or any character other than letters, digits, `_` and `-`) is judged but not saved.
+- An empty return is saved as an empty file, and a session folder under `returns/` whose saved returns were all pruned stays as an empty folder.
+- A review type's ordinary return with zero findings has no result line, yet without a check mark it is sent back once: the gate does not exempt a return for its `H n · M n · L n` line alone.
 - Up to 32 this-session-only entries are kept. The oldest is dropped first.
 - The length of the main session's own reports stays a convention.
 - An `allowed-tools` match may fail when the plugin path holds a space.

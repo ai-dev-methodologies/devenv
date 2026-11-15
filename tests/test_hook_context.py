@@ -1484,6 +1484,205 @@ class ReportTurnStopTests(ReportTurnCase):
         self.assertIn("boom", err.getvalue())
         self.assertTrue(self.marker().is_file())
 
+    # --- fix pass 1 (judge H1, review H1): each condition of the judgement has a case that keeps the marker and a
+    # case that removes it ---------------------------------------------------------------------------------------
+    def ledger_off(self):
+        self.user_rules("## lane-ledger\noff: true\n")
+
+    def busy(self, start, size=lane_ledger.TAIL_BYTES + 64 * 1024):
+        """Assistant work records from `start` on, more than `size` bytes in all, with no prompt and no end of turn:
+        a lane's prompt written before them is out of its transcript tail."""
+        out, ts, total = [], start, 0
+        while total <= size:
+            rec = {"type": "assistant", "timestamp": iso(ts),
+                   "message": {"stop_reason": "tool_use", "content": [{"type": "text", "text": "y" * 2000}]}}
+            out.append(rec)
+            total += len(json.dumps(rec)) + 1
+            ts += 0.1
+        return out
+
+    def padding(self, ts):
+        """Main transcript records over MAIN_TAIL_BYTES in all, each at `ts` (None: no timestamp)."""
+        count = lane_ledger.MAIN_TAIL_BYTES // 100_000 + 3
+        return [dict({"type": "system", "content": "p" * 100_000}, **({} if ts is None else {"timestamp": iso(ts)}))
+                for _ in range(count)]
+
+    def assert_unjudged(self, proc):
+        """The marker stayed because the stop could not be judged: one report-turn line that says so."""
+        self.assert_kept(proc, judged=False)
+        lines = self.report_lines(proc)
+        self.assertEqual(1, len(lines), proc.stderr)
+        self.assertIn("cannot be judged", lines[0])
+
+    # --- (1) -------------------------------------------------------------------------------------------------------
+    def test_27_a_lane_started_exactly_at_t_and_running_keeps_it(self):
+        self.T = float(int(self.now) - 600)  # whole seconds: the transcript's millisecond time reads back as T
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T)])
+        self.assert_kept(self.stop(background_tasks=self.running(self.LANE))[0])
+
+    # --- (2) -------------------------------------------------------------------------------------------------------
+    def test_28_a_background_lane_started_before_t_and_back_after_t_does_not_keep_it(self):
+        self.ledger_off()
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T - 300), self.end(self.T + 60)])
+        self.assert_removed(self.stop()[0])
+
+    def test_29_a_turn_start_between_t_and_the_return_does_not_count_for_the_return(self):
+        self.ledger_off()
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T + 60), self.end(self.T + 200)])
+        self.notification(self.T + 100)
+        self.assert_kept(self.stop()[0])
+
+    def test_30_a_background_return_without_a_return_time_keeps_it(self):
+        self.ledger_off()
+        self.put_marker()
+        back = self.end(self.T + 120)
+        del back["timestamp"]
+        self.lane(self.LANE, [self.prompt(self.T + 60), back])
+        self.notification(self.T + 180)
+        self.assert_kept(self.stop()[0])
+
+    # --- (3) -------------------------------------------------------------------------------------------------------
+    def test_31_a_message_sent_before_t_does_not_keep_it(self):
+        self.ledger_off()
+        self.put_marker()
+        self.lane(self.MATE, [self.prompt(self.T - 300), self.end(self.T - 200)], teammate=True, name="mate")
+        self.send(self.T - 100, "mate")
+        self.assert_removed(self.stop()[0])
+
+    def test_32_a_teammate_woken_after_t_whose_prompt_is_written_and_back_does_not_keep_it(self):
+        self.ledger_off()
+        for shape in ("background", "foreground"):  # a foreground return has no notice turn of its own
+            with self.subTest(shape=shape):
+                self.main = []
+                self.put_marker()
+                self.lane(self.MATE, [self.prompt(self.T - 300), self.end(self.T - 200), self.prompt(self.T + 70),
+                                      self.end(self.T + 120)], shape=shape, teammate=True, name="mate")
+                self.send(self.T + 60, "mate")
+                if shape == "background":
+                    self.notification(self.T + 180)
+                self.assert_removed(self.stop()[0])
+
+    def woken_past_the_tail(self):
+        """A teammate woken by a message at T+60 that worked past its transcript tail and came back at T+200."""
+        self.ledger_off()
+        self.put_marker()
+        work = self.busy(self.T + 80)
+        self.assertGreater(lane_ledger.parse_ts(work[-1]["timestamp"]), self.T + 80)
+        self.lane(self.MATE, [self.prompt(self.T - 300), self.end(self.T - 200), self.prompt(self.T + 70), *work,
+                              self.end(self.T + 200)], teammate=True, name="mate")
+        self.send(self.T + 60, "mate")
+
+    def test_33_a_teammate_woken_past_its_tail_and_back_without_a_notice_turn_keeps_it(self):
+        self.woken_past_the_tail()
+        self.assert_kept(self.stop()[0])
+
+    def test_34_a_teammate_woken_past_its_tail_and_back_with_its_notice_turn_does_not_keep_it(self):
+        self.woken_past_the_tail()
+        self.notification(self.T + 250)
+        self.assert_removed(self.stop()[0])
+
+    def test_35_a_teammate_back_before_the_message_keeps_it_though_a_turn_started_after_its_return(self):
+        self.ledger_off()
+        self.put_marker()
+        self.lane(self.MATE, [self.prompt(self.T - 300), self.end(self.T + 30)], teammate=True, name="mate")
+        self.notification(self.T + 40)
+        self.send(self.T + 60, "mate")
+        self.assert_kept(self.stop()[0])
+
+    # --- (4) -------------------------------------------------------------------------------------------------------
+    def test_36_a_running_background_task_that_is_no_subagent_does_not_keep_it(self):
+        self.put_marker()
+        self.assert_removed(self.stop(background_tasks=self.running("b9999999999999999", kind="local_bash"))[0])
+
+    def test_37_a_subagent_task_that_is_not_running_does_not_keep_it(self):
+        self.put_marker()
+        tasks = [dict(t, status="completed") for t in self.running("a9999999999999999")]
+        self.assert_removed(self.stop(background_tasks=tasks)[0])
+
+    def test_38_a_running_subagent_task_that_is_a_lane_started_before_t_does_not_keep_it(self):
+        self.put_marker()
+        self.lane(self.LANE, [self.prompt(self.T - 300)], finished=False)
+        self.assert_removed(self.stop(background_tasks=self.running(self.LANE))[0])
+
+    # --- (5) -------------------------------------------------------------------------------------------------------
+    def test_39_an_error_while_reading_the_lanes_keeps_it_with_one_line(self):
+        self.ledger_off()  # the lane check does not read the lanes then; only the report turn does
+        self.put_marker()
+        self.write_main()
+        module = load("hook_context")
+        real = module.load_sibling
+
+        def broken(name):
+            found = real(name)
+            if name == "lane_ledger":
+                found.read_lanes = mock.Mock(side_effect=OSError("lanes gone"))
+            return found
+
+        payload = json.dumps(self.payload())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(module, "load_sibling", side_effect=broken), \
+                mock.patch("sys.stdin", io.StringIO(payload)), redirect_stdout(out), redirect_stderr(err):
+            code = module.main(["--root", str(self.root), "--home", str(self.home)])
+        self.assertEqual((0, ""), (code, out.getvalue()), err.getvalue())
+        lines = [ln for ln in err.getvalue().splitlines() if ln.startswith("hook_context: report-turn")]
+        self.assertEqual(1, len(lines), err.getvalue())
+        self.assertIn("cannot be judged", lines[0])
+        self.assertIn("lanes gone", lines[0])
+        self.assertTrue(self.marker().is_file())
+
+    def test_40_a_lane_with_no_activity_time_that_is_not_back_keeps_it_with_one_line(self):
+        self.ledger_off()
+        self.put_marker()
+        self.folder.mkdir(parents=True)
+        (self.folder / f"agent-{self.LANE}.meta.json").write_text(json.dumps({"name": "x"}), encoding="utf-8")
+        (self.folder / f"agent-{self.LANE}.jsonl").write_text(
+            json.dumps({"type": "assistant", "timestamp": iso(self.T + 60), "message": {"content": "x"}}) + "\n",
+            encoding="utf-8")
+        self.assert_unjudged(self.stop()[0])
+
+    def test_41_a_returned_lane_with_no_activity_time_does_not_keep_it_and_says_nothing(self):
+        self.ledger_off()
+        self.put_marker()
+        records = [self.prompt(self.T + 60), self.end(self.T + 120)]
+        for rec in records:
+            del rec["timestamp"]
+        self.lane(self.LANE, records)
+        proc, _ = self.stop()
+        self.assert_removed(proc)
+        self.assertEqual("", proc.stderr)
+
+    def test_42_a_main_transcript_tail_that_starts_after_t_keeps_it_with_one_line(self):
+        self.put_marker()
+        self.main = [self.prompt(self.T - 100), *self.padding(self.T + 10)]
+        self.assert_unjudged(self.stop()[0])
+
+    def test_43_a_main_transcript_tail_that_reaches_back_before_t_does_not_keep_it(self):
+        self.put_marker()
+        self.main = [self.prompt(self.T - 100), *self.padding(self.T - 50)]
+        self.assert_removed(self.stop()[0])
+
+    def test_44_a_main_transcript_tail_with_no_time_at_all_keeps_it_with_one_line(self):
+        self.put_marker()
+        self.write_transcript(self.prompt(self.T - 100), *self.padding(None), usage_record(100_000))
+        args = [sys.executable, str(SCRIPT), "--root", str(self.root), "--home", str(self.home)]
+        proc = subprocess.run(args, input=json.dumps(self.payload()), capture_output=True, text=True,
+                              encoding="utf-8", env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+                              cwd=str(self.tmp), timeout=20)
+        self.assert_unjudged(proc)
+
+    # --- the stop's output ------------------------------------------------------------------------------------------
+    def test_45_a_notice_stop_removes_it_and_prints_what_it_prints_without_a_marker(self):
+        self.put_marker()
+        proc, out = self.stop(percent=75)
+        self.assert_removed(proc)
+        self.assertEqual({"systemMessage": "context 75%"}, out)
+        bare, bare_out = self.stop(percent=75, root=self.tmp / "state-without-marker")
+        self.assertEqual((bare.stdout, bare.returncode), (proc.stdout, proc.returncode))
+        self.assertEqual(bare_out, out)
+
 
 if __name__ == "__main__":
     unittest.main()

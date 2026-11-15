@@ -8,8 +8,10 @@
 file, byte for byte, then records it as below, so the main session never writes the verdict text again. SAVED must be a
 regular file under `<state folder>/returns/` once both paths are resolved (the state folder is `DIR/.claude/state` with
 `--home DIR`, else devenv_state.default_root()); TEXT must equal SAVED's second line (the second line of the return the
-main session received, so a summary or another round's saved return is not taken); the verdict file must not exist.
-Otherwise nothing is copied or recorded (exit 2). SAVED stays where it is. The caller picks SAVED: the path a send-back
+main session received, so a summary or another round's saved return is not taken); SAVED must hold no line that starts
+with `full text:` (a short return after a send-back; the refusal names the line); the verdict file must not exist (the
+refusal says to record it without --from-file when an earlier call copied it and then failed). Otherwise nothing is
+copied or recorded (exit 2). SAVED stays where it is. The caller picks SAVED: the path a send-back
 or a `full text:` line names, else the `returns/<session_id>/<agent_id>-<n>.md` whose first lines are the return's.
 
 The ledger is `<improve_root>/state/review-rounds.tsv`, with improve_root from `rules_layer.py paths` in strict mode
@@ -432,13 +434,18 @@ def copy_saved(args, verdict: Path) -> tuple:
         lines = data.decode("utf-8").splitlines()
     except UnicodeDecodeError as exc:
         raise Stop(USAGE, f"--from-file unreadable: {args.from_file} ({type(exc).__name__})")
+    short = next((ln.strip() for ln in lines if ln.strip().startswith("full text:")), None)
+    if short is not None:
+        raise Stop(USAGE, f"--from-file is a short return sent after a send-back; its line `{short}` names the saved "
+                          f"full text: record that file (nothing copied)")
     if len(lines) < 2 or lines[1].strip() != args.line2.strip():
         raise Stop(USAGE, f"--line2 is not the second line of {args.from_file}; pick the saved return of this round "
                           f"(nothing copied)")
     counts = verdict_counts(data, real)
     try:
         os.lstat(verdict)
-        raise Stop(USAGE, f"the verdict file is already there: {verdict}; --from-file never overwrites it")
+        raise Stop(USAGE, f"the verdict file is already there: {verdict}; --from-file never overwrites it. An earlier "
+                          f"call may have copied it and then failed; record it without --from-file")
     except FileNotFoundError:
         pass
     except OSError as exc:
