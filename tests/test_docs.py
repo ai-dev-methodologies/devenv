@@ -1471,6 +1471,7 @@ LEGACY_INPUT_LINES = {
     "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = (",
                                "KO_REPORT_PHRASES = (", "KO_REPORT_FOLLOWERS = ", "KO_INNER_PARTICLES = "),
     "scripts/dispatch_check.py": ("KO_LABELS = ", "KO_WORDS = "),
+    "scripts/hook_return.py": ("KO_METHOD_MARKS = ",),
 }
 
 
