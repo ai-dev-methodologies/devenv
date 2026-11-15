@@ -581,9 +581,12 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 서브에이전트가 Bash로 부른 `dispatch order`·`dispatch close`는 `hook_read.py`가 거부한다. `--reseal` 없는 `dispatch order --dry-run`과 `dispatch audit`은 통과한다(「증거 보호」 참고).
 
 #### 발주 종결
-`dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>]`는 종결 검사다. 메인 세션이 반환을 읽은 뒤, 등록부 행을 쓰기 전에 실행한다. 실패한 검사마다 1줄, 종결 조건 행마다 1줄(`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`)을 출력하고 끝에 `close: PASS`를 낸다. 실패하면 `close: FAIL <n>`과 exit 6이다. 통과하면 종결 표지 `<improve_root>/state/dispatch-seal/<name>.closed`를 쓰고 다음에 실행할 등록부 명령(`close: next:`)을 출력한다.
+`dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>] [--dry-run]`는 종결 검사다. 메인 세션이 반환을 읽은 뒤, 등록부 행을 쓰기 전에 실행한다. 실패한 검사마다 1줄, 종결 조건 행마다 1줄(`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`)을 출력하고 끝에 `close: PASS`를 낸다. 실패하면 `close: FAIL <n>`과 exit 6이다. 통과하면 종결 표지 `<improve_root>/state/dispatch-seal/<name>.closed`를 쓰고 다음에 실행할 등록부 명령(`close: next:`)을 출력한다.
 
 - 전체 시험을 돌리는 행은 도구 호출 1번의 제한 시간을 넘을 수 있다. `close`는 백그라운드로 실행하고 로그를 본다.
+- `close --dry-run`은 run · grep0 · files0 행을 돌리지 않고 종결 표식과 종결 실패 기록을 쓰지 않으며, 나머지 검사가 모두 통과할 때만 종료 코드 0으로 끝난다.
+  - `close`가 찍는 줄을 `close: next:` 없이 같은 순서로 찍고, 끝에 `close: DRY-RUN PASS (<k> rows not run)`(종료 코드 0) 또는 `close: DRY-RUN FAIL <f> (<k> rows not run)`(종료 코드 6)을 낸다. 돌리지 않은 행은 `<k>`에 들고 `<f>`에는 들지 않는다.
+  - `--abandon`을 뺀 `close`의 모든 옵션을 받는다(`--abandon`과 함께 쓰면 사용법 오류다). 긴 행을 돌리기 전에 반환 · 봉인 · 검수 판정 검사를 먼저 본다.
 - `--order-amended`가 있으면 발주문은 `## 발주 뒤 변경` 제목 뒤에 덧붙인 글로만 바뀔 수 있다. 그 절의 `쓰기 목록 확대:` 줄은 쓰기 목록에 더한다.
   - 확대 줄은 쓰기 목록과 같은 문법으로 읽는다. 항목은 트리 머리가 가리키는 트리에만 더한다.
   - 트리 머리가 없는 줄은 엔진 저장소만 넓힌다.
