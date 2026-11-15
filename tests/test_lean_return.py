@@ -127,6 +127,13 @@ class LeanReturnCase(unittest.TestCase):
             return []
         return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines()]
 
+    def vfile(self, name):
+        """Makes the regular file `name` in the temporary project folder (the input cwd) and returns its absolute path
+        as text: a verdict-file reply names a file that exists."""
+        path = self.proj / name
+        path.write_text("verdict\n", encoding="utf-8")
+        return str(path)
+
     # --- running --------------------------------------------------------------------------------------------
     def run_hook(self, mode, payload, *, root="default", data=None, env=None):
         args = [sys.executable, str(HOOK), mode]
@@ -311,11 +318,11 @@ class SaveTests(LeanReturnCase):
 
     def test_the_send_back_names_the_saved_path_and_the_full_text_line(self):
         self.lean_on()
-        for mode, payload in (("stop", self.stop_input(sized(3000))), ("handback", self.handback_input(body(40)))):
+        for mode, payload in (("stop", self.stop_input(sized(3000))), ("handback", self.handback_input(body(40), agent_id="a1"))):
             with self.subTest(mode=mode):
                 proc, out = self.run_hook(mode, payload)
                 reason = self.assert_blocked(proc, out) if mode == "stop" else self.assert_denied(proc, out)
-                path = self.saved(1 if mode == "stop" else 2)
+                path = self.saved(1) if mode == "stop" else self.saved(1, agent="a1")
                 self.assertIn(str(path), reason)
                 self.assertIn(f"full text: {path}", reason)
                 self.assertNotIn("put the full detail in a file", reason)
@@ -366,7 +373,8 @@ class SaveTests(LeanReturnCase):
                     proc, out = self.run_hook("stop", self.stop_input(sized(3000)))
                     self.assertLess(time.monotonic() - started, TIMEOUT)
                     self.assert_blocked(proc, out)
-                    self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+                    self.assertEqual(2, len(proc.stderr.strip().splitlines()), proc.stderr)
+                    self.assertIn("send-back record not written", proc.stderr)
                     self.assertIn("not saved", proc.stderr)
                     self.assertEqual([], list(outside.rglob("*")))
                     if place.is_symlink() or place.exists():
@@ -484,11 +492,11 @@ class MethodMarkTests(LeanReturnCase):
         self.install_agents()
         closing = "Key decision and why: none\nOrder wrong or better way: none"
         returns = {REVIEWER: f"Additional instructions received: 0\nH 1 · M 0 · L 2\n"
-                                    f"/tmp/w/plan-review-verdict.md\n{closing}",
+                                    f"{self.vfile('plan-review-verdict.md')}\n{closing}",
                    REVIEWER_X: f"Additional instructions received: 0\nH 0 · M 0 · L 0\n"
-                                     f"Verdict file: `/tmp/w/x-verdict.r2.md`\n{closing}",
+                                     f"Verdict file: `{self.vfile('x-verdict.r2.md')}`\n{closing}",
                    JUDGE: f"Additional instructions received: 1\nH 0 · M 2 · L 0\npass\n"
-                                f"/tmp/w/plan-judge-verdict.md\n{closing}"}
+                                f"{self.vfile('plan-judge-verdict.md')}\n{closing}"}
         for kind, text in returns.items():
             with self.subTest(kind=kind):
                 self.assert_passed(*self.run_hook("stop", self.stop_input(text, agent_type=kind)))
@@ -547,25 +555,25 @@ class MethodMarkTests(LeanReturnCase):
     def test_n1_a_verdict_file_shape_whose_second_line_is_not_the_count_is_sent_back(self):
         self.lean_on()
         self.install_agents(REVIEWER)
-        text = f"Additional instructions received: 0\nno findings\n/tmp/w/plan-review-verdict.md\n{self.CLOSING}"
+        text = f"Additional instructions received: 0\nno findings\n{self.vfile('plan-review-verdict.md')}\n{self.CLOSING}"
         self.assert_blocked(*self.review_reply(REVIEWER, text))
 
     def test_n2_a_path_line_of_four_words_ending_in_md_is_sent_back(self):
         self.lean_on()
         self.install_agents(REVIEWER)
-        text = f"Additional instructions received: 0\nH 1 · M 0 · L 2\nsee the verdict /tmp/w/v.md\n{self.CLOSING}"
+        text = f"Additional instructions received: 0\nH 1 · M 0 · L 2\nsee the verdict {self.vfile('v-verdict.md')}\n{self.CLOSING}"
         self.assert_blocked(*self.review_reply(REVIEWER, text))
 
     def test_n3_a_path_line_that_does_not_end_in_md_is_sent_back(self):
         self.lean_on()
         self.install_agents(REVIEWER)
-        text = f"Additional instructions received: 0\nH 1 · M 0 · L 2\n/tmp/w/plan-review-verdict.txt\n{self.CLOSING}"
+        text = f"Additional instructions received: 0\nH 1 · M 0 · L 2\n{self.vfile('plan-review-verdict.txt')}\n{self.CLOSING}"
         self.assert_blocked(*self.review_reply(REVIEWER, text))
 
     def test_n4_three_lines_after_the_path_are_sent_back(self):
         self.lean_on()
         self.install_agents(REVIEWER)
-        text = (f"Additional instructions received: 0\nH 1 · M 0 · L 2\n/tmp/w/plan-review-verdict.md\none more\n"
+        text = (f"Additional instructions received: 0\nH 1 · M 0 · L 2\n{self.vfile('plan-review-verdict.md')}\none more\n"
                 f"{self.CLOSING}")
         self.assert_blocked(*self.review_reply(REVIEWER, text))
 
@@ -573,10 +581,11 @@ class MethodMarkTests(LeanReturnCase):
         self.lean_on()
         self.install_agents(REVIEWER, JUDGE)
         head = "Additional instructions received: 0\nH 1 · M 0 · L 2\n"
-        cases = {"none": (REVIEWER, f"{head}/tmp/w/plan-review-verdict.md"),
-                 "one": (REVIEWER, f"{head}/tmp/w/plan-review-verdict.md\n주요 결정과 이유: 없음"),
-                 "two": (REVIEWER, f"{head}/tmp/w/plan-review-verdict.md\n주요 결정과 이유: 없음\n더 나은 길: 없음"),
-                 "judge": (JUDGE, f"{head}통과\n`/tmp/w/plan-judge-verdict.md`\n주요 결정과 이유: 없음\n더 나은 길: 없음")}
+        path, judge_path = self.vfile("plan-review-verdict.md"), self.vfile("plan-judge-verdict.md")
+        cases = {"none": (REVIEWER, f"{head}{path}"),
+                 "one": (REVIEWER, f"{head}{path}\n주요 결정과 이유: 없음"),
+                 "two": (REVIEWER, f"{head}{path}\n주요 결정과 이유: 없음\n더 나은 길: 없음"),
+                 "judge": (JUDGE, f"{head}통과\n`{judge_path}`\n주요 결정과 이유: 없음\n더 나은 길: 없음")}
         for case, (kind, text) in cases.items():
             with self.subTest(case=case):
                 self.assert_passed(*self.review_reply(kind, text))
@@ -584,7 +593,7 @@ class MethodMarkTests(LeanReturnCase):
     def test_n6_a_korean_first_line_passes(self):
         self.lean_on()
         self.install_agents(REVIEWER)
-        text = f"수신한 추가 지시 0건\nH 1 · M 0 · L 2\n/tmp/w/plan-review-verdict.md\n{self.CLOSING}"
+        text = f"수신한 추가 지시 0건\nH 1 · M 0 · L 2\n{self.vfile('plan-review-verdict.md')}\n{self.CLOSING}"
         self.assert_passed(*self.review_reply(REVIEWER, text))
 
     def test_n7_finding_lines_whose_last_line_is_a_two_word_md_line_are_sent_back(self):
@@ -597,7 +606,7 @@ class MethodMarkTests(LeanReturnCase):
     def test_n8_a_judge_verdict_file_reply_without_the_verdict_line_is_sent_back(self):
         self.lean_on()
         self.install_agents(JUDGE)
-        text = f"Additional instructions received: 0\nH 0 · M 0 · L 0\n/tmp/w/plan-judge-verdict.md\n{self.CLOSING}"
+        text = f"Additional instructions received: 0\nH 0 · M 0 · L 0\n{self.vfile('plan-judge-verdict.md')}\n{self.CLOSING}"
         self.assert_blocked(*self.review_reply(JUDGE, text))
 
     def test_n9_one_finding_line_of_four_words_or_more_ending_in_md_is_sent_back(self):
@@ -823,6 +832,608 @@ class RecordFromFileTests(LeanReturnCase):
         proc = self.record()
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("recorded: plan-review round 1: H 1 · M 0 · L 2", proc.stdout)
+
+    # --- order leanfix3-u2: a rewrite name and an earlier larger save are refused ---------------------------------
+    BIG = VERDICT + "extra line (ran)\n" * 40
+    SMALL = "Additional instructions received: 0\nH 1 · M 0 · L 2\nshort (ran)\n"
+    TINY = "x\nH 1 · M 0 · L 2\n"
+    LINE2 = "H 1 · M 0 · L 2"
+
+    def u2_put(self, name, content, session=SESSION):
+        """A saved return `name` in the session folder (text as UTF-8, bytes as they are); its path."""
+        place = self.state / "returns" / session / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+        return place
+
+    def u2_reset(self):
+        """No saved returns, no verdict file and no ledger, for the next sub-case."""
+        shutil.rmtree(self.state / "returns", ignore_errors=True)
+        shutil.rmtree(self.repo / ".improve", ignore_errors=True)
+        if self.target.exists():
+            self.target.unlink()
+
+    def u2_copy(self, chosen):
+        return self.record("--from-file", chosen, "--line2", self.LINE2)
+
+    def assert_u2_copied(self, proc, chosen):
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(chosen.read_bytes(), self.target.read_bytes())
+        self.assertIn("recorded: plan-review round 1", proc.stdout)
+
+    def assert_u2_refused(self, proc):
+        self.assert_refused(proc)
+        self.assertFalse(self.target.exists())
+
+    def test_u2_plain_full_save_copies(self):
+        chosen = self.u2_put(f"{AGENT}-1.md", self.VERDICT)
+        self.assert_u2_copied(self.u2_copy(chosen), chosen)
+
+    def test_u2_a_later_short_save_does_not_block_the_full_one(self):
+        cases = {"ninth then tenth": ({f"{AGENT}-9.md": self.SMALL, f"{AGENT}-10.md": self.BIG}, f"{AGENT}-9.md"),
+                 "later short": ({f"{AGENT}-1.md": self.BIG, f"{AGENT}-2.md": self.SMALL,
+                                  f"{AGENT}-3-rewrite.md": self.SMALL}, f"{AGENT}-1.md"),
+                 "later larger": ({f"{AGENT}-1.md": self.SMALL, f"{AGENT}-2.md": self.BIG}, f"{AGENT}-1.md")}
+        for case, (files, pick) in cases.items():
+            with self.subTest(case=case):
+                self.u2_reset()
+                made = {name: self.u2_put(name, text) for name, text in files.items()}
+                chosen = made[pick]
+                self.assert_u2_copied(self.u2_copy(chosen), chosen)
+
+    def test_u2_earlier_smaller_other_line2_other_agent_or_other_session_copies(self):
+        far = self.tmp / ("outside-" + "o" * 120 + ".md")  # a long target: the link itself is larger than SMALL
+        far.write_text(self.BIG, encoding="utf-8")
+        big_head = self.VERDICT.encode("utf-8")
+        over = big_head + b"y" * (1024 * 1024 + 1 - len(big_head))
+        self.assertEqual(1024 * 1024 + 1, len(over))
+        cases = {"smaller": lambda: self.u2_put(f"{AGENT}-1.md", self.TINY),
+                 "equal size": lambda: self.u2_put(f"{AGENT}-1.md", self.SMALL.replace("short", "other")),
+                 "other line2": lambda: self.u2_put(f"{AGENT}-1.md", self.BIG.replace(self.LINE2, "H 0 · M 0 · L 0")),
+                 "other agent": lambda: self.u2_put("bbbb-1.md", self.BIG),
+                 "other session": lambda: self.u2_put(f"{AGENT}-1.md", self.BIG, session="other-session"),
+                 "not utf-8": lambda: self.u2_put(f"{AGENT}-1.md", self.BIG.encode("utf-8") + b"\xff\n"),
+                 "over 1 MiB": lambda: self.u2_put(f"{AGENT}-1.md", over),
+                 "link": lambda: (self.state / "returns" / SESSION / f"{AGENT}-1.md").symlink_to(far)}
+        if hasattr(os, "mkfifo"):
+            cases["fifo"] = lambda: os.mkfifo(self.state / "returns" / SESSION / f"{AGENT}-1.md")
+        if os.name != "nt" and os.geteuid() != 0:
+            cases["unreadable"] = lambda: os.chmod(self.u2_put(f"{AGENT}-1.md", self.BIG), 0)
+        for case, make in cases.items():
+            with self.subTest(case=case):
+                self.u2_reset()
+                chosen = self.u2_put(f"{AGENT}-2.md", self.SMALL)
+                make()
+                started = time.monotonic()
+                self.assert_u2_copied(self.u2_copy(chosen), chosen)
+                self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.BIG, far.read_text(encoding="utf-8"))
+
+    def test_u2_earlier_larger_same_line2_is_refused(self):
+        lone = (self.BIG + "\ud800 lone\n").encode("utf-8", "surrogatepass")
+        cases = {"ninth before tenth": (f"{AGENT}-9.md", self.BIG, f"{AGENT}-10.md"),
+                 "plain": (f"{AGENT}-1.md", self.BIG, f"{AGENT}-2.md"),
+                 "rewrite": (f"{AGENT}-1-rewrite.md", self.BIG, f"{AGENT}-2.md"),
+                 "lone surrogate": (f"{AGENT}-1.md", lone, f"{AGENT}-2.md")}
+        for case, (name, content, pick) in cases.items():
+            with self.subTest(case=case):
+                self.u2_reset()
+                earlier = self.u2_put(name, content)
+                chosen = self.u2_put(pick, self.SMALL)
+                proc = self.u2_copy(chosen)
+                self.assert_u2_refused(proc)
+                self.assertIn(str(earlier), proc.stderr)
+
+    def test_u2_rewrite_save_is_refused(self):
+        cases = {"with an earlier full save": ((f"{AGENT}-1.md", self.BIG), (f"{AGENT}-2-rewrite.md", self.SMALL)),
+                 "without one": ((f"{AGENT}-2-rewrite.md", self.SMALL),),
+                 "rewrite is big": ((f"{AGENT}-2-rewrite.md", self.BIG),),
+                 "rewrite number 1": ((f"{AGENT}-1-rewrite.md", self.SMALL),)}
+        for case, files in cases.items():
+            with self.subTest(case=case):
+                self.u2_reset()
+                chosen = [self.u2_put(name, text) for name, text in files][-1]
+                proc = self.u2_copy(chosen)
+                self.assert_u2_refused(proc)
+                self.assertIn("rewrite", proc.stderr)
+
+    def test_u2_a_full_return_without_the_line_copies(self):
+        for case, line in (("no colon", "full text\n"), ("capital", "Full text: x\n"), ("inside", "xfull text: y\n")):
+            with self.subTest(case=case):
+                self.u2_reset()
+                chosen = self.u2_put(f"{AGENT}-1.md", self.VERDICT + line)
+                self.assert_u2_copied(self.u2_copy(chosen), chosen)
+
+    def test_u2_unresolved_full_text_line_is_refused(self):
+        full = self.state / "returns" / SESSION / f"{AGENT}-1.md"
+        cases = {"resolved": f"full text: {full}", "unresolved": f"full text: {full.with_name('missing-9.md')}",
+                 "placeholder": "full text: <path>", "indented": f"   full text: {full}"}
+        for case, line in cases.items():
+            with self.subTest(case=case):
+                self.u2_reset()
+                if case == "resolved":
+                    self.u2_put(f"{AGENT}-1.md", self.BIG)
+                chosen = self.u2_put(f"{AGENT}-2.md", f"Additional instructions received: 0\n{self.LINE2}\n{line}\n")
+                proc = self.u2_copy(chosen)
+                self.assert_u2_refused(proc)
+                if case == "resolved":
+                    self.assertIn(str(full), proc.stderr)
+
+    def test_u2_the_name_check_reads_the_directory_entry(self):
+        folder = self.state / "returns" / SESSION
+        with self.subTest(case="rewrite called in capitals"):
+            self.u2_reset()
+            self.u2_put(f"{AGENT}-2-rewrite.md", self.SMALL)
+            called = folder / f"{AGENT}-2-REWRITE.md"
+            proc = self.u2_copy(called)
+            self.assert_u2_refused(proc)
+            if called.exists():  # a volume that ignores case: the call reaches the rewrite file
+                self.assertIn("rewrite", proc.stderr)
+        with self.subTest(case="plain called with .MD"):
+            self.u2_reset()
+            earlier = self.u2_put(f"{AGENT}-1.md", self.BIG)
+            self.u2_put(f"{AGENT}-2.md", self.SMALL)
+            called = folder / f"{AGENT}-2.MD"
+            proc = self.u2_copy(called)
+            self.assert_u2_refused(proc)
+            if called.exists():
+                self.assertIn(str(earlier), proc.stderr)
+
+
+# ======================================================================================================================
+class SentBackTests(LeanReturnCase):
+    """Order leanfix3-u2: a send-back leaves an empty `<agent id>.sent-back` record; that agent's next save takes it
+    away and is named `<agent id>-<n>-rewrite.md`."""
+
+    LONG = sized(3000, 5)
+    SHORT = "done (ran)"
+
+    def sent_back(self, agent=AGENT, session=SESSION):
+        return self.root / "returns" / session / f"{agent}.sent-back"
+
+    def rewrite(self, n, agent=AGENT, session=SESSION):
+        return self.root / "returns" / session / f"{agent}-{n}-rewrite.md"
+
+    def gone(self, place):
+        return not (place.is_symlink() or place.exists())
+
+    def records_made(self):
+        found = self.root / "returns"
+        return sorted(p.name for p in found.rglob("*.sent-back")) if found.is_dir() else []
+
+    def fresh_returns(self):
+        place = self.root / "returns"
+        if place.is_symlink():
+            place.unlink()
+        else:
+            shutil.rmtree(place, ignore_errors=True)
+
+    def test_u2_first_save_keeps_the_plain_name(self):
+        self.lean_on()
+        with self.subTest(case="stop"):
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT)))
+            self.assertTrue(self.saved(1).is_file())
+            self.assertTrue(self.gone(self.rewrite(1)))
+            self.assertTrue(self.gone(self.sent_back()))
+        with self.subTest(case="handback"):
+            self.assert_passed(*self.run_hook("handback", self.handback_input(self.SHORT, agent_id="a1")))
+            self.assertTrue(self.saved(1, agent="a1").is_file())
+            self.assertTrue(self.gone(self.rewrite(1, agent="a1")))
+            self.assertTrue(self.gone(self.sent_back("a1")))
+        with self.subTest(case="handback marker left"):
+            self.assert_denied(*self.run_hook("handback", self.handback_input(self.LONG, agent_id="a2")))
+            self.assert_passed(*self.run_hook("handback", self.handback_input(self.LONG, agent_id="a2")))
+            self.assertTrue((self.data / "handback" / "a2").is_file())
+            self.assert_passed(*self.run_hook("handback", self.handback_input(self.SHORT, agent_id="a2")))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.saved(3, agent="a2").read_bytes())
+            self.assertTrue(self.gone(self.rewrite(3, agent="a2")))
+            self.assertTrue(self.gone(self.sent_back("a2")))
+
+    def test_u2_reply_after_a_send_back_is_saved_as_rewrite(self):
+        self.lean_on()
+        for mode, agent in (("stop", AGENT), ("handback", "a1")):
+            with self.subTest(mode=mode):
+                if mode == "stop":
+                    self.assert_blocked(*self.run_hook("stop", self.stop_input(self.LONG)))
+                else:
+                    self.assert_denied(*self.run_hook("handback", self.handback_input(self.LONG, agent_id=agent)))
+                record = self.sent_back(agent)
+                self.assertTrue(record.is_file() and not record.is_symlink(), "no send-back record")
+                self.assertEqual(0, os.lstat(record).st_size)
+                if os.name != "nt":
+                    self.assertEqual(0o600, stat.S_IMODE(os.lstat(record).st_mode))
+                if mode == "stop":
+                    self.assert_passed(*self.run_hook("stop", self.stop_input(self.LONG, stop_hook_active=True)))
+                else:
+                    self.assert_passed(*self.run_hook("handback", self.handback_input(self.LONG, agent_id=agent)))
+                self.assertEqual(self.LONG.encode("utf-8"), self.rewrite(2, agent=agent).read_bytes())
+                self.assertTrue(self.gone(self.saved(2, agent=agent)))
+                self.assertTrue(self.gone(record))
+                if mode == "stop":
+                    self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT)))
+                else:
+                    self.assert_passed(*self.run_hook("handback", self.handback_input(self.SHORT, agent_id=agent)))
+                self.assertEqual(self.SHORT.encode("utf-8"), self.saved(3, agent=agent).read_bytes())
+                self.assertTrue(self.gone(self.rewrite(3, agent=agent)))
+
+    def test_u2_numbers_skip_both_names(self):
+        self.lean_on()
+        folder = self.root / "returns" / SESSION
+        folder.mkdir(parents=True)
+        with self.subTest(case="rewrite name taken"):
+            taken = self.rewrite(2, agent="r1")
+            taken.write_bytes(b"kept")
+            for _ in range(2):
+                self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="r1")))
+            self.assertTrue(self.saved(1, agent="r1").is_file())
+            self.assertTrue(self.saved(3, agent="r1").is_file())
+            self.assertTrue(self.gone(self.saved(2, agent="r1")))
+            self.assertEqual(b"kept", taken.read_bytes())
+        with self.subTest(case="record and plain name taken"):
+            self.saved(1, agent="r2").write_bytes(b"one")
+            self.sent_back("r2").write_bytes(b"")
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="r2")))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(2, agent="r2").read_bytes())
+            self.assertEqual(b"one", self.saved(1, agent="r2").read_bytes())
+            self.saved(1, agent="r3").write_bytes(b"one")
+            self.saved(2, agent="r3").write_bytes(b"two")
+            self.sent_back("r3").write_bytes(b"")
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="r3")))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(3, agent="r3").read_bytes())
+            self.assertTrue(self.gone(self.saved(3, agent="r3")))
+
+    def test_u2_prune_removes_rewrite_names(self):
+        self.lean_on()
+        folder = self.root / "returns" / "old-session"
+        folder.mkdir(parents=True)
+        old = time.time() - 15 * DAY
+        names = ("a1-1.md", "a1-2-rewrite.md", "a1-3-rewrite.md", "a1-x-rewrite.md", "a1-4-rewrite.md.bak",
+                 "notes-rewrite.md", "a1-5-Rewrite.md", f"{AGENT}.sent-back")
+        made = {name: folder / name for name in names}
+        for place in made.values():
+            place.write_text("x", encoding="utf-8")
+            os.utime(place, (old, old))
+        os.utime(made["a1-3-rewrite.md"], (time.time() - 13 * DAY,) * 2)
+        far = self.tmp / "far-target.md"
+        far.write_text("t", encoding="utf-8")
+        os.utime(far, (old, old))
+        link = folder / "a1-9-rewrite.md"
+        link.symlink_to(far)
+        self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT)))
+        self.assertTrue(self.gone(made["a1-1.md"]))
+        self.assertTrue(self.gone(made["a1-2-rewrite.md"]))
+        for name in names[2:]:
+            self.assertTrue(made[name].is_file(), name)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual("t", far.read_text(encoding="utf-8"))
+
+    def test_u2_saved_name_regex(self):
+        saved_name, parts = load("hook_return").SAVED_NAME, load("review_rounds").SAVED_PARTS
+        good = ("a-1.md", "a-12-rewrite.md", "a_b-3.md", "A0-1-rewrite.md", "a-1-2.md", "a-1-2-rewrite.md", "--1.md")
+        bad = ("a-1-rewrite2.md", "a-1-rewrite.md.bak", "a-1-Rewrite.md", "a-rewrite.md", "a-1-rewrite-rewrite.md",
+               "a-1.md.bak", "a-1.txt", "-1.md", "a.md", "a-1-rewrite.txt", "a b-1.md", "a" * 129 + "-1.md")
+        for name, expected in [(n, True) for n in good] + [(n, False) for n in bad]:
+            with self.subTest(name=name[:40]):
+                self.assertEqual(expected, bool(saved_name.fullmatch(name)))
+                self.assertEqual(expected, bool(parts.fullmatch(name)))
+        found = parts.fullmatch("a-1-2-rewrite.md")
+        self.assertEqual(("a-1", "2"), (found.group("agent"), found.group("n")))
+        self.assertTrue(found.group("rewrite"))
+        found = parts.fullmatch("a-12.md")
+        self.assertEqual(("a", "12", None), (found.group("agent"), found.group("n"), found.group("rewrite")))
+
+    def test_u2_a_reply_after_an_unsaved_full_text_is_still_a_rewrite(self):
+        self.lean_on()
+        huge = "x" * (1024 * 1024 + 1)
+        with self.subTest(case="unsaved full text"):
+            self.assert_blocked(*self.run_hook("stop", self.stop_input(huge, agent_id="big1")))
+            self.assertTrue(self.gone(self.saved(1, agent="big1")))
+            self.assertTrue(self.sent_back("big1").is_file())
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="big1",
+                                                                      stop_hook_active=True)))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(1, agent="big1").read_bytes())
+            self.assertTrue(self.gone(self.saved(1, agent="big1")))
+            self.assertTrue(self.gone(self.sent_back("big1")))
+        with self.subTest(case="unsaved rewrite"):
+            self.assert_blocked(*self.run_hook("stop", self.stop_input(huge, agent_id="big2")))
+            self.assert_passed(*self.run_hook("stop", self.stop_input(huge, agent_id="big2", stop_hook_active=True)))
+            self.assertTrue(self.gone(self.sent_back("big2")))
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="big2")))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.saved(1, agent="big2").read_bytes())
+            self.assertTrue(self.gone(self.rewrite(1, agent="big2")))
+
+    def test_u2_a_passing_reply_or_a_retry_leaves_no_record(self):
+        self.lean_on()
+        cases = {"within the limits": ("p1", self.SHORT, {}),
+                 "stop_hook_active": ("p2", self.LONG, {"stop_hook_active": True}),
+                 "empty agent_type": ("p3", self.LONG, {"agent_type": ""})}
+        for case, (agent, text, changes) in cases.items():
+            with self.subTest(case=case):
+                self.assert_passed(*self.run_hook("stop", self.stop_input(text, agent_id=agent, **changes)))
+                self.assertTrue(self.saved(1, agent=agent).is_file())
+                self.assertEqual([], self.records_made())
+
+    def test_u2_a_record_belongs_to_its_session_and_agent_and_both_points_share_it(self):
+        self.lean_on()
+        with self.subTest(case="other agent"):
+            self.assert_blocked(*self.run_hook("stop", self.stop_input(self.LONG, agent_id="pa")))
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="pb")))
+            self.assertTrue(self.saved(1, agent="pb").is_file())
+            self.assertTrue(self.gone(self.rewrite(1, agent="pb")))
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="pa")))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(2, agent="pa").read_bytes())
+        with self.subTest(case="other session"):
+            self.assert_blocked(*self.run_hook("stop", self.stop_input(self.LONG, agent_id="pc", session_id="s-one")))
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="pc", session_id="s-two")))
+            self.assertTrue(self.saved(1, agent="pc", session="s-two").is_file())
+            self.assertTrue(self.gone(self.rewrite(1, agent="pc", session="s-two")))
+            self.assertTrue(self.sent_back("pc", session="s-one").is_file())
+        with self.subTest(case="stop then handback"):
+            self.assert_blocked(*self.run_hook("stop", self.stop_input(self.LONG, agent_id="pd")))
+            self.assert_passed(*self.run_hook("handback", self.handback_input(self.SHORT, agent_id="pd")))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(2, agent="pd").read_bytes())
+        with self.subTest(case="handback then stop"):
+            self.assert_denied(*self.run_hook("handback", self.handback_input(self.LONG, agent_id="pe")))
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT, agent_id="pe")))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(2, agent="pe").read_bytes())
+
+    def test_u2_a_record_place_that_is_a_link_a_folder_or_a_fifo_is_never_followed_or_opened(self):
+        self.lean_on()
+        with self.subTest(case="returns link"):
+            self.fresh_returns()
+            outside = self.tmp / "outside-returns"
+            (outside / SESSION).mkdir(parents=True)
+            (outside / SESSION / f"{AGENT}.sent-back").write_bytes(b"")
+            (self.root / "returns").symlink_to(outside, target_is_directory=True)
+            proc, out = self.run_hook("stop", self.stop_input(self.SHORT))
+            self.assert_passed(proc, out)
+            self.assertIn("not saved", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(sorted([SESSION, f"{AGENT}.sent-back"]), sorted(p.name for p in outside.rglob("*")))
+        with self.subTest(case="session link"):
+            self.fresh_returns()
+            outside = self.tmp / "outside-session"
+            outside.mkdir()
+            (outside / f"{AGENT}.sent-back").write_bytes(b"")
+            (self.root / "returns").mkdir()
+            (self.root / "returns" / SESSION).symlink_to(outside, target_is_directory=True)
+            proc, out = self.run_hook("stop", self.stop_input(self.LONG))
+            self.assert_blocked(proc, out)
+            self.assertIn("not saved", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual([f"{AGENT}.sent-back"], sorted(p.name for p in outside.iterdir()))
+        with self.subTest(case="folder"):
+            self.fresh_returns()
+            record = self.sent_back()
+            record.mkdir(parents=True)
+            (record / "keep.txt").write_text("k", encoding="utf-8")
+            proc, out = self.run_hook("stop", self.stop_input(self.SHORT))
+            self.assert_passed(proc, out)
+            self.assertIn("send-back record not removed", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(self.SHORT.encode("utf-8"), self.saved(1).read_bytes())
+            self.assertTrue(self.gone(self.rewrite(1)))
+            self.assertEqual("k", (record / "keep.txt").read_text(encoding="utf-8"))
+        with self.subTest(case="link"):
+            self.fresh_returns()
+            far = self.tmp / "outside-file.txt"
+            far.write_text("x", encoding="utf-8")
+            record = self.sent_back()
+            record.parent.mkdir(parents=True)
+            record.symlink_to(far)
+            self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT)))
+            self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(1).read_bytes())
+            self.assertTrue(self.gone(record))
+            self.assertEqual("x", far.read_text(encoding="utf-8"))
+        if hasattr(os, "mkfifo"):
+            with self.subTest(case="fifo"):
+                self.fresh_returns()
+                record = self.sent_back()
+                record.parent.mkdir(parents=True)
+                os.mkfifo(record)
+                started = time.monotonic()
+                self.assert_passed(*self.run_hook("stop", self.stop_input(self.SHORT)))
+                self.assertLess(time.monotonic() - started, 5)
+                self.assertEqual(self.SHORT.encode("utf-8"), self.rewrite(1).read_bytes())
+                self.assertTrue(self.gone(record))
+
+    def test_u2_bad_ids_write_no_send_back_record(self):
+        self.lean_on()
+        bad = ({"session_id": "../x"}, {"agent_id": "a/b"}, {"agent_id": None}, {"session_id": "s" * 129})
+        for n, changes in enumerate(bad):
+            with self.subTest(changes=str(changes)[:40]):
+                self.assert_blocked(*self.run_hook("stop", self.stop_input(self.LONG, **changes)))
+                proc, out = self.run_hook("handback", self.handback_input(self.LONG, **changes),
+                                          data=self.tmp / f"bad-data-{n}")
+                if "agent_id" in changes:  # no usable agent id: the once-only marker cannot be written, so no denial
+                    self.assert_passed(proc, out)
+                else:
+                    self.assert_denied(proc, out)
+                self.assertEqual([], sorted(str(p) for p in self.tmp.rglob("*.sent-back")))
+                self.assertFalse((self.root / "x").exists())
+                self.assertEqual([], sorted(str(p) for p in self.tmp.rglob("x")))
+
+    def test_u2_marks_only_send_back_leaves_no_record(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        unmarked = "Additional instructions received: 0\nTests pass"
+        with self.subTest(case="stop"):
+            self.assert_blocked(*self.run_hook("stop", self.stop_input(unmarked, agent_type=EXEC_HIGH)))
+            self.assertEqual([], self.records_made())
+            self.assert_passed(*self.run_hook("stop", self.stop_input(unmarked, agent_type=EXEC_HIGH,
+                                                                      stop_hook_active=True)))
+            self.assertEqual(unmarked.encode("utf-8"), self.saved(2).read_bytes())
+            self.assertTrue(self.gone(self.rewrite(2)))
+        with self.subTest(case="handback"):
+            payload = self.handback_input(unmarked, agent_type=EXEC_HIGH, agent_id="m1")
+            self.assert_denied(*self.run_hook("handback", payload))
+            self.assertEqual([], self.records_made())
+            self.assert_passed(*self.run_hook("handback", payload))
+            self.assertEqual(unmarked.encode("utf-8"), self.saved(2, agent="m1").read_bytes())
+            self.assertTrue(self.gone(self.rewrite(2, agent="m1")))
+        with self.subTest(case="length and marks"):
+            both = sized(3000, 31)
+            self.assert_blocked(*self.run_hook("stop", self.stop_input(both, agent_type=EXEC_HIGH, agent_id="m2")))
+            self.assertTrue(self.sent_back("m2").is_file())
+            self.assert_passed(*self.run_hook("stop", self.stop_input(both, agent_type=EXEC_HIGH, agent_id="m2",
+                                                                      stop_hook_active=True)))
+            self.assertEqual(both.encode("utf-8"), self.rewrite(2, agent="m2").read_bytes())
+
+
+# ======================================================================================================================
+class VerdictFileExistenceTests(LeanReturnCase):
+    """Order leanfix3-u2: the verdict-file exemption holds only for a path line that resolves (from the input cwd) to
+    a regular file with `-verdict` in its name."""
+
+    ENDING = "Key decision and why: none\nOrder wrong or better way: none"
+
+    def shapes(self, where):
+        return {"review": (REVIEWER, f"Additional instructions received: 0\nH 1 · M 0 · L 2\n{where}\n{self.ENDING}"),
+                "verdict file line": (REVIEWER, f"Additional instructions received: 0\nH 0 · M 0 · L 0\n"
+                                                f"Verdict file: `{where}`\n{self.ENDING}"),
+                "judge": (JUDGE, f"Additional instructions received: 0\nH 0 · M 2 · L 0\npass\n{where}\n{self.ENDING}")}
+
+    def both_points(self, kind, text, n):
+        """(stop result, handback result) for one reply; the handback uses its own agent id."""
+        return (self.run_hook("stop", self.stop_input(text, agent_type=kind)),
+                self.run_hook("handback", self.handback_input(text, agent_type=kind, agent_id=f"v{n}")))
+
+    def test_u2_an_existing_verdict_file_passes(self):
+        self.lean_on()
+        self.install_agents(REVIEWER, JUDGE)
+        absolute = self.vfile("abs-review-verdict.md")
+        self.vfile("rel-review-verdict.md")
+        far = self.tmp / "far.md"
+        far.write_text("verdict\n", encoding="utf-8")
+        (self.proj / "link-verdict.md").symlink_to(far)
+        n = 0
+        for label, where in (("absolute", absolute), ("relative", "rel-review-verdict.md"),
+                             ("link", str(self.proj / "link-verdict.md"))):
+            for shape, (kind, text) in self.shapes(where).items():
+                n += 1
+                with self.subTest(path=label, shape=shape):
+                    stop, handback = self.both_points(kind, text, n)
+                    self.assert_passed(*stop)
+                    self.assert_passed(*handback)
+        found = self.root / "returns"
+        self.assertEqual([], sorted(p.name for p in found.rglob("*.sent-back")))
+
+    def test_u2_path_line_missing_non_verdict_folder_or_fifo_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        self.user_rules("## lean-limits\nreturn_chars: 9000\n")  # the long path case is judged by its mark only
+        (self.proj / "dir-verdict").mkdir()
+        (self.proj / "dir-verdict" / "notes.md").write_text("n\n", encoding="utf-8")
+        for sub in ("f1", "f2", "f3"):
+            (self.proj / sub).mkdir()
+        (self.proj / "f1" / "x-verdict.md").mkdir()
+        cases = {"missing": str(self.proj / "missing-verdict.md"),
+                 "non-verdict name": self.vfile("notes.md"),
+                 "verdict only in a folder name": str(self.proj / "dir-verdict" / "notes.md"),
+                 "folder": str(self.proj / "f1" / "x-verdict.md"),
+                 "NUL in the path": str(self.proj / "a\u0000-verdict.md"),
+                 "path over 4096 characters": "a" * 5000 + "-verdict.md"}
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.proj / "f2" / "x-verdict.md")
+            (self.proj / "f3" / "y-verdict.md").symlink_to(self.proj / "f2" / "x-verdict.md")
+            cases["fifo"] = str(self.proj / "f2" / "x-verdict.md")
+            cases["link to a fifo"] = str(self.proj / "f3" / "y-verdict.md")
+        for n, (case, where) in enumerate(cases.items()):
+            with self.subTest(case=case):
+                kind, text = self.shapes(where)["review"]
+                started = time.monotonic()
+                stop, handback = self.both_points(kind, text, n)
+                self.assertLess(time.monotonic() - started, 5)
+                for proc, _ in (stop, handback):
+                    self.assertNotIn("Traceback", proc.stderr)
+                self.assertIn("(unverified)", self.assert_blocked(*stop))
+                self.assertIn("(unverified)", self.assert_denied(*handback))
+
+    def test_u2_a_relative_path_resolves_from_the_input_cwd(self):
+        self.lean_on()
+        self.install_agents(REVIEWER)
+        self.vfile("rel-verdict.md")
+        (self.tmp / "only-here-verdict.md").write_text("verdict\n", encoding="utf-8")
+        kind, text = self.shapes("rel-verdict.md")["review"]
+        stop, handback = self.both_points(kind, text, 1)
+        self.assert_passed(*stop)
+        self.assert_passed(*handback)
+        kind, text = self.shapes("only-here-verdict.md")["review"]
+        stop, handback = self.both_points(kind, text, 2)
+        self.assert_blocked(*stop)
+        self.assert_denied(*handback)
+
+
+# ======================================================================================================================
+class U2DocTests(unittest.TestCase):
+    """Order leanfix3-u2: the README limits and the lean skill name what the code cannot close."""
+
+    EN_LIMITS = (
+        "- `--from-file` refuses a saved return when an earlier saved return of the same agent has the same second "
+        "line and more bytes, even when the earlier one is an older round; record such a verdict without "
+        "`--from-file`.",
+        "- The reply saved right after this gate sent the same agent back for its length is named as a rewrite and is "
+        "never copied by `--from-file`; record such a verdict without `--from-file`.",
+        "- In a review type's verdict-file reply the two lines after the path line are not read, so up to two "
+        "finding lines there pass without a check mark.",
+        "- The verdict line of a judge type's verdict-file reply is not read, so a finding written in its place "
+        "passes without a check mark.",
+        "- A verdict-file reply whose path does not resolve from the subagent's working folder to a regular file "
+        "with `-verdict` in its name is sent back once for a check mark.",
+        "- `--from-file` refuses a saved return in which any line starts with `full text:`, a full verdict that "
+        "quotes that phrase included; record such a verdict without `--from-file`.",
+    )
+    KO_LIMITS = (
+        "- `--from-file`은 같은 에이전트의 앞 번호 저장본이 둘째 줄이 같고 바이트가 더 크면, 그 앞 번호 저장본이 "
+        "이전 회차의 것이어도 복사를 거부한다. 그런 판정문은 `--from-file` 없이 기록한다.",
+        "- 이 게이트가 같은 에이전트를 길이 때문에 돌려보낸 바로 다음에 저장한 답은 `-rewrite`가 붙은 이름으로 저장되고 "
+        "`--from-file`이 복사하지 않는다. 그런 판정문은 `--from-file` 없이 기록한다.",
+        "- 검수 타입의 판정문 파일 반환에서 경로 줄 뒤 두 줄은 읽지 않으므로, 그 자리의 지적 줄 두 개까지는 확인 방법 "
+        "표기 없이 통과한다.",
+        "- 판정 타입의 판정문 파일 반환에서 판정 줄은 읽지 않으므로, 그 자리에 쓴 지적은 확인 방법 표기 없이 통과한다.",
+        "- 경로가 서브에이전트의 작업 폴더에서 `-verdict`가 든 일반 파일로 풀리지 않는 판정문 파일 반환은 확인 방법 "
+        "표기를 위해 한 번 돌려보낸다.",
+        "- `--from-file`은 어느 줄이든 `full text:`로 시작하는 줄이 든 저장본을 거부한다. 그 문구를 줄 머리에 인용한 "
+        "판정문 전문도 거부되므로 그런 판정문은 `--from-file` 없이 기록한다.",
+    )
+    EN_ROW = ("| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | The return length hook, while lean mode is on "
+              "| Each subagent return in full, as it came, before it is judged, removed after 14 days. The reply saved "
+              "right after a send-back for length is named `<agent id>-<n>-rewrite.md`, and an empty `<agent id>.sent-back` file "
+              "stays until that agent's next save and is not removed by age |")
+    KO_ROW = ("| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | 반환 길이 훅(lean 모드가 켜져 있을 때) | "
+              "판정 전에 받은 서브에이전트 반환 전문을 그대로 저장하고 14일 뒤 지운다. 길이 때문에 되돌린 바로 다음에 저장한 답은 "
+              "`<agent id>-<n>-rewrite.md`로 저장하고, 그 에이전트의 다음 저장까지 빈 `<agent id>.sent-back` 파일이 "
+              "남으며 나이로는 지우지 않는다 |")
+    SKILL_LINES = (
+        "   is not always the verdict. The reply saved right after a send-back for length is named "
+        "`<agent id>-<n>-rewrite.md`;",
+        "   `review record` refuses it, so pick the agent's earlier `<agent id>-<n>.md` or record without "
+        "`--from-file`. When a fact needed",
+    )
+
+    @staticmethod
+    def section(lines, head):
+        start = lines.index(head)
+        rest = lines[start + 1:]
+        end = next((i for i, ln in enumerate(rest) if ln.startswith("## ")), len(rest))
+        return rest[:end]
+
+    def test_u2_readme_limits_name_the_six_gaps(self):
+        for name, head, limits, row in (("README.md", "## Limits", self.EN_LIMITS, self.EN_ROW),
+                                        ("README.ko.md", "## 한계", self.KO_LIMITS, self.KO_ROW)):
+            lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
+            part = self.section(lines, head)
+            for sentence in limits:
+                with self.subTest(file=name, sentence=sentence[:50]):
+                    self.assertEqual(1, part.count(sentence))
+            with self.subTest(file=name, row=True):
+                self.assertEqual(1, lines.count(row))
+
+    def test_u2_the_lean_skill_says_a_rewrite_is_never_recorded(self):
+        lines = (ROOT / "skills" / "lean" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+        for sentence in self.SKILL_LINES:
+            with self.subTest(line=sentence[:50]):
+                self.assertEqual(1, lines.count(sentence))
 
 
 if __name__ == "__main__":

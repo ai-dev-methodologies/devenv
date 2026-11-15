@@ -130,7 +130,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `~/.claude/logs/context-budget.log` | The SessionStart hook, every session | One line with the start load of instruction files |
 | `<plugin data>/bash-out/` | The Bash hook | Full outputs that were replaced, the newest 50 |
 | `<plugin data>/handback/<agent id>` | The return length hook | A marker per subagent whose report was sent back once, naming its session and agent |
-| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | The return length hook, while lean mode is on | Each subagent return in full, as it came, before it is judged; removed after 14 days |
+| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | The return length hook, while lean mode is on | Each subagent return in full, as it came, before it is judged, removed after 14 days. The reply saved right after a send-back for length is named `<agent id>-<n>-rewrite.md`, and an empty `<agent id>.sent-back` file stays until that agent's next save and is not removed by age |
 | `~/.claude/state/lanes/<project folder>-<hash>.jsonl` · `~/.claude/state/lanes/started/<session id>` · `~/.claude/state/lanes/stop/<session id>.json` | `lane_ledger.py`, the SubagentStart hook, the Stop hook | The lane ledger events, one marker line per started subagent, and the lane block count of the current turn |
 | `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | The applied baseline version, your consent, your chosen groups and block items, and the hash of each file and of the block it wrote |
 | `~/.claude/backups/devenv-baseline/<UTC time>/` | `baseline_sync.py` | Copies of the files a baseline run overwrote |
@@ -1331,6 +1331,12 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - The return gate sends a return back once per agent (in auto mode it refuses the report once), and that one send-back names every reason: lines, characters and a missing check mark.
 - The return gate counts only `\n` and `\r` as line breaks. Text split only by U+2028, U+0085 or `\x0b` counts as one line. Line length is not checked; the 2,500-character limit counts the whole return.
 - Saved returns (`~/.claude/state/returns/`) hold each return as it came, a secret included when a return carried one, until they are removed after 14 days.
+- `--from-file` refuses a saved return when an earlier saved return of the same agent has the same second line and more bytes, even when the earlier one is an older round; record such a verdict without `--from-file`.
+- The reply saved right after this gate sent the same agent back for its length is named as a rewrite and is never copied by `--from-file`; record such a verdict without `--from-file`.
+- In a review type's verdict-file reply the two lines after the path line are not read, so up to two finding lines there pass without a check mark.
+- The verdict line of a judge type's verdict-file reply is not read, so a finding written in its place passes without a check mark.
+- A verdict-file reply whose path does not resolve from the subagent's working folder to a regular file with `-verdict` in its name is sent back once for a check mark.
+- `--from-file` refuses a saved return in which any line starts with `full text:`, a full verdict that quotes that phrase included; record such a verdict without `--from-file`.
 - The check mark test looks for one mark anywhere in the return. It does not check each result line.
 - The check mark test is off for a type until its installed definition has the mark paragraph: run `/devenv:setup` to bring the baseline definitions up to date.
 - A subagent started or woken in a report turn keeps the main thread's Read restriction until the turn that receives its return notice ends, even when it has nothing to do with the table (at most 60 minutes).
