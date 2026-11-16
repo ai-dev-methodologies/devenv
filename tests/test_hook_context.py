@@ -1684,5 +1684,215 @@ class ReportTurnStopTests(ReportTurnCase):
         self.assertEqual(bare_out, out)
 
 
+class FillCycleTests(ContextCase):
+    """`max-blocks` counts per fill cycle: a stop that reads usage under the warn level in effect clears the state."""
+
+    FRESH = {"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}
+
+    def state_file(self, session=SESSION):
+        return self.root / "context-guard" / f"{session}.json"
+
+    def put_state(self, session=SESSION, **fields):
+        data = dict({"blocks": 2, "blocked_at": time.time() - 7200, "blocked_pct": 95, "step": 9}, **fields)
+        path = self.state_file(session)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return data
+
+    def read_state(self, session=SESSION):
+        return json.loads(self.state_file(session).read_text(encoding="utf-8"))
+
+    def stop(self, percent, session=SESSION, **changes):
+        self.at(percent)
+        return self.run_hook(self.payload(session_id=session, **changes))
+
+    def clear_state(self):
+        shutil.rmtree(self.root / "context-guard", ignore_errors=True)
+
+    def test_f1_an_unreadable_usage_leaves_the_count_alone(self):
+        self.write_transcript({"type": "user", "message": {"role": "user", "content": "hi"}})
+        no_path = self.payload(last_assistant_message="")
+        del no_path["transcript_path"]
+        cases = (("no transcript_path", no_path),
+                 ("missing file", self.payload(last_assistant_message="",
+                                               transcript_path=str(self.tmp / "none.jsonl"))),
+                 ("no usage record", self.payload(last_assistant_message="")))
+        for name, data in cases:
+            with self.subTest(name):
+                self.put_state()
+                before = self.state_file().read_bytes()
+                proc, out = self.run_hook(data)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIsNone(out, proc.stdout)
+                self.assertIn("context usage unknown", proc.stderr)
+                self.assertEqual(self.state_file().read_bytes(), before)
+
+    def test_f2_usage_under_warn_starts_the_count_again(self):
+        for percent in (0, 69):
+            for fields in ({}, {"blocks": 1}):
+                with self.subTest(percent=percent, fields=fields):
+                    self.put_state(**fields)
+                    proc, out = self.stop(percent)
+                    self.assert_silent(proc, out)
+                    self.assertEqual(proc.stderr, "")
+                    self.assertEqual(self.read_state(), self.FRESH)
+
+    def test_f3_usage_from_warn_up_to_block_leaves_the_count_alone(self):
+        for percent in (70, 80, 93):
+            with self.subTest(percent=percent):
+                t = self.put_state(step=None)["blocked_at"]
+                self.assert_notice(*self.stop(percent), percent)
+                state = self.read_state()
+                self.assertEqual(state["blocks"], 2)
+                self.assertEqual(state["blocked_at"], t)
+                self.assertEqual(state["blocked_pct"], 95)
+                self.assertEqual(state["step"], percent // 10)
+                self.assert_silent(*self.stop(95))  # still at the cap
+        for percent in (70, 80, 93):
+            with self.subTest("step already recorded", percent=percent):
+                self.put_state(step=percent // 10)
+                before = self.state_file().read_bytes()
+                self.assert_silent(*self.stop(percent))
+                self.assertEqual(self.state_file().read_bytes(), before)
+                self.assertEqual(self.read_state()["blocks"], 2)
+
+    def test_f4_a_capped_session_blocks_again_after_the_context_was_emptied(self):
+        self.at(95)
+        self.assertIn("block 1 of 2", self.assert_blocked(*self.run_hook()))
+        self.assertIn("block 2 of 2", self.assert_blocked(*self.run_hook()))
+        self.assert_silent(*self.run_hook())
+        self.assert_silent(*self.run_hook())
+        self.at(85)
+        self.assert_notice(*self.run_hook(), 85)
+        self.at(95)
+        self.assert_silent(*self.run_hook())  # it never went under warn: still at the cap
+        self.at(69)
+        self.assert_silent(*self.run_hook())
+        self.assertEqual(self.read_state(), self.FRESH)
+        self.at(95)
+        self.assertIn("block 1 of 2", self.assert_blocked(*self.run_hook()))
+        self.assertIn("block 2 of 2", self.assert_blocked(*self.run_hook()))
+        self.assert_silent(*self.run_hook())
+        self.at(10)  # the next fill cycle
+        self.assert_silent(*self.run_hook())
+        self.assertEqual(self.read_state(), self.FRESH)
+        self.at(95)
+        self.assertIn("block 1 of 2", self.assert_blocked(*self.run_hook()))
+        self.assertIn("block 2 of 2", self.assert_blocked(*self.run_hook()))
+        self.assert_silent(*self.run_hook())
+
+    def test_f5_the_handoff_marks_of_the_old_cycle_do_not_cover_the_new_one(self):
+        now = time.time()
+        with self.subTest("old handoff"):
+            session = "cycle-old"
+            self.put_state(session, blocked_at=now - 7200)
+            path = self.handoff(session, name="old-session.tmp")
+            os.utime(path, (now - 3600, now - 3600))
+            self.assert_silent(*self.stop(10, session))
+            proc, out = self.stop(95, session)
+            self.assertIn("block 1 of 2", self.assert_blocked(proc, out))
+        with self.subTest("fresh handoff"):
+            session = "cycle-fresh"
+            self.put_state(session, blocked_at=now - 7200)
+            self.handoff(session, name="fresh-session.tmp")
+            self.assert_silent(*self.stop(10, session))
+            self.assert_silent(*self.stop(95, session))
+            self.assertEqual(self.read_state(session), self.FRESH)
+
+    def test_f6_no_state_file_is_written_when_there_is_nothing_to_clear(self):
+        self.assert_silent(*self.stop(10))
+        self.assertFalse((self.root / "context-guard").exists())
+        self.put_state(**self.FRESH)
+        old = time.time() - 3600
+        os.utime(self.state_file(), (old, old))
+        before = (self.state_file().stat().st_mtime_ns, self.state_file().read_bytes())
+        self.assert_silent(*self.stop(10))
+        self.assertEqual((self.state_file().stat().st_mtime_ns, self.state_file().read_bytes()), before)
+
+    def test_f7_a_state_file_that_cannot_be_read_is_left_and_the_hook_ends(self):
+        for name in ("damaged", "folder", "link"):
+            with self.subTest(name):
+                self.clear_state()
+                self.state_file().parent.mkdir(parents=True)
+                if name == "damaged":
+                    self.state_file().write_text("{broken", encoding="utf-8")
+                elif name == "folder":
+                    self.state_file().mkdir()
+                else:
+                    target = self.tmp / "linked-state.json"
+                    target.write_text(json.dumps(self.put_state()), encoding="utf-8")
+                    self.state_file().unlink()
+                    try:
+                        os.symlink(target, self.state_file())
+                    except (OSError, NotImplementedError, AttributeError):
+                        continue  # no links here (Windows without the right to make one)
+                proc, out = self.stop(10)
+                self.assert_silent(proc, out)
+                self.assertEqual(proc.stderr, "")
+                if name == "folder":
+                    self.assertTrue(self.state_file().is_dir())
+                    continue
+                if name == "damaged":
+                    self.assertEqual(self.state_file().read_text(encoding="utf-8"), "{broken")
+                self.assertIn("block 1 of 2", self.assert_blocked(*self.stop(95)))
+                if name == "damaged":
+                    self.assertEqual(self.read_state()["blocks"], 1)
+
+    def test_f8_off_and_the_other_pass_conditions_leave_the_count_alone(self):
+        cases = ({"agent_id": "a0123456789abcdef"}, {"stop_hook_active": True}, {"user_requested": True},
+                 {"stop_reason": "context_limit"}, None)
+        for changes in cases:
+            with self.subTest(changes=changes):
+                if changes is None:
+                    self.user_rules("## context-guard\noff: true\n")
+                    changes = {}
+                self.put_state()
+                before = self.state_file().read_bytes()
+                proc, out = self.stop(10, **changes)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIsNone(out, proc.stdout)
+                self.assertEqual(self.state_file().read_bytes(), before)
+
+    def test_f9_the_warn_of_the_layer_decides_the_end_of_a_cycle(self):
+        self.user_rules("## context-guard\nwarn: 50\nblock: 60\nmax-blocks: 1\n")
+        self.at(60)
+        self.assertIn("block 1 of 1", self.assert_blocked(*self.run_hook()))
+        self.assert_silent(*self.run_hook())
+        self.at(55)
+        self.assert_notice(*self.run_hook(), 55)
+        self.at(60)
+        self.assert_silent(*self.run_hook())  # 55 is over this warn: the count stays
+        self.at(49)
+        self.assert_silent(*self.run_hook())
+        self.at(60)
+        self.assertIn("block 1 of 1", self.assert_blocked(*self.run_hook()))
+
+    def test_f10_the_warn_in_effect_after_a_lowered_block_decides_it(self):
+        (self.home / ".claude" / "settings.json").write_text(
+            json.dumps({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 500000}}}), encoding="utf-8")
+        t = self.put_state(step=None, blocked_pct=45)["blocked_at"]  # block 44, warn in effect 34
+        self.assert_notice(*self.stop(40), 40)
+        state = self.read_state()
+        self.assertEqual((state["blocks"], state["blocked_at"], state["blocked_pct"]), (2, t, 45))
+        self.assert_silent(*self.stop(30))
+        self.assertEqual(self.read_state(), self.FRESH)
+
+    def test_f11_another_sessions_count_is_not_cleared(self):
+        self.put_state()
+        self.put_state(OTHER_SESSION)
+        other = self.state_file(OTHER_SESSION).read_bytes()
+        self.assert_silent(*self.stop(10))
+        self.assertEqual(self.read_state(), self.FRESH)
+        self.assertEqual(self.state_file(OTHER_SESSION).read_bytes(), other)
+        self.assert_silent(*self.stop(95, OTHER_SESSION))
+
+    def test_f12_the_block_message_counts_per_fill_cycle(self):
+        self.at(95)
+        first = self.assert_blocked(*self.run_hook())
+        self.assertIn("block 1 of 2 for this fill cycle", first)
+        self.assertNotIn("for this session", first)
+        self.assertIn("block 2 of 2 for this fill cycle", self.assert_blocked(*self.run_hook()))
+
+
 if __name__ == "__main__":
     unittest.main()

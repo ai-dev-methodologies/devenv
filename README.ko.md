@@ -775,7 +775,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 |---|---|
 | `warn`(70%) 미만 | 아무것도 하지 않는다 |
 | `warn`부터 `block` 전까지 | 10% 단계마다 사용자에게 `context N%` 1줄을 보여 준다(70·80·90). 막지 않는다 |
-| `block`(기본 94%. Claude Code가 더 일찍 자동 압축하면 더 낮아진다. 아래 참고) 이상 | 턴 종료를 막고 `/devenv:handoff`와 턴 종료를 요구한다. `/compact`는 사용자가 요청할 때만 쓴다. 세션당 `max-blocks`(2)번까지 막는다 |
+| `block`(기본 94%. Claude Code가 더 일찍 자동 압축하면 더 낮아진다. 아래 참고) 이상 | 턴 종료를 막고 `/devenv:handoff`와 턴 종료를 요구한다. `/compact`는 사용자가 요청할 때만 쓴다. 채움 주기마다 `max-blocks`(2)번까지 막는다(아래 목록 참고) |
 
 - 사용량은 전사의 마지막 메인 스레드 사용량 기록에서 읽는다. 입력·캐시 생성·캐시 읽기 토큰의 합을 컨텍스트 창 크기로 나눈다.
 - Stop 입력에는 창 크기가 없다. 창 크기는 다음 순서로 정한다.
@@ -793,6 +793,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 사용자 중단이나 컨텍스트 한계로 끝날 때
   - 이 세션의 핸드오프 파일을 첫 차단 전 최근 10분 안이나 마지막 차단 뒤에 썼을 때. 차단 뒤의 핸드오프는 사용량이 차단 때보다 5 이상 오르기 전까지만 인정한다
 - 사용량을 읽을 수 없으면 종료를 막지 않는다. stderr에 `hook_context: context usage unknown` 1줄을 낸다. 예: 전사나 사용량 기록이 없을 때.
+- `max-blocks`는 세션마다가 아니라 채움 주기마다 센다. 채움 주기는 사용량이 알림이 시작되는 수준(`warn`. 낮아진 `block`이 `warn` 이하이면 그 `block`보다 10 낮은 값) 미만으로 읽힌 정지에서 끝난다(`/compact`나 `/clear` 뒤). 훅은 그때 그 세션의 차단 횟수와 마지막 차단 기록을 지우므로, 긴 세션은 사용량이 다시 `block`에 닿으면 `max-blocks`번까지 다시 막힌다. 사용량이 그 수준 이상 `block` 미만일 때, 사용량을 읽을 수 없을 때, Stop 훅 때문에 턴이 이어질 때, 서브에이전트, 사용자 중단, 컨텍스트 한계 종료, `off: true`일 때는 횟수를 그대로 둔다.
 - 기본 묶음의 `rules/context-stop-handoff.md`가 경고와 차단 때 할 일을 세션에 알린다.
 
 기준값은 `~/.claude/devenv.local.md`의 `## context-guard` 절에 적는다.

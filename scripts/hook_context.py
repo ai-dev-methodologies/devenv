@@ -18,7 +18,8 @@ STANDARD_WINDOW. When the usage cannot be found (no path, no file, no usage reco
 the stop passes and one `hook_context: context usage unknown (...)` line goes to stderr.
 
 Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.md; user layer only):
-- under `warn` (70): nothing. A remembered notice step is cleared, so the next rise notices again.
+- under `warn` (70): nothing. A remembered notice step is cleared, and so are the block count and the record of the
+  last block (a new fill cycle starts, see below), so the next rise notices and blocks again.
 - `warn` up to `block`: `{"systemMessage": "context N%"}` once per 10% step (70, 80, 90); never a block.
 - `block` (94 by default, lowered by levels() to COMPACT_MARGIN points before Claude Code's auto-compaction:
   window - min(max output, 20000) - 13000, the window narrowed by `autoCompactWindow` from ~/.claude/settings.json
@@ -26,11 +27,16 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
   below a lowered block; an unreadable settings file or a value not understood uses the window's own
   compaction point and warns on stderr) and over:
   `{"decision": "block", "reason": ...}` naming the level used and asking for /devenv:handoff and the end of the
-  turn, at most `max-blocks` (2) times per session. No block when a handoff file of this session
+  turn, at most `max-blocks` (2) times per fill cycle. No block when a handoff file of this session
   (~/.claude/handoffs/*-session.tmp with `**Session:** <session_id>` in its head) was written in the last
   FRESH_SECONDS before the first block, or after the last block while usage is less than RISE_POINTS above the
   blocked level.
 - `off: true`: nothing at all.
+A fill cycle ends when a stop reads usage under the warn level in effect (`warn`, moved below a lowered `block` by
+levels(); a compaction or /clear emptied the context): the cycle's state (blocks, blocked_at, blocked_pct, step) is
+then cleared, so `max-blocks` and the handoff check count per fill cycle, not per session. A read from the warn level
+up to `block`, a read that cannot be made, and a stop that passes before the context part reads its state (`agent_id`,
+an abort, a context-limit end, `off: true`, `stop_hook_active`) leave the state as it was.
 Always passed: an `agent_id` (a subagent or an in-process teammate; the stop is for the main session), and a stop
 whose reason fields name a user abort or a context-limit end (they are read when present, as the reference hook
 does). `stop_hook_active` true (the turn already continues because of a Stop hook) passes the context part; the
@@ -44,8 +50,8 @@ The turn's last assistant record is written after Stop starts (measured, 2.1.321
 WAIT_MAX, until its last assistant text equals that message; if it never does, it judges on what it read and
 prints one `transcript stale` line on stderr. Without that field it reads once.
 
-State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "step"}, one file per session
-so parallel sessions never write the same file; files older than PRUNE_SECONDS are removed on write. The
+State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "blocked_pct", "step"}, one file per
+session so parallel sessions never write the same file; files older than PRUNE_SECONDS are removed on write. The
 session key is the session id when it is a safe file name, else a digest of the transcript path. When the
 state cannot be written the stop is not blocked (stderr says so), so a broken state folder can never block
 every turn.
@@ -474,7 +480,7 @@ def block_reason(pct, window, block, count, limit, configured, compact):
     return (f"[devenv] Context is at {pct}% of a {window}-token window ({level}). Run "
             f"/devenv:handoff now and end the turn. Run /compact "
             f"only when the user asks for it. Do not stop running subagents or runners: list them in the "
-            f"handoff. This is block {count} of {limit} for this session.")
+            f"handoff. This is block {count} of {limit} for this fill cycle.")
 
 
 def context_part(data, root, settings, home=None):
@@ -527,9 +533,11 @@ def context_part(data, root, settings, home=None):
         state["step"] = step
         save_state(folder, key, state)  # a failed write repeats the notice next turn; it never blocks
         return {"systemMessage": f"context {pct}%"}, False
-    if state["step"] is not None:
-        state["step"] = None
-        save_state(folder, key, state)
+    # Under warn the fill cycle is over (a compaction or /clear emptied the context): the block count and the record of
+    # the last block go with the notice step, so `max-blocks` counts per fill cycle. A failed write changes nothing.
+    fresh = {"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}
+    if state != fresh:
+        save_state(folder, key, fresh)
     return None, False
 
 

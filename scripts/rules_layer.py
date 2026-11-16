@@ -95,7 +95,7 @@ GITIGNORE_LINE = ".claude/" + NEW_NAME
 IGNORED, NOT_IGNORED, NOT_APPLICABLE = "ignored", "not ignored", "not applicable"
 LIMIT_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
 KEY_LINE = re.compile(r"^(?:[-*]\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
-# `## context-guard` (user layer only): percentages of the context window and blocks per session. `window`
+# `## context-guard` (user layer only): percentages of the context window and blocks per fill cycle. `window`
 # None means the hook works the window out itself. Ranges bound what a written value can do; the hook lowers
 # `block` further to stay before Claude Code's auto-compaction (hook_context.levels), so a set 97 still blocks
 # in time. `max-blocks` 0 would be `off` in disguise, so `off: true` is the one visible way to turn it off.
