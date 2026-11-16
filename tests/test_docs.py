@@ -1585,8 +1585,12 @@ BUNDLE_LABELS = {"explorer" + "-low", "executor" + "-med", "executor" + "-high",
 # that ask for it, the manifest line that installs the script, and the docs that describe it.
 CROSS_CRITIC_FILES = ("baseline/files/scripts/" + "co" + "dex_quota.py", "baseline/manifest", "scripts/cross_critic.py",
                       "skills/setup/SKILL.md", "skills/cycle/SKILL.md", "README.md", "README.ko.md", "CHANGELOG.md")
+# The one constants file of /devenv:cross-verify (ENGINE_DEFAULTS) names the model alias and the model name of its two
+# reviewers, which the public scan forbids everywhere else. Only these three labels, only this one file.
+ENGINE_DEFAULT_FILES = ("scripts/cross_verify.py",)
 BUNDLE_FILE_LABELS = {
     **{name: {"co" + "dex"} for name in CROSS_CRITIC_FILES},
+    **{name: {"co" + "dex", "fa" + "ble", "g" + "pt-"} for name in ENGINE_DEFAULT_FILES},
 }
 # One credit line per README: the context stop hook names the plugin whose Stop hook its design follows (the
 # line that holds the needle).
@@ -1664,6 +1668,8 @@ class PublicScanTests(unittest.TestCase):
         self.assertFalse(forbidden_exempt("skills/handoff/SKILL.md", "co" + "dex", "x"))
         self.assertTrue(forbidden_exempt("scripts/cross_critic.py", "co" + "dex", "x"))
         self.assertFalse(forbidden_exempt("scripts/cross_critic.py", "g" + "pt-", "x"))
+        self.assertFalse(forbidden_exempt("scripts/cross_critic.py", "fa" + "ble", "x"))
+        self.assertFalse(forbidden_exempt("scripts/cross_verify.py", "oh-my-" + "claudecode", "x"))
         suite = "oh-my-" + "claudecode"
         rule = "baseline/files/rules/context-stop-handoff.md"
         self.assertFalse(forbidden_exempt(rule, suite, "such as " + suite + "'s hook"), "the rule no longer names it")
