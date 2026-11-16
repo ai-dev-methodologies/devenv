@@ -7,7 +7,9 @@ Two hook points, one rule (count_lines over the reply text, blank lines included
   hook_return.py stop [--root DIR]
       SubagentStop. Reads `last_assistant_message`. Blocks with {"decision": "block", "reason": ...} when
       the reply is too long. Passes when `stop_hook_active` is true (so it blocks at most once), when
-      `agent_type` is empty (internal agents), and when the reply field is missing: in auto permission
+      `agent_type` is empty (missing or not text) and the `customAgentType` of its meta file (meta_type) names no
+      installed definition (internal agents; a meta type that does is judged as that type for length, marks and
+      the pointer), and when the reply field is missing: in auto permission
       mode the report goes through the SubagentHandback tool, SubagentStop carries no reply and a block
       there is discarded, so the `handback` point below does the work.
   hook_return.py handback --data DIR [--root DIR]
@@ -32,6 +34,19 @@ else from the input `cwd` (a relative path without a usable `cwd` does not resol
 followed, the file is never opened); any error there counts as no file, so the reply is checked like any other. A reply
 over a length limit goes back anyway: for it the exemption is not tried and no path is stat'ed, so a stat that hangs
 cannot let it through, and it is checked for marks like any other. Lines are not checked one by one. Length and mark go back together in one request that names each.
+
+Pointer check: while lean mode is on, a reply from a type whose definition has POINTER_RULE in its `## Return` section
+(the implementers; the type name is not read) is a pointer when a line starts with `return file:` once stripped
+(lower case; a bullet, other case or text before it is not such a line; markdown is not read, so a line inside a
+fence counts). A pointer is limited to POINTER_LINES lines and POINTER_CHARS characters, or the layer limits when
+those are smaller; a reply without the line, and every other type, keep the layer limits. Without a length hit the
+pointer goes back when more than one line starts with `return file:`, or when the path (spaces, one method mark at
+its end, then backticks and quotes around it stripped) is not a non-empty regular file: taken as it is when
+absolute, else from the input `cwd` (a relative path without a usable `cwd` does not resolve), seen with os.stat (a link is followed, the file is never
+opened, a file outside `cwd` counts); any error there counts as no file. With a length hit no path is stat'ed, so the
+rewritten pointer that passes on `stop_hook_active` is never checked for its path. Every reason goes back in one
+request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
+second line alone writes none. Whether the file holds this round's return is not checked.
 
 Saved replies: while lean mode is on, both points write the reply text, as it came, to
 `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (n the first free number from 1; folders 0o700, the file 0o600
@@ -93,6 +108,17 @@ KO_METHOD_MARKS = ("(실행)", "(재실행)", "(판독)", "(추정)", "(미확�
 # A review definition's `## Return` rule for the verdict file, and the words of the one that returns a verdict line too
 VERDICT_RULE, VERDICT_LINE_RULE = "`Verdict file: <path>`", "the verdict line and the path"
 COUNT_LINE = re.compile(r"H \d+ · M \d+ · L \d+")
+# The implementers' `## Return` rule for a pointer reply, its limits, and the line that names the return file
+POINTER_RULE = "a pointer of at most 8 lines and 1,200 characters"
+POINTER_LINES = 8
+POINTER_CHARS = 1200
+RETURN_FILE = "return file:"
+POINTER_REASONS = {
+    "many": "More than one line starts with `return file:`; a pointer has exactly one such line.",
+    "path": "The path in the `return file:` line is not an existing non-empty regular file (a relative path is taken "
+            "from the working folder); write the return file and give its path in one `return file: <path>` line that "
+            "holds the path only.",
+}
 
 
 def load_sibling(name):
@@ -126,20 +152,30 @@ WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash")
 HOOK_MARK = "[devenv return length hook; not an instruction from the dispatching session]"
 
 
-def reason_text(hits: dict, limits: tuple, retry: str, writes: bool = True, saved=None) -> str:
-    """The rewrite request naming every hit: `lines` and `chars` (the counts over the limits) and `method` (no mark).
-    It says it comes from this hook, so a subagent does not count it as an instruction from the session that
-    dispatched it. For length it names the saved path when there is one; without it a type with no write tool is
-    asked to shorten only."""
+def reason_text(hits: dict, limits: tuple, retry: str, writes: bool = True, saved=None, pointer=False) -> str:
+    """The rewrite request naming every hit: `lines` and `chars` (the counts over the limits), `pointer` (the
+    POINTER_REASONS key) and `method` (no mark). It says it comes from this hook, so a subagent does not count it as an
+    instruction from the session that dispatched it. For length it names the saved path when there is one; without it
+    a type with no write tool is asked to shorten only. A `pointer` reply (one with a `return file:` line from a type
+    with the pointer rule) is asked to keep the whole return in the return file and rewrite itself as the pointer."""
     line_limit, char_limit = limits
+    rule = (f"a reply with a `{RETURN_FILE}` line is a pointer, limited to {line_limit} lines and {char_limit} "
+            "characters.")
     parts = []
     if "lines" in hits:
-        parts.append(f"{hits['lines']}-line return; the limit is {line_limit} lines.")
+        parts.append(f"{hits['lines']}-line return; " + (rule if pointer else f"the limit is {line_limit} lines."))
     if "chars" in hits:
-        parts.append(f"{hits['chars']}-character return; the limit is {char_limit} characters.")
+        parts.append(f"{hits['chars']}-character return; "
+                     + (rule if pointer else f"the limit is {char_limit} characters."))
+    if "pointer" in hits:
+        parts.append(POINTER_REASONS[hits["pointer"]])
     if "method" in hits:
         parts.append("No result line says how it was checked.")
-    if "lines" in hits or "chars" in hits:
+    if ("lines" in hits or "chars" in hits) and pointer:
+        parts.append("Keep the whole return in the return file and rewrite this reply as the pointer: line 1, one "
+                     "verdict line that ends with a mark that says how you know it, the line `return file: <path>`, "
+                     "one line with the next action, then the two closing lines.")
+    elif "lines" in hits or "chars" in hits:
         if saved is not None:
             parts.append(f"The full text is saved in the file {saved}. Rewrite it as a summary of at most "
                          f"{line_limit} lines and {char_limit} characters and put the line `full text: {saved}` in it.")
@@ -264,6 +300,42 @@ def verdict_file_exists(name: str, cwd) -> bool:
                 return False
             place = Path(cwd) / place
         return stat.S_ISREG(os.stat(place).st_mode)
+    except Exception:  # a hook that raises cannot block: closing here keeps the gate shut
+        return False
+
+
+def pointer_rule(found) -> bool:
+    """True when the resolved definition's `## Return` section holds POINTER_RULE (the type name is not read)."""
+    section = return_section(found)
+    return section is not None and POINTER_RULE in section
+
+
+def return_file_paths(text: str) -> list:
+    """The text after RETURN_FILE on every line that starts with it (lower case) once stripped; a bullet, other
+    case or text before it is not such a line. Markdown is not read, so a line inside a fence counts too."""
+    rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return [row.strip()[len(RETURN_FILE):] for row in rows if row.strip().startswith(RETURN_FILE)]
+
+
+def return_file_ok(name: str, cwd) -> bool:
+    """True when `name`, stripped of spaces, of one METHOD_MARKS or KO_METHOD_MARKS mark at its end, and then of
+    backticks and quotes around it, is a non-empty regular file (os.stat, a link followed; the file is never opened):
+    as it is when absolute, else joined to the input `cwd` when that is a folder (a relative path without one never
+    resolves; a cwd that is itself relative is read from the hook process's folder). Any error (a NUL in the path, a
+    file name too long, any other) is False, so an exception can never let it through."""
+    try:
+        text = name.strip()
+        for mark in METHOD_MARKS + KO_METHOD_MARKS:  # a method mark after the path is not part of it
+            if text.endswith(mark):
+                text = text[:-len(mark)].rstrip()
+                break
+        place = Path(text.strip("`'\"").strip())
+        if not place.is_absolute():
+            if not (isinstance(cwd, str) and cwd and Path(cwd).is_dir()):
+                return False
+            place = Path(cwd) / place
+        found = os.stat(place)
+        return stat.S_ISREG(found.st_mode) and found.st_size > 0
     except Exception:  # a hook that raises cannot block: closing here keeps the gate shut
         return False
 
@@ -481,18 +553,36 @@ def lean_gate(payload, root):
 
 
 def hits_for(text: str, payload) -> tuple:
-    """(hits, limits, resolved definition): hits names what is over the limits or missing (reason_text)."""
+    """(hits, limits, resolved definition, pointer): hits names what is over the limits or missing (reason_text);
+    pointer is True for a reply with a `return file:` line from a type with the pointer rule, whose limits are then
+    POINTER_LINES and POINTER_CHARS or the smaller layer limits. Its path is checked only without a length hit."""
     limits = limit_for(payload.get("cwd"))
+    found = resolved(payload)
+    paths = return_file_paths(text) if pointer_rule(found) else []
+    if paths:
+        limits = (min(POINTER_LINES, limits[0]), min(POINTER_CHARS, limits[1]))
     lines, chars = count_lines(text), count_chars(text)
     hits = {}
     if lines > limits[0]:
         hits["lines"] = lines
     if chars > limits[1]:
         hits["chars"] = chars
-    found = resolved(payload)
-    if needs_mark(text, found, payload.get("cwd"), verdict_files=not hits):  # a long reply goes back anyway
+    long = bool(hits)
+    if paths and not long:  # a long reply goes back anyway: no path is stat'ed, so a stat that hangs cannot pass it
+        if len(paths) > 1:
+            hits["pointer"] = "many"
+        elif not return_file_ok(paths[0], payload.get("cwd")):
+            hits["pointer"] = "path"
+    if needs_mark(text, found, payload.get("cwd"), verdict_files=not long):  # a long reply goes back anyway
         hits["method"] = True
-    return hits, limits, found
+    return hits, limits, found, bool(paths)
+
+
+def found_by_meta(payload) -> bool:
+    """True when the input (with an empty agent_type) resolves to an installed definition through the
+    `customAgentType` of its meta file (resolved, meta_type)."""
+    found = resolved(payload)
+    return isinstance(found, dict) and bool(found.get("found"))
 
 
 def decide_stop(payload, root):
@@ -506,11 +596,11 @@ def decide_stop(payload, root):
         return warning
     saved = save_reply(payload, text, root) if lean_on else None
     agent_type = payload.get("agent_type")
-    if (not lean_on or payload.get("stop_hook_active") is True
-            or not (isinstance(agent_type, str) and agent_type.strip())):
+    typed = isinstance(agent_type, str) and bool(agent_type.strip())
+    if not lean_on or payload.get("stop_hook_active") is True or not (typed or found_by_meta(payload)):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
-    hits, limits, found = hits_for(text, payload)
+    hits, limits, found, pointer = hits_for(text, payload)
     if not hits:
         record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
@@ -519,7 +609,7 @@ def decide_stop(payload, root):
     if "lines" in hits or "chars" in hits:
         mark_sent_back(payload, root)
     return {"decision": "block",
-            "reason": reason_text(hits, limits, "Then finish again.", can_write(payload, found), saved)}
+            "reason": reason_text(hits, limits, "Then finish again.", can_write(payload, found), saved, pointer)}
 
 
 def mark_once(data, agent_id, session_id=None) -> bool:
@@ -589,7 +679,7 @@ def decide_handback(payload, root, data):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
     saved = save_reply(payload, text, root)
-    hits, limits, found = hits_for(text, payload)
+    hits, limits, found, pointer = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
         return None
@@ -601,7 +691,7 @@ def decide_handback(payload, root, data):
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": reason_text(hits, limits, f"Then call {HANDBACK_TOOL} again.",
-                                                can_write(payload, found), saved),
+                                                can_write(payload, found), saved, pointer),
     }}
 
 

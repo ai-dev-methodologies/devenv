@@ -92,6 +92,9 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    for the verdict is missing or unclear, do not read the full file: ask the same agent for that item
    only, or extract only the needed part with a script. Ask as many times as needed, narrowing each
    time (item, then evidence line, then the source range).
+   An agent whose definition has the pointer rule (the implementers) writes the whole return to the file the
+   order names and returns a pointer of at most 8 lines and 1,200 characters with a `return file: <path>`
+   line; the gate checks that the path is a non-empty regular file. Read only the lines of that file you need.
 3. **No large output.** Run long jobs so that only a summary line comes back. Read only the line range
    you need. Call tools with large output (an agent listing, for example) only when the verdict needs
    them.
