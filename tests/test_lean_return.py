@@ -1436,5 +1436,479 @@ class U2DocTests(unittest.TestCase):
                 self.assertEqual(1, lines.count(sentence))
 
 
+# ======================================================================================================================
+class PointerTests(LeanReturnCase):
+    """Order leanfix3-u4: an implementer whose definition has the pointer rule writes the whole return to the return
+    file the order names and returns a pointer; the gate limits a reply with a `return file:` line from such a type to
+    8 lines and 1,200 characters (or smaller layer limits) and checks that the path is a non-empty regular file."""
+
+    RULE = "a pointer of at most 8 lines and 1,200 characters"
+    SENTENCE = ("- When the order names a return file, write the whole return there, the `Changed` and `Verified` lines "
+                "and any closing rows the order fixes included, and end with a pointer of at most 8 lines and 1,200 "
+                "characters: line 1, one verdict line that gives the number of items waiting for a user decision and "
+                "ends with a mark that says how you know it, the line `return file: <path>`, one line with the next "
+                "action, then the two closing lines.")
+    MARK_PARAGRAPH = "- End each result line with (ran), (reran), (read), (inferred) or (unverified)."
+    NEXT = "Next: merge (read)"
+    ROUTING_LINE = ("- An order that names a return file asks for the whole return in that file and does not fix more "
+                    "than 8 lines for the last message.")
+    SKILL_LINES = (
+        "   An agent whose definition has the pointer rule (the implementers) writes the whole return to the file the",
+        "   order names and returns a pointer of at most 8 lines and 1,200 characters with a `return file: <path>`",
+        "   line; the gate checks that the path is a non-empty regular file. Read only the lines of that file you need.",
+    )
+    EN_LIMITS = (
+        "- A reply from a type whose definition has the pointer rule is limited to 8 lines and 1,200 characters, or "
+        "to `return_lines` and `return_chars` when those are smaller, only when it has a line starting with "
+        "`return file:`; a reply without that line keeps the limits `return_lines` and `return_chars` (30 lines and "
+        "2,500 characters by default).",
+        "- The gate checks that the `return file:` path is a non-empty regular file, in the same send-back as the "
+        "other reasons, and not that the file holds this round's return. A pointer has exactly one line starting "
+        "with `return file:`, and a second one is sent back. That line holds the path only, but a check mark after "
+        "it, such as `(read)`, is dropped before the check. A pointer sent back for length is not checked for its "
+        "path or for a second line, so the rewritten pointer is not checked for them again. A reply that only "
+        "quotes `return file:` at the start of a line is read as a pointer too.",
+        "- With a pointer return the whole return is in the return file; the saved reply holds only the pointer and "
+        "is removed after 14 days. The pointer rule works only after `/devenv:setup` has brought the installed "
+        "definitions up to date.",
+        "- At SubagentStop, a return with an empty `agent_type` is judged as the `customAgentType` of its meta file "
+        "when that names an installed definition; otherwise it passes unchecked. SubagentHandback does not pass a "
+        "report for an empty `agent_type`: when no installed definition is found, its length is still checked "
+        "against `return_lines` and `return_chars`.",
+        "- A path on a mount that does not answer holds the hook: the gate calls `stat` on the `return file:` path "
+        "with no time limit of its own, so the hook ends at its own time limit and the reply goes through without "
+        "the check mark test.",
+    )
+    KO_LIMITS = (
+        "- 가리킴 규칙이 있는 타입의 반환은 `return file:`로 시작하는 줄이 있을 때만 8줄과 1,200자로 제한되고, "
+        "`return_lines`나 `return_chars`가 더 작으면 그 값을 받는다. 그 줄이 없는 반환은 `return_lines`와 "
+        "`return_chars`(기본 30줄과 2,500자) 한도를 그대로 받는다.",
+        "- 게이트는 `return file:` 경로가 비어 있지 않은 일반 파일인지를 다른 사유와 같은 되돌림에서 보고, 그 파일이 "
+        "이번 회차의 반환인지는 보지 않는다. 가리킴에는 `return file:`로 시작하는 줄이 정확히 하나만 있어야 하며 둘째 "
+        "줄이 있으면 되돌린다. 그 줄에는 경로만 두는데, 경로 뒤의 확인 방법 표기(예: `(판독)`)는 검사 전에 떼어 낸다. "
+        "길이 때문에 돌려보낸 가리킴은 경로와 둘째 줄을 보지 않으므로 다시 쓴 가리킴은 그것들을 다시 검사받지 않는다. "
+        "`return file:`을 줄 머리에 인용하기만 한 반환도 가리킴으로 읽힌다.",
+        "- 가리킴 반환에서는 전체 반환이 반환 파일에 있고 저장된 반환에는 가리킴만 있으며 14일 뒤 지워진다. 가리킴 "
+        "규칙은 `/devenv:setup`으로 설치된 정의를 맞춘 뒤에야 동작한다.",
+        "- SubagentStop에서 `agent_type`이 빈 반환은 메타 파일의 `customAgentType`이 설치된 정의를 가리키면 그 타입으로 "
+        "판정하고, 그렇지 않으면 검사 없이 통과한다. SubagentHandback은 `agent_type`이 비어도 통과시키지 않으므로, 설치된 "
+        "정의를 찾지 못한 보고도 `return_lines`와 `return_chars`로 길이를 본다.",
+        "- 응답이 없는 마운트에 있는 경로는 훅을 붙잡는다. 게이트가 `return file:` 경로를 `stat`으로 볼 때 따로 시간 "
+        "한도를 두지 않아서 훅이 자체 시한에 끝나고, 그 반환은 확인 방법 표기 검사 없이 통과한다.",
+    )
+    EN_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Saves each subagent reply and sends one "
+              "over the layer limits `return_lines` and `return_chars` (30 lines and 2,500 characters by default), one "
+              "without a check mark, or a pointer reply (a `return file:` line from a type with the pointer rule) over "
+              "8 lines or 1,200 characters (the smaller layer limits when those are lower) or naming no non-empty "
+              "file, back once to be rewritten |")
+    KO_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 서브에이전트 반환을 저장하고, 층 한도 "
+              "`return_lines`와 `return_chars`(기본 30줄과 2,500자)를 넘거나 확인 방법 표기가 없는 반환과, 가리킴 규칙이 "
+              "있는 타입이 `return file:` 줄을 달고 낸 반환 가운데 8줄이나 1,200자(층 한도가 더 작으면 그 값)를 넘거나 "
+              "비어 있지 않은 파일을 가리키지 않는 것을 한 번 돌려보내 다시 쓰게 한다 |")
+
+    def setUp(self):
+        super().setUp()
+        self.ids = 0
+        self.hook = load("hook_return")
+
+    # --- helpers ------------------------------------------------------------------------------------------------
+    def new_id(self):
+        self.ids += 1
+        return f"ptr{self.ids:04d}"
+
+    def pointer(self, path, lines=6, chars=None, prefix="return file: "):
+        """A pointer reply: line 1, the verdict line, the `return file:` line, the next action, the two closing lines
+        (6 lines); more lines add `detail line (ran)` after the verdict line, 5 drops the next action; `chars` pads
+        the next action line with `x` to exactly that many characters."""
+        rows = (["Additional instructions received: 0", "0 items wait for a user decision (ran)"]
+                + ["detail line (ran)"] * max(0, lines - 6) + [f"{prefix}{path}"] + ([self.NEXT] if lines > 5 else [])
+                + ["Key decision and why: none", "Order wrong or better way: none"])
+        if chars is not None:
+            at = rows.index(self.NEXT)
+            rows[at] += "x" * (chars - self.hook.count_chars("\n".join(rows)))
+        text = "\n".join(rows)
+        self.assertEqual(lines, self.hook.count_lines(text))
+        return text
+
+    def rfile(self, name="u4-return.md"):
+        """A non-empty regular file `name` in the temporary project folder (the input cwd); its absolute path."""
+        place = self.proj / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_text("the whole return\n", encoding="utf-8")
+        return str(place)
+
+    def send(self, mode, text, **changes):
+        """One reply from an implementer type at `mode`, with a new agent id unless one is given."""
+        changes.setdefault("agent_type", EXEC_HIGH)
+        changes.setdefault("agent_id", self.new_id())
+        payload = self.stop_input(text, **changes) if mode == "stop" else self.handback_input(text, **changes)
+        return self.run_hook(mode, payload)
+
+    def sent_back(self, mode, result):
+        return self.assert_blocked(*result) if mode == "stop" else self.assert_denied(*result)
+
+    def records_made(self):
+        found = self.root / "returns"
+        return sorted(p.name for p in found.rglob("*.sent-back")) if found.is_dir() else []
+
+    def empty_type(self, text, meta=None, fifo=False, agent_type=""):
+        """A stop input with an empty agent_type whose meta file (agent_transcript_path with .meta.json) holds
+        `meta`, is a FIFO, or is missing."""
+        agent = self.new_id()
+        folder = self.tmp / "sess" / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        place = folder / f"agent-{agent}.meta.json"
+        if fifo:
+            os.mkfifo(place)
+        elif meta is not None:
+            place.write_text(json.dumps(meta), encoding="utf-8")
+        return self.stop_input(text, agent_type=agent_type, agent_id=agent,
+                               agent_transcript_path=str(folder / f"agent-{agent}.jsonl"))
+
+    # --- the definitions ------------------------------------------------------------------------------------------
+    def test_p1_executor_definitions_hold_the_pointer_rule(self):
+        for name in (EXEC_MED, EXEC_HIGH, EXEC_MAX):
+            with self.subTest(name=name):
+                part = MethodMarkTests.return_part(name).split("\n")
+                self.assertEqual(1, part.count(self.SENTENCE))
+        self.assertEqual(1, self.SENTENCE.count(self.hook.POINTER_RULE))
+
+    def test_p5_pointer_rule_names_the_decision_count(self):
+        for name in (EXEC_MED, EXEC_HIGH, EXEC_MAX):
+            with self.subTest(name=name):
+                found = [ln for ln in MethodMarkTests.return_part(name).split("\n") if self.RULE in ln]
+                self.assertEqual(1, len(found))
+                self.assertIn("gives the number of items waiting for a user decision and ends with a mark that says "
+                              "how you know it", found[0])
+
+    def test_p7_other_definitions_lack_the_pointer_rule(self):
+        names = (EXPLORER, EXEC_MED, EXEC_HIGH, EXEC_MAX, REVIEWER, REVIEWER_X, JUDGE)
+        having = {name for name in names if self.RULE in MethodMarkTests.return_part(name)}
+        self.assertEqual({EXEC_MED, EXEC_HIGH, EXEC_MAX}, having)
+
+    # --- passing pointers -----------------------------------------------------------------------------------------
+    def test_p2_a_pointer_within_8_lines_passes(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        absolute = self.rfile()
+        self.rfile("rel/u4-rel.md")
+        (self.proj / "u4-link.md").symlink_to(absolute)
+        outside = self.tmp / "elsewhere" / "u4-out.md"
+        outside.parent.mkdir()
+        outside.write_text("the whole return\n", encoding="utf-8")
+        exact = self.pointer(absolute, lines=8, chars=1200)
+        self.assertEqual((8, 1200), (self.hook.count_lines(exact), self.hook.count_chars(exact)))
+        cases = {"6 lines": self.pointer(absolute),
+                 "8 lines": self.pointer(absolute, lines=8),
+                 "8 lines 1200 chars": exact,
+                 "relative to cwd": self.pointer("rel/u4-rel.md"),
+                 "link to a file": self.pointer(str(self.proj / "u4-link.md")),
+                 "backticks": self.pointer(f"`{absolute}`"),
+                 "double quotes": self.pointer(f'"{absolute}"'),
+                 "spaces around the line": self.pointer(f"{absolute}  ", prefix="  return file: "),
+                 "absolute outside cwd": self.pointer(str(outside))}
+        cases["a mark after the path"] = self.pointer(f"{absolute} (read)")
+        cases["a Korean mark after the path"] = self.pointer(f"{absolute} {KO_MARKS[2]}")
+        cases["quotes then a mark"] = self.pointer(f"`{absolute}` (ran)")
+        cases["single quotes"] = self.pointer(f"'{absolute}'")
+        for case, text in cases.items():
+            for mode in ("stop", "handback"):
+                with self.subTest(case=case, mode=mode):
+                    self.assert_passed(*self.send(mode, text))
+        self.assertEqual([], self.records_made())
+
+    def test_p3_a_smaller_layer_limit_wins(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        self.rfile()
+        self.user_rules("## lean-limits\nreturn_lines: 5\n")
+        five = self.pointer("u4-return.md", lines=5)
+        for mode in ("stop", "handback"):
+            with self.subTest(limit="5 lines", mode=mode):
+                self.assert_passed(*self.send(mode, five))
+        self.user_rules("## lean-limits\nreturn_chars: 300\n")
+        chars = self.pointer("u4-return.md", chars=300)
+        self.assertEqual(300, self.hook.count_chars(chars))
+        for mode in ("stop", "handback"):
+            with self.subTest(limit="300 characters", mode=mode):
+                self.assert_passed(*self.send(mode, chars))
+
+    def test_p4_types_without_the_rule_keep_30_lines(self):
+        self.lean_on()
+        self.install_agents(EXPLORER, REVIEWER)
+        self.own_agent("own-agent", self.MARK_PARAGRAPH)
+        text = self.pointer(self.rfile(), lines=25)
+        for kind in (EXPLORER, REVIEWER, "general-purpose", "own-agent"):
+            for mode in ("stop", "handback"):
+                with self.subTest(kind=kind, mode=mode):
+                    self.assert_passed(*self.send(mode, text, agent_type=kind))
+
+    def test_p6_a_return_without_a_return_file_line_keeps_30_lines(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        head = ["Additional instructions received: 0", "Changed scripts/x.py:3 (read)", "Verified unittest -> OK (ran)"]
+        ending = ["Key decision and why: none", "Order wrong or better way: none"]
+        short = "\n".join(head + ["detail line (ran)"] * 20 + ending)
+        long = "\n".join(head + ["detail line (ran)"] * 26 + ending)
+        self.assertEqual((25, 31), (self.hook.count_lines(short), self.hook.count_lines(long)))
+        for mode in ("stop", "handback"):
+            with self.subTest(mode=mode):
+                self.assert_passed(*self.send(mode, short))
+                reason = self.sent_back(mode, self.send(mode, long))
+                self.assertIn("the limit is 30 lines", reason)
+                self.assertIn("full text:", reason)
+
+    # --- pointers sent back ---------------------------------------------------------------------------------------
+    def test_p8_a_pointer_over_8_lines_or_1200_chars_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        path = self.rfile()
+        over = self.pointer(path, lines=8, chars=1201)
+        self.assertEqual((8, 1201), (self.hook.count_lines(over), self.hook.count_chars(over)))
+        for case, text in (("9 lines", self.pointer(path, lines=9)), ("1201 characters", over)):
+            for mode in ("stop", "handback"):
+                with self.subTest(case=case, mode=mode):
+                    agent = self.new_id()
+                    reason = self.sent_back(mode, self.send(mode, text, agent_id=agent))
+                    for needle in ("pointer", "limited to 8 lines and 1200 characters", "return file:"):
+                        self.assertIn(needle, reason)
+                    self.assertNotIn("full text:", reason)
+                    self.assertIn("rewrite this reply as the pointer", reason)
+                    if case == "1201 characters":
+                        self.assertIn("1201-character", reason)
+                    self.assertEqual(text.encode("utf-8"), self.saved(1, agent=agent).read_bytes())
+
+    def test_p9_a_smaller_layer_limit_sends_back(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        self.rfile()
+        self.user_rules("## lean-limits\nreturn_lines: 5\n")
+        self.assertIn("limited to 5 lines", self.assert_blocked(*self.send("stop", self.pointer("u4-return.md"))))
+        self.user_rules("## lean-limits\nreturn_lines: 100\n")
+        self.assertIn("limited to 8 lines",
+                      self.assert_blocked(*self.send("stop", self.pointer("u4-return.md", lines=9))))
+        self.user_rules("## lean-limits\nreturn_chars: 300\n")
+        over = self.pointer("u4-return.md", chars=301)
+        self.assertEqual(301, self.hook.count_chars(over))
+        self.assertIn("300 characters", self.assert_blocked(*self.send("stop", over)))
+
+    def test_p10_a_missing_return_file_is_sent_back(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        (self.proj / "folder").mkdir()
+        (self.proj / "link-folder").symlink_to(self.proj / "folder", target_is_directory=True)
+        (self.proj / "empty.md").write_text("", encoding="utf-8")
+        (self.tmp / "only-here.md").write_text("the whole return\n", encoding="utf-8")
+        cases = {"missing": str(self.proj / "missing.md"),
+                 "folder": str(self.proj / "folder"),
+                 "empty path": "",
+                 "empty file": str(self.proj / "empty.md"),
+                 "link to a folder": str(self.proj / "link-folder"),
+                 "NUL in the path": str(self.proj / "a\u0000b.md"),
+                 "file name over 255 characters": str(self.proj / ("n" * 300)),
+                 "only in the hook folder": "only-here.md"}
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.proj / "fifo.md")
+            (self.proj / "link-fifo.md").symlink_to(self.proj / "fifo.md")
+            cases["fifo"] = str(self.proj / "fifo.md")
+            cases["link to a fifo"] = str(self.proj / "link-fifo.md")
+        for case, where in cases.items():
+            text = self.pointer(where)
+            for mode in (("stop", "handback") if case == "missing" else ("stop",)):
+                with self.subTest(case=case, mode=mode):
+                    started = time.monotonic()
+                    proc, out = self.send(mode, text)
+                    self.assertLess(time.monotonic() - started, 5)
+                    self.assertNotIn("Traceback", proc.stderr)
+                    reason = self.sent_back(mode, (proc, out))
+                    self.assertIn("non-empty regular file", reason)
+                    self.assertIn("holds the path only", reason)
+        with self.subTest(case="relative path without a usable cwd"):
+            not_a_folder = self.proj / "cwd-file.txt"
+            not_a_folder.write_text("x\n", encoding="utf-8")
+            devenv_state.lean_set(True, str(not_a_folder), root=self.root)
+            proc, out = self.send("stop", self.pointer("only-here.md"), cwd=str(not_a_folder))
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertIn("non-empty regular file", self.assert_blocked(proc, out))
+
+    def test_p11_empty_type_teammate_is_judged_by_meta(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        path = self.rfile()
+        meta = {"agentType": "fixlane-opus-high", "customAgentType": EXEC_HIGH}
+        normal = "\n".join(f"line {i} (ran)" for i in range(1, 32))
+        for label, agent_type in (("empty", ""), ("not a string", None)):
+            with self.subTest(agent_type=label, reply="9-line pointer"):
+                reason = self.assert_blocked(*self.run_hook("stop", self.empty_type(self.pointer(path, lines=9), meta,
+                                                                                    agent_type=agent_type)))
+                self.assertIn("pointer", reason)
+            with self.subTest(agent_type=label, reply="31-line return"):
+                self.assert_blocked(*self.run_hook("stop", self.empty_type(normal, meta, agent_type=agent_type)))
+
+    def test_p12_the_return_file_line_is_read_exactly(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        path = self.rfile()
+        for case, prefix in (("Return File:", "Return File: "), ("return-file:", "return-file: "),
+                             ("no colon", "return file "), ("bullet", "- return file: "),
+                             ("inside a line", "see return file: ")):
+            with self.subTest(case=case):
+                self.assert_passed(*self.send("stop", self.pointer(path, lines=25, prefix=prefix)))
+        with self.subTest(case="spaces around the line"):
+            self.assert_blocked(*self.send("stop", self.pointer(f"{path}  ", lines=9, prefix="  return file: ")))
+        line = f"return file: {path}"
+        two = self.pointer(path, lines=5).replace(line, f"{line}\n{line}")
+        two_long = self.pointer(path, lines=8).replace(line, f"{line}\n{line}")
+        self.assertEqual((6, 9), (self.hook.count_lines(two), self.hook.count_lines(two_long)))
+        with self.subTest(case="two lines"):
+            self.assertIn("exactly one such line", self.assert_blocked(*self.send("stop", two)))
+        with self.subTest(case="two lines and a length hit"):
+            reason = self.assert_blocked(*self.send("stop", two_long))
+            self.assertIn("limited to 8 lines", reason)
+            self.assertNotIn("exactly one such line", reason)
+        with self.subTest(case="CR and CRLF line breaks"):
+            for sep in ("\r", "\r\n"):
+                broken = self.pointer(path, lines=9).replace("\n", sep)
+                self.assertEqual(9, self.hook.count_lines(broken))
+                self.assert_blocked(*self.send("stop", broken))
+        with self.subTest(case="inside a fence"):
+            fence = "`" * 3
+            fenced = "\n".join(["Additional instructions received: 0", fence, line, fence]
+                               + ["detail line (ran)"] * 19 + ["Key decision and why: none",
+                                                               "Order wrong or better way: none"])
+            self.assertEqual(25, self.hook.count_lines(fenced))
+            self.assert_blocked(*self.send("stop", fenced))
+
+    def test_p13_a_length_hit_does_not_check_the_path(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        missing = str(self.proj / "missing.md")
+        reason = self.assert_blocked(*self.send("stop", self.pointer(missing, lines=9)))
+        self.assertIn("limited to 8 lines", reason)
+        self.assertNotIn("non-empty regular file", reason)
+        self.assertIn("non-empty regular file", self.assert_blocked(*self.send("stop", self.pointer(missing))))
+        with self.subTest(case="6 lines 1201 characters and a missing path"):
+            over = self.pointer(missing, lines=6, chars=1201)
+            self.assertEqual((6, 1201), (self.hook.count_lines(over), self.hook.count_chars(over)))
+            reason = self.assert_blocked(*self.send("stop", over))
+            self.assertIn("1201-character", reason)
+            self.assertIn("limited to 8 lines and 1200 characters", reason)
+            self.assertNotIn("non-empty regular file", reason)
+
+    def test_p14_the_retry_passes_and_auto_mode_denies_once(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        text = self.pointer(str(self.proj / "missing.md"))
+        agent = self.new_id()
+        self.assert_blocked(*self.send("stop", text, agent_id=agent))
+        self.assert_passed(*self.send("stop", text, agent_id=agent, stop_hook_active=True))
+        agent = self.new_id()
+        self.assert_denied(*self.send("handback", text, agent_id=agent))
+        self.assert_passed(*self.send("handback", text, agent_id=agent))
+        auto = self.stop_input(text, agent_type=EXEC_HIGH, agent_id=self.new_id())
+        del auto["last_assistant_message"]
+        self.assert_passed(*self.run_hook("stop", auto))
+
+    def test_p15_only_a_length_send_back_writes_the_record(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        path = self.rfile()
+        missing = str(self.proj / "missing.md")
+        folder = self.root / "returns" / SESSION
+        for mode in ("stop", "handback"):
+            retry = {"stop_hook_active": True} if mode == "stop" else {}
+            with self.subTest(mode=mode, case="length"):
+                agent = self.new_id()
+                self.sent_back(mode, self.send(mode, self.pointer(path, lines=9), agent_id=agent))
+                self.assertTrue((folder / f"{agent}.sent-back").is_file())
+                self.assert_passed(*self.send(mode, self.pointer(path), agent_id=agent, **retry))
+                self.assertTrue((folder / f"{agent}-2-rewrite.md").is_file())
+                self.assertFalse((folder / f"{agent}-2.md").exists())
+            with self.subTest(mode=mode, case="path"):
+                agent = self.new_id()
+                self.sent_back(mode, self.send(mode, self.pointer(missing), agent_id=agent))
+                self.assertFalse((folder / f"{agent}.sent-back").exists())
+                self.assert_passed(*self.send(mode, self.pointer(missing), agent_id=agent, **retry))
+                self.assertTrue((folder / f"{agent}-2.md").is_file())
+                self.assertFalse((folder / f"{agent}-2-rewrite.md").exists())
+
+    def test_p16_a_missing_mark_and_a_pointer_hit_are_one_send_back(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        text = self.pointer(str(self.proj / "missing.md")).replace(" (ran)", "").replace(" (read)", "")
+        self.assertFalse(any(mark in text for mark in MARKS + KO_MARKS))
+        agent = self.new_id()
+        reason = self.assert_blocked(*self.send("stop", text, agent_id=agent))
+        self.assertIn("No result line says how it was checked.", reason)
+        self.assertIn("non-empty regular file", reason)
+        self.assert_passed(*self.send("stop", text, agent_id=agent, stop_hook_active=True))
+        with self.subTest(case="a 9-line pointer without a mark"):
+            long = self.pointer(str(self.proj / "missing.md"), lines=9).replace(" (ran)", "").replace(" (read)", "")
+            self.assertFalse(any(mark in long for mark in MARKS + KO_MARKS))
+            reason = self.assert_blocked(*self.send("stop", long))
+            self.assertIn("No result line says how it was checked.", reason)
+            self.assertIn("limited to 8 lines", reason)
+            self.assertNotIn("non-empty regular file", reason)
+        with self.subTest(case="two return file lines without a mark"):
+            path = self.rfile()
+            line = f"return file: {path}"
+            two = self.pointer(path, lines=5).replace(line, f"{line}\n{line}")
+            two = two.replace(" (ran)", "").replace(" (read)", "")
+            self.assertEqual(6, self.hook.count_lines(two))
+            self.assertFalse(any(mark in two for mark in MARKS + KO_MARKS))
+            reason = self.assert_blocked(*self.send("stop", two))
+            self.assertIn("No result line says how it was checked.", reason)
+            self.assertIn("exactly one such line", reason)
+
+    def test_p17_lean_off_judges_no_pointer(self):
+        self.install_agents(EXEC_HIGH)
+        text = self.pointer(str(self.proj / "missing.md"), lines=40)
+        for mode in ("stop", "handback"):
+            with self.subTest(mode=mode):
+                self.assert_passed(*self.send(mode, text))
+        self.assertFalse((self.root / "returns").exists())
+
+    def test_p18_an_installed_definition_decides_the_rule(self):
+        self.lean_on()
+        self.own_agent("ptr-agent", f"{self.SENTENCE}\n{self.MARK_PARAGRAPH}")
+        self.own_agent("old-executor", self.MARK_PARAGRAPH)
+        text = self.pointer(self.rfile(), lines=9)
+        self.assert_blocked(*self.send("stop", text, agent_type="ptr-agent"))
+        self.assert_passed(*self.send("stop", text, agent_type="old-executor"))
+
+    def test_p19_the_routing_skill_and_readme_say_the_pointer_rule(self):
+        routing = (ROOT / "baseline" / "files" / "rules" / "subagent-model-routing.md").read_text(
+            encoding="utf-8").splitlines()
+        self.assertEqual(1, U2DocTests.section(routing, "## Using the order check").count(self.ROUTING_LINE))
+        skill = (ROOT / "skills" / "lean" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+        for sentence in self.SKILL_LINES:
+            with self.subTest(skill=sentence[:50]):
+                self.assertEqual(1, skill.count(sentence))
+        for name, head, limits, row in (("README.md", "## Limits", self.EN_LIMITS, self.EN_ROW),
+                                        ("README.ko.md", "## 한계", self.KO_LIMITS, self.KO_ROW)):
+            lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
+            part = U2DocTests.section(lines, head)
+            for sentence in limits:
+                with self.subTest(file=name, sentence=sentence[:50]):
+                    self.assertEqual(1, part.count(sentence))
+            with self.subTest(file=name, row=True):
+                self.assertEqual(1, lines.count(row))
+
+    def test_p20_an_empty_type_without_meta_still_passes(self):
+        self.lean_on()
+        self.install_agents(EXEC_HIGH)
+        normal = "\n".join(f"line {i} (ran)" for i in range(1, 41))
+        cases = {"no meta file": {}, "no custom type": {"meta": {"agentType": "fixlane-opus-high"}},
+                 "custom type not installed": {"meta": {"agentType": "fixlane-opus-high",
+                                                        "customAgentType": "no-such-type"}}}
+        if hasattr(os, "mkfifo"):
+            cases["fifo"] = {"fifo": True}
+        for case, how in cases.items():
+            with self.subTest(case=case):
+                started = time.monotonic()
+                self.assert_passed(*self.run_hook("stop", self.empty_type(normal, **how)))
+                self.assertLess(time.monotonic() - started, 5)
+
+
 if __name__ == "__main__":
     unittest.main()
