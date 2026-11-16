@@ -676,8 +676,10 @@ Every command goes through the fixed entry script and acts for the session in `C
 <python> ~/.claude/scripts/devenv_engine.py lanes drop <name> --note <why>
 <python> ~/.claude/scripts/devenv_engine.py lanes baseline
 <python> ~/.claude/scripts/devenv_engine.py lanes table
+<python> ~/.claude/scripts/devenv_engine.py lanes table --if-changed
 <python> ~/.claude/scripts/devenv_engine.py lanes check
 <python> ~/.claude/scripts/devenv_engine.py lanes watch [--timeout-min N]
+<python> ~/.claude/scripts/devenv_engine.py lanes return <agent id or row name> [--lines A-B] [--page N]
 ```
 
 | Command | What it does |
@@ -688,9 +690,11 @@ Every command goes through the fixed entry script and acts for the session in `C
 | `drop` | Removes a row. The next stop shows its note |
 | `baseline` | Marks every return so far as handled, for a session that ran lanes before it used the ledger. It prints the names of the lanes it marked, and the next stop shows them to you |
 | `table` | Prints the remaining-work table and its end line |
+| `table --if-changed` | Prints the table. When its rows match the table pasted in an earlier report of this session (the latest one in the last 4 MiB of the main transcript), it prints only the notice lines and one end line `<footer> · unchanged since HH:MM · rows R · ledger <hash>`; with no such table it prints the full table. The stop checks that line against the ledger and the earlier table |
 | `check` | Runs the stop's row and return judgment now |
 | `pending` | Marks a return that is not the end (the lane waits for its own background work and will be woken again); a note is required. Until the lane returns again it counts as running for blockers and is no return to handle |
 | `watch` | Waits until a background lane of this session returns (40 minutes by default) and prints it as `<label> (<agent id>)`; run it in the background |
+| `return` | Prints the text of a lane's last round as it is, a pointer included, at most 30 lines and 2,500 characters a page. `--lines A-B` picks lines and `--page N` a page; a cut page ends with the command for the next one. Exit 5 while the lane has not returned or was woken again, 8 when the lane returned but its text cannot be read whole |
 
 - Every command works on the session's working folder (the newest `cwd` in the session transcript, the folder the Stop hook judges), wherever it is run from, so `(cd <other> && …)` still writes the ledger the stop reads.
 - Running and returned lanes are not added by hand. The table reads them from the session folder (`subagents/agent-<id>.meta.json`), one row per agent id.
@@ -698,7 +702,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 - A lane has returned when its meta carries `finished: true`. Without that key (a teammate, or a version that does not write it) the transcript decides: an `end_turn` record after the last prompt is a return, and a wake-up reopens the lane. A meta without `requestShape` counts as a background lane.
 - A lane this session's ledger names by agent id (a `done`, a `baseline`, or an agent id as evidence) is also read from the project's other session folders, so a lane that outlived a session change is still judged.
 - The ledger is `~/.claude/state/lanes/<project folder>-<hash>.jsonl`, one file for every worktree of a repository. Each line carries its session, and a session judges only its own rows. No setting moves the file.
-- Exit codes: 0 done, 1 the ledger could not be written, 2 usage, 3 no session id, 5 no such row or lane (or `done` on a lane that has not returned), 6 no blocker holds or `check` found a problem, 7 `watch` timed out.
+- Exit codes: 0 done, 1 the ledger could not be written, 2 usage, 3 no session id, 5 no such row or lane (or `done` on a lane that has not returned), 6 no blocker holds or `check` found a problem, 7 `watch` timed out, 8 `return` found the lane returned but cannot print its text whole.
 
 ### Blockers
 | Kind | Evidence | Holds while |
@@ -725,7 +729,7 @@ Every command goes through the fixed entry script and acts for the session in `C
 - It blocks the end of the turn when a waiting row of this session has no holding blocker, when a background lane returned after its last `lanes done`, or when the latest table end line lacks the ledger's current hash (the latest of the turn, or of what was written after the turn's last lane block). One stop names both table problems when both hold: a wrong end line and a hand-written remaining-work table. The reason names each problem and the ways out, a returned lane by its agent id (`done <agent id>`, `pending <agent id> --note "<why>"` for a return that is not the end, or `baseline` for every return so far). A pending lane that is not woken again within `stale-minutes` shows a notice, not a block: `done <agent id>` closes it, and `pending <agent id> --note "<why>"` again renews it while it will still be woken.
 - The ways out are commands that run as written: `<python> <engine>/scripts/lane_ledger.py …`, the engine that judged the stop with the interpreter the hook runs with. Not the entry script: it runs the engine the install record names, which may be missing or another version. So an install where `/devenv:setup` has not placed the entry script still blocks by the same rules and still names a working command; to turn the check off there, use `## lane-ledger` `off: true` or `## project-off` in the user layer.
 - The table end line is `remaining N min · done by HH:MM · rows R · ledger <hash>` in local time. `N` comes from the rows' `--eta-min`: when no open row has one, the line reads `remaining ? min · done by ?`; when only some do, `N+` and `HH:MM+` (at least). The hash mixes the session id and the number of this session's ledger lines with the lines themselves, so even an empty ledger gives each session its own value.
-- The stop judges the latest end line of the turn, or, after a lane block, the latest one written after that block. It blocks when the line has no hash or an old one, or when the table right above it has another number of rows than `rows R` (a row added by hand). It does not compare the rows' text.
+- The stop judges the latest end line of the turn, or, after a lane block, the latest one written after that block. It blocks when the line has no hash or an old one, or when the table right above it has another number of rows than `rows R` (a row added by hand). For a pasted table it does not compare the rows' text. For the one end line of `lanes table --if-changed` (the one with `unchanged since HH:MM`) it checks the line's hash and `rows R` against the ledger and compares the rows of the earlier report's table with the current table, the number, started, eta and done by cells and the times and minutes in the verdict cells left out. The `HH:MM` of that line must be the time of the earlier report's record. A line counts as that end line when `unchanged since H:MM` and `ledger <hash>` (any letter case) stand on one line, whether or not it holds the footer text. A table right above that line must have `rows R` rows and rows that match the current table.
 - An end line is a line in the end line form as written, a line that holds a `hand-footer` phrase of the settings, or a line right under a table that matches the form loosely (the same words in order, other separators, `mins`, `~30`, other case; a line over 300 characters is never a loose end line). A sentence in prose such as `remaining time 20 min, done by 15:10` is not an end line, so it neither turns the check on nor blocks. A line inside a code block is not judged; a fence closes only with a line of its own character (backtick or tilde), at least as long, as in Markdown.
 - It blocks at most three times per turn. The fourth stop passes and shows the user `lane check blocked 3 times this turn; unresolved: <names>`, and the next turn blocks again. The turn starts at the transcript's last user message, task notification or other turn start, so the count holds whatever `stop_hook_active` says.
 - The context block comes first: at the context block level the lane check stays out. A context notice and a lane block go out as one answer.
@@ -1071,7 +1075,7 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 
 | Exit | Meaning |
 |---|---|
-| 0 to 3, 5 to 7 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records`, `lanes`, `dispatch` and `publish-check`, 7 from the exemption commands and `lanes watch`) |
+| 0 to 3, 5 to 8 | The engine script's own exit code (5 comes from the exemption commands, `agent-def`, `records`, `lanes` and `review`, 6 from the exemption commands, `records`, `lanes`, `dispatch` and `publish-check`, 7 from the exemption commands and `lanes watch`, 8 from `lanes return`) |
 | 2 | Also: a command outside the list, or no command |
 | 4 | The engine was not found: no install record, an install record that cannot be read, no devenv entry, more than one devenv entry, no engine script at the entry's `installPath`, or a path that cannot be checked (an OS error such as a name too long or a folder it may not read). One stderr line says which, and it starts with `devenv_engine: engine not found:` for an OS error too |
 
@@ -1375,6 +1379,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - A review round exemption row, a round ledger row or a transcript line can still be written by a path the evidence guard does not read (a path built at run time, a script file). `--verify-transcript` and settings deny rules narrow this; see "Evidence Guard".
 - The model can delete the review round reservation file (the evidence guard stops only a delete that spells out the file's name: a glob, `rm -rf` of the folder, `find -delete` and `git clean` pass).
 - A file the hooks read that is not a regular file (a FIFO, device, socket or folder, or a link to one) is not opened, so the hook does not hang on it: it reads as an unreadable file, and an evidence seal of this kind is a damaged seal that blocks the stop with `seal lost`. The lean state file is checked by path before it is read, so a file swapped for a FIFO in between can still make a hook wait. The review round ledgers and a few other files are not checked this way yet.
+- `lanes return` prints at most 30 lines and 2,500 characters a page, whatever `return_lines` and `return_chars` say. A subagent's `lanes return` is refused with the message that a subagent may not change the lane ledger.
 
 ## License
 MIT. See [LICENSE](LICENSE).

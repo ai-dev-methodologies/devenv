@@ -1894,5 +1894,15 @@ class FillCycleTests(ContextCase):
         self.assertIn("block 2 of 2 for this fill cycle", self.assert_blocked(*self.run_hook()))
 
 
+class WakeHomeTests(unittest.TestCase):
+    """lean follow-up U7 (E8): the wake judgment's functions live in the ledger."""
+
+    def test_w1_the_wake_judgment_has_one_home(self):
+        for name in ("lane_activity", "sent_to"):
+            with self.subTest(name):
+                self.assertTrue(callable(getattr(lane_ledger, name, None)), name)
+                self.assertFalse(hasattr(hook_context, name), name)
+
+
 if __name__ == "__main__":
     unittest.main()

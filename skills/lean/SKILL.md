@@ -65,6 +65,11 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    `date +%H:%M`); never estimate them. When there is no measured duration to base an expected
    completion on, write `expected completion: unknown (no measured duration yet)`; never invent an
    estimate.
+   When the report rules that apply to the user allow a report to leave out a remaining-work table
+   that has not changed, run `lanes table --if-changed` and paste its output as it is: the full
+   table when a row changed or no earlier report holds the table, else its notice lines and one end
+   line `<footer> · unchanged since HH:MM · rows N · ledger <hash>`. Without such a rule, paste the
+   full `lanes table` output.
    - Answer the user's questions short but complete, conclusion first. A table in the answer is
      built by a subagent, as above. The 5-line cap applies to progress reports and notification replies.
    - Two hook notes mark such turns for you. When the user's message holds a full-answer keyword
@@ -95,6 +100,10 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    An agent whose definition has the pointer rule (the implementers) writes the whole return to the file the
    order names and returns a pointer of at most 8 lines and 1,200 characters with a `return file: <path>`
    line; the gate checks that the path is a non-empty regular file. Read only the lines of that file you need.
+   To read a lane's return, run `lanes return <agent id or row name>`: it prints the text of the
+   lane's last round as it is, a pointer included, within 30 lines and 2,500 characters and names
+   the command for the rest; it exits 5 while the lane has not returned or was woken again, and 8
+   when the lane returned but its text cannot be read whole.
 3. **No large output.** Run long jobs so that only a summary line comes back. Read only the line range
    you need. Call tools with large output (an agent listing, for example) only when the verdict needs
    them.

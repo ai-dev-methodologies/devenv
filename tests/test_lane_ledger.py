@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1614,6 +1615,912 @@ class CrossReviewLaneTests(Case):
         start = time.monotonic()
         self.ll.end_lines("| a |\n" + "1 " * 400, ["{N} a b c d e f g {HH:MM}"])
         self.assertLess(time.monotonic() - start, 1.0)
+
+
+# --- lean follow-up U5: `lanes table --if-changed` and its one end line at the stop ----------------------------
+RUNNING_WU1 = [{"id": "a1111111111111111", "type": "subagent", "status": "running"}]
+ONE_LINE = re.compile(r"^remaining (\d+\+?|\?) min · done by (?:\d{2}:\d{2}\+?|\?) · unchanged since (\d{2}:\d{2}) "
+                      r"· rows 3 · ledger ([0-9a-f]{12})$")
+FULL_END = re.compile(r"^remaining (\d+\+?|\?) min · done by (?:\d{2}:\d{2}\+?|\?) · rows \d+ · ledger [0-9a-f]{12}$")
+HEADER = "| # | lane | state | blocker | evidence | verdict | started | eta | done by |"
+def hangul(*codes):
+    """Hangul text from its code points, so this file holds no Hangul characters."""
+    return "".join(map(chr, codes))
+
+
+USER_FOOTER = "{} {} {{N}}{} \xb7 {} {} {{HH:MM}}".format(  # a user layer end line in Hangul
+    hangul(0xB0A8, 0xC740), hangul(0xC2DC, 0xAC04), hangul(0xBD84), hangul(0xC608, 0xC0C1), hangul(0xC644, 0xB8CC))
+LEDGER_WORD = hangul(0xC7A5, 0xBD80)  # a user layer `label-ledger` word in Hangul
+
+
+def if_changed_shown(self, now=None):
+    """The table the command context draws now."""
+    return self.ll.render_table(self.ctx(now=now))
+
+
+def if_changed_paste(self, ts, text):
+    self.main_records(self.assistant(ts, text=text))
+
+
+def if_changed_earlier(self, text, ts=None):
+    """`text` pasted in an earlier turn (300 s ago by default), then a user input opens this turn."""
+    self.paste(self.now - 300 if ts is None else ts, text)
+    self.main_records(self.user_input(self.now - 100))
+
+
+def if_changed_one_line(self, table_text, hhmm):
+    head, tail = table_text.splitlines()[-1].rsplit(" · rows ", 1)
+    return f"{head} · unchanged since {hhmm} · rows {tail}"
+
+
+def if_changed_stop(self, last, tasks=None, now=None, settings=None):
+    payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+               "last_assistant_message": last, "background_tasks": RUNNING_WU1 if tasks is None else tasks}
+    return self.ll.stop_verdict(payload, root=self.root, home=self.home,
+                                settings=self.settings if settings is None else settings,
+                                now=self.now if now is None else now)
+
+
+def if_changed_base_rows(self):
+    """wu-1 a running lane, wu-2 waiting on it (eta 15), wu-3 declared (its verdict holds a time): 3 rows."""
+    self.lane("a1111111111111111", name="wu-1", started=self.now - 600)
+    self.add("wu-2", lane("wu-1"), eta=15)
+    self.add("wu-3", {"kind": "declared", "evidence": DeclaredTests.REASON})
+
+
+def if_changed_stale_rows(self):
+    """st-1 a lane whose transcript has been still for 1830 s, wu-3 declared; returns the transcript's time."""
+    self.lane("a2222222222222222", name="st-1", started=self.now - 2400, age=1830)
+    self.add("wu-3", {"kind": "declared", "evidence": DeclaredTests.REASON})
+    return self.now - 1830
+
+
+def if_changed_fresh(self):
+    """An empty session again: no transcript records, lanes, ledger, markers or user layer."""
+    self.transcript.write_text("", encoding="utf-8")
+    for path in list(self.subagents.iterdir()):
+        path.unlink()
+    for path in sorted(self.root.rglob("*"), reverse=True) if self.root.exists() else []:
+        path.rmdir() if path.is_dir() else path.unlink()
+    layer = self.home / ".claude" / "devenv.local.md"
+    if layer.exists():
+        layer.unlink()
+    self.settings = self.ll.default_settings()
+
+
+def if_changed_layer(self, text):
+    layer = self.home / ".claude" / "devenv.local.md"
+    layer.parent.mkdir(parents=True, exist_ok=True)
+    layer.write_text(text, encoding="utf-8")
+    self.settings = self.ll.load_settings(self.repo, self.home)[0]
+
+
+def drop_last_column(text):
+    out = []
+    for line in text.splitlines():
+        if line.startswith("|"):
+            line = "|" + "|".join(line.strip("|").split("|")[:-1]) + "|"
+        out.append(line)
+    return "\n".join(out)
+
+
+class IfChangedTests(CliCase):
+    """lean follow-up U5, contract A (and the stop on the same transcripts)."""
+
+    shown, paste, earlier, one_line = if_changed_shown, if_changed_paste, if_changed_earlier, if_changed_one_line
+    stop, base_rows, stale_rows = if_changed_stop, if_changed_base_rows, if_changed_stale_rows
+    fresh, layer = if_changed_fresh, if_changed_layer
+
+    def if_changed(self):
+        proc = self.cli("table", "--if-changed")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return proc.stdout.rstrip("\n").splitlines()
+
+    def assert_one_line(self):
+        out = self.if_changed()
+        self.assertFalse([ln for ln in out if ln.startswith("|")], out)
+        m = ONE_LINE.match(out[-1])
+        self.assertIsNotNone(m, out)
+        return m
+
+    def assert_full(self):
+        out = self.if_changed()
+        self.assertEqual(HEADER, out[0], out)
+        self.assertIsNotNone(FULL_END.match(out[-1]), out)
+        self.assertNotIn("unchanged", "\n".join(out))
+
+    def test_l1_unchanged_rows_print_one_line(self):
+        self.base_rows()
+        self.paste(self.now - 300, "Report.\n\n" + self.shown() + "\n")
+        m = self.assert_one_line()
+        self.assertEqual(self.ll.clock(self.now - 300), m.group(2))
+        self.assertEqual(self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID), m.group(3))
+
+    def test_l2_time_cells_do_not_count(self):
+        hhmm = self.ll.clock(self.now - 300)
+        with self.subTest("started"):
+            self.base_rows()
+            self.paste(self.now - 300, self.shown())
+            self.lane("a1111111111111111", name="wu-1", started=self.now - 900)
+            self.assertIn(f"| {self.ll.clock(self.now - 900)} |", self.shown())
+            self.assert_one_line()
+        with self.subTest("eta"):
+            self.fresh()
+            self.base_rows()
+            self.paste(self.now - 300, self.shown())
+            self.add("wu-2", lane("wu-1"), eta=20, op="defer")
+            self.assertIn("| 20 min |", self.shown())
+            self.assert_one_line()
+        with self.subTest("the end line's minutes and finish time"):
+            self.fresh()
+            self.base_rows()
+            self.paste(self.now - 300, self.shown(now=self.now - 1500))
+            self.assert_one_line()
+        with self.subTest("ok until"):
+            self.fresh()
+            self.base_rows()
+            table = self.shown()
+            until = re.search(r"ok until (\d{2}:\d{2})", table).group(1)
+            self.earlier(table.replace(f"ok until {until}", "ok until " + ("00:00" if until != "00:00" else "01:00")))
+            out = self.stop(self.one_line(self.shown(), hhmm))
+            self.assertEqual([], out["block"], out)
+        with self.subTest("stale minutes"):
+            self.fresh()
+            self.stale_rows()
+            table = self.shown()
+            self.assertIn("stale: transcript still for 30 min", table)
+            self.earlier(table.replace("for 30 min", "for 45 min"))
+            out = self.stop(self.one_line(self.shown(), hhmm))
+            self.assertEqual([], out["block"], out)
+        for name, text in (("the minute boundary", None), ("label-stale", "## lane-ledger\nlabel-stale: slow\n")):
+            with self.subTest(name):
+                self.fresh()
+                if text:
+                    self.layer(text)
+                m = self.stale_rows()
+                word = "slow" if text else "stale"
+                before, after = self.shown(now=m + 1859), self.shown(now=m + 1861)
+                self.assertIn(f"{word}: transcript still for 30 min", before)
+                self.assertIn(f"{word}: transcript still for 31 min", after)
+                self.assertIn(f"| st-1 | {word} |", after)
+                self.earlier(before)
+                out = self.stop(self.one_line(after, hhmm), now=m + 1861)
+                self.assertEqual([], out["block"], out)
+        with self.subTest("no meta N min after SubagentStart"):
+            self.fresh()
+            self.base_rows()
+            self.ll.record_start(self.root, SID, "a5555555555555555", now=self.now - 560)  # a marker, no meta
+            self.add("wu-4", lane("a5555555555555555"))
+            before, after = self.shown(), self.shown(now=self.now + 90)
+            self.assertIn("no meta 9 min after SubagentStart", before)
+            self.assertIn("no meta 10 min after SubagentStart", after)
+            self.earlier(before)
+            out = self.stop(self.one_line(after, hhmm), now=self.now + 90)
+            self.assertEqual([], out["block"], out)
+
+    def test_l4_if_changed_writes_no_state(self):
+        def files():
+            return sorted((str(p.relative_to(self.root)), p.stat().st_size, p.stat().st_mtime_ns)
+                          for p in self.root.rglob("*") if p.is_file())
+
+        self.base_rows()
+        for name, pasted in (("one line", True), ("full table", False)):
+            with self.subTest(name):
+                self.transcript.write_text("", encoding="utf-8")
+                if pasted:
+                    self.paste(self.now - 300, self.shown())
+                before = files()
+                out = self.if_changed()
+                self.assertEqual(pasted, ONE_LINE.match(out[-1]) is not None, out)
+                self.assertEqual(before, files())
+
+    def test_l5_a_changed_row_prints_the_table(self):
+        changes = (
+            ("a row added", lambda: self.add("wu-4", {"kind": "declared", "evidence": DeclaredTests.REASON})),
+            ("a row dropped", lambda: self.event("drop", "wu-3", note="merged")),
+            ("the lane returned", lambda: self.lane("a1111111111111111", name="wu-1", started=self.now - 600,
+                                                    finished=True)),
+            ("other evidence", lambda: self.add("wu-3", {"kind": "declared",
+                                                         "evidence": "the outside reviewer asked for one more day"},
+                                                op="defer")))
+        for name, change in changes:
+            with self.subTest(name):
+                self.fresh()
+                self.base_rows()
+                self.paste(self.now - 300, self.shown())
+                change()
+                self.assert_full()
+
+    def test_l6_no_earlier_table_prints_the_table(self):
+        names = ("no transcript", "only one line before", "only in a tool result", "only in a sidechain record",
+                 "only in a code block", "eight columns", "out of the window", "only the end line",
+                 "a report with the table and one line", "only in a user record the user pasted",
+                 "the latest table's record has no time", "no delimiter row under the header")
+        for name in names:
+            with self.subTest(name):
+                self.fresh()
+                self.base_rows()
+                table, ts = self.shown(), self.now - 300
+                if name == "no transcript":
+                    self.transcript.unlink()
+                elif name == "only one line before":
+                    self.paste(ts, self.one_line(table, "10:00"))
+                elif name == "only in a tool result":
+                    self.main_records({"type": "user", "timestamp": iso(ts), "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": "t1", "content": table}]}})
+                elif name == "only in a sidechain record":
+                    self.main_records(dict(self.assistant(ts, text=table), isSidechain=True))
+                elif name == "only in a code block":
+                    self.paste(ts, "```\n" + table + "\n```")
+                elif name == "eight columns":
+                    self.paste(ts, drop_last_column(table))
+                elif name == "out of the window":
+                    self.paste(ts, table)
+                    self.main_records(*[self.assistant(ts + 1 + i * 0.001, text="x" * 1000) for i in range(4300)])
+                elif name == "only the end line":
+                    self.paste(ts, table.splitlines()[-1])
+                elif name == "only in a user record the user pasted":
+                    self.main_records({"type": "user", "timestamp": iso(ts), "message": {"content": table}})
+                elif name == "the latest table's record has no time":
+                    self.paste(ts - 100, table)  # an earlier table that would match: never fallen back to
+                    self.main_records({"type": "assistant", "message": {"content": [{"type": "text", "text": table}]}})
+                elif name == "no delimiter row under the header":  # a plain nine-cell row where it would be
+                    plain = "| " + " | ".join(["x"] * 9) + " |"
+                    self.paste(ts, "\n".join(plain if i == 1 else ln for i, ln in enumerate(table.splitlines())))
+                else:
+                    self.paste(ts, table + "\n" + self.one_line(table, "10:00"))
+                self.assert_full()
+
+    def test_l11_notices_and_other_sessions_stay_on_the_one_line_branch(self):
+        self.base_rows()
+        self.paste(self.now - 300, self.shown())
+        self.ll.record_start(self.root, SID, "a2222222222222222", now=self.now - 600)
+        self.add("theirs", {"kind": "declared", "evidence": DeclaredTests.REASON}, session=OTHER)
+        self.assert_one_line()
+        out = self.if_changed()
+        notice = [i for i, ln in enumerate(out) if "lane check could not judge: a2222222222222222" in ln]
+        others = [i for i, ln in enumerate(out) if ln == "other sessions: 1 open rows"]
+        self.assertEqual((1, 1), (len(notice), len(others)), out)
+        self.assertLess(max(notice + others), len(out) - 1, out)
+
+    def test_l12_the_command_and_the_stop_pick_the_same_earlier_table(self):
+        t2_hhmm = self.ll.clock(self.now - 400)
+        for name in ("T2 differs", "T1 differs"):
+            with self.subTest(name):
+                self.fresh()
+                self.base_rows()
+                table = self.shown()
+                changed = table.replace("| wu-3 | waiting |", "| wu-9 | waiting |")
+                self.assertNotEqual(table, changed)
+                t1, t2 = (table, changed) if name == "T2 differs" else (changed, table)
+                self.paste(self.now - 500, t1)
+                self.paste(self.now - 400, t2)
+                self.main_records({"type": "user", "timestamp": iso(self.now - 300), "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "t3", "content": table}]}},
+                    dict(self.assistant(self.now - 250, text=table), isSidechain=True))
+                self.paste(self.now - 200, self.one_line(table, t2_hhmm))
+                self.main_records(self.user_input(self.now - 100))
+                out = self.stop(self.one_line(self.shown(), t2_hhmm))
+                if name == "T2 differs":
+                    self.assert_full()
+                    self.assertTrue(any("a row differs" in b for b in out["block"]), out)
+                else:
+                    self.assertEqual(t2_hhmm, self.assert_one_line().group(2))
+                    self.assertEqual([], out["block"], out)
+        for name in ("the judged text not in the transcript yet", "the judged text already its last record"):
+            with self.subTest(name):  # the same text earlier, then a table that differs: that table is the basis
+                self.fresh()
+                self.base_rows()
+                table = self.shown()
+                hhmm = self.ll.clock(self.now - 300)
+                line = self.one_line(table, hhmm)
+                self.paste(self.now - 500, table)
+                self.paste(self.now - 400, line)
+                self.paste(self.now - 300, table.replace("| wu-3 | waiting |", "| wu-9 | waiting |"))
+                self.main_records(self.user_input(self.now - 100))
+                if name.endswith("last record"):
+                    self.paste(self.now - 10, line)
+                self.assertTrue(any("a row differs" in b for b in self.stop(line)["block"]), name)
+
+    def test_l16_table_arguments_are_checked(self):
+        for args in (("--if-changed", "--if-changed"), ("--if-changed", "x"), ("--nope",), ("x",)):
+            with self.subTest(args):
+                proc = self.cli("table", *args)
+                self.assertEqual(2, proc.returncode, proc.stderr)
+                self.assertIn("table", proc.stderr)
+        for args in ((), ("--if-changed",)):
+            with self.subTest(args):
+                self.assertEqual(0, self.cli("table", *args).returncode)
+
+
+class IfChangedStopTests(Case):
+    """lean follow-up U5, contract B (the one end line at the stop)."""
+
+    shown, paste, earlier, one_line = if_changed_shown, if_changed_paste, if_changed_earlier, if_changed_one_line
+    stop, base_rows, stale_rows = if_changed_stop, if_changed_base_rows, if_changed_stale_rows
+    fresh, layer = if_changed_fresh, if_changed_layer
+
+    def blocks_with(self, out, text):
+        self.assertTrue(any(text in b for b in out["block"]), out)
+
+    def test_l3_a_current_unchanged_line_passes_the_stop(self):
+        self.base_rows()
+        table = self.shown()
+        line = self.one_line(table, self.ll.clock(self.now - 300))
+        for name in ("not in the transcript yet", "already an assistant record"):
+            with self.subTest(name):
+                self.transcript.write_text("", encoding="utf-8")
+                self.earlier(table)
+                if name == "already an assistant record":
+                    self.paste(self.now - 10, line)
+                out = self.stop(line)
+                self.assertEqual([], out["block"], out)
+                self.assertNotIn("table end line", out["unresolved"])
+
+    def test_l7_a_stale_unchanged_line_blocks(self):
+        self.base_rows()
+        table = self.shown()
+        self.earlier(table)
+        line = self.one_line(table, self.ll.clock(self.now - 300))
+        self.add("wu-2", lane("wu-1"), eta=15, op="defer")
+        self.assertEqual(table.splitlines()[:-1], self.shown().splitlines()[:-1], "rows unchanged, hash moved")
+        self.blocks_with(self.stop(line), "is not the current")
+
+    def test_l8_a_wrong_row_count_blocks(self):
+        self.base_rows()
+        table = self.shown()
+        self.earlier(table)
+        line = self.one_line(table, self.ll.clock(self.now - 300)).replace(" · rows 3 · ", " · rows 4 · ")
+        self.blocks_with(self.stop(line), "but the current table has")
+        for name, bad in (("no rows N", line.replace(" · rows 4", "")),
+                          ("a number of 5,000 digits", line.replace(" · rows 4 · ", " · rows " + "1" * 5000 + " · "))):
+            with self.subTest(name):  # B7 on the one line: a block, never an exception that lets the stop through
+                out = self.stop(bad)
+                self.assertTrue(any("the table end line has no" in b and "rows N" in b for b in out["block"]), out)
+
+    def test_l18_a_wrong_time_in_the_one_line_blocks(self):
+        self.base_rows()
+        table = self.shown()
+        at = self.now - 300
+        self.earlier(table, ts=at)
+        for name, hhmm in (("a minute off", self.ll.clock(at + 60)), ("an hour off", self.ll.clock(at + 3600))):
+            with self.subTest(name):
+                self.blocks_with(self.stop(self.one_line(self.shown(), hhmm)), "but the earlier table was reported at")
+        out = self.stop(self.one_line(self.shown(), self.ll.clock(at)))
+        self.assertEqual([], out["block"], out)
+
+    def test_l19_a_one_line_without_the_footer_is_judged(self):
+        self.base_rows()
+        old = self.shown().splitlines()[-1][-12:]
+        self.add("wu-2", lane("wu-1"), eta=15, op="defer")
+        table = self.shown()
+        new = table.splitlines()[-1][-12:]
+        self.assertNotEqual(old, new)
+        hhmm = self.ll.clock(self.now - 300)
+        self.earlier(table)
+        bare = f"unchanged since {hhmm} · rows 3 · ledger "
+        with self.subTest("an old hash"):
+            self.blocks_with(self.stop("Report.\n\n" + bare + old), "is not the current")
+        with self.subTest("the current hash"):
+            out = self.stop("Report.\n\n" + bare + new)
+            self.assertEqual([], out["block"], out)
+        with self.subTest("no ledger: prose"):
+            out = self.stop(f"I saw unchanged since {hhmm} · rows 3 earlier.\nunchanged since {hhmm} · rows 3")
+            self.assertNotIn("table end line", out["unresolved"], out)
+        with self.subTest("in a code block"):
+            out = self.stop("```\n" + bare + old + "\n```")
+            self.assertNotIn("table end line", out["unresolved"], out)
+        with self.subTest("the user layer's ledger word"):
+            self.layer(f"## lane-ledger\nlabel-ledger: {LEDGER_WORD}\n")
+            self.blocks_with(self.stop(f"unchanged since {hhmm} · rows 3 · {LEDGER_WORD} {old}"), "is not the current")
+        self.fresh()  # the marks in any letter case (B17); the hash stays lower case hex
+        self.base_rows()
+        old = self.shown().splitlines()[-1][-12:]
+        self.add("wu-2", lane("wu-1"), eta=15, op="defer")
+        table = self.shown()
+        new = table.splitlines()[-1][-12:]
+        self.earlier(table)
+        cased = ("Unchanged since {} · rows 3 · ledger {}", "unchanged since {} · rows 3 · Ledger {}",
+                 "UNCHANGED SINCE {} · rows 3 · LEDGER {}")
+        for form in cased:
+            with self.subTest(f"an old hash, {form[:16]}"):
+                self.blocks_with(self.stop(form.format("10:00", old)), "is not the current")
+            with self.subTest(f"the current hash, {form[:16]}"):
+                out = self.stop(form.format(hhmm, new))
+                self.assertEqual([], out["block"], out)
+        for prose in ("Ledger notes: the table was unchanged since 10:00 as expected.",
+                      "The Ledger is unchanged since 10:00."):
+            with self.subTest(f"prose: {prose[:20]}"):
+                self.assertNotIn("table end line", self.stop(prose)["unresolved"])
+
+    def test_l20_a_table_right_above_the_one_line_is_judged(self):
+        self.base_rows()
+        table = self.shown()
+        self.earlier(table)
+        line = self.one_line(table, self.ll.clock(self.now - 300))
+        head, rows = table.splitlines()[:2], [ln for ln in table.splitlines()[2:] if ln.startswith("|")]
+        self.assertEqual(3, len(rows))
+        five = "\n".join(head + rows + [rows[-1].replace("| 3 |", "| 4 |", 1), rows[-1].replace("| 3 |", "| 5 |", 1)])
+        changed = "\n".join(head + rows[:2] + [rows[2].replace("| wu-3 |", "| wu-9 |")])
+        notice = "lane check could not judge: a9999999999999999: no meta 3 min after SubagentStart"
+        with self.subTest("five rows above"):
+            self.blocks_with(self.stop(five + "\n" + line), "the table above the end line has 5 rows")
+        with self.subTest("a row differs above"):
+            self.blocks_with(self.stop(changed + "\n" + line), "the table above the end line differs from the current table")
+        with self.subTest("the current rows above"):
+            out = self.stop("\n".join(head + rows) + "\n" + line)
+            self.assertEqual([], out["block"], out)
+        with self.subTest("a notice line between"):
+            self.blocks_with(self.stop(changed + "\n" + notice + "\n" + line),
+                             "the table above the end line differs from the current table")
+        with self.subTest("prose between: not the table above"):
+            out = self.stop(changed + "\nSome prose between.\n" + line)
+            self.assertFalse([b for b in out["block"] if "table above the end line" in b], out)
+
+    def test_l9_a_state_change_without_an_event_blocks(self):
+        self.base_rows()
+        table = self.shown()
+        self.earlier(table)
+        still = self.now - 31 * 60
+        os.utime(self.subagents / "agent-a1111111111111111.jsonl", (still, still))
+        self.assertIn("stale: transcript still for 31 min", self.shown())
+        self.blocks_with(self.stop(self.one_line(table, self.ll.clock(self.now - 300))), "a row differs")
+
+    def test_l10_a_hand_written_unchanged_line_over_changed_rows_blocks(self):
+        self.base_rows()
+        self.lane("a3333333333333333", name="bg", started=self.now - 300)
+        table = self.shown()
+        self.assertIn("| bg | running |", table)
+        self.earlier(table)
+        self.lane("a3333333333333333", name="bg", started=self.now - 300, finished=True)
+        self.assertIn("| bg | returned |", self.shown())
+        self.blocks_with(self.stop(self.one_line(table, self.ll.clock(self.now - 300))), "a row differs")
+
+    def test_l13_the_compared_table_context(self):
+        self.base_rows()
+        self.earlier(self.shown())
+        out = self.stop(self.one_line(self.shown(), self.ll.clock(self.now - 300)), tasks=[])
+        self.assertNotIn("table end line", out["unresolved"], out)
+        self.assertFalse([b for b in out["block"] if "a row differs" in b], out)
+        self.blocks_with(out, "waiting row wu-2")  # the stop context itself still judges wu-1 stale
+
+    def test_l14_a_one_line_without_an_earlier_table_blocks(self):
+        self.base_rows()
+        table = self.shown()
+        line = self.one_line(table, "10:00")
+        for name in ("an empty transcript", "user records only", "a table in a code block", "a table out of the window"):
+            with self.subTest(name):
+                self.transcript.write_text("", encoding="utf-8")
+                if name == "user records only":
+                    self.main_records(self.user_input(self.now - 100))
+                elif name == "a table in a code block":
+                    self.earlier("```\n" + table + "\n```")
+                elif name == "a table out of the window":
+                    self.paste(self.now - 300, table)
+                    self.main_records(*[self.assistant(self.now - 299 + i * 0.001, text="x" * 1000)
+                                        for i in range(4300)])
+                    self.main_records(self.user_input(self.now - 100))
+                self.blocks_with(self.stop(line), "no earlier report")
+
+    def test_l15_one_line_with_the_user_end_line(self):
+        for footer in (USER_FOOTER, None):
+            with self.subTest(footer or "the default end line"):
+                self.fresh()
+                if footer:
+                    self.layer(f"## lane-ledger\nfooter: {footer}\n")
+                self.base_rows()
+                self.earlier(self.shown())
+                line = self.one_line(self.shown(), self.ll.clock(self.now - 300))
+                start = re.escape(footer or self.settings["footer"]).replace(re.escape("{N}"), r"\S+").replace(
+                    re.escape("{HH:MM}"), r"\S+")
+                self.assertRegex(line, "^" + start + r" · unchanged since \d{2}:\d{2} · rows 3 · ledger [0-9a-f]{12}$")
+                self.assertEqual(line, self.ll.table_if_changed(self.ctx()).splitlines()[-1], "the command's own line")
+                out = self.stop(line)
+                self.assertEqual([], out["block"], out)
+                self.blocks_with(self.stop(line[:-12] + "000000000000"), "is not the current")
+
+    def test_l17_a_one_line_beside_an_old_table_blocks(self):
+        hhmm = self.ll.clock(self.now - 300)
+        for name in ("old table, then the line", "the line, then the old table", "current table and the line",
+                     "two lines", "old table, then the current table"):
+            with self.subTest(name):
+                self.fresh()
+                self.base_rows()
+                old = self.shown()
+                self.add("wu-2", lane("wu-1"), eta=15, op="defer")
+                table = self.shown()
+                self.assertNotEqual(old.splitlines()[-1], table.splitlines()[-1])
+                self.earlier(table)
+                line = self.one_line(table, hhmm)
+                last = {"old table, then the line": old + "\n\n" + line,
+                        "the line, then the old table": line + "\n\n" + old,
+                        "current table and the line": table + "\n\n" + line,
+                        "two lines": line + "\n\n" + line,
+                        "old table, then the current table": old + "\n\n" + table}[name]
+                out = self.stop(last)
+                if name.startswith(("old table, then the line", "the line, then")):
+                    self.blocks_with(out, "is not the current")
+                else:
+                    self.assertEqual([], out["block"], out)
+
+
+# --- lean follow-up U7: `lanes return` ----------------------------------------------------------------------
+CUT_MARK = "[line cut here, it continues on the next page]"
+
+
+class LaneReturnTests(CliCase):
+    """lean follow-up U7, contracts C, D and E."""
+
+    @staticmethod
+    def said(ts, *texts, stop="end_turn", mid=None, blocks=()):
+        message = {"stop_reason": stop, "content": [*blocks, *({"type": "text", "text": t} for t in texts)]}
+        if mid is not None:
+            message["id"] = mid
+        return {"type": "assistant", "isSidechain": True, "timestamp": iso(ts), "message": message}
+
+    def ret(self, *args):
+        return self.cli("return", *args)
+
+    def run5(self, *args):
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), PYTHONIOENCODING="utf-8",
+                   CLAUDE_CODE_SESSION_ID=SID)
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, encoding="utf-8",
+                              env=env, cwd=str(self.repo), timeout=5)
+
+    def returned(self, agent_id, text, **kw):
+        kw.setdefault("finished", True)
+        return self.lane(agent_id, records=[self.end_turn(self.now - 30, text)], **kw)
+
+    def assert_page(self, proc):
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = proc.stdout.rstrip("\n")
+        self.assertLessEqual(len(out.split("\n")), 30, out[:300])
+        self.assertLessEqual(len(out), 2500)
+        return out.split("\n")
+
+    def test_r1_a_returned_lane_prints_its_last_text(self):
+        self.returned("a1111111111111111", "one\ntwo\nthree", name="wu-1")
+        proc = self.ret("a1111111111111111")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("one\ntwo\nthree\n", proc.stdout)
+
+    def test_r2_a_woken_lane_prints_the_text_after_the_last_prompt(self):
+        self.lane("a1111111111111111", name="wu-1",
+                  records=[self.end_turn(self.now - 50, "old answer"), self.wake(self.now - 40)])
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((5, ""), (proc.returncode, proc.stdout), proc.stderr)
+        self.lane("a1111111111111111", name="wu-1", finished=True,
+                  records=[self.end_turn(self.now - 50, "old answer"), self.wake(self.now - 40),
+                           self.end_turn(self.now - 30, "new answer")])
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((0, "new answer\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r3_lines_prints_that_range(self):
+        self.returned("a1111111111111111", "\n".join(f"line {i}" for i in range(1, 11)))
+        proc = self.ret("a1111111111111111", "--lines", "3-5")
+        self.assertEqual((0, "line 3\nline 4\nline 5\n"), (proc.returncode, proc.stdout), proc.stderr)
+        self.returned("a2222222222222222", "\n".join(f"row {i}" for i in range(1, 101)))
+        out = self.assert_page(self.ret("a2222222222222222", "--lines", "1-40"))
+        self.assertIn("40 lines", out[0])
+        self.assertIn("page 1 of 2", out[0])
+        self.assertTrue(out[-2].startswith("next: ") and out[-2].endswith(" return a2222222222222222 --lines 1-40 "
+                                                                          "--page 2"), out[-2])
+
+    def test_r4_a_long_text_prints_its_head_and_the_path(self):
+        path = self.returned("a1111111111111111", "\n".join(f"line {i}" for i in range(1, 32)))
+        out = self.assert_page(self.ret("a1111111111111111"))
+        self.assertTrue(out[0].startswith("lanes return a1111111111111111: 31 lines · "), out[0])
+        self.assertIn("page 1 of 2", out[0])
+        self.assertEqual(f"transcript: {path}", out[-1])
+
+    def test_r5_a_row_name_finds_its_lane(self):
+        self.add("wu-5", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
+        self.returned("a5555555555555555", "five", name="wu-5", started=self.now - 50)
+        proc = self.ret("wu-5")
+        self.assertEqual((0, "five\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r6_a_running_lane_exits_5(self):
+        self.lane("a1111111111111111", name="run", records=[self.said(self.now - 20, "working", stop="tool_use")])
+        self.lane("a2222222222222222", name="woken",
+                  records=[self.end_turn(self.now - 50, "first answer"), self.wake(self.now - 40)])
+        for target in ("a1111111111111111", "a2222222222222222"):
+            with self.subTest(target):
+                proc = self.ret(target)
+                self.assertEqual((5, ""), (proc.returncode, proc.stdout), proc.stderr)
+                self.assertIn("not returned", proc.stderr)
+
+    def test_r7_an_unknown_id_exits_5(self):
+        self.returned("a1111111111111111", "text", name="wu-1")
+        for target in ("a9999999999999999", "nobody"):
+            with self.subTest(target):
+                proc = self.ret(target)
+                self.assertEqual((5, ""), (proc.returncode, proc.stdout))
+                self.assertIn("no lane named", proc.stderr)
+
+    def test_r8_bad_lines_exits_2(self):
+        self.returned("a1111111111111111", "\n".join(f"line {i}" for i in range(1, 11)))
+        for args, word in ((("--lines", "0-3"), "--lines"), (("--lines", "3-2"), "--lines"),
+                           (("--lines", "5-99"), "--lines"), (("--lines", "a-b"), "--lines"), (("--lines", "3"), "--lines"),
+                           (("--lines",), "--lines"), (("--page", "0"), "--page"), (("--page", "x"), "--page"),
+                           (("--page", "9"), "--page")):
+            with self.subTest(args):
+                proc = self.ret("a1111111111111111", *args)
+                self.assertEqual((2, ""), (proc.returncode, proc.stdout), proc.stderr)
+                self.assertIn(word, proc.stderr)
+        for args in (("--lines", "1-2"), ("--page", "1")):
+            with self.subTest(args):
+                self.assertEqual(0, self.ret("a1111111111111111", *args).returncode)
+        self.returned("a2222222222222222", "\n".join(f"line {i}" for i in range(1, 32)))  # two pages
+        with self.subTest("a page past the last of a cut text"):
+            proc = self.ret("a2222222222222222", "--page", "3")
+            self.assertEqual((2, ""), (proc.returncode, proc.stdout), proc.stderr)
+            self.assertIn("--page", proc.stderr)
+            self.assertEqual(0, self.ret("a2222222222222222", "--page", "2").returncode)
+        long = "1" * 5000
+        aid = "a1111111111111111"
+        for args, why in ((("return",), "takes an agent id"), (("return", "--lines", "1-2"), "takes an agent id"),
+                          (("return", aid, "--lines", "1-2", "--lines", "1-2"), "given twice"),
+                          (("return", aid, "--page", "1", "--page", "1"), "given twice"),
+                          (("return", aid, "--bogus"), "unexpected argument"),
+                          (("return", aid, "--page", long), "--page"), (("return", aid, "--lines", "1-" + long), "--lines")):
+            with self.subTest(args=" ".join(args)[:60]):  # contract C2, and a number of 5,000 digits
+                proc = self.cli(*args)
+                self.assertEqual((2, ""), (proc.returncode, proc.stdout), proc.stderr[-300:])
+                self.assertIn(why, proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
+    def test_r9_a_fifo_transcript_is_not_opened(self):
+        if hasattr(os, "mkfifo"):
+            path = self.returned("a1111111111111111", "text")
+            path.unlink()
+            os.mkfifo(path)
+            proc = self.run5("return", "a1111111111111111")
+            self.assertEqual(8, proc.returncode, proc.stderr)
+            self.assertIn(str(path), proc.stderr)
+            self.returned("a2222222222222222", "meta is a fifo")
+            meta = self.subagents / "agent-a2222222222222222.meta.json"
+            meta.unlink()
+            os.mkfifo(meta)
+            proc = self.run5("return", "a2222222222222222")
+            self.assertEqual((0, "meta is a fifo\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r12_a_long_single_line_and_a_long_text_under_30_lines_stay_within_2500_characters(self):
+        for aid, text, want in (("a1111111111111111", "x" * 3000, ("1 lines", "3000 characters")),
+                                ("a2222222222222222", "\n".join(["y" * 400] * 10), ("10 lines", "4009 characters"))):
+            with self.subTest(want):
+                self.returned(aid, text)
+                out = self.assert_page(self.ret(aid))
+                for part in want:
+                    self.assertIn(part, out[0])
+        with self.subTest("a command too long for a page: the pages still end and join to the text"):
+            code = ("import importlib.util\n"
+                    f"s = importlib.util.spec_from_file_location('ll', {str(SCRIPT)!r})\n"
+                    "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+                    "text = 'q' * 3000 + '\\nend'\n"
+                    "kw = dict(aid='a1111111111111111', command='c' * 2400, span=None, transcript='/t')\n"
+                    "total = int(m.return_page(text, None, **kw).split('\\n')[0].rsplit(' of ', 1)[1])\n"
+                    "joined, cut = [], False\n"
+                    "for n in range(1, total + 1):\n"
+                    "    body = m.return_page(text, n, **kw).split('\\n')[1:-1]\n"
+                    "    if body and body[-1].startswith('next: '):\n"
+                    "        body.pop()\n"
+                    "    was, cut = cut, bool(body) and body[-1] == m.CUT_MARK\n"
+                    "    if cut:\n"
+                    "        body.pop()\n"
+                    "    if was and body:\n"
+                    "        joined[-1] += body.pop(0)\n"
+                    "    joined += body\n"
+                    "print('\\n'.join(joined) == text, total)\n")
+            proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=5)
+            self.assertEqual(0, proc.returncode, proc.stderr[-300:])
+            self.assertTrue(proc.stdout.startswith("True "), proc.stdout)
+
+    def test_r13_a_pointer_prints_as_it_is(self):
+        target = self.tmp / "return.md"
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(target)
+        pointer = f"Additional instructions received: 0\nverdict line (read)\nreturn file: {target}"
+        self.returned("a1111111111111111", pointer)
+        proc = self.run5("return", "a1111111111111111")
+        self.assertEqual((0, pointer + "\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r14_a_plain_implementer_return_prints_as_it_is(self):
+        text = "\n".join(["Additional instructions received: 0", "Changed", "scripts/a.py:3 (ran)", "Verified"]
+                         + [f"check {i} -> ok, exit 0 (ran)" for i in range(19)]
+                         + ["Key decision and why: none", "Order wrong or better way: none"])
+        self.assertEqual(25, len(text.split("\n")))
+        self.returned("a1111111111111111", text)
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((0, text + "\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def follow(self, *args):
+        """Every page from the first, by the command each `next:` line names; the bodies joined as contract E2 says."""
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), PYTHONIOENCODING="utf-8",
+                   CLAUDE_CODE_SESSION_ID=SID)
+        proc, joined, cut, pages = self.ret(*args), [], False, 0
+        while True:
+            out = self.assert_page(proc)
+            pages += 1
+            body = out[1:-1]
+            nxt = body.pop() if body and body[-1].startswith("next: ") else None
+            was_cut, cut = cut, bool(body) and body[-1] == CUT_MARK
+            if cut:
+                body.pop()
+            if was_cut and body:
+                joined[-1] += body.pop(0)
+            joined += body
+            if nxt is None:
+                return "\n".join(joined), pages
+            proc = subprocess.run(shlex.split(nxt[len("next: "):]), capture_output=True, text=True, encoding="utf-8",
+                                  env=env, cwd=str(self.repo), timeout=60)
+
+    def test_r15_the_rest_of_a_cut_line_is_read(self):
+        text = "".join(chr(97 + i % 26) for i in range(3000)) + "\nthe line after"
+        self.returned("a1111111111111111", text)
+        whole, pages = self.follow("a1111111111111111")
+        self.assertEqual(text, whole)
+        self.assertGreaterEqual(pages, 2)
+        whole, pages = self.follow("a1111111111111111", "--lines", "1-2")
+        self.assertEqual(text, whole)
+        with self.subTest("an agent id with a space stays one word in the next: line"):
+            aid = "a-has space-1111111111"
+            self.returned(aid, "".join(chr(97 + i % 26) for i in range(3000)))
+            out = self.assert_page(self.ret(aid))
+            self.assertTrue(out[-2].startswith("next: "), out[-2])
+            self.assertEqual(["return", aid, "--page", "2"], shlex.split(out[-2][len("next: "):])[-4:])
+
+    def test_r16_text_blocks_are_joined_and_other_blocks_left_out(self):
+        self.lane("a1111111111111111", finished=True, records=[
+            self.said(self.now - 40, "old", stop="tool_use", mid="m8"),
+            self.said(self.now - 30, "alpha", stop="tool_use", mid="m9",
+                      blocks=[{"type": "thinking", "thinking": "hidden thought", "signature": "s"}]),
+            self.said(self.now - 29, "beta", mid="m9",
+                      blocks=[{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/x/secret"}}])])
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((0, "alpha\nbeta\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r17_a_lane_closed_with_done_without_a_return_exits_5(self):
+        self.lane("a1111111111111111", name="st", age=31 * 60,
+                  records=[self.said(self.now - 31 * 60, "half way there", stop="tool_use")])
+        self.event("done", "st", agent_id="a1111111111111111")
+        self.assertEqual("returned", self.ctx().lanes[0]["state"], "the ledger counts it as a handled return")
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((5, ""), (proc.returncode, proc.stdout), proc.stderr)
+        self.assertIn("closed with done", proc.stderr)
+        with self.subTest("a marker-only lane closed with done: D1 says not returned only"):
+            self.ll.record_start(self.root, SID, "a2222222222222222", now=self.now - 600)
+            self.event("done", "a2222222222222222", agent_id="a2222222222222222")
+            proc = self.ret("a2222222222222222")
+            self.assertEqual((5, ""), (proc.returncode, proc.stdout), proc.stderr)
+            self.assertIn("not returned", proc.stderr)
+            self.assertNotIn("closed with done", proc.stderr)
+
+    def test_r18_a_wake_not_yet_in_the_transcript_exits_5(self):
+        self.lane("a1111111111111111", name="wu-1", finished=True, started=self.now - 200,
+                  records=[self.end_turn(self.now - 100, "old answer")])
+        self.main_records({"type": "assistant", "timestamp": iso(self.now - 50), "message": {"content": [
+            {"type": "tool_use", "id": "s1", "name": "SendMessage", "input": {"to": "wu-1", "message": "more"}}]}})
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((5, ""), (proc.returncode, proc.stdout), proc.stderr)
+        self.assertIn(f"woken at {self.ll.clock(self.now - 50)}", proc.stderr)
+        self.assertIn("not back yet", proc.stderr)
+        self.lane("a1111111111111111", name="wu-1", finished=True, started=self.now - 200,
+                  records=[self.end_turn(self.now - 100, "old answer"), self.wake(self.now - 40),
+                           self.end_turn(self.now - 30, "new answer")])
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((0, "new answer\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r19_names_that_match_several_lanes(self):
+        self.lane("a1111111111111111", name="dup", started=self.now - 90)
+        self.returned("a2222222222222222", "dup returned", name="dup", started=self.now - 80)
+        self.returned("a3333333333333333", "by id", name="x")
+        self.returned("a4444444444444444", "by name", name="a3333333333333333")
+        self.returned("a5555555555555555", "old round", name="wu-9", started=self.now - 500)
+        self.returned("a6666666666666666", "old wu-8", name="wu-8", started=self.now - 500)
+        self.add("wu-9", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
+        self.add("wu-8", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=100)
+        self.returned("a7777777777777777", "new wu-8", name="wu-8", started=self.now - 50)
+        with self.subTest("two lanes of one name"):
+            proc = self.ret("dup")
+            self.assertEqual((2, ""), (proc.returncode, proc.stdout), proc.stderr)
+            for aid in ("a1111111111111111", "a2222222222222222"):
+                self.assertIn(aid, proc.stderr)
+        with self.subTest("an agent id before a name"):
+            self.assertEqual("by id\n", self.ret("a3333333333333333").stdout)
+        with self.subTest("a row with no lane yet"):
+            proc = self.ret("wu-9")
+            self.assertEqual((5, ""), (proc.returncode, proc.stdout), proc.stderr)
+            self.assertIn("has no lane yet", proc.stderr)
+        with self.subTest("a row dispatched again"):
+            proc = self.ret("wu-8")
+            self.assertEqual((0, "new wu-8\n"), (proc.returncode, proc.stdout), proc.stderr)
+        self.returned("a8888888888888888", "solo name", name="solo")
+        self.returned("asolo2-0123456789abcdef", "solo prefix", name="other-name")
+        self.returned("a9999999999999999", "solo description", name="other-two",
+                      description="a description only one lane has")
+        for target, text in (("solo", "solo name"), ("solo2", "solo prefix"),
+                             ("a description only one lane has", "solo description")):
+            with self.subTest(f"one lane in one step (C6): {target}"):
+                proc = self.ret(target)
+                self.assertEqual((0, text + "\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r20_a_last_record_over_the_window_exits_8(self):
+        """exit 8 only for a lane known to have returned; a lane with no such evidence in the window is running."""
+        big = "z" * (300 * 1024)
+
+        def tool_round(ts):  # a tool call, then a tool result larger than the window
+            return [self.said(ts, stop="tool_use", blocks=[{"type": "tool_use", "id": "t1", "name": "Bash",
+                                                            "input": {"command": "ls"}}]),
+                    {"type": "user", "isSidechain": True, "timestamp": iso(ts + 1), "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": "t1", "content": big}]}}]
+
+        def not_returned(aid):
+            proc = self.ret(aid)
+            self.assertEqual((5, ""), (proc.returncode, proc.stdout), proc.stderr)
+            self.assertIn("not returned", proc.stderr)
+            self.assertNotIn("return incomplete", proc.stderr)
+
+        with self.subTest("(a) finished, its last record over the window"):
+            path = self.lane("a1111111111111111", finished=True, records=[self.end_turn(self.now - 30, big)])
+            proc = self.ret("a1111111111111111")
+            self.assertEqual(8, proc.returncode, proc.stderr)
+            self.assertIn(str(path), proc.stderr)
+        with self.subTest("(b) a record of 250 KiB is read"):
+            self.lane("a2222222222222222", finished=True, records=[self.end_turn(self.now - 30, "z" * (250 * 1024))])
+            proc = self.ret("a2222222222222222")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn("page 1 of", proc.stdout.split("\n")[0])
+        with self.subTest("(c) no finished key, a tool result over the window"):
+            self.lane("a3333333333333333", records=tool_round(self.now - 30))
+            not_returned("a3333333333333333")
+        with self.subTest("(d) finished false, and woken with the same tail"):
+            self.lane("a4444444444444444", finished=False, records=tool_round(self.now - 30))
+            not_returned("a4444444444444444")
+            self.lane("a5555555555555555", records=[self.end_turn(self.now - 60, "first answer"),
+                                                     self.wake(self.now - 50), *tool_round(self.now - 30)])
+            not_returned("a5555555555555555")
+        with self.subTest("(e) a running teammate round over the window"):
+            self.lane("amate-0123456789abcdef", name="mate0", teammate=True,
+                      records=[self.said(self.now - 20 + i * 0.001, "w" * 3000, stop="tool_use") for i in range(100)])
+            not_returned("amate-0123456789abcdef")
+        with self.subTest("(f) a teammate with one record over the window"):
+            self.lane("amate-1123456789abcdef", name="mate1", teammate=True, records=[self.end_turn(self.now - 30, big)])
+            not_returned("amate-1123456789abcdef")
+        with self.subTest("(g) a teammate whose end_turn is outside the window"):
+            self.lane("amate-2123456789abcdef", name="mate2", teammate=True, records=[
+                self.end_turn(self.now - 30, big), self.said(self.now - 20, "after", stop="tool_use")])
+            not_returned("amate-2123456789abcdef")
+        with self.subTest("(h) a teammate with its prompt in the window and no end_turn after it"):
+            self.lane("amate-3123456789abcdef", name="mate3", teammate=True, records=[
+                self.end_turn(self.now - 50, big), self.wake(self.now - 40),
+                self.said(self.now - 20, "working", stop="tool_use")])
+            not_returned("amate-3123456789abcdef")
+        with self.subTest("(i) a teammate with its end_turn in the window"):
+            self.lane("amate-4123456789abcdef", name="mate4", teammate=True,
+                      records=[self.end_turn(self.now - 30, "mate text")])
+            proc = self.ret("amate-4123456789abcdef")
+            self.assertEqual((0, "mate text\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_r21_a_handback_return(self):
+        self.lane("a1111111111111111", finished=True, records=[self.said(
+            self.now - 30, stop="tool_use",
+            blocks=[{"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"result": "x"}}])])
+        proc = self.ret("a1111111111111111")
+        self.assertEqual((8, ""), (proc.returncode, proc.stdout), proc.stderr)
+        self.assertIn("returned through SubagentHandback", proc.stderr)
+        self.assertIn(str(self.root / "returns" / SID), proc.stderr)
+        self.lane("a2222222222222222", finished=True, records=[self.said(self.now - 30, "partial", stop="tool_use")])
+        proc = self.ret("a2222222222222222")
+        self.assertEqual(8, proc.returncode, proc.stderr)
+        self.assertIn("return incomplete", proc.stderr)
+        with self.subTest("an end_turn record with no text block (D6)"):
+            self.lane("a3333333333333333", finished=True, records=[self.said(
+                self.now - 30, blocks=[{"type": "thinking", "thinking": "only a thought", "signature": "s"}])])
+            proc = self.ret("a3333333333333333")
+            self.assertEqual((8, ""), (proc.returncode, proc.stdout), proc.stderr)
+            self.assertIn("return incomplete", proc.stderr)
 
 
 if __name__ == "__main__":
