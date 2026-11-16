@@ -867,8 +867,10 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 <python> ~/.claude/scripts/devenv_engine.py lanes drop <name> --note <why>
 <python> ~/.claude/scripts/devenv_engine.py lanes baseline
 <python> ~/.claude/scripts/devenv_engine.py lanes table
+<python> ~/.claude/scripts/devenv_engine.py lanes table --if-changed
 <python> ~/.claude/scripts/devenv_engine.py lanes check
 <python> ~/.claude/scripts/devenv_engine.py lanes watch [--timeout-min N]
+<python> ~/.claude/scripts/devenv_engine.py lanes return <agent id or row name> [--lines A-B] [--page N]
 ```
 
 | 명령 | 하는 일 |
@@ -879,9 +881,11 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 | `drop` | 행을 뺀다. 다음 Stop이 메모를 보여 준다 |
 | `baseline` | 지금까지의 반환을 모두 처리한 것으로 적는다. 장부 없이 레인을 돌린 세션에 쓴다. 처리로 친 레인 이름을 출력하고, 다음 Stop이 사용자에게도 보인다 |
 | `table` | 남은 작업 표와 끝 줄을 출력한다 |
+| `table --if-changed` | 표를 출력한다. 행이 이 세션의 앞 보고에 붙인 표(메인 전사 끝 4 MiB 안의 가장 최근 것)와 같으면 알림 줄과 끝 줄 한 줄 `<footer> · unchanged since HH:MM · rows R · ledger <hash>`만 출력한다. 앞 표가 없으면 전체 표를 출력한다. Stop은 그 줄을 장부와 앞 표에 맞대어 본다 |
 | `check` | Stop의 행·반환 판정을 지금 돌린다 |
 | `pending` | 끝이 아닌 반환을 적는다. 레인이 자기 백그라운드 작업을 기다리며 다시 깨워질 때다. 메모가 필요하다. 다시 반환할 때까지 근거로는 실행 중이고, 처리할 반환이 아니다 |
 | `watch` | 이 세션의 백그라운드 레인이 반환할 때까지 기다리고(기본 40분) `<label> (<agent id>)`로 출력한다. 백그라운드로 돌린다 |
+| `return` | 레인의 마지막 회차 글을 가리킴 포함 그대로 한 쪽에 30줄과 2,500자까지 출력한다. `--lines A-B`는 줄을, `--page N`은 쪽을 고른다. 잘린 쪽은 다음 쪽을 부르는 명령으로 끝난다. 레인이 돌아오지 않았거나 다시 깨워졌으면 종료 코드 5, 돌아온 레인의 글을 온전히 읽을 수 없으면 8이다 |
 
 - 모든 명령은 어디서 부르든 세션의 작업 폴더(세션 전사의 마지막 `cwd`, Stop 훅이 판정하는 폴더)를 기준으로 동작한다. 그래서 `(cd <other> && …)`로 불러도 Stop이 읽는 장부에 쓴다.
 - 실행 중인 레인과 반환한 레인은 손으로 더하지 않는다. 표는 세션 폴더의 `subagents/agent-<id>.meta.json`에서 읽고, agent id 하나에 행 하나를 낸다.
@@ -898,6 +902,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
   - 5: 그런 행이나 레인이 없음. 반환하지 않은 레인에 `done`을 부른 경우도 포함
   - 6: 맞는 차단 사유가 없음. `check`가 문제를 찾은 경우도 포함
   - 7: `watch`가 시간 안에 반환을 보지 못함
+  - 8: `return`이 돌아온 레인을 찾았으나 글을 온전히 출력하지 못함
 
 ### 차단 사유
 | 종류 | 근거 | 유효한 동안 |
@@ -944,7 +949,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 표 끝 줄은 `remaining N min · done by HH:MM · rows R · ledger <hash>`이고 시각은 현지 시각이다.
 - `N`은 행의 `--eta-min`으로 구한다. 열린 행 어디에도 없으면 `remaining ? min · done by ?`로 적고, 일부에만 있으면 「적어도」라는 뜻으로 `N+`·`HH:MM+`를 적는다.
 - 확인값은 세션 id, 이 세션의 장부 줄 수, 그 줄들을 섞어 만든다. 그래서 빈 장부도 세션마다 값이 다르다.
-- Stop은 이번 턴의 마지막 끝 줄을 판정한다. 레인 차단 뒤에는 그 차단 뒤에 쓴 마지막 끝 줄을 판정한다. 확인값이 없거나 옛것이면 막는다. 바로 위 표의 행 수가 `rows R`와 다르면 손으로 더한 행으로 보고 막는다. 행 내용은 비교하지 않는다.
+- Stop은 이번 턴의 마지막 끝 줄을 판정한다. 레인 차단 뒤에는 그 차단 뒤에 쓴 마지막 끝 줄을 판정한다. 확인값이 없거나 옛것이면 막는다. 바로 위 표의 행 수가 `rows R`와 다르면 손으로 더한 행으로 보고 막는다. 붙여 넣은 표는 행 내용을 비교하지 않는다. `lanes table --if-changed`의 한 줄(`unchanged since HH:MM`이 든 끝 줄)은 그 줄의 확인값과 `rows R`를 장부에 맞대고, 앞 보고 표의 행을 지금 표와 비교한다. 번호 · 시작 · eta · 완료 예상 칸과 판정 칸의 시각과 분은 비교에서 뺀다. 그 줄의 `HH:MM`은 앞 보고 기록의 시각이어야 한다. `unchanged since H:MM`과 `ledger <hash>`(대소문자 무관)가 한 줄에 있으면 끝 줄 글이 없어도 그 한 줄로 본다. 그 줄 바로 위에 표가 있으면 그 표도 행 수가 `rows R`와 같고 행이 지금 표와 같아야 한다.
 - 끝 줄은 다음 가운데 하나다. 코드 블록 안의 줄은 판정하지 않는다. 펜스는 Markdown처럼 같은 문자(백틱이나 물결표)로, 여는 줄 이상의 길이로 닫는다.
   - 끝 줄 형식을 글자 그대로 쓴 줄
   - 설정의 `hand-footer` 문구가 든 줄
@@ -1315,7 +1320,7 @@ worktree 브랜치를 통합 브랜치에 합칠 때는 아래 순서를 따른�
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0~3, 5~7 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`records`·`lanes`·`review`가, 6은 면제 명령·`records`·`lanes`·`dispatch`·`publish-check`가, 7은 면제 명령과 `lanes watch`가 낸다 |
+| 0~3, 5~8 | 엔진 스크립트의 종료 코드 그대로. 5는 면제 명령·`agent-def`·`records`·`lanes`·`review`가, 6은 면제 명령·`records`·`lanes`·`dispatch`·`publish-check`가, 7은 면제 명령과 `lanes watch`가, 8은 `lanes return`이 낸다 |
 | 2 | 그 밖에: 목록 밖 명령, 명령 없음 |
 | 4 | 엔진을 찾지 못함: 설치 기록 없음, 설치 기록을 읽을 수 없음, devenv 항목 없음, devenv 항목이 둘 이상, 항목의 `installPath`에 엔진 스크립트 없음, 경로를 확인할 수 없음(이름이 너무 길거나 읽을 수 없는 폴더 같은 OS 오류). stderr 1줄이 어느 경우인지 적는다. OS 오류일 때도 이 줄은 `devenv_engine: engine not found:`로 시작한다 |
 
@@ -1672,6 +1677,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행·회차 장부 행·전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).
 - 모델이 검토 회차 예약 파일을 지울 수 있다(증거 보호는 파일 이름을 그대로 쓴 삭제만 막는다. glob·폴더 `rm -rf`·`find -delete`·`git clean`은 통과한다).
 - 훅이 읽는 파일이 정규 파일이 아니면 열지 않는다. 대상은 FIFO·장치·소켓·폴더와 그리로 가는 링크다. 그 파일은 읽을 수 없는 파일로 보므로 훅이 멈추지 않는다. 이런 증거 봉인은 손상된 봉인이라 `seal lost`로 종료를 막는다. lean 상태 파일은 경로로 검사한 뒤에 읽는다. 그래서 그 사이에 FIFO로 바뀌면 훅이 여전히 기다릴 수 있다. 검토 회차 장부 등 몇몇 파일은 아직 이렇게 검사하지 않는다.
+- `lanes return`은 `return_lines`와 `return_chars` 값과 상관없이 한 쪽에 30줄과 2,500자까지만 출력한다. 서브에이전트가 부르면 서브에이전트는 레인 장부를 바꿀 수 없다는 문구로 거부된다.
 
 ## 라이선스
 MIT다. [LICENSE](LICENSE)를 본다.

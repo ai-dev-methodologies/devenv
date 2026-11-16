@@ -709,27 +709,6 @@ def finite_number(value):
     return value
 
 
-def lane_activity(lane, lanes):
-    """The latest of the lane's `started` and the prompt records' times in its transcript tail, or None."""
-    times = [lane.get("started")]
-    if lane.get("transcript") is not None:
-        times += [lanes.parse_ts(rec.get("timestamp")) for rec in lanes.tail_records(lane["transcript"])
-                  if lanes.is_prompt(rec)]
-    known = [t for t in times if finite_number(t) is not None]
-    return max(known) if known else None
-
-
-def sent_to(rec):
-    """The `to` of each SendMessage tool use in a main-thread assistant record."""
-    message = rec.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if rec.get("type") != "assistant" or rec.get("isSidechain") is True or not isinstance(content, list):
-        return []
-    return [b["input"]["to"] for b in content if isinstance(b, dict) and b.get("type") == "tool_use"
-            and b.get("name") == "SendMessage" and isinstance(b.get("input"), dict)
-            and isinstance(b["input"].get("to"), str)]
-
-
 def report_turn_holds(data, at, state_root, now):
     """(holds, why): holds is True while the turn that set the marker at `at` is not over (see the docstring's
     `Report turn` part); why is the reason when the stop cannot be judged (holds is then True)."""
@@ -746,7 +725,7 @@ def report_turn_holds(data, at, state_root, now):
         found, _ = lanes.read_lanes(Path(transcript).with_suffix("") / "subagents", now=now,
                                     stale_minutes=lanes.default_settings()["stale-minutes"], markers=markers,
                                     at_stop=True, background_tasks=tasks)
-        activity = {lane["agent_id"]: lane_activity(lane, lanes) for lane in found}
+        activity = {lane["agent_id"]: lanes.lane_activity(lane) for lane in found}
     except Exception as exc:  # a lane that cannot be read keeps the marker
         return True, f"lanes unreadable ({type(exc).__name__}: {exc})"
     why = None
@@ -774,7 +753,7 @@ def report_turn_holds(data, at, state_root, now):
         sent = lanes.parse_ts(rec.get("timestamp"))
         if sent is None or sent < at:
             continue
-        for to in sent_to(rec):
+        for to in lanes.sent_to(rec):
             lane = lanes.find_lane(found, to)
             if lane is None:
                 continue

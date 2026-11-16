@@ -1138,6 +1138,18 @@ class LaneLedgerGuardTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertAllowed(self.sub(self.bash(cmd)))
 
+    def test_r10_main_thread_return_call_passes(self):
+        """lean follow-up U7: the main thread may read a lane's return."""
+        self.assertAllowed(self.bash("python3 ~/.claude/scripts/devenv_engine.py lanes return a123 --lines 1-3"))
+
+    def test_r11_subagent_return_call_is_refused(self):
+        """lean follow-up U7: a subagent's `lanes return` is refused with guard 7's own reason."""
+        hook = load("hook_read")
+        for cmd in ("python3 ~/.claude/scripts/devenv_engine.py lanes return a123 --lines 1-3",
+                    "python3 /p/scripts/lane_ledger.py return a123"):
+            with self.subTest(cmd):
+                self.assertEqual(hook.SUBAGENT_LANES_REASON, self.assertDenied(self.sub(self.bash(cmd))))
+
 
 class LaneSettingsGuardTests(HookReadCase):  # AC25
     def setUp(self):

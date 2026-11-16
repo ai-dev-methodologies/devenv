@@ -22,11 +22,16 @@ session folder.
   check            the stop's row and return judgment without this turn's text
   watch [--timeout-min N]   wait for a background lane of this session to return (default 40 min); prints each
                    as `<label> (<agent id>)`; exit 7 when none returned in time. Run it in the background.
+  table --if-changed   the table, or, when its rows match the table of an earlier report of this session, the notice
+                   lines and one end line `<footer> · unchanged since HH:MM · rows N · ledger <hash>`.
+  return <agent id or row name> [--lines A-B] [--page N]   the text of the lane's last round as it is, 30 lines and
+                   2,500 characters a page; the last line of a cut page names the next page
 The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
 its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
 Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
 lane that has not returned · 6 no blocker holds (add, defer), or check found a row or a return to fix · 7 watch
 timed out.
+Exit 8 (return): the lane returned but its text cannot be printed whole.
 
 Ledger: <state folder>/lanes/<project folder>-<sha1(project key)[:8]>.jsonl (state folder ~/.claude/state), one
 JSON event per line, each appended with one write. The project key is devenv_state.git_project's (the main
@@ -92,7 +97,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 KINDS = ("lane", "files", "user", "busy", "declared", "capacity", "none")
 MUTATING = ("add", "defer", "done", "drop", "baseline", "pending")
-COMMANDS = MUTATING + ("table", "check", "watch")
+COMMANDS = MUTATING + ("table", "check", "watch", "return")
 WATCH_TIMEOUT_MIN, WATCH_POLL_SECONDS = 40, 15
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 START_GRACE = 120          # seconds a SubagentStart marker may wait for its meta (meta comes before the first tool call)
@@ -639,6 +644,27 @@ def lane_label(lane: dict) -> str:
     return lane["name"] or lane["description"] or lane["agent_id"]
 
 
+# --- wake-ups (the stop hook's report turn and `return` read them here, one home) ---------------------------
+def lane_activity(lane):
+    """The latest of the lane's `started` and the prompt records' times in its transcript tail, or None."""
+    times = [lane.get("started")]
+    if lane.get("transcript") is not None:
+        times += [parse_ts(rec.get("timestamp")) for rec in tail_records(lane["transcript"]) if is_prompt(rec)]
+    known = [t for t in times if not isinstance(t, bool) and isinstance(t, (int, float)) and math.isfinite(t)]
+    return max(known) if known else None
+
+
+def sent_to(rec):
+    """The `to` of each SendMessage tool use in a main-thread assistant record."""
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if rec.get("type") != "assistant" or rec.get("isSidechain") is True or not isinstance(content, list):
+        return []
+    return [b["input"]["to"] for b in content if isinstance(b, dict) and b.get("type") == "tool_use"
+            and b.get("name") == "SendMessage" and isinstance(b.get("input"), dict)
+            and isinstance(b["input"].get("to"), str)]
+
+
 # --- context ---------------------------------------------------------------------------------------------
 class Context:
     """Everything a judgment reads, gathered once: this session's ledger, its lanes, and (for user blockers) the
@@ -1050,10 +1076,11 @@ def exact_pattern(template: str):
     return re.compile("".join(NUMBER if p == "{N}" else TIME if p == "{HH:MM}" else re.escape(p) for p in parts))
 
 
-def end_lines(text, templates, hand=()) -> tuple[list[str], list[int]]:
+def end_lines(text, templates, hand=(), ledger=("ledger",)) -> tuple[list[str], list[int]]:
     """(the lines of `text`, the indexes of its table end lines), outside code fences: a line in a footer template's
-    exact form, a line holding a `hand-footer` phrase, or a line in a template's loose form right under a table (so a
-    sentence like `remaining time 20 min, done by 15:10` in prose is not an end line)."""
+    exact form, a line holding a `hand-footer` phrase, the one end line of `table --if-changed` with or without its
+    footer (one_line_mark; `ledger` the words of its `ledger <hash>`), or a line in a template's loose form right under
+    a table (so a sentence like `remaining time 20 min, done by 15:10` in prose is not an end line)."""
     if not isinstance(text, str) or not text:
         return [], []
     loose = [footer_pattern(t) for t in templates]
@@ -1064,7 +1091,7 @@ def end_lines(text, templates, hand=()) -> tuple[list[str], list[int]]:
     for i, line in enumerate(lines):
         if fences[i]:
             continue
-        if any(p.search(line) for p in exact) or any(h in line for h in hand):
+        if any(p.search(line) for p in exact) or any(h in line for h in hand) or one_line_mark(line, ledger):
             found.append(i)
         elif any(p.search(line) for p in loose):
             tables = table_flags(lines) if tables is None else tables
@@ -1073,8 +1100,17 @@ def end_lines(text, templates, hand=()) -> tuple[list[str], list[int]]:
     return lines, found
 
 
-def footer_lines(text, templates, hand=()) -> list[str]:
-    lines, found = end_lines(text, templates, hand)
+def one_line_mark(line: str, ledger=("ledger",)) -> bool:
+    """The one end line (B17): `unchanged since H:MM` and `<ledger word> <12 hex>` on one line, footer or not. A line
+    with `unchanged since` and no `ledger <hash>` is prose; both marks are read in any letter case (`Unchanged`,
+    `LEDGER`), the hash in lower case hex only."""
+    words = "|".join(re.escape(w) for w in ledger)
+    return UNCHANGED_LINE.search(line) is not None and \
+        re.search(rf"(?<!\w)(?i:{words}) [0-9a-f]{{12}}\b", line) is not None
+
+
+def footer_lines(text, templates, hand=(), ledger=("ledger",)) -> list[str]:
+    lines, found = end_lines(text, templates, hand, ledger)
     return [lines[i] for i in found]
 
 
@@ -1217,7 +1253,7 @@ def hand_table_problem(text, settings, command="devenv_engine.py lanes") -> str 
     tables = table_flags(lines)
     while k + 1 < len(lines) and tables[k + 1]:
         k += 1
-    _, ends = end_lines(text, settings["footers"], settings.get("hand-footers", ()))
+    _, ends = end_lines(text, settings["footers"], settings.get("hand-footers", ()), end_marks(settings)["ledger"])
     if any(e > k and table_start(lines, e) == k for e in ends):
         return None
     return (f"a remaining-work table (state and blocker columns) without the ledger's end line: paste the "
@@ -1226,21 +1262,37 @@ def hand_table_problem(text, settings, command="devenv_engine.py lanes") -> str 
 
 
 def footer_problem(text, current: str, templates, hand=(), command="devenv_engine.py lanes",
-                   marks=None) -> str | None:
+                   marks=None, unchanged=None, settings=None) -> str | None:
     """None, or why the latest table end line in `text` (outside code fences) is not the ledger's current output: no
-    or another `ledger <hash>`, no `rows N`, or a table above it with another number of rows."""
-    lines, found = end_lines(text, templates, hand)
+    or another `ledger <hash>`, no `rows N`, or a table above it with another number of rows. When `text` holds the
+    one end line of `table --if-changed` (UNCHANGED_LINE), every end line of `text` is judged, and with `unchanged`
+    (a function giving the current table's rows, the earlier report's rows or None, and that report's time) that line
+    is judged by unchanged_problem; `settings` lets it read a table right above it (B18)."""
+    marks = marks or {}
+    lines, found = end_lines(text, templates, hand, marks.get("ledger", ["ledger"]))
     if not found:
         return None
-    i = found[-1]
+    one = [i for i in found if UNCHANGED_LINE.search(lines[i])]
+    for i in found if one else found[-1:]:  # one end line beside other end lines: each of them is judged
+        problem = end_line_problem(lines, i, current, command, marks, unchanged, settings)
+        if problem:
+            return problem
+    return None
+
+
+def end_line_problem(lines, i, current: str, command, marks, unchanged, settings=None) -> str | None:
     line = lines[i]
-    marks = marks or {}
     ledger_words = "|".join(re.escape(w) for w in marks.get("ledger", ["ledger"]))
     rows_words = "|".join(re.escape(w) for w in marks.get("rows", ["rows"]))
-    m = re.search(rf"(?<!\w)(?:{ledger_words}) ([0-9a-f]{{12}})\b", line)
+    since = UNCHANGED_LINE.search(line)
+    case = "?i:" if since else "?:"  # the one end line's ledger word in any letter case (B17); other end lines as before
+    m = re.search(rf"(?<!\w)({case}{ledger_words}) ([0-9a-f]{{12}})\b", line)
     if not m:
         return (f"the remaining-work table end line has no `ledger <hash>`: paste the `{command} table` output "
                 f"instead of a hand-written table")
+    if since and unchanged is not None:  # the one end line: the current table, not the table above it
+        return unchanged_problem(lines, i, m.group(1), since.group(1), current, command, rows_words, unchanged,
+                                 settings)
     if m.group(1) != current:
         return f"the table end line's ledger {m.group(1)} is not the current {current}: run `{command} table` again and paste it"
     r = re.search(rf"(?<!\w)(?:{rows_words}) (\d+)\b", line)
@@ -1250,6 +1302,158 @@ def footer_problem(text, current: str, templates, hand=(), command="devenv_engin
     if seen != int(r.group(1)):
         return (f"the table above the end line has {seen} rows and the end line says {r.group(1)}: paste the "
                 f"`{command} table` output unchanged (a row added by hand is not in the ledger)")
+    return None
+
+
+# --- `table --if-changed`: the one end line and the earlier report's table ---------------------------------------
+UNCHANGED = "unchanged since"
+UNCHANGED_LINE = re.compile(r"(?<!\w)(?i:unchanged since) (\d{1,2}:\d{2})(?!\d)")
+CELL_PIPE = re.compile(r"(?<!\\)\|")  # a cell's own `|` is written `\|` (cell)
+
+
+def unchanged_problem(lines, i, found: str, since: str, current: str, command, rows_words, unchanged,
+                      settings=None) -> str | None:
+    """Why the one end line `lines[i]` (`<footer> · unchanged since HH:MM · rows N · ledger <hash>`) is not true, in
+    this order: its hash is not the ledger's (B6), it has no `rows N` of at most 9 digits (B7), N is not the current
+    table's row count (B8), a remaining-work table right above it has another row count or other rows than the
+    current table (B18), no earlier report holds the table (B9), a row of that table differs from the current table
+    (B10, compared_row), or HH:MM is not that report's time (B16)."""
+    if found != current:
+        return f"the table end line's ledger {found} is not the current {current}: run `{command} table` again and paste it"
+    r = re.search(rf"(?<!\w)(?:{rows_words}) (\d{{1,9}})\b", lines[i])
+    if not r:
+        return f"the table end line has no `rows N`: paste the `{command} table` output unchanged"
+    now_rows, earlier, reported = unchanged()
+    if int(r.group(1)) != len(now_rows):
+        return (f"the table end line says rows {r.group(1)} but the current table has {len(now_rows)} rows: run "
+                f"`{command} table` again and paste it")
+    above = table_right_above(lines, i, settings) if settings is not None else None
+    if above is not None:  # a table pasted right above the line in this report is judged too
+        seen = rows_above(lines, i)
+        if seen != int(r.group(1)):
+            return (f"the table above the end line has {seen} rows and the end line says {r.group(1)}: paste the "
+                    f"`{command} table` output unchanged (a row added by hand is not in the ledger)")
+        if above[0] != now_rows:
+            return (f"the table above the end line differs from the current table: paste the `{command} table` "
+                    f"output")
+    if earlier is None:
+        return (f"the table end line says unchanged since {since} but no earlier report of this session holds the "
+                f"table: paste the `{command} table` output")
+    if earlier != now_rows:
+        return (f"the table end line says unchanged since {since} but a row differs from the current table: paste "
+                f"the `{command} table` output")
+    if clock(reported) != since.zfill(5):
+        return (f"the table end line says unchanged since {since} but the earlier table was reported at "
+                f"{clock(reported)}: paste the `{command} table` output")
+    return None
+
+
+def table_right_above(lines, i, settings) -> tuple | None:
+    """(rows as compared, or None when they are not the ledger's nine columns,) of the remaining-work table
+    (ledger_headers) right above line `i`, blank lines and the table's notice lines between; None without one."""
+    tables = table_flags(lines)
+    j = table_start(lines, i, tables)
+    if j is None:
+        return None
+    k = j
+    while k > 0 and tables[k - 1]:
+        k -= 1
+    block = [unquote(ln).strip() for ln in lines[k:j + 1]]
+    if not ledger_headers("\n".join(block), settings)[1]:
+        return None
+    return (block_rows(block, settings),)
+
+
+def end_marks(settings) -> dict:
+    """The words of an end line's `rows N` and `ledger <hash>`: the plain ones and the user layer's labels."""
+    return {w: sorted({w, settings.get("labels", {}).get(w, w)}) for w in ("rows", "ledger")}
+
+
+def unchanged_ends(text, settings) -> list[int]:
+    """Indexes of the end lines of `text` that are one end lines (`unchanged since HH:MM`)."""
+    lines, ends = end_lines(text, settings["footers"], settings.get("hand-footers", ()), end_marks(settings)["ledger"])
+    return [i for i in ends if UNCHANGED_LINE.search(lines[i])]
+
+
+def pasted_table(text, settings) -> list[str] | None:
+    """The lines (header to last row) of the last remaining-work table in `text` (ledger_headers, outside code fences)
+    that has the ledger's end line right under it: an end line with `rows N` and `ledger <hash>`. None without one."""
+    lines, headers = ledger_headers(text, settings)
+    if not headers:
+        return None
+    marks = end_marks(settings)
+    _, ends = end_lines(text, settings["footers"], settings.get("hand-footers", ()), marks["ledger"])
+    rows_re = re.compile(rf"(?<!\w)(?:{'|'.join(re.escape(w) for w in marks['rows'])}) \d+\b")
+    ledger_re = re.compile(rf"(?<!\w)(?:{'|'.join(re.escape(w) for w in marks['ledger'])}) [0-9a-f]{{12}}\b")
+    tables = table_flags(lines)
+    found = None
+    for h in headers:
+        k = h
+        while k + 1 < len(lines) and tables[k + 1]:
+            k += 1
+        if any(e > k and table_start(lines, e, tables) == k and rows_re.search(lines[e]) and ledger_re.search(lines[e])
+               for e in ends):
+            found = [unquote(ln).strip() for ln in lines[h:k + 1]]
+    return found
+
+
+def table_rows(text, settings) -> list[tuple] | None:
+    """The rows of pasted_table(text) as compared (compared_row), or None: no such table, no delimiter row under the
+    header, or a line without the table's nine cells."""
+    return block_rows(pasted_table(text, settings), settings)
+
+
+def block_rows(block, settings) -> list[tuple] | None:
+    """The rows of a table's lines (header, delimiter, rows) as compared, or None: no delimiter row under the header,
+    or a line without the table's nine cells."""
+    if block is None or len(block) < 2 or not is_delimiter(block[1]):
+        return None
+    cells = [split_cells(ln) for ln in block]
+    if any(len(c) != len(DEFAULT_LABELS) for c in cells):
+        return None
+    return [compared_row(c, settings) for c in cells[2:]]
+
+
+def split_cells(line: str) -> list[str]:
+    text = line.strip()
+    text = text[1:] if text.startswith("|") else text
+    text = text[:-1] if text.endswith("|") and not text.endswith("\\|") else text
+    return [c.strip() for c in CELL_PIPE.split(text)]
+
+
+def compared_row(cells, settings) -> tuple:
+    """A row as two tables are compared (D38): its lane, state, blocker, evidence and verdict cells (the number,
+    started, eta and done-by cells left out), the verdict's `ok until HH:MM` without the time and its
+    `<stale>: transcript still for N min` without the minutes, and an `<unjudged>: ...` cell cut at its `no meta N min
+    after SubagentStart` minutes (the cell may be cut short at CELL_CHARS; the user layer's `label-ok-until`,
+    `label-stale` and `label-unjudged` words too)."""
+    kept = list(cells[1:6])
+    labels = settings.get("labels", {})
+    until, stale = re.escape(labels.get("ok-until", "ok until")), re.escape(labels.get("stale", "stale"))
+    unjudged = re.escape(labels.get("unjudged", "unjudged"))
+    kept[-1] = re.sub(rf"^({until}) \d{{1,2}}:\d{{2}}$", r"\1", kept[-1])
+    kept[-1] = re.sub(rf"^({stale}: transcript still) for \d+ min$", r"\1", kept[-1])
+    kept[-1] = re.sub(rf"^({unjudged}: .*\bno meta) \d.*$", r"\1", kept[-1])
+    return tuple(kept)
+
+
+def earlier_table(transcript, settings) -> tuple[list[tuple], float] | None:
+    """(rows, record time) of the table the latest earlier report pasted (D36, D37, E1): the last MAIN_TAIL_BYTES of
+    the main transcript, read once (a cut first line is no record), give the main assistant records (not user records,
+    not sidechain records); the latest one whose text holds a remaining-work table with the ledger's end line
+    (pasted_table) and no one end line (unchanged_ends) is that report. The text a stop judges holds a one end line, so
+    it is never that report whether or not it is in the transcript yet. None when there is no such record, or when its
+    table is not the ledger's nine columns (table_rows) or its time does not read: a table outside the window is never
+    looked for."""
+    if not transcript:
+        return None
+    texts = [(rec, text_of(content_of(rec))) for rec in tail_window(transcript, MAIN_TAIL_BYTES)[0]
+             if rec.get("type") == "assistant" and rec.get("isSidechain") is not True]
+    for rec, text in reversed(texts):
+        if pasted_table(text, settings) is None or unchanged_ends(text, settings):
+            continue
+        rows, ts = table_rows(text, settings), parse_ts(rec.get("timestamp"))
+        return (rows, ts) if rows is not None and ts is not None else None
     return None
 
 
@@ -1300,7 +1504,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
             if not (isinstance(meta, dict) and meta.get("parentAgentId")):
                 lane_meta = True
                 break
-    footer_seen = bool(end_lines(last, settings["footers"], settings.get("hand-footers", ()))[1]
+    footer_seen = bool(end_lines(last, settings["footers"], settings.get("hand-footers", ()),
+                                 end_marks(settings)["ledger"])[1]
                        or ledger_headers(last, settings)[1])  # an end line, or a remaining-work table, turns it on
     marker_errors = []
     if not (read_markers(root, sid, marker_errors) or marker_errors or lane_meta or mine or footer_seen or damaged):
@@ -1318,9 +1523,18 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     unresolved = [name for name, _ in found["invalid"]] + [lane_label(l) for l in found["unhandled"]]
     hand = settings.get("hand-footers", ())
     since_block = ctx.turn["recent"]  # a block's way out (another table, no table) is judged after that block
-    with_ends = [text for text in since_block if end_lines(text, settings["footers"], hand)[1]]
-    marks = {w: sorted({w, settings.get("labels", {}).get(w, w)}) for w in ("rows", "ledger")}
-    problems = [footer_problem(with_ends[-1], current, settings["footers"], hand, cmd, marks) if with_ends else None]
+    marks = end_marks(settings)
+    with_ends = [text for text in since_block if end_lines(text, settings["footers"], hand, marks["ledger"])[1]]
+
+    def compared():  # the one end line's facts, read only when the judged text holds one
+        plain = Context(sid, cwd=cwd, root=root, home=home, settings=settings, now=now, session_dir=session_dir,
+                        transcript=transcript, events=events, damaged=list(damaged))  # the command's context (E2)
+        earlier = earlier_table(transcript, settings)
+        return (table_rows(render_table(plain), settings) or [], earlier[0] if earlier else None,
+                earlier[1] if earlier else None)
+
+    problems = [footer_problem(with_ends[-1], current, settings["footers"], hand, cmd, marks, compared, settings)
+                if with_ends else None]
     with_tables = [text for text in since_block if ledger_headers(text, settings)[1]]
     problems.append(hand_table_problem(with_tables[-1], settings, cmd) if with_tables else None)
     problems = [p for p in problems if p]  # both, so a hand table is named even when an end line is wrong too
@@ -1419,13 +1633,42 @@ def render_table(ctx) -> str:
     return "\n".join(lines)
 
 
+def table_if_changed(ctx) -> str:
+    """The `table --if-changed` output: render_table's output, or, when the earlier report's table (earlier_table)
+    has the current table's rows (compared_row), its notice lines, its `other sessions` line and one end line
+    `<footer> · unchanged since HH:MM · rows N · ledger <hash>` (HH:MM the earlier report's time). Writes nothing."""
+    full = render_table(ctx)
+    now_rows = table_rows(full, ctx.settings)
+    earlier = earlier_table(ctx.transcript, ctx.settings)
+    if earlier is None or now_rows is None:
+        return full
+    if earlier[0] != now_rows:
+        return full
+    lines = full.split("\n")
+    rest = lines[2 + len(now_rows):-1]
+    notices = [ln for ln in rest if not ln.startswith("other sessions: ")]
+    others = [ln for ln in rest if ln.startswith("other sessions: ")]
+    return "\n".join(notices + others + [unchanged_line(lines[-1], clock(earlier[1]), ctx.settings)])
+
+
+def unchanged_line(end: str, hhmm: str, settings) -> str:
+    """The table's end line with `unchanged since HH:MM` before its `rows N`."""
+    mark = f" · {settings.get('labels', {}).get('rows', 'rows')} "
+    head, tail = end.rsplit(mark, 1)
+    return f"{head} · {UNCHANGED} {hhmm}{mark}{tail}"
+
+
 # --- commands --------------------------------------------------------------------------------------------
 USAGE = ("usage: lane_ledger.py add|defer <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] "
          "[--files <path>...] [--eta-min N]\n"
          "       lane_ledger.py done <lane> | pending <lane> --note <text> | drop <name> --note <text> | baseline | table "
          "| check | watch [--timeout-min N]\n"
+         "       lane_ledger.py table [--if-changed] | return <agent id or row name> [--lines A-B] [--page N]\n"
          f"       kinds: {', '.join(KINDS)}")
 EXIT_WRITE, EXIT_USAGE, EXIT_SESSION, EXIT_NOT_FOUND, EXIT_INVALID, EXIT_TIMEOUT = 1, 2, 3, 5, 6, 7
+EXIT_INCOMPLETE = 8
+RETURN_LINES, RETURN_CHARS = 30, 2500  # one `return` page, head and tail lines included; not the layer's return limits
+CUT_MARK = "[line cut here, it continues on the next page]"
 NAME_CHARS, EVIDENCE_CHARS, NOTE_CHARS = 80, 500, 300
 BUNDLE_MARKS = ("→", "->", "=>")
 
@@ -1511,9 +1754,42 @@ def parse(cmd: str, args: list) -> tuple:
         if len(args) != 3 or args[1] != "--note" or not args[2].strip() or len(args[2]) > NOTE_CHARS:
             raise Usage(f"{cmd} <name> --note <why, 1 to {NOTE_CHARS} characters>")
         return (check_name(args[0]) if cmd == "drop" else args[0]), args[2].strip()
+    if cmd == "table":
+        if args and args != ["--if-changed"]:
+            raise Usage("table takes only --if-changed")
+        return (bool(args),)
+    if cmd == "return":
+        return parse_return(args)
     if args:
         raise Usage(f"{cmd} takes no arguments")
     return ()
+
+
+def parse_return(args) -> tuple:
+    """(target, (A, B) or None, page or None) of `return <agent id or row name> [--lines A-B] [--page N]`."""
+    if not args or args[0].startswith("--"):
+        raise Usage("return takes an agent id or a row name first")
+    found, i = {}, 1
+    while i < len(args):
+        arg = args[i]
+        if arg not in ("--lines", "--page"):
+            raise Usage(f"unexpected argument {arg!r}")
+        if arg in found:
+            raise Usage(f"{arg} is given twice")
+        if i + 1 >= len(args):
+            raise Usage(f"{arg} needs a value")
+        value = args[i + 1]
+        if arg == "--lines":
+            m = re.fullmatch(r"([0-9]{1,9})-([0-9]{1,9})", value)  # 9 digits at most: never a huge int()
+            if not m or int(m.group(1)) == 0 or int(m.group(1)) > int(m.group(2)):
+                raise Usage(f"--lines {value[:40]}: give A-B, whole line numbers from 1 with A not above B")
+            found[arg] = (int(m.group(1)), int(m.group(2)))
+        else:
+            if not re.fullmatch(r"[0-9]{1,9}", value) or int(value) == 0:
+                raise Usage(f"--page {value[:40]}: give a page number from 1")
+            found[arg] = int(value)
+        i += 2
+    return args[0], found.get("--lines"), found.get("--page")
 
 
 def find_session(home: Path, sid: str):
@@ -1673,6 +1949,210 @@ def cmd_check(ctx) -> int:
     return 0
 
 
+# --- `return`: a lane's last text ------------------------------------------------------------------------------
+def return_lane(ctx, target):
+    """(the lane `return` reads, None) or (None, (exit code, message)): the lane whose agent id is `target`; else, for
+    a ledger row name, the lane the row is bound to (exit 5 while it has none); else the one lane found by meta name,
+    then agent id prefix a<name>-, then description. Two or more in one step is exit 2 with each agent id: unlike
+    find_lane, no lane is picked for the caller."""
+    by_id = [l for l in ctx.lanes if l["agent_id"] == target]
+    if by_id:
+        return by_id[0], None
+    if target in ctx.rows:
+        if target in ctx.bound:
+            return ctx.bound[target], None
+        return None, (EXIT_NOT_FOUND, f"lanes: row {target} has no lane yet")
+    for test in (lambda l: l["name"] == target, lambda l: l["agent_id"].startswith(f"a{target}-"),
+                 lambda l: l["description"] == target):
+        hits = sorted((l for l in ctx.lanes if test(l)), key=lambda l: l["started"] or 0.0)
+        if len(hits) > 1:
+            return None, (EXIT_USAGE, "\n".join(
+                [f"lanes: '{target}' matches {len(hits)} lanes, give one agent id:"]
+                + [f"  {l['agent_id']} {l['state']} started {clock(l['started']) if l['started'] else '-'}"
+                   for l in hits]))
+        if hits:
+            return hits[0], None
+    return None, (EXIT_NOT_FOUND, f"lanes: no lane named '{target}' in this session")
+
+
+def lane_meta(lane) -> dict:
+    """The lane's meta, read again for its `finished` key ({} when it is missing, a FIFO or unreadable)."""
+    if not lane.get("transcript"):
+        return {}
+    path = Path(lane["transcript"]).with_name(f"agent-{lane['agent_id']}.meta.json")
+    try:
+        meta = json.loads(sibling("devenv_state").regular_text(path))  # a FIFO raises OSError
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def woken_at(ctx, lane, back) -> float | None:
+    """The time of the latest SendMessage in the main transcript tail that names this lane (sent_to, find_lane), sent
+    after its last return at `back` and after the lane's own activity (lane_activity): a wake-up whose prompt is not
+    in the lane transcript yet. None when there is none."""
+    if not ctx.transcript:
+        return None
+    activity, found = lane_activity(lane), None
+    for rec in tail_window(ctx.transcript, MAIN_TAIL_BYTES)[0]:
+        sent = parse_ts(rec.get("timestamp"))
+        if sent is None or (back is not None and sent <= back):
+            continue
+        for to in sent_to(rec):
+            hit = find_lane(ctx.lanes, to)
+            if hit is not None and hit["agent_id"] == lane["agent_id"] and (activity is None or activity < sent):
+                found = sent
+    return found
+
+
+def return_text(records, end) -> str:
+    """The text blocks (type text) of the assistant records among `records` that carry the message id of `end` (the
+    last end_turn record; the harness splits one message into records of one id), in file order and joined by line
+    breaks; `end` alone when it has no id. Thinking and tool use blocks are left out (D42)."""
+    msg = end.get("message")
+    mid = msg.get("id") if isinstance(msg, dict) else None
+    same = [r for r in records if r.get("type") == "assistant" and isinstance(r.get("message"), dict)
+            and r["message"].get("id") == mid] if mid is not None else [end]
+    texts = []
+    for rec in same:
+        content = content_of(rec)
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+        texts += [b["text"] for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+                  and isinstance(b.get("text"), str)]
+    return "\n".join(texts)
+
+
+def lane_return(ctx, lane) -> tuple[int, str]:
+    """(0, the text of the lane's last round) or (exit code, message), from the lane transcript's tail (TAIL_BYTES,
+    its records never filtered by isSidechain): the records after its last prompt must hold an end_turn record, and no
+    SendMessage to the lane may be newer than that record and the lane's own activity (exit 5). A lane counts as
+    returned only by that end_turn record or, for a lane that is not a teammate, a meta `finished: true`; with
+    neither in the tail it is running (exit 5, the tail is never widened). Exit 8 only for a returned lane whose text
+    cannot be printed whole: a finished lane whose tail holds no whole record or no end_turn record, or an end_turn
+    record without text."""
+    aid, label, path = lane["agent_id"], lane_label(lane), lane.get("transcript")
+    recs, whole = tail_window(path, TAIL_BYTES) if path else ([], True)
+    meta = lane_meta(lane)
+    finished = not lane["teammate"] and meta.get("finished") is True
+    last = max((i for i, rec in enumerate(recs) if is_prompt(rec)), default=-1)
+    after = recs[last + 1:]
+    ends = [rec for rec in after if is_end_turn(rec)]
+
+    def incomplete(why):
+        try:
+            size = f"{Path(path).stat().st_size} bytes"
+        except (OSError, TypeError):
+            size = "size unknown"
+        return EXIT_INCOMPLETE, f"lanes: {label} ({aid}) return incomplete: {why}; transcript {path} ({size})"
+
+    def unreadable():  # returned (meta finished, or an end_turn record), but no text to print
+        said = [rec for rec in after if rec.get("type") == "assistant"]
+        content = content_of(said[-1]) if said else None
+        if any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SubagentHandback"
+               for b in (content if isinstance(content, list) else ())):
+            return EXIT_INCOMPLETE, (f"lanes: {label} ({aid}) returned through SubagentHandback; read the saved "
+                                     f"return in {ctx.root / 'returns' / ctx.sid}")
+        return incomplete("no end_turn text after the last prompt")
+
+    if not recs and whole and not finished:
+        return EXIT_NOT_FOUND, f"lanes: {label} ({aid}) not returned"
+    if not whole and not recs and finished:  # returned by its meta, its last record larger than the tail
+        return incomplete(f"no whole record in the last {TAIL_BYTES // 1024} KiB (the last record is larger)")
+    if not ends and not finished:  # no evidence of a return in the tail, teammates included: running
+        done = " (closed with done)" if aid in ctx.folded["done"] else ""
+        return EXIT_NOT_FOUND, f"lanes: {label} ({aid}) not returned{done}"
+    if not ends:
+        return unreadable()
+    woken = woken_at(ctx, lane, parse_ts(ends[-1].get("timestamp")))
+    if woken is not None:
+        return EXIT_NOT_FOUND, f"lanes: {label} ({aid}) woken at {clock(woken)}, not back yet"
+    text = return_text(after, ends[-1])
+    return (0, text) if text else unreadable()
+
+
+def return_page(text, page, *, aid, command, span, transcript) -> str:
+    """One page of `text` (its lines `span` A-B when given). Within RETURN_LINES and RETURN_CHARS it is the text as
+    it is; else pages (cut_pages) of at most RETURN_LINES lines and RETURN_CHARS characters, their head line, a cut
+    line's mark, the `next:` command and the `transcript:` line included. Raises Usage for a range or page outside
+    the text."""
+    lines = text.split("\n")
+    if span is not None:
+        if span[1] > len(lines):
+            raise Usage(f"--lines {span[0]}-{span[1]}: the text has {len(lines)} lines")
+        lines = lines[span[0] - 1:span[1]]
+    body = "\n".join(lines)
+    fits = len(lines) <= RETURN_LINES and len(body) <= RETURN_CHARS
+    again = f" --lines {span[0]}-{span[1]}" if span is not None else ""
+    tail = f"transcript: {transcript}"
+    digits, pages = 1, [(lines, False)]
+    while not fits:  # the head and next lines grow with the page count: plan for the widest numbers first
+        most = 10 ** digits - 1
+        head = f"lanes return {aid}: {len(lines)} lines · {len(body)} characters · page {most} of {most}"
+        nxt = f"next: {command} return {shlex.quote(aid)}{again} --page {most}"
+        fixed = len(head) + len(nxt) + len(tail) + len(CUT_MARK) + 3  # four fixed lines and the breaks between
+        # ceiling: a command and transcript path over about 2,000 characters together break the 2,500 limit (the
+        # 200 floor keeps the pages moving); upgrade to a shorter `next:` form if such paths ever occur
+        pages = cut_pages(lines, max(RETURN_CHARS - fixed, 200), RETURN_LINES - 4)
+        if len(pages) <= most:
+            break
+        digits += 1
+    page = page or 1
+    if page > len(pages):
+        raise Usage(f"--page {page}: the text has {len(pages)} page(s)")
+    if fits:
+        return body
+    shown, cut = pages[page - 1]
+    out = [f"lanes return {aid}: {len(lines)} lines · {len(body)} characters · page {page} of {len(pages)}", *shown]
+    if cut:
+        out.append(CUT_MARK)
+    if page < len(pages):
+        out.append(f"next: {command} return {shlex.quote(aid)}{again} --page {page + 1}")
+    return "\n".join(out + [tail])
+
+
+def cut_pages(lines, budget: int, room: int) -> list[tuple[list[str], bool]]:
+    """[(page lines, whether the page ends inside a line)]: at most `room` lines and `budget` characters a page (each
+    line counted with its line break). A line that does not fit the rest of a page starts the next page; a line longer
+    than a whole page is cut, and its rest starts the next page as it is."""
+    pages, shown, used, k, at = [], [], 0, 0, 0
+    while k < len(lines):
+        rest = lines[k][at:]
+        if len(shown) < room and used + len(rest) + 1 <= budget:
+            shown.append(rest)
+            used, k, at = used + len(rest) + 1, k + 1, 0
+            continue
+        take = budget - used - 1
+        if len(shown) < room and (not shown or len(rest) + 1 > budget) and take >= 1:
+            shown.append(rest[:take])
+            pages.append((shown, True))
+            shown, used, at = [], 0, at + take
+            continue
+        pages.append((shown, False))
+        shown, used = [], 0
+    if shown or not pages:
+        pages.append((shown, False))
+    return pages
+
+
+def cmd_return(ctx, target, span, page) -> int:
+    lane, refused = return_lane(ctx, target)
+    if refused:
+        say(refused[1], err=True)
+        return refused[0]
+    code, text = lane_return(ctx, lane)
+    if code:
+        say(text, err=True)
+        return code
+    try:
+        out = return_page(text, page, aid=lane["agent_id"], command=lanes_command(ctx.home), span=span,
+                          transcript=lane["transcript"])
+    except Usage as exc:
+        say(f"lanes: {exc}\n{USAGE}", err=True)
+        return EXIT_USAGE
+    say(out)
+    return 0
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] not in COMMANDS:
@@ -1712,7 +2192,9 @@ def main(argv=None) -> int:
         return cmd_baseline(ctx)
     if cmd == "check":
         return cmd_check(ctx)
-    say(render_table(ctx))
+    if cmd == "return":
+        return cmd_return(ctx, *parsed)
+    say(table_if_changed(ctx) if parsed[0] else render_table(ctx))
     return 0
 
 
