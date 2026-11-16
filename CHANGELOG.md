@@ -8,6 +8,9 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 - `dispatch close --dry-run` runs the closing check without its run, grep0 and files0 rows and writes no state.
+- The context Stop hook counts `max-blocks` per fill cycle, not per session: a stop that reads usage under the level
+  where the `context N%` notice starts (`warn`) clears the session's block count and its record of the last block, so a
+  long session is blocked up to `max-blocks` times again at the next `block` level. The default (2) and range stay.
 
 ## [2026.11.14-1] - 2026-11-14
 
