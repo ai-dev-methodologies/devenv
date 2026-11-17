@@ -21,6 +21,7 @@ same value that every run writes to the run log as `version`.
 - The context Stop hook counts `max-blocks` per fill cycle, not per session: a stop that reads usage under the level
   where the `context N%` notice starts (`warn`) clears the session's block count and its record of the last block, so a
   long session is blocked up to `max-blocks` times again at the next `block` level. The default (2) and range stay.
+- The main-session rule parallel-first-main-role.md says that where `## project-off` turns the lane check off for a repository, that repository's own ledger holds the remaining-work table instead of the lane ledger.
 
 ## [2026.11.14-1] - 2026-11-14
 
