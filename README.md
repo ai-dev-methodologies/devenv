@@ -1382,6 +1382,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - The model can delete the review round reservation file (the evidence guard stops only a delete that spells out the file's name: a glob, `rm -rf` of the folder, `find -delete` and `git clean` pass).
 - A file the hooks read that is not a regular file (a FIFO, device, socket or folder, or a link to one) is not opened, so the hook does not hang on it: it reads as an unreadable file, and an evidence seal of this kind is a damaged seal that blocks the stop with `seal lost`. The lean state file is checked by path before it is read, so a file swapped for a FIFO in between can still make a hook wait. The review round ledgers and a few other files are not checked this way yet.
 - `lanes return` prints at most 30 lines and 2,500 characters a page, whatever `return_lines` and `return_chars` say. A subagent's `lanes return` is refused with the message that a subagent may not change the lane ledger.
+- A teammate whose meta file is missing or unreadable is not typed by the PreToolUse guard, so the verdict-write refusals for implementation tiers do not reach it and a review teammate gets no verdict heredoc exemption. The guard reads that file only when the `agent_type` finds no definition, as for a teammate whose `agent_type` is its lane name, and the file is written a fraction of a second after the subagent starts, so a call made before then is not typed either.
 
 ## License
 MIT. See [LICENSE](LICENSE).

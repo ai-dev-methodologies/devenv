@@ -114,6 +114,10 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     A review tier's verdict heredoc (verdict_form, review_tier) skips guards 7, 11 and 15: its body is data.
   - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
     `.r<N>.md`) by a subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
+  - Teammates: a teammate's agent_type is its lane name, so for a call with an agent_id whose agent_type finds no
+    definition (an empty agent_type included) the customAgentType of its meta file (agent_def.meta_type) names the
+    type that guards 14 and 16 and the verdict heredoc exemption look at. No meta file, or one that cannot be read,
+    leaves the call untyped.
   - A subagent call is judged within TIME_LIMIT seconds (SIGALRM, POSIX); a judgement that raises or runs out of
     time, and input it cannot read, deny the call (judged). Counter `guard` 17. A main session call is judged as
     before.
@@ -1955,11 +1959,10 @@ def verdict_form(command):
     return "-verdict" in name and name.endswith(".md")
 
 
-def tier_fields(data, root):
-    """The frontmatter of the definitions the subagent's type (`agent_type`) names: the one it resolves to (agent_def),
+def type_fields(kind, data, root):
+    """The frontmatter of the definitions the type name `kind` names: the one it resolves to (agent_def),
     the one the baseline placed under ~/.claude/agents/ and the bundle's copy, those that exist. A definition that
     cannot be read raises, and the subagent call is refused (judged)."""
-    kind = data.get("agent_type")
     if not isinstance(kind, str) or not kind.strip():
         return []
     kind, ad, claude = kind.strip(), load_sibling("agent_def"), claude_dir(root)
@@ -1970,6 +1973,24 @@ def tier_fields(data, root):
     if re.fullmatch(r"[A-Za-z0-9_.-]+", kind):
         paths += [claude / "agents" / f"{kind}.md", SCRIPTS_DIR.parent / "baseline" / "files" / "agents" / f"{kind}.md"]
     return [ad.frontmatter(p) for p in paths if p.is_file()]
+
+
+META_KIND_MAX = 252  # a longer meta type is no file name (255 bytes with .md): untyped, the same on every Python
+
+
+def tier_fields(data, root):
+    """The frontmatter of the definitions the subagent's type names (type_fields): its agent_type, and for a call with
+    an agent_id whose agent_type finds none, the customAgentType of its meta file (agent_def.meta_type), since a
+    teammate's agent_type is its lane name. No meta file, one that cannot be read, or a type over META_KIND_MAX
+    characters (no file has that name, and Path.is_file raises for it on some Pythons) leaves the call untyped ([])."""
+    fields = type_fields(data.get("agent_type"), data, root)
+    agent = data.get("agent_id")
+    if fields or not (isinstance(agent, str) and agent):
+        return fields
+    kind = load_sibling("agent_def").meta_type(data)
+    if isinstance(kind, str) and len(kind.strip()) > META_KIND_MAX:
+        return []
+    return type_fields(kind, data, root)
 
 
 def review_tier(data, root):
