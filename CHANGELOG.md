@@ -22,6 +22,12 @@ same value that every run writes to the run log as `version`.
   where the `context N%` notice starts (`warn`) clears the session's block count and its record of the last block, so a
   long session is blocked up to `max-blocks` times again at the next `block` level. The default (2) and range stay.
 - The main-session rule parallel-first-main-role.md says that where `## project-off` turns the lane check off for a repository, that repository's own ledger holds the remaining-work table instead of the lane ledger.
+- The worker rules (`## worker-rules`) reach a lane started with a `name` of the shape `<task>-<model>-<effort>` as
+  well as an unnamed one: the SubagentStart hook looks at the agent definition (`omitClaudeMd: true`; one readable
+  definition of the name that sets it is enough), and for a lane name `<task>-<model>-<effort>` at the definition that
+  pins that model and effort, instead of at a list of tier names. A definition whose frontmatter cannot be read
+  does not withhold the rules from its own type name or from a lane name. The doctor replay `replay-subagent-start`
+  now checks that the hook attaches them for a definition it writes under a temporary root.
 
 ## [2026.11.14-1] - 2026-11-14
 

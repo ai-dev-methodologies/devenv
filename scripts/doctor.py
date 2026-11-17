@@ -835,11 +835,13 @@ def check_worker_rules(ctx):
     if warns:
         return "WARN", "; ".join(ctx.shown(w) for w in warns)
     if not text:
-        return "PASS", "SubagentStart hook registered; no worker-rules section"
+        return "PASS", ("SubagentStart hook registered; no worker-rules section"
+                        "; whether the hook attaches: replay-subagent-start")
     if len(text) > hook.WORKER_CAP:
         return "WARN", (f"worker-rules are {len(text)} characters, over the {hook.WORKER_CAP} cap: not injected into "
                         f"tier subagents; shorten them")
-    return "PASS", f"SubagentStart hook registered; worker-rules {len(text)} of {hook.WORKER_CAP} characters"
+    return "PASS", (f"SubagentStart hook registered; worker-rules {len(text)} of {hook.WORKER_CAP} characters"
+                    "; whether the hook attaches: replay-subagent-start")
 
 
 def check_baseline_drift(ctx):
@@ -1285,18 +1287,35 @@ def replay_prompt(ctx, handler, base, matcher):
     return r.cases
 
 
+DOCTOR_RULE = "doctor replay rule"
+
+
 def replay_subagent_start(ctx, handler, base, matcher):
-    """SubagentStart: a type that is not a baseline tier, and a tier with no worker-rules under --root, pass
-    silently (the second also reads the baseline manifest)."""
+    """SubagentStart under --root: a type with no definition passes silently; a definition that sets
+    `omitClaudeMd: true` gets the user layer's `## worker-rules` by its type name and by a lane name made of its
+    pins; a lane name no such definition pins passes silently."""
     r = Replay(ctx, handler, base)
-    tiers = sorted(sibling("hook_subagent_start").tier_names(ctx.plugin_root / "baseline" / "manifest"))
+    agents = r.root / "agents"
+    agents.mkdir(exist_ok=True)
+    (agents / "doctor-replay-tier.md").write_text(
+        "---\nname: doctor-replay-tier\ndescription: replay\nmodel: haiku\neffort: low\nomitClaudeMd: true\n---\n"
+        "Replay.\n", encoding="utf-8")
 
     def start(agent_type):
         return r.payload("SubagentStart", agent_id="adoctorstart", agent_type=agent_type)
 
+    def expect_rules(out):
+        text = ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext")
+        if isinstance(text, str) and DOCTOR_RULE in text:
+            return None
+        return f"no worker rules in the output ({json.dumps(out)[:120] if out else 'no output'})"
+
     r.case("pass a type that is not a tier", start("general-purpose"), expect_silent)
-    if tiers:
-        r.case("pass a tier without worker-rules", start(tiers[0]), expect_silent)
+    r.case("pass a tier without worker-rules", start("doctor-replay-tier"), expect_silent)
+    (r.root / "devenv.local.md").write_text(f"## worker-rules\n- {DOCTOR_RULE}\n", encoding="utf-8")
+    r.case("inject worker-rules by type name", start("doctor-replay-tier"), expect_rules)
+    r.case("inject worker-rules by lane name", start("doctor-replay-lane-haiku-low"), expect_rules)
+    r.case("pass a lane name no omitting definition pins", start("doctor-replay-lane-opus-max"), expect_silent)
     return r.cases
 
 

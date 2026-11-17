@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
-"""SubagentStart hook: hands the `## worker-rules` sections of devenv.local.md to a baseline tier subagent.
+"""SubagentStart hook: hands the `## worker-rules` sections of devenv.local.md to a subagent that loads no CLAUDE.md.
 
   hook_subagent_start.py [--root DIR]
 
-The baseline tier agent definitions set `omitClaudeMd: true`, so those subagents load no CLAUDE.md and no user
-rules files. The rules a project or the user still wants every worker to follow (a toolchain manager, a word
-never to write) go in `## worker-rules` of ~/.claude/devenv.local.md (user layer) and
+An agent definition that sets `omitClaudeMd: true` (the baseline's tier definitions do) starts its subagents with no
+CLAUDE.md and no user rules files. The rules a project or the user still wants every worker to follow (a toolchain
+manager, a word never to write) go in `## worker-rules` of ~/.claude/devenv.local.md (user layer) and
 <toplevel>/.claude/devenv.local.md (project layer). This hook joins them, user layer first, and returns them as
 SubagentStart `additionalContext` under WORKER_HEADER, the user layer's rules under USER_LABEL and the project
 layer's under PROJECT_LABEL. A `project: off` line in the user layer's section drops the project layer's (the
 project layer can be committed to a repository and edited by the model, so in an untrusted repository it is a
 prompt injection path); the project layer cannot switch anything.
 
-Reads one SubagentStart input (JSON object) on stdin: `cwd` finds the project layer, `agent_type` picks the
-agent. Only the tier agents the baseline installs act: their names are the `agents/<name>.md` targets in
-baseline/manifest, read at run time, so no tier name is written into the engine code. Every other type (built-in,
-plugin-defined, a project's own) passes with no output. The registration has no matcher for the same reason.
+Reads one SubagentStart input (JSON object) on stdin: `cwd` finds the project layer and the project definitions,
+`agent_type` picks the agent. The rules go to a subagent whose agent_type is the name of a project or user definition
+(agent_def.py) with `omitClaudeMd: true` (one readable definition of that name that sets it is enough), and to a lane
+started with a `name`: Claude Code reports that name as the agent_type, and where the Agent gate is on it lets a name
+through only on a type that pins model and effort, as `<task>-<model>-<effort>` with those pins, so a lane named
+that way gets the rules when such a definition pins the same model and effort, whatever type the lane runs. By its
+type name nothing else gets them (built-in and plugin-defined types, a definition that reads CLAUDE.md, a name of
+another shape passes with no output). A definition whose frontmatter cannot be read
+does not withhold the rules from its own type name or from a lane name; one stderr line says so, and the definition
+is matched by its file name, not by its `name:` line. If the definition folders cannot be listed at all, every agent
+type gets the rules and one stderr line says so. Where the Agent gate is off for a repository a name is not held to
+that shape, so a lane gets the rules there only when its name happens to have it. The registration has no matcher for
+the same reason.
 
 Cap: WORKER_CAP characters for the rules of both layers together. Over it, nothing is injected (a cut rule would be half a rule),
 one stderr line says so, and the doctor line `worker-rules` warns. No section: no output.
@@ -39,11 +48,11 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
-MANIFEST = SCRIPTS.parent / "baseline" / "manifest"
 WORKER_CAP = 4000
 USER_LABEL = "User layer (takes precedence):"
 PROJECT_LABEL = "Project layer:"
@@ -69,16 +78,60 @@ def load_sibling(name):
     return module
 
 
-def tier_names(manifest=MANIFEST):
-    """The agent names the baseline installs: the stems of its `agents/<name>.md` targets."""
-    names = set()
-    with open(manifest, "r", encoding="utf-8") as fh:
-        for line in fh:
-            parts = line.strip().split(" -> ")
-            target = parts[1].split()[0] if len(parts) == 2 and parts[1].split() else ""  # `[group]` may follow
-            if target.startswith("agents/") and target.endswith(".md"):
-                names.add(target[len("agents/"):-len(".md")])
-    return names
+NAME_RE = re.compile(r"(?P<task>[a-z0-9]+(?:-[a-z0-9]+)*)-(?P<model>[a-z]+)-(?P<effort>low|medium|high|xhigh|max)")  # hook_agent.NAME_RE: a lane name the Agent gate lets through
+
+
+def pin_matches(pinned: str, token: str) -> bool:
+    pinned, token = pinned.strip().lower(), token.strip().lower()
+    return pinned == token or token in re.split(r"[-_.:@\s]+", pinned)  # hook_agent.model_matches
+
+
+def omits_claude_md(kind, cwd, claude):
+    """True when a subagent of this agent type loads no CLAUDE.md: its type is the name of a project or user
+    definition (agent_def.local_definitions: project folders first, then the user's) of which one readable
+    definition sets `omitClaudeMd: true`, or its type is a lane name `<task>-<model>-<effort>` and such a definition
+    pins that model and effort (a lane name is looked at even when a definition of the same name does not set it).
+    A definition that cannot be read answers True (the rules are guidance and harm nothing where CLAUDE.md is read
+    too), with one stderr line: the first definition of the type itself, or, for a lane name no readable definition
+    pins, an unreadable definition of any name (it may be the one the name points at). So does a definitions list
+    that cannot be made at all (an entry of a definitions folder the hook may not stat): True for every type, with one
+    stderr line. Plugin definitions are not read: a plugin type gets nothing, as before."""
+    ad = load_sibling("agent_def")
+    try:
+        local = ad.local_definitions(cwd, claude)
+    except Exception as exc:  # an entry the hook may not stat (a link into a locked folder) must not end the hook
+        print(f"hook_subagent_start: definitions unreadable ({type(exc).__name__}); worker rules not withheld",
+              file=sys.stderr)
+        return True
+    same = [d for d in local if ad.fold(d.name) == ad.fold(kind)]
+    if same:
+        if same[0].problem:
+            print(f"hook_subagent_start: definition of {kind} unreadable ({same[0].problem}); worker rules not "
+                  f"withheld", file=sys.stderr)
+            return True
+        if any(not d.problem and ad.describe(d.fields)["omitClaudeMd"] is True for d in same):
+            return True
+    named = NAME_RE.fullmatch(kind)
+    if named is None:
+        return False
+    seen, broken = set(), []
+    for d in local:  # the first readable definition of a name is the active one
+        if d.problem:
+            broken.append(d)
+            continue
+        key = ad.fold(d.name)
+        if key in seen:
+            continue
+        seen.add(key)
+        pins = ad.describe(d.fields)
+        if (pins["omitClaudeMd"] is True and isinstance(pins["model"], str) and isinstance(pins["effort"], str)
+                and pin_matches(pins["model"], named["model"]) and pins["effort"].strip().lower() == named["effort"]):
+            return True
+    if broken:  # an unreadable definition may be the one this lane name points at
+        print(f"hook_subagent_start: definition of {broken[0].name} unreadable ({broken[0].problem}); worker rules "
+              f"not withheld for lane {kind}", file=sys.stderr)
+        return True
+    return False
 
 
 def layer_files(cwd, root):
@@ -109,7 +162,13 @@ def mark_lane(data, root):
 
 def decide(data, root):
     mark_lane(data, root)
-    if data.get("agent_type") not in tier_names():
+    kind = data.get("agent_type")
+    if not isinstance(kind, str) or not kind.strip():
+        return None
+    cwd = data.get("cwd")
+    cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
+    claude = Path(root) if root is not None else Path.home() / ".claude"
+    if not omits_claude_md(kind.strip(), cwd.resolve(), claude):
         return None
     rules = load_sibling("rules_layer")
     found, warns = rules.worker_rule_layers(*layer_files(data.get("cwd"), root))

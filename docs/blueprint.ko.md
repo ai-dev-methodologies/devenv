@@ -175,7 +175,7 @@ flowchart TD
     T -->|"Agent, Task"| A["PreToolUse: hook_agent<br/>위임 구조 선택 시: model, effort, 이름, fork 줄, 상향 근거 줄"]
     A --> RV["같은 훅: 검토 회차<br/>Verdict file 줄: 판정문 기록, 상한 안이거나 면제"]
     RV --> OC["같은 훅: 발주문 검사<br/>Order file 줄: dispatch-check 명령이 모두 0으로 끝남"]
-    OC --> S["SubagentStart: hook_subagent_start<br/>레인 표지, tier 에이전트에 worker-rules"]
+    OC --> S["SubagentStart: hook_subagent_start<br/>레인 표지, CLAUDE.md를 안 읽는 에이전트에 worker-rules"]
     S --> E["SubagentStop 또는 SubagentHandback: hook_return<br/>lean: 30줄 넘는 회신을 한 번 돌려보낸다"]
     B --> T
     E --> T
@@ -336,7 +336,7 @@ flowchart TD
 | PostToolUse(Bash) | `hook_bash.py` | Bash 출력 크기 | 16 KiB나 200줄을 넘는 출력을 앞 40줄과 파일 경로로 바꾼다 | lean 모드 끄기 |
 | Stop | `hook_context.py` | 컨텍스트 사용량, 레인 장부, 세션 폴더, Stop 입력의 `background_tasks`, 그 턴의 남은 작업 표와 끝 줄 | block 수준의 턴 종료, 레인 문제가 남은 동안의 턴 종료 | `## context-guard` `off: true`. `## lane-ledger` `off: true`나 `## project-off` `lane-check`(사용자 층) |
 | SubagentStop | `hook_return.py stop` | 서브에이전트의 마지막 회신, 그 type이 파일을 쓸 수 있는지 | `return_lines`를 넘는 회신을 한 번 돌려보낸다. 파일을 쓰는 도구가 없는 type에는 줄이라고만 요청한다 | lean 모드 끄기 |
-| SubagentStart | `hook_subagent_start.py` | 에이전트 type과 두 층의 `## worker-rules` | 막지 않는다. tier 에이전트에 worker-rules를 더하고 레인 표지를 남긴다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 |
+| SubagentStart | `hook_subagent_start.py` | 에이전트 type과 두 층의 `## worker-rules` | 막지 않는다. 정의에 omitClaudeMd가 있는 에이전트에 worker-rules를 더하고 레인 표지를 남긴다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 |
 
 자세한 내용: [훅이 강제하는 것](../README.ko.md#훅이-강제하는-것).
 
@@ -563,7 +563,7 @@ claude plugin marketplace remove devenv
 | 발주문 검사(`hook_agent.py`·`## dispatch-check`) | Agent 게이트가 동작하는 곳에서, 어느 층에 `command:` 줄이 있고 호출에 `Order file: <absolute path>` 줄이 1개 있음 | 0이 아닌 종료 코드, 시작하지 못하거나 300초 안에 끝나지 않은 명령, 발주문 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로 | 거부한다. 훅 자체의 360초 제한 시간보다 먼저 거부한다 | `command:` 줄을 지운다. `## project-off` `agent-gate` | 그 줄이 없는 호출은 검사하지 않는다. 프로젝트 층 파일의 명령은 모델이 바꾸거나 지울 수 있다. 반드시 지켜야 하는 검사는 사용자 층에 둔다 |
 | 컨텍스트 정지(`hook_context.py`) | 메인 세션의 모든 Stop. lean 모드와 관계없다 | block 수준의 턴 종료. 채움 주기마다 `max-blocks`(2)번까지(사용량이 `warn` 미만으로 읽힌 정지에서 새 주기가 시작된다) | 사용량을 모르면 stderr 한 줄과 함께 종료를 진행한다. 설정을 읽지 못하면 창 크기의 자체 압축 지점을 쓰고 doctor가 경고한다 | 사용자 층 `## context-guard` `off: true` | 턴 끝에 재지만 Claude Code는 턴 중간에도 압축할 수 있다. `window`를 적지 않으면 창 크기를 추정한다. 사용자 층 파일을 `cp`·`mv`로 바꾸면 `off: true`를 넣을 수 있다(doctor가 보여 준다) |
 | 레인 검사(`hook_context.py`) | 서브에이전트를 시작했거나, 레인 meta 파일·장부 줄이 있거나, 표 끝 줄이나 남은 작업 표로 끝나는 세션의 메인 Stop | 맞는 차단 사유가 없는 대기 행, 처리 표시 없는 반환, 현재 해시가 없거나 행 수가 다른 표 끝 줄, 끝 줄 없는 남은 작업 표. 한 턴에 세 번까지 | 오류가 나면 종료를 진행하고 매 종료마다 `[devenv] lane check error …`를 보여 준다. 깨진 장부 줄은 알림에 적는다. 2분 안에 meta 파일이 없는 레인은 판정하지 못했다고 알린다 | 사용자 층 `## lane-ledger` `off: true`나 `## project-off` `lane-check` | 어디에도 적지 않은 일, 거짓 `declared` 사유는 정한 시간 동안 맞는 것으로 친다, 실제 이유가 아닌데 맞는 근거, 행 수를 맞춘 손 표, 앞 세션의 행은 넘어오지 않는다 |
-| worker-rules(`hook_subagent_start.py`) | 기본 묶음이 놓은 tier 에이전트 type이 시작함 | 막지 않는다. 사용자 층과 프로젝트 층의 `## worker-rules`를 더한다 | 4000자를 넘으면 아무것도 더하지 않고 stderr 한 줄을 남긴다. doctor가 경고한다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 | 내장 type과 플러그인 type에는 더하지 않는다. 메인 세션으로 돌린 에이전트에서는 `omitClaudeMd`가 무시된다 |
+| worker-rules(`hook_subagent_start.py`) | 정의에 `omitClaudeMd: true`가 있는 에이전트, 또는 그 정의의 고정값으로 이름 붙인 레인(`<task>-<model>-<effort>`)이 시작함 | 막지 않는다. 사용자 층과 프로젝트 층의 `## worker-rules`를 더한다 | 4000자를 넘으면 아무것도 더하지 않고 stderr 한 줄을 남긴다. doctor가 경고한다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 | 내장 type과 플러그인 type에는 type 이름으로는 더하지 않는다. 이름 붙은 레인은 type과 관계없이 이름의 토큰으로 판정한다. 다른 모양의 이름을 붙인 레인에는 더하지 않는다. 메인 세션으로 돌린 에이전트에서는 `omitClaudeMd`가 무시된다 |
 | 핸드오프 게이트(`check_handoff.py`·`handoff_state.py --resume`) | `CLAUDE_CODE_SESSION_ID`나 파일의 `**Session:**`이 UUID | `/handoff` 뒤 사용자 메시지·Before Handoff 줄·검토 행을 빠뜨린 핸드오프 파일. 기록 안 된 메시지가 있는 동안의 `continue: yes` | `WARNING: … not checked: <reason>`. 종료 코드와 `continue:`는 바뀌지 않는다 | 스위치가 없다 | 플러그인 이름 `/devenv:handoff`로 부른 호출은 보지 못한다. 결정했지만 입력하지 않은 것은 잡지 못한다 |
 | 검토 회차 면제(`exempt-check`) | 상한을 넘은 검토 호출에서 Agent 게이트가 부른다. 프로젝트 게이트나 메인 세션도 부를 수 있다 | 정확히 맞는 행이 없는 회차. 게이트의 `--require-key-in-question`에서는 key와 회차를 적은 질문에 `Run round <N> once`로 답한 기록이 없는 회차 | 종료 코드 3·5·7. Agent 게이트는 거부하고, 프로젝트 게이트는 차단으로 바꾼다 | Agent 게이트의 호출은 `## project-off` `agent-gate`. 프로젝트 게이트는 스스로 정한다 | 파일이 모델이 쓸 수 있는 폴더에 있다. 증거 보호가 읽지 못하는 경로로는 행을 더할 수 있다. 같은 답이 다른 저장소의 행을 뒷받침할 수 있다 |
 
