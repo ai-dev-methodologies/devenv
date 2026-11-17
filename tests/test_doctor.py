@@ -502,6 +502,15 @@ class WorkerRulesCheckTests(DoctorCase):
         mutate(self.plugin / "hooks" / "hooks.json", "scripts/hook_subagent_start.py", "scripts/hook_subagnt.py")
         self.assertEqual("FAIL", self.static()["worker-rules"].status)
 
+    def test_ddb_the_worker_rules_line_points_at_the_replay(self):
+        for text in (None, "## worker-rules\n- Use pnpm.\n"):
+            with self.subTest(text=text):
+                if text is not None:
+                    self.write(self.claude / "devenv.local.md", text)
+                r = self.static()["worker-rules"]
+                self.assertEqual("PASS", r.status, r.evidence)
+                self.assertTrue(r.evidence.endswith("; whether the hook attaches: replay-subagent-start"), r.evidence)
+
 
 class ProjectHookScriptTests(DoctorCase):
     def settings(self, name, *commands):
@@ -693,6 +702,25 @@ class ReplayTests(DoctorCase):
         self.assertIn("pass with lean off", found["replay-prompt"].evidence)
         self.assertIn("pass a type that is not a tier", found["replay-subagent-start"].evidence)
         self.assertIn("pass a tier without worker-rules", found["replay-subagent-start"].evidence)
+
+    def test_ddb_replay_subagent_start_names_the_attach_cases(self):
+        r = self.replay("replay-subagent-start")["replay-subagent-start"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        for case in ("inject worker-rules by type name", "inject worker-rules by lane name",
+                     "pass a lane name no omitting definition pins"):
+            self.assertIn(case, r.evidence)
+
+    def test_ddb_replay_subagent_start_fails_when_the_hook_attaches_nothing(self):
+        mutate(self.plugin / "scripts" / "hook_subagent_start.py",
+               "    if not omits_claude_md(kind.strip(), cwd.resolve(), claude):", "    if True:")
+        r = self.assertReplay("FAIL", "replay-subagent-start")["replay-subagent-start"]
+        self.assertIn("inject worker-rules by type name", r.evidence)
+
+    def test_ddb_replay_subagent_start_fails_when_the_hook_attaches_no_lane_name(self):
+        mutate(self.plugin / "scripts" / "hook_subagent_start.py",
+               "    named = NAME_RE.fullmatch(kind)", "    named = None")
+        r = self.assertReplay("FAIL", "replay-subagent-start")["replay-subagent-start"]
+        self.assertIn("inject worker-rules by lane name", r.evidence)
 
     def test_context_replay_names_the_lane_cases_and_a_hook_without_them_fails(self):  # AC27
         found = self.replay("replay-context")
