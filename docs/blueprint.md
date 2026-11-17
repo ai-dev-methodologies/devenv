@@ -6,7 +6,7 @@ This document owns the overall design of devenv: what it is for, how its parts f
 
 ## 1. Summary: One Plugin Sets Up Claude Code the Same Way Everywhere and Enforces Its Rules with Devices
 
-devenv is a Claude Code plugin with 7 skills and 9 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It does three things:
+devenv is a Claude Code plugin with 8 skills and 9 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It does three things:
 
 - It places one shared baseline (rules files, agent definitions, a link command, an entry script, a marked block of `CLAUDE.md`) under `~/.claude`, only after your consent, and keeps it current with each plugin version.
 - It turns working rules into devices: hooks that refuse or block, and scripts that check. A rule that exists only as a sentence in an instruction file is not counted on.
@@ -99,10 +99,10 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    subgraph SKILLS["Skills (7)"]
+    subgraph SKILLS["Skills (8)"]
         SH["handoff · resume-handoff"]
         SL["lean · lean-off"]
-        SC["cycle"]
+        SC["cycle · cross-verify"]
         SD["doctor"]
         SS["setup"]
     end
@@ -294,7 +294,7 @@ flowchart TD
 - The cap is `rounds:` of `## review-rounds`, 1 to 10, 1 by default. Past the cap, the Agent gate runs `exempt-check --require-key-in-question` for the next round. Only an answer in a question dialog whose question names the key and the round counts, and the yes is the fixed label `Run round <N> once`. `/devenv:cycle` asks that question and writes the row.
 - Only the main session records a round: `review record` from a subagent is refused, and the ledger and its kept copies are evidence. Outside a git repository the round is not counted.
 
-## 5. Components: Seven Skills, Nine Hook Registrations, One Bundle, and State Files
+## 5. Components: Eight Skills, Nine Hook Registrations, One Bundle, and State Files
 
 ### 5.1 Skills
 
@@ -305,6 +305,7 @@ flowchart TD
 | `/devenv:lean` · `session` · `status` | The user or the model | Turns lean mode on for this project or this session, or reports its state | Where you want the lean hooks to act |
 | `/devenv:lean-off` | The user only, by typing it | Turns lean mode off for this project | When lean mode should stop; the model cannot call it |
 | `/devenv:cycle <task>` | The user only | Runs the default cycle: plan, one critic lane, a revision, execution, one adversarial verify pass | For a task that should go through plan, review and verification |
+| `/devenv:cross-verify` | The user only | Has two reviewers on different tools judge a target on their own, answer each other, and agree on one text | When a design document or a code change needs two independent judgements |
 | `/devenv:doctor` | The user only | Checks the install, switches developer mode, or creates the project rules file | After install, after an update, and when something does not act |
 | `/devenv:setup` · `decline` | The user only | Reviews and applies the baseline after your consent, or records a no for this version | Once after install, and when a conflict or a new group needs your answer |
 

@@ -1287,13 +1287,7 @@ class RunReportDocTests(unittest.TestCase):
         # Formerly the count of installed files; the plugin now ships the skill folders, so both READMEs
         # name every skill folder and say how many there are.
         skills = sorted(p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md"))
-        self.assertEqual(7, len(skills))
-        self.assertIn("seven skills", self.en)
-        self.assertIn("스킬 7개", self.ko)
-        for name, text in (("README.md", self.en), ("README.ko.md", self.ko)):
-            for skill in skills:
-                self.assertIn(f"`/devenv:{skill}", text, f"{name} lacks /devenv:{skill}")
-                self.assertIn(f"skills/{skill}/SKILL.md", text, f"{name} lacks skills/{skill}/SKILL.md")
+        check_readme_skill_counts(self.en, self.ko, skills)
 
     def test_AH32_readmes_changelog(self):
         for name, text in (("README.md", self.en), ("README.ko.md", self.ko)):
@@ -1348,6 +1342,21 @@ class RunReportDocTests(unittest.TestCase):
         self.assertIn("one read-only agent", "\n".join(step_rows))
 
 
+def check_readme_skill_counts(en, ko, skills):
+    """Both READMEs say how many skills there are and name every skill folder; raises AssertionError."""
+    if len(skills) != 8:
+        raise AssertionError(f"{len(skills)} skill folders, expected 8")
+    if "eight skills" not in en:
+        raise AssertionError("README.md lacks 'eight skills'")
+    if "스킬 8개" not in ko:
+        raise AssertionError("README.ko.md lacks '스킬 8개'")
+    for name, text in (("README.md", en), ("README.ko.md", ko)):
+        for skill in skills:
+            for needle in (f"`/devenv:{skill}", f"skills/{skill}/SKILL.md"):
+                if needle not in text:
+                    raise AssertionError(f"{name} lacks {needle}")
+
+
 def frontmatter(text):
     """The `key: value` lines of a SKILL.md frontmatter block."""
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
@@ -1375,9 +1384,10 @@ SKILL_SCRIPTS = {
     "cycle": ({"cross_critic.py", "review_exempt.py", "review_rounds.py", "lane_ledger.py"}, False),
     "doctor": ({"doctor.py"}, False),
     "setup": ({"baseline_sync.py", "cross_critic.py"}, False),
+    "cross-verify": ({"cross_verify.py", "cross_critic.py"}, False),
 }
 # Skills only the user may run (`disable-model-invocation: true`); every other skill leaves it out.
-USER_ONLY = {"lean-off", "cycle", "doctor", "setup"}
+USER_ONLY = {"lean-off", "cycle", "doctor", "setup", "cross-verify"}
 
 
 class SkillFrontmatterTests(unittest.TestCase):
@@ -1581,12 +1591,13 @@ BUNDLE_PREFIXES = ("baseline/", "baseline-candidates/")
 BUNDLE_LABELS = {"explorer" + "-low", "executor" + "-med", "executor" + "-high", "executor" + "-max",
                  "reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max", "fa" + "ble"}
 # Single files that name one tool or skill by what it is (labels per file). The cross critic files name the one
-# outside review tool the engine knows: its quota script, the script that stores the user's choice, the two skills
-# that ask for it, the manifest line that installs the script, and the docs that describe it.
+# outside review tool the engine knows: its quota script, the script that stores the user's choice, the skills
+# that ask for it or call it, the manifest line that installs the script, and the docs that describe it.
 CROSS_CRITIC_FILES = ("baseline/files/scripts/" + "co" + "dex_quota.py", "baseline/manifest", "scripts/cross_critic.py",
-                      "skills/setup/SKILL.md", "skills/cycle/SKILL.md", "README.md", "README.ko.md", "CHANGELOG.md")
+                      "skills/setup/SKILL.md", "skills/cycle/SKILL.md", "README.md", "README.ko.md", "CHANGELOG.md",
+                      "skills/cross-verify/SKILL.md")
 # The one constants file of /devenv:cross-verify (ENGINE_DEFAULTS) names the model alias and the model name of its two
-# reviewers, which the public scan forbids everywhere else. Only these three labels, only this one file.
+# reviewers, which the public scan forbids outside the baseline bundle. Only these three labels, only this one file.
 ENGINE_DEFAULT_FILES = ("scripts/cross_verify.py",)
 BUNDLE_FILE_LABELS = {
     **{name: {"co" + "dex"} for name in CROSS_CRITIC_FILES},

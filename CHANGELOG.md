@@ -6,6 +6,16 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+### Added
+- `/devenv:cross-verify` (user-invoked only): a Claude reviewer and a codex reviewer judge a design document or a code
+  range on their own, answer each other, and agree on one text in stages, each stage writing its own file. The quota
+  check runs before every codex call, codex runs read only, and a target is sent only as the skill's send scope says.
+  The settings of the two reviewers apply to these two reviewers only.
+- `scripts/cross_verify.py resolve`: the model and effort of the two cross-verify reviewers, resolved per field from
+  the call, then the user layer's `## cross-verify` section, then the engine defaults; a model given by the call must
+  be one of its lane's candidates, and a bad call or user value exits non-zero with nothing on stdout instead of
+  falling back to a default.
+
 ### Changed
 - `dispatch close --dry-run` runs the closing check without its run, grep0 and files0 rows and writes no state.
 - The context Stop hook counts `max-blocks` per fill cycle, not per session: a stop that reads usage under the level

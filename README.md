@@ -30,7 +30,7 @@ Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md]
 The blueprint [docs/blueprint.md](docs/blueprint.md) shows the whole design in one place: the problems, the principles, six diagrams, the procedures, and every guard with its limits.
 
 ## What devenv Is
-devenv is a Claude Code plugin with seven skills and nine hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and a link command current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+devenv is a Claude Code plugin with eight skills and nine hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and a link command current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
 
 ### At a Glance
 #### Install
@@ -38,7 +38,7 @@ devenv is a Claude Code plugin with seven skills and nine hook registrations. It
 flowchart TD
     subgraph REPO["This repository (plugin and marketplace)"]
         M[".claude-plugin/<br/>plugin.json · marketplace.json"]
-        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · doctor · setup"]
+        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · cross-verify · doctor · setup"]
         HK["hooks/hooks.json"]
         SC["scripts/ · bin/devenv-py"]
     end
@@ -96,6 +96,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `skills/resume-handoff/SKILL.md` | The `/devenv:resume-handoff` skill. It sets the steps to pick, read, and brief a handoff file |
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | Turn lean mode on, read its state, and turn it off (the user types the off skill) |
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |
+| `skills/cross-verify/SKILL.md` | The `/devenv:cross-verify` skill. It sets the stages of a two-reviewer check and the file each stage writes |
 | `skills/doctor/SKILL.md` | Runs `scripts/doctor.py`: install checks, developer mode, and the project rules file |
 | `skills/setup/SKILL.md` | The `/devenv:setup` skill. It reviews the baseline with you and applies it after your consent |
 | `hooks/hooks.json` | Registers the 9 hook entries of the 8 hook scripts (`hook_return.py` serves SubagentStop and SubagentHandback) with `${user_config.python}` as the command |
@@ -174,7 +175,7 @@ devenv writes no run log line (`runs.jsonl`) while developer mode is off. To kee
 The state files under `~/.claude/state/`, the files under `~/.claude/handoffs/`, and the baseline files placed under `~/.claude/` are not removed by any of these commands.
 
 ## Skills
-devenv has seven skills. Each is called as `/devenv:<name>`.
+devenv has eight skills. Each is called as `/devenv:<name>`.
 
 | Skill | Who runs it | What it does |
 |---|---|---|
@@ -183,6 +184,7 @@ devenv has seven skills. Each is called as `/devenv:<name>`.
 | `/devenv:lean` · `session` · `status` | The user or the model | With no argument (or `on`), turns lean mode on for this project. `session` turns it on for this session only. `status` reports its state and turns nothing on |
 | `/devenv:lean-off` | The user only, by typing it | Turns lean mode off for this project, including a this-session-only entry inside it |
 | `/devenv:cycle <task>` | The user only | Runs the default cycle: one planner run, one critic lane, a revision without re-review, execution, one adversarial verify pass that fixes H findings only |
+| `/devenv:cross-verify` · `--doc <path>` · `--range <base>..<tip>` | The user only | Has a Claude reviewer and a codex reviewer judge a design document or a code range on their own, answer each other, and agree on one text. It calls codex, so the target leaves the machine |
 | `/devenv:doctor` | The user only | Checks the install, switches developer mode (`dev on`, `dev off`, `dev status`, `dev report`), or creates the project rules file (`init-project`) |
 | `/devenv:setup` · `decline` | The user only | Shows what the baseline would change, asks about each conflict and each overlapping line, and applies it after your consent. `decline` records a no for this version |
 
