@@ -30,7 +30,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 전체 설계는 청사진 [docs/blueprint.ko.md](docs/blueprint.ko.md)에 한데 모았다. 문제·원칙·다이어그램 6개·절차·가드별 한계를 담았다.
 
 ## devenv란
-devenv는 스킬 7개와 훅 등록 9개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
+devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이다. 하는 일은 다음 4가지다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다.
@@ -45,7 +45,7 @@ devenv는 스킬 7개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 flowchart TD
     subgraph REPO["이 저장소 (플러그인·마켓플레이스)"]
         M[".claude-plugin/<br/>plugin.json · marketplace.json"]
-        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · doctor · setup"]
+        SK["skills/<br/>handoff · resume-handoff · lean · lean-off · cycle · cross-verify · doctor · setup"]
         HK["hooks/hooks.json"]
         SC["scripts/ · bin/devenv-py"]
     end
@@ -103,6 +103,7 @@ flowchart TD
 | `skills/resume-handoff/SKILL.md` | `/devenv:resume-handoff` 스킬이다. 핸드오프 파일을 고르고 읽고 브리핑하는 단계를 정한다 |
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | lean 모드를 켜고, 상태를 읽고, 끈다. 끄기 스킬은 사용자가 입력한다 |
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
+| `skills/cross-verify/SKILL.md` | `/devenv:cross-verify` 스킬이다. 두 검토자가 판정하고 합의하는 단계와 단계마다 쓰는 파일을 정한다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
 | `hooks/hooks.json` | 훅 스크립트 8개의 등록 9개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을 함께 맡는다 |
@@ -185,7 +186,7 @@ echo '{"python": "/path/to/python3"}' | claude plugin configure devenv@devenv --
 - `~/.claude/` 아래에 놓인 기본 묶음 파일
 
 ## 스킬
-devenv의 스킬은 7개다. 각각 `/devenv:<이름>`으로 부른다.
+devenv의 스킬은 8개다. 각각 `/devenv:<이름>`으로 부른다.
 
 | 스킬 | 실행하는 쪽 | 하는 일 |
 |---|---|---|
@@ -194,6 +195,7 @@ devenv의 스킬은 7개다. 각각 `/devenv:<이름>`으로 부른다.
 | `/devenv:lean` · `session` · `status` | 사용자 또는 모델 | 인자가 없거나 `on`이면 이 프로젝트에 lean 모드를 켠다. `session`은 이 세션에만 켠다. `status`는 상태만 알리고 켜지 않는다 |
 | `/devenv:lean-off` | 사용자만, 직접 입력 | 이 프로젝트의 lean 모드를 끈다. 그 안의 「이 세션만」 항목도 지운다 |
 | `/devenv:cycle <작업>` | 사용자만 | 기본 사이클을 돌린다. 계획 1회, critic 1레인, 재검토 없는 개정, 실행, H만 고치는 적대 검증 1회다 |
+| `/devenv:cross-verify` · `--doc <경로>` · `--range <base>..<tip>` | 사용자만 | Claude 검토자와 codex 검토자가 설계 문서나 코드 범위를 각자 판정하고, 서로 답하고, 합의본 하나를 만든다. codex를 부르므로 대상이 이 컴퓨터 밖으로 나간다 |
 | `/devenv:doctor` | 사용자만 | 설치를 점검하고, 개발자 모드를 바꾸고(`dev on`·`dev off`·`dev status`·`dev report`), 프로젝트 규칙 파일을 만든다(`init-project`) |
 | `/devenv:setup` · `decline` | 사용자만 | 기본 묶음이 바꿀 것을 보여 주고, 충돌과 겹치는 줄을 하나씩 묻고, 동의를 받은 뒤 반영한다. `decline`은 이 버전을 거절했다고 기록한다 |
 

@@ -15,6 +15,7 @@ SKILLS = ROOT / "skills"
 LEAN = SKILLS / "lean" / "SKILL.md"
 LEAN_OFF = SKILLS / "lean-off" / "SKILL.md"
 CYCLE = SKILLS / "cycle" / "SKILL.md"
+CROSS_VERIFY = SKILLS / "cross-verify" / "SKILL.md"
 STATE_CALL = test_docs.SCRIPT_PREFIX + "devenv_state.py"
 # Any call that turns lean off, however it is spaced.
 OFF_CALL = re.compile(r"devenv_state\.py\s+lean\s+off(\s|$)")
@@ -62,7 +63,7 @@ class SkillFolderTests(unittest.TestCase):
                 self.assertLessEqual(len(fields["description"]), 300)
 
     def test_new_skills_carry_no_personal_traces(self):
-        for path in (LEAN, LEAN_OFF, CYCLE):
+        for path in (LEAN, LEAN_OFF, CYCLE, CROSS_VERIFY):
             for n, line in enumerate(test_docs.read(path).splitlines(), 1):
                 for rx in TRACES:
                     with self.subTest(file=path.parent.name, line=n, pattern=rx.pattern):
