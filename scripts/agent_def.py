@@ -40,12 +40,16 @@ Exit codes (one stderr line for 2, 3 and 5):
      plugin has several entries and none can be chosen
 When several apply, 3 comes before 5 and 5 before 1. Exit 4 is left out: the fixed entry script
 ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
+
+meta_type(payload) is not a command: hook_read and hook_return call it to read the customAgentType of a subagent's
+meta file, the type a teammate (whose agent_type is its lane name) was started as.
 """
 from __future__ import annotations
 
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -81,6 +85,32 @@ def load_sibling(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+META_MAX = 1024 * 1024  # a meta file over this many bytes is not read
+META_ID = re.compile(r"[A-Za-z0-9_.-]{1,200}")
+
+
+def meta_type(payload):
+    """The `customAgentType` text of this agent's meta file, or None: the file is the input's agent_transcript_path
+    with .jsonl replaced by .meta.json, else subagents/agent-<agent_id>.meta.json in the folder of transcript_path
+    without .jsonl (lane_ledger's session folder). A file that is not regular, is over META_MAX bytes, cannot be read
+    or is not JSON gives None without being opened or waited on."""
+    own, main, agent = payload.get("agent_transcript_path"), payload.get("transcript_path"), payload.get("agent_id")
+    if isinstance(own, str) and own.endswith(".jsonl"):
+        meta = Path(own[:-len(".jsonl")] + ".meta.json")
+    elif isinstance(main, str) and main.endswith(".jsonl") and isinstance(agent, str) and META_ID.fullmatch(agent):
+        meta = Path(main[:-len(".jsonl")]) / "subagents" / f"agent-{agent}.meta.json"
+    else:
+        return None
+    try:
+        if os.stat(meta).st_size > META_MAX:
+            return None
+        found = json.loads(load_sibling("devenv_state").regular_text(meta))  # a FIFO raises OSError instead of blocking
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    kind = found.get("customAgentType") if isinstance(found, dict) else None
+    return kind if isinstance(kind, str) and kind.strip() else None
 
 
 def fold(name: str) -> str:

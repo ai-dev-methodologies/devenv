@@ -202,30 +202,13 @@ def resolved(payload):
     return other if isinstance(other, dict) and other.get("found") else found
 
 
-META_MAX = 1024 * 1024  # a meta file over this many bytes is not read
-META_ID = re.compile(r"[A-Za-z0-9_.-]{1,200}")
-
-
 def meta_type(payload):
-    """The `customAgentType` text of this agent's meta file, or None: the file is the input's agent_transcript_path
-    with .jsonl replaced by .meta.json, else subagents/agent-<agent_id>.meta.json in the folder of transcript_path
-    without .jsonl (lane_ledger's session folder). A file that is not regular, is over META_MAX bytes, cannot be read
-    or is not JSON gives None without being opened or waited on."""
-    own, main, agent = payload.get("agent_transcript_path"), payload.get("transcript_path"), payload.get("agent_id")
-    if isinstance(own, str) and own.endswith(".jsonl"):
-        meta = Path(own[:-len(".jsonl")] + ".meta.json")
-    elif isinstance(main, str) and main.endswith(".jsonl") and isinstance(agent, str) and META_ID.fullmatch(agent):
-        meta = Path(main[:-len(".jsonl")]) / "subagents" / f"agent-{agent}.meta.json"
-    else:
-        return None
+    """The `customAgentType` text of this agent's meta file, or None (agent_def.meta_type, shared with hook_read). An
+    agent_def that cannot be loaded gives None, as definition() does."""
     try:
-        if os.stat(meta).st_size > META_MAX:
-            return None
-        found = json.loads(devenv_state.regular_text(meta))  # a FIFO raises OSError instead of blocking
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return load_sibling("agent_def").meta_type(payload)
+    except Exception:  # an unloadable agent_def: no answer, as definition() gives
         return None
-    kind = found.get("customAgentType") if isinstance(found, dict) else None
-    return kind if isinstance(kind, str) and kind.strip() else None
 
 
 def definition(kind, payload):
