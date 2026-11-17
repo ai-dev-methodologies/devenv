@@ -394,6 +394,7 @@ The baseline rule `rules/parallel-first-main-role.md` sets how the main session 
 - A changed order gets a one-line reason in the remaining-work table. Possible data loss, a leaked secret or a production outage comes before any order.
 - The remaining-work table has one row per dispatch. It is the output of `devenv_engine.py lanes table`, not a hand copy (see "Lane Ledger").
 - A waiting row names its blocker with evidence: the running lane it waits for, the files it shares with that lane, the user question it waits on, the concurrency cap, or an outside reason stated in a sentence. The main session being busy is not a blocker; a row without evidence is dispatched. The Stop hook enforces the ledger's part of this (see "Lane Check at the End of a Turn").
+- Where `## project-off` turns the lane check off for a repository, that repository's own ledger holds the remaining-work table instead of the lane ledger.
 
 A `## priority` section in `devenv.local.md` adds classes, highest first. The project layer's section wins whole over the user layer's. Within a class, the default order applies.
 

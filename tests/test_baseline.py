@@ -1640,6 +1640,17 @@ class ShippedBundleTests(unittest.TestCase):
         text = " ".join(src.read_text(encoding="utf-8").split())
         self.assertIn("`lanes pending`", text)
 
+    def test_the_work_order_rule_names_the_ledger_where_the_lane_check_is_off(self):
+        src = dict((t, s) for s, t in self.bundle.files)["rules/parallel-first-main-role.md"]
+        text = " ".join(src.read_text(encoding="utf-8").split())
+        self.assertIn("Where `## project-off` turns the lane check off for a repository, that repository's own "
+                      "ledger holds the remaining-work table instead of the lane ledger.", text)
+        self.assertEqual(1, text.count("instead of the lane ledger"))
+        lines = src.read_text(encoding="utf-8").split("\n")
+        at = [i for i, ln in enumerate(lines) if "instead of the lane ledger" in ln]
+        self.assertTrue(at and at[0] > 0 and lines[at[0] - 1].startswith("  - The Stop hook enforces part of these rules"),
+                        "the new sentence follows the Stop hook line")
+
     def test_routing_and_scope_rules_say_the_order_carries_the_facts(self):
         line = ("Tier agents load no CLAUDE.md and no rules files: the order states every project fact the task "
                 "needs (paths, decisions, formats, prohibitions).")
