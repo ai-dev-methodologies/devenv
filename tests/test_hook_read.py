@@ -956,6 +956,7 @@ class DataIsNotJudgedTests(HookReadCase):
                     f"python3 -c \"open('{led}', 'a').write('x')\"", f"python3 -c \"open('{rounds}', 'a').write('x')\""):
             with self.subTest(cmd):
                 self.assertAllowed(self.bash(cmd))
+        (self.proj / ".improve" / "state" / "dispatch-seal").mkdir(parents=True, exist_ok=True)  # a project with seals
         runpy = "python3 - <<'EOF'\nimport runpy; runpy.run_path('/x/scripts/lane_ledger.py')\nEOF"
         self.assertDenied(self.sub(self.bash(runpy)))
 
@@ -1831,6 +1832,222 @@ class DispatchSealGuardTests(HookReadCase):
                 self.assertAllowed(self.sub(self.bash(cmd)))
         self.assertAllowed(self.write(self.proj / "docs" / "dispatch-seal" / "notes.md"))  # not under state/
         self.assertIn("by hand outside the session", self.assertDenied(self.bash(f"rm {self.seal}")))
+
+    def test_a_glob_the_shell_reads_as_negated_or_a_class_still_names_the_seals(self):  # wrgap-u0 judge H1
+        """fnmatch reads `[^x]` and `[[:alpha:]]` as plain sets, so such a glob after the state folder fits no guarded
+        name there, yet the shell expands it to the seal folder: in a repository that holds seals it is refused."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, stem = self.seals.parent, self.seals.name[:-1]
+        for glob in (f"{stem}[^x]", f"{stem}[[:alpha:]]"):
+            for cmd in (f"rm -rf {state}/{glob}", f"mv {state}/{glob} /tmp/away", f"chmod 000 {state}/{glob}",
+                        f"echo x > {state}/{glob}"):  # only the write guard judges a redirection
+                with self.subTest(cmd=cmd):
+                    self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+            data = self.bash(f"rm -rf {glob}")  # a bare name read from the state folder: only the removal guard
+            data["cwd"] = str(state)
+            with self.subTest(glob=glob, cwd="state folder"):
+                self.assertIn("dispatch", self.assertDenied(data))
+
+    def test_a_glob_the_shell_reads_a_class_after_another_member_still_names_the_seals(self):  # wrgap-u0 judge H1
+        """A class written after another member of a set (`[a[:alpha:]]`) holds neither `[^` nor `[[`, and fnmatch reads
+        the set as plain characters too: it is refused all the same."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, glob = self.seals.parent, f"{self.seals.name[:-1]}[a[:alpha:]]"
+        for cmd in (f"rm -rf {state}/{glob}", f"mv {state}/{glob} /tmp/away", f"echo x > {state}/{glob}"):
+            with self.subTest(cmd=cmd):  # the redirection is judged by the write guard alone
+                self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+        data = self.bash(f"rm -rf {glob}")  # a bare name read from the state folder: only the removal guard
+        data["cwd"] = str(state)
+        with self.subTest(cwd="state folder"):
+            self.assertIn("dispatch", self.assertDenied(data))
+
+    def test_a_glob_the_shell_reads_as_fnmatch_does_or_outside_the_seals_passes(self):  # wrgap-u0 judge H1
+        """The same globs pass where no seal folder is held; a set of digits is read alike by fnmatch and the shell, and
+        a glob fitting no guarded name or standing elsewhere is not a seal write (wrgap-u0 fix pass 2)."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, stem = self.seals.parent, self.seals.name[:-1]
+        self.assertIn("dispatch", self.assertDenied(self.bash(f"rm {state}/{stem}[!0-9]")))  # fits the seal folder
+        for cmd in (f"rm {state}/{stem}[0-9]", f"rm {state}/other-*.log", f"rm -f {self.proj}/build/[^x]*.o"):
+            with self.subTest(allowed=cmd):
+                self.assertAllowed(self.bash(cmd))
+        other = self.tmp / "other"  # a repository with no seal folder
+        unsealed = other / self.seals.parent.parent.name / "state"
+        (unsealed / "kept").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        for cwd, cmd in ((other, f"rm -rf {unsealed}/{stem}[^x]"), (unsealed, f"rm -rf {stem}[[:alpha:]]")):
+            data = self.bash(cmd)
+            data["cwd"] = str(cwd)
+            with self.subTest(cwd=str(cwd), cmd=cmd):
+                self.assertAllowed(data)
+
+    def test_a_glob_fnmatch_may_misread_still_names_the_seals(self):  # wrgap-u0 judge r2 H1, M1
+        """A glob fnmatch does not read as bash or zsh do (a zsh qualifier, a bash collating symbol or equivalence
+        class, an extglob, a zsh extended glob, a set the lower case of the judged text changes, a word built at run
+        time) is refused after the state folder in a repository that holds seals, as every glob there was before."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, name = self.seals.parent, self.seals.name
+        stem, last, prev = name[:-1], name[-1], name[-2]
+        flipped = f"{name[:-2]}[{chr(ord(prev) - 31)}-{chr(ord(prev) + 2)}]{last}"  # `[B-c]` holds `a` in C order
+        globs = (f"{stem}?(N)", "*(N)", f"{stem}[{last}](N)", f"{stem}[x[.{last}.]]", f"{stem}[x[={last}=]]",
+                 f"{stem}[[.{last}.]]", f"{stem}[[={last}=]]", f"{stem}?({last})", f"{stem}*({last})",
+                 f"{stem}[{last}]#", f"{stem}?~x", f"(#i){stem}?", f"{stem}[!{last.upper()}]", flipped)
+        for glob in globs + ("*(/)", f"{name[:-2]}*$x"):
+            cmds = [f"rm -rf {state}/{glob}", f"chmod 000 {state}/{glob}", f"mv {state}/{glob} /tmp/away",
+                    f"cp /tmp/f {state}/{glob}", f"touch {state}/{glob}"]  # touch reaches seal_token alone
+            if not glob.startswith("("):  # a redirection target ends at `(`, as it did before
+                cmds.append(f"echo x > {state}/{glob}")
+            for cmd in cmds:
+                with self.subTest(cmd=cmd):
+                    self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+        for glob in globs:  # a bare name read from the state folder: only the removal guard (wipe_name)
+            data = self.bash(f"rm -rf {glob}")
+            data["cwd"] = str(state)
+            with self.subTest(glob=glob, cwd="state folder"):
+                self.assertIn("dispatch", self.assertDenied(data))
+
+    def test_a_glob_fnmatch_reads_as_the_shell_and_fits_another_guarded_name_is_refused(self):  # wrgap-u0 r2 H2
+        """A glob after the state folder fitting another guarded name there (the exemption file, the round and running
+        ledgers, the kept copies) is refused in a write the removal guard does not read (a redirection, `sed -i`,
+        `perl -pi`, `touch`), as every glob there was before; a removal keeps its own reason; no seals, no refusal."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state = self.seals.parent
+        names = [n for n, _ in load("hook_read").WIPE_NAMES if n != self.seals.name]
+        globs = [n[:9] + "*" for n in names] + [n[:8] + "?" + n[9:] for n in names]
+        writes = ("echo x > {}", "echo x >> {}", "sed -i -e s/a/b/ {}", "perl -pi -e s/a/b/ {}", "touch {}")
+        for glob in globs:
+            for cmd in (w.format(f"{state}/{glob}") for w in writes):
+                with self.subTest(cmd=cmd):
+                    self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+            with self.subTest(removal=glob):  # state_wipe gives its own guard first
+                self.assertNotIn("dispatch", self.assertDenied(self.bash(f"rm {state}/{glob}")))
+        other = self.tmp / "other"  # a repository with no seal folder
+        unsealed = other / state.parent.name / "state"
+        unsealed.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        for glob in globs[:len(names)]:
+            for cmd in (w.format(f"{unsealed}/{glob}") for w in writes):
+                data = self.bash(cmd)
+                data["cwd"] = str(other)
+                with self.subTest(unsealed=cmd):
+                    self.assertAllowed(data)
+
+    def test_a_glob_fnmatch_reads_as_the_shell_and_fits_no_guarded_name_passes(self):  # wrgap-u0 r2 H1, H2
+        """Everyday globs pass in a repository that holds seals: ones outside a state folder, and ones after it that
+        fnmatch reads as the shell does (name characters, `*`, `?`, a set of name characters or digits) and that fit
+        no guarded name; a plain name holding other characters is no glob."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, stem = self.seals.parent, self.seals.name[:-1]
+        other = self.proj / ".tool" / "state"  # another tool's state folder
+        for cmd in (f"rm -f {self.proj}/src/*.py", f"rm -rf {self.proj}/build/**/*.ts", "rm file?.txt",
+                    f"rm {state}/*.json", f"rm {state}/notes-[0-9]*.md", f"echo x > {state}/run-?.log",
+                    f"touch {state}/*.md", f"rm {state}/{stem}[0-9]", f"rm {state}/other-[ab].log",
+                    f"rm {state}/other-[!0-9].log", f"echo x > {state}/other-[!0-9].log", f"rm {state}/notes+1.md",
+                    f"sed -i -e s/a/b/ {other}/*.json", f"rm {other}/session-*.json", "rm .tool/state/*.json"):
+            with self.subTest(allowed=cmd):
+                self.assertAllowed(self.bash(cmd))
+        for cmd in ("rm *.json", "rm notes+1.md", "rm -f notes-?.md", f"rm {stem}[0-9]"):
+            data = self.bash(cmd)
+            data["cwd"] = str(state)
+            with self.subTest(allowed=cmd, cwd="state folder"):
+                self.assertAllowed(data)
+
+    def test_a_word_the_shell_builds_still_names_the_seals(self):  # wrgap-u0 judge r3 H1, M1
+        """The seal folder's name, the state folder's name or a write command spelled with pieces the shell drops or
+        fills in (`$''`, `$""`, a `$'..'` piece, empty quotes, a backslash, a brace list, a variable command word) is
+        refused as the plain spelling is, a name of the seal folder also where no seal folder is held: the plain
+        reading and the marked reading are both judged (wrgap-u0 fix pass 3)."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, name = self.seals.parent, self.seals.name
+        head, tail, last = name[:-2], name[-2:], name[-1]
+        spelled = (f"{head}$''{tail}", f"{name}$''", f'{head}$""{tail}', f'{name}$""', f"{head}$'{tail}'",
+                   f'{name[:-1]}$"{last}"', f"{head}''{tail}", f"{head}\\{tail}", f"{head}{{a,x}}{last}")
+        ops = ("rm -rf {}", "mv {} /tmp/away", "chmod 000 {}", "cp /tmp/f {}/x.json", "tee {}/x.json < /tmp/f",
+               "sed -i -e s/a/b/ {}/x.json", "touch {}/x.closed", "echo x > {}/x.json")
+        cmds = [op.format(f"{state}/{n}") for n in spelled for op in ops
+                if not (op.startswith("cp") and "{" in n)]  # two copy targets: the seal word is a source
+        cmds += [w.format(f"{state}/{name}") for w in (
+            "r$''m -rf {}", "$RM -rf {}", 'r$""m -rf {}', "m$''v {} /tmp/away", "$MV {} /tmp/away",
+            "ch$''mod 000 {}", "c$''p /tmp/f {}/x.json", "t$''ouch {}/x.closed", "$TOUCH {}/x.closed",
+            "t$''ee {}/x.json < /tmp/f", "$'rm' -rf {}", "$'touch' {}/x.closed")]
+        folder = f"{state.parent}/{state.name[:2]}$''{state.name[2:]}"  # the state folder spelled with `$''`
+        cmds += [f"touch {folder}/{name[:-1]}?/x", f"echo x > {folder}/{name[:-1]}?/x",
+                 f"touch {state}/{head}?`echo {last}`/x", f"echo x > {state}/{head}?`echo {last}`"]  # a backtick
+        rng = f"{head}{{{name[-2]}..{name[-2]}}}?"  # a word built at run time elsewhere: every glob after state counts
+        cmds += [f"r$''m -rf {state}/{head}*$x", f"$RM -rf {state}/{rng}", f"t$''ouch {state}/{rng}/x",
+                 f"touch {folder}/{head}*$x", f"echo x > {folder}/{rng}", 'rm "$HOME"/.tool/state/*.json']
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+        for cmd in (f"rm -rf {head}$''{tail}", f"$RM -rf {name}", f"touch {head}$''{tail}/x.closed"):
+            data = self.bash(cmd)
+            data["cwd"] = str(state)
+            with self.subTest(cmd=cmd, cwd="state folder"):
+                self.assertIn("dispatch", self.assertDenied(data))
+        other = self.tmp / "other"  # a repository with no seal folder
+        unsealed = other / state.parent.name / "state"
+        unsealed.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        for n in (f"{head}$''{tail}", f"{head}{{a,x}}{last}"):
+            for cmd in (f"touch {unsealed}/{n}/x.closed", f"echo x > {unsealed}/{n}/x.json", f"rm -rf {unsealed}/{n}"):
+                data = self.bash(cmd)
+                data["cwd"] = str(other)
+                with self.subTest(unsealed=cmd):
+                    self.assertIn("dispatch", self.assertDenied(data))
+        ledger = load("hook_read").WIPE_NAMES[0][0]  # a variable in quoted data: the whole command is unsure
+        data = self.bash(f'echo "a $x" > {unsealed}/{ledger[:9]}*')
+        data["cwd"] = str(other)
+        with self.subTest(unsealed="unsure"):
+            self.assertIn("dispatch", self.assertDenied(data))
+
+    def test_a_word_the_shell_builds_with_a_brace_range_still_names_the_seals(self):  # wrgap-u0 judge r3 H2, M2
+        """A brace range or a zsh brace class before a glob after the state folder (`{a..a}?`) fits a guarded name
+        once the shell expands it: refused in a repository that holds seals, in a write the removal guard reads or
+        not; so is a glob fitting another guarded name after a state folder spelled with `$''` or copied into the
+        state folder, and a removal naming a seal glob built at run time keeps the seal reason (wrgap-u0 fix pass 3)."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, name = self.seals.parent, self.seals.name
+        names = [n for n, _ in load("hook_read").WIPE_NAMES if n != name]
+        head, prev = name[:-2], name[-2]
+        globs = [f"{head}{{{prev}..{prev}}}?", f"{head}{{{prev}x}}?"]
+        globs += [n[:7] + "{" + n[7] + ".." + n[7] + "}" + n[8] + "*" for n in names]
+        writes = ("echo x > {}", "echo x >> {}", "sed -i -e s/a/b/ {}", "perl -pi -e s/a/b/ {}", "touch {}",
+                  "mkdir {}")
+        cmds = [w.format(f"{state}/{g}") for g in globs for w in writes]
+        cmds += [w.format(f"{state}/{globs[0]}") for w in ("rm -rf {}", "mv {} /tmp/away", "chmod 000 {}",
+                                                             "cp /tmp/f {}")]
+        lists = " ".join("{a,b}" for _ in range(65))  # more lists than the reader expands
+        folder = f"{state.parent}/{state.name[:2]}$''{state.name[2:]}"  # the state folder spelled with `$''`
+        cmds += [f"echo {lists}; touch {state}/{head}{{{prev},x}}?", f"touch ~+/{state.relative_to(self.proj)}/"
+                 f"{globs[0]}/x", f"echo x > {folder}/{names[0][:9]}*", f"cp /tmp/kept/state/{names[0][:9]}* {state}/"]
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+        both = f"rm -rf {state}/{names[0][:9]}* {state}/{head}*$x"  # the seal glob decides the reason
+        self.assertIn("dispatch", self.assertDenied(self.bash(both)))
+
+    def test_a_word_the_shell_builds_fitting_no_guarded_name_passes(self):  # wrgap-u0 judge r3 H1, H2
+        """Everyday words with braces, empty quotes or a variable pass in a repository that holds seals when they fit
+        no guarded name, and a brace range glob after the state folder passes where no seal folder is held."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, name = self.seals.parent, self.seals.name
+        for cmd in (f"echo x > {state}/notes-{{a,b}}.md", f"touch {state}/{{a,b}}.md",
+                    f"rm -rf {state}/run-{{1..3}}.log", f"sed -i -e s/a/b/ {state}/notes-{{1..2}}.md",
+                    f"mkdir -p {state}/kept-{{a,b}}",
+                    f"touch {state}/notes$''.md", f"touch {state}/x-${{n}}.md", f"$EDITOR {state}/notes.md",
+                    "r$''m -f /tmp/x.log", "echo x > /tmp/{a,b}*.log"):
+            with self.subTest(allowed=cmd):
+                self.assertAllowed(self.bash(cmd))
+        other = self.tmp / "other"  # a repository with no seal folder
+        unsealed = other / state.parent.name / "state"
+        unsealed.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        ledger = load("hook_read").WIPE_NAMES[0][0]
+        for cmd in (f"touch {unsealed}/{name[:-2]}{{{name[-2]}..{name[-2]}}}?",
+                    f"echo x > {unsealed}/{ledger[:7]}{{{ledger[7]}..{ledger[7]}}}{ledger[8]}*"):
+            data = self.bash(cmd)
+            data["cwd"] = str(other)
+            with self.subTest(unsealed=cmd):
+                self.assertAllowed(data)
 
     def test_denials_are_recorded_as_guard_14_and_15(self):
         self.dev_on()
