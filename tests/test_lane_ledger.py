@@ -2523,5 +2523,896 @@ class LaneReturnTests(CliCase):
             self.assertIn("return incomplete", proc.stderr)
 
 
+class CloseLineTests(Case):  # lanetext U0: a report line that starts with `lane-close: ` is recorded at the stop
+    A, B, C, D, E = ("a1111111111111111", "a2222222222222222", "a3333333333333333", "a4444444444444444",
+                     "a5555555555555555")
+    ADD = 'lane-close: add docs-pass --blocker declared --evidence "waits for the review verdict file"'
+    BACKTICK = "lane check: a close line holding a backtick was not read"
+    NO_TURN = "lane check: close lines not read: this turn's start is not in the transcript"
+
+    def fresh(self):
+        """A new temporary home, repository and session for the next sub-case."""
+        self.setUp()
+
+    def stop(self, last="", background_tasks=(), **data):
+        payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                   "last_assistant_message": last, "background_tasks": list(background_tasks)}
+        payload.update(data)
+        return self.ll.stop_verdict(payload, root=self.root, home=self.home, settings=self.settings, now=self.now)
+
+    def turn(self, ago=60):
+        """This turn's start record, `ago` seconds before now (after the lanes' returns unless a case says else)."""
+        self.main_records(self.user_input(self.now - ago))
+
+    def returned(self, aid, name="bg", age=120, records=()):
+        """A background lane, not a teammate, that started five minutes ago and returned `age` seconds ago."""
+        self.lane(aid, name=name, finished=True, started=self.now - 300, age=age, records=records)
+
+    def mate(self, aid, name="mate", records=None):
+        """A teammate that started five minutes ago; by default it returned two minutes ago."""
+        self.lane(aid, name=name, teammate=True, started=self.now - 300,
+                  records=[self.end_turn(self.now - 120)] if records is None else records)
+
+    def all_events(self):
+        return [ev for ev, _ in self.ll.read_events(self.ledger())]
+
+    def written(self):
+        return [ev for ev in self.all_events() if ev.get("via") == "stop-text"]
+
+    def lane_of(self, aid, **kw):
+        return next(l for l in self.ctx(**kw).lanes if l["agent_id"] == aid)
+
+    @staticmethod
+    def close_blocks(out):
+        return [b for b in out["block"] if b.startswith("close line")]
+
+    @staticmethod
+    def returns(out):
+        return [b for b in out["block"] if b.startswith("returned lane")]
+
+    def applicable(self, text):
+        """How many lines of `text`, and of its backtick spans each set on a line of its own, close_lines reads and
+        parse_close splits without a usage error."""
+        n = 0
+        for piece in text.splitlines() + text.split("`")[1::2]:  # each line, and each span between two backticks
+            for line in self.ll.close_lines(piece):
+                try:
+                    self.ll.parse_close(line)
+                except self.ll.Usage:
+                    continue
+                n += 1
+        return n
+
+    def test_close_line_done_closes_a_returned_lane(self):
+        line = f"lane-close: done {self.A}"
+        for label in ("1a", "1b", "1c"):
+            with self.subTest(label):
+                self.fresh()
+                self.returned(self.A)
+                self.turn()
+                text = f"Report.\n\n{line}\n"
+                if label != "1a":
+                    self.main_records(self.assistant(self.now - 30, text=text))
+                before = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
+                out = self.stop(last="" if label == "1b" else text)
+                events = self.written()
+                self.assertEqual(1, len(events), events)
+                self.assertIsNotNone(out["turn"])
+                self.assertEqual({"op": "done", "name": "bg", "agent_id": self.A,
+                                  "returned_at": self.lane_of(self.A)["returned_at"], "via": "stop-text",
+                                  "turn": out["turn"], "line": line, "session": SID, "ts": self.now}, events[0])
+                self.assertEqual([], out["block"])
+                self.assertIn(f"lane check: recorded from the report: done bg ({self.A})", out["notices"])
+                after = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
+                self.assertEqual(after, out["hash"])
+                self.assertNotEqual(before, out["hash"])
+
+    def test_close_line_pending_keeps_a_lane_that_will_be_woken(self):
+        line = f'lane-close: pending {self.A} --note "waits for its shell"'
+        with self.subTest("2"):
+            self.mate(self.A)
+            self.turn()
+            out = self.stop(last=line)
+            events = self.written()
+            self.assertEqual([("pending", self.A, "waits for its shell", "stop-text", line)],
+                             [(e["op"], e["agent_id"], e["note"], e["via"], e["line"]) for e in events])
+            self.assertEqual([], out["block"])
+            self.assertEqual("pending", self.lane_of(self.A)["state"])
+        with self.subTest("2b"):
+            self.fresh()
+            gone = (self.settings["stale-minutes"] + 1) * 60
+            self.lane(self.A, name="mate", teammate=True, started=self.now - gone - 600, age=gone,
+                      records=[self.end_turn(self.now - gone - 60)])
+            self.event("pending", "mate", agent_id=self.A, note="waits", ago=gone, returned_at=self.now - gone - 60)
+            self.assertEqual("stale", self.lane_of(self.A)["state"])
+            self.turn()
+            out = self.stop(last=line)
+            self.assertEqual(["pending"], [e["op"] for e in self.written()])
+            self.assertEqual([], self.close_blocks(out))
+            self.assertEqual("pending", self.lane_of(self.A)["state"])
+
+    def test_close_line_add_and_defer_write_waiting_rows(self):
+        running = [{"id": self.A, "status": "running"}]
+        with self.subTest("3"):
+            self.lane(self.A, name="worker", started=self.now - 300)
+            self.turn()
+            out = self.stop(last='lane-close: add bench-rerun --blocker declared --evidence '
+                                 '"waits for the long test run to finish"', background_tasks=running)
+            events = self.written()
+            self.assertEqual([("add", "bench-rerun",
+                               [{"kind": "declared", "evidence": "waits for the long test run to finish"}])],
+                             [(e["op"], e["name"], e["blockers"]) for e in events])
+            self.assertEqual([], out["block"])
+            ctx = self.ctx(at_stop=True, background_tasks=running)
+            self.assertEqual("ok", self.ll.judge_row(ctx, ctx.waiting["bench-rerun"])[0])
+            self.assertIn("lane check: recorded from the report: added bench-rerun (declared)", out["notices"])
+        line = f'lane-close: defer bench-rerun --blocker user --evidence "{QUESTION}"'
+        for label, last in (("3b", f"Report.\n\n{QUESTION}\n\n{line}\n"), ("3c", f"Report.\n\n{line}\n")):
+            with self.subTest(label):
+                self.fresh()
+                self.lane(self.A, name="worker", started=self.now - 300)
+                self.add("bench-rerun", {"kind": "user", "evidence": QUESTION}, ago=30)
+                self.turn()
+                out = self.stop(last=last, background_tasks=running)
+                if label == "3b":
+                    self.assertEqual(["defer"], [e["op"] for e in self.written()])
+                    self.assertEqual([], out["block"])
+                    continue
+                self.assertEqual(1, len(self.all_events()), "the ledger is as it was")
+                self.assertTrue(out["block"][0].startswith(
+                    "close line not applied (defer bench-rerun --blocker user --evide…): no blocker holds: user: the "
+                    "question is not in this turn's report"), out["block"])
+                self.assertTrue(any(b.startswith("waiting row bench-rerun") for b in out["block"]), out["block"])
+                self.assertIn("close line", out["unresolved"])
+        with self.subTest("3d"):  # relative paths resolve from the stop input's cwd, as the command run there
+            self.fresh()
+            self.turn()
+            log = self.repo / "logs" / "run.log"
+            log.parent.mkdir()
+            log.write_text("running\n", encoding="utf-8")
+            outside = self.tmp / "elsewhere.txt"
+            before = os.getcwd()
+            self.assertNotEqual(str(self.repo), before, "the test process runs in another folder")
+            out = self.stop(last=f"lane-close: add runner --blocker busy --evidence logs/run.log --files src/a.txt "
+                                 f"{outside}")
+            self.assertEqual(before, os.getcwd())
+            self.assertEqual([(str(log), [str(self.repo / "src" / "a.txt"), str(outside)])],
+                             [(e["blockers"][0]["evidence"], e["files"]) for e in self.written()])
+            self.assertEqual([], out["block"])
+            self.assertIn("lane check: recorded from the report: added runner (busy)", out["notices"])
+            sub = self.repo / "sub"  # the session moved into a folder of the repository: the same ledger
+            (sub / "logs").mkdir(parents=True)
+            (sub / "logs" / "run.log").write_text("running\n", encoding="utf-8")
+            self.assertEqual(self.ll.project_key(self.repo), self.ll.project_key(sub))
+            out = self.stop(last="lane-close: add r --blocker busy --evidence logs/run.log", cwd=str(sub))
+            self.assertEqual([str(sub / "logs" / "run.log")],
+                             [e["blockers"][0]["evidence"] for e in self.written() if e["name"] == "r"])
+            self.assertEqual([], out["block"])
+            self.assertEqual(before, os.getcwd())
+
+    def test_close_line_in_code_quote_backticks_or_indent_is_not_read(self):
+        a = self.A
+        for label, last in (("4a", f"Report.\n\n```\nlane-close: done {a}\n```\n"),
+                            ("4b", f"Report.\n\n> lane-close: done {a}\n"),
+                            ("4c", f"Report.\n\nlane-close: done `{a}`\n"),
+                            ("4d", f"Report.\n\n    lane-close: done {a}\n"),
+                            ("4e", f"Report.\n\n- lane-close: done {a}\n"),
+                            ("4f", f"Report.\n\n`lane-close: done {a}`\n")):
+            with self.subTest(label):
+                self.fresh()
+                self.returned(a)
+                self.turn()
+                out = self.stop(last=last)
+                self.assertEqual([], self.all_events())
+                self.assertEqual(1, len(self.returns(out)), out["block"])
+                self.assertEqual([], self.close_blocks(out))
+                self.assertEqual(1 if label == "4c" else 0, out["notices"].count(self.BACKTICK), out["notices"])
+        with self.subTest("4g"):  # a quoted fence line inside a code block does not close the block
+            self.fresh()
+            self.returned(a)
+            self.turn()
+            out = self.stop(last=f"```\n> ```\nlane-close: done {a}\n```\n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+            self.assertEqual([], self.close_blocks(out))
+            self.assertEqual(0, out["notices"].count(self.BACKTICK), out["notices"])
+
+    def test_close_line_names_the_full_agent_id_only(self):
+        aid = "aidle-ab12cd34ef56ab78"
+        for word in ("idle", "aidle", "ab12cd34ef56ab78", aid):
+            with self.subTest(word):
+                self.fresh()
+                self.lane(aid, name="idle", finished=True, started=self.now - 300, age=120)
+                self.turn()
+                out = self.stop(last=f"lane-close: done {word}")
+                if word == aid:  # the full agent id with its prefix is taken
+                    self.assertEqual(["done"], [e["op"] for e in self.written()])
+                    continue
+                self.assertEqual([], self.all_events())
+                self.assertIn(f"close line not applied (done {word}): a close line names the full agent id exactly as "
+                              f"the lane list shows it, not a name or a part of it", out["block"])
+                self.assertEqual(1, len(self.returns(out)), out["block"])
+                self.assertIn("close line", out["unresolved"])
+
+    def test_close_line_refused_on_a_running_lane_blocks_with_the_reason(self):
+        running = [{"id": self.A, "status": "running"}]
+        for label, last, want in (
+                ("6", f"lane-close: done {self.A}",
+                 f"close line not applied (done {self.A}): {self.A} is running, not returned"),
+                ("6b", 'lane-close: add short-row --blocker declared --evidence "short"',
+                 "close line not applied (add short-row --blocker declared --evide…): no blocker holds: declared: "
+                 "shorter than 15 characters")):
+            with self.subTest(label):
+                self.fresh()
+                self.lane(self.A, name="worker", started=self.now - 300)
+                self.turn()
+                out = self.stop(last=last, background_tasks=running)
+                self.assertEqual([], self.all_events())
+                self.assertEqual([want], out["block"])
+                self.assertEqual(["close line"], out["unresolved"])
+
+    def test_close_line_is_in_no_block_text_or_notice(self):
+        texts = []
+        hand = "| PR | Status | Blocked by |\n|---|---|---|\n| 12 | open | review |\n"
+        # one stop with every block and notice it can give: an expired row, a return, both table problems, refused
+        # lines ((T1) included), the (T2) notice, the backtick notice and a pending lane gone stale
+        self.add("old-row", {"kind": "declared", "evidence": DeclaredTests.REASON},
+                 ago=(self.settings["declared-minutes"] + 5) * 60)
+        self.returned(self.A)
+        self.returned(self.B, name="woke", age=10, records=[self.wake(self.now - 40)])
+        self.mate(self.C, records=[self.end_turn(self.now - 200), self.wake(self.now - 40)])
+        self.lane(self.D, name="later", finished=True, started=self.now - 7200, age=3600)
+        self.event("pending", "later", agent_id=self.D, note="waits", ago=3500, returned_at=self.now - 3600)
+        self.lane(self.E, name="worker", started=self.now - 300)
+        self.turn()
+        self.main_records(self.assistant(self.now - 50, text="Progress.\n\n" + hand))
+        lines = [f"lane-close: done {self.B}", f'lane-close: pending {self.C} --note "waits"', "lane-close: done bg",
+                 f"lane-close: done `{self.A}`", f"lane-close: done {self.E}", "lane-close: frobnicate x",
+                 'lane-close: pending x --note "oops', 'lane-close: add short-row --blocker declared --evidence "short"',
+                 'lane-close: add old-row --blocker declared --evidence "waits for the long test run"',
+                 'lane-close: defer other-row --blocker declared --evidence "waits for the long test run"',
+                 'lane-close: drop nothing --note "x"', 'lane-close: drop nothing --note "y"']
+        out = self.stop(last="Done.\n\nremaining 30 min · done by 21:00\n\n" + "\n".join(lines) + "\n",
+                        background_tasks=[{"id": self.E, "status": "running"}])
+        for want in ("waiting row old-row", "returned lane bg", "ledger <hash>", "remaining-work table",
+                     "returned after this turn started", "is running, not returned", "unknown verb",
+                     "cannot be split", "no blocker holds", "already a row", "not a waiting row",
+                     "not a row of this session", "one close line per lane or row", "full agent id",
+                     "Where the ledger command cannot run"):
+            self.assertIn(want, out["reason"])
+        for want in ("was woken again", "holding a backtick", "pending lane later"):
+            self.assertTrue(any(want in n for n in out["notices"]), (want, out["notices"]))
+        texts += [out["reason"], *out["notices"]]
+        # (T3): a turn start without a time
+        self.fresh()
+        self.returned(self.A)
+        self.main_records({"type": "user", "uuid": "u-no-time", "origin": {"kind": "human"},
+                           "message": {"content": "go on"}})
+        out = self.stop(last=f"lane-close: done {self.A}")
+        self.assertIn("no readable time", out["reason"])
+        texts += [out["reason"], *out["notices"]]
+        # lines past 20 and lines the ledger could not take
+        self.fresh()
+        self.turn()
+
+        def full(path, event):
+            raise OSError("disk full")
+
+        original, self.ll.append_event = self.ll.append_event, full
+        try:
+            out = self.stop(last="\n".join(f'lane-close: add row-{i:02d} --blocker declared --evidence '
+                                           f'"waits for the long test run {i}"' for i in range(21)))
+        finally:
+            self.ll.append_event = original
+        self.assertIn("past 20", out["reason"])
+        self.assertIn("could not be written", out["reason"])
+        texts += [out["reason"], *out["notices"]]
+        # no turn start: the notice only
+        self.fresh()
+        self.returned(self.A)
+        out = self.stop(last=f"lane-close: done {self.A}")
+        self.assertIn(self.NO_TURN, out["notices"])
+        texts += [out["reason"], *out["notices"]]
+        # lines applied: their notices
+        self.fresh()
+        self.returned(self.A)
+        self.mate(self.B)
+        self.add("row-x", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=30)
+        self.add("row-y", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=30)
+        self.turn()
+        out = self.stop(last="\n".join((f"lane-close: done {self.A}", f'lane-close: pending {self.B} --note "waits"',
+                                        'lane-close: add row-z --blocker declared --evidence "waits for the long run"',
+                                        'lane-close: defer row-x --blocker declared --evidence "waits for the long run"',
+                                        'lane-close: drop row-y --note "not needed"')))
+        self.assertEqual(5, len(self.written()), out)
+        texts += [out["reason"] or "", *out["notices"]]
+        # a repository the user layer switches off
+        self.fresh()
+        (self.home / ".claude" / "devenv.local.md").write_text(f"## project-off\n{self.repo}: lane-check\n",
+                                                                encoding="utf-8")
+        out = self.stop(last=f"lane-close: done {self.A}")
+        self.assertTrue(out["notices"] and "project-off" in out["notices"][0], out)
+        texts += out["notices"]
+        texts = [t for t in texts if t]
+        with self.subTest("(a) every text as the last message of a stop"):
+            self.fresh()
+            for aid in (self.A, self.B, self.C, self.D, self.E):
+                self.returned(aid, name=f"n{aid[-1]}")
+            self.turn()
+            self.stop(last="\n\n".join(texts))
+            self.assertEqual([], self.written())
+        with self.subTest("(b) every line and backtick span on a line of its own"):
+            self.assertEqual(0, sum(self.applicable(t) for t in texts))
+            self.assertEqual(1, self.applicable(f"write `lane-close: done {self.A}` in the report"))
+            self.assertEqual(0, self.applicable("write `lane-close: ` and the same arguments"))
+            self.assertEqual(0, self.applicable("`lane-close: done <agent id>`"))
+        with self.subTest("7c"):  # the notice for a text read before carries no close line either
+            self.fresh()
+            self.returned(self.A)
+            earlier = f"Report.\n\nlane-close: done {self.A}\n"
+            self.main_records(self.user_input(self.now - 200), self.assistant(self.now - 150, text=earlier),
+                              self.user_input(self.now - 60))
+            said = [n for n in self.stop(last=earlier)["notices"] if "were not read again" in n]
+            self.assertEqual(1, len(said), said)
+            self.assertEqual(0, self.applicable(said[0]))
+            self.assertFalse(any(ln.lstrip().startswith("lane-close: ") for ln in said[0].splitlines()))
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            self.stop(last=said[0])
+            self.assertEqual([], self.written())
+
+    def test_close_line_in_lane_return_text_is_not_read(self):
+        line = f"lane-close: done {self.A}"
+        records = {
+            "8a": {"type": "user", "timestamp": iso(self.now - 50),
+                   "message": {"content": f'<teammate-message teammate_id="w">\n{line}\n</teammate-message>'}},
+            "8b": {"type": "user", "timestamp": iso(self.now - 50),
+                   "message": {"content": f"<task-notification>\n{line}\n</task-notification>"}},
+            "8c": {"type": "assistant", "isSidechain": True, "timestamp": iso(self.now - 50),
+                   "message": {"content": [{"type": "text", "text": line}]}},
+            "8d": {"type": "user", "isMeta": True, "timestamp": iso(self.now - 50),
+                   "message": {"content": [{"type": "text", "text": line}]}},
+        }
+        for label in ("8a", "8b", "8c", "8d", "8e"):
+            with self.subTest(label):
+                self.fresh()
+                if label == "8e":  # the lane's own transcript
+                    self.mate(self.A, records=[self.end_turn(self.now - 120, text=f"Result.\n\n{line}\n")])
+                else:
+                    self.returned(self.A)
+                self.turn()
+                if label in records:
+                    rec = dict(records[label], timestamp=iso(self.now - 50))
+                    self.main_records(rec)
+                out = self.stop(last="Report.")
+                self.assertEqual([], self.all_events())
+                self.assertEqual(1, len(self.returns(out)), out["block"])
+
+    def test_close_line_is_applied_once_per_turn(self):
+        line = f"lane-close: done {self.A}"
+        for label in ("9a", "9b"):
+            with self.subTest(label):
+                self.fresh()
+                self.returned(self.A, name="one")
+                self.returned(self.B, name="two")
+                self.turn()
+                text = f"Report.\n\n{line}\n"
+                self.main_records(self.assistant(self.now - 30, text=text))
+                first = self.stop(last=text)
+                self.assertEqual(1, len(self.written()), "the last message is in recent twice, read once")
+                self.assertEqual([f"returned lane two ({self.B})"], [b[:len(f"returned lane two ({self.B})")]
+                                                                     for b in self.returns(first)])
+                again = text
+                if label == "9b":  # a lane block's feedback, then a report that holds the line again
+                    self.main_records({"type": "user", "timestamp": iso(self.now - 20),
+                                       "message": {"content": "Stop hook feedback:\n" + first["reason"]}})
+                    again = f"Handled one, two is next.\n\n{line}\n"
+                self.stop(last=again)
+                self.assertEqual(1, len(self.written()))
+        with self.subTest("9c"):  # the same line in the next turn is a new close: a teammate's second return
+            self.fresh()
+            self.mate(self.A, records=[self.end_turn(self.now - 250)])
+            self.turn(ago=280)
+            first_text = f"Report one.\n\n{line}\n"
+            self.main_records(self.assistant(self.now - 240, text=first_text))
+            self.stop(last=first_text)
+            self.assertEqual(1, len(self.written()))
+            self.now += 100  # the next turn: the lane is woken after that close and returns again
+            self.lane(self.A, name="mate", teammate=True, started=self.now - 400, records=[
+                self.end_turn(self.now - 350), self.wake(self.now - 60), self.end_turn(self.now - 50)])
+            self.turn(ago=30)
+            second_text = f"Report two.\n\n{line}\n"
+            self.main_records(self.assistant(self.now - 20, text=second_text))
+            out = self.stop(last=second_text)
+            events = self.written()
+            self.assertEqual(2, len(events), events)
+            self.assertNotEqual(events[0]["turn"], events[1]["turn"])
+            self.assertEqual(events[0]["line"], events[1]["line"])
+            self.assertEqual([], out["block"])
+        with self.subTest("9d"):  # a line skipped as applied still names its lane for one line per lane
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            pair = f'{line}\nlane-close: pending {self.A} --note "x"\n'
+            first_text = f"Report.\n\n{pair}"
+            self.main_records(self.assistant(self.now - 30, text=first_text))
+            first = self.stop(last=first_text)
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.main_records({"type": "user", "timestamp": iso(self.now - 20),
+                               "message": {"content": "Stop hook feedback:\n" + first["reason"]}})
+            out = self.stop(last=f"Report again.\n\n{pair}")
+            self.assertIn(f'close line not applied (pending {self.A} --note "x"): one close line per lane or row in '
+                          f'a report', out["block"])
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+
+    def test_close_line_is_written_after_the_end_line_is_compared(self):
+        self.returned(self.A)
+        self.turn()
+        before = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
+        table = self.ll.render_table(self.ctx())
+        self.assertIn(f"ledger {before}", table)
+        out = self.stop(last=f"Report.\n\n{table}\n\nlane-close: done {self.A}\n")
+        self.assertEqual(1, len(self.written()))
+        self.assertEqual([], out["block"])
+        self.assertNotIn("table end line", out["unresolved"])
+        after = self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID)
+        self.assertEqual(after, out["hash"])
+        self.assertNotEqual(before, after)
+        with self.subTest("10b"):
+            out = self.stop(last=f"Report.\n\n{table}\n")
+            self.assertIn(f"the table end line's ledger {before} is not the current {after}", "\n".join(out["block"]))
+            self.assertEqual(1, len(self.written()))
+
+    def test_close_line_is_not_read_for_a_subagent_or_a_switched_off_repository(self):
+        for label in ("12a", "12b", "12c", "12d"):
+            with self.subTest(label):
+                self.fresh()
+                self.returned(self.A)
+                self.turn()
+                data = {}
+                if label == "12a":
+                    data["agent_id"] = self.B
+                elif label == "12b":
+                    data["transcript_path"] = str(self.subagents / f"agent-{self.A}.jsonl")
+                elif label == "12c":
+                    (self.home / ".claude" / "devenv.local.md").write_text(
+                        f"## project-off\n{self.repo}: lane-check\n", encoding="utf-8")
+                else:
+                    self.settings = dict(self.settings, off=True)
+                out = self.stop(last=f"lane-close: done {self.A}", **data)
+                self.assertFalse(out["active"])
+                self.assertFalse(self.ledger().exists())
+                if label == "12c":
+                    self.assertEqual(1, len(out["notices"]), out)
+                    self.assertIn("project-off", out["notices"][0])
+
+    def test_close_line_in_an_earlier_text_of_the_turn_is_read(self):
+        line = f"lane-close: done {self.A}"
+        tool = {"type": "assistant", "timestamp": iso(self.now - 40), "message": {"content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "notes.txt"}}]}}
+        with self.subTest("13"):
+            self.returned(self.A)
+            self.turn()
+            self.main_records(self.assistant(self.now - 50, text=f"Handled it.\n\n{line}\n"), tool,
+                              self.assistant(self.now - 30, text="All done."))
+            out = self.stop(last="All done.")
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([], out["block"])
+        with self.subTest("13b"):
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            self.main_records(self.assistant(self.now - 50, text=f"Handled it.\n\n{line}\n"),
+                              {"type": "user", "timestamp": iso(self.now - 40), "message": {
+                                  "content": "Stop hook feedback:\n[devenv] lane check: 1 problem(s) before this turn "
+                                             "can end"}})
+            out = self.stop(last="All done.")
+            self.assertEqual([], self.all_events())
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+        earlier = f"Report.\n\n{line}\n"
+        for label in ("13c", "13d", "13e"):
+            with self.subTest(label):
+                self.fresh()
+                self.returned(self.A)
+                self.main_records(self.user_input(self.now - 200), self.assistant(self.now - 150, text=earlier),
+                                  self.user_input(self.now - 60))
+                if label == "13d":
+                    self.main_records(dict(tool))
+                out = self.stop(last=f"Handled it now.\n\n{line}\n" if label == "13e" else earlier)
+                if label == "13e":
+                    self.assertEqual(["done"], [e["op"] for e in self.written()])
+                    continue
+                self.assertEqual([], self.all_events())
+                self.assertEqual(1, len(self.returns(out)), out["block"])
+        with self.subTest("13f"):  # the text before this turn's lane block, sent again by a stop without text
+            self.fresh()
+            running = [{"id": self.A, "status": "running"}]
+            self.lane(self.A, name="worker", started=self.now - 300)
+            self.turn()
+            text = f"Report.\n\n{line}\n"
+            self.main_records(self.assistant(self.now - 50, text=text))
+            first = self.stop(last=text, background_tasks=running)
+            self.assertIn(f"close line not applied (done {self.A}): {self.A} is running, not returned", first["block"])
+            self.main_records({"type": "user", "timestamp": iso(self.now - 40),
+                               "message": {"content": "Stop hook feedback:\n" + first["reason"]}},
+                              self.assistant(self.now - 30))
+            self.returned(self.A)  # it returned in between
+            out = self.stop(last=text)
+            self.assertEqual([], self.all_events())
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+            self.assertEqual([], self.close_blocks(out))
+        again = ("lane check: close lines in the last message were not read again: an earlier stop already read that "
+                 "text (to write a close line again, change the text of the report)")
+        with self.subTest("13g"):  # 13f with blank lines around the text sent again: not read, and said so
+            self.fresh()
+            running = [{"id": self.A, "status": "running"}]
+            self.lane(self.A, name="worker", started=self.now - 300)
+            self.turn()
+            text = f"Report.\n\n{line}\n"
+            self.main_records(self.assistant(self.now - 50, text=text))
+            first = self.stop(last=text, background_tasks=running)
+            self.main_records({"type": "user", "timestamp": iso(self.now - 40),
+                               "message": {"content": "Stop hook feedback:\n" + first["reason"]}},
+                              self.assistant(self.now - 30))
+            self.returned(self.A)
+            out = self.stop(last=f"\n{text}\n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+            self.assertEqual([], self.close_blocks(out))
+            self.assertIn(again, out["notices"])
+        with self.subTest("13h"):  # 13c: an earlier turn's text sent again gets the same notice
+            self.fresh()
+            self.returned(self.A)
+            self.main_records(self.user_input(self.now - 200), self.assistant(self.now - 150, text=earlier),
+                              self.user_input(self.now - 60))
+            out = self.stop(last=earlier)
+            self.assertEqual([], self.all_events())
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+            self.assertIn(again, out["notices"])
+        with self.subTest("13i"):  # a text left out whose only close line holds a backtick: no notice at all
+            self.fresh()
+            self.returned(self.A)
+            ticked = f"Report.\n\nlane-close: done `{self.A}`\n"
+            self.main_records(self.user_input(self.now - 200), self.assistant(self.now - 150, text=ticked),
+                              self.user_input(self.now - 60))
+            out = self.stop(last=ticked)
+            self.assertEqual([], self.all_events())
+            self.assertFalse(any("were not read again" in n for n in out["notices"]), out["notices"])
+            self.assertFalse(any("holding a backtick" in n for n in out["notices"]), out["notices"])
+
+    def test_close_line_turns_the_lane_check_on(self):
+        with self.subTest("14"):
+            self.turn()
+            out = self.stop(last=self.ADD)
+            self.assertTrue(out["active"])
+            self.assertEqual(["add"], [e["op"] for e in self.written()])
+            self.assertEqual([], out["block"])
+        for label in ("14b", "14c"):
+            with self.subTest(label):
+                self.fresh()
+                self.turn()
+                if label == "14c":
+                    self.main_records(self.assistant(self.now - 30, text=f"Report.\n\n{self.ADD}\n"))
+                out = self.stop(last=f"Report.\n\n```\n{self.ADD}\n```\n" if label == "14b" else "Done.")
+                self.assertFalse(out["active"])
+                self.assertFalse((self.root / "lanes").exists())
+
+    def test_close_line_grammar_by_verb(self):
+        with self.subTest("15a"):
+            self.add("bench-rerun", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=30)
+            self.turn()
+            out = self.stop(last='lane-close: drop bench-rerun --note "not needed any more"')
+            self.assertEqual([("drop", "bench-rerun", "not needed any more")],
+                             [(e["op"], e["name"], e["note"]) for e in self.written()])
+            self.assertIn("lane check: recorded from the report: dropped bench-rerun", out["notices"])
+        for verb in ("baseline", "table", "check", "watch", "return"):
+            with self.subTest("15b", verb=verb):
+                self.fresh()
+                self.turn()
+                out = self.stop(last=f"lane-close: {verb}")
+                self.assertEqual([f"close line not applied ({verb}): unknown verb {verb!r}; a close line is done, "
+                                  f"pending, add, defer or drop"], out["block"])
+                self.assertEqual([], self.all_events())
+        with self.subTest("15c"):
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            out = self.stop(last=f"lane-close:done {self.A}\nLane-Close: done {self.A}\nlane-close: \n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual([], self.close_blocks(out))
+        with self.subTest("15d"):
+            self.fresh()
+            self.turn()
+            out = self.stop(last='lane-close: pending X --note "oops')
+            self.assertEqual(1, len(out["block"]), out["block"])
+            self.assertTrue(out["block"][0].startswith(
+                'close line not applied (pending X --note "oops): the line cannot be split into words ('), out["block"])
+        with self.subTest("15e"):
+            self.fresh()
+            self.turn()
+            out = self.stop(last="\n".join(f'lane-close: add row-{i:02d} --blocker declared --evidence '
+                                           f'"waits for the long test run {i}"' for i in range(21)))
+            self.assertEqual([f"row-{i:02d}" for i in range(20)], [e["name"] for e in self.written()])
+            self.assertEqual(["close lines past 20 in this report were not read"], out["block"])
+            self.assertEqual(["close line"], out["unresolved"])
+        with self.subTest("15f"):
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            out = self.stop(last=f'lane-close: done {self.A}\nlane-close: pending {self.A} --note "waits"')
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([f'close line not applied (pending {self.A} --note "waits"): one close line per lane or '
+                              f'row in a report'], out["block"])
+        with self.subTest("15g"):
+            self.fresh()
+            self.turn()
+            out = self.stop(last='lane-close: add a-row --blocker declared --evidence "waits for the long test run"\n'
+                                 'lane-close: defer a-row --blocker declared --evidence "waits for the long test run"')
+            self.assertEqual(["add"], [e["op"] for e in self.written()])
+            self.assertEqual(1, len(out["block"]), out["block"])
+            self.assertTrue(out["block"][0].endswith("): one close line per lane or row in a report"), out["block"])
+        with self.subTest("15h"):
+            self.fresh()
+            self.turn()
+
+            def full(path, event):
+                raise OSError("disk full")
+
+            original, self.ll.append_event = self.ll.append_event, full
+            try:
+                out = self.stop(last=self.ADD)
+            finally:
+                self.ll.append_event = original
+            self.assertEqual(["close line not applied (add docs-pass --blocker declared --evide…): the ledger could "
+                              "not be written (disk full)"], out["block"])
+            self.assertEqual(["close line"], out["unresolved"])
+            self.assertEqual([], self.all_events())
+        with self.subTest("15i"):
+            self.fresh()
+            self.returned(self.A)
+            out = self.stop(last=f"lane-close: done {self.A}\n{self.ADD}")
+            self.assertEqual([], self.all_events())
+            self.assertIn(self.NO_TURN, out["notices"])
+            self.assertEqual([], self.close_blocks(out))
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+        with self.subTest("15j"):
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            out = self.stop(last=f"lane-close: done {self.A} (handled)")
+            self.assertEqual([f"close line not applied (done {self.A} (handled)): done takes one lane"],
+                             self.close_blocks(out))
+            self.assertEqual([], self.all_events())
+        late = "returned after this turn started, so this report cannot have handled it"
+        with self.subTest("15k"):  # woken after the turn started (now - 60) and returned after the wake: (T1)
+            self.fresh()
+            self.returned(self.A, name="woke", age=10, records=[self.wake(self.now - 40)])
+            self.mate(self.B, records=[self.end_turn(self.now - 200), self.wake(self.now - 40),
+                                       self.end_turn(self.now - 10)])
+            self.turn()
+            out = self.stop(last=f'lane-close: done {self.A}\nlane-close: pending {self.B} --note "waits"')
+            self.assertEqual([], self.all_events())
+            self.assertIn(f"close line not applied (done {self.A}): {self.A} {late}", out["block"])
+            self.assertIn(f'close line not applied (pending {self.B} --note "waits"): {self.B} {late}', out["block"])
+            self.assertEqual(2, len(self.returns(out)), out["block"])
+            self.assertIn("close line", out["unresolved"])
+        with self.subTest("15k3"):  # woken in this turn, its meta written before the wake: the return seen before
+            self.fresh()
+            self.returned(self.A, age=120, records=[self.wake(self.now - 40)])
+            self.turn()
+            out = self.stop(last=f"lane-close: done {self.A}")
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([], out["block"])
+        with self.subTest("15l"):  # woken before the turn started, returned after it: the state check takes it
+            self.fresh()
+            self.mate(self.A, records=[self.end_turn(self.now - 10)])
+            self.returned(self.B, name="late", age=10)
+            self.turn()
+            out = self.stop(last=f"lane-close: done {self.A}\nlane-close: done {self.B}")
+            events = self.written()
+            self.assertEqual({self.A: self.lane_of(self.A)["returned_at"], self.B: self.lane_of(self.B)["returned_at"]},
+                             {e["agent_id"]: e["returned_at"] for e in events})
+            self.assertEqual(2, len(events))
+            self.assertEqual([], out["block"])
+        woken = "was woken again after this turn started and is running; nothing was recorded for it"
+        with self.subTest("15m"):  # woken after the turn started and running: (T2), a notice only
+            self.fresh()
+            for aid, name in ((self.A, "mate"), (self.B, "mate2")):
+                self.mate(aid, name=name, records=[self.end_turn(self.now - 200), self.wake(self.now - 40)])
+            self.turn()
+            out = self.stop(last=f'lane-close: pending {self.A} --note "waits for the wake"\n'
+                                 f'lane-close: done {self.B}')
+            self.assertEqual([], self.all_events())
+            self.assertEqual([], self.close_blocks(out))
+            self.assertNotIn("close line", out["unresolved"])
+            self.assertIn(f'lane check: close line not applied (pending {self.A} --note "waits …): {self.A} {woken}',
+                          out["notices"])
+            self.assertIn(f"lane check: close line not applied (done {self.B}): {self.B} {woken}", out["notices"])
+        with self.subTest("15n"):  # running lanes outside (T1) and (T2): the state check refuses them
+            self.fresh()
+            self.mate(self.A, name="early", records=[self.end_turn(self.now - 200), self.wake(self.now - 90)])
+            self.lane(self.B, name="new", teammate=True, started=self.now - 30)
+            self.mate(self.C, name="busy", records=[])
+            self.turn()
+            out = self.stop(last="\n".join(f"lane-close: done {aid}" for aid in (self.A, self.B, self.C)))
+            for aid in (self.A, self.B, self.C):
+                self.assertIn(f"close line not applied (done {aid}): {aid} is running, not returned", out["block"])
+            self.assertFalse(any("was woken again" in n for n in out["notices"]), out["notices"])
+            self.assertEqual([], self.all_events())
+        with self.subTest("15o"):  # a turn start without a time: (T3) refuses done, an add line is read
+            self.fresh()
+            self.returned(self.A)
+            self.main_records({"type": "user", "uuid": "u-no-time", "origin": {"kind": "human"},
+                               "message": {"content": "go on"}})
+            out = self.stop(last=f"lane-close: done {self.A}\n{self.ADD}")
+            self.assertEqual(["add"], [e["op"] for e in self.written()])
+            self.assertIn(f"close line not applied (done {self.A}): this turn's start has no readable time in the "
+                          f"transcript", out["block"])
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+        with self.subTest("15p"):  # the ledger is not read again after the stop wrote
+            self.fresh()
+            self.returned(self.A, name="one")
+            self.returned(self.B, name="two")
+            self.turn()
+            original, calls = self.ll.read_events, []
+
+            def flaky(path, damaged=None):
+                calls.append(path)
+                if len(calls) > 1:
+                    raise OSError("unreadable")
+                return original(path, damaged)
+
+            self.ll.read_events = flaky
+            try:
+                out = self.stop(last=f"lane-close: done {self.A}")
+            finally:
+                self.ll.read_events = original
+            self.assertIn(f"lane check: recorded from the report: done one ({self.A})", out["notices"])
+            self.assertEqual([f"two ({self.B})"], [b[len("returned lane "):len("returned lane ") + len(f"two ({self.B})")]
+                                                   for b in self.returns(out)])
+            self.assertEqual(1, len(self.written()))
+            self.assertEqual(self.ll.ledger_hash(self.ll.read_events(self.ledger()), SID), out["hash"])
+        with self.subTest("15q"):  # the turn start more than MAIN_TAIL_BYTES back
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            self.main_records(self.assistant(self.now - 50, text="x" * (self.ll.MAIN_TAIL_BYTES + 512 * 1024)))
+            out = self.stop(last=f"lane-close: done {self.A}")
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([], out["block"])
+        big = [{"type": "assistant", "isSidechain": True, "timestamp": iso(self.now - t), "message": {
+            "stop_reason": "tool_use", "content": [{"type": "text", "text": "x" * (self.ll.TAIL_BYTES // 2 + 1024)}]}}
+               for t in (30, 20)]  # together past the lane transcript tail: the wake is outside it
+        with self.subTest("15r"):  # woken in this turn with its wake past the tail, returned since: (T1)
+            self.fresh()
+            self.returned(self.A, name="woke", age=10, records=[self.wake(self.now - 40), *big])
+            self.mate(self.B, records=[self.end_turn(self.now - 200), self.wake(self.now - 40), *big,
+                                       self.end_turn(self.now - 10)])
+            self.turn()
+            out = self.stop(last=f'lane-close: done {self.A}\nlane-close: pending {self.B} --note "waits"')
+            self.assertEqual([], self.all_events())
+            self.assertIn(f"close line not applied (done {self.A}): {self.A} {late}", out["block"])
+            self.assertIn(f'close line not applied (pending {self.B} --note "waits"): {self.B} {late}', out["block"])
+            self.assertEqual(2, len(self.returns(out)), out["block"])
+            self.assertIn("close line", out["unresolved"])
+        with self.subTest("15s"):  # woken in this turn with its wake past the tail, still running: (T2)
+            self.fresh()
+            for aid, name in ((self.A, "mate"), (self.B, "mate2")):
+                self.mate(aid, name=name, records=[self.end_turn(self.now - 200), self.wake(self.now - 40), *big])
+            self.turn()
+            out = self.stop(last=f'lane-close: pending {self.A} --note "waits for the wake"\n'
+                                 f'lane-close: done {self.B}')
+            self.assertEqual([], self.all_events())
+            self.assertEqual([], self.close_blocks(out))
+            self.assertNotIn("close line", out["unresolved"])
+            self.assertIn(f'lane check: close line not applied (pending {self.A} --note "waits …): {self.A} {woken}',
+                          out["notices"])
+            self.assertIn(f"lane check: close line not applied (done {self.B}): {self.B} {woken}", out["notices"])
+        with self.subTest("15t"):  # an error while one line is judged blocks that line, not the whole stop
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+
+            def boom(*args, **kwargs):
+                raise ValueError("boom")
+
+            original, self.ll.row_check = self.ll.row_check, boom
+            try:
+                out = self.stop(last=f"{self.ADD}\nlane-close: done {self.A}")
+            finally:
+                self.ll.row_check = original
+            self.assertIn("close line not applied (add docs-pass --blocker declared --evide…): the line could not be "
+                          "judged (boom)", out["block"])
+            self.assertIn("close line", out["unresolved"])
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertIn(f"lane check: recorded from the report: done bg ({self.A})", out["notices"])
+            self.assertEqual([], self.returns(out))
+            self.fresh()  # the verdict's input: a NUL in a busy log path, where os.path.realpath raises ValueError
+            nul = f"{self.tmp}/a\x00b.log"
+            try:
+                os.path.realpath(nul)
+                said = None  # this Python does not raise: the replaced row_check above is the case
+            except ValueError as exc:
+                said = str(exc)  # its wording differs between Python versions
+            if said is not None:
+                self.returned(self.A)
+                self.turn()
+                out = self.stop(last=f"lane-close: add nul-row --blocker busy --evidence {nul}\n"
+                                     f"lane-close: done {self.A}")
+                self.assertTrue(any(b.startswith("close line not applied (add nul-row --blocker busy --evidence")
+                                    and b.endswith(f"): the line could not be judged ({said})")
+                                    for b in out["block"]), out["block"])
+                self.assertEqual(["done"], [e["op"] for e in self.written()])
+
+        def large(*ages):  # lane transcript records that together pass TAIL_BYTES, no prompt among them
+            return [{"type": "assistant", "isSidechain": True, "timestamp": iso(self.now - age), "message": {
+                "stop_reason": "tool_use", "content": [{"type": "text", "text": "x" * (self.ll.TAIL_BYTES // 2 + 1024)}]}}
+                for age in ages]
+
+        def sizes_read(path, last):  # the window sizes the stop asks of `path`'s tail
+            original, asked = self.ll.tail_window, []
+
+            def counting(where, size):
+                asked.append((Path(where), size))
+                return original(where, size)
+
+            self.ll.tail_window = counting
+            try:
+                out = self.stop(last=last)
+            finally:
+                self.ll.tail_window = original
+            return out, [size for where, size in asked if where == Path(path)]
+
+        with self.subTest("15u"):  # never woken, a transcript past the tail: read back to this turn's start only
+            self.fresh()
+            path = self.lane(self.A, name="bg", finished=True, started=self.now - 300, age=120,
+                             records=large(250, 240, 230))
+            self.turn()
+            out, sizes = sizes_read(path, f"lane-close: done {self.A}")
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([], out["block"])
+            self.assertLessEqual(max(sizes, default=0), self.ll.TAIL_BYTES, sizes)
+        with self.subTest("15v"):  # started in this turn: its wake is never read
+            self.fresh()
+            path = self.lane(self.B, name="new", finished=True, started=self.now - 30, age=10, records=large(25, 20))
+            self.turn()
+            out, sizes = sizes_read(path, f"lane-close: done {self.B}")
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([], out["block"])
+            self.assertLessEqual(max(sizes, default=0), self.ll.TAIL_BYTES, sizes)
+        with self.subTest("15w"):  # an error of any kind while one line is written blocks that line only
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            original = self.ll.append_event
+
+            def refuse_add(path, event):
+                if event.get("op") == "add":
+                    raise ValueError("boom")
+                return original(path, event)
+
+            self.ll.append_event = refuse_add
+            try:
+                out = self.stop(last=f"{self.ADD}\nlane-close: done {self.A}")
+            finally:
+                self.ll.append_event = original
+            self.assertIn("close line not applied (add docs-pass --blocker declared --evide…): the ledger could not be "
+                          "written (boom)", out["block"])
+            self.assertIn("close line", out["unresolved"])
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertIn(f"lane check: recorded from the report: done bg ({self.A})", out["notices"])
+            self.assertEqual([], self.returns(out))
+            self.fresh()  # the verdict's input: an unpaired surrogate passes the judgment and fails to encode
+            self.returned(self.A)
+            self.turn()
+            out = self.stop(last='lane-close: add sur-row --blocker declared --evidence "waits for the long test run '
+                                 '\ud800"\n' f"lane-close: done {self.A}")
+            self.assertTrue(any(b.startswith("close line not applied (add sur-row --blocker declared --evidenc")
+                                and "): the ledger could not be written (" in b for b in out["block"]), out["block"])
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([], self.returns(out))
+
+
 if __name__ == "__main__":
     unittest.main()

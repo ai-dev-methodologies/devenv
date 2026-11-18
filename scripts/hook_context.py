@@ -72,7 +72,11 @@ LANE_TURN_SECONDS of a counted block is the same turn. Count file: <state folder
 stop and the lane check's own `lane check could not judge: ...` lines are notices. An error inside the lane
 check prints one `hook_context: lane check error ...` line on stderr and a `[devenv] lane check error ...`
 systemMessage, and keeps the context output; a count file that cannot be written passes the stop with a
-`[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every stop.
+`[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every stop. Close lines
+(lane_ledger.text_closes: a line of its own in this turn's main text that starts with `lane-close: ` and goes on with
+the arguments of done, pending, add, defer or drop) are written to the ledger before the lane check judges, and one
+in the last message also turns the check on: an applied line is a notice, a refused one blocks like a row, a close
+is never counted as a block, and the stop after the cap still reads them.
 
 Evidence check (evidence_seal.check, see that module for the files and how they are compared), after the context
 part and before the lane check, only when usage is under the block level and the context part did not block (a
