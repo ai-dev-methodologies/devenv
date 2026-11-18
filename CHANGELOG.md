@@ -28,6 +28,9 @@ same value that every run writes to the run log as `version`.
   pins that model and effort, instead of at a list of tier names. A definition whose frontmatter cannot be read
   does not withhold the rules from its own type name or from a lane name. The doctor replay `replay-subagent-start`
   now checks that the hook attaches them for a definition it writes under a temporary root.
+- Cross-verify: the engine default model of the tool reviewer moves to the tool's newer release (the value is in
+  `ENGINE_DEFAULTS` of `scripts/cross_verify.py`; effort `high` as before); a user-layer or project-layer
+  `## cross-verify` value and a call argument still take precedence.
 
 ## [2026.11.14-1] - 2026-11-14
 
