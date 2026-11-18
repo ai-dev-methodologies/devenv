@@ -682,7 +682,13 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
     - 셸로 파이프하는 명령(파이프로 넘긴 글도 명령으로 판정)
     - heredoc이나 here-string이 있고, 어느 낱말에든 `$`·`*`·`?`·`[`·`{`나 대입·옵션 값이 아닌 `=`가 든 명령
     - `(`·`<`·`>` 바로 뒤에 `#`가 있는 명령
-- 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 훅이 폴더로 읽지 못하는 glob), `..`가 든 경로, 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 셸 구문(`if`·`then`·`do`) 안의 명령, `cp -t`·`--target-directory`, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
+- 보호 파일 이름을 적지 않은 삭제도 거부한다. 주 세션과 서브에이전트에 같고, 닿는 파일의 사유와 카운터(`guard` 4·10·14)를 쓴다.
+  - 쓰기·옮기기·속성 명령의 glob과 복사 명령의 대상 glob: 폴더가 `<improve_root>/state`이고 마지막 칸이 보호 이름에 맞는 것, 폴더가 improve root이고 마지막 칸이 `state`에 맞는 것이다. 예: `rm .improve/state/review-runn*`, `review-{a,b}*`. 상대 이름은 호출 폴더에서 푼다.
+  - improve root 안·그 자리·그 위에서 시작하는 `find`의 `-delete`와 `-exec` 쓰기 명령이다. 시작 경로가 `.`·최상위·`..`·`~`·`/`이거나 없는 경우다.
+  - 최상위에서 `find . -name '*.pyc' -delete`도 거부된다. `find src …`는 통과한다.
+  - `-n` 없는 `git clean`: 그런 경로이거나 경로가 없을 때 `-x`·`-X`가 있거나 `<improve_root>/state`가 git 무시 대상이 아니면 거부한다. `git stash -a`도 거부하고, state 폴더가 무시 대상이 아니면 `-u`도 거부한다.
+  - 그런 폴더에서 이름을 받아 쓰기 명령을 돌리는 `xargs`, 그런 폴더나 그 위로 가는 `rsync`, `--remove-source-files`로 그 폴더에서 빼 오는 `rsync`다.
+- 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 경로의 폴더 부분에 든 glob), `..`가 든 경로, 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 셸 구문(`if`·`then`·`do`) 안의 명령, `cp -t`·`--target-directory`, 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
 - 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 예외는 아래의 닫힌 허용 목록이다. 그래서 다음도 거부하지 않는다.
   - `python -c`·`node -e`·`ruby -e`·`uv run python -c`·python heredoc·python으로 파이프한 글(`cat <<EOF | python3`) 안의 쓰기
   - 서브에이전트가 python heredoc 안에서 `runpy.run_path`로 장부 스크립트를 부르는 것
@@ -717,6 +723,12 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 닫힌 허용 목록(카운터 `guard` 14): 서브에이전트 Bash 명령이 아래 이름 가운데 하나를 적으면 허용 형식일 때만 통과한다. 그 밖은 `engine name in a subagent command outside the allowed forms` 사유로 거부한다.
   - 엔진 스크립트(`devenv_engine`·`dispatch_check`·`review_rounds`·`lane_ledger`·`records.py`·`evidence_seal`·`publish_check`·`test_runner`, 이름에 맞는 glob 낱말 포함)
   - 봉인 폴더 `dispatch-seal`, `<improve_root>/state`, 판정문 이름(`-verdict`)
+- 판정문 이름은 기록 자리 안의 경로일 때만 센다.
+  - 기록 자리는 `records_root`, 기본 `.claude/reports`, 설정한 improve root와 기본 `.improve`다. main worktree와 최상위 아래를 모두 보고, 규칙 파일을 바꿔도 줄지 않는다.
+  - 경로는 호출 폴더와 명령에 글자 그대로 적힌 `cd`·`pushd`·`-C`·`--directory` 폴더 모두에서 푼다.
+  - 쓰기 신호가 있는 명령은 어디의 이름이든 센다. 쓰기 신호는 리다이렉션·쓰기 명령·인터프리터와 셸·sed `w`·`-o`·`--output`·`of=`·`git -c`다.
+  - 실행 중에 만든 낱말, `=`가 붙은 낱말, 폴더 부분에 glob이 있는 낱말도 센다. 따라가지 못하는 폴더 이동(`cd $X`·`cd -`·`popd`·하위 셸)이 있어도 센다.
+  - 다른 자리의 판정문 이름 파일을 읽기만 하는 명령은 이 목록이 판정하지 않는다. 예: `cat notes/x-verdict.md; echo ==`.
 - 허용 형식은 `;`·`&&`·`||`·`|`로 이은 단순 명령이고, 명령마다 다음 가운데 하나여야 한다.
   - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`
   - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다.
@@ -724,7 +736,14 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 구현 tier가 아닌 타입의 판정문 heredoc 하나: `cat > <path> <<'DEVENV_VERDICT_EOF'`
 - `$`·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
 - python heredoc 본문도 이름을 찾는다. 줄 전체가 `#` 주석인 줄은 빼고 본다.
-- 조각으로 만든 경로와 다른 이름의 링크로 닿는 경로는 잡지 못한다.
+- 다음도 이름을 적은 것으로 센다.
+  - python 코드(`-c`·heredoc·here-string)가 상수 조각으로 만든 보호 이름·경로·판정문 이름이다. 예: `+`, 붙인 리터럴, f-string, `''.join`, `os.path.join`, `Path(...) / ...`, `%`, `.format`.
+  - 링크를 거쳐 `<improve_root>/state`로 닿는 경로 낱말이다.
+  - 같은 명령 안 `ln`의 원본이 그 폴더 안·그 자리·그 위인 경우다.
+  - 경로 낱말이 64개를 넘거나 한 낱말이 4096자를 넘는 경우다.
+- 다른 인터프리터(`node -e`·`perl -e`·`ruby -e`)가 만든 조각, 실행 중 계산(`chr`·base64·환경 변수), 한 호출에서 만들고 다음 호출에서 쓰는 링크는 잡지 못한다.
+- 기록 자리 밖의 판정문 이름 파일을 Write·Edit로 쓰는 것은 이 가드의 대상이 아니다.
+- 적용 범위(카운터 `guard` 14): 위의 이름을 적지 않은 삭제, `dispatch-seal`을 적지 않은 봉인 쓰기, 닫힌 허용 목록은 `<improve_root>/state/dispatch-seal`이 있는 저장소와 경로가 그런 저장소에 닿는 명령에서만 판정한다. 그 이름에 무엇이든 있거나 확인할 수 없으면 있는 것으로 본다.
 - 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). Bash 쓰기는 닫힌 허용 목록이 거부한다.
   - 구현 tier는 타입의 정의가 `devenv-requires-order-line`을 둔 서브에이전트다. 정의는 찾은 정의·놓인 파일·묶음 사본을 모두 본다.
   - 검수 tier(Write를 막은 정의)의 판정문 heredoc은 본문을 데이터로 본다. 본문에 엔진 경로나 봉인 폴더를 인용해도 같다.
@@ -1678,7 +1697,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - `## context-guard` 절을 바꾸는 Write·Edit·Bash 호출은 거부된다. 그래도 `~/.claude/devenv.local.md`를 바꿔치는 `cp`·`mv`로는 `off: true`를 넣을 수 있다. doctor가 이를 보여 준다.
 - 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행·회차 장부 행·전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).
-- 모델이 검토 회차 예약 파일을 지울 수 있다(증거 보호는 파일 이름을 그대로 쓴 삭제만 막는다. glob·폴더 `rm -rf`·`find -delete`·`git clean`은 통과한다).
+- 모델이 실행 중에 만든 경로, 폴더 부분의 glob, 스크립트 파일로 검토 회차 예약 파일을 여전히 지울 수 있다. 이름 glob, state 폴더에 대한 `find -delete`·`git clean`·`git stash -a`·`xargs`·`rsync`는 거부한다(「증거 보호」 참고).
 - 훅이 읽는 파일이 정규 파일이 아니면 열지 않는다. 대상은 FIFO·장치·소켓·폴더와 그리로 가는 링크다. 그 파일은 읽을 수 없는 파일로 보므로 훅이 멈추지 않는다. 이런 증거 봉인은 손상된 봉인이라 `seal lost`로 종료를 막는다. lean 상태 파일은 경로로 검사한 뒤에 읽는다. 그래서 그 사이에 FIFO로 바뀌면 훅이 여전히 기다릴 수 있다. 검토 회차 장부 등 몇몇 파일은 아직 이렇게 검사하지 않는다.
 - `lanes return`은 `return_lines`와 `return_chars` 값과 상관없이 한 쪽에 30줄과 2,500자까지만 출력한다. 서브에이전트가 부르면 서브에이전트는 레인 장부를 바꿀 수 없다는 문구로 거부된다.
 - 메타 파일이 없거나 읽을 수 없는 팀원은 PreToolUse 가드가 타입을 알 수 없으므로, 구현 tier의 판정문 쓰기 거부가 닿지 않고 검수 팀원의 판정문 heredoc도 면제를 받지 못한다. 가드는 `agent_type`으로 정의를 찾지 못할 때만 그 파일을 읽는다. 팀원은 `agent_type`이 레인 이름이라 이 경우에 든다. 파일은 서브에이전트가 시작한 뒤 아주 짧은 시간 뒤에 쓰이므로 그 전의 호출도 타입을 알 수 없다.

@@ -46,6 +46,7 @@ class HookCase(unittest.TestCase):
         for d in (self.root, self.home, self.proj):
             d.mkdir()
         subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        (self.proj / ".improve" / "state" / "dispatch-seal").mkdir(parents=True)  # a project with seals (guard 14 scope)
 
     def data(self, tool, subagent=True, agent_type="general-purpose", **tool_input):
         data = {"session_id": "00000000-0000-4000-8000-000000000001", "cwd": str(self.proj),

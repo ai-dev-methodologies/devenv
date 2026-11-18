@@ -96,9 +96,12 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   - Order seals: a Write or Edit of anything under `<improve_root>/state/dispatch-seal/` (the seals `dispatch
     order` writes and the closed markers `dispatch close` writes, dispatch_check.py), found as for the exemption file,
     and a Bash command that writes to a path with a `dispatch-seal` folder in it in the ways above (a glob in the
-    part after a `state` folder counts), or removes or moves the folders above as for the exemption file, or that
+    part after a `state` folder that fits `dispatch-seal` counts), or removes or moves the folders above as for the exemption file, or that
     changes into the seal folder, a `state` folder or an improve root with `cd`/`pushd` and writes (cd_seal_write).
     The engine's `dispatch` command names no such path, so it passes. Counter `guard` 14.
+  - Removals that name no guarded file (TD-062, state_wipe): a glob that fits a guarded name in `<improve_root>/state`,
+    `find -delete` or `-exec <write>` from a start at, under or above the improve root, `git clean`, `git stash -a`,
+    `xargs <write>` fed from those folders and `rsync` into them, refused with the guard (4, 10, 14) of what they reach.
   - Orders from a subagent: a Bash call with `agent_id` whose command runs `devenv_engine.py dispatch` with anything
     but a literal `audit` after it, or `dispatch_check.py` with `order` or `close` (or run by an interpreter), is
     denied, as for lane changes, and so is `-m dispatch_check`, `runpy.run_module`, an import of the module, the
@@ -111,6 +114,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   - Closed allow list (main decision 16): a subagent Bash command that names an engine script, the seal folder,
     `<improve_root>/state` or a verdict file (closed_names) passes only in an allowed form: reads, test runs, engine
     reads, and a verdict heredoc from a type that is not an implementation tier (closed_out). Counter `guard` 14.
+    The verdict name counts in a records area or in a command with a write sign (verdict_named); a guarded path
+    python code folds from constant pieces (folded_strings) and one reached through a link (link_named) count too.
     A review tier's verdict heredoc (verdict_form, review_tier) skips guards 7, 11 and 15: its body is data.
   - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
     `.r<N>.md`) by a subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
@@ -160,6 +165,7 @@ an unknown argument, or an internal error exits 1: the call goes ahead (non-bloc
 shows the error. Exit 2 is never used, because it would block the tool call.
 """
 import argparse
+import ast
 import fnmatch
 import importlib.util
 import json
@@ -639,7 +645,7 @@ SEAL_REASON = ("[devenv] Denied: the order seals and closed markers (<improve_ro
 ROUNDS_REASON = ("[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies "
                  "(review-archive/) are written only by the engine. Record a verdict with the review record command. "
                  "It runs as `~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`.")
-WRITE_COMMANDS = {"rm", "truncate", "shred", "unlink", "tee"}
+WRITE_COMMANDS = {"rm", "rmdir", "truncate", "shred", "unlink", "tee"}
 MOVE_COMMANDS = {"mv"}  # either end counts: moving a file away removes it
 TARGET_COMMANDS = {"cp", "install", "ln", "rsync", "ditto"}  # only the target counts: copying out is a read
 # Permission and attribute changes lock a guarded file or folder as surely as removing it; on a folder above the
@@ -870,17 +876,24 @@ GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exem
                    ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME, SEAL_NAME)
 
 
-SEAL_GLOB = re.compile(r"(?:^|/)state/[^/]*[*?\[][^/]*(?:/|$)")  # `state/*/x`, `state/dispatch-sea?/x`
+SEAL_GLOB = re.compile(r"(?:^|/)state/([^/]*[*?\[][^/]*)(?=/|$)")  # `state/*/x`, `state/dispatch-sea?/x`
+# A glob fnmatch reads as bash and zsh do, in the lower case the judged text has: name characters, `*`, `?`, a set of
+# name characters or digit ranges, a negated set without letters (`[!L]` would read as `[!l]`). Any other glob may
+# name a guarded file however fnmatch reads it (`?(n)`, `[^x]`, `[[:alpha:]]`, `[b-c]`), so it counts.
+SHELL_ALIKE = re.compile(r"(?:[a-z0-9._-]|[*?]|\[(?:[0-9]-[0-9]|[a-z0-9._])+\]|\[!(?:[0-9]-[0-9]|[0-9._])+\])+")
 CD_TARGET = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)\s+([^\s;&|()<>]+)")
 CD_READS = {"cd", "pushd", "popd", "ls", "cat", "head", "tail", "wc", "grep", "rg", "jq", "stat", "file", "pwd",
             "echo", "printf", "test", "true", "diff", "cmp", "shasum", "sha256sum", "md5", "less", "more"}
 
 
-def seal_token(token):
+def seal_token(token, names=((SEAL_NAME, 14),)):
     """Accepts a normalized path token naming the order seal folder or a file in it, or a glob in the part after a
-    `state` folder (which may stand for it)."""
+    `state` folder that fits one of `names` (`state/*`, `state/dispatch-sea?/x`; `state/other-*.log` does not), or
+    that fnmatch may misread (not SHELL_ALIKE: `state/dispatch-sea?(n)`), as every glob there counted before."""
     token = collapse(token).rstrip("/")
-    return SEAL_SEGMENT.search(token) is not None or SEAL_GLOB.search(token + "/") is not None
+    return SEAL_SEGMENT.search(token) is not None or any(
+        not SHELL_ALIKE.fullmatch(m.group(1)) or any(fnmatch.fnmatchcase(n, m.group(1)) for n, _ in names)
+        for m in SEAL_GLOB.finditer(token))
 
 
 def cd_seal_write(command, cwd):
@@ -912,6 +925,376 @@ def cd_seal_write(command, cwd):
         if cmd not in CD_READS:
             return True
     return False
+
+
+WIPE_GLOB = re.compile(r"[*?\[]")
+WIPE_PIECES = re.compile(r"(\|\||&&|\|&|[;|&\n])")
+# A guarded name in `<improve_root>/state` and the guard that refuses its removal (judged in this order).
+WIPE_NAMES = ((LEDGER_NAME, 4), (ROUNDS_NAME, 10), (RUNNING_NAME, 10), (ARCHIVE_NAME, 10), (SEAL_NAME, 14))
+WIPE_WRITERS = FIND_WRITERS | ATTR_COMMANDS  # what `xargs` may run with names fed from a guarded folder
+
+
+def key_path(path):
+    """A real path compared as the file system compares it (lower case where names ignore case). A path the system
+    cannot resolve (a name too long, a NUL byte) is compared as written."""
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        real = os.path.normpath(path)
+    return real.lower() if sys.platform in ("darwin", "win32") else real
+
+
+def under(path, folder):
+    """True when `path` is `folder` or inside it, both already key_path."""
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def wipe_layout(cwd, root):
+    """The improve roots (absolute, key_path) of the repository at `cwd`, from its main worktree and its own
+    toplevel, with improve_root from the user layer and the main worktree's project layer (as ledger_ancestors);
+    an empty list outside a repository."""
+    if not (isinstance(cwd, str) and os.path.isdir(cwd)):
+        return []
+    rules = load_sibling("rules_layer")
+    top, main_tree = rules.git_layers(Path(cwd))
+    if top is None:
+        return []
+    project, _ = rules.project_file(main_tree or top)
+    values, _ = rules.paths([user_layer(root), project])
+    improve = values["improve_root"][0].strip("/")
+    return sorted({key_path(base / improve) for base in (top, main_tree) if base is not None})
+
+
+def wipe_text(command):
+    """The command as the removal checks read it: lines joined, lower case, `{a,b}` lists expanded, a brace word
+    left (`{a..z}`) read as a glob, an empty `{}` (find and xargs placeholders), quotes, backslashes and commas
+    dropped, redirections taken out (writes_to judges those)."""
+    text = command.replace("\\\r\n", "").replace("\\\n", "").lower()
+    text = re.sub(r"\{[^{}\s]*\}", "*", expand_braces(text).replace("{}", ""))
+    return REDIRECTION.sub(" ", re.sub(r"[\"'\\,]", "", text))
+
+
+def state_wipe(command, cwd, root):
+    """4, 10 or 14 when a Bash command removes or replaces what is guarded in `<improve_root>/state` without naming
+    it (TD-062): a glob of a write, move or attribute command (or the target of a copy command) whose folder part is
+    the state folder and whose last part fits a guarded name (or whose folder is the improve root and whose last
+    part fits `state`), relative names read from the call's folder; `find` from a start at, under or above the
+    improve root (`.`, the toplevel, `..`, `~`, `/` or no start) with `-delete` or a write command after `-exec`;
+    `git clean` and `git stash -a` (git_wipe); `xargs` running a write command with names fed from such a folder;
+    `rsync` into such a folder or above it, or out of it with `--remove-source-files`. A glob in the folder part
+    and a path built at run time (`$`, a backtick) are not judged. 0 when none."""
+    imps = wipe_layout(cwd, root)
+    if not imps:
+        return 0
+    pieces = WIPE_PIECES.split(wipe_text(command))
+    fed = None
+    for k in range(0, len(pieces), 2):
+        words = pieces[k].split()
+        piped = k > 0 and pieces[k - 1] in ("|", "|&")
+        hit = wipe_segment(words, fed if piped else None, cwd, imps, 0)
+        if hit:
+            return hit
+        fed = words
+    return 0
+
+
+def wipe_resolve(word, base):
+    word = collapse(word)
+    word = os.path.expanduser(word) if word.startswith("~") else word
+    return os.path.join(base, word) if not os.path.isabs(word) else word
+
+
+def wipe_name(word, cwd, imps, folders=True):
+    """The guard for one path word of a write: a name or glob in the state folder that fits a guarded name; and, when
+    `folders` (a removal, move or attribute change, not the target of a copy, which writes into a folder), the
+    improve root or its state folder itself, or a name or glob in the improve root that fits `state`."""
+    if "$" in word or "`" in word or not word:
+        return 0
+    full = wipe_resolve(word.rstrip("/") or "/", cwd)
+    folder, name = os.path.split(full)
+    if WIPE_GLOB.search(folder):
+        return 0  # the folder part is built by the shell: not judged (README "Not refused")
+    real, place = key_path(full), key_path(folder)
+    for imp in imps:
+        state = os.path.join(imp, "state")
+        if folders and real in (imp, state):
+            return 4
+        if place == state:
+            for guarded, guard in WIPE_NAMES:
+                if fnmatch.fnmatchcase(guarded, name):
+                    return guard
+            if WIPE_GLOB.search(name) and not SHELL_ALIKE.fullmatch(name):  # fnmatch may misread it (seal_token)
+                return 14  # as every glob after the state folder counted for guard 14 before
+        if folders and place == imp and fnmatch.fnmatchcase("state", name):
+            return 4
+        top, base = os.path.split(imp)  # `rm -rf .impro*`: a glob beside the improve root that fits its name
+        if folders and place == top and fnmatch.fnmatchcase(base, name) and (
+                name.startswith(".") or not base.startswith(".")):  # a plain `*` skips a dot folder (no dotglob)
+            return 4
+    return 0
+
+
+def wipe_start(word, cwd, imps):
+    """True when a path word is at, under or above an improve root, or is the home folder or `/`."""
+    if "$" in word or "`" in word or not word:
+        return False
+    real = key_path(wipe_resolve(word, cwd))
+    if real in (key_path(os.path.expanduser("~")), key_path(os.sep)):
+        return True
+    return any(under(real, imp) or under(imp, real) for imp in imps)
+
+
+def wipe_segment(words, fed, cwd, imps, depth):
+    """The guard state_wipe gives one simple command (its words, wipe_text), 0 when none; `fed` holds the words of
+    the command piped into it."""
+    i = 0
+    while i < len(words) and (words[i] in PREFIX_WORDS - {"xargs"} or re.match(r"^\w+=", words[i])
+                              or words[i].startswith("-") or words[i].isdigit()):
+        i += 1
+    if i >= len(words):
+        return 0
+    cmd, args = os.path.basename(words[i]), words[i + 1:]
+    plain = [a for a in args if not a.startswith("-")]
+    if depth < 3 and cmd == "eval":
+        return wipe_segment(args, None, cwd, imps, depth + 1)
+    flags_c = [k for k, a in enumerate(args) if re.fullmatch(r"-[a-z]*c[a-z]*", a)]
+    if depth < 3 and cmd in SHELLS and flags_c:
+        for k in range(0, len(parts := WIPE_PIECES.split(" ".join(args[flags_c[0] + 1:]))), 2):
+            hit = wipe_segment(parts[k].split(), None, cwd, imps, depth + 1)
+            if hit:
+                return hit
+        return 0
+    if cmd == "xargs":
+        if fed is not None and any(os.path.basename(a) in WIPE_WRITERS for a in args):
+            lead = [w for w in fed if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
+            starts = [a for a in lead[1:] if not a.startswith("-")]
+            if not starts or (lead and os.path.basename(lead[0]) == "find" and not any(
+                    not a.startswith("-") for a in lead[1:2])):
+                starts.append(".")  # `ls`, `find` with no start: the working folder
+            if any(wipe_start(a, cwd, imps) for a in starts):
+                return 4
+        return wipe_segment(args, None, cwd, imps, depth) if args else 0
+    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS:
+        for a in plain:
+            hit = wipe_name(a, cwd, imps)
+            if hit:
+                return hit
+    if cmd in TARGET_COMMANDS - {"rsync"} and len(plain) >= 2:
+        hit = wipe_name(plain[-1], cwd, imps, folders=False)
+        if hit:
+            return hit
+    if cmd == "rsync" and len(plain) >= 2:
+        if wipe_start(plain[-1], cwd, imps) or ("--remove-source-files" in args and any(
+                wipe_start(a, cwd, imps) and not any(under(imp, key_path(wipe_resolve(a, cwd))) for imp in imps)
+                for a in plain[:-1])):
+            return 4
+    if cmd == "find" and find_writes(args):
+        k = 0
+        while k < len(args) and (args[k] in ("-h", "-l", "-p") or re.fullmatch(r"-o\d*", args[k]) or args[k] == "-d"):
+            k += 2 if args[k] == "-d" else 1
+        starts = []
+        while k < len(args) and not args[k].startswith("-") and args[k] not in ("(", "!"):
+            starts.append(args[k])
+            k += 1
+        if any(wipe_start(s, cwd, imps) for s in starts or ["."]):
+            return 4
+    if cmd == "git":
+        return git_wipe(args, cwd, imps)
+    return 0
+
+
+def git_wipe(args, cwd, imps):
+    """4 for `git clean` without `-n`/`--dry-run` over a start at, under or above an improve root (or no path) with
+    `-x`/`-X`, or with the state folder not ignored by git (`git check-ignore`; a check that fails counts as not
+    ignored), and for `git stash [push|save]` with `-a`/`--all` (or `-u` with the state folder not ignored) over
+    such a path or none. `git -C <dir>` is followed; one built at run time counts as such a path."""
+    here, k = cwd, 0
+    while k < len(args) and args[k].startswith("-"):
+        if args[k] == "-c" and k + 1 < len(args):
+            value = args[k + 1]  # wipe_text is lower case: `-c name=value` is a setting, any other value a `-C` folder
+            if "=" not in value:
+                if "$" in value or "`" in value:
+                    return 4 if args[k + 2:k + 3] in (["clean"], ["stash"]) else 0
+                here = wipe_resolve(value, here)
+            k += 2
+            continue
+        k += 1
+    if k >= len(args) or args[k] not in ("clean", "stash"):
+        return 0
+    sub, rest = args[k], args[k + 1:]
+    if sub == "stash":
+        if rest[:1] and not rest[0].startswith("-"):
+            if rest[0] not in ("push", "save"):
+                return 0
+            rest = rest[1:]
+    flags, paths, k = set(), [], 0
+    while k < len(rest):
+        a = rest[k]
+        if a == "--":
+            paths += rest[k + 1:]
+            break
+        if a in ("-e", "-m", "--exclude", "--message", "--pathspec-from-file"):
+            k += 2
+            continue
+        if a.startswith("--"):
+            flags.add(a.split("=", 1)[0])
+        elif a.startswith("-"):
+            flags |= {"-" + c for c in a[1:]}
+        else:
+            paths.append(a)
+        k += 1
+    if not (not paths or any(wipe_start(p, here, imps) for p in paths)):
+        return 0
+    if sub == "clean":
+        if flags & {"-n", "--dry-run"}:
+            return 0
+        if "-x" in flags or not state_ignored(here, imps):
+            return 4
+        return 0
+    if flags & {"-a", "--all"}:
+        return 4
+    if flags & {"-u", "--include-untracked"} and not state_ignored(here, imps):
+        return 4
+    return 0
+
+
+def state_ignored(here, imps):
+    """True when each existing `<improve_root>/state` folder inside the work tree at `here` (the one git clean and
+    git stash reach) is ignored by git; a folder or a check that cannot be read counts as not ignored."""
+    if not os.path.isdir(here):
+        return False
+    rules = load_sibling("rules_layer")
+    code, top = rules.git(Path(here), "rev-parse", "--show-toplevel")
+    if code != 0 or not top:
+        return False
+    for imp in imps:
+        state = os.path.join(imp, "state")
+        if not os.path.isdir(state) or not under(key_path(state), key_path(top)):
+            continue
+        code, _ = rules.git(Path(here), "check-ignore", "-q", "--", state)
+        if code != 0:
+            return False
+    return True
+
+
+SEAL_SCAN = 1024  # first-level folders of a toplevel looked at for `<folder>/state/dispatch-seal`
+
+
+def seal_at(folder):
+    """True when anything stands at `<folder>/state/dispatch-seal` (a folder, a link, a FIFO, a file), or when that
+    name cannot be checked (any error but a missing name)."""
+    try:
+        os.lstat(os.path.join(folder, "state", SEAL_NAME))
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def repo_sealed(top, main_tree, root):
+    """True when a repository (its toplevel and main worktree) holds a seal folder (seal_at): under improve_root from
+    the user layer and the project layers of both, under the engine default `.improve`, or under any first-level
+    folder, so a settings change does not hide one; a toplevel that cannot be listed, or one with more than
+    SEAL_SCAN entries, counts as holding one."""
+    rules = load_sibling("rules_layer")
+    bases = [b for b in (top, main_tree) if b is not None]
+    rels = {DEFAULT_RECORDS[1]}
+    for base in bases:
+        project, _ = rules.project_file(base)
+        values, _ = rules.paths([user_layer(root), project])
+        rels.add(values["improve_root"][0].strip("/"))
+    for base in bases:
+        if any(seal_at(os.path.join(base, rel)) for rel in rels):
+            return True
+        try:
+            with os.scandir(base) as entries:
+                for n, entry in enumerate(entries):
+                    if n >= SEAL_SCAN or seal_at(entry.path):
+                        return True
+        except OSError:
+            return True
+    return False
+
+
+def seal_scope(command, cwd, root):
+    """True when the guard 14 evidence judgments (the seal writes, cd_seal_write, state_wipe, the closed allow list)
+    apply to a call (change after order tda, choice a): the repository of the call's folder holds a seal folder
+    (repo_sealed; a folder change in the command does not move it), the call's folder is not an existing absolute
+    folder, or a path word of the command reaches a repository that holds one. Path words: every word and the value
+    after its `=`, the part before a glob, `$`, backtick or brace, read from the call's folder and from every folder
+    a literal `cd`, `pushd`, `-C`, `--directory`, `--git-dir`, `--work-tree` or `--chdir` names, as written and
+    through links; a bare name only from such a folder. A command with a word built at run time or a folder change
+    this reader cannot follow counts when it names the seal folder or a state folder. More than MAX_LOOKUPS other
+    repositories, or a check that fails, count."""
+    try:
+        if not (isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd)) or not isinstance(command, str):
+            return True
+        rules = load_sibling("rules_layer")
+        top, main_tree = rules.git_layers(Path(cwd))
+        if top is not None and repo_sealed(top, main_tree, root):
+            return True
+        local = [key_path(b) for b in (top, main_tree) if b is not None]
+        text = command.replace("\\\r\n", "").replace("\\\n", "")
+        parsed = parse(text)
+        unsure = parsed is None or re.search(r"[()]", parsed["skel"]) is not None
+        spans = [text[a:b] for a, b, _ in segments(parsed["skel"])] if parsed is not None else SEGMENT_BREAK.split(text)
+        bases, words = [cwd], set()
+        for span in spans:
+            raws = SHELL_WORD.findall(span)
+            plain = [unquote(w) for w in raws]
+            for k, (raw, w) in enumerate(zip(raws, plain)):
+                unsure = unsure or "$" in raw or "`" in raw or w == "popd"
+                value = None
+                if w in ("cd", "pushd") or w in BASE_FLAGS:
+                    value = plain[k + 1] if k + 1 < len(plain) else ""
+                    if not value or value.startswith("-") or re.search(r"[$`*?\[{]", raws[k + 1]):
+                        unsure = True
+                        value = None
+                elif any(w.startswith(f + "=") for f in BASE_FLAGS[1:]):
+                    value = w.split("=", 1)[1]
+                elif w.startswith("-C") and len(w) > 2:
+                    value = w[2:]
+                if value:
+                    value = os.path.expanduser(value)
+                    for base in list(bases):
+                        if len(bases) < MAX_BASES:
+                            bases.append(os.path.normpath(os.path.join(base, value)))
+                for part in {w, w.split("=", 1)[1] if "=" in w else w}:
+                    part = re.split(r"[$`*?\[{]", part, maxsplit=1)[0]
+                    if part and not part.startswith("-"):
+                        words.add(part)
+        found = {}
+        for word in words:
+            word = os.path.expanduser(word)
+            bare = "/" not in word
+            for base in ([word] if os.path.isabs(word) else bases[1:] if bare else bases):
+                full = os.path.normpath(os.path.join(base, word))
+                for path in {full, os.path.realpath(full)}:
+                    real = key_path(path)
+                    if any(under(real, t) for t in local):
+                        continue
+                    here = path
+                    while not os.path.isdir(here) and os.path.dirname(here) != here:
+                        here = os.path.dirname(here)
+                    while not os.path.lexists(os.path.join(here, ".git")) and os.path.dirname(here) != here:
+                        here = os.path.dirname(here)
+                    if not os.path.lexists(os.path.join(here, ".git")):
+                        continue
+                    if here not in found:
+                        if len(found) >= MAX_LOOKUPS:
+                            return True
+                        t, m = rules.git_layers(Path(here))
+                        found[here] = t is not None and repo_sealed(t, m, root)
+                    if found[here]:
+                        return True
+        if unsure:
+            norm = normalized(text)
+            state = state_rel(cwd, root)
+            return SEAL_NAME in norm or state in norm or DEFAULT_RECORDS[1] + "/state" in norm
+        return False
+    except Exception:  # a defect here must not take the seals out of the judgement
+        return True
 
 
 def seal_path(real, root):
@@ -1802,7 +2185,22 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 4
         if writes_to(command, rounds_token, ledger_folder(cwd, root), ledger_anc):
             return 10
-        if writes_to(command, seal_token, ledger_folder(cwd, root), ledger_anc) or cd_seal_write(command, cwd):
+        whole = tool_input.get("command") or ""
+        marked = re.sub(r"[$`{}]", "#", command)  # a glob built at run time or by braces stays unlike the shell's
+        if any(writes_to(c, seal_token, ledger_folder(cwd, root), ledger_anc) for c in (command, marked)) or \
+                cd_seal_write(command, cwd) or marked != command and writes_to(
+                    command, lambda t: SEAL_GLOB.search(collapse(t)) is not None, ledger_folder(cwd, root), ledger_anc):
+            # a write naming the seal folder is refused in any project (a first seal is not forged), the rest only in
+            # the scope of the seals (seal_scope)
+            if writes_to(command, lambda token: SEAL_SEGMENT.search(collapse(token)) is not None) or \
+                    seal_scope(whole, cwd, root):
+                return 14
+        hit = state_wipe(command, cwd, root)  # TD-062: removals that name no guarded file
+        if hit and seal_scope(whole, cwd, root):
+            return hit
+        # a glob fitting another guarded name in a write state_wipe does not read (a redirection, `sed -i`, `touch`)
+        if any(writes_to(c, lambda token: seal_token(token, WIPE_NAMES), ledger_folder(cwd, root), ledger_anc)
+               for c in (command, marked)) and seal_scope(whole, cwd, root):
             return 14
         names = gate_agents(root)
         anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
@@ -2011,11 +2409,394 @@ def writes_verdict(tool_input, root):
     return any(inside(real, str(folder.parent)) for folder in state_folders(real, root))
 
 
-def closed_names(command, cwd, root):
+VERDICT_MARK = "-verdict"  # the closed name of a verdict file, scoped to the records areas (order decision 0)
+DEFAULT_RECORDS = (".claude/reports", ".improve")  # rules_layer.PATH_DEFAULTS records_root and improve_root
+INTERPRETER_WORDS = {"node", "perl", "ruby", "awk", "gawk", "mawk", "nawk", "eval", "source"}
+NULL_SINKS = ("/dev/null", "/dev/stdout", "/dev/stderr")
+SHELL_WORD = re.compile(r"""(?:[^\s;&|()<>'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+""", re.S)
+BASE_FLAGS = ("-C", "--directory", "--git-dir", "--work-tree", "--chdir")
+MAX_BASES = 32  # folders a command may change into before its relative words count as named
+MAX_LOOKUPS = 8  # repositories other than the call's that a command's verdict words may reach
+LINK_WORDS, LINK_LENGTH = 64, 4096  # path words the link check resolves, and the longest one (order decision 4)
+FOLD_STRINGS, FOLD_LENGTH = 5000, 10000  # folded strings kept per command, and the longest one
+GUARDED_STRINGS = tuple(n for n in CLOSED_NAMES) + (LEDGER_NAME, ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME)
+
+
+def unquote(word):
+    """A shell word with its quotes and backslashes taken off as bash reads them (no expansion)."""
+    out, i, n = [], 0, len(word)
+    while i < n:
+        c = word[i]
+        if c == "'":
+            j = word.find("'", i + 1)
+            j = n if j < 0 else j
+            out.append(word[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            i += 1
+            while i < n and word[i] != '"':
+                if word[i] == "\\" and i + 1 < n and word[i + 1] in '"\\$`':
+                    i += 1
+                out.append(word[i])
+                i += 1
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            out.append(word[i + 1])
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def write_sign(command):
+    """True when a Bash command may write a file in a way the closed list cannot follow to a folder (order decision
+    0): writes_to with any target but a null sink (a redirection, a write, move, target or attribute command,
+    touch, mkdir, mkfifo, mknod, dd of=, sed -i, find -exec with a write command), a redirection to a file in any
+    spelling (`>|`, `<>`, `>&`, `&>`), an interpreter or shell word (python, a shell, node, perl, ruby, awk, eval,
+    source), a sed `w`/`W`/`e` command, a find write action, `--output`, `-o <x>`, `of=`, or `git -c`."""
+    if writes_to(command, lambda token: token not in NULL_SINKS and not re.fullmatch(r"&?\d*-?", token)):
+        return True
+    parsed = parse(command)
+    if writes_file(parsed["skel"] if parsed is not None else command):
+        return True
+    norm = normalized(command)
+    for seg in SEGMENT_BREAK.split(norm):
+        words = [w for w in WORD_BREAK.split(seg) if w]
+        names = [os.path.basename(w) for w in words]
+        for k, (w, name) in enumerate(zip(words, names)):
+            if PY_PROGRAM.match(name) or name in SHELLS or name in INTERPRETER_WORDS:
+                return True
+            if w.startswith("--output") or w.startswith("of=") or (w == "-o" and k + 1 < len(words)):
+                return True
+        if "sed" in names and any(SED_WRITE.search(w) for w in words[names.index("sed") + 1:]):
+            return True
+        if "find" in names and FIND_WRITES & set(words):
+            return True
+        if "git" in names and "-c" in words[names.index("git") + 1:]:
+            return True
+    return False
+
+
+def repo_records(path, root, cache):
+    """The records areas (key_path) of the repository holding `path`: records_root and improve_root from the user
+    layer and the project layers of the main worktree and the toplevel, and the engine defaults (DEFAULT_RECORDS),
+    under the main worktree and the toplevel. Empty outside a repository. None past MAX_LOOKUPS repositories."""
+    here = Path(path)
+    while not os.path.isdir(here) and here.parent != here:  # os.path.isdir: a name too long is no folder
+        here = here.parent
+    real = key_path(here)
+    for top, areas in cache.get("repos", []):
+        if under(real, top):
+            return areas
+    if len(cache.setdefault("repos", [])) >= MAX_LOOKUPS:
+        return None
+    rules = load_sibling("rules_layer")
+    top, main_tree = rules.git_layers(here)
+    if top is None:
+        cache["repos"].append((real, []))
+        return []
+    rels = set(DEFAULT_RECORDS)
+    for base in {top, main_tree or top}:
+        project, _ = rules.project_file(base)
+        values, _ = rules.paths([user_layer(root), project])
+        rels |= {values["records_root"][0], values["improve_root"][0]}
+    areas = sorted({key_path(base / rel.strip("/")) for base in (top, main_tree) if base is not None for rel in rels})
+    cache["repos"].append((key_path(top), areas))
+    if main_tree is not None:
+        cache["repos"].append((key_path(main_tree), areas))
+    return areas
+
+
+def in_records(path, root, cache):
+    """True (or None past the lookup cap) when a path is in a records area of its repository or of the call's, or
+    passes through a folder named as an engine default (`.improve`, `.claude/reports`) anywhere."""
+    plain = os.path.normpath(path)
+    low = plain.lower().replace(os.sep, "/") + "/"
+    if any("/" + rel + "/" in low for rel in DEFAULT_RECORDS):
+        return True
+    found = False
+    for where in (path, cache["cwd"]):
+        areas = repo_records(where, root, cache)
+        if areas is None:
+            return None
+        real = key_path(path)
+        found = found or any(under(real, a) or under(key_path(plain), a) for a in areas)
+    return found
+
+
+def verdict_named(command, cwd, root):
+    """True when the `-verdict` name in a subagent command counts as naming a verdict file (order decision 0): the
+    command has a write sign (write_sign); or a word holding the name is built at run time (`$`, a backtick, a
+    brace), has a `=`, has a glob in its folder part, or, resolved from the call's folder and from every folder a
+    literal `cd`, `pushd`, `-C`, `--directory`, `--git-dir`, `--work-tree` or `--chdir` names (all of them, in any
+    order: a folder change that ends with its command is still followed), is in a records area (in_records); or a
+    folder change this reader cannot follow (`cd $X`, `cd -`, `cd` with no folder, `popd`, a subshell) stands in the
+    command; or the command cannot be read."""
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    if write_sign(text) or not (isinstance(cwd, str) and os.path.isdir(cwd)):
+        return True
+    parsed = parse(text)
+    if parsed is None or re.search(r"[()]", parsed["skel"]):
+        return True
+    bases, unsure, marked = {cwd}, False, []
+    for a, b, _ in segments(parsed["skel"]):
+        raws = SHELL_WORD.findall(text[a:b])
+        words = [unquote(w) for w in raws]
+        for k, w in enumerate(words):
+            value = None
+            if w in ("cd", "pushd") or w in BASE_FLAGS:
+                value = words[k + 1] if k + 1 < len(words) else ""
+                if w in ("cd", "pushd") and (not value or value.startswith("-")):
+                    unsure = True
+                    continue
+            elif w == "popd":
+                unsure = True
+            elif any(w.startswith(f + "=") for f in BASE_FLAGS[1:]):
+                value = w.split("=", 1)[1]
+            elif w.startswith("-C") and len(w) > 2:
+                value = w[2:]
+            if value is None:
+                if VERDICT_MARK in normalized(raws[k]) or VERDICT_MARK in w.lower():
+                    marked.append((raws[k], w))
+                continue
+            if not value or value.startswith("-") or re.search(r"[$`*?\[{]", value):
+                unsure = True
+                continue
+            value = os.path.expanduser(value)
+            bases |= {os.path.normpath(os.path.join(base, value)) for base in bases}
+            if len(bases) > MAX_BASES:
+                return True
+    if not marked:
+        return VERDICT_MARK in normalized(text)  # the name only where no word shows it: built by the shell
+    if unsure:
+        return True
+    cache = {"cwd": cwd}
+    for raw, word in marked:
+        if re.search(r"[$`{}]", raw) or "=" in word:
+            return True
+        folder = os.path.dirname(word)
+        if WIPE_GLOB.search(folder):
+            return True
+        word = os.path.expanduser(word)
+        for full in [word] if os.path.isabs(word) else [os.path.join(base, word) for base in bases]:
+            hit = in_records(full, root, cache)
+            if hit is None or hit:
+                return True
+    return False
+
+
+def python_code(command):
+    """The python code a command hands an interpreter: `-c` arguments of a python word (also after `uv run`),
+    heredoc bodies and here-string words when a python word stands in the command. At most 200 000 characters."""
+    if not any(PY_PROGRAM.match(os.path.basename(w)) for w in WORD_BREAK.split(normalized(command)) if w):
+        return []
+    found = []
+    parsed = parse(command)
+    if parsed is not None:
+        found += [command[start:stop] for _, start, stop in parsed["bodies"]]
+        found += [unquote(command[op[2][0]:op[2][1]]) for op in parsed["ops"] if op[0] == "hs"]
+        spans = [command[a:b] for a, b, _ in segments(parsed["skel"])]
+    else:
+        spans = SEGMENT_BREAK.split(command)
+    for span in spans:
+        try:
+            words = shlex.split(span)
+        except ValueError:
+            continue
+        for k, w in enumerate(words):
+            if PY_PROGRAM.match(os.path.basename(w)):
+                j = k + 1
+                while j < len(words) and words[j].startswith("-") and words[j] != "-":
+                    if re.fullmatch(r"-[A-Za-z]*c", words[j]) and j + 1 < len(words):
+                        found.append(words[j + 1])
+                        break
+                    if words[j].startswith("-c") and len(words[j]) > 2:
+                        found.append(words[j][2:])
+                        break
+                    j += 1
+    out, size = [], 0
+    for code in found:
+        size += len(code)
+        if size > 200000:
+            break
+        out.append(code)
+    return out
+
+
+PATH_CALLS = {"Path", "PurePath", "PosixPath", "PurePosixPath", "WindowsPath", "PureWindowsPath"}
+
+
+def fold(node, env, depth=0):
+    """The string a python expression makes from constants alone, or None: a string constant, a name bound to one,
+    `+`, adjacent literals, an f-string of foldable parts, `sep.join([...])`, `os.path.join(...)`, `Path(...)`,
+    `/` between them, `'%s' % (...)`, `'{}'.format(...)` and `str(...)`. No width or format spec is folded."""
+    if depth > 40:
+        return None
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for v in node.values:
+            if isinstance(v, ast.FormattedValue):
+                if v.format_spec is not None:
+                    return None
+                v = v.value
+            s = fold(v, env, depth + 1)
+            if s is None:
+                return None
+            parts.append(s)
+        return "".join(parts)
+    result = None
+    if isinstance(node, ast.BinOp):
+        left, right = fold(node.left, env, depth + 1), None
+        if isinstance(node.op, ast.Mod) and left is not None and not re.search(r"%[-+ #0]*[\d*]", left):
+            items = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
+            values = [fold(e, env, depth + 1) for e in items]
+            if all(v is not None for v in values):
+                try:
+                    result = left % tuple(values)
+                except (TypeError, ValueError):
+                    return None
+        else:
+            right = fold(node.right, env, depth + 1)
+            if left is None or right is None:
+                return None
+            if isinstance(node.op, ast.Add):
+                result = left + right
+            elif isinstance(node.op, ast.Div):
+                result = left.rstrip("/") + "/" + right
+    elif isinstance(node, ast.Call) and not node.keywords:
+        func, args = node.func, [fold(a, env, depth + 1) for a in node.args]
+        name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+        if any(a is None for a in args):
+            return None
+        owner = fold(func.value, env, depth + 1) if isinstance(func, ast.Attribute) else None
+        if name == "join" and owner is not None and len(node.args) == 1 and isinstance(
+                node.args[0], (ast.List, ast.Tuple)):
+            items = [fold(e, env, depth + 1) for e in node.args[0].elts]
+            result = owner.join(items) if all(i is not None for i in items) else None
+        elif name == "join" and owner is None and args:
+            result = "/".join(args)
+        elif name == "format" and owner is not None:
+            import string
+            try:
+                if any(spec or conv for _, _, spec, conv in string.Formatter().parse(owner)):
+                    return None
+                result = owner.format(*args)
+            except (IndexError, KeyError, ValueError):
+                return None
+        elif name in PATH_CALLS and args:
+            result = "/".join(args)
+        elif name == "joinpath" and isinstance(func, ast.Attribute):
+            base = fold(func.value, env, depth + 1)
+            result = "/".join([base] + args) if base is not None else None
+        elif name == "str" and len(args) == 1:
+            result = args[0]
+    return result if result is None or len(result) <= FOLD_LENGTH else None
+
+
+def folded_strings(command):
+    """Every string fold makes from the python code of a command (python_code); code that does not parse adds
+    nothing (judged as before)."""
+    out = []
+    for code in python_code(command):
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+        env = {}
+        for _ in range(2):  # a name bound after its use in the text, as `b = a + 'x'` before `a = ...` in a loop
+            for node in ast.walk(tree):
+                target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else \
+                    node.target if isinstance(node, ast.AnnAssign) and node.value is not None else None
+                if isinstance(target, ast.Name):
+                    value = fold(node.value, env)
+                    if value is not None:
+                        env[target.id] = value
+        for node in ast.walk(tree):
+            if isinstance(node, ast.expr):
+                value = fold(node, env)
+                if value is not None:
+                    out.append(value)
+                    if len(out) >= FOLD_STRINGS:
+                        return out
+    return out
+
+
+def link_named(command, cwd, root, extra=()):
+    """True when a path word of a subagent command (no `$` or backtick; `extra` adds folded strings) resolves, from
+    the call's folder and through links, into a `<improve_root>/state` folder (of the call's repository, or one
+    named so under any folder), or when a `ln` in the same command takes a source at, inside or above such a folder
+    (the link it makes does not exist yet when this runs). More than LINK_WORDS path words, or one longer than
+    LINK_LENGTH, count as named (order decision 4)."""
+    if not (isinstance(cwd, str) and os.path.isdir(cwd)):
+        return False
+    rel = state_rel(cwd, root)
+    states = []
+    for imp in wipe_layout(cwd, root):
+        states.append(os.path.join(imp, "state"))
+    rels = {rel, ".improve/state"}
+
+    def guarded(path, above=False):
+        real = key_path(path)
+        if any(under(real, s) or (above and under(s, real)) for s in states):
+            return True
+        low = real.replace(os.sep, "/").lower() + "/"
+        return any("/" + r + "/" in low for r in rels)
+
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    parsed = parse(text)
+    spans = [text[a:b] for a, b, _ in segments(parsed["skel"])] if parsed is not None else SEGMENT_BREAK.split(text)
+    seen, count = set(), 0
+    for span in spans:
+        raws = SHELL_WORD.findall(span)
+        words = [unquote(w) for w in raws]
+        lead = [w for w in words if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
+        if lead and os.path.basename(lead[0]) == "ln":
+            plain = [w for w in lead[1:] if not w.startswith("-") and "$" not in w and "`" not in w]
+            sources = plain[:-1] if len(plain) >= 2 else plain
+            target = wipe_resolve(plain[-1], cwd) if len(plain) >= 2 else cwd
+            places = [cwd, target, os.path.dirname(target)]
+            if any(guarded(wipe_resolve(s, p), above=True) for s in sources for p in places):
+                return True
+        for raw, word in zip(raws, words):
+            if "$" in raw or "`" in raw or word.startswith("-") or not word or word in seen:
+                continue
+            seen.add(word)
+            if len(word) > LINK_LENGTH:
+                return True
+            if "/" not in word and not word.startswith("~") and not os.path.islink(os.path.join(cwd, word)):
+                continue
+            count += 1
+            if count > LINK_WORDS:
+                return True
+            if guarded(wipe_resolve(word, cwd)):
+                return True
+    roots = {key_path(p) for s in states for p in (s, os.path.dirname(s))}
+    for s in extra:
+        if s and len(s) <= LINK_LENGTH and key_path(wipe_resolve(s, cwd)) in roots:
+            return True  # python code naming the improve root or its state folder itself (`os.rename('.improve', x)`)
+        if "/" in s and len(s) <= LINK_LENGTH and s not in seen:
+            seen.add(s)
+            count += 1
+            if count > LINK_WORDS * 2:
+                return True
+            if guarded(wipe_resolve(s, cwd)):
+                return True
+    return False
+
+
+def closed_names(command, cwd, root, writing=False):
     """True when the command names what the closed allow list guards: an engine script (a glob word that fits one
-    counts), the seal folder, `<improve_root>/state`, or a verdict file, in its text as written or normalized; or an
-    interpreter whose script word is built at run time (`python3 "$E" review record`). Full-line `#` comments of a
-    python heredoc body are not read (a comment runs nothing)."""
+    counts), the seal folder, `<improve_root>/state`, in its text as written or normalized; a verdict file name
+    (`-verdict`) when the command writes (`writing`, a redirection target or a log path) or verdict_named counts it;
+    a guarded name or path that its python code folds from constant pieces (folded_strings, TD-066); a path that
+    reaches the state folder through a link (link_named, TD-066); or an interpreter whose script word is built at
+    run time (`python3 "$E" review record`). Full-line `#` comments of a python heredoc body are not read (a comment
+    runs nothing)."""
     text = command
     parsed = parse(command)
     if parsed is not None:
@@ -2030,9 +2811,11 @@ def closed_names(command, cwd, root):
             body = "\n".join(ln for ln in command[start:stop].split("\n") if not ln.lstrip().startswith("#"))
             text = text[:start] + body + text[stop:]
     state = re.compile(r"(?:^|[^\w.-])" + re.escape(state_rel(cwd, root)) + r"(?![\w.-])")
+    verdict = False
     for variant in (text.lower(), normalized(text)):
-        if any(n in variant for n in CLOSED_NAMES) or state.search(variant):
+        if any(n in variant for n in CLOSED_NAMES if n != VERDICT_MARK) or state.search(variant):
             return True
+        verdict = verdict or VERDICT_MARK in variant
     words = [w for w in re.split(r"[\s;&|()<>'\"]+", text.lower()) if w]
     for i, word in enumerate(words):
         if any(c in word for c in "*?[") and any(fnmatch.fnmatch(n, os.path.basename(word))
@@ -2044,11 +2827,17 @@ def closed_names(command, cwd, root):
                 j += 1
             if j < len(words) and re.search(r"[$`*?\[{]", words[j]):
                 return True
-    return False
+    if verdict and (writing or verdict_named(command, cwd, root)):
+        return True
+    folded = folded_strings(command)
+    if any(n in s.lower() for s in folded for n in GUARDED_STRINGS) or any(state.search(s.lower()) for s in folded):
+        return True
+    return link_named(command, cwd, root, folded)
 
 
 def sensitive_target(word, cwd, root):
-    return closed_names(word, cwd, root) or "$" in word or "`" in word
+    """True for a redirection target or log path that names a guarded place; a verdict name counts as written."""
+    return closed_names(word, cwd, root, writing=True) or "$" in word or "`" in word
 
 
 def engine_read(script, args):
@@ -2298,7 +3087,10 @@ def decide(data, root):
         return deny(SUBAGENT_DISPATCH_REASON), {"guard": 15, "unknown": 0}, None
     # closed allow list (main decision 16): a subagent command that names an engine script, the seal or state folder
     # or a verdict file passes only in an allowed form
-    if sub_bash and closed_out(tool_input.get("command"), data, root):
+    # an implementation tier's verdict heredoc is refused outside the scope of the seals too (E4)
+    if sub_bash and closed_out(tool_input.get("command"), data, root) and (
+            verdict_form(tool_input.get("command")) or
+            seal_scope(tool_input.get("command"), data.get("cwd"), root)):
         return deny(CLOSED_REASON), {"guard": 14, "unknown": 0}, None
     # a verdict is the review lane's: an implementation tier does not write one with Write or Edit (decision 12)
     if tool in ("Write", "Edit") and isinstance(agent, str) and agent and writes_verdict(tool_input, root) \

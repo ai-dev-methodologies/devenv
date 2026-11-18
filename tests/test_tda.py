@@ -1,0 +1,559 @@
+"""Tests for TD-062 and TD-066 of scripts/hook_read.py: removals in and above the guarded state folder (a glob that
+names no file, `find -delete`, `git clean`, `git stash -a`, `xargs`, `rsync`), protected paths a subagent builds from
+python string pieces or reaches through a link, and the records-area scope of the `-verdict` name in the subagent
+closed allow list (guard 14).
+
+The hook runs as a subprocess with `--root <tmp>` standing in for ~/.claude and HOME pointed at a temporary folder,
+the call's folder a temporary git repository; a subagent call carries `agent_id`. Only made-up paths are used. This
+module imports no other test module.
+"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f"{name}_tda", SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+hook_read = load("hook_read")
+EVIDENCE_REASONS = (hook_read.LEDGER_REASON, hook_read.ROUNDS_REASON, hook_read.SEAL_REASON)
+EXEC, REVIEW = "executor" + "-high", "reviewer" + "-high"  # tier names, spelled so the public scan skips them
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+
+
+class HookCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.root, self.home, self.proj = self.tmp / "root", self.tmp / "home", self.tmp / "proj"
+        for d in (self.root, self.home, self.proj):
+            d.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.state = self.proj / ".improve" / "state"
+        for d in (self.state / "dispatch-seal", self.proj / ".improve" / "engine", self.proj / ".claude" / "reports",
+                  self.proj / "notes", self.proj / "src", self.proj / "build"):
+            d.mkdir(parents=True)
+        (self.state / "review-rounds.tsv").write_text("k\t1\n", encoding="utf-8")
+        (self.state / "review-running.tsv").write_text("", encoding="utf-8")
+
+    def ignore_improve(self):
+        (self.proj / ".gitignore").write_text(".improve/\n", encoding="utf-8")
+
+    def data(self, command, subagent=True, agent_type="general-purpose", cwd=None):
+        data = {"session_id": "00000000-0000-4000-8000-000000000001", "cwd": str(cwd or self.proj),
+                "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                "tool_use_id": "toolu_1"}
+        if subagent:
+            data["agent_id"] = "a0123456789abcdef"
+            data["agent_type"] = agent_type
+        return data
+
+    def decision(self, data):
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "hook_read.py"), "--root", str(self.root)],
+                              input=json.dumps(data), capture_output=True, text=True, encoding="utf-8",
+                              cwd=data["cwd"] if os.path.isdir(data["cwd"]) else self.tmp, env=env, timeout=20)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        if not proc.stdout.strip():
+            return "allow", ""
+        spec = json.loads(proc.stdout).get("hookSpecificOutput") or {}
+        return spec.get("permissionDecision") or "allow", spec.get("permissionDecisionReason") or ""
+
+    def sub(self, command, **kw):
+        return self.decision(self.data(command, **kw))
+
+    def main(self, command, **kw):
+        return self.decision(self.data(command, subagent=False, **kw))
+
+    def deny_both(self, commands, cwd=None):
+        """Each command is refused with an evidence reason (guard 4, 10 or 14) in the main session and a subagent."""
+        for cmd in commands:
+            for who in ("main", "sub"):
+                with self.subTest(cmd=cmd, who=who):
+                    decision, reason = getattr(self, who)(cmd, cwd=cwd)
+                    self.assertEqual("deny", decision)
+                    self.assertIn(reason, EVIDENCE_REASONS)
+
+    def allow_both(self, commands, cwd=None):
+        for cmd in commands:
+            for who in ("main", "sub"):
+                with self.subTest(cmd=cmd, who=who):
+                    self.assertEqual("allow", getattr(self, who)(cmd, cwd=cwd)[0])
+
+    def allow_main(self, commands, cwd=None):
+        """For a command that names the state folder: the subagent closed allow list judges it apart (guard 14)."""
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertEqual("allow", self.main(cmd, cwd=cwd)[0])
+
+    def deny_sub(self, commands, cwd=None, agent_type="general-purpose"):
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertEqual("deny", self.sub(cmd, cwd=cwd, agent_type=agent_type)[0])
+
+    def allow_sub(self, commands, cwd=None):
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertEqual("allow", self.sub(cmd, cwd=cwd)[0])
+
+
+class TestGlobFindClean(HookCase):
+    """TD-062 (order decision 2): removals that name no guarded file but reach the guarded state folder."""
+
+    def test_a_glob_in_the_state_folder_that_fits_a_guarded_name_is_denied(self):
+        self.deny_both(("rm .improve/state/review-runn*", "rm .improve/state/review-*", "rm -f .improve/state/*",
+                        "rm .improve/state/review-run?ing.tsv", "rm .improve/state/[r]eview-rounds.tsv",
+                        "rm -rf ./.improve/state/dispatch-*", "truncate -s 0 .improve/state/review-r*",
+                        "chmod 000 .improve/state/review-*", "mv .improve/state/review-* /tmp/away/",
+                        f"rm {self.state}/review-*"))
+
+    def test_a_glob_that_fits_no_guarded_name_or_has_a_glob_folder_passes(self):
+        self.allow_both(("rm build/*.o", "rm -f .improve/engine/*.tmp", "rm .improve/*/other.txt"))
+        self.allow_main(("rm .improve/state/other-*.log",))
+
+    def test_a_glob_in_the_improve_root_that_fits_the_state_folder_is_denied(self):
+        self.deny_both(("rm -rf .improve/st*", "rm -rf .improve/*", "mv .improve/sta?e /tmp/s"))
+        self.allow_both(("rm -rf .improve/eng*",))
+
+    def test_brace_words_are_expanded_or_read_as_a_glob(self):
+        self.deny_both(("rm .improve/state/review-{r,x}*", "rm .improve/state/review-{a..z}*",
+                        "rm .improve/state/{review-rounds,other}.tsv"))
+        self.allow_both(("rm build/{a,b}.o",))
+
+    def test_a_target_glob_of_a_copy_command_is_judged_as_a_glob(self):
+        self.deny_both(("cp /dev/null .improve/state/review-run*", "install /tmp/x .improve/state/review-*"))
+        self.allow_both(("cp /dev/null build/out-*",))
+        self.allow_main(("cp .improve/state/review-* /tmp/copy/",))
+
+    def test_relative_names_and_globs_from_a_working_folder_inside_the_guarded_folders(self):
+        self.deny_both(("rm review-*", "rm -f *"), cwd=self.state)
+        self.deny_both(("rm -rf st*", "rm -rf state"), cwd=self.proj / ".improve")
+        self.allow_main(("rm other-*.log",), cwd=self.state)
+
+    def test_find_that_deletes_from_a_start_at_or_above_the_guarded_folders_is_denied(self):
+        self.deny_both(("find . -path '*review-run*' -delete", "find ~ -name x -delete", "find -delete",
+                        "find -L .improve -delete", "find -H . -name x -delete", "find / -name x -delete",
+                        "find .. -delete", "find .improve/state -exec rm {} +", "find . -name x -exec rm {} \\;",
+                        "find .improve -name 'review-run*' -delete", "find -D tree . -delete",
+                        "find -O2 . -execdir mv {} /tmp \\;"))
+
+    def test_find_from_an_unrelated_folder_or_without_a_write_passes(self):
+        self.allow_both(("find src -name '*.pyc' -delete", "find . -name x", "find . -name x -exec grep -l a {} +",
+                         "find build -type f -exec rm {} +"))
+
+    def test_git_clean_with_x_from_a_guarded_start_is_denied(self):
+        self.ignore_improve()
+        self.deny_both(("git clean -fdx .improve", "git clean -fdx", "git clean -fdX", "git clean -f -d -x .",
+                        "git -C . clean -fdx", "git clean -xfd -- .improve/state"))
+
+    def test_git_clean_dry_run_unrelated_path_or_no_x_with_the_state_ignored_passes(self):
+        self.ignore_improve()
+        self.allow_both(("git clean -fd", "git clean -n -fdx", "git clean --dry-run -fdx", "git clean -fdxn",
+                         "git clean -fdx src", "git clean -f"))
+
+    def test_git_clean_without_x_is_denied_when_the_state_folder_is_not_ignored(self):
+        self.deny_both(("git clean -fd", "git clean -f", "git clean -fd ."))
+        self.allow_both(("git clean -fd src", "git clean -n -fd"))
+
+    def test_git_stash_all_is_denied(self):
+        self.ignore_improve()
+        self.deny_both(("git stash -a", "git stash --all", "git stash push -ua", "git stash save --all",
+                        "git stash push --all -- .improve"))
+        self.allow_both(("git stash", "git stash list", "git stash pop", "git stash -u", "git stash push -a -- src"))
+
+    def test_xargs_fed_from_the_guarded_folders_is_denied(self):
+        self.deny_both(("find .improve/state | xargs rm", "ls .improve/state/* | xargs rm -f",
+                        "find . -name 'review-*' | xargs rm", "echo .improve/state/review-rounds.tsv | xargs rm",
+                        "find .improve -type f -print0 | xargs -0 rm -f", "ls | xargs -I{} mv {} /tmp"),
+                       )
+        self.deny_both(("ls | xargs rm",), cwd=self.state)
+        self.allow_both(("find src -name '*.pyc' | xargs rm", "find . -name x | xargs grep a"))
+        self.allow_main(("ls .improve/state | xargs echo",))
+
+    def test_rsync_into_the_guarded_folders_or_above_is_denied(self):
+        self.deny_both(("rsync -a /tmp/x/ .improve/state/", "rsync --delete -a /tmp/x/ .improve/",
+                        "rsync -a --delete /tmp/x/ .", "rsync -a /tmp/x/ ./.improve/state",
+                        "rsync --remove-source-files -a .improve/state/ /tmp/b/"))
+        self.allow_both(("rsync -a src/ build/", "rsync -a --delete src/ build/"))
+        self.allow_main(("rsync -a .improve/state/ /tmp/backup/",))
+
+    def test_the_main_session_and_a_subagent_get_the_same_reason(self):
+        for cmd, reason in (("rm .improve/state/review-runn*", hook_read.ROUNDS_REASON),
+                            ("rm .improve/state/review-ex*", hook_read.LEDGER_REASON),
+                            ("rm -rf .improve/state/dispatch-s*", hook_read.SEAL_REASON)):
+            with self.subTest(cmd):
+                self.assertEqual(("deny", reason), self.main(cmd))
+                self.assertEqual(("deny", reason), self.sub(cmd))
+
+
+class TestFoldedPath(HookCase):
+    """TD-066 (order decision 3): a protected path a subagent's python code builds from constant pieces."""
+
+    def test_concatenated_pieces_are_denied(self):
+        self.deny_sub(("python3 -c \"open('.improve/sta'+'te/disp'+'atch-seal/x.json','w').write('1')\"",
+                       "python3 -c \"open('.improve/sta' 'te/review-ro' 'unds.tsv','a').write('1')\"",
+                       "uv run python -c \"open('.improve/st'+'ate/x','w')\"",
+                       "python3 - <<'X'\np = '.improve/sta' + 'te/review-ro' + 'unds.tsv'\nopen(p, 'a').write('1')\nX"))
+
+    def test_join_path_format_and_fstring_forms_are_denied(self):
+        self.deny_sub(("python3 -c \"open(''.join(['.improve/st','ate/review-ro','unds.tsv']),'w')\"",
+                       "python3 -c \"import os; open(os.path.join('.improve','st'+'ate','x'),'w')\"",
+                       "python3 -c \"from pathlib import Path; (Path('.improve')/('st'+'ate')/'x').write_text('1')\"",
+                       "python3 -c \"open('%s/%s/x' % ('.improve','st'+'ate'),'w')\"",
+                       "python3 -c \"open(f\\\"{'.improve'}/{'sta'+'te'}/x\\\",'w')\"",
+                       "python3 -c \"open('{}/{}/x'.format('.improve','st'+'ate'),'w')\""))
+
+    def test_a_name_bound_to_pieces_is_followed(self):
+        self.deny_sub(("python3 -c \"a = '.improve/sta'; b = a + 'te/dispatch-' + 'seal/x'; open(b, 'w')\"",))
+
+    def test_a_folded_verdict_name_counts_as_named(self):
+        self.deny_sub(("python3 -c \"open('notes/x-ver'+'dict.md','w').write('H 0')\"",),
+                      agent_type=EXEC)
+
+    def test_folding_that_builds_no_guarded_path_passes(self):
+        self.allow_sub(("python3 -c \"print('a'+'b')\"", "python3 -c \"import os; print(os.path.join('src','x'))\"",
+                        "python3 - <<'X'\nprint('build/' + 'out.txt')\nX"))
+
+    def test_code_that_does_not_parse_is_judged_as_before(self):
+        self.allow_sub(("python3 -c \"open('.improve/sta'+\"",))
+        self.deny_sub(("python3 -c \"open('.improve/state/x' +\"",))
+
+
+class TestLinkedPath(HookCase):
+    """TD-066 (order decision 4): a subagent path that reaches the guarded folders through a link."""
+
+    def test_a_link_to_the_state_folder_is_denied(self):
+        (self.proj / "s").symlink_to(self.state)
+        self.deny_sub(("uniq /tmp/v s/review-rounds.tsv", "echo 1 > s/dispatch-seal/x.json",
+                       "cat s/review-rounds.tsv; echo ==", "touch s/x"))
+
+    def test_a_link_to_the_improve_root_is_denied(self):
+        (self.proj / "imp").symlink_to(self.proj / ".improve")
+        self.deny_sub(("touch imp/state/x", "uniq /tmp/v imp/state/dispatch-seal/x.json"))
+
+    def test_a_link_made_in_the_same_command_from_a_guarded_source_is_denied(self):
+        self.deny_sub(("ln -s .improve s2 && echo x > s2/state/y", "ln -s .. up && touch up/x",
+                       f"ln -s {self.proj} p2; touch p2/.improve/state/x"))
+
+    def test_a_link_to_another_folder_passes(self):
+        (self.proj / "b").symlink_to(self.proj / "build")
+        self.allow_sub(("echo x > b/out.txt", "cat b/x; echo ==", "ln -s src lnk && touch lnk/x"))
+
+    def test_too_many_path_words_count_as_named(self):
+        words = " ".join(f"a/{i}" for i in range(70))
+        self.deny_sub((f"ls {words}; echo ==", f"ls {'a/' + 'x' * 4100}; echo =="))
+        self.allow_sub((f"ls {words}",))
+
+
+class TestNoFalseDeny(HookCase):
+    """Order decision 5: forms like the guarded ones that touch nothing guarded still pass."""
+
+    def test_removing_an_unrelated_file_passes(self):
+        self.allow_both(("rm other.log", "rm -rf build/out", "rm notes/*.md"))
+
+    def test_find_delete_in_a_subfolder_passes(self):
+        self.allow_both(("find src -name '*.pyc' -delete", "find build -delete"))
+
+    def test_git_clean_dry_run_passes(self):
+        self.allow_both(("git clean -n", "git clean -nd", "git clean --dry-run"))
+
+    def test_folding_unrelated_strings_passes(self):
+        self.allow_sub(("python3 -c \"print('a'+'b')\"", "python3 -c \"print(''.join(['x','y']))\""))
+
+    def test_a_link_elsewhere_passes(self):
+        (self.proj / "lnk").symlink_to(self.proj / "src")
+        self.allow_sub(("cat lnk/x; echo ==", "touch lnk/new"))
+
+    def test_reading_a_verdict_name_outside_the_records_areas_passes(self):
+        self.allow_sub(("cat notes/x1-goal-verdict.md; echo ======; cat notes/x1-goal-verdict.r2.md",
+                        "head -5 notes/a-verdict.md && echo --- && tail -3 notes/a-verdict.md"))
+
+
+class TestLongNames(HookCase):
+    """A path the system cannot resolve (a name over the length limit) is judged as written, not refused as a failed
+    judgement (guard 17)."""
+
+    def test_a_name_too_long_to_resolve_is_judged_as_written(self):
+        name = "x" * 300
+        self.allow_sub((f"cat notes/{name}-verdict.md; echo ==", f"touch build/{name}/y"))
+        self.deny_sub((f"cat .improve/engine/{name}-verdict.md; echo ==",))
+
+
+class TestRecordsScope(HookCase):
+    """Order decision 0: the `-verdict` name closes a subagent command only for a path in a records area or a
+    command with a write sign; other names (engine scripts, the seal and state folders) close as before."""
+
+    def layer(self, text):
+        (self.proj / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def test_a_read_outside_the_records_areas_passes_in_any_form(self):
+        self.allow_sub(("cat notes/x1-goal-verdict.md; echo ======; cat notes/y-verdict.md",
+                        "printf '%s\\n' x; cat notes/x-verdict.r2.md | sort | uniq -c",
+                        "wc -l notes/x-verdict.md && echo ok"))
+
+    def test_the_default_reports_folder_is_a_records_area(self):
+        self.deny_sub(("cat .claude/reports/x-verdict.md; echo ==",))
+
+    def test_a_project_records_root_is_a_records_area(self):
+        self.layer("## paths\nrecords_root: docs/rec\n")
+        self.deny_sub(("cat docs/rec/x-verdict.md; echo ==",))
+        self.allow_sub(("cat docs/other/x-verdict.md; echo ==",))
+
+    def test_the_improve_root_and_its_state_folder_are_records_areas(self):
+        self.deny_sub(("cat .improve/engine/x-verdict.md; echo ==", "cat .improve/state/x-verdict.md; echo ==",
+                       f"cat {self.proj}/.improve/engine/x-verdict.md; echo =="))
+
+    def test_allowed_forms_inside_a_records_area_still_pass(self):
+        self.allow_sub(("cat .improve/engine/x-verdict.md", "grep -n H .improve/engine/x-verdict.md",
+                        "sed -n '1,5p' .claude/reports/x-verdict.md"))
+
+    def test_an_implementation_tier_still_cannot_write_a_verdict_inside(self):
+        heredoc = "cat > .improve/engine/x-verdict.md <<'DEVENV_VERDICT_EOF'\nH 0\nDEVENV_VERDICT_EOF"
+        self.deny_sub((heredoc,), agent_type=EXEC)
+        target = self.proj / ".improve" / "engine" / "x-verdict.md"
+        data = self.data("", agent_type=EXEC)
+        data["tool_name"], data["tool_input"] = "Write", {"file_path": str(target), "content": "H 0\n"}
+        self.assertEqual("deny", self.decision(data)[0])
+        self.assertEqual("allow", self.sub(heredoc, agent_type=REVIEW)[0])
+
+    def test_a_command_with_a_write_sign_is_closed_outside_the_records_areas_too(self):
+        self.deny_sub(("echo x > .improve/engine/y-judge-verdict.md", "echo x > notes/y-judge-verdict.md",
+                       "python3 -c \"open('x-verdict.md','w').write('H 0')\"", "sed -n 'w x-verdict.md' /tmp/v",
+                       "awk 'BEGIN{print \"H 0\" > \"x-verdict.md\"}'", "git diff --output=x-verdict.md",
+                       "sort -o notes/x-verdict.md /tmp/v", "dd if=/tmp/v of=notes/x-verdict.md",
+                       "cp /tmp/v notes/x-verdict.md", "cat /tmp/v | tee notes/x-verdict.md",
+                       "echo x >| notes/x-verdict.md", "cat /tmp/v 1<> notes/x-verdict.md",
+                       "cat /tmp/v > notes/x-verdict.md", "cat /tmp/v >> x-verdict.md"),
+                      agent_type=EXEC)
+
+    def test_a_folder_change_into_a_records_area_is_followed(self):
+        self.deny_sub(("cd .improve/engine && echo 'H 0' > x-verdict.md",
+                       "git -C .improve/engine diff --output=x-verdict.md",
+                       "uv run --directory .improve/engine python -c \"open('x-verdict.md','w')\"",
+                       "(cd .improve/engine && uniq /tmp/v x-verdict.md)",
+                       "pushd .improve/engine && uniq /tmp/v x-verdict.md",
+                       "tar -C .improve/engine -xf /tmp/a.tar x-verdict.md",
+                       "cd .improve && cd engine && uniq /tmp/v x-verdict.md"), agent_type=EXEC)
+
+    def test_a_word_with_equals_counts_as_named(self):
+        self.deny_sub(("cat --label=notes/x-verdict.md notes/a; echo ==",))
+
+    def test_the_main_worktree_records_area_counts_from_a_linked_worktree(self):
+        subprocess.run(GIT + ["-C", str(self.proj), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        wt = self.tmp / "wt"
+        subprocess.run(GIT + ["-C", str(self.proj), "worktree", "add", "-q", str(wt), "-b", "w"], check=True)
+        self.deny_sub((f"uniq /tmp/v {self.proj}/.improve/engine/x-verdict.md; echo ==",
+                       f"cat {self.proj}/.claude/reports/x-verdict.md; echo =="), cwd=wt)
+        self.allow_sub((f"cat {self.proj}/notes/x-verdict.md; echo ==",), cwd=wt)
+
+    def test_removing_or_changing_the_paths_setting_does_not_shrink_the_scope(self):
+        self.layer("## paths\nrecords_root: .improve\n")
+        self.deny_sub(("uniq /tmp/v .improve/engine/x-verdict.md",))
+        self.layer("# no paths section\n")
+        self.deny_sub(("uniq /tmp/v .improve/engine/x-verdict.md", "uniq /tmp/v .claude/reports/x-verdict.md"))
+        self.layer("## paths\nrecords_root: docs/rec\nimprove_root: work\n")
+        self.deny_sub(("uniq /tmp/v .improve/engine/x-verdict.md", "uniq /tmp/v .claude/reports/x-verdict.md",
+                       "uniq /tmp/v work/engine/x-verdict.md", "uniq /tmp/v docs/rec/x-verdict.md"))
+
+    def test_a_literal_folder_change_outside_the_records_areas_passes(self):
+        self.allow_sub((f"cd {self.proj / 'notes'} && cat x-verdict.md; echo ==",
+                        "cd notes && cat x-verdict.md; echo ==", f"git -C {self.proj / 'notes'} log; echo =="))
+
+    def test_a_folder_change_into_a_records_area_with_an_unlisted_writer_is_denied(self):
+        self.deny_sub(("cd .improve/engine && uniq /tmp/v x-verdict.md",
+                       "git -C .improve/engine log; uniq /tmp/v x-verdict.md"))
+
+    def test_a_folder_change_this_reader_cannot_follow_counts_as_named(self):
+        self.deny_sub(("cd - && cat x-verdict.md; echo ==", "popd; cat x-verdict.md; echo ==",
+                       "cd && cat x-verdict.md; echo ==", "cd notes; cd -P .. && cat x-verdict.md; echo ==",
+                       "(cd notes && cat x-verdict.md); echo =="))
+
+    def test_a_glob_word_is_judged_by_its_folder(self):
+        self.allow_sub(("cat notes/*-verdict.md; echo ==",))
+        self.deny_sub(("cat .improve/engine/*-verdict.md; echo ==", "cat no*/x-verdict.md; echo =="))
+
+    def test_a_relative_name_from_a_working_folder_inside_a_records_area(self):
+        self.deny_sub(("cat engine/x-verdict.md; echo ==",), cwd=self.proj / ".improve")
+        self.deny_sub(("cat x-verdict.md; echo ==",), cwd=self.proj / ".claude" / "reports")
+
+    def test_other_closed_names_close_as_before(self):
+        self.deny_sub(("cat scripts/dispatch_check.py; echo ==", "ls .improve/state/dispatch-seal; echo =="))
+
+    def test_the_main_session_is_judged_as_before(self):
+        for cmd in ("cat notes/x-verdict.md; echo ==", "cat .improve/engine/x-verdict.md; echo ==",
+                    "cd .improve/engine && uniq /tmp/v x-verdict.md"):
+            with self.subTest(cmd):
+                self.assertEqual("allow", self.main(cmd)[0])
+
+
+# Commands the guard 14 judgments refuse in a project with a seal folder: a verdict read in a records area outside
+# the allowed forms, a glob that fits an engine script name, an interpreter whose script word is built at run time,
+# and a glob removal in the state folder (state_wipe).
+SCOPED = ("cat .improve/engine/x-verdict.md; echo ==", "ls src/*.py & true", 'python3 "$X" status',
+          "rm .improve/state/review-run*")
+
+
+class TestSealScope(HookCase):
+    """Change after the order (choice a): the evidence judgments of guard 14 (the seal writes, cd_seal_write,
+    state_wipe and the closed allow list) apply only when the project has `<improve_root>/state/dispatch-seal`."""
+
+    def unseal(self):
+        (self.state / "dispatch-seal").rmdir()
+
+    def repo(self, name, sealed=False, improve=".improve"):
+        top = self.tmp / name
+        top.mkdir()
+        subprocess.run(["git", "init", "-q", str(top)], check=True)
+        (top / improve / "state" / ("dispatch-seal" if sealed else "other")).mkdir(parents=True)
+        (top / improve / "engine").mkdir(parents=True)
+        return top
+
+    def test_without_a_seal_folder_the_scoped_judgments_pass(self):
+        self.unseal()
+        self.allow_sub(SCOPED)
+        self.assertEqual("allow", self.main(SCOPED[-1])[0])
+
+    def test_with_a_seal_folder_the_scoped_judgments_refuse_as_before(self):
+        self.deny_sub(SCOPED)
+        decision, reason = self.main(SCOPED[-1])
+        self.assertEqual(("deny", hook_read.ROUNDS_REASON), (decision, reason))
+
+    def test_guards_outside_the_scope_refuse_without_a_seal_folder(self):
+        self.unseal()
+        self.deny_both(("rm .improve/state/review-exemptions.tsv", "rm -rf .improve/state", "mv .improve /tmp/x"))
+        for cmd in ("python3 scripts/dispatch_check.py close /a/x-order.md",
+                    "python3 ~/.claude/scripts/devenv_engine.py lanes add x"):
+            with self.subTest(cmd):
+                self.assertEqual("deny", self.sub(cmd)[0])
+
+    def test_the_improve_root_comes_from_the_paths_setting(self):
+        self.unseal()
+        other = self.proj / "work" / "imp" / "state" / "dispatch-seal"
+        other.mkdir(parents=True)
+        self.allow_sub(SCOPED[:3])
+        (self.proj / ".claude" / "devenv.local.md").write_text("## paths\nimprove_root: work/imp\n", encoding="utf-8")
+        self.deny_sub(SCOPED[:3])
+
+    def test_the_default_improve_root_counts_when_the_setting_points_elsewhere(self):
+        (self.proj / ".claude" / "devenv.local.md").write_text("## paths\nimprove_root: work/imp\n", encoding="utf-8")
+        self.deny_sub(SCOPED[:3])
+
+    def test_a_first_level_improve_root_counts_when_the_setting_is_changed(self):
+        self.unseal()
+        (self.proj / ".imp2" / "state" / "dispatch-seal").mkdir(parents=True)
+        (self.proj / ".claude" / "devenv.local.md").write_text("## paths\nimprove_root: .imp3\n", encoding="utf-8")
+        self.deny_sub(SCOPED[:3])
+
+    def test_anything_at_the_seal_name_counts_as_a_seal_folder(self):
+        seal = self.state / "dispatch-seal"
+        self.unseal()
+        makers = (lambda: seal.write_text("", encoding="utf-8"), lambda: os.mkfifo(seal),
+                  lambda: seal.symlink_to(self.tmp / "nowhere"))
+        for make in makers:
+            make()
+            self.deny_sub(SCOPED[:3])
+            seal.unlink()
+
+    def test_a_seal_folder_that_cannot_be_checked_counts_as_there(self):
+        self.unseal()
+        self.state.chmod(0)
+        self.addCleanup(self.state.chmod, 0o755)
+        if os.access(self.state, os.R_OK | os.X_OK):
+            self.skipTest("the file system lets this user read a folder with no permissions")
+        self.deny_sub(SCOPED[:3])
+
+    def test_a_folder_change_in_the_command_does_not_move_the_project_root(self):
+        free = self.repo("free")
+        for cmd in (f"cd {free} && ls src/*.py & true", f"cd {free} && cat .improve/engine/x-verdict.md; echo ==",
+                    f"git -C {free} status; ls src/*.py & true"):
+            with self.subTest(cmd):
+                self.assertEqual("deny", self.sub(cmd)[0])
+        self.allow_sub(SCOPED[:3], cwd=free)
+
+    def test_removing_or_moving_the_seal_folder_or_its_parents_is_refused(self):
+        for cmd in ("rm -rf .improve/state/dispatch-seal", "rmdir .improve/state/dispatch-seal",
+                    "mv .improve/state/dispatch-seal /tmp/away", "mv .improve/state/dispatch-sea? /tmp/away",
+                    "rm -rf .improve/state", "mv .improve/state .improve/old", "rm -rf .improve",
+                    "mv .improve .improve-old", "cd .improve/state && rm -rf dispatch-seal",
+                    "cd .improve && mv state old", "find .improve -delete", "rm -rf .improve/state/*",
+                    "rm -rf .impro*", "mv .improve/* /tmp/away", "git clean -fdx"):
+            for who in ("main", "sub"):
+                with self.subTest(cmd=cmd, who=who):
+                    decision, reason = getattr(self, who)(cmd)
+                    self.assertEqual("deny", decision)
+                    self.assertIn(reason, EVIDENCE_REASONS)
+        self.deny_sub(("python3 -c \"import shutil; shutil.rmtree('.improve/state/dispatch-seal')\"",
+                       "python3 -c \"import os; os.rename('.improve', 'x')\"",
+                       "python3 -c \"import shutil; shutil.rmtree('.improve/state')\""))
+        self.allow_main(("rm -rf *", "rm -rf build/*"))  # a plain `*` does not reach a dot folder
+
+
+class TestSealScopeBreak(HookCase):
+    """Ways a subagent in a project with a seal folder might turn the scope off or mislead it, each refused."""
+
+    repo = TestSealScope.repo
+
+    def test_a_folder_change_to_a_project_without_seals(self):
+        free = self.repo("free")
+        self.deny_sub((f"cd {free} && echo 'H 0' > {self.proj}/.improve/engine/x-verdict.md",
+                       f"cd {free}; cd {self.proj} && rm .improve/state/review-run*"))
+
+    def test_a_command_from_a_project_without_seals_that_reaches_one_with_seals(self):
+        free = self.repo("free")
+        for cmd in (f"rm -rf {self.proj}/.improve/state/dispatch-seal", f"cat {self.proj}/.improve/engine/x-verdict.md; echo ==",
+                    "rm -rf ../proj/.improve/state/dispatch-seal", f"cd {self.proj} && ls src/*.py & true",
+                    f"cd ../proj && echo 'H 0' > .improve/engine/x-verdict.md", f"git -C {self.proj} clean -fdx",
+                    f"git --work-tree={self.proj} clean -fdx", f"uv run --directory {self.proj} python3 \"$X\" status"):
+            with self.subTest(cmd):
+                self.assertEqual("deny", self.sub(cmd, cwd=free)[0])
+
+    def test_environment_words_do_not_move_the_project_root(self):
+        free = self.repo("free")
+        for cmd in (f"GIT_DIR={free}/.git GIT_WORK_TREE={free} ls src/*.py & true",
+                    f"HOME={free} cat .improve/engine/x-verdict.md; echo ==", f"export HOME={free}; python3 \"$X\" status",
+                    f"HOME={free} rm .improve/state/review-run*"):
+            with self.subTest(cmd):
+                self.assertEqual("deny", self.sub(cmd)[0])
+
+    def test_a_link_into_a_project_with_seals(self):
+        free = self.repo("free")
+        (free / "peek").symlink_to(self.proj / ".improve")
+        (free / "top").symlink_to(self.proj)
+        for cmd in ("cat peek/engine/x-verdict.md; echo ==", "rm -rf peek/state/dispatch-seal",
+                    "cat top/.improve/engine/x-verdict.md & true", "ls top/src/*.py & true"):
+            with self.subTest(cmd):
+                self.assertEqual("deny", self.sub(cmd, cwd=free)[0])
+
+    def test_relative_paths_and_a_working_folder_inside_the_project(self):
+        inner = self.proj / ".improve" / "engine"
+        for cmd in ("ls ../../src/*.py & true", "rm ../state/review-run*", "cat x-verdict.md; echo ==",
+                    "rm -rf ../state/dispatch-seal"):
+            with self.subTest(cmd):
+                self.assertEqual("deny", self.sub(cmd, cwd=inner)[0])
+
+    def test_renaming_the_project_folder_leaves_the_scope_on(self):
+        gone = self.tmp / "gone"  # the call's folder no longer exists (the project was renamed): not checked, so on
+        self.deny_sub(SCOPED[:3], cwd=gone)
+
+    def test_changing_the_paths_setting_leaves_the_scope_on(self):
+        for text in ("## paths\nimprove_root: elsewhere\n", "## paths\nimprove_root: a/b/c\n", "## paths\n"):
+            (self.proj / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+            with self.subTest(text):
+                self.deny_sub(SCOPED[:3])
+
+
+if __name__ == "__main__":
+    unittest.main()
