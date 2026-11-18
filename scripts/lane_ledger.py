@@ -26,6 +26,11 @@ session folder.
                    lines and one end line `<footer> · unchanged since HH:MM · rows N · ledger <hash>`.
   return <agent id or row name> [--lines A-B] [--page N]   the text of the lane's last round as it is, 30 lines and
                    2,500 characters a page; the last line of a cut page names the next page
+Close lines (text_closes), for where the commands cannot run: a line of its own in this turn's main text that starts
+with `lane-close: ` and goes on with the arguments of done, pending, add, defer or drop (the full agent id for done
+and pending), outside code blocks, quotes and backticks, at most CLOSE_MAX a stop. The Stop hook runs each through
+the checks the command uses (done and pending also refuse a lane woken again after this turn started) and writes the
+same event with `via` `stop-text`, `turn` and `line`; a refused line blocks the stop with the reason.
 The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
 its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
 Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
@@ -120,7 +125,9 @@ def ways_out(cmd: str) -> str:
     return (f"Ways out: dispatch the row now; `{cmd} defer <name> --blocker <kind> --evidence <...>` with evidence "
             f"that holds; or `{cmd} drop <name> --note <why>`. A returned lane: handle its result, then "
             f"`{cmd} done <agent id>`, or `{cmd} baseline` to mark every return so far handled. A table: paste the "
-            f"`{cmd} table` output.")
+            f"`{cmd} table` output. Where the ledger command cannot run, write `lane-close: ` "
+            "and the same arguments (done, pending, add, defer, drop; a full agent id) on a line of its own in the "
+            "report, outside code blocks, quotes and backticks; the stop records it.")
 
 
 def sibling(name):
@@ -1457,6 +1464,271 @@ def earlier_table(transcript, settings) -> tuple[list[tuple], float] | None:
     return None
 
 
+# --- close lines: a ledger change a report writes on a line of its own (text_closes) ------------------------------
+CLOSE_HEAD = "lane-close: "
+CLOSE_VERBS = ("done", "pending", "add", "defer", "drop")
+CLOSE_MAX = 20  # close lines read in one stop
+STOP_TEXT = "stop-text"  # the `via` of an event a close line wrote
+FULL_ID = "a close line names the full agent id exactly as the lane list shows it, not a name or a part of it"
+
+
+def close_candidates(text) -> list:
+    """[(line, whether it holds a backtick)] for each line of `text` (trailing spaces cut) that starts with CLOSE_HEAD
+    and more once its blockquote marks are left out (so no leading space, list mark or table pipe), lies outside a
+    code fence and is no quoted line. A line is inside a code fence when rules_layer.fence_flags says so over the
+    unquoted lines (as end_lines reads) or over the lines as written: a quoted fence line inside a fence does not
+    close it."""
+    if not isinstance(text, str):
+        return []
+    lines = [ln.rstrip() for ln in text.splitlines()]
+    flags = sibling("rules_layer").fence_flags
+    fences = [a or b for a, b in zip(flags([unquote(ln) for ln in lines]), flags(lines))]  # either reading: inside
+    out = []
+    for line, fenced in zip(lines, fences):
+        plain = unquote(line)
+        if not plain.startswith(CLOSE_HEAD) or not plain[len(CLOSE_HEAD):].strip():
+            continue
+        if fenced:  # inside a code block
+            continue
+        if QUOTE_LEAD.match(line):  # a quoted line: a returned lane's text quoted in the report
+            continue
+        out.append((line, "`" in line))
+    return out
+
+
+def close_lines(text):
+    """The close lines of `text` in order: close_candidates without a backtick (a line naming a command in backticks
+    is prose about the command, never the command)."""
+    return [line for line, ticked in close_candidates(text) if not ticked]
+
+
+def parse_close(line):
+    """(verb, what parse gives for the command's arguments) of a close line: the words after CLOSE_HEAD (shlex.split,
+    POSIX rules, no comments) are the command's arguments. Raises Usage with the reason: a line that cannot be split
+    into words, a verb other than CLOSE_VERBS, or the command's own usage error. The target of done and pending is
+    the word as written (text_closes matches it with the lanes' agent ids)."""
+    if not isinstance(line, str) or not line.startswith(CLOSE_HEAD):
+        raise Usage("not a close line")
+    try:
+        words = shlex.split(line[len(CLOSE_HEAD):])
+    except ValueError as exc:
+        raise Usage(f"the line cannot be split into words ({exc})")
+    if not words or words[0] not in CLOSE_VERBS:
+        raise Usage(f"unknown verb {(words[0] if words else '')!r}; a close line is done, pending, add, defer or drop")
+    return words[0], parse(words[0], words[1:])
+
+
+def start_key(rec) -> str:
+    """The key turn_facts gives a turn start record: its uuid, else `timestamp:sha1(text)[:12]`."""
+    return rec.get("uuid") if isinstance(rec.get("uuid"), str) and rec["uuid"] else \
+        f"{rec.get('timestamp')}:{hashlib.sha1(text_of(content_of(rec)).encode('utf-8')).hexdigest()[:12]}"
+
+
+def find_turn_start(transcript, key) -> tuple:
+    """(the records read, the index among them of the last turn start record (is_turn_start) whose key (start_key) is
+    `key`, or -1). The main transcript is read from its end, a window four times larger each time, until the window
+    holds that record or the whole file is read: a turn start record added after turn_facts read never moves it."""
+    recs, size = [], MAIN_TAIL_BYTES
+    while transcript:
+        recs, whole = tail_window(transcript, size)
+        at = max((i for i, r in enumerate(recs) if is_turn_start(r) and start_key(r) == key), default=-1)
+        if at >= 0 or whole:
+            return recs, at
+        size *= 4
+    return recs, -1
+
+
+def earlier_turn_text(recs, at, last) -> bool:
+    """True when `last` (the stop input's last message) is a text an earlier stop already read: the base is this
+    turn's last lane block feedback (is_lane_feedback) after its start record recs[at], else that start record; no
+    main-thread assistant record after the base holds text, and `last` is the text of the last main-thread
+    assistant record before the base that holds text (strip compared). False when no such record is in `recs`."""
+    if at < 0 or not isinstance(last, str):
+        return False
+    base = max([at] + [i for i in range(at + 1, len(recs)) if is_lane_feedback(recs[i])])  # the last lane block
+    said = [text_of(content_of(r)).strip() if r.get("type") == "assistant" and r.get("isSidechain") is not True
+            else "" for r in recs]
+    before = [t for t in said[:base] if t]
+    return not any(said[base + 1:]) and bool(before) and before[-1] == last.strip()
+
+
+def wake_time(lane, start):
+    """lane_activity's value (the latest of `started` and the prompt records' times, finite numbers only, or None) as
+    far as it decides a wake after `start`, this turn's start time. A lane that did not start before `start` (or has
+    no readable `started`) is never woken after it, so its transcript is not read and `started` alone is given. Else
+    the transcript is read from its end: the last TAIL_BYTES first, then a window four times larger each time until
+    one holds a prompt record, holds a record older than `start` (every record since `start` is then in it, so a
+    window without a prompt record means no wake since), or is the whole file (a lane writes far past the tail
+    after a wake). The window ends at the file's end, so its latest prompt record is the last one; the reading is
+    bounded by what the lane wrote in this turn. An unreadable transcript gives `started` alone."""
+    started = lane.get("started")
+    times, path, size = [started], lane.get("transcript"), TAIL_BYTES
+    readable = isinstance(started, (int, float)) and not isinstance(started, bool) and math.isfinite(started)
+    if not readable or started >= start:  # started in this turn or unknown: never woken after it, nothing to read
+        path = None
+    while path is not None:
+        recs, whole = tail_window(path, size)
+        prompts = [parse_ts(rec.get("timestamp")) for rec in recs if is_prompt(rec)]
+        if prompts or whole or any(t is not None and t < start for t in (parse_ts(r.get("timestamp")) for r in recs)):
+            times += prompts
+            break
+        size *= 4
+    known = [t for t in times if not isinstance(t, bool) and isinstance(t, (int, float)) and math.isfinite(t)]
+    return max(known) if known else None
+
+
+def close_target(line):
+    """The lane or row a close line names: (True, the agent id word) for done and pending, (False, the row name) for
+    add, defer and drop; None when the line does not parse (parse_close)."""
+    try:
+        verb, parsed = parse_close(line)
+    except Usage:
+        return None
+    return verb in ("done", "pending"), parsed[0]
+
+
+def close_paths(line, cwd, parsed) -> tuple:
+    """`parsed` (parse_row's value for the add or defer close line `line`) with its paths resolved as the command run
+    in `cwd`, the stop input's working folder, resolves them: each busy blocker's --evidence and the last --files
+    words, read again from the line's words (shlex, as parse_close splits) and joined to `cwd` after expanduser when
+    relative. parse_row resolves them from the stop process's own folder; absolute and `~` paths come out the same."""
+    name, blockers, files, eta = parsed
+    args, raws, listed, i = shlex.split(line[len(CLOSE_HEAD):])[2:], [], [], 0
+    while i < len(args):  # the arguments passed parse_row already: each option but --files has one value
+        if args[i] == "--files":
+            j = i + 1
+            while j < len(args) and not args[j].startswith("--"):
+                j += 1
+            listed, i = args[i + 1:j], j
+            continue
+        if args[i] == "--blocker":
+            raws.append(None)
+        elif args[i] == "--evidence":
+            raws[-1] = args[i + 1]
+        i += 2
+    blockers = [dict(b, evidence=os.path.abspath(os.path.join(cwd, os.path.expanduser(raw))))
+                if b["kind"] == "busy" else b for b, raw in zip(blockers, raws)]
+    files = [os.path.abspath(os.path.join(cwd, os.path.expanduser(f))) for f in listed] if files is not None else None
+    return name, blockers, files, eta
+
+
+def without_close_lines(turn) -> dict:
+    """turn facts (turn_facts) whose `prose` leaves out each close line of the turn's texts (normalized), so a close
+    line's own --evidence never answers the question check of a user blocker."""
+    prose = turn["prose"]
+    for line in sorted({ln for text in turn["texts"] for ln in close_lines(text)}, key=len, reverse=True):
+        prose = prose.replace(normalize(line), " ")
+    return dict(turn, prose=" ".join(prose.split()))
+
+
+def close_one(ctx, line, start, seen) -> tuple:
+    """One close line judged on the context before the stop wrote: ("refused", reason), ("woken", reason) for a done
+    or pending line on a lane woken again after this turn's start `start` (a time, or None when it has none) and
+    running, or ("ok", the event to write, what the notice says). `seen` holds the lanes and rows named by earlier
+    lines of this stop and by the lines skipped as applied. The paths of add and defer resolve from the stop input's
+    folder (close_paths); the wake of done and pending is read past the lane transcript's tail, back to this turn's
+    start (wake_time)."""
+    try:
+        verb, parsed = parse_close(line)
+    except Usage as exc:
+        return "refused", str(exc)
+    target = close_target(line)
+    if target in seen:  # one line per lane or row, judged before any state check
+        return "refused", "one close line per lane or row in a report"
+    seen.add(target)
+    if verb in ("add", "defer"):
+        parsed = close_paths(line, ctx.cwd, parsed)  # relative paths from the session's folder, as the command there
+        event, why, _ = row_check(ctx, verb, parsed)
+        if event is None:
+            return "refused", why
+        said = f"{'added' if verb == 'add' else 'deferred'} {parsed[0]} ({', '.join(b['kind'] for b in parsed[1])})"
+        return "ok", event, said + (f"; a target could not be judged: {why}" if why else "")
+    if verb == "drop":
+        event, why = drop_check(ctx, *parsed)
+        return ("refused", why) if event is None else ("ok", event, f"dropped {parsed[0]}")
+    word = parsed[0]
+    lane = next((l for l in ctx.lanes if l["agent_id"] == word), None)  # the full agent id exactly, never find_lane
+    if lane is None:
+        return "refused", f"no lane named {word!r} in this session" if AGENT_ID.fullmatch(word) else FULL_ID
+    if start is None:  # (T3) without the turn's start time a later return cannot be told from one seen before
+        return "refused", "this turn's start has no readable time in the transcript"
+    activity = wake_time(lane, start)
+    woken = lane["started"] is not None and activity is not None and lane["started"] < start <= activity
+    if woken and lane["returned_at"] is not None and lane["returned_at"] >= activity:  # (T1) back after that wake
+        return "refused", f"{word} returned after this turn started, so this report cannot have handled it"
+    if woken and lane["returned_at"] is None and lane["state"] in (RUNNING, STALE):  # (T2) still on that wake
+        return "woken", f"{word} was woken again after this turn started and is running; nothing was recorded for it"
+    if verb == "done":
+        event, why = done_check(lane, word)
+        return ("refused", why) if event is None else ("ok", event, f"done {lane_label(lane)} ({word})")
+    event, why = pending_check(lane, word, parsed[1])
+    return ("refused", why) if event is None else ("ok", event, f"pending {lane_label(lane)} ({word}): {parsed[1]}")
+
+
+def text_closes(ctx) -> tuple:
+    """(events written, block lines, notices) of the close lines in this turn's main text after its last lane block
+    (ctx.turn["recent"], the last message included), read on `ctx`, the stop's context before it writes. Without a
+    turn start record nothing is read (a notice says so). The last message is left out when an earlier stop read it
+    already (earlier_turn_text: an earlier turn's text, or the text before this turn's last lane block); a notice
+    says so when that text holds a close line. A line is read once per stop and once per turn (an event of this
+    session with `via` STOP_TEXT, this `turn` and this `line`), at most CLOSE_MAX lines; a line skipped as applied
+    still names its lane or row for one line per lane or row. Every line is judged on `ctx`, so no line sees another
+    line's event. An applied line is appended with append_event and gives a notice; a refused line, one the ledger
+    could not take (any error while writing), or one whose judgment raised, gives a block line `close line not
+    applied (<its first 40 characters>): <why>`."""
+    texts = list(ctx.turn["recent"])
+    if not any(close_candidates(text) for text in texts):
+        return [], [], []
+    key = ctx.turn["key"]
+    if key is None:  # no turn start: a line read at an earlier stop could not be told from a new one
+        said = ["lane check: close lines not read: this turn's start is not in the transcript"]
+        return [], [], said if any(close_lines(text) for text in texts) else []  # a backtick line alone is none
+    recs, at = find_turn_start(ctx.transcript, key)
+    start = parse_ts(recs[at].get("timestamp")) if at >= 0 else None
+    said = []  # a last message left out as read before says so when it holds a close line: never silently
+    if earlier_turn_text(recs, at, ctx.last_message):  # an earlier turn's text in the stop input is not read again
+        said = ["lane check: close lines in the last message were not read again: an earlier stop already read that "
+                "text (to write a close line again, change the text of the report)"] if close_lines(texts[-1]) else []
+        texts = texts[:-1]
+    notices = said + (["lane check: a close line holding a backtick was not read"] if any(
+        ticked for text in texts for _, ticked in close_candidates(text)) else [])
+    applied = {ev.get("line") for ev, _ in ctx.events
+               if ev["session"] == ctx.sid and ev.get("via") == STOP_TEXT and ev.get("turn") == key}
+    lines, skipped = [], []
+    for line in (ln for text in texts for ln in close_lines(text)):
+        if line in lines:  # the last message may be in this turn's text twice
+            continue
+        if line in applied:  # applied at an earlier stop of this turn
+            skipped.append(line)
+            continue
+        lines.append(line)
+    written, blocks, seen = [], [], set()
+    seen.update(target for target in map(close_target, skipped) if target is not None)  # still one line per lane
+    for line in lines[:CLOSE_MAX]:
+        rest = line[len(CLOSE_HEAD):]
+        paren = rest if len(rest) <= 40 else rest[:40] + "…"
+        try:
+            verdict = close_one(ctx, line, start, seen)
+        except Exception as exc:  # an error judging one line blocks that line, never passes the whole stop
+            verdict = ("refused", f"the line could not be judged ({exc})")
+        if verdict[0] == "refused":
+            blocks.append(f"close line not applied ({paren}): {verdict[1]}")
+        elif verdict[0] == "woken":
+            notices.append(f"lane check: close line not applied ({paren}): {verdict[1]}")
+        else:
+            event = dict(verdict[1], via=STOP_TEXT, turn=key, line=line, session=ctx.sid, ts=ctx.now)
+            try:
+                append_event(ctx.ledger, event)
+            except Exception as exc:  # any error writing one line blocks that line, never passes the whole stop
+                blocks.append(f"close line not applied ({paren}): the ledger could not be written ({exc})")
+                continue
+            written.append(event)
+            notices.append(f"lane check: recorded from the report: {verdict[2]}")
+    if len(lines) > CLOSE_MAX:
+        blocks.append(f"close lines past {CLOSE_MAX} in this report were not read")
+    return written, blocks, notices
+
+
 # --- the stop --------------------------------------------------------------------------------------------
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
     """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None, "notices":
@@ -1467,8 +1739,11 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     both table problems are named when both hold. Inactive (nothing read beyond the signals, nothing written) for a
     subagent stop, `off`, a repository the user layer's `## project-off` lists with `lane-check`, or when none of
     these holds: a SubagentStart marker of this session, a meta of a main-thread lane, a ledger event of this
-    session, a table end line in the last message. `since` (the previous stop's time) picks the drops to show.
-    Raises on unexpected input; the caller keeps its own output."""
+    session, a table end line or a close line in the last message. `since` (the previous stop's time) picks the
+    drops to show. Close lines (text_closes) are written first: the rows and returns are judged on the ledger with
+    their events (added to the events read, never read again), the table end line on the ledger as it was before
+    (the hash a table pasted in this turn can carry), and "hash" is the ledger's hash after them; their blocks come
+    first, with `close line` first in "unresolved". Raises on unexpected input; the caller keeps its own output."""
     out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None}
     path = str(data.get("transcript_path") or "")
     if data.get("agent_id") or re.search(r"/subagents/agent-[^/]+\.jsonl$", path.replace("\\", "/")):
@@ -1507,20 +1782,31 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     footer_seen = bool(end_lines(last, settings["footers"], settings.get("hand-footers", ()),
                                  end_marks(settings)["ledger"])[1]
                        or ledger_headers(last, settings)[1])  # an end line, or a remaining-work table, turns it on
+    close_seen = bool(close_lines(last))  # a close line in the last message turns it on too
     marker_errors = []
-    if not (read_markers(root, sid, marker_errors) or marker_errors or lane_meta or mine or footer_seen or damaged):
+    if not (read_markers(root, sid, marker_errors) or marker_errors or lane_meta or mine or footer_seen or close_seen
+            or damaged):
         return out
     ctx = Context(sid, cwd=cwd, root=root, home=home, settings=settings, now=now, session_dir=session_dir,
                   transcript=transcript, at_stop=True, background_tasks=data.get("background_tasks"),
                   last_message=last, events=events, damaged=damaged)
-    found = evaluate(ctx)
-    current = ledger_hash(events, sid)
+    current = ledger_hash(events, sid)  # before the close lines: the hash a table pasted in this turn can carry
+    ctx._turn = without_close_lines(ctx.turn)  # a close line's own --evidence is no question asked in the report
+    written, close_block, close_notices = text_closes(ctx)
+    added = [json.dumps(ev, ensure_ascii=False, separators=(",", ":")).encode("utf-8") for ev in written]  # as written
+    grown = events + [(json.loads(raw), raw) for raw in added]  # the ledger after them, never read again
+    after = Context(sid, cwd=cwd, root=root, home=home, settings=settings, now=now, session_dir=session_dir,
+                    transcript=transcript, at_stop=True, background_tasks=data.get("background_tasks"),
+                    last_message=last, events=grown, damaged=list(damaged)) if written else ctx
+    after._turn = ctx._turn  # this turn's text is read once
+    found = evaluate(after)
     cmd = lanes_command(home)
-    block = [f"waiting row {name}: {why}" for name, why in found["invalid"]]
+    block = close_block + [f"waiting row {name}: {why}" for name, why in found["invalid"]]
     block += [f"returned lane {lane_label(l)} ({l['agent_id']}): not handled (`{cmd} done {l['agent_id']}` after "
               f"handling it; `{cmd} pending {l['agent_id']} --note \"<why>\"` when the lane will be woken again)"
               for l in found["unhandled"]]
-    unresolved = [name for name, _ in found["invalid"]] + [lane_label(l) for l in found["unhandled"]]
+    unresolved = (["close line"] if close_block else []) + [name for name, _ in found["invalid"]] + \
+        [lane_label(l) for l in found["unhandled"]]
     hand = settings.get("hand-footers", ())
     since_block = ctx.turn["recent"]  # a block's way out (another table, no table) is judged after that block
     marks = end_marks(settings)
@@ -1541,12 +1827,13 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if problems:
         block += problems
         unresolved.append("table end line")
-    notices = found["notices"]
+    notices = found["notices"] + close_notices
     if since is not None:
         notices += [f"lane dropped: {ev.get('name')} ({ev.get('note') or 'no note'})"
-                    for ev in ctx.folded["drops"] if float(ev["ts"]) > since]
-        notices += [baseline_text(ev) for ev in ctx.folded["baselines"] if float(ev["ts"]) > since]
-    out.update(active=True, block=block, notices=notices, hash=current, unresolved=unresolved, turn=ctx.turn["key"])
+                    for ev in after.folded["drops"] if float(ev["ts"]) > since]
+        notices += [baseline_text(ev) for ev in after.folded["baselines"] if float(ev["ts"]) > since]
+    out.update(active=True, block=block, notices=notices, hash=ledger_hash(grown, sid), unresolved=unresolved,
+               turn=ctx.turn["key"])
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
                          + "\n".join(f"- {line}" for line in block) + "\n" + ways_out(cmd))
@@ -1833,26 +2120,62 @@ def terminal(ctx, lane) -> bool:
     return lane["state"] == RETURNED and lane not in unhandled(ctx)
 
 
-def cmd_row(ctx, cmd, parsed) -> int:
+# The checks of add, defer, done, pending and drop, shared by the commands and the close lines (text_closes): each
+# gives the event to write or None, and the refusal (the command's stderr line without `lanes: `).
+def row_check(ctx, cmd, parsed) -> tuple:
+    """(the add or defer event or None, the refusal or an unjudged target's reason or "", the command's exit code).
+    The refusal of no holding blocker is `no blocker holds: <why>` (cmd_row puts the row name before it)."""
     name, blockers, files, eta = parsed
     if cmd == "add" and name in ctx.rows and not (name in ctx.bound and terminal(ctx, ctx.bound[name])):
-        say(f"lanes: {name} is already a row; use defer to change its blockers", err=True)
-        return EXIT_USAGE
+        return None, f"{name} is already a row; use defer to change its blockers", EXIT_USAGE
     if cmd == "defer" and name not in ctx.waiting:
-        say(f"lanes: {name} is not a waiting row of this session", err=True)
-        return EXIT_NOT_FOUND
+        return None, f"{name} is not a waiting row of this session", EXIT_NOT_FOUND
     status, why = judge_new(ctx, name, blockers, files)
     if status == INVALID:
-        say(f"lanes: {name}: no blocker holds: {why}", err=True)
-        return EXIT_INVALID
+        return None, f"no blocker holds: {why}", EXIT_INVALID
     event = {"op": cmd, "name": name, "blockers": blockers}
     if files is not None:
         event["files"] = files
     if eta is not None:
         event["eta_min"] = eta
+    return event, why if status == UNJUDGED else "", 0
+
+
+def done_check(lane, target) -> tuple:
+    """(the done event or None, the refusal) for `lane`, the lane `target` names (None: no such lane)."""
+    if lane is None:
+        return None, f"no lane named {target!r} in this session"
+    if lane["state"] not in (RETURNED, STALE) and not lane.get("pending"):  # pending or stale lanes close too
+        return None, f"{target} is {lane['state']}, not returned"
+    return {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"], "returned_at": lane["returned_at"]}, ""
+
+
+def pending_check(lane, target, note) -> tuple:
+    """(the pending event or None, the refusal) for `lane`, the lane `target` names (None: no such lane)."""
+    if lane is None:
+        return None, f"no lane named {target!r} in this session"
+    if lane["state"] != RETURNED and not (lane["state"] == STALE and lane.get("pending")):  # renews a stale pending
+        return None, f"{target} is {lane['state']}, not returned"
+    return {"op": "pending", "name": lane_label(lane), "agent_id": lane["agent_id"], "note": note,
+            "returned_at": lane["returned_at"]}, ""
+
+
+def drop_check(ctx, name, note) -> tuple:
+    """(the drop event or None, the refusal)."""
+    if name not in ctx.rows:
+        return None, f"{name} is not a row of this session"
+    return {"op": "drop", "name": name, "note": note}, ""
+
+
+def cmd_row(ctx, cmd, parsed) -> int:
+    name, blockers = parsed[0], parsed[1]
+    event, why, code = row_check(ctx, cmd, parsed)
+    if event is None:
+        say(f"lanes: {name}: {why}" if code == EXIT_INVALID else f"lanes: {why}", err=True)
+        return code
     if not write(ctx, event):
         return EXIT_WRITE
-    if status == UNJUDGED:
+    if why:
         say(f"lanes: {name}: written; a target could not be judged: {why}", err=True)
     say(f"lanes: {'added' if cmd == 'add' else 'deferred'} {name} ({', '.join(b['kind'] for b in blockers)})")
     return 0
@@ -1860,14 +2183,11 @@ def cmd_row(ctx, cmd, parsed) -> int:
 
 def cmd_done(ctx, target) -> int:
     lane = find_lane(ctx.lanes, target)
-    if lane is None:
-        say(f"lanes: no lane named {target!r} in this session", err=True)
+    event, why = done_check(lane, target)
+    if event is None:
+        say(f"lanes: {why}", err=True)
         return EXIT_NOT_FOUND
-    if lane["state"] not in (RETURNED, STALE) and not lane.get("pending"):  # pending or stale lanes close too
-        say(f"lanes: {target} is {lane['state']}, not returned", err=True)
-        return EXIT_NOT_FOUND
-    if not write(ctx, {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"],
-                       "returned_at": lane["returned_at"]}):
+    if not write(ctx, event):
         return EXIT_WRITE
     say(f"lanes: done {lane_label(lane)} ({lane['agent_id']})")
     return 0
@@ -1877,24 +2197,22 @@ def cmd_pending(ctx, target, note) -> int:
     """A return that is not the end: the lane will be woken again (it waits for its own background work). Until it
     returns again it counts as running (pending) for blockers and is not a return to handle."""
     lane = find_lane(ctx.lanes, target)
-    if lane is None:
-        say(f"lanes: no lane named {target!r} in this session", err=True)
+    event, why = pending_check(lane, target, note)
+    if event is None:
+        say(f"lanes: {why}", err=True)
         return EXIT_NOT_FOUND
-    if lane["state"] != RETURNED and not (lane["state"] == STALE and lane.get("pending")):  # renews a stale pending
-        say(f"lanes: {target} is {lane['state']}, not returned", err=True)
-        return EXIT_NOT_FOUND
-    if not write(ctx, {"op": "pending", "name": lane_label(lane), "agent_id": lane["agent_id"], "note": note,
-                       "returned_at": lane["returned_at"]}):
+    if not write(ctx, event):
         return EXIT_WRITE
     say(f"lanes: pending {lane_label(lane)} ({lane['agent_id']}): {note}")
     return 0
 
 
 def cmd_drop(ctx, name, note) -> int:
-    if name not in ctx.rows:
-        say(f"lanes: {name} is not a row of this session", err=True)
+    event, why = drop_check(ctx, name, note)
+    if event is None:
+        say(f"lanes: {why}", err=True)
         return EXIT_NOT_FOUND
-    if not write(ctx, {"op": "drop", "name": name, "note": note}):
+    if not write(ctx, event):
         return EXIT_WRITE
     say(f"lanes: dropped {name}")
     return 0

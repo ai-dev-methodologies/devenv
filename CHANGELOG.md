@@ -15,6 +15,7 @@ same value that every run writes to the run log as `version`.
   the call, then the user layer's `## cross-verify` section, then the engine defaults; a model given by the call must
   be one of its lane's candidates, and a bad call or user value exits non-zero with nothing on stdout instead of
   falling back to a default.
+- Lane check, close lines: where the ledger commands cannot run, a report records a change on a line of its own, `lane-close: ` and the arguments of `done`, `pending`, `add`, `defer` or `drop` (a full agent id for the first two). The Stop hook reads the main text of the turn, runs each line through the checks the commands use, writes the event with `via` `stop-text`, and blocks with the reason when it refuses a line. The table end line is compared with the ledger as it was before the stop wrote.
 
 ### Changed
 - `dispatch close --dry-run` runs the closing check without its run, grep0 and files0 rows and writes no state.

@@ -1904,5 +1904,80 @@ class WakeHomeTests(unittest.TestCase):
                 self.assertFalse(hasattr(hook_context, name), name)
 
 
+class LaneCloseLineTests(LaneCase):
+    """lanetext U0 at the Stop hook: a close line (`lane-close: ` and a ledger command's arguments) is read on the stop
+    after the cap, and one that ends a block puts the count back to 0 and shows as a notice. The turn start is written
+    with the time of now, after the lane (LaneCase.user_input writes an old fixed time)."""
+
+    AID = "a1111111111111111"
+
+    @staticmethod
+    def stamp():
+        return datetime.fromtimestamp(time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    def turn_start(self):
+        self.records({"type": "user", "uuid": f"u-{time.time_ns()}", "origin": {"kind": "human"},
+                      "turnOrigin": "human", "timestamp": self.stamp(), "message": {"content": "go on"}})
+
+    def lane_feedback(self, reason):
+        self.records({"type": "user", "timestamp": self.stamp(), "message": {"content": "Stop hook feedback:\n" + reason}})
+
+    def stop_text_events(self):
+        return [ev for ev, _ in lane_ledger.read_events(self.ledger()) if ev.get("via") == "stop-text"]
+
+    @staticmethod
+    def applicable(text):
+        """How many lines of `text`, and of its backtick spans each set on a line of its own, the close line reader
+        reads and parse_close splits without a usage error."""
+        n = 0
+        for piece in text.splitlines() + text.split("`")[1::2]:  # each line, and each span between two backticks
+            for line in lane_ledger.close_lines(piece):
+                try:
+                    lane_ledger.parse_close(line)
+                except lane_ledger.Usage:
+                    continue
+                n += 1
+        return n
+
+    def test_close_line_is_read_on_the_stop_after_the_cap(self):
+        self.lane(self.AID, "bg", finished=True)
+        self.turn_start()
+        self.row("wu-3")
+        for active in (False, True, False):
+            self.lane_feedback(self.assert_blocked(*self.stop(stop_hook_active=active)))
+        proc, out = self.stop(stop_hook_active=True, last_assistant_message=f"lane-close: done {self.AID}")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("decision", out)
+        self.assertIn("lane check blocked 3 times this turn; unresolved: wu-3.", out["systemMessage"])
+        self.assertIn(f"lane check: recorded from the report: done bg ({self.AID})", out["systemMessage"])
+        self.assertEqual(1, len(self.stop_text_events()))
+        self.assertEqual(0, self.applicable(out["systemMessage"]))
+
+    def test_close_line_that_ends_a_block_resets_the_count_and_is_shown(self):
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"  # the evidence seal watches a session folder
+        folder.mkdir(parents=True)
+        self.transcript = folder / f"{SESSION}.jsonl"
+        self.at(10)
+        self.row("ok-row", "declared", REASON)  # the ledger file exists when the seal is made
+        self.assertIsNone(evidence_seal.start(self.payload(), self.root, self.home))
+        self.lane(self.AID, "bg", finished=True)
+        self.turn_start()
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn("Where the ledger command cannot run, write `lane-close: ` and the same arguments", reason)
+        self.assertEqual(0, self.applicable(reason))
+        self.lane_feedback(reason)
+        proc, out = self.stop(last_assistant_message=f"lane-close: done {self.AID}")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("decision", out or {})
+        self.assertIn(f"lane check: recorded from the report: done bg ({self.AID})", out["systemMessage"])
+        self.assertEqual(1, len(self.stop_text_events()))
+        self.row("wu-4")
+        proc, out = self.stop()
+        reason = self.assert_blocked(proc, out)
+        self.assertIn("lane block 1 of 3", reason)
+        self.assertNotIn("evidence check", reason)
+        self.assertNotIn("evidence check", out.get("systemMessage", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
