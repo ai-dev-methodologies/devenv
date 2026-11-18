@@ -50,6 +50,9 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   The `## dispatch-check` section (the order checks the Agent gate runs; Bash words `dispatch-check`, `command`) and
   the `## review-rounds` section (the round cap; Bash words `review-rounds`, `rounds`) are guarded the same way.
   Counter `guard` 2.
+  The `## cross-verify` section (the two reviewers of /devenv:cross-verify and the allow list of reads outside their
+  work folder; Bash words `cross-verify` and the allow-list key of that section) is guarded the same way. Counter
+  `guard` 2.
 
 - Evidence guard (lean mode on or off, main thread and subagents): session transcripts and the review exemption
   file are evidence the engine's checks rely on, so a tool call may not change them.
@@ -493,17 +496,27 @@ ROUNDS_SETTINGS_REASON = ("[devenv] Denied: the `## review-rounds` section of th
                           "sections of the file can still be edited.")
 BASH_ROUNDS_SETTINGS_REASON = (ROUNDS_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
                                "together with a word of that section.")
+VERIFY_SECTION = "cross-verify"
+VERIFY_WORDS = re.compile(r"(?<![\w-])(cross-verify|" + "co" + r"dex-reads)(?![\w-])")
+VERIFY_SETTINGS_REASON = ("[devenv] Denied: the `## cross-verify` section of the user rules file "
+                          "~/.claude/devenv.local.md sets the reviewers of /devenv:cross-verify and the reads outside "
+                          "their work folder it accepts, and belongs to the user, so a tool call may not create, change "
+                          "or remove it. Ask the user to edit that section by hand. Other sections of the file can still "
+                          "be edited.")
+BASH_VERIFY_SETTINGS_REASON = (VERIFY_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
+                               "together with a word of that section.")
 ATTR_REASON = ("[devenv] Denied: this command changes the permissions or attributes of the user rules file "
                "~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, "
-               "`## project-off`, `## dispatch-check`, `## review-rounds`) belong to the user. Ask the user to do it "
-               "by hand.")
+               "`## project-off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`) belong to the user. Ask "
+               "the user to do it by hand.")
 SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
                    GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
                    LANE_SECTION: (LANE_SETTINGS_REASON, BASH_LANE_SETTINGS_REASON),
                    OFF_SECTION: (OFF_SETTINGS_REASON, BASH_OFF_SETTINGS_REASON),
                    DISPATCH_SECTION: (DISPATCH_SETTINGS_REASON, BASH_DISPATCH_SETTINGS_REASON),
-                   ROUNDS_SECTION: (ROUNDS_SETTINGS_REASON, BASH_ROUNDS_SETTINGS_REASON)}
-USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROUNDS_SECTION)
+                   ROUNDS_SECTION: (ROUNDS_SETTINGS_REASON, BASH_ROUNDS_SETTINGS_REASON),
+                   VERIFY_SECTION: (VERIFY_SETTINGS_REASON, BASH_VERIFY_SETTINGS_REASON)}
+USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROUNDS_SECTION, VERIFY_SECTION)
 
 
 def guard_section(text, section=GUARD_SECTION):
@@ -584,7 +597,7 @@ def names_user_layer(text, root, cwd):
 def settings_hit(tool, tool_input, root, cwd=None):
     """The user-only section (USER_SECTIONS) the call would create, change or remove in the user layer, else None.
     A Bash command counts only when it names the user layer file (names_user_layer); its words pick the section: a
-    project-off word, then a lane-ledger, dispatch-check, review-rounds and context-guard word."""
+    project-off word, then a lane-ledger, dispatch-check, review-rounds, cross-verify and context-guard word."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
@@ -603,6 +616,8 @@ def settings_hit(tool, tool_input, root, cwd=None):
             return DISPATCH_SECTION
         if ROUNDS_WORDS.search(text):
             return ROUNDS_SECTION
+        if VERIFY_WORDS.search(text):
+            return VERIFY_SECTION
         return GUARD_SECTION if GUARD_WORDS.search(text) else None
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not same_path(path, str(user_layer(root))):

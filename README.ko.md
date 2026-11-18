@@ -391,6 +391,14 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 가림: `--json` 출력과 `--save <경로>` 파일은 다섯 키를 깊이와 관계없이 가린다. 키는 `accountId`·`email`·`token`·`accessToken`·`refreshToken`이다. `planType`·`credits.balance`와 다른 값은 Codex가 보낸 그대로 둔다. 리셋 시각은 시스템 로컬 시간대와 UTC 오프셋으로 적는다.
 - 한계: 이 스크립트가 읽는 메서드는 Codex 문서에 없다. Codex CLI가 바뀌면 확인이 깨질 수 있다. 그러면 exit 2가 나고 대체 레인으로 넘어간다. devenv는 Codex를 직접 부르지 않는다. 부르는 명령은 프로젝트가 정한다.
 
+### 교차 검증의 작업 폴더 밖 읽기
+`/devenv:cross-verify`는 codex 검토자에게 그 실행의 파일만 든 작업 폴더를 준다. `~/.claude/devenv.local.md`의 `## cross-verify`에 적는 `codex-reads`는 그 폴더 밖에서 검토자가 읽어도 되는 파일의 목록이다(사용자 층만 읽고, 프로젝트 파일의 같은 절은 읽지 않는다).
+
+- 엔진 기본값은 빈 목록이다(`scripts/cross_verify.py`의 `CODEX_READS_DEFAULT`). 작업 폴더 밖 읽기는 하나도 인정하지 않는다. 값을 적으면 기본값을 통째로 바꾸고, `none`은 빈 목록이다. 이 줄은 사용자가 편집기로 직접 적는다. 목록이 인정한 파일은 작업 폴더의 파일이 받는 검색을 거치지 않고 이 컴퓨터 밖으로 나가기 때문이다. 이 절을 쓰는 도구 호출은 훅이 거부한다(「훅이 막지 못하는 것」 참고).
+- 문법: `none`, 또는 쉼표로 나눈 무늬 1~10개(예: `~/.codex/skills/*/SKILL.md`). 무늬는 `~/`로 시작하고, `~/` 뒤 첫 마디에는 글롭이 없고, 마디가 셋 이상이며, `..`·빈 마디·`**`가 없다. `*`는 한 마디 안에서만 맞는다. 틀린 값이면 `scripts/cross_verify.py resolve`가 exit 3(`invalid: codex-reads: ...`)으로 멈춘다.
+- 무늬가 맞아도 출력 폴더 안, `~/.claude/` 아래, `<stem>-xv-`로 시작하는 이름, 홈 폴더 아래 도구의 세션 폴더와 보관 세션 폴더에는 효력이 없다(소문자로 바꿔 비교한다).
+- 아직 쓰이지 않는다: `resolve`는 문법만 보고, 판정 함수 `judge_command_text`는 스크립트에 있지만 스킬의 어느 명령도 아직 부르지 않는다. 그 명령이 뒤 변경에서 들어오기 전까지 이 키는 아무것도 인정하지 않는다.
+
 ## 서브에이전트와 지침
 기본 묶음의 tier 에이전트 정의 7개는 `omitClaudeMd: true`를 둔다. 이 타입의 서브에이전트는 지침 파일 없이 시작하고, 작업에 필요한 것만 받는다.
 
@@ -784,7 +792,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 기준 폴더에 표지(`.sealed`·`.unsealed`·`.pruned`)를 쓰거나 지운 것
   - 세션의 첫 기준 전에 바꾼 정리 기간 설정(`cleanupPeriodDays`)
 - 다음 호출이 실행하는 파일·이전 호출이 깔아 둔 git 훅·`~/.zshenv` 같은 셸 시작 파일도 감지하지 않는다.
-- `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds` 절은 Write·Edit·Bash로부터만 지킨다. 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
+- `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds`·`## cross-verify` 절은 Write·Edit·Bash로부터만 지킨다(`## cross-verify`의 Bash 낱말은 `cross-verify`·`codex-reads`다). 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일과 그 낱말을 함께 적은 Bash 명령은 읽기만 해도 거부한다(받아들인 오탐).
 - 사용자 층 파일은 어떤 철자로 적어도 같다. `~/.claude/devenv.local.md`, `$HOME/.claude/…`, `..`·`.`·`//`가 든 경로, `~<user>/…`, 그 파일로 가는 링크, 같은 명령 앞쪽 `cd` 뒤의 상대 이름을 모두 사용자 층으로 본다.
 - 프로젝트의 `.claude/devenv.local.md`는 보호 대상이 아니라 Bash로 어떤 낱말이든 쓸 수 있다. 한 호출 안에서 링크를 만들고 그 링크로 쓰는 것은 잡지 못한다.
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
@@ -1696,6 +1704,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - `claude -p`(Claude Code 2.1.321)로 한 번 쟀다. 서브에이전트가 메인에 보내는 SendMessage는 서브에이전트 안에서 PreToolUse를 발화하고, 메인에는 UserPromptSubmit 프롬프트(`<agent-message …>`)로 들어온다. 백그라운드 작업의 완료 알림도 UserPromptSubmit 프롬프트(`<task-notification>`)로 들어온다. 둘 다 길이를 막는 훅은 없다. idle 알림의 `result`에 훅이 발화하는지는 재지 못했다.
 - 전체 응답 키워드와 질문 판정은 낱말 일치다. `status`나 `remaining`이 든 지시도 질문으로 친다. 목록의 낱말도 물음표도 없는 질문은 놓친다.
 - `## context-guard` 절을 바꾸는 Write·Edit·Bash 호출은 거부된다. 그래도 `~/.claude/devenv.local.md`를 바꿔치는 `cp`·`mv`로는 `off: true`를 넣을 수 있다. doctor가 이를 보여 준다.
+- 교차 검증의 읽기 판정(`judge_command_text`)은 닫힌 표의 명령·플래그·글자만 인정한다. ASCII 밖 글자(한글 이름 등)나 따옴표 안 탭이 든 이름의 파일을 읽으면 작업 폴더 안이어도 인정하지 않는다(받아들인 거짓 불인정). 글롭·변수·반복문·인터프리터·표 밖 명령도 인정하지 않는다. `rg`는 검색 경로 윗폴더들의 ignore 파일과 git 전역 제외 파일도 스스로 읽는다(그 내용은 출력에 나오지 않으므로 명령 표는 바꾸지 않았다).
 - 증거 보호가 읽지 못하는 경로(실행 중에 만든 경로, 스크립트 파일)로는 면제 행·회차 장부 행·전사 줄을 여전히 쓸 수 있다. `--verify-transcript`와 settings의 deny 줄이 이 경로를 좁힌다(「증거 보호」 참고).
 - 모델이 실행 중에 만든 경로, 폴더 부분의 glob, 스크립트 파일로 검토 회차 예약 파일을 여전히 지울 수 있다. 이름 glob, state 폴더에 대한 `find -delete`·`git clean`·`git stash -a`·`xargs`·`rsync`는 거부한다(「증거 보호」 참고).
 - 훅이 읽는 파일이 정규 파일이 아니면 열지 않는다. 대상은 FIFO·장치·소켓·폴더와 그리로 가는 링크다. 그 파일은 읽을 수 없는 파일로 보므로 훅이 멈추지 않는다. 이런 증거 봉인은 손상된 봉인이라 `seal lost`로 종료를 막는다. lean 상태 파일은 경로로 검사한 뒤에 읽는다. 그래서 그 사이에 FIFO로 바뀌면 훅이 여전히 기다릴 수 있다. 검토 회차 장부 등 몇몇 파일은 아직 이렇게 검사하지 않는다.
