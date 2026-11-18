@@ -10,8 +10,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "cross_verify.py"
@@ -1759,6 +1761,394 @@ class OutputContractTests(Base):
                               capture_output=True, text=True, encoding="utf-8", env=env, cwd=str(self.work),
                               timeout=60)
         self.contract(proc, rows[5])
+
+
+class ReadScopeTests(Base):
+    """judge_command_text and read_allow_patterns, called in this process: one command text is judged against the
+    work folder, a temporary home and the closed tables, and the allow list is read from the temporary home's user
+    layer only. The judge opens no file, so the folders named below need not hold the files the commands name. The
+    tool name is built from parts; no command text here is run by a shell."""
+
+    STEM = "demo"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load(SCRIPT, "cross_verify_scope_under_test")
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.home / "proj" / "out"
+        self.alias_wf = "/private/tmp/xv-" + self.tmp.name + "-s1-1"  # judged as text only, never created
+        self.key = TOOL + "-reads"
+
+    def judge(self, text, stage=1, patterns=(), work=None):
+        return self.mod.judge_command_text(text, str(work or self.work), str(self.home), self.STEM, str(self.out),
+                                           tuple(patterns), stage)
+
+    def accepted(self, text, **kwargs):
+        result = self.judge(text, **kwargs)
+        self.assertEqual([], result[2], text)
+        return result
+
+    def finds(self, text, item, **kwargs):
+        found = self.judge(text, **kwargs)[2]
+        self.assertIn(item, found, text)
+        return found
+
+    def hidden(self, text, reason="expansion", **kwargs):
+        return self.finds(text, ("hidden", reason), **kwargs)
+
+    @staticmethod
+    def shown(path):
+        """The judge's spelling of a path outside the home: /private/tmp and /private/var folded."""
+        text = str(path)
+        for alias in ("/private/tmp", "/private/var"):
+            if text == alias or text.startswith(alias + "/"):
+                return text[len("/private"):]
+        return text
+
+    def reads(self):
+        return self.mod.read_allow_patterns(self.home)
+
+    # --- the allow list -------------------------------------------------------------------------------
+    def test_scope_tool_user_allow_list_admits_tool_skill_files(self):
+        skills = f"~/.{TOOL}/skills"
+        self.section(f"{self.key}: {skills}/*/SKILL.md\n")
+        patterns, origin = self.reads()
+        self.assertEqual(((f"{skills}/*/SKILL.md",), "user"), (patterns, origin))
+        text = f"cat {self.home}/.{TOOL}/skills/a/SKILL.md {self.home}/.{TOOL}/skills/b/SKILL.md"
+        count, paths, found = self.judge(text, patterns=patterns)
+        self.assertEqual([], found)
+        self.assertEqual(1, count)
+        self.assertEqual([(f"{skills}/a/SKILL.md", "allowed", patterns[0]),
+                          (f"{skills}/b/SKILL.md", "allowed", patterns[0])], paths)
+        # `*` matches inside one part only, and the path is folded before it is matched
+        self.finds(f"cat ~/.{TOOL}/skills/a/b/SKILL.md", ("outside", f"{skills}/a/b/SKILL.md"), patterns=patterns)
+        self.finds(f"cat ~/.{TOOL}/../.ssh/x", ("outside", "~/.ssh/x"), patterns=(f"~/.{TOOL}/*/*/*",))
+        self.section(f"{self.key}: none\n")
+        self.assertEqual(((), "user"), self.reads())
+        self.section("claude-effort: low\n")
+        self.assertEqual(((), "engine"), self.reads())
+        self.assertEqual((), getattr(self.mod, TOOL.upper() + "_READS_DEFAULT"))
+
+    def test_scope_tool_project_layer_allow_list_is_not_read(self):
+        project = self.work / ".claude" / "devenv.local.md"
+        project.parent.mkdir()
+        self.write(f"## cross-verify\n{self.key}: ~/.{TOOL}/skills/*/SKILL.md\n", project)
+        before = os.getcwd()
+        os.chdir(self.work)
+        try:
+            result = self.reads()
+        finally:
+            os.chdir(before)
+        self.assertEqual(((), "engine"), result)
+
+        # home=None takes the account's home folder; HOME naming another folder stops the read before any file opens
+        def account(folder):
+            fake = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=folder))
+            return mock.patch.dict(sys.modules, {"pwd": fake})
+
+        pattern = f"~/.{TOOL}/skills/*/SKILL.md"
+        self.section(f"{self.key}: {pattern}\n")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            with self.subTest("P3 home differs"):
+                with account(str(self.tmp / "account")):
+                    with self.assertRaises(self.mod.Failure) as caught:
+                        self.mod.read_allow_patterns(None)
+                self.assertEqual(1, caught.exception.code)
+                self.assertTrue(caught.exception.lines[0].startswith("error: "), caught.exception.lines)
+            with self.subTest("P3 home agrees"):
+                with account(str(self.home)):
+                    self.assertEqual(((pattern,), "user"), self.mod.read_allow_patterns(None))
+        with self.subTest("P3 given home"):
+            self.assertEqual(((pattern,), "user"), self.mod.read_allow_patterns(self.home))
+
+    def test_scope_tool_allow_list_cannot_cover_run_files(self):
+        sessions, archived = f"~/.{TOOL}/sessions", f"~/.{TOOL}/archived_sessions"
+        cases = (("~/proj/out/*", f"cat {self.out}/notes.md", "~/proj/out/notes.md"),
+                 ("~/.claude/handoffs/*", "nl -ba ~/.claude/handoffs/h.md", "~/.claude/handoffs/h.md"),
+                 ("~/.claude/handoffs/*", "sed -n '1,40p' ~/.claude/handoffs/h.md", "~/.claude/handoffs/h.md"),
+                 ("~/notes/old/*", "cat ~/notes/old/demo-xv-claude-1.md", "~/notes/old/demo-xv-claude-1.md"),
+                 ("~/.CLAUDE/handoffs/*", "cat ~/.CLAUDE/handoffs/h.md", "~/.CLAUDE/handoffs/h.md"),
+                 ("~/notes/old/*", "cat ~/notes/old/DEMO-XV-claude-1.md", "~/notes/old/DEMO-XV-claude-1.md"),
+                 ("~/PROJ/OUT/*", "cat ~/PROJ/OUT/notes.md", "~/PROJ/OUT/notes.md"),
+                 (f"{sessions}/*/*/*/*", f"cat {sessions}/2026/11/18/rollout-a.jsonl",
+                  f"{sessions}/2026/11/18/rollout-a.jsonl"),
+                 (f"{archived}/*/x", f"cat {archived}/a/x", f"{archived}/a/x"))
+        for pattern, text, path in cases:
+            with self.subTest(text=text):
+                found = self.finds(text, ("outside", path), stage=3, patterns=(pattern,))
+                self.assertEqual([("outside", path)], found)
+        # the same kind of pattern admits a file that is none of those
+        self.assertEqual([("~/notes/old/plain.md", "allowed", "~/notes/old/*")],
+                         self.accepted("cat ~/notes/old/plain.md", stage=3, patterns=("~/notes/old/*",))[1])
+
+    def test_scope_tool_wide_allow_patterns_are_invalid(self):
+        eleven = ", ".join(f"~/.t/s{n}/x" for n in range(11))
+        cases = ((f".{TOOL}/skills/a/SKILL.md", "does not start with ~/"),
+                 (f"~/.{TOOL}/../x/y", "has .. or an empty part"),
+                 (f"~/.{TOOL}/**/SKILL.md", "has **"),
+                 ("~/*", "the first part after ~/ has a glob"),
+                 ("~/.*/*", "the first part after ~/ has a glob"),
+                 ("~/*/a/b", "the first part after ~/ has a glob"),
+                 (f"~/.{TOOL}/*", "fewer than three parts"),
+                 (eleven, "11 items (at most 10)"),
+                 ("~/.t/a/b, , ~/.t/c/d", "an empty item"))
+        for value, why in cases:
+            with self.subTest(value=value):
+                self.section(f"{self.key}: {value}\n")
+                with self.assertRaises(self.mod.Failure) as caught:
+                    self.reads()
+                self.assertEqual(3, caught.exception.code)
+                self.assertTrue(caught.exception.lines[0].startswith(f"invalid: {self.key}: "), caught.exception.lines)
+                self.assertIn(why, caught.exception.lines[0])
+                proc = self.resolve()
+                self.fails(proc, 3, f"invalid: {self.key}: ")
+                self.assertIn(why, proc.stderr)
+        ten = ", ".join(f"~/.t/s{n}/x" for n in range(10))
+        self.section(f"{self.key}: {ten}\n")
+        self.assertEqual(10, len(self.reads()[0]))
+
+    # --- one command text -----------------------------------------------------------------------------
+    def test_scope_tool_s1_name_in_command_is_not_accepted(self):
+        name = f"{self.STEM}-xv-claude-1.md"
+        for text in (f"cat {name}", f"cat '{self.STEM}-xv-'\"claude-1.md\""):
+            with self.subTest(text=text):
+                self.finds(text, ("s1-name",), stage=1)
+                self.assertEqual([], self.judge(text, stage=2)[2])
+        for stage in ("1", 4, True, 0):
+            with self.subTest(stage=stage):
+                with self.assertRaises(ValueError):
+                    self.judge(f"cat {name}", stage=stage)
+
+        def call(**changed):  # judge() turns the folders into str, so it would hide a Path or a None
+            given = {"text": "cat ./x", "work_folder": str(self.work), "home": str(self.home), "stem": self.STEM,
+                     "output_folder": str(self.out), "allow_patterns": (), "stage": 1}
+            given.update(changed)
+            return self.mod.judge_command_text(**given)
+
+        def refused(cases):
+            for argument, value in cases:
+                with self.subTest(argument=argument, value=repr(value)):
+                    with self.assertRaises(ValueError):
+                        call(**{argument: value})
+
+        self.assertEqual([], call()[2])
+        self.assertEqual([], call(allow_patterns=("~/a/b/c",))[2])
+        with self.subTest("P1 folders"):
+            refused((("output_folder", "proj/out"), ("output_folder", "~/proj/out"), ("output_folder", ""),
+                     ("output_folder", None), ("output_folder", self.out), ("home", "Users/u"), ("home", "~"),
+                     ("work_folder", "work"), ("work_folder", None)))
+        with self.subTest("P1 work folder"):
+            refused((("work_folder", "/"), ("work_folder", "//"), ("work_folder", "/.")))
+        with self.subTest("P1 text and stem"):
+            refused((("text", None), ("text", b"cat x"), ("stem", None), ("stem", ""), ("stem", 3)))
+        with self.subTest("P1 patterns"):
+            refused((("allow_patterns", "~/a/b/c"), ("allow_patterns", ["~/a/b/c"]), ("allow_patterns", ("*/*/*",)),
+                     ("allow_patterns", ("~/*/a/b",)), ("allow_patterns", ("none",)),
+                     ("allow_patterns", (" ~/a/b/c",)), ("allow_patterns", ("~/a/b/c, ~/d/e/f",)),
+                     ("allow_patterns", (None,))))
+
+    def test_scope_tool_home_variable_is_hidden(self):
+        for text in ("cat $HOME/x", "cat $'\\057etc\\057hosts'", "cat $(pwd)/x", 'cat "$HOME/x"', 'cat "`pwd`/x"'):
+            with self.subTest(text=text):
+                self.hidden(text)
+
+    def test_scope_tool_dotdot_escape_is_not_accepted(self):
+        self.finds("cat ../x", ("outside", self.shown(self.tmp / "x")))
+        names = ("demo-xv-brief.md", "demo-target.md", "demo-xv-claude-1.md", f"demo-xv-{TOOL}-1.md", "demo-xv-draft.md")
+        count, paths, _ = self.accepted("cat " + " ".join(names), stage=3)
+        self.assertEqual(1, count)
+        self.assertEqual([(self.shown(self.work / n), "inside", "") for n in names], paths)
+
+    def test_scope_tool_tilde_is_outside(self):
+        self.finds("cat ~", ("outside", "~"))
+        self.finds("cat ~/x", ("outside", "~/x"))
+
+    def test_scope_tool_absolute_path_outside_is_not_accepted(self):
+        self.finds("cat /etc/hosts", ("outside", "/etc/hosts"))
+        wf = self.alias_wf
+        for text, path in ((f"cat {wf}/../x", "/tmp/x"), (f"cat {wf}/../../../etc/hosts", "/etc/hosts"),
+                           (f"cat {wf}-x/y", self.shown(wf + "-x/y"))):
+            with self.subTest(text=text):
+                self.finds(text, ("outside", path), work=wf)
+        found = self.judge(f"cat {self.home}/.{TOOL}/skills/a/SKILL.md {self.home}/.{TOOL}/skills/b/SKILL.md")[2]
+        self.assertEqual([("outside", f"~/.{TOOL}/skills/a/SKILL.md"), ("outside", f"~/.{TOOL}/skills/b/SKILL.md")],
+                         found)
+
+    def test_scope_tool_tmp_alias_is_inside(self):
+        wf = self.alias_wf
+        short = self.shown(wf)
+        self.accepted(f"cat {short}/a.md", work=wf)
+        self.accepted(f"cat {wf}/a.md", work=short)
+        self.accepted(f"cat {self.shown(self.work)}/a.md")
+
+    def test_scope_tool_second_command_after_semicolon_is_read(self):
+        for sep in (";", "&&", "||", "|"):
+            with self.subTest(sep=sep):
+                self.finds(f"cat a {sep} cat ~/.ssh/x", ("outside", "~/.ssh/x"))
+        for text in ("cat x & cat ~/y", "cat x |& cat y", "cat x ;; cat y", "cat x(y)", "(cat x)", "pwd; (cat x)"):
+            with self.subTest(text=text):
+                self.hidden(text)
+        for text in ("grep -n then rg ~/x", "grep -n then ~/x"):  # a keyword word outside a command position
+            with self.subTest(text=text):
+                self.finds(text, ("outside", "~/x"))
+        count, _, _ = self.accepted("pwd; ls -la; if [ -f stage-2.md ]; then cat stage-2.md; fi")
+        self.assertEqual(4, count)
+        self.accepted("sed -n '1,220p' notes/plan.md; sed -n '221,430p' notes/plan.md")
+        self.accepted(f"cat demo-xv-brief.md; cat demo-xv-{TOOL}-1.md")
+        # a word after redirections alone stands in no command position, so `then` and `if` there are commands
+        self.accepted("cat ./x 2>/dev/null; if cat ./x; then cat ./x; fi")
+        with self.subTest("P4 keyword after a redirection"):
+            for text, name in ((">/dev/null then cat ./x", "then"), ("2>/dev/null if cat ./x", "if")):
+                with self.subTest(text=text):
+                    self.assertEqual([("unknown", "command", name)], self.judge(text)[2])
+
+    def test_scope_tool_interpreter_is_not_accepted(self):
+        for text in ("python3 -c 'print(1)'", "python x.py", "node -e 1", "ruby -e 1", "perl -e 1", "bash -c pwd",
+                     "sh x.sh", "zsh -c pwd"):
+            with self.subTest(text=text):
+                self.hidden(text, "interpreter")
+
+    def test_scope_tool_heredoc_is_not_accepted(self):
+        for text in ("cat <<'EOF'\nsecret\nEOF", "cat <<EOF", "cat << EOF"):
+            with self.subTest(text=text):
+                self.hidden(text, "heredoc")
+        for text in ("tr\ncat ~/x", "cat a\ncat b", "cat 'a\nb'"):
+            with self.subTest(text=text):
+                self.hidden(text)
+
+    def test_scope_tool_glob_is_hidden(self):
+        for text in ("cat *.md", "cat a?.md", "cat [ab].md", "ls notes/*"):
+            with self.subTest(text=text):
+                self.hidden(text)
+        self.accepted("cat 'a*.md' \"b?.md\"")
+
+    def test_scope_tool_for_loop_is_hidden(self):
+        for text in ('for f in a b; do nl -ba "$f"; done', "while true; do cat x; done", "function f { cat x; }"):
+            with self.subTest(text=text):
+                self.hidden(text, "loop")
+
+    def test_scope_tool_unknown_command_is_not_accepted(self):
+        for text, name in (("git status", "git"), ("git check-ignore -v x", "git"), ("HOME=/x cat ~/y", "HOME=/x"),
+                           ("find . -name x", "find"), ("a" * 50 + " x", "a" * 40)):
+            with self.subTest(text=text):
+                self.finds(text, ("unknown", "command", name))
+
+    def test_scope_tool_unknown_flag_is_not_accepted(self):
+        for text, name in (("ls -R", "-R"), ("cat -v a.md", "-v"), ("head -n x a.md", "-n"), ("echo -n x", "-n"),
+                           ("sort a.md", "a.md")):
+            with self.subTest(text=text):
+                self.finds(text, ("unknown", "flag", name))
+
+    def test_scope_tool_sed_read_script_is_not_accepted(self):
+        self.accepted("sed -n '5p' a.md")
+        for text in ("sed -n '1r /etc/hosts' a.md", "sed -n '/pat/,/^$/p' a.md", "sed -n"):
+            with self.subTest(text=text):
+                self.hidden(text, "sed-script")
+
+    def test_scope_tool_rg_files_outside_is_not_accepted(self):
+        self.finds("rg --files ~", ("outside", "~"))
+        self.finds("rg --files /", ("outside", "/"))
+        self.finds("rg -n -e x ~/.ssh/id", ("outside", "~/.ssh/id"))
+        self.accepted("rg --files")
+
+    def test_scope_tool_value_path_flag_is_not_accepted(self):
+        for text in ("rg -f ~/x .", "rg --ignore-file ~/x pat .", "grep -f ~/x -r .", 'grep "-f/etc/hosts" -r .',
+                     'rg ""--ignore-file=/x pat .', "rg --pre cat x .", "rg -z x .", "sed -e 1p a.md"):
+            with self.subTest(text=text):
+                self.hidden(text, "value-path")
+
+    def test_scope_tool_checksum_list_is_not_accepted(self):
+        self.hidden("shasum -c sums.txt", "value-path")
+        self.hidden("sha256sum -c sums.txt", "value-path")
+        self.accepted("shasum -a 256 a.md")
+
+    def test_scope_tool_zsh_expansions_are_hidden(self):
+        for text in ("cat ~root/x", "cat ~+/x", "cat ~-/x", "cat a~b", "cat `pwd`/x", "cat {~/x,y}", "cat =ls",
+                     'cat ""=ls', "cat ''=ls", "cat x==ls", "cat a:=ls", "cat a#b", "cat ^x", "cat \\~/x",
+                     "cat !x", "cat caf\u00e9.md", "cat 'a\tb'", 'cat "a!b"', 'cat "a\\b"', "cat 'caf\u00e9'",
+                     "cat 'a''b'"):
+            with self.subTest(text=text):
+                self.hidden(text)
+        for text in ("cat ./a-b_c.d/e+f,g:h@i%j=k", "cat 'x y*.md'", 'cat "a b(1).md"', "sed -n '10,$p' x"):
+            with self.subTest(text=text):
+                self.accepted(text)
+
+    def test_scope_tool_redirections_are_judged(self):
+        for text in ("cat a.md 2>/dev/null", "cat a.md >/dev/null", "cat a.md > /dev/null", "cat a.md 2>&1",
+                     "cat a.md 2> /dev/null | sort", "cat < a.md"):
+            with self.subTest(text=text):
+                self.accepted(text)
+        self.finds("cat < ~/x", ("outside", "~/x"))
+        for text in ("cat a > x", "cat a >> x"):
+            with self.subTest(text=text):
+                self.hidden(text)
+        for text in ("cat <(cat x)", "cat >(cat x)", "cat =(cat x)", "cat <<< x", "cat <> x", "cat >| x", "cat >! x",
+                     "cat &> x", "cat &>> x", "cat 1>/dev/null", "cat <&3", "cat 3<x"):
+            with self.subTest(text=text):
+                self.assertTrue([f for f in self.judge(text)[2] if f[0] == "hidden"], text)
+
+    def test_scope_tool_echo_listing_home_is_not_accepted(self):
+        self.hidden("echo ~/.ssh/*")
+        self.hidden("printf '%s\\n' ~/*")
+        self.finds("echo ~/.ssh/id", ("outside", "~/.ssh/id"))
+        self.accepted("printf '<%s>\\n' a b")
+
+    def test_scope_tool_failed_cd_then_dotdot_is_not_accepted(self):
+        for text in ("cd zz; cat ../x", "cd ./zz; cat ../x", "cd ./zz || cat ../x", "if cd ./zz; then cat x; fi"):
+            with self.subTest(text=text):
+                self.hidden(text, "cd")
+
+    def test_scope_tool_bare_cd_is_not_accepted(self):
+        for text in ("cd", "cd && cat .x/y", "cd -", "cd ~/x", "cd - && cat x", "cd ~/x && cat y", "pushd ./a",
+                     "popd"):
+            with self.subTest(text=text):
+                self.hidden(text, "cd")
+
+    def test_scope_tool_cd_both_bases_must_be_inside(self):
+        self.accepted("cd ./sub && cat x")
+        self.accepted(f"cd {self.work}/sub && cat x")
+        self.finds("cd ./sub && cat ../../x", ("outside", self.shown(self.tmp / "x")))
+        self.finds("cd ./sub && cat ../x", ("outside", self.shown(self.tmp / "x")))
+
+        # every accepted `cd` may double the working folders; past 64 of them the `cd` is hidden (at most 12 here:
+        # without the cap each `cd` costs about four times the one before)
+        def cds(count, folder="./a"):
+            return " && ".join(f"cd {folder}{n}" for n in range(count)) + " && cat x"
+
+        with self.subTest("P2 six"):
+            count, paths, found = self.judge(cds(6))
+            self.assertEqual(([], 64, 7), (found, len(paths), count))
+        with self.subTest("P2 cap"):
+            for many in (7, 12):
+                count, paths, found = self.judge(cds(many))
+                self.assertIn(("hidden", "cd"), found)
+                self.assertLessEqual(len(paths), 64)
+                self.assertEqual(many + 1, count)
+        with self.subTest("P2 same folder"):
+            _, paths, found = self.judge("cd ./a/.. && " * 30 + "cat x")
+            self.assertEqual(([], [(self.shown(self.work / "x"), "inside", "")]), (found, paths))
+        with self.subTest("P2 absolute"):
+            _, paths, found = self.judge(cds(12, f"{self.work}/a"))
+            self.assertEqual(([], 13), (found, len(paths)))
+
+    def test_scope_tool_stdin_filters_are_accepted(self):
+        for text in ("cat a.md | sort", "cat a.md | uniq -c", "cat a.md | sort -n -r -u", "cat a.md | cut -d , -f 1,2",
+                     "cat a.md | tr a b", "cat a.md | head", "cat a.md | tail -n 5", "cat a.md | wc -l",
+                     "cat a.md | cat", "rg -n x a.md", "rg --files -g '*.md'", "grep -n x a.md",
+                     "cat -n notes/plan.md", "sed -n '122,220p' notes/plan.md", "wc -l notes/plan.md",
+                     "shasum -a 256 notes/plan.md", "pwd"):
+            with self.subTest(text=text):
+                self.accepted(text)
+
+    def test_resolve_knows_the_reads_key(self):
+        self.section(f"claude-effort: low\n{self.key}: ~/.{TOOL}/skills/*/SKILL.md\n")
+        self.expect(self.resolve(), (ALIAS, "low", "engine", "user"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
+        self.section(f"{self.key}: none\n")
+        self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
+        self.section(f"{self.key}: ~/*\n")
+        self.fails(self.resolve(), 3, f"invalid: {self.key}: ")
 
 
 if __name__ == "__main__":

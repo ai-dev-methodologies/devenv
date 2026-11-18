@@ -1636,6 +1636,52 @@ class ReviewRoundsGuardTests(HookReadCase):
         self.assertEqual([10, 11], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
 
 
+class CrossVerifySettingsGuardTests(HookReadCase):
+    """`## cross-verify` of the user layer (the reviewers and the allow list of reads outside the work folder) belongs
+    to the user like `## review-rounds`; the same section of a project file does not. The allow-list key is built
+    from parts."""
+
+    KEY = "co" + "dex-reads"
+
+    def setUp(self):
+        super().setUp()
+        self.layer = self.root / "devenv.local.md"
+        self.project = self.proj / ".claude" / "devenv.local.md"
+
+    def write(self, text, path=None):
+        return self.payload("write", file_path=str(path or self.layer), content=text)
+
+    def test_cross_verify_section_write_is_denied(self):
+        self.dev_on()
+        body = f"{self.KEY}: ~/.t/skills/*/SKILL.md"
+        base = "## paths\nimprove_root: .improve\n"
+        self.layer.write_text(base, encoding="utf-8")
+        self.assertIn("## cross-verify", self.assertDenied(self.write(f"{base}\n## cross-verify\n{body}\n")))
+        self.layer.write_text(f"{base}\n## cross-verify\n{body}\nclaude-effort: low\n", encoding="utf-8")
+        for old, new in ((body, body + ", ~/.t/a/b/c"), ("claude-effort: low", "claude-effort: max")):
+            with self.subTest(old=old):
+                self.assertIn("## cross-verify", self.assertDenied(
+                    self.payload("edit", file_path=str(self.layer), old_string=old, new_string=new)))
+        self.assertIn("## cross-verify", self.assertDenied(self.write(base)))
+        self.assertEqual([2, 2, 2, 2], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
+        self.assertAllowed(self.payload("edit", file_path=str(self.layer), old_string="improve_root: .improve",
+                                        new_string="improve_root: .work"))
+        self.assertAllowed(self.write(f"## cross-verify\n{body}\n", self.project))
+
+    def test_cross_verify_bash_naming_the_reads_key_is_denied(self):
+        for cmd in (f"echo '{self.KEY}: ~/a/b/c' >> ~/.claude/devenv.local.md",
+                    f"printf '## cross-verify\\n{self.KEY}: ~/a/b/c\\n' >> {self.layer}",
+                    "grep cross-verify ~/.claude/devenv.local.md",
+                    f"grep -n {self.KEY} ~/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertIn("## cross-verify", self.assertDenied(self.bash(cmd)))
+        for cmd in (f"echo '{self.KEY}: ~/a/b/c' >> .claude/devenv.local.md",
+                    f"printf '## cross-verify\\n{self.KEY}: ~/a/b/c\\n' >> {self.project}",
+                    "grep cross-verify .claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+
+
 class OrderSettingsGuardTests(HookReadCase):
     """`## dispatch-check` and `## review-rounds` of the user layer belong to the user, like `## context-guard`; the
     same sections of a project file do not."""

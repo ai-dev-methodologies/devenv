@@ -15,6 +15,16 @@ same value that every run writes to the run log as `version`.
   the call, then the user layer's `## cross-verify` section, then the engine defaults; a model given by the call must
   be one of its lane's candidates, and a bad call or user value exits non-zero with nothing on stdout instead of
   falling back to a default.
+- Cross-verify reads outside the work folder: the user layer key `codex-reads` of `## cross-verify` lists the files
+  outside the work folder the codex reviewer may read (`none`, or 1 to 10 patterns under `~/`; the engine default
+  `CODEX_READS_DEFAULT` is the empty list, and the user writes the line by hand). `resolve` knows the key and exits 3
+  on a value outside the grammar. `scripts/cross_verify.py` gains `judge_command_text`, which judges one shell
+  command text against closed tables of commands, flags, characters per quoting and redirections (only what they name
+  is admitted), and `read_allow_patterns`; no command calls them yet.
+- The read hook guards the user layer's `## cross-verify` like `## review-rounds`: a Write or Edit that creates,
+  changes or removes it, and a Bash command that names the user layer file with `cross-verify` or `codex-reads`, are
+  refused (counter `guard` 2). The evidence seal also compares this section, so the first stop after installing this
+  version may report `section changed` once for a seal made before it, even though no section was edited.
 
 ### Changed
 - `dispatch close --dry-run` runs the closing check without its run, grep0 and files0 rows and writes no state.
