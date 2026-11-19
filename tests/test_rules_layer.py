@@ -192,8 +192,9 @@ class SectionTests(Case):
         self.assertEqual(tuple(self.rl.HANDOFF_IDS), ("runner-completion", "state-files", "forbidden-writes",
                                                       "values"))
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
-                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "paths", "worker-rules", "priority"})
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 22)
+                         set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "paths", "worker-rules", "priority",
+                                                                  "premise"})
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 23)
         # doctor-settings is read from the user layer only, so a project file gets the warning
         project = self.put(self.repo / NEW, "## doctor-settings\n- env.X\n")
         self.assertEqual(self.rl.section_warnings(project), [f"{OUTSIDE} doctor-settings"])
@@ -203,7 +204,7 @@ class SectionTests(Case):
         legacy = self.put(self.repo / LEGACY, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} {sid}" for sid in CYCLE]
                          + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} paths",
-                            f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority"])
+                            f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority", f"{OUTSIDE} premise"])
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)
@@ -880,6 +881,38 @@ class LaneLedgerTests(Case):
         old = self.put(self.repo / LEGACY, "## lane-ledger\ndeclared-minutes: 20\n")
         values, warns = self.rl.lane_ledger(None, old)
         self.assertEqual((60, []), (values["declared-minutes"], warns))
+
+
+class PremiseTests(Case):
+    """`## premise` (rules_layer.premise): both layers add rules files under `rule-files`; nothing else applies."""
+
+    def test_premise_section_adds_rule_files_and_nothing_else(self):
+        long_item = "docs/" + "x" * 113 + ".md"
+        self.assertEqual(121, len(long_item))
+        user = self.put(self.home / ".claude" / "devenv.local.md", "## premise\nrule-files: docs/a.md, docs/b.md\n")
+        project = self.put(self.repo / NEW, "## premise\nrule-files: docs/b.md, docs/c.md\noff: true\n"
+                                            "rule-files-remove: docs/a.md\nrule-files: /abs.md, ../x.md, ~/y.md\n"
+                                            f"rule-files: {long_item}\n")
+        values, warns = self.rl.premise(user, project)
+        self.assertEqual({"rule-files": ("docs/a.md", "docs/b.md", "docs/c.md")}, values)
+        self.assertEqual(6, len(warns), warns)
+        self.assertTrue(all(w.startswith("WARNING: premise: ") for w in warns), warns)
+        for needle in ("premise: off in", "premise: rule-files-remove in", "/abs.md", "../x.md", "~/y.md",
+                       long_item[:40]):
+            self.assertEqual(1, sum(needle in w for w in warns), (needle, warns))
+        self.assertEqual(({"rule-files": ()}, []), self.rl.premise(None, None))
+        self.assertIn("premise", self.rl.KNOWN_SECTIONS)
+        self.assertEqual([], self.rl.section_warnings(project))
+        self.assertIn("## premise", self.rl.SAMPLE.splitlines())
+        with self.subTest("twenty items a layer, counted across its lines"):
+            items = [f"docs/f{n}.md" for n in range(1, 31)]
+            many = self.put(self.repo / NEW, "## premise\nrule-files: " + ", ".join(items[:15]) + "\n"
+                                             "rule-files: " + ", ".join(items[15:]) + "\n")
+            values, warns = self.rl.premise(None, many)
+            self.assertEqual(tuple(items[:20]), values["rule-files"])
+            self.assertTrue(warns and all(w.startswith("WARNING: premise: ") for w in warns), warns)
+            for item in items[20:]:
+                self.assertTrue(any(item in w for w in warns), (item, warns))
 
 
 class ProjectOffTests(Case):

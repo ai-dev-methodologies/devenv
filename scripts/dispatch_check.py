@@ -62,6 +62,14 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        written: its folder is the area folder and its name ends in `-return.md` or matches `*-verdict*.md` (not
        a `main-*` note). It must exist, and the file a link leads to must be in the area folder too.
 
+  Premise (check_premise, `order` only): the rules file lines the order text cites as `path:line` outside fences
+       (rules_layer.rule_cites: a file in a folder named rules, a file named CLAUDE.md, a file the premise section's
+       rule-files lists, and the user layer's closed list) are read once (rules_layer.read_cite) for the seal. An
+       order whose write list holds its question file (question_items: `<name>-question.md` directly in the area
+       folder, widening lines included) fails for each cite outside the closed list and each line that cannot be
+       read, while its seal is not written yet or its first entry holds premise; any other order is only read. A
+       reseal keeps the line its baseline entry holds for a cite.
+
 Warnings (grade_warnings, the one place that judges them): `order` prints `WARNING: ...` lines after its other
 output, once for each of W1 to W4, and never changes the exit code: an error while judging them (warnings_of)
 is one `WARNING: grade warnings skipped (<error class>)` line. They are read only where the stage is
@@ -91,7 +99,10 @@ the fingerprint of every file of the area folder (evidence_seal.fingerprint: the
 registry pair and of the order, the links of the area folder, the HEAD of every tree of the write list with the
 content of each path its `git status` names (a tree with no HEAD yet keeps the engine repository's HEAD as its
 base), every local branch with its commit, the `git worktree list` paths, and the `git status` paths and content
-of every other worktree. Left out of the area, at seal and at close: `__pycache__` and every path part that
+of every other worktree, and `premise`: the cited rules file lines (check_premise) with the premise section's
+rule-files. The first entry decides whether the close asks for question files: an entry written before the premise
+check holds no `premise`, and a reseal does not change what the first entry holds.
+Left out of the area, at seal and at close: `__pycache__` and every path part that
 starts with a dot (a tool's state folder, dot files). A second `order` call exits 6 while the seal is there.
 The seal holds absolute paths, the registry and order texts and the worktree list, so it is written only where git
 ignores it: a seal path git does not ignore (an improve_root that is tracked) is exit 3, `improve_root must be
@@ -102,7 +113,7 @@ yet and marks it used. `--dry-run` writes nothing and passes when the checks pas
 `--reseal` it is a usage error. A seal whose area is not this order's (an order of the same name in another area)
 fails `order` and `close` alike.
 
-Close (`close`, X0 to X7): the main session runs it after the return, before it writes the registry row.
+Close (`close`, X0 to X8): the main session runs it after the return, before it writes the registry row.
   X0  O1 to O11 and O14 again, O3 with its yes form (the registry check O12 is left out), and each test module a
       run row names (`discover -p`, `tests.<module>`) exists in the row's tree.
   X1  the seal is there, belongs to this order's area, and its baseline entry is older than the return file; the
@@ -162,6 +173,13 @@ Close (`close`, X0 to X7): the main session runs it after the return, before it 
       detail names how many of them the sealed text did not hold.
   X7  judgement rows pass only when `--judged` names them (shown as CONFIRMED); one whose body names a verdict
       path is also judged as in X5.
+  X8  question files (question_problems), only for an order whose first seal entry holds premise: each question
+      file (question_items) must exist; for each rules file line it cites (read with the baseline entry's
+      rule-files) the baseline entry must hold that line, a line headed KO_LABELS "rule_line" must show the cite in
+      backticks and the whole held line in 「」 (equal after the spaces around it are dropped), and the file must
+      hold a KO_LABELS "keep_type" line and an "act_type" line with a value; a cite outside the closed list fails.
+      Lines inside code fences are not read, the two types are not judged, and no rules file is read again: the
+      baseline entry's lines decide. Each failure is a `close: question:` line.
 Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
 sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
 what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
@@ -230,6 +248,7 @@ SEAL_VERSION = 1
 DEFAULT_TIMEOUT = 900  # seconds per closing row
 TERM_GRACE = 5  # seconds between SIGTERM and SIGKILL to the process group of a closing row that timed out
 CLOSE_FAIL = ".close-fail"  # `<name>.close-fail` beside the seal: the times a close of the order failed
+CITES_PER_ORDER = 100  # rules file lines one order check reads (check_premise); a later cite is a line not read
 MAIN_OWNED = re.compile(r"main-.+\.md|.+-main\.md|.+-decision\.md")  # main notes and decision records
 ENTRY = "<python> ~/.claude/scripts/devenv_engine.py"
 LAYER_FILE = (".claude", "devenv.local.md")
@@ -258,7 +277,7 @@ UV_VALUE_OPTIONS = ("--directory", "--project", "--with", "--python", "-p", "--w
 PROGRAMS = ("test", "grep", "python", "git")  # and `uv run` before one of them
 SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
-KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:"}
+KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:", "rule_line": "규칙 문장:", "keep_type": "지키는 유형:", "act_type": "동작 유형:"}
 KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}}
 # The warning lines W1 to W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py)
 # imports these to hand exactly these lines to the model.
@@ -1059,6 +1078,76 @@ def warnings_of(o: Order) -> list:
         return [f"WARNING: grade warnings skipped ({type(exc).__name__})"]
 
 
+def question_items(o: Order) -> list:
+    """The order's question files: write list items (its line and the widening lines, widened) named
+    `<name>-question.md` directly in the area folder, as absolute paths (each item read as locate reads it). A
+    question file of another name is not this order's."""
+    if o.name is None or o.area is None:
+        return []
+    want, area, out = f"{o.name}-question.md", o.area.resolve(), []
+    for tree, items in fragments_of(o.value("write_list")) + widened(o):
+        for item in items:
+            m = PATH_ITEM.match(item)
+            if not m or re.search(r"<[^<>/]*>", m.group(1)):
+                continue
+            where, rel = locate(o, None if tree == "." else tree, m.group(1))
+            full = Path(os.path.normpath((o.top / where if where else o.top) / rel))
+            if full.name == want and full.parent.resolve() == area and full not in out:
+                out.append(full)
+    return out
+
+
+def check_premise(o: Order, out: list):
+    """Reads the rules file lines the order text cites (rules_layer.rule_cites with the premise section's rule-files,
+    read_cite) into o.premise, which the seal keeps: {"cites": [{"cite", "kind", "line"}, a line not read with "line"
+    None and its "reason"], "layer": {"rule-files": [...]}}. A reseal keeps the line its baseline entry holds for a
+    cite, and the first CITES_PER_ORDER cites are read (the rest are lines not read). An order with a question file
+    (question_items) whose seal is not written yet or whose first entry holds premise fails for each cite outside the
+    closed list and each line that cannot be read, except a cite its baseline entry already lists (a reseal refuses
+    only what the appended text cites); any other order is only read, so an order sealed before this check is not
+    refused at a reseal."""
+    rl = load_sibling("rules_layer")
+    home = Path(o.home) if o.home is not None else Path.home()
+    layer, _ = rl.premise(rl.user_file(o.home)[0], rl.project_file(o.top)[0])
+    seal = read_seal(seal_dir(o) / f"{o.name}.json") if o.name else None
+    if isinstance(seal, dict) and seal.get("area") != str(o.area):  # another area's order of the same name
+        seal = None
+    carried, known = {}, set()
+    if isinstance(seal, dict):
+        kept = baseline(seal)[0].get("premise")
+        listed = kept.get("cites") if isinstance(kept, dict) else None
+        for c in listed if isinstance(listed, list) else []:
+            if isinstance(c, dict) and isinstance(c.get("cite"), str):
+                known.add(c["cite"])
+            if isinstance(c, dict) and isinstance(c.get("cite"), str) and isinstance(c.get("line"), str):
+                carried[c["cite"]] = c["line"]
+    question = bool(question_items(o)) and (not isinstance(seal, dict)
+                                           or isinstance(seal["entries"][0].get("premise"), dict))
+    cites = []
+    for cite in rl.rule_cites(o.text, layer["rule-files"]):
+        if cite["cite"] in carried:  # a reseal keeps the line the baseline entry read
+            got, why = {"line": carried[cite["cite"]]}, None
+        elif len(cites) >= CITES_PER_ORDER:
+            got, why = {"line": None}, f"too many citations in the order (the first {CITES_PER_ORDER} are read)"
+        else:
+            got, why = rl.read_cite(o.top, home, cite)
+            got = got or {"line": None}
+        held = {"cite": cite["cite"], "kind": cite["kind"], "line": got["line"]}
+        if held["line"] is None:
+            held["reason"] = why
+        cites.append(held)
+        if cite["cite"] in known:  # a cite the baseline entry already listed is not refused again
+            continue
+        if question and got["line"] is None:
+            if cite["kind"] == "outside":
+                out.append(f"order: premise: {cite['cite']} is outside the closed list (a rules file of this "
+                           f"repository, ~/.claude/rules/<name>.md or ~/.claude/CLAUDE.md)")
+            else:
+                out.append(f"order: premise: cannot read {cite['cite']} ({why}); a question file in the write list "
+                           f"needs every cited rules line read at the seal")
+    o.premise = {"cites": cites, "layer": {"rule-files": list(layer["rule-files"])}}
+
+
 def check_order(path: Path, home, closing=False) -> list:
     o = Order(path, home)
     out = []
@@ -1072,6 +1161,8 @@ def check_order(path: Path, home, closing=False) -> list:
     check_layer(o, out)
     if not closing:  # O12 judges the next order, not the closing of this one
         check_registry(o, out)
+    if not closing:  # a citation is read once, at order time; close reads the seal
+        check_premise(o, out)
     return list(dict.fromkeys(out)), o
 
 
@@ -1272,7 +1363,8 @@ def snapshot(o: Order, reason) -> dict:
     entry = {"made": datetime.fromtimestamp(now / 1e9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "made_ns": now, "reason": reason, "files": load_sibling("evidence_seal").fingerprint(files),
              "links": sorted(area_links(o.area)), "texts": texts, "trees": trees, "branches": heads,
-             "worktrees": found, "others": others}
+             "worktrees": found, "others": others,
+             "premise": o.premise}  # the cited rules lines (check_premise); close reads them, never the files
     if reason is not None:
         entry["used"] = False
     return entry
@@ -1348,7 +1440,7 @@ def seal_order(o: Order, reseal) -> tuple:
     return 0, [f"order: PASS {o.name}"]
 
 
-# --- close (X0 to X7) ----------------------------------------------------------------------------------
+# --- close (X0 to X8) ----------------------------------------------------------------------------------
 def shown(o: Order, path) -> str:
     path = Path(path)
     try:
@@ -1983,6 +2075,73 @@ def return_problems(o: Order) -> list:
     return out
 
 
+def question_problems(o: Order, seal: dict, entry: dict) -> list:
+    """X8: the question files (question_items) of an order whose first seal entry holds premise (an order sealed
+    before this check is not asked for anything; a reseal does not change that), judged from the baseline entry
+    `entry` alone: the cites are read with its rule-files and compared with the lines it holds, and no rules file
+    is read again. Lines are read outside code fences."""
+    subject = isinstance(seal["entries"][0].get("premise"), dict)
+    if not subject:
+        return []
+    rl = load_sibling("rules_layer")
+    kept = entry.get("premise") if isinstance(entry.get("premise"), dict) else {}
+    layer = kept.get("layer") if isinstance(kept.get("layer"), dict) else {}
+    cites = kept.get("cites") if isinstance(kept.get("cites"), list) else []
+    files = layer.get("rule-files") if isinstance(layer.get("rule-files"), list) else []
+    files = tuple(g for g in files if isinstance(g, str))  # a field of another shape is read as empty
+    by_cite = {c["cite"]: c for c in cites
+               if isinstance(c, dict) and isinstance(c.get("cite"), str) and isinstance(c.get("line"), str)}
+    rule_head, keep_head, act_head = KO_LABELS["rule_line"], KO_LABELS["keep_type"], KO_LABELS["act_type"]
+    out = []
+    for path in question_items(o):
+        name = path.relative_to(o.top).as_posix() if o.top in path.parents else str(path)
+        if not path.is_file():
+            out.append(f"close: question: {name} is in the write list but does not exist")
+            continue
+        text = read_text_or_none(path)
+        if text is None:
+            out.append(f"close: question: {name} cannot be read")
+            continue
+        lines = text.splitlines()
+        lines = [ln.strip() for ln, fenced in zip(lines, rl.fence_flags(lines)) if not fenced]
+        lines = [ln[2:].lstrip() if ln.startswith("- ") else ln for ln in lines]
+        shown_by_cite, keep_lines, act_lines = {}, [], []
+        for ln in lines:
+            if ln.startswith(rule_head):
+                m = re.match(r"\s*`([^`]+)`[^「]*「(.*)」", ln[len(rule_head):])
+                found = rl.rule_cites(m.group(1), files) if m else []
+                if len(found) == 1:
+                    shown_by_cite.setdefault(found[0]["cite"], []).append(m.group(2))
+            elif ln.startswith(keep_head) and ln[len(keep_head):].strip():
+                keep_lines.append(ln)
+            elif ln.startswith(act_head) and ln[len(act_head):].strip():
+                act_lines.append(ln)
+        cited = False
+        for cite_info in rl.rule_cites(text, files):
+            cite = cite_info["cite"]
+            if cite_info["kind"] == "outside":
+                out.append(f"close: question: {name}: {cite} is outside the closed list")
+                continue
+            cited = True
+            held = by_cite.get(cite)
+            if held is None:
+                out.append(f"close: question: {name}: {cite} was not read at the seal; cite it in the order and reseal")
+                continue
+            if not shown_by_cite.get(cite):
+                out.append(f"close: question: {name}: {cite} has no {rule_head} line that shows it")
+                continue
+            for shown in shown_by_cite[cite]:
+                if shown.strip() != held["line"].strip():
+                    out.append(f"close: question: {name}: the text shown for {cite} is not the whole line read at "
+                               f"the seal")
+                    break
+        if cited:
+            if not keep_lines or not act_lines:
+                out.append(f"close: question: {name}: needs a {keep_head} line and a {act_head} line (what the rule "
+                           f"line protects, what the action touches)")
+    return out
+
+
 def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=None) -> list:
     """[(passed, line)] for the closure rows (X3, X5, X6, X7). With the seal `entry`, a registry row also names how
     many matching rows were added after the seal; `used` collects the verdicts X5 confirmed (verdict_check)."""
@@ -2112,6 +2271,7 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         if module:
             failures.append(f"close: C{m.group(1)}: test module {module} does not exist")
     failures += return_problems(o)
+    if own: failures += question_problems(o, seal, entry)
     rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used)
     failed = len(failures) + sum(1 for ok, _ in rows if not ok)
     if used:

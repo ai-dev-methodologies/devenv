@@ -618,6 +618,8 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 그 발주는 고쳐서 close를 통과시키거나 `dispatch close <order file> --abandon --reason <text>`로 버린다.
   - `--abandon`은 `"abandoned": true`가 든 종결 표지를 쓰고, 상태가 Superseded인 등록부 명령을 출력한다.
   - `records add`는 이 영역에 봉인된 발주의 Completed 행을 종결 표지가 없거나 버린 표지일 때 거부한다.
+- 물음 파일은 종결 때 읽는다. 쓰기 목록에서 영역 폴더의 `<발주 이름>-question.md` 항목이 물음 파일이다. 발주 검사는 발주문 글에서 `경로:줄`로 인용한 규칙 파일 줄(`rules` 폴더의 파일, `CLAUDE.md`, `premise` 절의 `rule-files`가 적은 파일, `~/.claude/rules/<name>.md`, `~/.claude/CLAUDE.md`)을 읽고 봉인 항목이 그 줄을 담는다. 종결은 봉인에 담긴 줄만 읽는다. 물음 파일은 인용한 규칙 파일 줄마다 `` 규칙 문장: `<경로>:<줄>` 「<그 줄 전체>」 `` 줄로 그 줄 전체를 싣고, 규칙 줄이 지키는 것을 적는 `지키는 유형:` 줄과 동작이 닿는 것을 적는 `동작 유형:` 줄을 갖춰야 한다. 봉인에 없는 줄, 닫힌 목록 밖 경로, 줄 전체가 아닌 글은 exit 6과 `close: question:` 줄로 거부한다. 두 유형이 맞는지는 판정하지 않으며, 그 이름의 쓰기 목록 항목이 아닌 물음, `경로:줄` 없이 규칙 줄을 옮긴 글, 코드 블록 안의 인용은 보지 않는다. 이 검사 전에 봉인된 발주와 물음 파일이 없는 발주는 아무것도 요구받지 않는다.
+- 물음 검사는 다음 표기를 읽지 않는다: 번호 뒤에 콜론이 오는 표기(`경로:4:`, `경로:4:7`), 백틱이 콜론 앞에서 닫히는 경로, `#L4`와 `:L4` 표기, 폴더나 파일 이름의 대소문자만 다른 경로, 한글 폴더 이름 바로 뒤에서 시작하는 경로(절대 경로로 읽혀 닫힌 목록 밖으로 거부된다). 여러 줄에 걸친 규칙은 인용한 한 줄로, `4-6` 같은 범위는 첫 줄로 판정한다. 물음 파일에서 줄을 끝내는 글자가 든 줄, 2 MiB를 넘는 파일, 한 발주의 100개를 넘는 인용은 읽지 않고, 물음 파일이 있는 발주는 그 때문에 거부된다. 재봉인은 규칙 파일이 그 뒤에 바뀌었어도 기준 항목이 담은 줄을 그대로 옮긴다. 이 판보다 오래된 설치본은 새 필드 없이 봉인하므로, 검사는 설치본을 이 판으로 바꾼 뒤 봉인한 발주부터 선다.
 
 | 검사 | 실패하는 경우 |
 |---|---|
@@ -1158,6 +1160,7 @@ flowchart TD
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 |
 | 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` · Agent 게이트가 `review-rounds`의 `rounds:`와 `dispatch-check`의 `command:`를 읽는다 |
 | `lane-ledger`(사이클 지점의 하나) | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 |
+| `premise` | 전제 검토가 읽는 줄: 규칙 파일을 더하는 `rule-files:` 줄(경로나 글롭). 프로젝트 층은 더하기만 한다 | 발주 검사 · 종결 검사 |
 
 - 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. 예외는 엔진이 읽는다: `lane-ledger`, `review-rounds`의 `rounds:` 줄(프로젝트 층은 낮추기만 한다. 「검토 회차」 참고), `dispatch-check`의 `command:` 줄(모든 층의 명령을 실행한다. 「발주문 검사」 참고). `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
 - `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000.

@@ -40,6 +40,12 @@ without devices, and a line naming an unknown device warn and are dropped whole.
 devenv_state.path_key form (`/` separators, no trailing slash, Windows forms lower-cased), the same form as the project
 key.
 
+`## premise` (premise) holds `rule-files: <path or glob>, ...` lines: rules files the premise check reads cited
+lines of (rule_cites, read_cite; dispatch_check.py reads them at the order check), added to the engine's list (a file
+in a folder named rules, a file named CLAUDE.md, and the user layer's closed list USER_RULE_PATHS). Both layers only
+add: each takes its first PREMISE_FILES relative paths of at most PREMISE_ITEM_CHARS characters, and any other key
+(`off`, a key that removes a file) and every item left out warns and is not applied.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
 (USER_ONLY_IDS, read by doctor.py) and `## project-off` are read from the user layer only. They are not override
@@ -68,8 +74,10 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
 """
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -81,7 +89,7 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority")
+ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise")
 # Read from the user layer only (doctor.py); not an override point, so a project file gets the warning.
 USER_ONLY_IDS = ("doctor-settings", "project-off")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
@@ -160,6 +168,7 @@ Override points (copy a heading out of the block to use it):
 ## adapters
 ## worker-rules
 ## priority
+## premise
 ## paths
 improve_root: .improve
 artifacts_root: scratch
@@ -696,6 +705,140 @@ def lean_full_keywords(path) -> tuple[list[str], bool, list[str]]:
                 warns.append(f"WARNING: lean-full-keywords line in {path} is not `- <keyword>` or "
                              f"`defaults: on|off`: {text[:40]!r}")
     return added, keep, warns
+
+
+# --- premise: the rules file lines a text cites ----------------------------------------------------------
+PREMISE_FILES = 20  # `rule-files` items taken per layer, all its lines together
+PREMISE_ITEM_CHARS = 120
+CITE_LINE_CHARS = 4000  # a longer cited line is not read: the seal and the question file would carry it whole
+CITE_FILE_BYTES = 2 * 1024 * 1024  # a larger rules file is not read (a bound on what one order check reads)
+# Characters str.splitlines ends a line at besides the line feed (the closing check reads a question file that way):
+# a cited line holding one in its middle could not be shown on one line, so it is not read.
+LINE_BREAK_CHARS = "\r\x0b\x0c\x1c\x1d\x1e\x85" + chr(0x2028) + chr(0x2029)
+# The user layer's closed list: a rules file directly in ~/.claude/rules, and ~/.claude/CLAUDE.md.
+USER_RULE_PATHS = re.compile(r"~/\.claude/(?:rules/[A-Za-z0-9_.-]+\.md|CLAUDE\.md)")
+# `<path>.md:<line>`. The edges are judged on ASCII only, since \w holds Hangul: a particle right after the number
+# or a Hangul word right before the path still leaves the citation readable. Ceiling: a path of at most 400
+# characters after its first (a longer run is not read as one); raise it when a real path is longer.
+RULE_CITE = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.~/-][\w./-]{0,400}\.md):([1-9][0-9]{0,5})"
+                       r"(?![0-9A-Za-z_:])")
+
+
+def rule_file(text: str, extra=()) -> bool:
+    """True when the normalized cited path `text` is a rules file: a file named CLAUDE.md, a file directly in a folder
+    named rules, a path that matches a glob of `extra` (the premise section), or a file under ~/.claude/rules (the
+    closed list then decides whether it is read)."""
+    name, parent = PurePosixPath(text).name, PurePosixPath(text).parent.name
+    if text.startswith("~/.claude/rules/"):
+        return True
+    return name == "CLAUDE.md" or parent == "rules" or any(fnmatch.fnmatchcase(text, g) for g in extra)
+
+
+def rule_cites(text, extra=()):
+    """[{"cite": "<path>:<line>", "path", "line", "kind"}] of the rules file lines `text` cites outside code fences,
+    in first seen order, each cite once. kind: "user" for a path of USER_RULE_PATHS, "outside" for any other path
+    that starts with ~, an absolute path or a path with a .. part, else "rule" (a file of the repository). A cited
+    path that is not a rules file (rule_file) is left out. Reads no file."""
+    lines = text.splitlines()
+    kept = [ln for ln, fenced in zip(lines, fence_flags(lines)) if not fenced]
+    out, seen = [], set()
+    for ln in kept:
+        for m in RULE_CITE.finditer(ln):
+            raw, number = m.group(1), int(m.group(2))
+            path = posixpath.normpath(raw)
+            cite = f"{path}:{number}"
+            if cite in seen or not rule_file(path, extra):
+                continue
+            seen.add(cite)
+            if ".." in PurePosixPath(raw).parts or path.startswith("/"):
+                kind = "outside"
+            elif path.startswith("~"):
+                kind = "user" if USER_RULE_PATHS.fullmatch(path) else "outside"
+            else:
+                kind = "rule"
+            out.append({"cite": cite, "path": path, "line": number, "kind": kind})
+    return out
+
+
+def read_cite(top, home, cite) -> tuple:
+    """({"line": <text>}, None) for the line a cite of rule_cites names, or (None, <reason>). A "rule" path is read
+    under the repository `top`, a "user" path under `home` (a path that resolves outside the repository, or outside
+    ~/.claude, is not read); an "outside" path is never read, nor a file over CITE_FILE_BYTES. The line is the file
+    split at line feeds (a carriage return at its end dropped), with the spaces around it dropped; a line that still
+    holds a character of LINE_BREAK_CHARS is not read."""
+    if cite.get("kind") == "rule":
+        target, root = Path(top) / cite["path"], Path(top)
+        leaves = "the path leaves the repository"
+    elif cite.get("kind") == "user":
+        target, root = Path(home) / cite["path"][2:], Path(home) / ".claude"
+        leaves = "the path leaves ~/.claude"
+    else:
+        return None, "the path is outside the closed list"
+    try:
+        if root is not None:
+            real, base = target.resolve(), root.resolve()
+            if real != base and base not in real.parents:
+                return None, leaves
+        if not target.exists():
+            return None, "the file is missing"
+        if target.stat().st_size > CITE_FILE_BYTES:
+            return None, f"the file is larger than {CITE_FILE_BYTES} bytes"
+        text = devenv_state().regular_bytes(target).decode("utf-8")
+    except (OSError, RuntimeError, ValueError):  # a folder, a link loop, a read or decode failure
+        return None, "the file cannot be read"
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if cite["line"] > len(lines):
+        return None, "the line is past the end of the file"
+    line = lines[cite["line"] - 1]
+    line = (line[:-1] if line.endswith("\r") else line).strip()
+    if not line:
+        return None, "the line is empty"
+    if any(ch in line for ch in LINE_BREAK_CHARS):
+        return None, "the line holds a character that ends a line in a question file"
+    if len(line) > CITE_LINE_CHARS:
+        return None, f"the line is longer than {CITE_LINE_CHARS} characters"
+    return {"line": line}, None
+
+
+def premise(user, project) -> tuple[dict, list[str]]:
+    """({"rule-files": (path or glob, ...)}, warnings) from `## premise` in the user layer file, then the project layer
+    file (None, a missing file or the older file name: skipped). `rule-files:` lines (comma separated) add rules
+    files; each layer takes its first PREMISE_FILES items of at most PREMISE_ITEM_CHARS characters that are relative
+    paths inside the project (relative_path), and the two layers are joined in order without repeats. Any other key
+    and every item left out warns: nothing removes a file from the list or turns the check off."""
+    taken, warns = {"user": [], "project": []}, []
+    for path, layer in ((user, "user"), (project, "project")):
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        try:
+            found = section_lines(path, "premise")
+        except (OSError, UnicodeDecodeError):
+            warns.append(f"WARNING: premise: rules file unreadable: {path}")
+            continue
+        kept = taken[layer]
+        for key, raw, _ in found:
+            head = f"WARNING: premise: {key} in {path}:"
+            if key != "rule-files":
+                warns.append(f"{head} not a key of this section (rule-files only adds rules files); not applied")
+                continue
+            for item in (x.strip() for x in raw.split(",")):
+                rel = relative_path(item)
+                if not item or rel in kept:
+                    continue
+                if len(kept) >= PREMISE_FILES:
+                    warns.append(f"{head} more than {PREMISE_FILES} items in this layer; {item[:40]!r} dropped")
+                elif len(item) > PREMISE_ITEM_CHARS:
+                    warns.append(f"{head} longer than {PREMISE_ITEM_CHARS} characters ({item[:40]!r}); dropped")
+                elif rel is None:
+                    warns.append(f"{head} not a relative path inside the project ({item[:40]!r}); dropped")
+                else:
+                    kept.append(rel)
+    user_files, project_files = taken["user"], taken["project"]
+    merged = {}
+    merged["rule-files"] = tuple(dict.fromkeys(user_files + project_files))
+    return merged, warns
 
 
 # --- git -----------------------------------------------------------------------------------------------

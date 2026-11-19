@@ -27,6 +27,7 @@ same value that every run writes to the run log as `version`.
   version may report `section changed` once for a seal made before it, even though no section was edited.
 - Lane check, close lines: where the ledger commands cannot run, a report records a change on a line of its own, `lane-close: ` and the arguments of `done`, `pending`, `add`, `defer` or `drop` (a full agent id for the first two). The Stop hook reads the main text of the turn, runs each line through the checks the commands use, writes the event with `via` `stop-text`, and blocks with the reason when it refuses a line. The table end line is compared with the ledger as it was before the stop wrote.
 - Lane check, idle check: the stop blocks the end of a turn while a background run is going, no lane is running and the ledger holds no waiting row, and the block names the ways out (a ledger command or a close line). `lane-idle` in `## project-off` turns only this check off for a repository.
+- Premise check, question files: the closing check refuses a question file (a `<order name>-question.md` in the write list) that cites a rules file line without showing it whole and without a line for what it protects and one for what the action touches, judged from the lines the seal read at the order check; the project layer gets a `## premise` section (`rule-files`, add only). Orders sealed before this version are not asked for anything.
 
 ### Changed
 - `dispatch close --dry-run` runs the closing check without its run, grep0 and files0 rows and writes no state.

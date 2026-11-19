@@ -159,6 +159,12 @@ class ScopeRule(RuleTestCase):
         self.assert_line(body, "a new device chosen from two or three options")
         self.assert_line(body, "and says so in its report")
 
+    def test_user_decides_item_holds_the_cited_rule_question_sentence(self):
+        body = [line for line in section(self.text, "## What the user decides") if line.strip()]
+        self.assertEqual(6, len(body))
+        self.assert_line(body, "The user decides a change in the meaning of a clause in a rules document.",
+                         "named after the order (see Closing an Order in the README) that shows the whole line")
+
     def test_running_lanes_items(self):
         body = section(self.text, "## Running lanes, costly checks, records")
         self.assert_line(body, "Do not send a running lane an instruction that changes its scope", "written with its time in", "`main-<order>.md`")
