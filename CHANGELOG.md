@@ -44,6 +44,7 @@ same value that every run writes to the run log as `version`.
   `ENGINE_DEFAULTS` of `scripts/cross_verify.py`; effort `high` as before); a user-layer or project-layer
   `## cross-verify` value and a call argument still take precedence.
 - Lane check, close lines, fixes: a close line after a code fence that was opened inside a quote and never closed is refused with a reason instead of being dropped without a word, a line between two backticks of a code span is not read, an error while a skipped line is resolved no longer passes the stop, and a skipped line of an earlier text no longer blocks a new line of the same lane.
+- Stop hook output, encoding: the hook writes its output as ASCII-escaped JSON, so a file name that the output encoding cannot write (a name made of bytes that are not UTF-8, or any non-ASCII name under a narrow locale) no longer ends the hook with an error and drops the block it was about to give.
 
 ## [2026.11.14-1] - 2026-11-14
 

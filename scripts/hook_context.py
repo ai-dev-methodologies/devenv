@@ -859,7 +859,8 @@ def main(argv=None):
         except Exception as exc:  # the stop's output and exit code stay as decided
             warn(f"report-turn error ({type(exc).__name__}: {exc}); marker kept")
     if out is not None:
-        print(json.dumps(out, ensure_ascii=False))
+        # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the block
+        print(json.dumps(out))
     return 0
 
 
