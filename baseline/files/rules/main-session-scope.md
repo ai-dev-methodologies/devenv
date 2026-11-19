@@ -31,7 +31,7 @@ The main session (high model and effort) does only the six things below. Everyth
 - The user decides a recommendation that loosens a control by even one line: removing or shortening a check, a review round or a lane, widening what a gate lets through, turning a device off, or opening the next step with H left (only the case the cap rule above names).
 - The user decides an item for which whether it loosens or tightens has not been checked.
 - The user decides an act that cannot be undone.
-- The user decides a change in the meaning of a clause in a rules document.
+- The user decides a change in the meaning of a clause in a rules document. When a question to the user about a line of a rules file is handed to a lane, the question is a write list item named after the order (see Closing an Order in the README) that shows the whole line, what the line protects and what the action touches side by side; the closing check reads that file.
 - The user decides a new device chosen from two or three options.
 - Of the rest (method, order, grade, lane makeup), the main session decides the tighter choice and says so in its report.
 
