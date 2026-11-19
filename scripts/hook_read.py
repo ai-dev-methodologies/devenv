@@ -46,7 +46,7 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   (`lane-ledger`, `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`,
   `shared-files`, `footer`). Counter `guard` 2.
   The `## project-off` section (repositories where the Agent gate or the lane check is off) is guarded the same way;
-  its Bash words are `project-off`, `agent-gate` and `lane-check`. Counter `guard` 2.
+  its Bash words are `project-off`, `agent-gate`, `lane-check` and `lane-idle`. Counter `guard` 2.
   The `## dispatch-check` section (the order checks the Agent gate runs; Bash words `dispatch-check`, `command`) and
   the `## review-rounds` section (the round cap; Bash words `review-rounds`, `rounds`) are guarded the same way.
   Counter `guard` 2.
@@ -460,7 +460,7 @@ OFF_SECTION = "project-off"
 DISPATCH_SECTION = "dispatch-check"
 ROUNDS_SECTION = "review-rounds"
 ATTR_SECTION = "file attributes"  # not a section: a permission or attribute change of the whole user layer file
-OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check)(?![\w-])")
+OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check|lane-idle)(?![\w-])")
 DISPATCH_WORDS = re.compile(r"(?<![\w-])(dispatch-check|command)(?![\w-])")
 ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])")
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")

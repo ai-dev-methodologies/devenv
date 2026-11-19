@@ -31,6 +31,10 @@ with `lane-close: ` and goes on with the arguments of done, pending, add, defer 
 and pending), outside code blocks, quotes and backticks, at most CLOSE_MAX a stop. The Stop hook runs each through
 the checks the command uses (done and pending also refuse a lane woken again after this turn started) and writes the
 same event with `via` `stop-text`, `turn` and `line`; a refused line blocks the stop with the reason.
+Idle check (idle_problem), at the stop only: a background run (a background_tasks entry with type shell and status
+running) while no lane of this session is running (running_lanes) and its ledger holds no waiting record (a waiting
+row that is not invalid, a pending lane that is not stale) blocks the stop as `main idle`, judged after the close
+lines are written; `lane-idle` in the user layer's `## project-off` turns only this check off for a repository.
 The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
 its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
 Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
@@ -1472,17 +1476,47 @@ STOP_TEXT = "stop-text"  # the `via` of an event a close line wrote
 FULL_ID = "a close line names the full agent id exactly as the lane list shows it, not a name or a part of it"
 
 
+BACKTICKS = re.compile(r"`+")
+
+
+def span_flags(lines, fences) -> list:
+    """flags[i] is True for a line between the first and the last line of a code span that runs over several lines:
+    within one paragraph (lines that are not blank and not inside a code fence, `fences`), a run of backticks pairs
+    with the next run of the same length after it (CommonMark's code span); a run with no such pair is plain text
+    and the next run may open one."""
+    flags = [False] * len(lines)
+    i = 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and lines[j].strip() and not fences[j]:
+            j += 1
+        runs = [(k, len(m.group())) for k in range(i, j) for m in BACKTICKS.finditer(lines[k])]
+        a = 0
+        while a < len(runs):
+            b = next((b for b in range(a + 1, len(runs)) if runs[b][1] == runs[a][1]), None)
+            if b is None:  # no pair: literal backticks
+                a += 1
+                continue
+            for k in range(runs[a][0] + 1, runs[b][0]):
+                flags[k] = True
+            a = b + 1
+        i = max(j, i + 1)
+    return flags
+
+
 def close_candidates(text) -> list:
     """[(line, whether it holds a backtick)] for each line of `text` (trailing spaces cut) that starts with CLOSE_HEAD
     and more once its blockquote marks are left out (so no leading space, list mark or table pipe), lies outside a
     code fence and is no quoted line. A line is inside a code fence when rules_layer.fence_flags says so over the
     unquoted lines (as end_lines reads) or over the lines as written: a quoted fence line inside a fence does not
-    close it."""
+    close it. A line between the first and the last line of a code span over several lines (span_flags) is inside
+    code too."""
     if not isinstance(text, str):
         return []
     lines = [ln.rstrip() for ln in text.splitlines()]
     flags = sibling("rules_layer").fence_flags
     fences = [a or b for a, b in zip(flags([unquote(ln) for ln in lines]), flags(lines))]  # either reading: inside
+    fences = [f or s for f, s in zip(fences, span_flags(lines, fences))]  # a code span over several lines (RA4)
     out = []
     for line, fenced in zip(lines, fences):
         plain = unquote(line)
@@ -1500,6 +1534,26 @@ def close_lines(text):
     """The close lines of `text` in order: close_candidates without a backtick (a line naming a command in backticks
     is prose about the command, never the command)."""
     return [line for line, ticked in close_candidates(text) if not ticked]
+
+
+def quote_fenced(text) -> list:
+    """The lines close_candidates leaves out only because a code fence opened inside a quote and never closed there
+    covers them: a line of `text` (trailing spaces cut) that starts with CLOSE_HEAD and more, holds no backtick and is
+    no quoted line, inside a code fence by rules_layer.fence_flags over the unquoted lines but outside one over the
+    lines as written. In Markdown a fence inside a quote ends where the quote ends, so such a line is outside any code
+    block (CommonMark); it is still not read (close_candidates is not widened), and text_closes refuses it with the
+    reason instead of leaving it out without a word. The two readings also disagree after a quoted fence line inside a
+    code block. A line inside a code span over several lines (span_flags over the lines as written) is code and not
+    given."""
+    if not isinstance(text, str):
+        return []
+    lines = [ln.rstrip() for ln in text.splitlines()]
+    flags = sibling("rules_layer").fence_flags
+    written = flags(lines)
+    spans = span_flags(lines, written)  # the reading as written: the merged one has no paragraph after the fence
+    return [line for line, unquoted, fenced, spanned in zip(lines, flags([unquote(ln) for ln in lines]), written, spans)
+            if unquoted and not fenced and not spanned and line.startswith(CLOSE_HEAD)
+            and line[len(CLOSE_HEAD):].strip() and "`" not in line]
 
 
 def parse_close(line):
@@ -1587,6 +1641,16 @@ def close_target(line):
     return verb in ("done", "pending"), parsed[0]
 
 
+def skipped_target(line):
+    """close_target of a line skipped as applied, under the same per-line guard as a line judged: an error of any kind
+    while it is resolved (parse_row resolves a relative path from the working folder, which may be gone) leaves the
+    line without a target (None), never fails the stop."""
+    try:
+        return close_target(line)
+    except Exception:
+        return None
+
+
 def close_paths(line, cwd, parsed) -> tuple:
     """`parsed` (parse_row's value for the add or defer close line `line`) with its paths resolved as the command run
     in `cwd`, the stop input's working folder, resolves them: each busy blocker's --evidence and the last --files
@@ -1665,6 +1729,11 @@ def close_one(ctx, line, start, seen) -> tuple:
     return ("refused", why) if event is None else ("ok", event, f"pending {lane_label(lane)} ({word}): {parsed[1]}")
 
 
+QUOTE_FENCE_WHY = ("it follows a code fence that was opened inside a quote and never closed"
+                   ", or a quoted fence line inside a code block"  # the other cause of the two readings disagreeing
+                   "; close that fence or move the line out of the block")
+
+
 def text_closes(ctx) -> tuple:
     """(events written, block lines, notices) of the close lines in this turn's main text after its last lane block
     (ctx.turn["recent"], the last message included), read on `ctx`, the stop's context before it writes. Without a
@@ -1672,24 +1741,31 @@ def text_closes(ctx) -> tuple:
     already (earlier_turn_text: an earlier turn's text, or the text before this turn's last lane block); a notice
     says so when that text holds a close line. A line is read once per stop and once per turn (an event of this
     session with `via` STOP_TEXT, this `turn` and this `line`), at most CLOSE_MAX lines; a line skipped as applied
-    still names its lane or row for one line per lane or row. Every line is judged on `ctx`, so no line sees another
-    line's event. An applied line is appended with append_event and gives a notice; a refused line, one the ledger
-    could not take (any error while writing), or one whose judgment raised, gives a block line `close line not
-    applied (<its first 40 characters>): <why>`."""
+    still names its lane or row for one line per lane or row when it is in this stop's last text (the last text of
+    ctx.turn["recent"] that is not blank, and none when the last message is left out), so a line of an earlier text
+    never blocks a new text's line; a skipped line whose target cannot be resolved names nothing. Every line is judged
+    on `ctx`, so no line sees another line's event. An applied line is appended with append_event and gives a notice;
+    a refused line, one the ledger could not take (any error while writing), or one whose judgment raised, gives a
+    block line `close line not applied (<its first 40 characters>): <why>`. A line the two fence readings disagree on
+    (quote_fenced: a fence opened inside a quote and never closed, or a quoted fence line inside a code block) is not
+    read: it gives a block line with QUOTE_FENCE_WHY, once per line text, outside the CLOSE_MAX count, without an
+    event, and not for a line applied in this turn; without a turn start it gets the not-read notice."""
     texts = list(ctx.turn["recent"])
-    if not any(close_candidates(text) for text in texts):
+    if not any(close_candidates(text) or quote_fenced(text) for text in texts):
         return [], [], []
     key = ctx.turn["key"]
     if key is None:  # no turn start: a line read at an earlier stop could not be told from a new one
         said = ["lane check: close lines not read: this turn's start is not in the transcript"]
-        return [], [], said if any(close_lines(text) for text in texts) else []  # a backtick line alone is none
+        return [], [], said if any(close_lines(text) or quote_fenced(text) for text in texts) else []  # backticks: none
     recs, at = find_turn_start(ctx.transcript, key)
     start = parse_ts(recs[at].get("timestamp")) if at >= 0 else None
+    final = next((text for text in reversed(texts) if isinstance(text, str) and text.strip()), "")  # the last text
     said = []  # a last message left out as read before says so when it holds a close line: never silently
     if earlier_turn_text(recs, at, ctx.last_message):  # an earlier turn's text in the stop input is not read again
         said = ["lane check: close lines in the last message were not read again: an earlier stop already read that "
                 "text (to write a close line again, change the text of the report)"] if close_lines(texts[-1]) else []
         texts = texts[:-1]
+        final = ""  # this stop reads no last text: no skipped line names a target
     notices = said + (["lane check: a close line holding a backtick was not read"] if any(
         ticked for text in texts for _, ticked in close_candidates(text)) else [])
     applied = {ev.get("line") for ev, _ in ctx.events
@@ -1703,7 +1779,14 @@ def text_closes(ctx) -> tuple:
             continue
         lines.append(line)
     written, blocks, seen = [], [], set()
-    seen.update(target for target in map(close_target, skipped) if target is not None)  # still one line per lane
+    fenced = list(dict.fromkeys(ln for text in texts for ln in quote_fenced(text)))  # read nowhere: refused with why
+    fenced = [line for line in fenced if line not in applied]  # a line applied in this turn is never refused again
+    for line in fenced:
+        rest = line[len(CLOSE_HEAD):]
+        blocks.append(f"close line not applied ({rest if len(rest) <= 40 else rest[:40] + '…'}): {QUOTE_FENCE_WHY}")
+    in_final = set(close_lines(final))
+    named = [line for line in skipped if line in in_final]  # skipped lines of the stop's last text only
+    seen.update(target for target in map(skipped_target, named) if target is not None)  # still one line per lane
     for line in lines[:CLOSE_MAX]:
         rest = line[len(CLOSE_HEAD):]
         paren = rest if len(rest) <= 40 else rest[:40] + "…"
@@ -1729,11 +1812,162 @@ def text_closes(ctx) -> tuple:
     return written, blocks, notices
 
 
+# --- the idle check: a background run with no running lane and no waiting row (idle_problem) -----------------------
+IDLE_NAME = "main idle"
+IDLE_KINDS = ("shell", "teammate", "subagent")  # the background_tasks types the idle check knows
+IDLE_OFF = ("lane check: idle: off for this repository (## project-off lane-idle); the end of a turn is not blocked for "
+            "a background run with no lane and no waiting row")
+IDLE_STOPPED = ("; when the user told you to stop or the turn waits for an answer, start no lane and only record the "
+                "waiting row with --blocker user")
+
+
+def idle_word(value) -> str:
+    """A text of a background_tasks entry as the idle check shows it: each run of whitespace (newlines and tabs too)
+    one space, then its first 40 characters; empty for anything but a text."""
+    if not isinstance(value, str):
+        return ""
+    value = " ".join(value.split())  # one line: a heredoc or a loop never splits a block line
+    return value[:40]
+
+
+def teammate_alive(ctx, lane) -> bool:
+    """A teammate lane shows it is alive when the stop input lists exactly one running teammate entry whose description
+    is the lane's meta description and no other teammate lane of this session has that description. An entry's id
+    changes at each wake and is not used; a signal that cannot tell lanes apart counts for none of them."""
+    tasks = ctx.background_tasks if isinstance(ctx.background_tasks, list) else []
+    entries = [t for t in tasks if isinstance(t, dict) and t.get("type") == "teammate" and t.get("status") == "running"
+               and t.get("description") == lane["description"]]
+    lanes = [l for l in ctx.lanes if l["teammate"] and l["description"] == lane["description"]]
+    return (isinstance(lane["description"], str)
+            and len(entries) == 1  # one running entry with that description
+            and len(lanes) == 1)  # and one teammate lane with it
+
+
+def stale_at_work(ctx, lane) -> bool:
+    """A lane gone stale from running that still counts as running: not one marked with `lanes pending`; a teammate
+    while it shows it is alive (the caller checks), any other lane while its transcript, else its meta, changed within
+    stale-minutes of ctx.now (neither readable: no)."""
+    if lane["state"] != STALE:
+        return False
+    if lane.get("pending"):  # stale from `lanes pending`: a wait marked, not a lane at work
+        return False
+    if lane["teammate"]:
+        return True
+    path = lane["transcript"]
+    changed = (mtime(path) or mtime(path.with_name(f"agent-{lane['agent_id']}.meta.json"))) if path is not None else None
+    return changed is not None and ctx.now - changed <= ctx.settings["stale-minutes"] * 60
+
+
+def running_lanes(ctx, stale=False) -> list:
+    """The lanes of this session that are running: (2) a lane whose state is running, a teammate only while it shows
+    it is alive (teammate_alive); (3) with `stale`, a lane gone stale from running that is still at work
+    (stale_at_work); (4) a lane whose SubagentStart marker is inside START_GRACE and has no meta yet. A lane adopted
+    from another session's folder (other_session) is never counted. A background_tasks entry of type subagent is no
+    running lane: a lane that returned may stay listed as running."""
+    out = []
+    for lane in ctx.lanes:
+        if lane.get("other_session"):  # adopted from another session's folder
+            continue
+        if lane["teammate"] and not teammate_alive(ctx, lane):  # a teammate counts only with its running entry
+            continue
+        counted = lane["state"] == RUNNING  # (2)
+        counted = counted or (lane["state"] == UNJUDGED and lane["reason"] == "starting")  # (4)
+        counted = counted or (stale and stale_at_work(ctx, lane))  # (3)
+        if counted:
+            out.append(lane)
+    return out
+
+
+def waiting_records(ctx) -> list:
+    """The names of what this session's ledger says waits: a waiting row (not bound to a lane) that holds (ok), or one
+    that could not be judged for a reason that ends (the start markers cannot be read, or a lane is inside its start
+    grace with no meta yet), and a lane marked pending that is not stale. A row unjudged for a reason with no end (a
+    marker past its grace, a meta that cannot be read) is no record."""
+    ending = ctx.markers_unreadable or any(l["state"] == UNJUDGED and l["reason"] == "starting" for l in ctx.lanes)
+    counted = (OK, UNJUDGED) if ending else (OK,)  # an unjudged row counts only while its reason can end
+    rows = [name for name, row in ctx.waiting.items() if judge_row(ctx, row)[0] in counted]
+    pending = [lane_label(l) for l in ctx.lanes if l["state"] == PENDING]
+    return rows + pending
+
+
+def shared_mates(ctx) -> list:
+    """The running teammate lanes left out because the stop input cannot tell them apart (teammate_alive false and
+    their description shared by another teammate lane or by two running teammate entries), by agent id, three at
+    most. A teammate with no running entry at all is not one of them."""
+    tasks = ctx.background_tasks if isinstance(ctx.background_tasks, list) else []
+    entries = [t for t in tasks if isinstance(t, dict) and t.get("type") == "teammate" and t.get("status") == "running"]
+    out = []
+    for lane in ctx.lanes:
+        if not lane["teammate"] or lane["state"] != RUNNING or teammate_alive(ctx, lane):
+            continue
+        same = [l for l in ctx.lanes if l["teammate"] and l["description"] == lane["description"]]
+        listed = [t for t in entries if t.get("description") == lane["description"]]
+        if len(same) > 1 or len(listed) > 1:  # shared: one running entry cannot tell which lane it is
+            out.append(lane)
+    return sorted(out, key=lambda l: l["agent_id"])[:3]
+
+
+def idle_runs(runs) -> str:
+    """The runs a block line names: `background run <id> (<command>) is`, or up to three of them and `and N more` with
+    `are`. The command is the entry's command, else its description, else `?`."""
+    shown = runs[:3]  # three at most
+    names = []
+    for task in shown:
+        what = idle_word(task.get("command")) or idle_word(task.get("description"))
+        names.append(f"{idle_word(task.get('id')) or '?'} ({what or '?'})")
+    if len(runs) == 1:
+        return f"background run {names[0]} is"
+    more = f" and {len(runs) - len(shown)} more" if len(runs) > len(shown) else ""
+    return f"background runs {', '.join(names)}{more} are"
+
+
+def idle_problem(ctx):
+    """(the block line or None, notices) of the idle check on `ctx`, the stop's context after its close lines. A run is
+    a background_tasks entry with type shell and status running. With a run, no running lane (running_lanes with
+    stale) and no waiting record (waiting_records), the block line names the runs and the ways out; when lanes gone
+    stale alone let it pass, a notice says so. A running entry of a type the check does not know gives a notice per
+    type, only at a stop with a run (where the check judged). The block line also says what a turn the user stopped or
+    that waits for an answer records (IDLE_STOPPED), and names the teammate lanes shared_mates leaves out with the lane
+    row that waits for one. No list: (None, [])."""
+    if not isinstance(ctx.background_tasks, list):
+        return None, []
+    tasks = [t for t in ctx.background_tasks if isinstance(t, dict)]
+    runs = [t for t in tasks if t.get("type") == "shell" and t.get("status") == "running"]
+    kinds = dict.fromkeys(idle_word(t.get("type")) or "?" for t in tasks
+                          if t.get("status") == "running" and t.get("type") not in IDLE_KINDS)
+    notices = [f"lane check: idle: background task type {kind} not judged" for kind in kinds]
+    if not runs:  # nothing runs in the background: nothing waits idle
+        return None, []
+    if waiting_records(ctx):
+        return None, notices
+    lanes = running_lanes(ctx, stale=True)
+    if lanes and not running_lanes(ctx):  # lanes gone stale alone let it pass
+        why = f"record changed within {ctx.settings['stale-minutes']} min"  # only the condition seen is named
+        mates = any(l["teammate"] for l in lanes)
+        why = f"a teammate while its running entry is listed, any other lane while its {why}" if mates else why
+        notices.append(f"lane check: idle: {len(lanes)} stale lane(s) counted as running ({why}): "
+                       f"{', '.join(lane_label(l) for l in lanes)}")
+    if lanes:
+        return None, notices
+    cmd = lanes_command(ctx.home)
+    line = (f"main idle: {idle_runs(runs)} running, no lane is running, and the ledger has no waiting row; dispatch a "
+            f"lane for work that does not need its result, or record what waits for it: `{cmd} add <name> --blocker "
+            f"<kind> --evidence <...>` (a lane that waits for it: `{cmd} pending <agent id> --note \"<why>\"`); where "
+            f"the command cannot run, write `lane-close: ` and the same arguments on a line of its own")
+    line += IDLE_STOPPED
+    mates = shared_mates(ctx)
+    names = ", ".join(f"{idle_word(lane_label(l))} ({idle_word(l['agent_id'])})" for l in mates)
+    if mates:  # running teammates no entry tells apart: named, with the row that waits for one
+        line += (f"; teammate lane(s) {names} not counted: the description is shared, so a running entry cannot tell "
+                 f"them apart (to wait for one: `{cmd} add <name> --blocker lane --evidence <agent id>`)")
+    return line, notices
+
+
 # --- the stop --------------------------------------------------------------------------------------------
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
     """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None, "notices":
-    [lines], "hash", "unresolved": [row and lane names, `table end line`], "turn": this turn's start record id or
-    None}. The table end line and the remaining-work table judged are the latest ones in this turn's main text (the
+    [lines], "hash", "unresolved": [row and lane names, `main idle`, `table end line`], "turn": this turn's start
+    record id or None}. The table end line and the remaining-work table judged are the latest ones in this turn's main text (the
     last message included) written after the turn's last lane block, or anywhere in the turn when it had none, so a
     table pasted after a blocked one, another column name, a code block or a report without the table clears it;
     both table problems are named when both hold. Inactive (nothing read beyond the signals, nothing written) for a
@@ -1743,7 +1977,10 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     drops to show. Close lines (text_closes) are written first: the rows and returns are judged on the ledger with
     their events (added to the events read, never read again), the table end line on the ledger as it was before
     (the hash a table pasted in this turn can carry), and "hash" is the ledger's hash after them; their blocks come
-    first, with `close line` first in "unresolved". Raises on unexpected input; the caller keeps its own output."""
+    first, with `close line` first in "unresolved". The idle check (idle_problem) is judged on the context after the
+    close lines too; its block line comes after the returns and before the table end line, and `lane-idle` in
+    `## project-off` turns it into one notice where it would have blocked. The texts returned ("block", "notices",
+    "reason", "unresolved") pass through writable. Raises on unexpected input; the caller keeps its own output."""
     out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None}
     path = str(data.get("transcript_path") or "")
     if data.get("agent_id") or re.search(r"/subagents/agent-[^/]+\.jsonl$", path.replace("\\", "/")):
@@ -1761,6 +1998,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
         out["notices"] = ["[devenv] project-off: lane-check off for this repository (`## project-off` in "
                           "~/.claude/devenv.local.md); the lane check does not judge this stop"]
         return out  # inactive, but never silent: the stop hook shows the notice every stop
+    idle_off = "lane-idle" in rl.project_off_here(rl.user_file(home)[0], cwd)[0]
     now = time.time() if now is None else now
     last = data.get("last_assistant_message") if isinstance(data.get("last_assistant_message"), str) else ""
     transcript = Path(path)
@@ -1807,6 +2045,14 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
               for l in found["unhandled"]]
     unresolved = (["close line"] if close_block else []) + [name for name, _ in found["invalid"]] + \
         [lane_label(l) for l in found["unhandled"]]
+    idle_line, idle_notices = idle_problem(after)  # after the close lines: a row or a pending they wrote is a record
+    if idle_off:  # `## project-off` lane-idle: never blocks, and says so only where it would have
+        idle_notices = []  # the other idle notices stay out too
+        idle_notices += [IDLE_OFF] if idle_line else []
+        idle_line = None
+    if idle_line:
+        block.append(idle_line)
+        unresolved.append(IDLE_NAME)
     hand = settings.get("hand-footers", ())
     since_block = ctx.turn["recent"]  # a block's way out (another table, no table) is judged after that block
     marks = end_marks(settings)
@@ -1827,7 +2073,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if problems:
         block += problems
         unresolved.append("table end line")
-    notices = found["notices"] + close_notices
+    notices = found["notices"] + close_notices + idle_notices
     if since is not None:
         notices += [f"lane dropped: {ev.get('name')} ({ev.get('note') or 'no note'})"
                     for ev in after.folded["drops"] if float(ev["ts"]) > since]
@@ -1837,7 +2083,17 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
                          + "\n".join(f"- {line}" for line in block) + "\n" + ways_out(cmd))
+    out.update({key: writable(out[key]) for key in ("block", "notices", "reason", "unresolved")})  # any text prints
     return out
+
+
+def writable(value):
+    """`value` (a text or a list of texts; anything else as it is) with each character UTF-8 cannot write (a lone
+    surrogate a stop input or a report can carry) as `?`: the hook prints the lane check's texts as UTF-8, and a text
+    it cannot print would end the hook and pass the stop. The judgment is not changed."""
+    if isinstance(value, list):
+        return [writable(v) for v in value]
+    return value.encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else value
 
 
 # --- the table -------------------------------------------------------------------------------------------

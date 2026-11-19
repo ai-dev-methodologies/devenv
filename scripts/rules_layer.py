@@ -34,10 +34,11 @@ repository the model edits every day.
 `## project-off` (project_off, project_off_here; user layer only) holds `<absolute path>: <device>, ...` lines: the
 repository whose main worktree is that path (its linked worktrees and subfolders included) runs without the listed
 devices. Devices are a closed list (PROJECT_OFF_DEVICES: `agent-gate`, the Agent call gate; `lane-check`, the Stop
-hook's lane check). The evidence guard and the user layer's guarded sections are never devices. A path that is not
-absolute (a relative path, a leading ~, a .. part), a line without devices, and a line naming an unknown device warn
-and are dropped whole. Paths are compared in devenv_state.path_key form (`/` separators, no trailing slash, Windows
-forms lower-cased), the same form as the project key.
+hook's lane check; `lane-idle`, only the idle check inside the lane check). The evidence guard and the user layer's
+guarded sections are never devices. A path that is not absolute (a relative path, a leading ~, a .. part), a line
+without devices, and a line naming an unknown device warn and are dropped whole. Paths are compared in
+devenv_state.path_key form (`/` separators, no trailing slash, Windows forms lower-cased), the same form as the project
+key.
 
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
@@ -599,7 +600,7 @@ def lane_ledger(user, project) -> tuple[dict, list[str]]:
     return values, warns
 
 
-PROJECT_OFF_DEVICES = ("agent-gate", "lane-check")
+PROJECT_OFF_DEVICES = ("agent-gate", "lane-check", "lane-idle")
 ABSOLUTE = re.compile(r"^(?:/|[A-Za-z]:[\\/])")
 
 

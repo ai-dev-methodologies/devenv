@@ -1629,7 +1629,8 @@ class ShippedBundleTests(unittest.TestCase):
                        "a waiting row in the ledger has no holding blocker",
                        "a background lane's return is not marked done",
                        "the table end line in the report does not carry the ledger's current hash",
-                       "Work written nowhere and the truth of a stated outside reason are not checked."):
+                       "Other work written nowhere and the truth of a stated outside reason are not checked.",
+                       "while a background run is running, no lane is running and the ledger holds no waiting row"):
             self.assertIn(needle, text, needle)
         self.assertNotIn("No hook or checker enforces these table rules yet.", text)
         self.assertEqual(1, text.count("each row names what blocks it") + text.count("names what blocks it, with"),

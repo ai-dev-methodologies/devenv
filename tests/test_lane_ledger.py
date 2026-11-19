@@ -2716,6 +2716,82 @@ class CloseLineTests(Case):  # lanetext U0: a report line that starts with `lane
             self.assertEqual(1, len(self.returns(out)), out["block"])
             self.assertEqual([], self.close_blocks(out))
             self.assertEqual(0, out["notices"].count(self.BACKTICK), out["notices"])
+        with self.subTest("4h"):  # a fence opened inside a quote and never closed there: refused with the reason
+            self.fresh()
+            self.returned(a)
+            self.turn()
+            out = self.stop(last=f"> ```js\n> text\n\nlane-close: done {a}\n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual([f"close line not applied (done {a}): it follows a code fence that was opened inside a "
+                              f"quote and never closed, or a quoted fence line inside a code block; close that fence "
+                              f"or move the line out of the block"], self.close_blocks(out))
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+            self.assertIn("close line", out["unresolved"])
+            self.fresh()  # the fence closed inside the quote: the line is read
+            self.returned(a)
+            self.turn()
+            out = self.stop(last=f"> ```js\n> text\n> ```\n\nlane-close: done {a}\n")
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            self.assertEqual([], self.close_blocks(out))
+            self.fresh()  # 4g's lines: inside a fence opened on a line as written, not read and no block line
+            self.returned(a)
+            self.turn()
+            out = self.stop(last=f"```\n> ```\nlane-close: done {a}\n```\n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual([], self.close_blocks(out))
+        with self.subTest("4i"):  # a code span over three lines: the line between its backticks is not read
+            self.fresh()
+            self.returned(a)
+            self.turn()
+            out = self.stop(last=f"Report.\n\nsee `foo\nlane-close: done {a}\nbar` end\n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual(1, len(self.returns(out)), out["block"])
+            self.assertEqual([], self.close_blocks(out))
+            self.assertEqual([], [n for n in out["notices"] if "close line" in n], out["notices"])
+            self.fresh()  # a backtick with no pair: the line after it is read as before
+            self.returned(a)
+            self.turn()
+            self.stop(last=f"Report.\n\nsee `foo\nlane-close: done {a}\n")
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            for last in (f"Report.\n\nsee `` foo\nlane-close: done {a}\nbar ` end\n",  # runs of other lengths
+                         f"Report.\n\nsee ` foo\n\nlane-close: done {a}\nbar ` end\n"):  # a blank line between
+                self.fresh()
+                self.returned(a)
+                self.turn()
+                out = self.stop(last=last)
+                self.assertEqual(["done"], [e["op"] for e in self.written()])
+                self.assertEqual([], self.returns(out))
+        quoted = "close line not applied (done {}): it follows a code fence that was opened inside a quote and never " \
+                 "closed, or a quoted fence line inside a code block; close that fence or move the line out of the block"
+        with self.subTest("4j"):  # a quoted fence line inside a code block, no fence opened in a quote
+            self.fresh()
+            self.returned(a)
+            self.turn()
+            out = self.stop(last=f"```\n> ```\n```\nlane-close: done {a}\n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual([quoted.format(a)], self.close_blocks(out))
+            self.assertIn("close line", out["unresolved"])
+        with self.subTest("4k"):  # the same line applied at an earlier stop of this turn is not refused again
+            self.fresh()
+            self.returned(a)
+            self.turn()
+            first_text = f"Report.\n\nlane-close: done {a}\n"
+            self.main_records(self.assistant(self.now - 30, text=first_text))
+            self.stop(last=first_text)
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            second_text = f"> ```js\n> text\n\nlane-close: done {a}\n"
+            self.main_records(self.assistant(self.now - 20, text=second_text))
+            out = self.stop(last=second_text)
+            self.assertEqual([], self.close_blocks(out))
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+        with self.subTest("4l"):  # after a quote fence, but inside a code span over several lines: no block line
+            self.fresh()
+            self.returned(a)
+            self.turn()
+            out = self.stop(last=f"> ```js\n> text\n\nsee `foo\nlane-close: done {a}\nbar` end\n")
+            self.assertEqual([], self.all_events())
+            self.assertEqual([], self.close_blocks(out))
+            self.assertEqual(1, len(self.returns(out)), out["block"])
 
     def test_close_line_names_the_full_agent_id_only(self):
         aid = "aidle-ab12cd34ef56ab78"
@@ -2944,6 +3020,23 @@ class CloseLineTests(Case):  # lanetext U0: a report line that starts with `lane
             out = self.stop(last=f"Report again.\n\n{pair}")
             self.assertIn(f'close line not applied (pending {self.A} --note "x"): one close line per lane or row in '
                           f'a report', out["block"])
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+        with self.subTest("9e"):  # a line skipped as applied in an earlier text names nothing for a new text's line
+            self.fresh()
+            self.mate(self.A, records=[self.end_turn(self.now - 200)])
+            self.turn(ago=90)
+            first_text = f"Report.\n\n{line}\n"
+            self.main_records(self.assistant(self.now - 80, text=first_text))
+            self.stop(last=first_text)
+            self.assertEqual(["done"], [e["op"] for e in self.written()])
+            # another hook blocked that stop (no lane block feedback); the lane is woken, a new text names it again
+            self.mate(self.A, records=[self.end_turn(self.now - 200), self.wake(self.now - 40)])
+            second_text = f'Woke it again.\n\nlane-close: pending {self.A} --note "waits"\n'
+            self.main_records(self.assistant(self.now - 30, text=second_text))
+            out = self.stop(last=second_text)
+            self.assertFalse(any("one close line per lane or row in a report" in b for b in out["block"]), out["block"])
+            self.assertIn(f'lane check: close line not applied (pending {self.A} --note "waits"): {self.A} was woken '
+                          f'again after this turn started and is running; nothing was recorded for it', out["notices"])
             self.assertEqual(["done"], [e["op"] for e in self.written()])
 
     def test_close_line_is_written_after_the_end_line_is_compared(self):
@@ -3412,6 +3505,606 @@ class CloseLineTests(Case):  # lanetext U0: a report line that starts with `lane
                                 and "): the ledger could not be written (" in b for b in out["block"]), out["block"])
             self.assertEqual(["done"], [e["op"] for e in self.written()])
             self.assertEqual([], self.returns(out))
+        with self.subTest("15x"):  # a skipped line whose target cannot be resolved names nothing; the stop goes on
+            from unittest import mock
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            log = self.repo / "logs" / "run.log"
+            log.parent.mkdir()
+            log.write_text("running\n", encoding="utf-8")
+            add = "lane-close: add runner --blocker busy --evidence logs/run.log"
+            self.stop(last=add)
+            self.assertEqual(["add"], [e["op"] for e in self.written()])
+            with mock.patch("os.getcwd", side_effect=FileNotFoundError("gone")):  # the working folder was removed
+                out = self.stop(last=f"{add}\nlane-close: done {self.A}")
+            self.assertEqual(["add", "done"], [e["op"] for e in self.written()])
+            self.assertEqual([], self.close_blocks(out))
+            self.assertFalse(any("runner" in n for n in out["notices"]), out["notices"])
+            self.assertIn(f"lane check: recorded from the report: done bg ({self.A})", out["notices"])
+        with self.subTest("15y"):  # no turn start, a line after a quote fence only: the notice still says so
+            self.fresh()
+            self.returned(self.A)
+            self.event("done", "bg", agent_id=self.A)
+            out = self.stop(last=f"> ```js\n> text\n\nlane-close: done {self.A}\n")
+            self.assertIn(self.NO_TURN, out["notices"])
+            self.assertEqual([], out["block"])
+            self.assertEqual([], self.written())
+        with self.subTest("15z"):  # a refused line whose text UTF-8 cannot write
+            self.fresh()
+            self.returned(self.A)
+            self.turn()
+            out = self.stop(last=f"lane-close: done {self.A} \ud800")
+            for text in [*out["block"], *out["notices"], *out["unresolved"], out["reason"] or ""]:
+                text.encode("utf-8")
+            self.assertTrue(any(b.startswith("close line not applied (") for b in out["block"]), out["block"])
+
+    def test_close_line_start_key_matches_turn_facts(self):
+        for label in ("26a", "26b"):
+            with self.subTest(label):
+                self.fresh()
+                rec = self.user_input(self.now - 60, text="start the long run")
+                if label == "26a":
+                    rec["uuid"] = "u-26a"
+                self.main_records(rec)
+                key = self.ll.turn_facts(self.transcript, None)["key"]
+                self.assertEqual(key, self.ll.start_key(rec))
+                if label == "26b":  # no uuid: the time and a piece of the text's hash
+                    self.assertRegex(key, r":[0-9a-f]{12}$")
+
+
+class IdleCheckTests(Case):  # idlecheck U1: a background run with no running lane and no waiting row blocks the stop
+    SHELL = {"id": "bsdvcikyj", "type": "shell", "status": "running", "description": "Start 900-second sleep in background",
+             "command": "sleep 900"}
+    MATE = {"id": "tabc", "type": "teammate", "status": "running", "description": "wu-3"}
+    MONITOR = {"id": "m1", "type": "monitor", "status": "running"}
+    SIG, LATE, WORKER = "a1111111111111111", "a2222222222222222", "a4444444444444444"
+    IDLE = "main idle: "
+    HEAD = "lane check: idle: "
+    OFF = ("lane check: idle: off for this repository (## project-off lane-idle); the end of a turn is not blocked for "
+           "a background run with no lane and no waiting row")
+    STOPPED = ("; when the user told you to stop or the turn waits for an answer, start no lane and only record the "
+               "waiting row with --blocker user")
+
+    def fresh(self):
+        """A new temporary home, repository and session for the next sub-case."""
+        self.setUp()
+
+    def shared(self, *pairs):
+        """The words an idle line adds for teammate lanes left out because their description is shared."""
+        cmd = self.ll.lanes_command(self.home)
+        names = ", ".join(f"{name} ({aid})" for name, aid in pairs)
+        return (f"; teammate lane(s) {names} not counted: the description is shared, so a running entry cannot tell "
+                f"them apart (to wait for one: `{cmd} add <name> --blocker lane --evidence <agent id>`)")
+
+    def two_mates(self):  # case 9c: two working teammates with the description of the one entry
+        self.signal()
+        for aid, name in ((self.WORKER, "mate"), ("a6666666666666666", "mate2")):
+            self.lane(aid, name=name, description="wu-3", teammate=True, started=self.now - 300)
+        return self.stop(tasks=[self.SHELL, self.MATE])
+
+    def unknown_with_run(self):  # sub-case i20c: an unknown type next to a running shell, and a record
+        self.signal()
+        self.add("wait-run", {"kind": "declared", "evidence": "waits for the long test run to finish"})
+        return self.stop(tasks=[self.SHELL, self.MONITOR])
+
+    def stop(self, last="", tasks=(SHELL,), **data):
+        """A Stop input like CloseLineTests.stop; `tasks` None leaves the background_tasks key out."""
+        payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                   "last_assistant_message": last}
+        if tasks is not None:
+            payload["background_tasks"] = [dict(t) for t in tasks]
+        payload.update(data)
+        return self.ll.stop_verdict(payload, root=self.root, home=self.home, settings=self.settings, now=self.now)
+
+    def signal(self):
+        """The lane check on and no return left to handle: a lane that returned two minutes ago, marked done."""
+        self.lane(self.SIG, name="sig", finished=True, started=self.now - 300, age=120)
+        self.event("done", "sig", agent_id=self.SIG, returned_at=self.now - 120)
+
+    def late(self):
+        """A background lane that returned two minutes ago, not marked done."""
+        self.lane(self.LATE, name="late", finished=True, started=self.now - 300, age=120)
+
+    def resting_mate(self):
+        """A teammate with the description wu-3 that returned two minutes ago, its return marked done."""
+        self.lane(self.WORKER, name="mate", description="wu-3", teammate=True, started=self.now - 300,
+                  records=[self.end_turn(self.now - 120)])
+        self.event("done", "mate", agent_id=self.WORKER, returned_at=self.now - 120)
+
+    def other_lane(self, agent_id, **kw):
+        """A lane kept in another session folder of the project (OtherSessionLaneTests.other_lane)."""
+        folder = self.project / OTHER / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        saved, self.subagents = self.subagents, folder
+        try:
+            return self.lane(agent_id, **kw)
+        finally:
+            self.subagents = saved
+
+    @staticmethod
+    def shell(aid, command):
+        return {"id": aid, "type": "shell", "status": "running", "command": command}
+
+    def idle_line(self, runs, verb):
+        cmd = self.ll.lanes_command(self.home)
+        return (f"main idle: {runs} {verb} running, no lane is running, and the ledger has no waiting row; dispatch a "
+                f"lane for work that does not need its result, or record what waits for it: `{cmd} add <name> "
+                f"--blocker <kind> --evidence <...>` (a lane that waits for it: `{cmd} pending <agent id> --note "
+                f"\"<why>\"`); where the command cannot run, write `lane-close: ` and the same arguments on a line of "
+                f"its own{self.STOPPED}")
+
+    def idles(self, out):
+        return [b for b in out["block"] if b.startswith(self.IDLE)]
+
+    def idle_notices(self, out):
+        return [n for n in out["notices"] if n.startswith(self.HEAD)]
+
+    def lane_state(self, aid, tasks):
+        ctx = self.ctx(at_stop=True, background_tasks=[dict(t) for t in tasks])
+        return next(l for l in ctx.lanes if l["agent_id"] == aid)["state"]
+
+    def written(self):
+        return [ev for ev, _ in self.ll.read_events(self.ledger()) if ev.get("via") == "stop-text"]
+
+    def applicable(self, text):
+        """How many lines of `text`, and of its backtick spans each set on a line of its own, close_lines reads and
+        parse_close splits without a usage error (CloseLineTests.applicable)."""
+        n = 0
+        for piece in text.splitlines() + text.split("`")[1::2]:  # each line, and each span between two backticks
+            for line in self.ll.close_lines(piece):
+                try:
+                    self.ll.parse_close(line)
+                except self.ll.Usage:
+                    continue
+                n += 1
+        return n
+
+    # --- the stops of the cases that give a text (case 21 reads them again) -----------------------------------
+    def one_run(self):  # case 1a
+        self.signal()
+        return self.stop()
+
+    def four_runs(self):  # case 18a
+        self.signal()
+        return self.stop(tasks=[self.shell("b1", "sleep 900"), self.shell("b2", "pytest -q tests/test_lane_ledger.py"),
+                                {"id": "b3", "type": "shell", "status": "running", "description": "run tests"},
+                                self.shell("b4", "sleep 60")])
+
+    def stale_lane(self, age=300):  # case 8 (and 9b with age 1860)
+        self.signal()
+        self.lane("a5555555555555555", name="slow", started=self.now - 3600, age=age)
+        return self.stop()
+
+    def off_here(self):  # case 16a
+        (self.home / ".claude" / "devenv.local.md").write_text(f"## project-off\n{self.repo}: lane-idle\n",
+                                                                encoding="utf-8")
+        self.signal()
+        self.late()
+        return self.stop(tasks=[self.SHELL, self.MONITOR])
+
+    def unknown_type(self, status="running"):  # case 20
+        self.signal()
+        return self.stop(tasks=[dict(self.MONITOR, status=status)])
+
+    def quote_fence(self):  # sub-case 4h's input
+        self.late()
+        self.main_records(self.user_input(self.now - 60))
+        return self.stop(last=f"> ```js\n> text\n\nlane-close: done {self.LATE}\n", tasks=[])
+
+    # --- the cases ---------------------------------------------------------------------------------------------
+    def test_idle_a_running_shell_with_no_lane_and_no_row_blocks(self):
+        with self.subTest("1a"):
+            out = self.one_run()
+            self.assertEqual([self.idle_line("background run bsdvcikyj (sleep 900)", "is")], out["block"])
+            self.assertEqual(["main idle"], out["unresolved"])
+            self.assertTrue(out["active"])
+            self.assertEqual([], self.idle_notices(out))
+            self.assertIn("\n- " + out["block"][0] + "\n", out["reason"])
+        with self.subTest("1b"):
+            self.fresh()
+            self.signal()
+            self.late()
+            out = self.stop()
+            self.assertEqual(2, len(out["block"]), out["block"])
+            self.assertTrue(out["block"][0].startswith(f"returned lane late ({self.LATE}): not handled"), out["block"])
+            self.assertEqual(self.idle_line("background run bsdvcikyj (sleep 900)", "is"), out["block"][1])
+            self.assertEqual(["late", "main idle"], out["unresolved"])
+        with self.subTest("i1c"):  # the idle line comes before the table end line problem
+            self.fresh()
+            self.signal()
+            out = self.stop(last="Report.\n\n| # | lane | state | blocker | evidence |\n|---|---|---|---|---|\n"
+                                 "| 1 | wu-3 | waiting | declared | waits for the review |\n")
+            self.assertEqual(2, len(out["block"]), out["block"])
+            self.assertTrue(out["block"][0].startswith(self.IDLE), out["block"])
+            self.assertEqual(["main idle", "table end line"], out["unresolved"])
+        with self.subTest("i1d"):  # a text the stop input carries that UTF-8 cannot write
+            self.fresh()
+            self.signal()
+            out = self.stop(tasks=[self.shell("b1", "echo \ud800 x")])
+            for text in [*out["block"], *out["notices"], *out["unresolved"], out["reason"] or ""]:
+                text.encode("utf-8")
+            self.assertTrue(out["block"][0].startswith("main idle: background run b1 (echo ? x)"), out["block"])
+        with self.subTest("i1e"):  # a turn the user stopped or that waits for an answer: only the row is asked for
+            self.fresh()
+            out = self.one_run()
+            self.assertTrue(out["block"][0].endswith("and the same arguments on a line of its own" + self.STOPPED),
+                            out["block"])
+
+    def test_idle_a_waiting_row_that_is_not_invalid_is_a_record(self):
+        question = "Which of the two benchmark runs should the report use first?"
+        for label in ("2a", "2b", "2c"):
+            with self.subTest(label):
+                self.fresh()
+                self.signal()
+                last = ""
+                if label == "2a":
+                    self.add("wait-run", {"kind": "declared", "evidence": "waits for the long test run to finish"})
+                elif label == "2b":
+                    self.add("ask", {"kind": "user", "evidence": question})
+                    last = f"Report.\n\n{question}\n"
+                else:  # a lane whose meta cannot be read, named by a lane row: the row is unjudged
+                    (self.subagents / "agent-a3333333333333333.meta.json").write_text("{bad", encoding="utf-8")
+                    self.add("wu", lane("a3333333333333333"))
+                    ctx = self.ctx(at_stop=True, background_tasks=[dict(self.SHELL)])
+                    self.assertEqual("unjudged", self.ll.judge_row(ctx, ctx.waiting["wu"])[0])
+                out = self.stop(last=last)
+                self.assertTrue(out["active"])
+                if label == "2c":  # unjudged for a reason with no end (a meta that cannot be read): no record
+                    self.assertEqual(1, len(self.idles(out)), out["block"])
+                    self.assertEqual(self.idles(out), out["block"])
+                    continue
+                self.assertEqual([], self.idles(out))
+                self.assertEqual([], out["block"])
+        with self.subTest("i2d"):  # unjudged because the start markers cannot be read, a reason that ends: a record
+            self.fresh()
+            marker = self.ll.marker_file(self.root, SID)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("{broken\n", encoding="utf-8")
+            self.signal()
+            self.add("wu", lane("ghost"))
+            ctx = self.ctx(at_stop=True, background_tasks=[dict(self.SHELL)])
+            self.assertEqual("unjudged", self.ll.judge_row(ctx, ctx.waiting["wu"])[0])
+            out = self.stop()
+            self.assertEqual([], out["block"])
+        with self.subTest("i2e"):  # 2c's session still has its way out: a close line that adds a waiting row
+            self.fresh()
+            (self.subagents / "agent-a3333333333333333.meta.json").write_text("{bad", encoding="utf-8")
+            self.signal()
+            self.add("wu", lane("a3333333333333333"))
+            self.assertEqual(1, len(self.idles(self.stop())))
+            self.main_records(self.user_input(self.now - 60))
+            out = self.stop(last='lane-close: add wait-tests --blocker declared --evidence "waits for the background '
+                                 'test run bsdvcikyj"')
+            self.assertEqual([], out["block"])
+            self.assertEqual(["add"], [e["op"] for e in self.written()])
+
+    def test_idle_a_working_teammate_with_its_entry_is_a_running_lane(self):
+        with self.subTest("3a"):
+            self.signal()
+            self.lane(self.WORKER, name="mate", description="wu-3", teammate=True, started=self.now - 300)
+            self.assertEqual("running", self.lane_state(self.WORKER, [self.SHELL, self.MATE]))
+            out = self.stop(tasks=[self.SHELL, self.MATE])
+            self.assertEqual([], out["block"])
+        with self.subTest("3b"):  # a background lane listed by its agent id is running; the entry itself is no lane
+            self.fresh()
+            self.signal()
+            self.lane(self.LATE, name="bg2", age=60)
+            tasks = [self.SHELL, {"id": self.LATE, "type": "subagent", "status": "running"}]
+            self.assertEqual("running", self.lane_state(self.LATE, tasks))
+            out = self.stop(tasks=tasks)
+            self.assertEqual([], out["block"])
+
+    def test_idle_a_resting_teammate_entry_is_not_a_running_lane(self):
+        self.resting_mate()
+        self.assertEqual("returned", self.lane_state(self.WORKER, [self.SHELL, self.MATE]))
+        out = self.stop(tasks=[self.SHELL, self.MATE])
+        self.assertEqual(1, len(self.idles(out)), out["block"])
+        self.assertEqual(self.idles(out), out["block"])
+
+    def test_idle_without_a_running_shell_passes(self):
+        for label, tasks in (("5a", []), ("5b", [dict(self.SHELL, status="completed")])):
+            with self.subTest(label):
+                self.fresh()
+                self.signal()
+                out = self.stop(tasks=tasks)
+                self.assertTrue(out["active"])
+                self.assertEqual([], out["block"])
+
+    def test_idle_a_teammate_entry_is_not_a_run(self):
+        self.resting_mate()
+        out = self.stop(tasks=[self.MATE])
+        self.assertTrue(out["active"])
+        self.assertEqual([], out["block"])
+
+    def test_idle_a_running_subagent_entry_alone(self):
+        self.signal()
+        out = self.stop(tasks=[self.SHELL, {"id": "t9z8y7x6w", "type": "subagent", "status": "running"}])
+        self.assertEqual(1, len(self.idles(out)), out["block"])
+        self.assertEqual(self.idles(out), out["block"])
+
+    def test_idle_a_stale_lane_within_the_limit_passes_with_a_notice(self):
+        out = self.stale_lane()
+        self.assertEqual("stale", self.lane_state("a5555555555555555", [self.SHELL]))
+        self.assertEqual([], out["block"])
+        self.assertEqual(["lane check: idle: 1 stale lane(s) counted as running (record changed within 30 min): slow"],
+                         self.idle_notices(out))
+        with self.subTest("i8b"):  # two stale lanes: the names joined
+            self.fresh()
+            self.signal()
+            for aid, name in (("a5555555555555555", "slowa"), ("a6666666666666666", "slowb")):
+                self.lane(aid, name=name, started=self.now - 3600, age=300)
+            out = self.stop()
+            self.assertEqual([], out["block"])
+            self.assertEqual(["lane check: idle: 2 stale lane(s) counted as running (record changed within 30 min): "
+                              "slowa, slowb"], self.idle_notices(out))
+
+    def test_idle_a_stopped_or_dead_lane_is_not_a_running_lane(self):
+        with self.subTest("9a"):  # a teammate at work without its running entry
+            self.signal()
+            self.lane(self.WORKER, name="mate", description="wu-3", teammate=True, started=self.now - 300)
+            self.assertEqual("running", self.lane_state(self.WORKER, [self.SHELL]))
+            out = self.stop()
+            self.assertEqual(1, len(self.idles(out)), out["block"])
+            self.assertEqual(self.idle_line("background run bsdvcikyj (sleep 900)", "is"), out["block"][0])
+        with self.subTest("9b"):  # stale and still for 31 minutes
+            self.fresh()
+            out = self.stale_lane(age=1860)
+            self.assertEqual("stale", self.lane_state("a5555555555555555", [self.SHELL]))
+            self.assertEqual(1, len(self.idles(out)), out["block"])
+            self.assertEqual([], self.idle_notices(out))
+        with self.subTest("9c"):  # two teammate lanes with the description of the one entry
+            self.fresh()
+            out = self.two_mates()
+            for aid in (self.WORKER, "a6666666666666666"):
+                self.assertEqual("running", self.lane_state(aid, [self.SHELL, self.MATE]))
+            self.assertEqual(1, len(self.idles(out)), out["block"])
+            self.assertEqual(self.idle_line("background run bsdvcikyj (sleep 900)", "is")
+                             + self.shared(("mate", self.WORKER), ("mate2", "a6666666666666666")), out["block"][0])
+        with self.subTest("9d"):  # one teammate lane, two entries with its description
+            self.fresh()
+            self.signal()
+            self.lane(self.WORKER, name="mate", description="wu-3", teammate=True, started=self.now - 300)
+            tasks = [self.SHELL, self.MATE, dict(self.MATE, id="tdef")]
+            self.assertEqual("running", self.lane_state(self.WORKER, tasks))
+            out = self.stop(tasks=tasks)
+            self.assertEqual(1, len(self.idles(out)), out["block"])
+            self.assertEqual(self.idle_line("background run bsdvcikyj (sleep 900)", "is")
+                             + self.shared(("mate", self.WORKER)), out["block"][0])
+        with self.subTest("i9j"):  # a lane row naming one of 9c's teammates is a record
+            self.fresh()
+            self.add("wait-mate", lane(self.WORKER))
+            out = self.two_mates()
+            self.assertEqual([], out["block"])
+        with self.subTest("9f"):  # a running lane adopted from another session's folder
+            self.fresh()
+            far = "a7777777777777777"
+            self.other_lane(far, name="far", started=self.now - 300)
+            self.event("done", "far", agent_id=far)
+            tasks = [self.SHELL, {"id": far, "type": "subagent", "status": "running"}]
+            adopted = next(l for l in self.ctx(at_stop=True, background_tasks=tasks).lanes if l["agent_id"] == far)
+            self.assertEqual((True, "running"), (adopted["other_session"], adopted["state"]))
+            out = self.stop(tasks=tasks)
+            self.assertEqual(1, len(self.idles(out)), out["block"])
+        def stale_mate(tasks):  # a teammate gone stale (record still for 31 min): counted only with its entry
+            self.fresh()
+            self.signal()
+            self.lane(self.WORKER, name="mate", description="wu-3", teammate=True, started=self.now - 3600, age=1860)
+            self.assertEqual("stale", self.lane_state(self.WORKER, tasks))
+            return self.stop(tasks=tasks)
+
+        with self.subTest("i9g"):
+            out = stale_mate([self.SHELL, self.MATE])
+            self.assertEqual([], out["block"])
+            self.assertEqual(["lane check: idle: 1 stale lane(s) counted as running (a teammate while its running "
+                              "entry is listed, any other lane while its record changed within 30 min): mate"],
+                             self.idle_notices(out))
+        with self.subTest("i9h"):
+            out = stale_mate([self.SHELL])
+            self.assertEqual(1, len(self.idles(out)), out["block"])
+            self.assertEqual([], self.idle_notices(out))
+
+    def test_idle_a_pending_lane_is_a_record(self):
+        self.lane(self.WORKER, name="mate", teammate=True, started=self.now - 900, age=600,
+                  records=[self.end_turn(self.now - 700)])
+        self.event("pending", "mate", agent_id=self.WORKER, note="waits for its shell", returned_at=self.now - 700,
+                   ago=600)
+        self.assertEqual("pending", self.lane_state(self.WORKER, [self.SHELL]))
+        out = self.stop()
+        self.assertEqual([], out["block"])
+
+    def test_idle_a_pending_lane_gone_stale_is_not_a_record(self):
+        self.lane(self.WORKER, name="mate", description="wu-3", teammate=True, started=self.now - 3000, age=1900,
+                  records=[self.end_turn(self.now - 2400)])
+        self.event("pending", "mate", agent_id=self.WORKER, note="waits for its shell", returned_at=self.now - 2400,
+                   ago=1900)
+        tasks = [self.SHELL, self.MATE]  # a teammate at rest stays listed as running
+        self.assertEqual("stale", self.lane_state(self.WORKER, tasks))
+        out = self.stop(tasks=tasks)
+        self.assertEqual(1, len(self.idles(out)), out["block"])
+        self.assertTrue(any(n.startswith(f"lane check: pending lane mate ({self.WORKER}) not woken again for 31 min")
+                            for n in out["notices"]), out["notices"])
+
+    def test_idle_an_invalid_row_is_not_a_record(self):
+        self.signal()
+        self.add("bench", {"kind": "declared", "evidence": "waits for the long benchmark run"}, ago=3660)
+        out = self.stop()
+        self.assertEqual(2, len(out["block"]), out["block"])
+        self.assertTrue(out["block"][0].startswith("waiting row bench: declared: expired"), out["block"])
+        self.assertEqual(self.idle_line("background run bsdvcikyj (sleep 900)", "is"), out["block"][1])
+        self.assertEqual(["bench", "main idle"], out["unresolved"])
+
+    def test_idle_a_row_bound_to_a_lane_is_not_a_record(self):
+        self.add("wu-5", {"kind": "declared", "evidence": "waits for the long benchmark run"}, ago=200)
+        self.lane("a7777777777777777", name="wu-5", finished=True, started=self.now - 100, age=50)
+        self.event("done", "wu-5", agent_id="a7777777777777777", returned_at=self.now - 50)
+        ctx = self.ctx(at_stop=True, background_tasks=[dict(self.SHELL)])
+        self.assertEqual((["wu-5"], []), (list(ctx.bound), list(ctx.waiting)))
+        out = self.stop()
+        self.assertEqual(1, len(self.idles(out)), out["block"])
+        self.assertEqual(self.idles(out), out["block"])
+
+    def test_idle_a_starting_lane_counts_only_within_its_grace(self):
+        for label, ago in (("14a", 121), ("14b", 119)):
+            with self.subTest(label):
+                self.fresh()
+                self.ll.record_start(self.root, SID, "a9999999999999999", now=self.now - ago)
+                out = self.stop()
+                self.assertTrue(out["active"])
+                if label == "14b":
+                    self.assertEqual([], out["block"])
+                    continue
+                self.assertEqual(1, len(self.idles(out)), out["block"])
+                self.assertEqual(self.idles(out), out["block"])
+                self.assertIn("lane check could not judge: a9999999999999999: no meta 2 min after SubagentStart",
+                              out["notices"])
+
+    def test_idle_is_not_judged_where_the_lane_check_is_off(self):
+        with self.subTest("15a"):
+            (self.home / ".claude" / "devenv.local.md").write_text(f"## project-off\n{self.repo}: lane-check\n",
+                                                                    encoding="utf-8")
+            self.signal()
+            out = self.stop()
+            self.assertFalse(out["active"])
+            self.assertEqual([], out["block"])
+            self.assertEqual(1, len(out["notices"]), out["notices"])
+            self.assertTrue(out["notices"][0].startswith("[devenv] project-off: lane-check off for this repository"))
+        with self.subTest("15b"):  # no lane signal at all: a running shell does not turn the check on
+            self.fresh()
+            out = self.stop(last="Done.")
+            self.assertFalse(out["active"])
+            self.assertEqual([], out["block"])
+            self.assertEqual([], out["notices"])
+            self.assertFalse((self.root / "lanes").exists())
+        with self.subTest("i15c"):  # both devices on one line: the lane check off wins
+            self.fresh()
+            (self.home / ".claude" / "devenv.local.md").write_text(
+                f"## project-off\n{self.repo}: lane-check, lane-idle\n", encoding="utf-8")
+            self.signal()
+            out = self.stop()
+            self.assertFalse(out["active"])
+            self.assertEqual([], out["block"])
+            self.assertEqual(1, len(out["notices"]), out["notices"])
+            self.assertTrue(out["notices"][0].startswith("[devenv] project-off: lane-check off for this repository"))
+
+    def test_idle_off_for_one_repository_keeps_the_other_checks(self):
+        with self.subTest("16a"):
+            out = self.off_here()
+            self.assertEqual(1, len(out["block"]), out["block"])
+            self.assertTrue(out["block"][0].startswith(f"returned lane late ({self.LATE}): not handled"), out["block"])
+            self.assertEqual(["late"], out["unresolved"])
+            self.assertEqual([self.OFF], self.idle_notices(out))
+        with self.subTest("16b"):  # off, and a record: nothing would have blocked, so no notice either
+            self.fresh()
+            (self.home / ".claude" / "devenv.local.md").write_text(f"## project-off\n{self.repo}: lane-idle\n",
+                                                                    encoding="utf-8")
+            self.signal()
+            self.late()
+            self.event("done", "late", agent_id=self.LATE, returned_at=self.now - 120)
+            self.add("wait-run", {"kind": "declared", "evidence": "waits for the long test run to finish"})
+            out = self.stop(tasks=[self.SHELL, self.MONITOR])
+            self.assertEqual([], out["block"])
+            self.assertEqual([], self.idle_notices(out))
+
+    def test_idle_without_a_task_list_is_not_judged(self):
+        self.lane("a8888888888888888", name="run1", age=60)
+        self.add("wu", lane("run1"))
+        out = self.stop(tasks=None)
+        self.assertTrue(out["active"])
+        self.assertEqual([], out["block"])
+        self.assertEqual([], self.idles(out))
+        self.assertIn("lane check could not judge: the stop input has no background_tasks list; running background "
+                      "lanes are judged by their transcripts", out["notices"])
+
+    def test_idle_block_line_names_at_most_three_runs(self):
+        with self.subTest("18a"):
+            out = self.four_runs()
+            self.assertEqual(self.idle_line("background runs b1 (sleep 900), b2 (pytest -q tests/test_lane_ledger.py), "
+                                            "b3 (run tests) and 1 more", "are"), out["block"][0])
+        for label, entry, head in (
+                ("18b", self.shell("b2", "pytest -q tests/test_lane_ledger.py tests/test_hook_context.py"),
+                 "main idle: background run b2 (pytest -q tests/test_lane_ledger.py test) is running"),
+                ("18c", {"type": "shell", "status": "running"}, "main idle: background run ? (?) is running"),
+                ("18d", self.shell("b5", "cd /x\nsleep 900"),
+                 "main idle: background run b5 (cd /x sleep 900) is running")):
+            with self.subTest(label):
+                self.fresh()
+                self.signal()
+                out = self.stop(tasks=[entry])
+                self.assertEqual(1, len(out["block"]), out["block"])
+                self.assertTrue(out["block"][0].startswith(head + ", no lane is running"), out["block"])
+                self.assertNotIn("\n", out["block"][0])
+        with self.subTest("i18e"):  # six runs: three named and 3 more
+            self.fresh()
+            self.signal()
+            out = self.stop(tasks=[self.shell(f"s{i}", f"sleep {i}") for i in range(1, 7)])
+            self.assertEqual(self.idle_line("background runs s1 (sleep 1), s2 (sleep 2), s3 (sleep 3) and 3 more", "are"),
+                             out["block"][0])
+
+    def test_idle_a_close_line_clears_it(self):
+        with self.subTest("19a"):
+            self.main_records(self.user_input(self.now - 60))
+            self.signal()
+            self.assertEqual(1, len(self.idles(self.stop(last="Report."))))
+            out = self.stop(last='lane-close: add wait-tests --blocker declared --evidence "waits for the background test '
+                                 'run bsdvcikyj"')
+            self.assertEqual([], out["block"])
+            self.assertEqual(["add"], [e["op"] for e in self.written()])
+        with self.subTest("19b"):
+            self.fresh()
+            self.main_records(self.user_input(self.now - 60))
+            self.late()
+            first = self.stop(last="Report.")
+            self.assertEqual(1, len(self.idles(first)), first["block"])
+            self.assertTrue(any(b.startswith("returned lane late") for b in first["block"]), first["block"])
+            out = self.stop(last=f'lane-close: pending {self.LATE} --note "waits for its shell"')
+            self.assertEqual([], out["block"])
+            self.assertEqual(["pending"], [e["op"] for e in self.written()])
+            self.assertEqual("pending", self.lane_state(self.LATE, [self.SHELL]))
+
+    def test_idle_an_unknown_task_type_is_noticed(self):
+        with self.subTest("20a"):  # no running shell: the check did not judge, so nothing is said
+            out = self.unknown_type()
+            self.assertEqual([], out["block"])
+            self.assertEqual([], self.idle_notices(out))
+        with self.subTest("i20c"):  # a running shell: the unknown type is said
+            self.fresh()
+            out = self.unknown_with_run()
+            self.assertEqual([], out["block"])
+            self.assertEqual(["lane check: idle: background task type monitor not judged"], self.idle_notices(out))
+        with self.subTest("20b"):
+            self.fresh()
+            out = self.unknown_type(status="completed")
+            self.assertEqual([], out["block"])
+            self.assertEqual([], self.idle_notices(out))
+
+    def test_idle_texts_hold_no_close_line(self):
+        reasons, said = [], []
+        for make in (self.one_run, self.four_runs, self.two_mates):
+            self.fresh()
+            out = make()
+            self.assertEqual(1, out["reason"].count(self.IDLE), out["reason"])
+            reasons.append(out["reason"])
+        for make in (self.stale_lane, self.off_here, self.unknown_with_run):
+            self.fresh()
+            shown = self.idle_notices(make())
+            self.assertEqual(1, len(shown), shown)
+            said += shown
+        self.fresh()
+        out = self.quote_fence()
+        self.assertEqual(1, sum(ln.startswith("- close line not applied (") for ln in out["reason"].splitlines()),
+                         out["reason"])
+        reasons.append(out["reason"])
+        texts = reasons + said
+        with self.subTest("(a) every text as the last message of a stop"):
+            self.fresh()
+            self.late()
+            self.main_records(self.user_input(self.now - 60))
+            self.stop(last="\n\n".join(texts))
+            self.assertEqual([], self.written())
+        with self.subTest("(b) every line and backtick span on a line of its own"):
+            self.assertEqual(0, sum(self.applicable(t) for t in texts))
+            self.assertFalse(any(ln.lstrip().startswith("lane-close: ") for t in texts for ln in t.splitlines()))
 
 
 if __name__ == "__main__":
