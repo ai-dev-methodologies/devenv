@@ -97,6 +97,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | Turn lean mode on, read its state, and turn it off (the user types the off skill) |
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |
 | `skills/cross-verify/SKILL.md` | The `/devenv:cross-verify` skill. It sets the stages of a two-reviewer check and the file each stage writes |
+| `scripts/cross_verify_run.py` | Runs one codex call of a cross-verify stage under a deadline, keeps its JSON events and its stderr in two files, sorts the end of each attempt into one of six outcomes and appends it to a hash-chained ledger; a transient end is retried by the script itself within its run time limit, and a longer wait is handed to the next call. No skill calls it yet |
 | `skills/doctor/SKILL.md` | Runs `scripts/doctor.py`: install checks, developer mode, and the project rules file |
 | `skills/setup/SKILL.md` | The `/devenv:setup` skill. It reviews the baseline with you and applies it after your consent |
 | `hooks/hooks.json` | Registers the 9 hook entries of the 8 hook scripts (`hook_return.py` serves SubagentStop and SubagentHandback) with `${user_config.python}` as the command |

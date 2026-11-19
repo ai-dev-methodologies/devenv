@@ -25,6 +25,7 @@ SCRIPTS = {
     "review_rounds.py": ROOT / "scripts" / "review_rounds.py",
     "agent_def.py": ROOT / "scripts" / "agent_def.py",
     "hook_agent.py": ROOT / "scripts" / "hook_agent.py",
+    "cross_verify_run.py": ROOT / "scripts" / "cross_verify_run.py",
     "quota script": ROOT / "baseline" / "files" / "scripts" / ("co" + "dex_quota.py"),
 }
 SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
@@ -175,6 +176,9 @@ class CrossPlatformTest(unittest.TestCase):
 
     def test_A7_quota_script_conditions(self):
         self.check("quota script")
+
+    def test_A7_cross_verify_run_conditions(self):
+        self.check("cross_verify_run.py")
 
     def test_A7_records_conditions(self):
         path = ROOT / "scripts" / "records.py"
