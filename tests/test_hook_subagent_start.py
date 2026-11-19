@@ -443,5 +443,56 @@ class LaneMarkerTests(SubagentStartCase):
         self.assertTrue(proc.stderr.startswith("hook_subagent_start: lane marker not written"), proc.stderr)
 
 
+class SubagentStartOutputTests(SubagentStartCase):
+    """hookout U2: the hook writes its output object as ASCII-escaped JSON, so rules text the stdout encoding cannot
+    write (a narrow locale) neither ends the hook nor drops the injection; and it reads its input as UTF-8 where the
+    file system encoding is UTF-8, so a UTF-8 cwd read under a narrow locale still finds the project layer."""
+
+    STRICT = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "1"}  # pinned, never the server's locale
+    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "1"}
+
+    def payload(self, **changes):
+        data = {"session_id": "00000000-0000-4000-8000-0000000000f1", "transcript_path": str(self.tmp / "t.jsonl"),
+                "cwd": str(self.proj), "hook_event_name": "SubagentStart", "agent_id": "a123", "agent_type": TIER}
+        data.update(changes)
+        return data
+
+    def run_env(self, env, raw=None):
+        """Like run_hook with `env` on top; stdin is `raw` bytes, else the payload with ASCII escapes. Returns
+        (process, stdout text, parsed output or None)."""
+        environ = dict(os.environ, HOME=str(self.tmp / "home"), **env)
+        stdin = raw if raw is not None else json.dumps(self.payload()).encode("utf-8")
+        proc = subprocess.run([sys.executable, str(HOOK), "--root", str(self.claude)], input=stdin,
+                              capture_output=True, env=environ, cwd=str(self.proj), timeout=60)
+        text = proc.stdout.decode("utf-8")
+        return proc, text, (json.loads(text) if text.strip() else None)
+
+    def test_hookout_worker_rules_are_written_under_a_narrow_stdout(self):
+        for case, rule in (("ctl", "- Keep it short x"), ("korean", "- Keep it short " + chr(0xD55C))):
+            with self.subTest(case=case):
+                self.setUp()
+                self.user(f"## worker-rules\n{rule}\n")
+                proc, text, out = self.run_env(self.NARROW)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIsNotNone(out, proc.stderr)
+                self.assertIn(rule, self.context(out))
+                self.assertTrue(text.isascii(), text)
+
+    def test_hookout_project_worker_rules_are_found_through_a_utf8_cwd(self):
+        for case, folder in (("ctl", "proj-ascii"), ("korean", chr(0xD55C) + chr(0xAE00))):
+            with self.subTest(case=case):
+                self.setUp()
+                repo = self.tmp / folder
+                (repo / ".claude").mkdir(parents=True)
+                (repo / ".claude" / "devenv.local.md").write_text("## worker-rules\n- Project rule.\n",
+                                                                  encoding="utf-8")
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                raw = json.dumps(self.payload(cwd=str(repo)), ensure_ascii=False).encode("utf-8")  # raw UTF-8
+                proc, text, out = self.run_env(self.NARROW, raw=raw)  # the hook itself runs in the ASCII project
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIsNotNone(out, proc.stderr)
+                self.assertIn("Project rule.", self.context(out))
+
+
 if __name__ == "__main__":
     unittest.main()

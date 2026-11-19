@@ -1121,5 +1121,57 @@ class OrderLineTests(Case):
                 self.assertIn("Order file: <absolute path>", reason)
 
 
+class AgentOutputWriteTests(Case):
+    """hookout U2: the gate writes its output object as ASCII-escaped JSON, so a character the stdout encoding cannot
+    write (a lone surrogate, a narrow locale) neither ends the hook nor drops the refusal; and it reads its input as
+    UTF-8 where the file system encoding is UTF-8, so a UTF-8 cwd read under a narrow locale still finds its
+    repository."""
+
+    STRICT = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "1"}  # pinned, never the server's locale
+    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "1"}
+
+    def stdout_of(self, data=None, raw=None, **env):
+        """The raw stdout text of one run, with Case.run_hook's environment; asserts exit 0."""
+        environ = dict(os.environ, HOME=str(self.tmp / "home"), USERPROFILE=str(self.tmp / "home"))
+        for name in FORCE_VARS:  # this machine's own setting never reaches a test
+            environ.pop(name, None)
+        environ.update(env)
+        proc = subprocess.run([sys.executable, str(HOOK), "--root", str(self.root)],
+                              input=raw if raw is not None else json.dumps(data), capture_output=True, text=True,
+                              encoding="utf-8", cwd=str(self.proj), env=environ, timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return proc.stdout
+
+    def test_hookout_deny_with_an_unwritable_type_name_is_given(self):
+        for case, name, env in (("ctl", "tx", self.STRICT), ("udcff", "t\udcff", self.STRICT),
+                                ("ud800", "t\ud800", self.STRICT), ("korean", "t" + chr(0xD55C), self.NARROW)):
+            with self.subTest(case=case):
+                self.setUp()
+                text = self.stdout_of(self.call(subagent_type=name), **env)  # asserts exit 0
+                self.assertTrue(text.isascii(), text)
+                spec = (json.loads(text) if text.strip() else {}).get("hookSpecificOutput") or {}
+                self.assertEqual("deny", spec.get("permissionDecision"), text)
+                self.assertIn(f"subagent_type {name}", spec["permissionDecisionReason"])
+
+    def test_hookout_project_off_is_seen_through_a_utf8_cwd(self):
+        for n, (case, folder) in enumerate((("ctl", "proj-ascii"), ("korean", chr(0xD55C) + chr(0xAE00)))):
+            with self.subTest(case=case):
+                self.setUp()
+                repo = self.tmp / folder
+                repo.mkdir()
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                (self.root / "devenv.local.md").write_text(f"## project-off\n{repo}: agent-gate\n", encoding="utf-8")
+                # no model and no effort: denied while the gate is on; the off notice shows once per session
+                data = dict(self.call(subagent_type="tx"), cwd=str(repo),
+                            session_id=f"00000000-0000-4000-8000-0000000000d{n}")
+                text = self.stdout_of(raw=json.dumps(data, ensure_ascii=False), **self.NARROW)  # raw UTF-8 bytes
+                self.assertTrue(text.isascii(), text)
+                out = json.loads(text) if text.strip() else None
+                self.assertIsNotNone(out)
+                self.assertNotEqual("deny", (out.get("hookSpecificOutput") or {}).get("permissionDecision"), out)
+                self.assertIn("Agent gate off", out.get("systemMessage", ""))
+                self.assertIn(str(repo), out["systemMessage"])
+
+
 if __name__ == "__main__":
     unittest.main()

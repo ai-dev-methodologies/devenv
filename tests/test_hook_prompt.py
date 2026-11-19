@@ -294,5 +294,36 @@ class SectionReaderTests(unittest.TestCase):
         self.assertEqual(rules_layer.lean_full_keywords(legacy), ([], True, []))
 
 
+class PromptEncodingTests(PromptCase):
+    """hookout U2: the hook reads its input as UTF-8 where the file system encoding is UTF-8, so a report phrase sent
+    as raw UTF-8 under a narrow locale still gives the full-answer context and the report-turn marker."""
+
+    STRICT = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "1"}  # pinned, never the server's locale
+    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "1"}
+
+    def run_env(self, payload, env):
+        """The hook run with `payload` as raw UTF-8 bytes (no escapes) and `env` on top: (process, parsed or None)."""
+        environ = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), **env)
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root)],
+                              input=json.dumps(payload, ensure_ascii=False).encode("utf-8"), capture_output=True,
+                              env=environ, cwd=str(self.tmp), timeout=60)
+        text = proc.stdout.decode("utf-8")
+        return proc, (json.loads(text) if text.strip() else None)
+
+    def test_hookout_a_utf8_prompt_is_read_under_a_narrow_stdin(self):
+        report = "".join(chr(c) for c in (0xC804, 0xCCB4, 0x20, 0xBCF4, 0xACE0, 0x20, 0xD574, 0xC918))  # full report
+        for case, prompt in (("ctl", "full report"), ("korean", report)):
+            with self.subTest(case=case):
+                self.setUp()
+                self.lean_on()
+                payload = self.payload(prompt)
+                proc, out = self.run_env(payload, self.NARROW)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIsNotNone(out, proc.stderr)
+                self.assertTrue(out["hookSpecificOutput"]["additionalContext"].startswith(FULL), out)
+                marker = self.root / "report-turn" / f"{payload['session_id']}.json"
+                self.assertTrue(marker.is_file(), marker)
+
+
 if __name__ == "__main__":
     unittest.main()

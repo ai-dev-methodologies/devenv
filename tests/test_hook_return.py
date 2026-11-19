@@ -380,5 +380,37 @@ class SurrogateTests(HookCase):
         self.assertEqual(("return_pass", 4), (last["kind"], last["bytes"]))  # surrogate 3 bytes + newline 1
 
 
+class ReturnOutputWriteTests(HookCase):
+    """hookout U2: the gate writes its output object as ASCII-escaped JSON, so a saved-return path the stdout encoding
+    cannot write (a narrow locale) neither ends the hook nor drops the block."""
+
+    STRICT = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "1"}  # pinned, never the server's locale
+    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "1"}
+
+    def run_env(self, mode, payload, env):
+        """Like run_hook with `env` on top: (process, stdout text, parsed output or None)."""
+        args = [sys.executable, str(SCRIPT), mode]
+        if mode == "handback":
+            args += ["--data", str(self.data)]
+        args += ["--root", str(self.root)]
+        environ = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), **env)
+        proc = subprocess.run(args, input=json.dumps(payload).encode("utf-8"), capture_output=True, env=environ,
+                              cwd=str(self.tmp), timeout=60)
+        text = proc.stdout.decode("utf-8")
+        return proc, text, (json.loads(text) if text.strip() else None)
+
+    def test_hookout_block_with_a_utf8_state_folder_is_given(self):
+        for case, folder in (("ctl", "state"), ("korean", "s" + chr(0xD55C))):
+            with self.subTest(case=case):
+                self.setUp()
+                self.root = self.tmp / folder
+                self.lean_on()
+                proc, text, out = self.run_env("stop", self.stop_input(body(31)), self.NARROW)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertTrue(text.isascii(), text)
+                self.assertEqual("block", (out or {}).get("decision"), out)
+                self.assertIn(str(self.root / "returns"), out["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,7 @@ same value that every run writes to the run log as `version`.
   `## cross-verify` value and a call argument still take precedence.
 - Lane check, close lines, fixes: a close line after a code fence that was opened inside a quote and never closed is refused with a reason instead of being dropped without a word, a line between two backticks of a code span is not read, an error while a skipped line is resolved no longer passes the stop, and a skipped line of an earlier text no longer blocks a new line of the same lane.
 - Stop hook output, encoding: the hook writes its output as ASCII-escaped JSON, so a file name that the output encoding cannot write (a name made of bytes that are not UTF-8, or any non-ASCII name under a narrow locale) no longer ends the hook with an error and drops the block it was about to give.
+- Hook input and output, encoding: the agent gate, the read guard, the subagent start hook and the return length hook write their decision as ASCII-escaped JSON, and the agent gate, the read guard, the subagent start hook, the prompt hook and the stop hook read their input as UTF-8 where the file system encoding is UTF-8, so a name or text that the output encoding cannot write, or UTF-8 input read under a narrow locale, no longer drops a refusal, a block or an injected rule.
 
 ## [2026.11.14-1] - 2026-11-14
 

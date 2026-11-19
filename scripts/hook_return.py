@@ -710,7 +710,8 @@ def main(argv=None) -> int:
     else:
         out = decide_handback(payload, args.root, args.data)
     if out is not None:
-        sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+        # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the decision
+        sys.stdout.write(json.dumps(out) + "\n")
     return 0
 
 

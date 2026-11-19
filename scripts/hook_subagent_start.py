@@ -197,6 +197,7 @@ def main(argv=None) -> int:
     except ArgumentError as exc:
         print(f"hook_subagent_start: {exc}", file=sys.stderr)
         return 1
+    load_sibling("devenv_state").utf8_stdin()
     try:
         data = json.loads(sys.stdin.read())
     except (ValueError, RecursionError) as exc:
@@ -213,7 +214,8 @@ def main(argv=None) -> int:
               f"rules", file=sys.stderr)
         return 1
     if out is not None:
-        print(json.dumps(out, ensure_ascii=False))
+        # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the decision
+        print(json.dumps(out))
     return 0
 
 

@@ -4,6 +4,7 @@ Every test uses a temporary state folder (`root=` or `--root`) or a temporary HO
 real state files are never read or written.
 """
 import importlib.util
+import io
 import json
 import os
 import re
@@ -564,6 +565,53 @@ class HandoffStateCompatTests(StateCase):
                         if st["on"] else line
                     self.assertEqual(line, want)
                     self.assertIs(line_on.get(line, True), st["on"], line)
+
+
+class Utf8StdinTests(StateCase):
+    """hookout U2: utf8_stdin sets the input stream to UTF-8 only where the file system encoding is UTF-8 (a path in
+    the input then opens with the encoding it was written in); elsewhere, and for a stream without reconfigure, the
+    stream is left as it is."""
+
+    class Stream:
+        """A stand-in input stream that records its reconfigure calls; `errors` is its error handler."""
+
+        def __init__(self, errors="strict"):
+            self.errors = errors
+            self.calls = []
+
+        def reconfigure(self, **kw):
+            self.calls.append(kw)
+
+    def test_hookout_utf8_stdin_is_set_only_where_the_file_system_encoding_is_utf8(self):
+        for name in ("utf-8", "UTF-8", "utf8", "UTF_8"):
+            with self.subTest(fs=name):
+                stream = self.Stream()
+                self.assertIs(True, self.ds.utf8_stdin(stream, fs_encoding=name))
+                self.assertEqual([{"encoding": "utf-8", "errors": stream.errors}], stream.calls)
+        for name in ("ascii", "iso8859-1", "ISO-8859-1", "cp949"):
+            with self.subTest(fs=name):
+                stream = self.Stream()
+                self.assertIs(False, self.ds.utf8_stdin(stream, fs_encoding=name))
+                self.assertEqual([], stream.calls)
+        with self.subTest(stream="StringIO"):
+            self.assertIs(False, self.ds.utf8_stdin(io.StringIO("{}"), fs_encoding="utf-8"))
+        for fs, want in (("utf-8", [{"encoding": "utf-8", "errors": "strict"}]), ("ascii", [])):
+            with self.subTest(defaults=fs):  # no arguments: sys.stdin and sys.getfilesystemencoding()
+                stream = self.Stream()
+                with mock.patch.object(sys, "stdin", stream), \
+                        mock.patch.object(sys, "getfilesystemencoding", return_value=fs):
+                    self.assertIs(bool(want), self.ds.utf8_stdin())
+                self.assertEqual(want, stream.calls)
+        for given in (True, False):
+            with self.subTest(errors="surrogateescape", arguments=given):  # the stream's own handler is passed on
+                stream = self.Stream(errors="surrogateescape")
+                if given:
+                    self.assertIs(True, self.ds.utf8_stdin(stream, fs_encoding="utf-8"))
+                else:
+                    with mock.patch.object(sys, "stdin", stream), \
+                            mock.patch.object(sys, "getfilesystemencoding", return_value="utf-8"):
+                        self.assertIs(True, self.ds.utf8_stdin())
+                self.assertEqual([{"encoding": "utf-8", "errors": "surrogateescape"}], stream.calls)
 
 
 if __name__ == "__main__":
