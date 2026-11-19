@@ -26,6 +26,7 @@ same value that every run writes to the run log as `version`.
   refused (counter `guard` 2). The evidence seal also compares this section, so the first stop after installing this
   version may report `section changed` once for a seal made before it, even though no section was edited.
 - Lane check, close lines: where the ledger commands cannot run, a report records a change on a line of its own, `lane-close: ` and the arguments of `done`, `pending`, `add`, `defer` or `drop` (a full agent id for the first two). The Stop hook reads the main text of the turn, runs each line through the checks the commands use, writes the event with `via` `stop-text`, and blocks with the reason when it refuses a line. The table end line is compared with the ledger as it was before the stop wrote.
+- Lane check, idle check: the stop blocks the end of a turn while a background run is going, no lane is running and the ledger holds no waiting row, and the block names the ways out (a ledger command or a close line). `lane-idle` in `## project-off` turns only this check off for a repository.
 
 ### Changed
 - `dispatch close --dry-run` runs the closing check without its run, grep0 and files0 rows and writes no state.
@@ -42,6 +43,7 @@ same value that every run writes to the run log as `version`.
 - Cross-verify: the engine default model of the tool reviewer moves to the tool's newer release (the value is in
   `ENGINE_DEFAULTS` of `scripts/cross_verify.py`; effort `high` as before); a user-layer or project-layer
   `## cross-verify` value and a call argument still take precedence.
+- Lane check, close lines, fixes: a close line after a code fence that was opened inside a quote and never closed is refused with a reason instead of being dropped without a word, a line between two backticks of a code span is not read, an error while a skipped line is resolved no longer passes the stop, and a skipped line of an earlier text no longer blocks a new line of the same lane.
 
 ## [2026.11.14-1] - 2026-11-14
 

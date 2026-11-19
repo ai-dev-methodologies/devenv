@@ -1791,10 +1791,10 @@ class ProjectOffDocTests(unittest.TestCase):
     """`## project-off`: its form, its two devices, what it never turns off, why it is user layer only, how it shows."""
 
     COMMON = ("## project-off", "`agent-gate`", "`lane-check`", "[devenv] project-off: <devices> off for this repository",
-              "`project-off`", "`..`")
+              "`project-off`", "`..`", "`lane-idle`")
     WORDS = {README: ("User layer only", "Nothing else can be turned off here", "the evidence guard",
                       "never switches off silently", "has not moved to the engine's yet"),
-             README_KO: ("사용자 층에서만 읽는다", "두 장치뿐이다", "증거 보호", "조용히 꺼지지 않는다", "엔진 쪽으로 옮기기 전인 저장소")}
+             README_KO: ("사용자 층에서만 읽는다", "세 장치뿐이다", "증거 보호", "조용히 꺼지지 않는다", "엔진 쪽으로 옮기기 전인 저장소")}
 
     def test_both_readmes_document_the_section(self):
         for path, words in self.WORDS.items():

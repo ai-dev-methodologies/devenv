@@ -1196,6 +1196,12 @@ class ProjectOffGuardTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertIn("## project-off", self.assertDenied(self.bash(cmd)))
 
+    def test_lane_idle_word_in_a_bash_command_is_denied(self):
+        for cmd in ("echo '/r: lane-idle' >> ~/.claude/devenv.local.md",
+                    "printf '## project-off\\n/r: lane-idle\\n' >> ~/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertIn("## project-off", self.assertDenied(self.bash(cmd)))
+
 
 class ProjectLayerWriteTests(HookReadCase):
     """The guard is for the user layer only: the project's own .claude/devenv.local.md stays writable by Bash."""

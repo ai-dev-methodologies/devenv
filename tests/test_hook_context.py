@@ -1978,6 +1978,86 @@ class LaneCloseLineTests(LaneCase):
         self.assertNotIn("evidence check", reason)
         self.assertNotIn("evidence check", out.get("systemMessage", ""))
 
+    def test_close_line_hook_notices_hold_no_close_line(self):
+        said = []
+        self.ledger().parent.mkdir(parents=True)  # lane check error: reading the ledger raises
+        self.ledger().mkdir()
+        said.append(self.stop()[1]["systemMessage"])
+        self.assertIn("[devenv] lane check error", said[-1])
+        self.setUp()  # a count file that cannot be written
+        self.row("wu-3")
+        (self.root / "lanes" / "stop").write_text("not a folder", encoding="utf-8")
+        said.append(self.stop()[1]["systemMessage"])
+        self.assertIn("could not record its block count", said[-1])
+        self.setUp()  # a count file that cannot be read
+        self.row("wu-3")
+        (self.root / "lanes" / "stop").mkdir(parents=True)
+        (self.root / "lanes" / "stop" / f"{SESSION}.json").write_text("{corrupt", encoding="utf-8")
+        said.append(self.stop()[1]["systemMessage"])
+        self.assertIn("could not read its block count", said[-1])
+        for text in said:
+            with self.subTest(text=text[:60]):
+                self.assertEqual(0, self.applicable(text))
+                self.assertFalse(any(ln.lstrip().startswith("lane-close: ") for ln in text.splitlines()), text)
+
+
+class LaneIdleStopTests(LaneCase):
+    """idlecheck U1 at the Stop hook: a background run with no running lane and no waiting row blocks the stop, the
+    block counts with the others, and the fourth stop of the turn passes with the cap's notice."""
+
+    AID = "a1111111111111111"
+    SHELL = {"id": "bsdvcikyj", "type": "shell", "status": "running", "description": "Start 900-second sleep in background",
+             "command": "sleep 900"}
+
+    @staticmethod
+    def stamp():
+        return datetime.fromtimestamp(time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    def turn_start(self):
+        self.records({"type": "user", "uuid": f"u-{time.time_ns()}", "origin": {"kind": "human"},
+                      "turnOrigin": "human", "timestamp": self.stamp(), "message": {"content": "go on"}})
+
+    def lane_feedback(self, reason):
+        self.records({"type": "user", "timestamp": self.stamp(), "message": {"content": "Stop hook feedback:\n" + reason}})
+
+    def test_idle_block_counts_with_the_cap_and_the_fourth_stop_passes(self):
+        self.lane(self.AID, "bg", finished=True)
+        meta = self.transcript.with_suffix("") / "subagents" / f"agent-{self.AID}.meta.json"
+        lane_ledger.append_event(self.ledger(), {"op": "done", "session": SESSION, "ts": time.time(), "name": "bg",
+                                                 "agent_id": self.AID, "returned_at": meta.stat().st_mtime})
+        self.turn_start()
+        tasks = [dict(self.SHELL)]
+        for n in (1, 2, 3):
+            reason = self.assert_blocked(*self.stop(background_tasks=tasks))
+            self.assertIn("main idle: background run bsdvcikyj (sleep 900) is running", reason)
+            self.assertIn("on a line of its own; when the user told you to stop or the turn waits for an answer, start "
+                          "no lane and only record the waiting row with --blocker user\n", reason)
+            self.assertTrue(reason.endswith(f"(lane block {n} of 3 this turn)"), reason)
+            self.lane_feedback(reason)
+        proc, out = self.stop(background_tasks=tasks)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("decision", out)
+        self.assertIn("lane check blocked 3 times this turn; unresolved: main idle.", out["systemMessage"])
+
+    def test_unencodable_text_in_a_stop_input_still_blocks(self):
+        # a shell command with a lone surrogate (written escaped): the stop still blocks, exit 0, one JSON object
+        self.lane(self.AID, "bg", finished=True)
+        meta = self.transcript.with_suffix("") / "subagents" / f"agent-{self.AID}.meta.json"
+        lane_ledger.append_event(self.ledger(), {"op": "done", "session": SESSION, "ts": time.time(), "name": "bg",
+                                                 "agent_id": self.AID, "returned_at": meta.stat().st_mtime})
+        tasks = [{"id": "b1", "type": "shell", "status": "running", "command": "echo \ud800 x"}]
+        proc, out = self.stop(background_tasks=tasks)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("block", (out or {}).get("decision"), proc.stdout)
+        self.assertIn("main idle: background run b1 (echo ? x)", out["reason"])
+        self.setUp()  # a refused close line whose text holds the same kind of character
+        self.lane(self.AID, "bg", finished=True)
+        self.turn_start()
+        proc, out = self.stop(last_assistant_message=f"lane-close: done {self.AID} \ud800")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("block", (out or {}).get("decision"), proc.stdout)
+        self.assertIn("close line not applied (", out["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

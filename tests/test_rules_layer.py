@@ -932,6 +932,11 @@ class ProjectOffTests(Case):
         other.mkdir()
         self.assertEqual(set(), self.rl.project_off_here(user, other)[0])
 
+    def test_lane_idle_is_a_known_device(self):
+        off, warns = self.rl.project_off(self.user("## project-off\n/work/b: lane-idle\n/work/c: lane-check, lane-idle\n"))
+        self.assertEqual([], warns)
+        self.assertEqual({"/work/b": {"lane-idle"}, "/work/c": {"lane-check", "lane-idle"}}, off)
+
 
 if __name__ == "__main__":
     unittest.main()
