@@ -2059,5 +2059,84 @@ class LaneIdleStopTests(LaneCase):
         self.assertIn("close line not applied (", out["reason"])
 
 
+class StopOutputWriteTests(LaneCase):
+    """hookout U1: the Stop hook writes its output object as ASCII-escaped JSON, so a character the stdout encoding
+    cannot write (a lone surrogate from a file name, a narrow locale) neither ends the hook nor drops the block.
+    The evidence seal holds a file name that is absent on disk (the state after that file was removed)."""
+
+    AID = "a1111111111111111"
+    STRICT_UTF8 = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "0"}  # pinned, never the server's locale
+    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "0"}
+    SHELL = {"id": "b1", "type": "shell", "status": "running", "command": "sleep 900"}
+
+    def setUp(self):
+        super().setUp()
+        folder = self.home / ".claude" / "projects" / "-tmp-proj"
+        folder.mkdir(parents=True)
+        self.folder = folder
+        self.transcript = folder / f"{SESSION}.jsonl"
+        self.at(10)
+        self.lane(self.AID, "bg", finished=True)
+        meta = self.transcript.with_suffix("") / "subagents" / f"agent-{self.AID}.meta.json"
+        lane_ledger.append_event(self.ledger(), {"op": "done", "session": SESSION, "ts": time.time(), "name": "bg",
+                                                 "agent_id": self.AID, "returned_at": meta.stat().st_mtime})
+        self.assertIsNone(evidence_seal.start(self.payload(), self.root, self.home))
+
+    def ghost(self, name, old=False):
+        """Adds a sealed `append` file `name` (absent on disk) to the seal; `old` backdates it so its removal counts
+        as the transcript cleanup (a notice), not as a block."""
+        seal_file = self.root / "evidence-seal" / f"{SESSION}.json"
+        seal = json.loads(seal_file.read_text(encoding="utf-8"))
+        entry = dict(next(e for e in seal["files"].values() if e["kind"] == "append"))
+        if old:
+            entry["mtime"] = int(time.time()) - 40 * 86400
+        seal["files"][str(self.folder / name)] = entry
+        seal_file.write_text(json.dumps(seal), encoding="utf-8")  # ASCII escapes, as the engine writes it
+
+    def stop_with(self, env, **changes):
+        environ = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), **env)
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root)],
+                              input=json.dumps(self.payload(**changes)), capture_output=True, text=True,
+                              encoding="utf-8", env=environ, cwd=str(self.tmp), timeout=60)
+        out = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return proc, out
+
+    def test_stop_output_blocks_when_a_file_name_is_not_utf8(self):
+        for case, name in (("ctl", "ev.jsonl"), ("udcff", "ev\udcff.jsonl")):
+            with self.subTest(case=case):
+                self.setUp()
+                self.ghost(name)
+                proc, out = self.stop_with(self.STRICT_UTF8)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIsNotNone(out, proc.stderr)
+                self.assertEqual("block", out.get("decision"), out)
+                self.assertIn("removed", out["reason"])
+                self.assertIn(name, out["reason"])
+                self.assertTrue(proc.stdout.isascii(), proc.stdout)
+
+    def test_stop_output_notice_with_such_a_name_keeps_the_lane_block(self):
+        for case, name in (("ctl", "ev.jsonl"), ("udcff", "ev\udcff.jsonl")):
+            with self.subTest(case=case):
+                self.setUp()
+                self.ghost(name, old=True)
+                proc, out = self.stop_with(self.STRICT_UTF8, background_tasks=[dict(self.SHELL)])
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIsNotNone(out, proc.stderr)
+                self.assertEqual("block", out.get("decision"), out)
+                self.assertIn("main idle", out["reason"])
+                self.assertIn(name, out["systemMessage"])
+                self.assertTrue(proc.stdout.isascii(), proc.stdout)
+
+    def test_stop_output_writes_in_a_narrow_stdout_encoding(self):
+        name = "ev" + chr(0xD55C) + ".jsonl"  # a character UTF-8 can write and latin-1 cannot
+        self.ghost(name)
+        proc, out = self.stop_with(self.NARROW)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIsNotNone(out, proc.stderr)
+        self.assertEqual("block", out.get("decision"), out)
+        self.assertIn(name, out["reason"])
+        self.assertTrue(proc.stdout.isascii(), proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
