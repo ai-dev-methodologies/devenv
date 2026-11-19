@@ -8,9 +8,11 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -2106,6 +2108,98 @@ class DispatchSealGuardTests(HookReadCase):
         self.assertDenied(self.write(self.seal))
         self.assertDenied(self.sub(self.bash(f"{self.ENTRY} dispatch close /abs/o.md")))
         self.assertEqual([14, 15], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
+
+
+class ReadOutputWriteTests(HookReadCase):
+    """hookout U2: the read guard writes its output object as ASCII-escaped JSON, so a path the stdout encoding cannot
+    write (a lone surrogate, a narrow locale) neither ends the hook nor drops the refusal; and it reads its input as
+    UTF-8 where the file system encoding is UTF-8, so a UTF-8 path read under a narrow locale is still found."""
+
+    STRICT = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "1"}  # pinned, never the server's locale
+    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "1"}
+
+    def run_env(self, data, env, raw=None, drop=()):
+        """The hook run with `env` on top and the `drop` names taken out; stdin is `raw` bytes, else `data` with ASCII
+        escapes. Bytes come back."""
+        stdin = raw if raw is not None else json.dumps(data).encode("utf-8")
+        environ = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), **env)
+        for name in drop:
+            environ.pop(name, None)
+        return subprocess.run([sys.executable, str(HOOK), "--root", str(self.root)], input=stdin,
+                              capture_output=True, cwd=str(self.proj), env=environ, timeout=60)
+
+    def decided(self, proc):
+        """(decision, reason) of one run; asserts exit 0 and an ASCII stdout."""
+        self.assertEqual(0, proc.returncode, proc.stderr.decode("utf-8", "replace"))
+        text = proc.stdout.decode("utf-8")
+        self.assertTrue(text.isascii(), text)
+        spec = (json.loads(text) if text.strip() else {}).get("hookSpecificOutput") or {}
+        return spec.get("permissionDecision"), spec.get("permissionDecisionReason")
+
+    def test_hookout_report_turn_deny_with_an_unwritable_path_is_given(self):
+        for case, name, env in (("ctl", "x", self.STRICT), ("udcff", "\udcff", self.STRICT),
+                                ("korean", chr(0xD55C), self.NARROW)):
+            with self.subTest(case=case):
+                self.setUp()
+                self.lean_on()
+                data = self.read("/nonexistent/f" + name)
+                marker = self.root / "report-turn" / f"{data['session_id']}.json"
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+                decision, reason = self.decided(self.run_env(data, env))
+                self.assertEqual("deny", decision, reason)
+                self.assertIn("/nonexistent/f" + name, reason)
+
+    def test_hookout_size_deny_with_a_utf8_path_under_a_narrow_stdin(self):
+        for case, folder in (("ctl", "ascii"), ("korean", chr(0xD55C) + chr(0xAE00))):
+            with self.subTest(case=case):
+                self.setUp()
+                self.lean_on()
+                big = self.text_file(f"{folder}/big.txt", 5000, width=20)
+                data = self.read(big)
+                raw = json.dumps(data, ensure_ascii=False).encode("utf-8")  # raw UTF-8 bytes, no escapes
+                decision, reason = self.decided(self.run_env(data, self.NARROW, raw=raw))
+                self.assertEqual("deny", decision, reason)
+                self.assertIn("Read denied", reason)
+                self.assertIn(str(big), reason)
+
+    def test_hookout_a_broken_state_module_keeps_a_subagent_call_refused(self):
+        # input preparation that raises must not end the hook: the plain read goes on and judged() refuses the call
+        for case, broken in (("ctl", False), ("broken", True)):
+            with self.subTest(case=case):
+                self.setUp()
+                scripts = self.tmp / "scripts"
+                shutil.copytree(SCRIPTS, scripts)
+                if broken:
+                    (scripts / "devenv_state.py").write_text('raise RuntimeError("broken")\n', encoding="utf-8")
+                data = dict(self.payload("write", file_path=str(self.root / "lean-mode.json")), agent_id="a1")
+                environ = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), **self.STRICT)
+                proc = subprocess.run([sys.executable, str(scripts / "hook_read.py"), "--root", str(self.root)],
+                                      input=json.dumps(data).encode("utf-8"), capture_output=True,
+                                      cwd=str(self.proj), env=environ, timeout=60)
+                decision, reason = self.decided(proc)
+                if broken:
+                    self.assertEqual("deny", decision, reason)
+                    self.assertIn("could not be judged", reason)
+                else:
+                    self.assertIsNone(decision, reason)
+
+    def test_hookout_a_non_utf8_input_byte_is_read_as_before(self):
+        # UTF-8 mode reads stdin with surrogateescape; setting it to UTF-8 keeps that handler, so a byte that is not
+        # UTF-8 is read as before instead of ending the hook
+        for case, name in (("ctl", "x"), ("udcff", chr(0xDCFF))):
+            with self.subTest(case=case):
+                self.setUp()
+                self.lean_on()
+                data = self.read("/nonexistent/f" + name)
+                marker = self.root / "report-turn" / f"{data['session_id']}.json"
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+                raw = json.dumps(data, ensure_ascii=False).encode("utf-8", "surrogateescape")
+                proc = self.run_env(data, {"PYTHONUTF8": "1"}, raw=raw, drop=("PYTHONIOENCODING",))
+                decision, reason = self.decided(proc)
+                self.assertEqual("deny", decision, reason)
+                self.assertIn("/nonexistent/f" + name, reason)
 
 
 if __name__ == "__main__":

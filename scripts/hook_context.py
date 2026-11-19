@@ -839,6 +839,7 @@ def main(argv=None):
     except ArgumentError as exc:
         warn(str(exc))
         return 1
+    load_sibling("devenv_state").utf8_stdin()
     try:
         data = json.loads(sys.stdin.read())
     except (ValueError, RecursionError) as exc:

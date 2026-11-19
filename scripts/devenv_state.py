@@ -450,6 +450,20 @@ def dev_set(on: bool, *, root=None) -> dict:
     return dev_status(root=root)
 
 
+# Hooks call this before they read stdin. A path in the input opens with the file system encoding, so the input is
+# read as UTF-8 only where that encoding is UTF-8 (True); elsewhere (a narrow Linux locale) the locale reading stays,
+# whose bytes give the same path back. A stream without reconfigure (a test's StringIO) is left as it is (False).
+def utf8_stdin(stream=None, fs_encoding=None) -> bool:
+    stream = sys.stdin if stream is None else stream
+    fs = sys.getfilesystemencoding() if fs_encoding is None else fs_encoding
+    if not hasattr(stream, "reconfigure"):
+        return False
+    if fs.lower().replace("_", "-") not in ("utf-8", "utf8"):
+        return False
+    stream.reconfigure(encoding="utf-8", errors=stream.errors)
+    return True
+
+
 # --- CLI -----------------------------------------------------------------------------------------------
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="devenv_state.py", description="devenv lean and developer mode state")

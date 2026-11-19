@@ -715,6 +715,7 @@ def main(argv=None) -> int:
     bad_args = f"unknown arguments {args!r}" if args else None
     try:
         try:
+            load_sibling("devenv_state").utf8_stdin()
             data = json.loads(sys.stdin.read())
         except (ValueError, UnicodeDecodeError, OSError):
             data = None
@@ -731,7 +732,8 @@ def main(argv=None) -> int:
     except Exception as exc:  # fail-closed where the gate is on: a defect stops the call and says what broke
         out = cannot(f"{type(exc).__name__}: {exc}".replace("\n", " "))
     if out is not None:
-        print(json.dumps(out, ensure_ascii=False))
+        # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the decision
+        print(json.dumps(out))
     return 0
 
 

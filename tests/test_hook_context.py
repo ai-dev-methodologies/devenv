@@ -2065,8 +2065,8 @@ class StopOutputWriteTests(LaneCase):
     The evidence seal holds a file name that is absent on disk (the state after that file was removed)."""
 
     AID = "a1111111111111111"
-    STRICT_UTF8 = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "0"}  # pinned, never the server's locale
-    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "0"}
+    STRICT_UTF8 = {"PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "1"}  # pinned, never the server's locale
+    NARROW = {"PYTHONIOENCODING": "latin-1:strict", "PYTHONUTF8": "1"}
     SHELL = {"id": "b1", "type": "shell", "status": "running", "command": "sleep 900"}
 
     def setUp(self):
@@ -2136,6 +2136,36 @@ class StopOutputWriteTests(LaneCase):
         self.assertEqual("block", out.get("decision"), out)
         self.assertIn(name, out["reason"])
         self.assertTrue(proc.stdout.isascii(), proc.stdout)
+
+    def stop_raw(self, env, payload):
+        """hookout U2: the hook run with `payload` as raw UTF-8 bytes on stdin (no ASCII escapes) and `env` on top:
+        (process, stdout text, parsed output or None)."""
+        environ = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), **env)
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root)],
+                              input=json.dumps(payload, ensure_ascii=False).encode("utf-8"), capture_output=True,
+                              env=environ, cwd=str(self.tmp), timeout=60)
+        text = proc.stdout.decode("utf-8")
+        return proc, text, (json.loads(text) if text.strip() else None)
+
+    def test_hookout_stop_in_a_utf8_folder_blocks_under_a_narrow_stdin(self):
+        # the transcript lies outside the home's projects folder, so the evidence seal setUp wrote does not look at it
+        for case, folder in (("ctl", "proj-ascii"), ("korean", chr(0xD55C) + chr(0xAE00))):
+            with self.subTest(case=case):
+                self.setUp()
+                self.proj = self.tmp / folder
+                self.proj.mkdir()
+                self.transcript = self.proj / "transcript.jsonl"
+                self.at(10)
+                self.lane(self.AID, "bg", finished=True)
+                meta = self.transcript.with_suffix("") / "subagents" / f"agent-{self.AID}.meta.json"
+                lane_ledger.append_event(self.ledger(), {"op": "done", "session": SESSION, "ts": time.time(),
+                                                         "name": "bg", "agent_id": self.AID,
+                                                         "returned_at": meta.stat().st_mtime})
+                proc, text, out = self.stop_raw(self.NARROW, self.payload(background_tasks=[dict(self.SHELL)]))
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertIsNotNone(out, proc.stderr)
+                self.assertEqual("block", out.get("decision"), out)
+                self.assertIn("main idle", out["reason"])
 
 
 if __name__ == "__main__":

@@ -3141,6 +3141,10 @@ def main(argv=None):
     except ArgumentError as exc:
         print(f"hook_read: {exc}", file=sys.stderr)
         return 1
+    try:
+        load_sibling("devenv_state").utf8_stdin()
+    except Exception:  # input preparation must not end the hook, so the plain read goes on and judged() keeps a subagent call closed
+        pass
     raw = sys.stdin.read()
     try:
         data = json.loads(raw)
@@ -3158,7 +3162,8 @@ def main(argv=None):
     if counters is not None:
         load_sibling("events").record("read_deny", lean_on=lean_on, root=args.root, **counters)
     if out is not None:
-        print(json.dumps(out, ensure_ascii=False))
+        # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the decision
+        print(json.dumps(out))
     return 0
 
 
