@@ -37,6 +37,18 @@ WHOLE = "is not the whole line read at the seal"
 LB_CHARS = [chr(c) for c in (0x0D, 0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)]
 LB_REASON = "the line holds a character that ends a line in a question file"
 NOT_READ = "was not read at the seal; cite it in the order and reseal"
+# The reasons read_cite gives for a linked rules file, and the closing refusal for a cite of the order the seal did not
+# read because the order already held as many cites as one seal reads.
+LEAVES_REPO = ("the path leaves the repository because the file or a folder above it links to a place outside it, so "
+               "keep the file and its folders as plain ones inside the repository")
+LEAVES_CLAUDE = ("the path leaves ~/.claude because the file or a folder above it links to a place outside that folder, "
+                 "so keep the file and its folders as plain ones inside it, or cite the file it links to by its path "
+                 "in the repository when that is a rules file there")
+PAST_END = "the line is past the end of the file"
+AT_LIMIT = ("was not read at the seal (a seal reads at most 100 citations of an order); leave this cite out of the "
+            "question file")
+AMENDED = ("--judged", "C8", "--order-amended")
+NL = chr(10)  # a line feed
 
 
 def load_rules():
@@ -56,6 +68,11 @@ def rule_line(text, cite=CITE):
 
 def card(*lines):
     return "# Question: which way should the step go?\n\n" + "".join(lines)
+
+
+def unread(why):
+    """The closing refusal for a cite the seal holds without its line, with the reason `why` it was not read."""
+    return f"was not read at the seal ({why}); fix that cause and reseal, or leave this cite out of the question file"
 
 
 class QuestionCase(base.CloseCase):
@@ -212,7 +229,7 @@ class CiteReadingTests(unittest.TestCase):
                           ("rules/a.md:9", "the line is past the end of the file"),
                           ("rules/none.md:1", "the file is missing"), ("rules/dir.md:1", "the file cannot be read"),
                           ("rules/bad.md:1", "the file cannot be read"),
-                          ("rules/link.md:1", "the path leaves the repository"),
+                          ("rules/link.md:1", LEAVES_REPO),
                           ("rules/long.md:1", "the line is longer than 4000 characters"),
                           ("/abs/rules/n.md:2", "the path is outside the closed list")):
             with self.subTest(cite=cite):
@@ -232,7 +249,56 @@ class CiteReadingTests(unittest.TestCase):
             self.assertEqual((None, "the file is larger than 2097152 bytes"), read("rules/big.md:1"))
         with self.subTest("r6"):
             os.symlink(root / "outside.md", home / ".claude" / "rules" / "link.md")
-            self.assertEqual((None, "the path leaves ~/.claude"), read("~/.claude/rules/link.md:1"))
+            self.assertEqual((None, LEAVES_CLAUDE), read("~/.claude/rules/link.md:1"))
+
+    def repository(self):
+        """A temporary repository folder with an empty rules folder, and a reader of its cites."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        top = Path(tmp.name).resolve() / "proj"
+        (top / "rules").mkdir(parents=True)
+
+        def read(cite):
+            found = self.rl.rule_cites(cite)
+            self.assertEqual([cite], [c["cite"] for c in found])
+            return self.rl.read_cite(top, Path(tmp.name).resolve() / "home", found[0])
+
+        return top, read
+
+    def test_read_cite_reads_a_file_exactly_at_the_size_bound(self):
+        top, read = self.repository()
+        (top / "rules" / "big.md").write_bytes(f"- big line{NL}".encode("ascii") + b"x" * (2 * 1024 * 1024 - 11))
+        self.assertEqual(2 * 1024 * 1024, (top / "rules" / "big.md").stat().st_size)
+        self.assertEqual(({"line": "- big line"}, None), read("rules/big.md:1"))
+
+    def test_read_cite_drops_a_byte_order_mark_at_the_start_of_a_file(self):
+        top, read = self.repository()
+        mark = chr(0xFEFF)
+        (top / "rules" / "bom.md").write_text(f"{mark}- first line{NL}second line{NL}third{mark}part{NL}",
+                                              encoding="utf-8")
+        (top / "rules" / "only.md").write_text(f"{mark}{NL}second line{NL}", encoding="utf-8")
+        for name in ("bom.md", "only.md"):
+            self.assertEqual(bytes([0xEF, 0xBB, 0xBF]), (top / "rules" / name).read_bytes()[:3])
+        for cite, line in (("rules/bom.md:1", "- first line"), ("rules/bom.md:2", "second line"),
+                           ("rules/only.md:2", "second line")):
+            with self.subTest(cite=cite):
+                self.assertEqual(({"line": line}, None), read(cite))
+        with self.subTest("a first line that holds only the mark"):
+            self.assertEqual((None, "the line is empty"), read("rules/only.md:1"))
+        with self.subTest("the mark in the middle of a line stays"):
+            self.assertEqual(({"line": f"third{mark}part"}, None), read("rules/bom.md:3"))
+        with self.subTest("mark, then three spaces before a line of 3998 characters"):
+            (top / "rules" / "spaced.md").write_text(mark + "   " + "x" * 3998, encoding="utf-8")
+            self.assertEqual(({"line": "x" * 3998}, None), read("rules/spaced.md:1"))
+        with self.subTest("mark, then a form feed before the line"):
+            (top / "rules" / "form.md").write_text(mark + chr(0x0C) + "abc", encoding="utf-8")
+            self.assertEqual(({"line": "abc"}, None), read("rules/form.md:1"))
+        with self.subTest("mark alone, without a line break"):
+            (top / "rules" / "bare.md").write_bytes(bytes([0xEF, 0xBB, 0xBF]))
+            self.assertEqual((None, PAST_END), read("rules/bare.md:1"))
+        with self.subTest("mark twice, the second stays"):
+            (top / "rules" / "two.md").write_text(mark + mark + "abc", encoding="utf-8")
+            self.assertEqual(({"line": mark + "abc"}, None), read("rules/two.md:1"))
 
 
 class OriginalCaseTests(QuestionCase):
@@ -367,8 +433,164 @@ class SealInputTests(QuestionCase):
             box.closes(path, "--judged", "C8", "--order-amended")
         with self.subTest("s2"):
             box, path = widened_and_resealed(fixture("card-full.md") + rule_line("x", beyond))
-            box.refuses(path, f"close: question: .improve/engine/demo-question.md: {beyond} {NOT_READ}",
+            box.refuses(path, f"close: question: .improve/engine/demo-question.md: {beyond} {unread(PAST_END)}",
                         flags=("--judged", "C8", "--order-amended"))
+
+    def test_close_refusal_for_a_cite_the_seal_could_not_read_gives_its_reason_and_a_way_on(self):
+        name = ".improve/engine/demo-question.md"
+        beyond = f"{RULES}:99"
+        lines = fixture("rules-sample.md").splitlines(keepends=True)
+        many = [f"{RULES}:{n}" for n in (1, 3, 4, 5, 6)] + [f"{RULES}:{n}" for n in range(7, 103)]
+        self.assertEqual(101, len(set(many)))
+
+        def cited(cites):
+            return "".join(f"- `{c}`{NL}" for c in cites)
+
+        def sealed_then_asked(text, question, rules=None):
+            """The seal is taken without the question file (with its item from the start the order check refuses a
+            cite it cannot read), a widening line adds the question file, a reseal follows, and the question file is
+            written after it."""
+            box = self.fresh()
+            if rules is not None:
+                box.commit_rules(rules)
+            path = box.asked(None, text=text)
+            box.amend(path, f"- 쓰기 목록 확대: `.improve/engine/demo-question.md`{NL}")
+            box.reseal(path)
+            box.ask(question)
+            return box, path
+
+        past = self.variant(question=False).replace(TASK, TASK + f"{NL}2. 끝 너머 `{beyond}`도 본다.")
+        past_card = fixture("card-full.md") + rule_line("x", beyond)
+        with self.subTest("a a cite past the end of the file, then d the cause fixed and a reseal"):
+            box, path = sealed_then_asked(past, past_card)
+            box.refuses(path, f"close: question: {name}: {beyond} {unread(PAST_END)}", flags=AMENDED)
+            box.rules_file("".join(lines + [f"- Added line {n}.{NL}" for n in range(7, 100)]))
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(f"- 쓰기 목록 확대: `{RULES}`{NL}")
+            box.reseal(path)
+            self.assertEqual("- Added line 99.", {c["cite"]: c["line"] for c in
+                                                  box.seal_data()["entries"][-1]["premise"]["cites"]}[beyond])
+            box.ask(fixture("card-full.md") + rule_line("- Added line 99.", beyond))
+            self.assertEqual([], box.question_lines(box.closes(path, *AMENDED)))
+        with self.subTest("b a line that holds a line separator"):
+            rules = lines[:3] + [f"- Keep recorded runs.{chr(0x2028)}Never rewrite them.{NL}"] + lines[4:]
+            box, path = sealed_then_asked(self.variant(question=False), card(rule_line("- Keep recorded runs."), TYPES),
+                                          rules)
+            self.assertEqual([LB_REASON], [c.get("reason") for c in box.seal_data()["entries"][-1]["premise"]["cites"]])
+            box.refuses(path, f"close: question: {name}: {CITE} {unread(LB_REASON)}", flags=AMENDED)
+        with self.subTest("c an order that cites as many lines as one seal reads, a card that cites one more"):
+            box = self.fresh()
+            box.commit_rules(lines + [f"- Many line {n}.{NL}" for n in range(1, 101)])
+            path = box.asked(card(rule_line("- Many line 96.", many[-1]), TYPES),
+                             text=box.variant().replace(TASK, cited(many[:-1])))
+            self.assertEqual(100, len(box.seal_data()["entries"][0]["premise"]["cites"]))
+            out = box.refuses(path, f"close: question: {name}: {many[-1]} {AT_LIMIT}")
+            self.assertNotIn("cite it in the order and reseal", out)
+        with self.subTest("e a reason edited by hand into two lines is written on one"):
+            box, path = sealed_then_asked(past, past_card)
+            data = box.seal_data()
+            for entry in data["entries"]:
+                for held in entry["premise"]["cites"]:
+                    if held["cite"] == beyond:
+                        held["reason"] = f"first part{NL}second part"
+            box.seal_path().write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + NL,
+                                       encoding="utf-8")
+            whole = f"close: question: {name}: {beyond} {unread('first part' + chr(92) + 'nsecond part')}"
+            self.assertIn(whole, box.refuses(path, whole, flags=AMENDED).splitlines())
+        with self.subTest("f the cite past the limit, held with its reason"):
+            box, path = sealed_then_asked(self.variant(question=False).replace(TASK, cited(many)),
+                                          card(rule_line("- Many line 96.", many[-1]), TYPES),
+                                          lines + [f"- Many line {n}.{NL}" for n in range(1, 101)])
+            held = box.seal_data()["entries"][-1]["premise"]["cites"]
+            self.assertEqual(101, len(held))
+            self.assertEqual([many[-1]], [c["cite"] for c in held if c["line"] is None])
+            out = box.refuses(path, f"close: question: {name}: {many[-1]} {AT_LIMIT}", flags=AMENDED)
+            self.assertNotIn("fix that cause", out)
+        with self.subTest("g a cite held with its reason in an order that holds as many cites as one seal reads"):
+            far = f"{RULES}:500"
+            box, path = sealed_then_asked(self.variant(question=False).replace(TASK, cited(many[:99] + [far])),
+                                          card(rule_line("x", far), TYPES),
+                                          lines + [f"- Many line {n}.{NL}" for n in range(1, 101)])
+            held = box.seal_data()["entries"][-1]["premise"]["cites"]
+            self.assertEqual(100, len(held))
+            self.assertEqual({far: PAST_END}, {c["cite"]: c.get("reason") for c in held if c["line"] is None})
+            out = box.refuses(path, f"close: question: {name}: {far} {unread(PAST_END)}", flags=AMENDED)
+            self.assertNotIn("a seal reads at most", out)
+        with self.subTest("h an order that holds 99 cites, a card that cites two more"):
+            box = self.fresh()
+            box.commit_rules(lines + [f"- Many line {n}.{NL}" for n in range(1, 101)])
+            path = box.asked(card(rule_line("- Many line 95.", many[99]), rule_line("- Many line 96.", many[100]),
+                                  TYPES), text=box.variant().replace(TASK, cited(many[:99])))
+            self.assertEqual(99, len(box.seal_data()["entries"][0]["premise"]["cites"]))
+            out = box.refuses(path, f"close: question: {name}: {many[99]} {NOT_READ}",
+                              f"close: question: {name}: {many[100]} {AT_LIMIT}")
+            self.assertEqual([], [ln for ln in out.splitlines()
+                                  if many[100] in ln and "cite it in the order and reseal" in ln])
+
+        def reason_edited(reason):
+            """The seal of `past` with the reason held for `beyond` edited by hand, written with ASCII escapes."""
+            box, path = sealed_then_asked(past, past_card)
+            data = box.seal_data()
+            for entry in data["entries"]:
+                for held in entry["premise"]["cites"]:
+                    if held["cite"] == beyond:
+                        held["reason"] = reason
+            box.seal_path().write_text(json.dumps(data, indent=1, sort_keys=True) + NL, encoding="utf-8")
+            return box, path
+
+        with self.subTest("i a reason edited by hand to hold an unpaired surrogate is written escaped"):
+            box, path = reason_edited("cause " + chr(0xD800))
+            self.assertIn("cause " + chr(92) + "ud800", box.seal_path().read_text(encoding="utf-8"))
+            box.refuses(path, f"close: question: {name}: {beyond} {unread('cause ' + chr(92) + 'ud800')}",
+                        flags=AMENDED)
+        with self.subTest("j a reason edited by hand into a number"):
+            box, path = reason_edited(7)
+            box.refuses(path, f"close: question: {name}: {beyond} {NOT_READ}", flags=AMENDED)
+
+    def test_card_for_a_rules_file_with_a_byte_order_mark_closes(self):
+        first = f"{RULES}:1"
+        lines = fixture("rules-sample.md").splitlines(keepends=True)
+        self.assertEqual("# Sample rules", lines[0].strip())
+        for label, shown, passes in (("a the visible line whole", "# Sample rules", True),
+                                     ("a a letter left out", "# Sample rule", False),
+                                     ("b the mark carried in the card", chr(0xFEFF) + "# Sample rules", False)):
+            with self.subTest(label):
+                box = self.fresh()
+                box.commit_rules([chr(0xFEFF) + lines[0]] + lines[1:])
+                self.assertEqual(bytes([0xEF, 0xBB, 0xBF]), (box.top / RULES).read_bytes()[:3])
+                path = box.asked(card(rule_line(shown, first), TYPES), text=box.variant(cite=first))
+                self.assertEqual([{"cite": first, "kind": "rule", "line": "# Sample rules"}],
+                                 box.seal_data()["entries"][0]["premise"]["cites"])
+                note = "(the text shown holds a byte order mark, the line read at the seal does not)"
+                if passes:
+                    box.closes(path, "--judged", "C8")
+                else:
+                    out = box.refuses(path, f"the text shown for {first} {WHOLE}")
+                    if label.startswith("b "):
+                        self.assertIn(f"the text shown for {first} {WHOLE} {note}", out)
+                    else:
+                        self.assertNotIn(note, out)
+
+    def test_order_refusal_for_a_linked_rules_file_says_how_to_go_on(self):
+        for label, cite, why in (("a a user layer rules file", "~/.claude/rules/link.md:1", LEAVES_CLAUDE),
+                                 ("b a rules file of the repository", "rules/link.md:1", LEAVES_REPO)):
+            with self.subTest(label):
+                self.assertFalse(set("();") & set(why))
+                box = self.fresh()
+                (box.tmp / "outside.md").write_text(f"- Outside line.{NL}", encoding="utf-8")
+                if cite.startswith("~"):
+                    (box.home / ".claude" / "rules").mkdir(parents=True)
+                    os.symlink(box.tmp / "outside.md", box.home / ".claude" / "rules" / "link.md")
+                else:
+                    os.symlink(box.tmp / "outside.md", box.top / "rules" / "link.md")
+                    base.git(box.top, "add", "rules")
+                    box.commit(box.top, "link")
+                box.fails(box.order(text=box.variant(cite=cite)), f"order: premise: cannot read {cite} ({why}); a "
+                          "question file in the write list needs every cited rules line read at the seal")
+                proc = box.run_check("order", str(box.order(text=box.variant(cite=cite, question=False))))
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                self.assertEqual([{"cite": cite, "kind": cite.startswith("~") and "user" or "rule", "line": None,
+                                   "reason": why}], box.seal_data()["entries"][0]["premise"]["cites"])
 
     def test_user_layer_path_closed_list(self):
         def user_box():

@@ -180,6 +180,7 @@ Close (`close`, X0 to X8): the main session runs it after the return, before it 
       hold a KO_LABELS "keep_type" line and an "act_type" line with a value; a cite outside the closed list fails.
       Lines inside code fences are not read, the two types are not judged, and no rules file is read again: the
       baseline entry's lines decide. Each failure is a `close: question:` line.
+      The refusal for a cite the baseline entry holds with the reason it was not read gives that reason.
 Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
 sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
 what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
@@ -2079,7 +2080,11 @@ def question_problems(o: Order, seal: dict, entry: dict) -> list:
     """X8: the question files (question_items) of an order whose first seal entry holds premise (an order sealed
     before this check is not asked for anything; a reseal does not change that), judged from the baseline entry
     `entry` alone: the cites are read with its rule-files and compared with the lines it holds, and no rules file
-    is read again. Lines are read outside code fences."""
+    is read again. Lines are read outside code fences. A cite the entry lists without its line is refused with the
+    reason the entry holds for it; a cite the seal did not read because the order held CITES_PER_ORDER cites (that
+    reason), or a cite the entry lacks whose place once the order text holds it (the number of cites of the entry,
+    plus the cites the entry lacks that come before it in the question files, each counted once) is CITES_PER_ORDER
+    or more, is refused with that bound, since a reseal does not read it either."""
     subject = isinstance(seal["entries"][0].get("premise"), dict)
     if not subject:
         return []
@@ -2091,6 +2096,10 @@ def question_problems(o: Order, seal: dict, entry: dict) -> list:
     files = tuple(g for g in files if isinstance(g, str))  # a field of another shape is read as empty
     by_cite = {c["cite"]: c for c in cites
                if isinstance(c, dict) and isinstance(c.get("cite"), str) and isinstance(c.get("line"), str)}
+    unread = {c["cite"]: c["reason"] for c in cites
+              if isinstance(c, dict) and isinstance(c.get("cite"), str) and not isinstance(c.get("line"), str)
+              and isinstance(c.get("reason"), str)}
+    new_slot = {}  # cites the seal lacks, each with the place it takes once the order text holds it
     rule_head, keep_head, act_head = KO_LABELS["rule_line"], KO_LABELS["keep_type"], KO_LABELS["act_type"]
     out = []
     for path in question_items(o):
@@ -2125,6 +2134,18 @@ def question_problems(o: Order, seal: dict, entry: dict) -> list:
             cited = True
             held = by_cite.get(cite)
             if held is None:
+                why = unread.get(cite)
+                slot = new_slot.setdefault(cite, len(cites) + len(new_slot)) if why is None else 0  # the place the cite takes once the order text holds it
+                if slot >= CITES_PER_ORDER or (why or "").startswith("too many citations in the order"):  # a reseal cannot help here
+                    out.append(f"close: question: {name}: {cite} was not read at the seal (a seal reads at most "
+                               f"{CITES_PER_ORDER} citations of an order); leave this cite out of the question file")
+                    continue
+                if why is not None:  # the seal lists this cite without its line, with the reason it was not read
+                    said = one_line(why)  # a seal edited by hand cannot start another line
+                    said = said.encode("utf-8", "backslashreplace").decode("utf-8")  # a seal edited by hand may hold a character the output cannot write
+                    out.append(f"close: question: {name}: {cite} was not read at the seal ({said}); "
+                               f"fix that cause and reseal, or leave this cite out of the question file")
+                    continue
                 out.append(f"close: question: {name}: {cite} was not read at the seal; cite it in the order and reseal")
                 continue
             if not shown_by_cite.get(cite):
@@ -2132,8 +2153,9 @@ def question_problems(o: Order, seal: dict, entry: dict) -> list:
                 continue
             for shown in shown_by_cite[cite]:
                 if shown.strip() != held["line"].strip():
+                    note = " (the text shown holds a byte order mark, the line read at the seal does not)" if chr(0xFEFF) in shown and chr(0xFEFF) not in held["line"] else ""
                     out.append(f"close: question: {name}: the text shown for {cite} is not the whole line read at "
-                               f"the seal")
+                               f"the seal{note}")
                     break
         if cited:
             if not keep_lines or not act_lines:

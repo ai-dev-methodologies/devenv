@@ -722,6 +722,12 @@ USER_RULE_PATHS = re.compile(r"~/\.claude/(?:rules/[A-Za-z0-9_.-]+\.md|CLAUDE\.m
 # characters after its first (a longer run is not read as one); raise it when a real path is longer.
 RULE_CITE = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.~/-][\w./-]{0,400}\.md):([1-9][0-9]{0,5})"
                        r"(?![0-9A-Za-z_:])")
+# The reasons read_cite gives for a path that resolves outside its layer, each with the way to have the line read.
+CITE_LEAVES_REPOSITORY = ("the path leaves the repository because the file or a folder above it links to a place "
+                          "outside it, so keep the file and its folders as plain ones inside the repository")
+CITE_LEAVES_CLAUDE = ("the path leaves ~/.claude because the file or a folder above it links to a place outside that "
+                      "folder, so keep the file and its folders as plain ones inside it, "
+                      "or cite the file it links to by its path in the repository when that is a rules file there")
 
 
 def rule_file(text: str, extra=()) -> bool:
@@ -765,13 +771,15 @@ def read_cite(top, home, cite) -> tuple:
     under the repository `top`, a "user" path under `home` (a path that resolves outside the repository, or outside
     ~/.claude, is not read); an "outside" path is never read, nor a file over CITE_FILE_BYTES. The line is the file
     split at line feeds (a carriage return at its end dropped), with the spaces around it dropped; a line that still
-    holds a character of LINE_BREAK_CHARS is not read."""
+    holds a character of LINE_BREAK_CHARS is not read. A byte order mark at the start of the file is not part of its
+    first line: only the first one is dropped (a second one, or one in the middle of a line, stays in it). The reason
+    for a path that leaves its layer says how a linked rules file gets read."""
     if cite.get("kind") == "rule":
         target, root = Path(top) / cite["path"], Path(top)
-        leaves = "the path leaves the repository"
+        leaves = CITE_LEAVES_REPOSITORY
     elif cite.get("kind") == "user":
         target, root = Path(home) / cite["path"][2:], Path(home) / ".claude"
-        leaves = "the path leaves ~/.claude"
+        leaves = CITE_LEAVES_CLAUDE
     else:
         return None, "the path is outside the closed list"
     try:
@@ -783,7 +791,7 @@ def read_cite(top, home, cite) -> tuple:
             return None, "the file is missing"
         if target.stat().st_size > CITE_FILE_BYTES:
             return None, f"the file is larger than {CITE_FILE_BYTES} bytes"
-        text = devenv_state().regular_bytes(target).decode("utf-8")
+        text = devenv_state().regular_bytes(target).decode("utf-8-sig")
     except (OSError, RuntimeError, ValueError):  # a folder, a link loop, a read or decode failure
         return None, "the file cannot be read"
     lines = text.split("\n")
