@@ -5,20 +5,31 @@ end sorted into one closed outcome and recorded in a hash-chained ledger.
 Supported on POSIX only (macOS and Linux): the reviewer runs in a process group of its own and the group is ended
 with os.killpg; Windows is not supported.
 
+  cross_verify_run.py start --area DIR --name STEM
+    Writes the run-start line of the ledger DIR/STEM-xv-ledger.jsonl once (the default settings and the version of
+    the tool); a second start writes nothing.
+  cross_verify_run.py open --area DIR --name STEM --stage K --work-folder PATH --file NAME=SOURCE [--file ...]
+    Writes the stage-open line of stage K (the work folder, every file with its source and sha256, and their list
+    hash). An unfinished attempt of the stage whose runner died is closed first by an abandoned line, its process
+    group ended when its leader started with the attempt; a stage that already has ended attempts gets a resume line
+    first, so its retries count again. The work folder is not made here: call makes it from the sources.
   cross_verify_run.py call --area DIR --name STEM --stage K --model M --effort E
-    Reads the ledger DIR/STEM-xv-ledger.jsonl (its run-start line and the last stage-open line of stage K), runs the
-    outside reviewer read only with a fixed argument list, keeps its JSON events (stdout) and its stderr in two files
-    of DIR, ends its whole process group at the deadline, and sorts the end of the attempt into an outcome and a
-    reason word from the measured channels only: the exit code, the last top-level event, the text of the top-level
-    `error` and `turn.failed` events, the stderr lines and the answer file. The body of an item is never searched.
-    A transient end, and an unknown end after one quota check, are called again by the script itself after its
-    wait, within the retries of the stage; a wait that would pass the run time limit is handed to the next call.
-    stdout: exactly one result line
+    Reads the ledger (its run-start line and the last stage-open line of stage K), runs the outside reviewer read
+    only with a fixed argument list, keeps its JSON events (stdout) and its stderr in two files of DIR, ends its whole
+    process group at the deadline, and sorts the end of the attempt into an outcome and a reason word from the
+    measured channels only: the exit code, the last top-level event, the text of the top-level `error` and
+    `turn.failed` events, the stderr lines and the answer file. The body of an item is never searched. The answer
+    of a clean turn passes three checks (not empty, the shape of its stage, its context) before it counts as
+    completed, and only then is it written to the output file of the stage. A transient end, an answer that fails a
+    check, and an unknown end after one quota check are called again by the script itself after its wait, within the
+    retries of the stage; a wait that would pass the run time limit is handed to the next call.
+    stdout: exactly one result line (start and open print it too)
       outcome=<outcome> reason=<word> stage=<k|none> attempt=<a<n>|none> exit=<code|deadline|cutoff|signal-NAME|none>
       next=<call|none>
     stderr: notice lines, `notice: <text>`; the ledger's notice line holds the same text.
-Exit: 0 the end is written in the ledger · 2 usage, or no ledger to write to · 3 the ledger could not be read or
-written. No skill calls this script yet.
+Exit: 0 the end is written in the ledger · 2 usage, a refusal that writes nothing, or no ledger to write to · 3 the
+ledger could not be read or written. The skill /devenv:cross-verify runs start once for a stem, open once for a stage
+in each of its runs, and call.
 """
 from __future__ import annotations
 
@@ -60,7 +71,7 @@ OUTCOMES = ("completed", "transient", "quota", "user-action", "engine-unknown", 
 REASONS = (
     "ok", "network", "workdir-missing", "exhausted", "unauthorized", "model-unsupported", "cli-missing",
     "no-run-start", "no-stage-open", "usage", "attempts-cap", "source-changed", "empty-answer", "no-end-line",
-    "exit-nonzero", "deadline", "unrecognized", "same-fingerprint", "retries-exhausted", "attempt-unfinished",
+    "bad-shape", "wrong-context", "exit-nonzero", "deadline", "unrecognized", "same-fingerprint", "retries-exhausted", "attempt-unfinished",
     "workdir-mismatch", "runner-error", "interrupted", "ledger-write",
 )
 QUOTA_REASONS = ("ok", "exhausted", "cli-missing", "error-response", "no-response", "parse", "shape", "runner")
@@ -80,12 +91,11 @@ INSTRUCTION_BASE = (
     "you read. Read nothing outside your working folder and write no file: your last message is the whole text of "
     "your output file."
 )
-END_MARK = re.compile(r"^end S[0-9]+ a[0-9]+$")
-# Unmeasured conservative value. Only a background command running up to 25 minutes and an accepted 50 minute limit
-# argument were observed in one session (main's observation). The lifetime measurement (X20) is taken separately by
-# main with a 110 minute probe; when its value comes, a later unit raises this constant. Set low, hand-offs only
-# become more frequent; the outcome is never wrong.
-CALL_LIFETIME_SECONDS = 2700
+END_MARK = re.compile(r"^end S([0-9]+) a([0-9]+)$")
+# A background command was measured to run 6,600 s (main's probe). The longest call is three attempts of 30 minutes,
+# three kill graces of 10 s and the waits of 60 s and 300 s, 5,790 s; this value adds a margin of 300 s. Set low,
+# hand-offs only become more frequent; the outcome is never wrong.
+CALL_LIFETIME_SECONDS = 6090
 KILL_GRACE_SECONDS = 10
 LOCK_WAIT_SECONDS = 10  # how long ledger_append retries a held lock before LedgerError
 EMPTY_GROUP_WAIT_SECONDS = 2
@@ -101,8 +111,7 @@ REFUSED_RE = re.compile(r"^Reconnecting\.\.\. [0-9]+/5 \(stream disconnected bef
 NETWORK_WAIT = "waiting for network"
 WORKDIR_MISSING = "Error: No such file or directory (os error 2)"
 HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-COUNTED = ("transient", "engine-unknown")
-INPUT_REASONS = ("no-end-line",)
+COUNTED = ("transient", "engine-unknown", "content-problem")
 WHOLE_KEYS = ("xv_transient_retries", CAP_KEY)
 ZERO = "0" * 64
 TAIL_LINES = 20
@@ -209,6 +218,141 @@ def ledger_read(area, stem):
     return records
 
 
+# --- the answer check -----------------------------------------------------------------------------------
+# The stage table of the answer check: the first lines, the second line, the item lines that line counts, and the
+# limits of the body (the lines above the end line). <id> is [HML][0-9]+.
+SHAPES = {
+    1: (("pass", "needs changes"), re.compile(r"H ([0-9]+) · M ([0-9]+) · L ([0-9]+)"), 60, 6000),
+    2: (("reply 1",), re.compile(r"agree ([0-9]+) · disagree ([0-9]+) · conditional ([0-9]+)"), 60, 6000),
+    3: (("agreed", "open"), re.compile(r"agreed ([0-9]+) · open ([0-9]+)"), 100, 10000),
+    5: (("confirmed", "objections"), re.compile(r"confirmed ([0-9]+) · objections ([0-9]+)"), 60, 6000),
+    6: (("confirmed", "objections"), re.compile(r"confirmed ([0-9]+) · objections ([0-9]+)"), 60, 6000),
+}
+FINDING_RE = re.compile(r"^([HML][0-9]+) · ")
+REPLY_RE = re.compile(r"^claude#([HML][0-9]+) · (agree|disagree|conditional) · ")
+AGREED_ITEM_RE = re.compile(r"^A[0-9]+ · ")
+OPEN_ITEM_RE = re.compile(r"^O[0-9]+ · ")
+ITEM_RE = re.compile(r"^([AO][0-9]+) · ")
+CONFIRMED_RE = re.compile(r"^[AO][0-9]+ · confirmed · ")
+OBJECTION_RE = re.compile(r"^[AO][0-9]+ · objection · ")
+ANSWERED_ITEM_RE = re.compile(r"^([AO][0-9]+) · (confirmed|objection) · ")
+DROPPED_OBJECTION_RE = re.compile(r"^dropped [a-z]+#[HML][0-9]+ · objection · ")
+DROPPED_ENTRY_RE = re.compile(r"^- ([a-z]+#[HML][0-9]+) · ")
+# The files of the work folder that the context column reads (<stem>-xv-<part>.md), and the stage output files.
+CONTEXT_PARTS = {1: (), 2: ("claude-1",), 3: ("claude-1", TOOL + "-1"), 5: ("agreed",), 6: ("agreed.r2",)}
+OUTPUT_PARTS = {1: TOOL + "-1", 2: TOOL + "-2", 3: "draft", 5: "confirm-1", 6: "confirm-2"}
+
+
+def context_names(stem, k):
+    return [f"{stem}-xv-{part}.md" for part in CONTEXT_PARTS[k]]
+
+
+def context_text(work, name):
+    """A context file of the work folder as UTF-8 text; OSError or ValueError when it is not a regular file or cannot
+    be read."""
+    path = Path(work) / name
+    if path.is_symlink() or not path.is_file():
+        raise OSError(f"{name} is not a regular file of the work folder")
+    return path.read_bytes().decode("utf-8")
+
+
+def context_missing(stem, k, work):
+    """True when a context file of stage k is missing from the work folder or cannot be read."""
+    try:
+        for name in context_names(stem, k):
+            context_text(work, name)
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def count(pattern, lines):
+    return sum(1 for text in lines if pattern.match(text))
+
+
+def shape_holds(k, body):
+    """The shape column of the stage table: the first line, the second line, the item lines it counts, the limits."""
+    first_lines, second_re, max_lines, max_chars = SHAPES[k]
+    if len(body) < 2 or body[0] not in first_lines or len(body) > max_lines or len("\n".join(body)) > max_chars:
+        return False
+    second = second_re.fullmatch(body[1])
+    if second is None:
+        return False
+    numbers = [int(value) for value in second.groups()]
+    if k == 1:
+        return count(FINDING_RE, body) == sum(numbers)
+    if k == 2:
+        return count(REPLY_RE, body) == sum(numbers)
+    if k == 3:
+        agreed, still_open = numbers
+        if body[0] == "agreed" and still_open:
+            return False
+        return count(AGREED_ITEM_RE, body) == agreed and count(OPEN_ITEM_RE, body) == still_open
+    confirmed, objections = numbers
+    if body[0] == "confirmed" and objections:
+        return False
+    if body[0] == "confirmed" and any(DROPPED_OBJECTION_RE.match(text) for text in body):
+        return False
+    return count(CONFIRMED_RE, body) == confirmed and count(OBJECTION_RE, body) == objections
+
+
+def finding_ids(text):
+    return [found.group(1) for found in map(FINDING_RE.match, text.split("\n")) if found]
+
+
+def context_holds(stem, k, body, work):
+    """The context column of the stage table, read from the copies in the work folder."""
+    texts = [context_text(work, name) for name in context_names(stem, k)]
+    if k == 2:
+        return [found.group(1) for found in map(REPLY_RE.match, body) if found] == finding_ids(texts[0])
+    if k == 3:
+        wanted = ["claude#" + i for i in finding_ids(texts[0])] + [TOOL + "#" + i for i in finding_ids(texts[1])]
+        closed, dropped = set(), set()
+        for text in body:
+            if text.startswith(("closes:", "- closes:")):
+                closed.update(part.strip() for part in text.split("closes:", 1)[1].split(","))
+            entry = DROPPED_ENTRY_RE.match(text)
+            if entry:
+                dropped.add(entry.group(1))
+        for name in wanted:
+            if name not in closed and name not in dropped:
+                return False
+            if name in closed and name in dropped:
+                return False
+        return True
+    if k in (5, 6):
+        agreed = texts[0].split("\n")
+        if [found.group(1) for found in map(ANSWERED_ITEM_RE.match, body) if found] != [
+                found.group(1) for found in map(ITEM_RE.match, agreed) if found]:
+            return False
+        for entry in filter(None, map(DROPPED_ENTRY_RE.match, agreed)):
+            line = re.compile("^dropped " + re.escape(entry.group(1)) + " · (confirmed|objection) · ")
+            if count(line, body) != 1:
+                return False
+    return True
+
+
+def check_answer(stem, k, n, text, work):
+    """None when the answer of stage k, attempt n passes its three checks, else the first reason word in the order
+    empty-answer, no-end-line, bad-shape, wrong-context. text is the answer file read as UTF-8 (None when it is
+    missing or cannot be read) and work the work folder whose copies the context column reads. The meaning of an
+    answer of the right shape and numbers is not checked here: that is the confirmation stages' part."""
+    if not text:
+        return "empty-answer"
+    lines = text.rstrip().split("\n")
+    end = END_MARK.match(lines[-1].rstrip())
+    if end is None:
+        return "no-end-line"
+    body = lines[:-1]
+    if not shape_holds(k, body):
+        return "bad-shape"
+    if (int(end.group(1)), int(end.group(2))) != (k, n):
+        return "wrong-context"
+    if not context_holds(stem, k, body, work):
+        return "wrong-context"
+    return None
+
+
 # --- sorting an attempt ---------------------------------------------------------------------------------
 def answer_state(size, last_line):
     if not size: return "empty"
@@ -216,8 +360,15 @@ def answer_state(size, last_line):
     return "end-mark"
 
 
+# Facts built by hand without the answer check (the priority table of the tests) read the end line only; the facts
+# of a real attempt always carry the check (observe).
+END_ONLY = {"empty": "empty-answer", "no-end-line": "no-end-line", "end-mark": None}
+
+
 def classify_attempt(facts):
-    """(outcome, reason) of one attempt from its facts only; the order is R10, R11, R12, then unknown."""
+    """(outcome, reason) of one attempt from its facts only; the order is R10, R11, R12, then unknown. A clean turn is
+    completed only when its answer passes the check of its stage (facts["answer_check"]); otherwise it is a content
+    problem named by the check."""
     exit_code, ended_by = facts.get("exit"), facts.get("ended_by")
     errors = list(facts.get("error_messages") or [])
     failed_texts = list(facts.get("failed_messages") or [])
@@ -229,9 +380,9 @@ def classify_attempt(facts):
         and facts.get("last_type") == "turn.completed"
         and not turn_failed
     )
-    if clean_turn and answer == "end-mark": return "completed", "ok"
-    if clean_turn and answer == "empty": return "engine-unknown", "empty-answer"
-    if clean_turn and answer == "no-end-line": return "engine-unknown", "no-end-line"
+    if clean_turn:
+        found = facts["answer_check"]() if "answer_check" in facts else END_ONLY[answer]
+        return ("completed", "ok") if found is None else ("content-problem", found)
     failed_exit = exit_code is not None and exit_code != 0
     if failed_exit and turn_failed and any(UNAUTHORIZED_RE.match(t) for t in errors): return "user-action", "unauthorized"
     if failed_exit and turn_failed and any(MODEL_REFUSED_RE.match(t) for t in errors + failed_texts): return "user-action", "model-unsupported"
@@ -308,6 +459,24 @@ def read_answer(path):
     return len(data), last, hashlib.sha256(data).hexdigest()
 
 
+def answer_text(path):
+    """The answer file as UTF-8 text for the answer check; None when it is missing, not a regular file, or cannot be
+    read or decoded."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def remove_quietly(path):
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
 def exit_and_signal(returncode):
     """(exit code or None, signal name or None) of a collected return code."""
     if returncode is None or returncode >= 0:
@@ -361,9 +530,35 @@ def write_tail(path, stderr_lines, event_lines):
 
 
 # --- quota check -----------------------------------------------------------------------------------------
+# The quota script prints a table (bucket, window, usedPercent, windowMins, resetsAt) and the line below when no
+# call is possible; a resetsAt cell is the epoch value and the local time in parentheses.
+NO_QUOTA_LINE = "exit=2 (no quota left)"
+QUOTA_ROW_RE = re.compile(r"^\S+\s+\S+\s+([0-9.]+)\s+\S+\s+([0-9]+) \(")
+
+
+def earliest_reset(text):
+    """The earliest resetsAt, in seconds, of the table rows whose usedPercent is 100 or more (a value over 1e12 is in
+    milliseconds); None when there is no such row."""
+    found = []
+    for line in text.splitlines():
+        row = QUOTA_ROW_RE.match(line)
+        if row is None:
+            continue
+        try:
+            used = float(row.group(1))
+        except ValueError:
+            continue
+        if used >= 100:
+            value = int(row.group(2))
+            found.append(value // 1000 if value > 1e12 else value)
+    return min(found) if found else None
+
+
 def check_quota(script=None, timeout=60):
-    """(reason, resets_at) from the quota script: ("ok", None) on exit 0, else the first reason line of its stdout,
-    then its stderr; ("runner", None) when there is none, the word is unknown or the script does not end in time."""
+    """(reason, resets_at) from the quota script: ("ok", None) on exit 0; ("exhausted", the earliest reset of a full
+    window or None) when its stdout has the no-quota line; else the first reason line of its stdout, then its stderr;
+    ("runner", None) when there is none (an ERROR: line included), the word is unknown or the script does not end in
+    time."""
     script = QUOTA_SCRIPT if script is None else script
     try:
         proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, encoding="utf-8",
@@ -372,6 +567,8 @@ def check_quota(script=None, timeout=60):
         return "runner", None
     if proc.returncode == 0:
         return "ok", None
+    if NO_QUOTA_LINE in [line.strip() for line in proc.stdout.splitlines()]:
+        return "exhausted", earliest_reset(proc.stdout)
     for line in proc.stdout.splitlines() + proc.stderr.splitlines():
         found = QUOTA_LINE_RE.match(line.strip())
         if found:
@@ -437,7 +634,9 @@ def send_signal(pid, sig):
 
 
 def group_alive(proc, pgid):
-    proc.poll()
+    """True while the group pgid has a member; proc, when given, is collected first so it does not count as one."""
+    if proc is not None:
+        proc.poll()
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -491,6 +690,29 @@ def living(found):
     """The pids of found that still run with the same start time (a reused pid is not ours)."""
     table = process_table()
     return [pid for pid, started in found.items() if table.get(pid, (None, None))[1] == started]
+
+
+def runner_alive(pid):
+    """Whether the runner pid of an attempt-start line may still run: False only for a positive whole number that no
+    process has (a malformed pid, and a pid this user may not signal, count as alive)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def leader_start(pgid):
+    """The start time, in whole seconds from ps, of the process pgid (the leader of its group); None when no process
+    has that number. A ps that cannot run raises."""
+    out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pgid)], capture_output=True, text=True, encoding="utf-8",
+                         errors="replace", timeout=10, env=dict(os.environ, LC_ALL="C")).stdout
+    text = " ".join(out.split())
+    return time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y")) if text else None
 
 
 def count_group(pgid, proc):
@@ -721,6 +943,15 @@ def build_parser():
     call.add_argument("--effort", required=True)
     call.add_argument("--deadline-seconds", type=positive_seconds, help=argparse.SUPPRESS)
     call.add_argument("--retry-delays", type=delay_list, help=argparse.SUPPRESS)
+    start = commands.add_parser("start", add_help=False, allow_abbrev=False)
+    start.add_argument("--area", required=True)
+    start.add_argument("--name", required=True)
+    opened = commands.add_parser("open", add_help=False, allow_abbrev=False)
+    opened.add_argument("--area", required=True)
+    opened.add_argument("--name", required=True)
+    opened.add_argument("--stage", required=True, type=int, choices=STAGES)
+    opened.add_argument("--work-folder", required=True)
+    opened.add_argument("--file", required=True, action="append")
     return parser
 
 
@@ -755,8 +986,8 @@ class Call:
         raise End(outcome, reason)
 
     def refuse(self, outcome, reason, kept=None):
-        self.end(outcome, reason, f"{self.stage} {TOOL} {outcome} ({reason}); kept: {kept or 'none'}; call the skill "
-                 "again with the same name", kept)
+        self.end(outcome, reason, f"{self.stage or 'start'} {TOOL} {outcome} ({reason}); kept: {kept or 'none'}; call "
+                 "the skill again with the same name", kept)
 
     def refuse_before(self, outcome, reason):
         """A refusal before an attempt (R15, R16, R17, R18): its result line names no attempt even after one ran."""
@@ -793,13 +1024,18 @@ class Call:
             args = build_parser().parse_args(argv)
         except (UsageError, ValueError):
             raise End("user-action", "usage", code=2) from None
-        if args.command != "call" or not NAME_RE.fullmatch(args.name) or not MODEL_RE.fullmatch(args.model) or not TOOL_EFFORT_RE.fullmatch(args.effort):
+        if args.command not in ("call", "start", "open") or not NAME_RE.fullmatch(args.name):
+            raise End("user-action", "usage", code=2)
+        if args.command == "call" and (not MODEL_RE.fullmatch(args.model) or not TOOL_EFFORT_RE.fullmatch(args.effort)):
             raise End("user-action", "usage", code=2)
         area = Path(args.area)
         if not area.is_absolute() or not area.is_dir():
             raise End("user-action", "usage", code=2)
-        self.area, self.stem, self.k, self.stage = area, args.name, args.stage, f"S{args.stage}"
-        self.model, self.effort = args.model, args.effort
+        self.area, self.stem = area, args.name
+        if args.command != "start":
+            self.k, self.stage = args.stage, f"S{args.stage}"
+        if args.command == "call":
+            self.model, self.effort = args.model, args.effort
         return args
 
     def settle(self, args, raw):
@@ -816,7 +1052,7 @@ class Call:
         self.cutoff = settings["xv_network_wait_cutoff_minutes"] * 60
         self.ignore_user_config = settings["xv_ignore_user_config"]
         self.cap = settings[CAP_KEY]
-        if self.deadline + max(self.delays) >= CALL_LIFETIME_SECONDS: raise End("user-action", "usage", code=2)
+        if self.deadline + max(self.delays) + 1 >= CALL_LIFETIME_SECONDS: raise End("user-action", "usage", code=2)
 
     def stage_open(self, lines):
         found = [r for r in lines if self.mine(r, "stage-open")]
@@ -826,23 +1062,32 @@ class Call:
         start = max((i + 1 for i, r in enumerate(lines) if r.get("kind") == "resume" and r.get("stage") == self.stage), default=0)
         return sum(1 for r in lines[start:] if self.mine(r, "attempt-end") and r.get("outcome") in COUNTED)
 
-    def open_starts(self, lines):
+    def unfinished(self, lines):
         """The attempt-start lines of this stage and lane left open, paired by ledger line: each attempt-end or
-        abandoned line closes one earlier start of its label, so two starts of one label and one end leave one open."""
-        count = {}
+        abandoned line closes one earlier start of its label (the latest), so two starts of one label and one end
+        leave one open."""
+        starts = {}
         for r in lines:
             label = r.get("attempt")
             if self.mine(r, "attempt-start"):
-                count[label] = count.get(label, 0) + 1
-            elif (self.mine(r, "attempt-end") or self.mine(r, "abandoned")) and count.get(label, 0) > 0:
-                count[label] -= 1
-        return sum(count.values())
+                starts.setdefault(label, []).append(r)
+            elif (self.mine(r, "attempt-end") or self.mine(r, "abandoned")) and starts.get(label):
+                starts[label].pop()
+        return [r for group in starts.values() for r in group]
+
+    def open_starts(self, lines):
+        return len(self.unfinished(lines))
 
     def refuse_unfinished(self, lines):
         if self.open_starts(lines): self.refuse_before("engine-unknown", "attempt-unfinished")
 
     def cap_check(self, lines):
-        if sum(1 for r in lines if r.get("kind") == "attempt-start" and r.get("lane") == TOOL) >= self.cap: self.refuse_before("user-action", "attempts-cap")
+        """B5: the name has used all its calls. Calling again with the same name is always refused, so the notice
+        asks for a new name."""
+        if sum(1 for r in lines if r.get("kind") == "attempt-start" and r.get("lane") == TOOL) >= self.cap:
+            self.label, self.exit = None, "none"
+            self.end("user-action", "attempts-cap", f"{self.stage} {TOOL} user-action (attempts-cap); kept: none; the "
+                     "name has used all its calls; start again under a new name")
 
     def refusals(self, lines):
         """The refusals checked right before every attempt: an unfinished attempt (R17), B1 spent (R15), B5 (R16)."""
@@ -868,6 +1113,10 @@ class Call:
 
     def start(self, argv):
         args = self.read_command_line(argv)
+        if args.command == "start":
+            self.begin_run()
+        if args.command == "open":
+            self.open_stage(args)
         if not ledger_file(self.area, self.stem).is_file():
             raise End("user-action", "no-run-start", code=2)
         lines = self.records()
@@ -888,6 +1137,78 @@ class Call:
         if handoff_wait: self.pause(left)
         self.loop()
 
+    # --- start and open ---------------------------------------------------------------------------------
+    def begin_run(self):
+        """`start`: the run-start line of the stem, once; when one is there nothing is written."""
+        if any(r.get("kind") == "run-start" for r in self.records()):
+            raise End("completed", "ok")
+        exe = shutil.which(TOOL)
+        if exe is None:
+            self.missing_cli()
+        ledger_append(self.area, self.stem, {"kind": "run-start", "ledger_version": 1,
+                                             "settings": dict(SETTINGS_DEFAULTS), "cli_version": cli_version(exe)})
+        raise End("completed", "ok")
+
+    def open_sources(self, args):
+        """[{name, source, sha256}] of the --file values. Usage for a bad name or work folder, a name given twice or no
+        brief; source-changed for a source that is not a regular file at an absolute path. A refusal writes nothing."""
+        entries = []
+        for value in args.file:
+            name, sep, source = value.partition("=")
+            if not sep or not valid_name(name):
+                raise End("user-action", "usage", code=2)
+            entries.append((name, Path(source)))
+        names = [name for name, _ in entries]
+        if len(set(names)) != len(names) or f"{self.stem}-xv-brief.md" not in names or safe_work_folder(args.work_folder) is None:
+            raise End("user-action", "usage", code=2)
+        files = []
+        for name, path in entries:
+            if not path.is_absolute() or path.is_symlink() or not path.is_file():
+                raise End("user-action", "source-changed", code=2)
+            try:
+                digest = file_sha256(path)
+            except OSError:
+                raise End("user-action", "source-changed", code=2) from None
+            files.append({"name": name, "source": str(path), "sha256": digest})
+        return files
+
+    def open_stage(self, args):
+        """`open`, in this order: (1) the run-start line and the sources; (2) an unfinished attempt of this stage and
+        lane: refused while its runner lives, otherwise its group is ended (when the leader started with the attempt)
+        and an abandoned line written; (3) a resume line when the stage has ended attempts; (4) the stage-open line."""
+        if not ledger_file(self.area, self.stem).is_file():
+            raise End("user-action", "no-run-start", code=2)
+        lines = self.records()
+        if not any(r.get("kind") == "run-start" for r in lines):
+            self.refuse("user-action", "no-run-start")
+        files = self.open_sources(args)
+        left_open = self.unfinished(lines)
+        if any(runner_alive(r.get("pid")) for r in left_open):
+            raise End("engine-unknown", "attempt-unfinished", code=2)
+        for record in left_open:
+            self.end_left_group(record)
+            self.append({"kind": "abandoned", "attempt": record.get("attempt")})
+        if any(self.mine(r, "attempt-end") for r in lines):
+            self.append({"kind": "resume"})
+        self.append({"kind": "stage-open", "work_folder": args.work_folder, "work_files": files,
+                     "input_sha256": {"worklist": worklist_hash([(f["name"], f["sha256"]) for f in files])}})
+        raise End("completed", "ok")
+
+    def end_left_group(self, record):
+        """End the process group of an attempt whose runner died (TERM, then KILL after the grace), unless its leader
+        is gone or started more than 2 s before or 30 s after the attempt's proc_start: then the number belongs to
+        another process. Never this process's own group."""
+        pgid, started = record.get("pgid"), record.get("proc_start")
+        if not isinstance(pgid, int) or isinstance(pgid, bool) or pgid <= 1 or pgid == os.getpgrp() or not is_number(started):
+            return
+        leader = leader_start(pgid)
+        if leader is None or leader < started - 2 or leader > started + 30:
+            return
+        signal_group(pgid, signal.SIGTERM)
+        wait_group(None, pgid, KILL_GRACE_SECONDS)
+        if group_alive(None, pgid): signal_group(pgid, signal.SIGKILL)
+        wait_group(None, pgid, EMPTY_GROUP_WAIT_SECONDS)
+
     # --- the attempts -----------------------------------------------------------------------------------
     def loop(self):
         while True:
@@ -898,6 +1219,8 @@ class Call:
             found = before_attempt(stage_open)
             if found:
                 self.refuse_before(*found)
+            if context_missing(self.stem, self.k, Path(stage_open["work_folder"])):
+                self.refuse_before("engine-unknown", "workdir-mismatch")
             n = 1 + sum(1 for r in self.records() if self.mine(r, "attempt-start"))
             outcome, reason, record = self.attempt(n, stage_open)
             self.after(outcome, reason, record)
@@ -909,7 +1232,6 @@ class Call:
             raise End(outcome, reason)
         if outcome == "user-action":
             self.user_action(reason)
-        if outcome == "engine-unknown" and reason in INPUT_REASONS: self.no_end_line(record)
         if outcome == "engine-unknown":
             self.unknown_checks(outcome, reason, record)
         self.retry_or_end(outcome, reason, record)
@@ -922,11 +1244,6 @@ class Call:
             self.end("user-action", reason, "action needed: the model name was not accepted; fix the model name in "
                      "the candidate list, then call the skill again with the same name")
         self.refuse("user-action", reason)
-
-    def no_end_line(self, record):
-        answer = record["files"]["answer"]
-        self.end("engine-unknown", "no-end-line", f"{self.stage} {TOOL} attempt {self.label} ended without the end "
-                 f"line; kept: {answer}; check the last-line instruction of the stage and call again", answer)
 
     def unknown_checks(self, outcome, reason, record):
         quota_reason, resets_at = "ok", None
@@ -951,7 +1268,12 @@ class Call:
 
     def retry_or_end(self, outcome, reason, record):
         spent = self.b1_spent(self.records())
-        if spent >= self.retries + 1: self.end(outcome, reason, f"{self.stage} {TOOL} attempt {self.label} {outcome} ({reason}); retries {spent - 1} of {self.retries} used; resume with the same name", record["kept"])
+        if spent >= self.retries + 1:
+            kept, text = record["kept"], f"{self.stage} {TOOL} attempt {self.label} {outcome} ({reason}); retries {spent - 1} of {self.retries} used; "
+            if outcome == "content-problem":
+                kept = record["files"]["answer"] if (self.area / record["files"]["answer"]).is_file() else None
+                text += f"kept: {kept or 'none'}; "
+            self.end(outcome, reason, text + "resume with the same name", kept)
         delay = delay_at(self.delays, spent - 1)
         if time.monotonic() - self.started + delay + self.deadline > CALL_LIFETIME_SECONDS: self.hand_off(outcome, reason, delay)
         until = math.ceil(time.time() + delay)
@@ -1015,7 +1337,7 @@ class Call:
         finally:
             err.close()
         self.label = label
-        state = {"label": label, "base": base, "files": files, "paths": paths, "spawned": time.monotonic(),
+        state = {"label": label, "n": n, "base": base, "files": files, "paths": paths, "spawned": time.monotonic(),
                  "started": False, "ended": None}
         try:
             return self.observe(proc, state, stage_open, instruction, brief, proc_start)
@@ -1063,6 +1385,8 @@ class Call:
                 except OSError:
                     pass
         facts, events, answer_digest = gather_facts(proc.returncode, how, paths)
+        work = Path(stage_open["work_folder"])
+        facts["answer_check"] = lambda: check_answer(self.stem, self.k, state["n"], answer_text(paths["answer"]), work)
         try:
             outcome, reason = classify_attempt(facts)
         except Exception:
@@ -1078,11 +1402,40 @@ class Call:
         gathered = gather_facts(proc.returncode, None, state["paths"])
         return self.record_end(proc, state, "engine-unknown", "attempt-unfinished", gathered)
 
+    def write_output(self, answer, digest):
+        """Copy the answer file byte for byte to the output file of the stage, through a temporary name in the output
+        folder and os.replace. The path written, or None (no file left behind) when it cannot be written or its bytes
+        are not the ones hashed for the attempt-end line."""
+        target = self.area / f"{self.stem}-xv-{OUTPUT_PARTS[self.k]}.md"
+        temp = None
+        try:
+            data = answer.read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                return None
+            handle, temp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(self.area))
+            with os.fdopen(handle, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp, target)
+            return target
+        except OSError:
+            if temp is not None:
+                remove_quietly(Path(temp))
+            return None
+
     def record_end(self, proc, state, outcome, reason, gathered):
-        """Write the attempt-end line (empty facts when they could not be gathered) and its notices."""
+        """Write the attempt-end line (empty facts when they could not be gathered) and its notices. A completed
+        attempt first writes the output file of its stage (runner-error when it cannot), so a completed line means
+        the file is there; when the attempt-end line cannot be written that file is removed again."""
         if gathered is None:
             gathered = (empty_facts(proc.returncode), {"counts": {}, "item_errors": 0, "non_json": 0, "lines": []}, "none")
         facts, events, answer_digest = gathered
+        output = None
+        if outcome == "completed":
+            output = self.write_output(state["paths"]["answer"], answer_digest)
+            if output is None:
+                outcome, reason = "engine-unknown", "runner-error"
         leftover_procs, leftover_descendants = state["ended"] or (0, 0)
         label, files = state["label"], state["files"]
         self.exit = exit_word(facts)
@@ -1102,14 +1455,19 @@ class Call:
             "kept": None,
         }
         if outcome == "engine-unknown": record["kept"] = write_tail(self.area / (state["base"] + "-tail.txt"), facts["stderr_lines"], events["lines"])
-        self.append(record)
-        record["files"] = files
-        if leftover_procs:
-            self.notice(outcome, reason, f"{self.stage} {TOOL} attempt {label} left {leftover_procs} processes in "
-                        "its process group after it was ended", record["kept"])
-        if leftover_descendants:
-            self.notice(outcome, reason, f"{self.stage} {TOOL} attempt {label} left {leftover_descendants} "
-                        "descendant processes outside its group after it was ended", record["kept"])
+        try:
+            self.append(record)
+            record["files"] = files
+            if leftover_procs:
+                self.notice(outcome, reason, f"{self.stage} {TOOL} attempt {label} left {leftover_procs} processes "
+                            "in its process group after it was ended", record["kept"])
+            if leftover_descendants:
+                self.notice(outcome, reason, f"{self.stage} {TOOL} attempt {label} left {leftover_descendants} "
+                            "descendant processes outside its group after it was ended", record["kept"])
+        except LedgerError:
+            if output is not None:
+                remove_quietly(output)
+            raise
         return outcome, reason, record
 
     def wait_for(self, proc, watch, spawned):

@@ -45,12 +45,39 @@ NET_WAIT = "Reconnecting... waiting for network (Connection failed: error sendin
 UNAUTH = "Reconnecting... {n}/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header)"
 MODEL_TEXT = "The 'no-such-model-xyz' model is not supported when using " + TITLE + " with a ChatGPT account."
 WORKDIR_TEXT = "Error: No such file or directory (os error 2)"
-ANSWER = "The answer body.\nend S3 a1\n"
+# The first verdicts of both lanes that a stage 3 answer must close (the context files of the work folder).
+VERDICT = "needs changes\nH 1 · M 1 · L 0\nH1 · runner · a defect (read)\nM1 · tests · a gap (read)\n"
+# A stage 3 answer of the right shape that closes every finding of VERDICT; the fake tool puts the end line the
+# instruction asks for in place of {END}, so the answer fits every attempt.
+ANSWER = ("agreed\nagreed 1 · open 0\n## Agreed items\nA1 · runner · H · the check is missing; add it (read)\n"
+          "closes: claude#H1, claude#M1, " + TOOL + "#H1, " + TOOL + "#M1\n{END}\n")
 NO_RETRY = {"xv_transient_retries": 0}
 
+
+def answer_for(k=3, n=1, text=ANSWER):
+    """The answer as the fake tool writes it for stage k, attempt n."""
+    return text.replace("{END}", f"end S{k} a{n}")
+
+
+def read_number(path):
+    """The number in path, or None when the file is missing, empty, half written or not a number."""
+    try:
+        return int(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 FAKE_TOOL = r'''
-import hashlib, json, os, shutil, signal, subprocess, sys, time
+import hashlib, json, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
+
+
+def read_number(path):
+    try:
+        return int(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
 
 fake = Path(os.environ["XVRUN_FAKE_DIR"])
 args = sys.argv[1:]
@@ -58,7 +85,7 @@ if args[:1] == ["--version"]:
     print(TOOL + "-cli 0.170.0")
     sys.exit(0)
 counter = fake / "count"
-n = int(counter.read_text(encoding="utf-8")) + 1 if counter.exists() else 1
+n = (read_number(counter) or 0) + 1
 with open(counter, "w", encoding="utf-8") as fh:
     fh.write(str(n))
 with open(fake / ("pid-%d" % n), "w", encoding="utf-8") as fh:
@@ -104,6 +131,9 @@ if sc.get("stderr"):
     sys.stderr.write(sc["stderr"])
     sys.stderr.flush()
 ans = sc.get("answer", "missing")
+if isinstance(ans, str) and "{END}" in ans:
+    asked = re.search(r"end S[0-9]+ a[0-9]+", args[-1])
+    ans = ans.replace("{END}", asked.group(0) if asked else "")
 if ans is None:
     answer.write_bytes(b"")
 elif ans != "missing":
@@ -123,12 +153,19 @@ from pathlib import Path
 
 fake = Path(os.environ["XVRUN_FAKE_DIR"])
 counter = fake / "quota-count"
-n = int(counter.read_text(encoding="utf-8")) + 1 if counter.exists() else 1
+try:
+    n = int(counter.read_text(encoding="utf-8")) + 1
+except (OSError, ValueError):
+    n = 1
 with open(counter, "w", encoding="utf-8") as fh:
     fh.write(str(n))
 q = {"reason": "ok", "resets_at": None}
 if (fake / "quota.json").exists():
     q = json.loads((fake / "quota.json").read_text(encoding="utf-8"))
+if "stdout" in q:  # the output of the real quota script, given as it is
+    sys.stdout.write(q["stdout"])
+    sys.stderr.write(q.get("stderr", ""))
+    sys.exit(q["exit"])
 print("reason=%s resets_at=%s" % (q["reason"], "none" if q["resets_at"] is None else q["resets_at"]))
 sys.exit(0 if q["reason"] == "ok" else 2)
 '''
@@ -286,7 +323,8 @@ class Fixture:
         self.work = self.root / "work"
         self.work.mkdir()
         self.work_files = []
-        for name, text in ((f"{STEM}-xv-brief.md", "The brief: review stage 3.\n"), ("stage-3.md", "Stage 3 text.\n")):
+        for name, text in ((f"{STEM}-xv-brief.md", "The brief: review stage 3.\n"), ("stage-3.md", "Stage 3 text.\n"),
+                           (f"{STEM}-xv-claude-1.md", VERDICT), (f"{STEM}-xv-{TOOL}-1.md", VERDICT)):
             write(self.src / name, text)
             write(self.work / name, text)
             self.work_files.append({"name": name, "source": str(self.src / name), "sha256": sha(text.encode("utf-8"))})
@@ -329,16 +367,28 @@ class Fixture:
         return [json.loads(p.read_text(encoding="utf-8")) for _, p in found]
 
     def call_count(self):
-        counter = self.fake / "count"
-        return int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+        return read_number(self.fake / "count") or 0
 
     def quota_count(self):
-        counter = self.fake / "quota-count"
-        return int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+        return read_number(self.fake / "quota-count") or 0
 
     def pid_of(self, name):
-        path = self.fake / name
-        return int(path.read_text(encoding="utf-8")) if path.exists() else None
+        return read_number(self.fake / name)
+
+    def output(self, name="draft"):
+        """The path of the stage output file <stem>-xv-<name>.md in the output folder."""
+        return self.area / f"{STEM}-xv-{name}.md"
+
+    def command(self, *argv):
+        """The argument list of the start or open command with this fixture's output folder and stem."""
+        return [argv[0], "--area", str(self.area), "--name", STEM] + list(argv[1:])
+
+    def open_args(self, work=None, files=None, stage="3"):
+        files = self.work_files if files is None else files
+        argv = self.command("open", "--stage", stage, "--work-folder", str(self.work if work is None else work))
+        for entry in files:
+            argv += ["--file", f"{entry['name']}={entry['source']}"]
+        return argv
 
     # --- running ------------------------------------------------------------------------------------------
     def args(self, extra=(), test_args=None):
@@ -391,9 +441,11 @@ class Fixture:
             mod.QUOTA_SCRIPT, mod.CALL_LIFETIME_SECONDS = saved
         return code, out.getvalue(), err.getvalue()
 
-    def main_with(self, extra=(), test_args=None, stdout=None, stderr=None, keep_stderr=True, clock=None, guard=40):
+    def main_with(self, extra=(), test_args=None, stdout=None, stderr=None, keep_stderr=True, clock=None, guard=40,
+                  argv=None):
         """main in this process with stdout or stderr replaced (None keeps a buffer; keep_stderr False sets
-        sys.stderr to None) and, when clock is given, the module's time replaced. Returns (code, captured stdout)."""
+        sys.stderr to None) and, when clock is given, the module's time replaced; argv replaces the call's command
+        line. Returns (code, captured stdout)."""
         mod = self.mod
         buffer = io.StringIO()
         saved = (mod.QUOTA_SCRIPT, sys.stdout, sys.stderr)
@@ -405,7 +457,7 @@ class Fixture:
         try:
             with mock.patch.dict(os.environ, self.env_updates()), \
                     (mock.patch.object(mod, "time", clock) if clock else contextlib.nullcontext()):
-                code = mod.main(self.args(extra, test_args))
+                code = mod.main(self.args(extra, test_args) if argv is None else argv)
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, old_alarm)
@@ -439,7 +491,8 @@ class Broken:
 class BackwardClock:
     """The module's time with a wall clock that goes back 1000 s on every call and a sleep that does not sleep in
     the runner's wait functions: it adds the request to a total (over 100 s raises RuntimeError) and moves the
-    monotonic clock on by it. Every other sleep sleeps for real."""
+    monotonic clock on by it. Inside one wait the monotonic clock moves by the requests only, so the requests of a
+    wait add up to the wait. Every other sleep sleeps for real."""
 
     WAITS = ("sleep_until", "pause")
 
@@ -447,12 +500,17 @@ class BackwardClock:
         self.calls = 0
         self.slept = 0.0
         self.requests = []
+        self.entries = {}
 
     def time(self):
         self.calls += 1
         return time.time() - 1000 * self.calls
 
     def monotonic(self):
+        frame = sys._getframe(1)
+        if frame.f_code.co_name in self.WAITS:
+            base, slept = self.entries.setdefault(frame, (time.monotonic() + self.slept, self.slept))
+            return base + self.slept - slept
         return time.monotonic() + self.slept
 
     def sleep(self, seconds):
@@ -545,7 +603,7 @@ class FixedCaseTests(RunnerTestBase):
             self.assertEqual(0, proc.returncode, proc.stderr)
             self.assertEqual("outcome=completed reason=ok stage=3 attempt=a1 exit=0 next=none", proc.stdout.strip())
             (end,) = fx.ends()
-            self.assertEqual(sha(ANSWER.encode("utf-8")), end["answer_sha256"])
+            self.assertEqual(sha(answer_for().encode("utf-8")), end["answer_sha256"])
             self.assertEqual("turn.completed", end["last_event_type"])
             self.assertEqual({"thread.started": 1, "turn.started": 1, "item.completed": 2, "item.started": 1,
                               "turn.completed": 1}, end["event_counts"])
@@ -561,15 +619,15 @@ class FixedCaseTests(RunnerTestBase):
         fx = self.fixture([empty_answer()])
         proc = fx.call()
         ends = fx.ends()
-        self.assertEqual(("engine-unknown", "empty-answer"), (ends[0]["outcome"], ends[0]["reason"]))
-        self.assertEqual((2, 2), (len(ends), fx.quota_count()))
-        self.assertResult(proc.stdout, "engine-unknown", "same-fingerprint")
+        self.assertEqual(("content-problem", "empty-answer"), (ends[0]["outcome"], ends[0]["reason"]))
+        self.assertEqual((3, 0), (len(ends), fx.quota_count()))
+        self.assertResult(proc.stdout, "content-problem", "empty-answer", attempt="a3")
         with self.subTest("p4a"):
             fx = self.fixture([completed(answer="missing")])
             write(fx.area / f"{STEM}-xv-{STAGE}-{TOOL}-a1-answer.md", "An old answer.\nend S3 a1\n")
             fx.call()
             first = fx.ends()[0]
-            self.assertEqual(("engine-unknown", "empty-answer", "none"),
+            self.assertEqual(("content-problem", "empty-answer", "none"),
                              (first["outcome"], first["reason"], first["answer_sha256"]))
         with self.subTest("p4b"):
             fx = self.fixture([completed(answer="missing")])
@@ -720,20 +778,20 @@ class FixedCaseTests(RunnerTestBase):
     def test_call_answer_without_end_line_is_input_failure(self):
         fx = self.fixture([no_end_line()])
         proc = fx.call()
-        self.assertResult(proc.stdout, "engine-unknown", "no-end-line", attempt="a1")
-        self.assertEqual((1, 0, 0), (len(fx.ends()), len(fx.kinds("wait")), fx.quota_count()))
-        self.assertIn("end line", fx.kinds("notice")[-1]["text"])
+        self.assertResult(proc.stdout, "content-problem", "no-end-line", attempt="a3")
+        self.assertEqual((3, 2, 0), (len(fx.ends()), len(fx.kinds("wait")), fx.quota_count()))
+        self.assertIn("content-problem (no-end-line)", fx.kinds("notice")[-1]["text"])
         with self.subTest("p14a"):
             fx = self.fixture([completed(answer="body\fend S3 a1\n")])
             proc = fx.call()
-            self.assertResult(proc.stdout, "engine-unknown", "no-end-line")
+            self.assertResult(proc.stdout, "content-problem", "no-end-line")
 
     def test_call_exit_zero_empty_answer_is_unknown(self):
         fx = self.fixture([empty_answer()])
         proc = fx.call()
         ends = fx.ends()
-        self.assertEqual([("engine-unknown", "empty-answer")] * 2, [(e["outcome"], e["reason"]) for e in ends])
-        self.assertResult(proc.stdout, "engine-unknown", "same-fingerprint")
+        self.assertEqual([("content-problem", "empty-answer")] * 3, [(e["outcome"], e["reason"]) for e in ends])
+        self.assertResult(proc.stdout, "content-problem", "empty-answer")
         self.assertEqual([], fx.kinds("verdict"))
 
     def test_runner_fixes_read_only(self):
@@ -792,6 +850,13 @@ class FixedCaseTests(RunnerTestBase):
             self.assertGreaterEqual(start["proc_start"], wait["until"] - 1)
         self.assertGreaterEqual(spent, 0.4)
         self.assertResult(proc.stdout, "completed", "ok", attempt="a3")
+        with self.subTest("the waits asked for"):
+            fx = self.fixture([network(), network(), completed()])
+            clock = BackwardClock()
+            code, out = fx.main_with(clock=clock)
+            self.assertResult(out, "completed", "ok", attempt="a3")
+            self.assertGreaterEqual(sum(clock.requests), 0.2 + 0.2 - 1e-9)
+            self.assertLessEqual(sum(clock.requests), 0.2 + 0.2 + 1e-9)
 
     def test_item_body_text_does_not_change_the_outcome(self):
         with self.subTest("11a"):
@@ -1202,8 +1267,9 @@ class LedgerAndRefusalTests(RunnerTestBase):
 
     def test_no_end_line_is_not_called_again_with_the_same_input(self):
         fx = self.fixture([no_end_line(), completed()])
-        fx.call()
-        self.assertEqual((1, 1, 0), (fx.call_count(), len(fx.kinds("attempt-start")), fx.quota_count()))
+        proc = fx.call()
+        self.assertEqual((2, 2, 0), (fx.call_count(), len(fx.kinds("attempt-start")), fx.quota_count()))
+        self.assertResult(proc.stdout, "completed", "ok", attempt="a2")
 
     def test_sigterm_ends_the_group_and_records_interrupted(self):
         fx = self.fixture([silent_hang()])
@@ -1304,7 +1370,7 @@ class OutcomeTests(RunnerTestBase):
     def test_classify_attempt_priority_table(self):
         failed_types = ["thread.started", "turn.started", "error", "turn.failed"]
         table = {
-            "K1": (facts(answer_size=0, answer_last_line=None), ("engine-unknown", "empty-answer")),
+            "K1": (facts(answer_size=0, answer_last_line=None), ("content-problem", "empty-answer")),
             "K4": (facts(exit=1, last_type="turn.started", types=["turn.started"]), ("engine-unknown", "exit-nonzero")),
             "K5": (facts(exit=1), ("engine-unknown", "exit-nonzero")),
             "K6": (facts(types=["thread.started"] + ["item.completed"] * 4 + ["turn.completed"]), ("completed", "ok")),
@@ -1330,7 +1396,11 @@ class OutcomeTests(RunnerTestBase):
             "workdir missing": (facts(exit=1, last_type=None, types=[], event_lines=0, answer_size=None,
                                       answer_last_line=None, stderr_lines=[WORKDIR_TEXT]),
                                 ("transient", "workdir-missing")),
-            "no end line": (facts(answer_last_line="line two"), ("engine-unknown", "no-end-line")),
+            "no end line": (facts(answer_last_line="line two"), ("content-problem", "no-end-line")),
+            "answer check fails": (facts(answer_check=lambda: "bad-shape"), ("content-problem", "bad-shape")),
+            "answer check passes": (facts(answer_check=lambda: None), ("completed", "ok")),
+            "answer check of a turn that is not clean": (facts(exit=1, answer_check=lambda: None),
+                                                         ("engine-unknown", "exit-nonzero")),
         }
         for label, (given, expected) in table.items():
             with self.subTest(label):
@@ -1373,15 +1443,18 @@ class OutcomeTests(RunnerTestBase):
         events = completed_events()
         body = [top_error("SENTINEL-EVENT-BODY"), command_item("SENTINEL-EVENT-BODY output")]
         cases = (("completed", completed(events=events[:-1] + body + events[-1:],
-                                         answer="SENTINEL-ANSWER-BODY\nend S3 a1\n")),
+                                         answer=ANSWER.replace("the check is missing", "SENTINEL-ANSWER-BODY")),
+                  ("completed", "ok")),
                  ("no end line", completed(events=events[:-1] + body + events[-1:],
-                                           answer="first line\nSENTINEL-ANSWER-BODY")))
-        for label, sc in cases:
+                                           answer="first line\nSENTINEL-ANSWER-BODY"),
+                  ("content-problem", "no-end-line")))
+        for label, sc, wanted in cases:
             with self.subTest(label):
-                fx = self.fixture([sc])
+                fx = self.fixture([sc], settings=NO_RETRY, test_args=ONE_TRY)
                 fx.call()
                 text = fx.ledger_path.read_text(encoding="utf-8")
                 self.assertEqual(1, len(fx.ends()))
+                self.assertEqual([wanted], [(end["outcome"], end["reason"]) for end in fx.ends()])
                 for needle in ("SENTINEL-ANSWER-BODY", "SENTINEL-EVENT-BODY", "The brief", "Stage 3 text",
                                self.mod.INSTRUCTION_BASE[:40]):
                     self.assertNotIn(needle, text)
@@ -1408,6 +1481,14 @@ class OutcomeTests(RunnerTestBase):
         self.assertEqual(sorted(expected), names)
         written = {r["kind"] for r in fx.records()[2:]}
         self.assertEqual({"attempt-start", "attempt-end", "wait", "quota", "notice"}, written)
+        with self.subTest("completed"):
+            fx = self.fixture([completed()])
+            fx.call()
+            names = sorted(p.name for p in fx.area.iterdir())
+            expected = [fx.ledger_path.name, fx.output().name]
+            expected += [f"{STEM}-xv-{STAGE}-{TOOL}-a1-{kind}" for kind in ("answer.md", "err.log", "events.jsonl")]
+            self.assertEqual(sorted(expected), names)
+            self.assertEqual({"attempt-start", "attempt-end"}, {r["kind"] for r in fx.records()[2:]})
 
     def test_instruction_text_is_the_skill_sentence_plus_the_end_line_sentence(self):
         def norm(text):
@@ -1416,6 +1497,8 @@ class OutcomeTests(RunnerTestBase):
         skill = SKILL.read_text(encoding="utf-8")
         self.assertTrue(self.mod.INSTRUCTION_BASE.startswith("You are the " + TOOL + " lane"))
         self.assertIn(norm(self.mod.INSTRUCTION_BASE), norm(skill))
+        self.assertIn("the runner adds `This is stage <k>, attempt <n>; end your last message with the line end S<k> "
+                      "a<n>.`", norm(skill))
         fx = self.fixture([network(), completed()])
         fx.call(timeout=40)
         given = [c["argv"][-1] for c in fx.calls()]
@@ -1565,7 +1648,7 @@ class OutcomeTests(RunnerTestBase):
     def test_call_hands_off_when_the_wait_would_pass_the_lifetime(self):
         with self.subTest("a"):
             fx = self.fixture([network()])
-            code, out, err = fx.in_process(lifetime=2)
+            code, out, err = fx.in_process(lifetime=2.21)
             self.assertEqual(0, code)
             self.assertResult(out, "transient", "network", attempt="a1", next="call")
             tail = [r["kind"] for r in fx.records()[-3:]]
@@ -1575,7 +1658,7 @@ class OutcomeTests(RunnerTestBase):
             self.assertEqual(1, len(fx.ends()))
         with self.subTest("b"):
             fx = self.fixture([network(), completed()], test_args=("--deadline-seconds", "1", "--retry-delays", "2,2"))
-            code, out, err = fx.in_process(lifetime=3.5)
+            code, out, err = fx.in_process(lifetime=4.01)
             returned = time.time()
             self.assertResult(out, "transient", "network", next="call")
             wait = fx.kinds("wait")[-1]
@@ -1623,6 +1706,7 @@ class OutcomeTests(RunnerTestBase):
             self.assertResult(out, "transient", "network", attempt="a3", next="none")
             self.assertEqual(3, len(fx.ends()))
             self.assertLessEqual(sum(clock.requests), 0.4 + 1e-9)
+            self.assertGreaterEqual(sum(clock.requests), 0.4 - 1e-9)
         with self.subTest("p1c"):
             fx = self.fixture([completed()])
             fx.prior(1, "transient", "network")
@@ -1648,7 +1732,7 @@ class OutcomeTests(RunnerTestBase):
             fx = self.fixture([network()])
             clock = FractionClock()
             saved = self.mod.CALL_LIFETIME_SECONDS
-            self.mod.CALL_LIFETIME_SECONDS = 2
+            self.mod.CALL_LIFETIME_SECONDS = 2.21
             try:
                 code, out = fx.main_with(clock=clock)
             finally:
@@ -1715,6 +1799,8 @@ class EveryEndTests(RunnerTestBase):
         add("source-changed", changed)
         add("empty-answer", self.fixture([empty_answer()], settings=NO_RETRY, test_args=ONE_TRY))
         add("no-end-line", self.fixture([no_end_line()]))
+        add("bad-shape", self.fixture([completed(answer=BAD_SHAPE)], settings=NO_RETRY, test_args=ONE_TRY))
+        add("wrong-context", self.fixture([completed(answer=MISSING_NUMBER)], settings=NO_RETRY, test_args=ONE_TRY))
         add("exit-nonzero", self.fixture([unknown(1)], settings=NO_RETRY, test_args=ONE_TRY))
         add("deadline", self.fixture([silent_hang()], settings=NO_RETRY, test_args=ONE_TRY))
         add("unrecognized", self.fixture([without_turn_completed()], settings=NO_RETRY, test_args=ONE_TRY))
@@ -1761,7 +1847,7 @@ class EveryEndTests(RunnerTestBase):
         handoff = self.fixture([network()])
 
         def run_handoff(f=handoff):
-            code, out, _ = f.in_process(lifetime=2)
+            code, out, _ = f.in_process(lifetime=2.21)
             return code, out
 
         cases.append(("handoff", handoff, run_handoff, 0, True))
@@ -1795,7 +1881,7 @@ class EveryEndTests(RunnerTestBase):
                 labels.add(label)
         self.assertEqual(0, without_outcome)
         self.assertEqual(set(self.mod.REASONS), labels - {"handoff"})
-        self.assertEqual(24, len(self.mod.REASONS))
+        self.assertEqual(26, len(self.mod.REASONS))
         self.assertEqual(len(set(self.mod.REASONS)), len(self.mod.REASONS))
         with self.subTest("p7a"):
             fx = self.fixture([completed(die_signal="SIGUSR1")], settings=NO_RETRY, test_args=ONE_TRY)
@@ -1806,6 +1892,484 @@ class EveryEndTests(RunnerTestBase):
 
 def proc_result(proc):
     return proc.returncode, proc.stdout
+
+
+def lane(text):
+    """A literal of this file with the tool name filled in for <T>."""
+    return text.replace("<T>", TOOL)
+
+
+# The context files of the answer check (the stage table of check_answer): both first verdicts, the agreed text and
+# its rewrite. Every answer below ends with {END}, which answer_for fills.
+CHECK_FILES = {
+    f"{STEM}-xv-claude-1.md": ("needs changes\nH 1 · M 1 · L 2\nH1 · runner · a defect (read)\nM1 · tests · a gap (read)\n"
+                               "L1 · docs · a typo (read)\nL2 · docs · a word (read)\n"),
+    f"{STEM}-xv-{TOOL}-1.md": VERDICT,
+    f"{STEM}-xv-agreed.md": lane("open\nagreed 1 · open 1\nfixed: base abc\n## Agreed items\nA1 · runner · H · add the "
+                                 "check\ncloses: claude#H1, <T>#H1\n## Open items\nO1 · tests · whether the gap matters\n"
+                                 "- claude: it matters\n- <T>: it does not\n- options: a add (result safer) / b keep "
+                                 "(result faster)\ncloses: claude#M1, claude#L1\n## dropped\n- <T>#M1 · the same as A1\n"
+                                 "- claude#L2 · a matter of taste\n"),
+    f"{STEM}-xv-agreed.r2.md": lane("agreed\nagreed 2 · open 0\nfixed: base abc\n## Agreed items\nA1 · runner · H · add "
+                                    "the check\ncloses: claude#H1, <T>#H1\nA2 · tests · M · close the gap\ncloses: "
+                                    "claude#M1, claude#L1\n## dropped\n- <T>#M1 · the same as A1\n- claude#L2 · a matter "
+                                    "of taste\n"),
+}
+S1_OK = "needs changes\nH 1 · M 1 · L 0\nH1 · runner · a defect (read)\nM1 · tests · a gap (read)\nP1: needs fix (H1, M1)\n{END}\n"
+S2_OK = lane("reply 1\nagree 2 · disagree 1 · conditional 1\nclaude#H1 · agree · right (read)\nclaude#M1 · disagree · "
+             "not so (read)\nclaude#L1 · conditional · if it is public (inferred)\nclaude#L2 · agree · yes (read)\nown "
+             "<T>#M1 · withdraw · the same as H1 (read)\n{END}\n")
+S3_OK = lane("open\nagreed 1 · open 1\n## Agreed items\nA1 · runner · H · add the check\ncloses: claude#H1, <T>#H1\n"
+             "## Open items\nO1 · tests · whether the gap matters\n- claude: it matters\n- <T>: it does not\n- options: a "
+             "add (result safer) / b keep (result faster)\n- closes: claude#M1, claude#L1\n## dropped\n- <T>#M1 · the "
+             "same as A1\n- claude#L2 · a matter of taste\n{END}\n")
+S5_OK = lane("confirmed\nconfirmed 2 · objections 0\nA1 · confirmed · stated right (read)\nO1 · confirmed · both "
+             "positions right (read)\ndropped <T>#M1 · confirmed · right (read)\ndropped claude#L2 · confirmed · the reason "
+             "quotes the words x · objection · y as they were (read)\n{END}\n")
+S6_OK = lane("objections\nconfirmed 1 · objections 1\nA1 · confirmed · carried over (read)\nA2 · objection · the gap is "
+             "stated wrong (read)\ndropped <T>#M1 · confirmed · right (read)\ndropped claude#L2 · objection · misstates "
+             "claude (read)\n{END}\n")
+# Runner answers for the stage 3 fixture: one count that does not add up, and one finding closed nowhere.
+BAD_SHAPE = ANSWER.replace("agreed 1 · open 0", "agreed 2 · open 0")
+MISSING_NUMBER = ANSWER.replace(", " + TOOL + "#M1\n", "\n")
+
+
+def s1_answer(items, pad=0):
+    """A first verdict with items H lines (the first one padded with pad characters) and its end line."""
+    lines = ["needs changes", f"H {items} · M 0 · L 0"] + [f"H{i} · part · a finding (read)" for i in range(1, items + 1)]
+    lines[2] += "x" * pad
+    return "\n".join(lines) + "\n{END}\n"
+
+
+def body_length(text):
+    return len("\n".join(text.rstrip().split("\n")[:-1]))
+
+
+def quota_output(rows, last="exit=2 (no quota left)"):
+    """Output in the shape of the real quota script: its table (usedPercent, resetsAt) and its exit line."""
+    lines = ["bucket  window     usedPercent  windowMins  resetsAt"]
+    lines += [f"main    primary    {used:<11}  300         {resets} (local time)" for used, resets in rows]
+    return "\n".join(lines + [last]) + "\n"
+
+
+def fake_group(case):
+    """(pgid, time before it started) of a process group of its own (a sleep that leads it) whose parent has already
+    exited, so ending it never touches this process or its children."""
+    started = time.time()
+    code = ("import subprocess; p = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL,"
+            " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(p.pid)")
+    pid = int(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20).stdout)
+
+    def kill(pid=pid):
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+
+    case.addCleanup(kill)
+    return pid, started
+
+
+def dead_pid():
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+class SlimRunnerTests(RunnerTestBase):
+    """The answer check of every stage, its retries, the one-line end, and the start and open commands."""
+
+    def check_folder(self):
+        tmp = tempfile.TemporaryDirectory(prefix="xvrun-test-")
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        for name, text in CHECK_FILES.items():
+            write(work / name, text)
+        return work
+
+    def check(self, work, k, text, n=1, end=None):
+        """check_answer of text for stage k, attempt n; end is the (k, n) of the end line when it differs."""
+        given = answer_for(*(end or (k, n)), text=text)
+        return self.mod.check_answer(STEM, k, n, given, work)
+
+    def test_check_answer_accepts_the_shape_of_every_stage(self):
+        work = self.check_folder()
+        for k, text in ((1, S1_OK), (2, S2_OK), (3, S3_OK), (5, S5_OK), (6, S6_OK)):
+            with self.subTest(stage=k):
+                self.assertIsNone(self.check(work, k, text))
+        with self.subTest("dropped confirmed with the words of an objection in its reason"):
+            self.assertIn(" · objection · ", S5_OK.split("dropped claude#L2 · confirmed · ")[1])
+            self.assertIsNone(self.check(work, 5, S5_OK))
+        with self.subTest("at the limits"):
+            self.assertIsNone(self.check(work, 1, s1_answer(58)))
+            short = s1_answer(1)
+            self.assertIsNone(self.check(work, 1, s1_answer(1, 6000 - body_length(answer_for(1, 1, short)))))
+
+    def test_check_answer_names_an_empty_answer_and_a_missing_end_line(self):
+        work = self.check_folder()
+        self.assertEqual("empty-answer", self.mod.check_answer(STEM, 3, 1, None, work))
+        self.assertEqual("empty-answer", self.mod.check_answer(STEM, 3, 1, "", work))
+        self.assertEqual("no-end-line", self.mod.check_answer(STEM, 3, 1, S3_OK.replace("{END}\n", ""), work))
+        self.assertEqual("no-end-line", self.mod.check_answer(STEM, 3, 1, S3_OK.replace("{END}", "end S3 a1 done"), work))
+
+    def test_check_answer_bad_shape_per_stage(self):
+        work = self.check_folder()
+        s5_objection = lane("confirmed\nconfirmed 2 · objections 0\nA1 · confirmed · right (read)\nO1 · objection · wrong "
+                            "(read)\ndropped <T>#M1 · confirmed · right (read)\ndropped claude#L2 · confirmed · right "
+                            "(read)\n{END}\n")
+        s5_dropped = S5_OK.replace("dropped claude#L2 · confirmed · the reason quotes the words x · objection · y as "
+                                   "they were (read)", "dropped claude#L2 · objection · misstates claude (read)")
+        s6_dropped = lane("confirmed\nconfirmed 2 · objections 0\nA1 · confirmed · right (read)\nA2 · confirmed · right "
+                          "(read)\ndropped <T>#M1 · confirmed · right (read)\ndropped claude#L2 · objection · misstates "
+                          "claude (read)\n{END}\n")
+        short = s1_answer(1)
+        cases = {
+            "S1 sum": (1, S1_OK.replace("H 1 · M 1 · L 0", "H 2 · M 1 · L 0")),
+            "S1 first line": (1, S1_OK.replace("needs changes", "needs change")),
+            "S2 sum": (2, S2_OK.replace("agree 2 · disagree 1", "agree 1 · disagree 1")),
+            "S3 N": (3, S3_OK.replace("agreed 1 · open 1", "agreed 2 · open 1")),
+            "S3 agreed with open items": (3, "agreed\n" + S3_OK.split("\n", 1)[1]),
+            "S5 confirmed with an objection": (5, s5_objection.replace("confirmed 2 · objections 0",
+                                                                       "confirmed 1 · objections 1")),
+            "S5 objections 0 and an objection line": (5, s5_objection),
+            "S5 confirmed and a dropped objection": (5, s5_dropped),
+            "S5 confirmed count": (5, "objections\n" + s5_objection.split("\n", 1)[1].replace(
+                "objections 0", "objections 1", 1)),
+            "S6 confirmed with an objection": (6, "confirmed\n" + S6_OK.split("\n", 1)[1]),
+            "S6 confirmed and a dropped objection": (6, s6_dropped),
+            "lines over the limit": (1, s1_answer(59)),
+            "characters over the limit": (1, s1_answer(1, 6001 - body_length(answer_for(1, 1, short)))),
+        }
+        for label, (k, text) in cases.items():
+            with self.subTest(label):
+                self.assertEqual("bad-shape", self.check(work, k, text))
+
+    def test_check_answer_wrong_context(self):
+        work = self.check_folder()
+        cases = {
+            "an old end line": (3, S3_OK, 2, (3, 1)),
+            "the end line of another stage": (2, S2_OK, 2, (3, 2)),
+            "S2 leaves out a finding": (2, S2_OK.replace("claude#L2 · agree · yes (read)\n", "").replace(
+                "agree 2 · disagree 1", "agree 1 · disagree 1"), 1, None),
+            "S3 closes and drops one number": (3, S3_OK.replace("closes: claude#H1, " + TOOL + "#H1",
+                                                                "closes: claude#H1, " + TOOL + "#H1, " + TOOL + "#M1"),
+                                               1, None),
+            "S3 leaves a number out": (3, S3_OK.replace("- claude#L2 · a matter of taste\n", ""), 1, None),
+            "S5 leaves an item out": (5, S5_OK.replace("O1 · confirmed · both positions right (read)\n", "").replace(
+                "confirmed 2 · objections 0", "confirmed 1 · objections 0"), 1, None),
+            "S6 leaves a dropped line out": (6, S6_OK.replace("dropped claude#L2 · objection · misstates claude (read)\n",
+                                                              ""), 1, None),
+            "S6 answer for the text of S5": (6, S5_OK, 1, None),
+        }
+        for label, (k, text, n, end) in cases.items():
+            with self.subTest(label):
+                self.assertEqual("wrong-context", self.check(work, k, text, n, end))
+
+    def test_call_writes_the_stage_output_file_only_after_every_check_passed(self):
+        attempt_files = [f"{STEM}-xv-{STAGE}-{TOOL}-a1-{kind}" for kind in ("answer.md", "err.log", "events.jsonl")]
+        with self.subTest("completed"):
+            fx = self.fixture([completed()])
+            proc = fx.call()
+            self.assertResult(proc.stdout, "completed", "ok", attempt="a1")
+            data = fx.output().read_bytes()
+            self.assertEqual(answer_for().encode("utf-8"), data)
+            self.assertEqual(sha(data), fx.ends()[0]["answer_sha256"])
+            self.assertEqual(sorted([fx.ledger_path.name, fx.output().name] + attempt_files),
+                             sorted(p.name for p in fx.area.iterdir()))
+        with self.subTest("always the wrong shape"):
+            fx = self.fixture([completed(answer=BAD_SHAPE)])
+            proc = fx.call()
+            self.assertResult(proc.stdout, "content-problem", "bad-shape")
+            self.assertFalse(fx.output().exists())
+        with self.subTest("the attempt-end line cannot be written"):
+            fx = self.fixture([completed()])
+            original = self.mod.ledger_append
+
+            def failing(area, stem, record, original=original):
+                if record.get("kind") == "attempt-end":
+                    raise self.mod.LedgerError("no room")
+                return original(area, stem, record)
+
+            with mock.patch.object(self.mod, "ledger_append", failing):
+                code, out = fx.main_with()
+            self.assertEqual(3, code)
+            self.assertResult(out, "engine-unknown", "ledger-write")
+            self.assertFalse(fx.output().exists())
+            self.assertEqual(sorted([fx.ledger_path.name] + attempt_files), sorted(p.name for p in fx.area.iterdir()))
+        with self.subTest("section heads in another language"):
+            heads = ["".join(map(chr, points)) for points in ((0xD569, 0xC758), (0xBC84, 0xB9BC))]
+            text = ("agreed\nagreed 1 · open 0\n## " + heads[0] + "\nA1 · runner · H · add the check\ncloses: claude#H1, "
+                    "claude#M1, " + TOOL + "#H1\n## " + heads[1] + "\n- " + TOOL + "#M1 · the same as A1\n{END}\n")
+            fx = self.fixture([completed(answer=text)])
+            proc = fx.call()
+            self.assertResult(proc.stdout, "completed", "ok")
+            self.assertEqual(answer_for(text=text).encode("utf-8"), fx.output().read_bytes())
+        with self.subTest("the output file cannot be written"):
+            fx = self.fixture([completed()])
+            fx.output().mkdir()
+            write(fx.output() / "inside.txt", "x\n")
+            proc = fx.call()
+            self.assertResult(proc.stdout, "engine-unknown", "runner-error", attempt="a1")
+            self.assertEqual(("engine-unknown", "runner-error"), (fx.ends()[0]["outcome"], fx.ends()[0]["reason"]))
+            names = sorted(p.name for p in fx.area.iterdir())
+            self.assertEqual(sorted([fx.ledger_path.name, fx.output().name, f"{STEM}-xv-{STAGE}-{TOOL}-a1-tail.txt"]
+                                    + attempt_files), names)
+
+    def test_call_retries_a_failed_answer_check_then_reports_one_line(self):
+        stale = completed(answer=answer_for(3, 1))  # end S3 a1 as text: right for a1 only
+        cases = {"empty-answer": [empty_answer()], "no-end-line": [no_end_line()],
+                 "bad-shape": [completed(answer=BAD_SHAPE)], "wrong-context": [completed(answer=MISSING_NUMBER), stale]}
+        for reason, scenarios in cases.items():
+            with self.subTest(reason):
+                fx = self.fixture(scenarios)
+                proc = fx.call()
+                self.assertEqual(3, len(fx.kinds("attempt-start")))
+                self.assertEqual([("content-problem", reason)] * 3, [(e["outcome"], e["reason"]) for e in fx.ends()])
+                self.assertEqual([0.2, 0.2], [w["delay_seconds"] for w in fx.kinds("wait")])
+                self.assertEqual((0, []), (fx.quota_count(), fx.kinds("quota")))
+                self.assertResult(proc.stdout, "content-problem", reason, attempt="a3")
+                kept = f"{STEM}-xv-{STAGE}-{TOOL}-a3-answer.md"
+                text = (f"{STAGE} {TOOL} attempt a3 content-problem ({reason}); retries 2 of 2 used; kept: {kept}; "
+                        "resume with the same name")
+                self.assertEqual([text], [n["text"] for n in fx.kinds("notice")])
+                self.assertEqual(["notice: " + text], [t for t in proc.stderr.splitlines() if t.startswith("notice: ")])
+                self.assertEqual("notice", fx.records()[-1]["kind"])
+                self.assertFalse(fx.output().exists())
+        with self.subTest("the second attempt is right"):
+            fx = self.fixture([completed(answer=BAD_SHAPE), completed()])
+            proc = fx.call()
+            self.assertResult(proc.stdout, "completed", "ok", attempt="a2")
+            self.assertEqual(answer_for(3, 2).encode("utf-8"), fx.output().read_bytes())
+            self.assertEqual(0, fx.quota_count())
+
+    def test_call_ends_at_once_for_a_failure_that_is_not_retried(self):
+        login = (f"action needed: {TOOL} is not logged in (401 Unauthorized); run {TOOL} login, then call the skill "
+                 "again with the same name")
+        model = ("action needed: the model name was not accepted; fix the model name in the candidate list, then call "
+                 "the skill again with the same name")
+        missing = f"action needed: the {TOOL} command was not found; install it, then call the skill again with the same name"
+        for reason, scenario, text, starts, with_tool in (("unauthorized", unauthorized(), login, 1, True),
+                                                          ("model-unsupported", unsupported_model(), model, 1, True),
+                                                          ("cli-missing", completed(), missing, 0, False)):
+            with self.subTest(reason):
+                fx = self.fixture([scenario])
+                proc = fx.call(with_tool=with_tool)
+                self.assertResult(proc.stdout, "user-action", reason)
+                self.assertEqual(starts, len(fx.kinds("attempt-start")))
+                self.assertEqual([], fx.kinds("wait"))
+                self.assertEqual(text, fx.kinds("notice")[-1]["text"])
+                self.assertFalse(fx.output().exists())
+        with self.subTest("exhausted"):
+            resets = int(time.time()) + 7200
+            quota = {"stdout": quota_output([(100, resets), (40, resets + 600)]), "exit": 2}
+            fx = self.fixture([unknown(n) for n in range(1, 4)], quota=quota)
+            proc = fx.call()
+            self.assertResult(proc.stdout, "quota", "exhausted", attempt="a1")
+            self.assertEqual(1, len(fx.kinds("attempt-start")))
+            self.assertEqual([("exhausted", resets)], [(w["reason"], w["resets_at"]) for w in fx.kinds("wait")])
+            self.assertEqual(f"{TOOL} quota exhausted; resets at {self.mod.reset_text(resets)}; call the skill again "
+                             "with the same name after that", fx.kinds("notice")[-1]["text"])
+            self.assertFalse(fx.output().exists())
+        with self.subTest("attempts-cap"):
+            fx = self.fixture([completed()])
+            fx.prior(12, "user-action", "unauthorized", stage="S1")
+            proc = fx.call()
+            self.assertResult(proc.stdout, "user-action", "attempts-cap", attempt="none")
+            self.assertEqual(0, fx.call_count())
+            self.assertEqual(f"{STAGE} {TOOL} user-action (attempts-cap); kept: none; the name has used all its calls; "
+                             "start again under a new name", fx.kinds("notice")[-1]["text"])
+        with self.subTest("a context file of the check is not in the work folder"):
+            fx = self.fixture([completed()], stage_open=False)
+            name = f"{STEM}-xv-claude-1.md"
+            (fx.work / name).unlink()
+            files = [e for e in fx.work_files if e["name"] != name]
+            fx.append({"kind": "stage-open", "stage": STAGE, "lane": TOOL, "work_folder": str(fx.work),
+                       "work_files": files, "input_sha256": {"worklist": worklist_of(files)}})
+            proc = fx.call()
+            self.assertResult(proc.stdout, "engine-unknown", "workdir-mismatch", attempt="none")
+            self.assertEqual((0, []), (fx.call_count(), fx.kinds("attempt-start")))
+
+    def test_check_quota_reads_the_existing_quota_output(self):
+        tmp = tempfile.TemporaryDirectory(prefix="xvrun-test-")
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        both = quota_output([(100, 1900000500), (40, 1800000000), (100.0, 1900000100000)])
+        cases = {
+            "two full windows": (f"import sys\nsys.stdout.write({both!r})\nraise SystemExit(2)\n", ("exhausted", 1900000100)),
+            "no full window": (f"import sys\nsys.stdout.write({quota_output([(99.5, 1900000500)])!r})\nraise SystemExit(2)\n",
+                               ("exhausted", None)),
+            "error line": ("import sys\nsys.stderr.write('ERROR: no token\\n')\nraise SystemExit(2)\n", ("runner", None)),
+            "calls possible": (f"import sys\nsys.stdout.write({quota_output([(10, 1900000500)], 'exit=0 (calls possible)')!r})\n",
+                               ("ok", None)),
+        }
+        for label, (body, expected) in cases.items():
+            with self.subTest(label):
+                script = folder / (label.replace(" ", "-") + ".py")
+                write(script, body)
+                self.assertEqual(expected, self.mod.check_quota(script, timeout=20))
+
+    def test_start_writes_one_run_start_line(self):
+        fx = self.fixture([completed()], run_start=False, stage_open=False)
+        for _ in range(2):
+            proc = fx.call(args=fx.command("start"))
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertEqual("outcome=completed reason=ok stage=none attempt=none exit=none next=none", proc.stdout.strip())
+        self.assertEqual(["run-start"], [r["kind"] for r in fx.records()])
+        start = fx.records()[0]
+        self.assertEqual((1, self.mod.SETTINGS_DEFAULTS, TOOL + "-cli 0.170.0"),
+                         (start["ledger_version"], start["settings"], start["cli_version"]))
+        with self.subTest("the ledger cannot be written"):
+            fx = self.fixture([completed()], run_start=False, stage_open=False)
+            (fx.area / f"{STEM}-xv-ledger.lock").mkdir()
+            with mock.patch.object(self.mod, "LOCK_WAIT_SECONDS", 0.5):
+                code, out = fx.main_with(argv=fx.command("start"))
+            self.assertEqual(3, code)
+            self.assertResult(out, "engine-unknown", "ledger-write", stage="none")
+        with self.subTest("the version check breaks"):
+            fx = self.fixture([completed()], run_start=False, stage_open=False)
+            with mock.patch.object(self.mod, "cli_version", side_effect=RuntimeError("broke")):
+                code, out = fx.main_with(argv=fx.command("start"))
+            self.assertResult(out, "engine-unknown", "runner-error", stage="none")
+            self.assertEqual([], fx.kinds("run-start"))
+        with self.subTest("no tool"):
+            fx = self.fixture([completed()], run_start=False, stage_open=False)
+            proc = fx.call(args=fx.command("start"), with_tool=False)
+            self.assertResult(proc.stdout, "user-action", "cli-missing", stage="none")
+            self.assertEqual([], fx.kinds("run-start"))
+
+    def opened(self, scenarios=None):
+        """A fixture with a run-start line and the stage opened by the open command."""
+        fx = self.fixture(scenarios or [completed()], stage_open=False)
+        proc = fx.call(args=fx.open_args())
+        self.assertResult(proc.stdout, "completed", "ok", stage="3")
+        return fx
+
+    def unfinished(self, fx, pid, pgid, started):
+        fx.append({"kind": "attempt-start", "stage": STAGE, "lane": TOOL, "attempt": "a1", "pid": pid, "pgid": pgid,
+                   "proc_start": started})
+
+    def test_open_writes_stage_open_resume_and_abandoned(self):
+        with self.subTest("stage-open"):
+            fx = self.opened()
+            (opened,) = fx.kinds("stage-open")
+            self.assertEqual((STAGE, TOOL, str(fx.work)), (opened["stage"], opened["lane"], opened["work_folder"]))
+            key = lambda e: e["name"]  # noqa: E731
+            self.assertEqual(sorted(fx.work_files, key=key), sorted(opened["work_files"], key=key))
+            self.assertEqual(self.mod.folder_list_hash(fx.work), opened["input_sha256"]["worklist"])
+            self.assertEqual([], fx.kinds("resume"))
+            self.assertResult(fx.call().stdout, "completed", "ok", attempt="a1")
+        with self.subTest("resume"):
+            fx = self.opened()
+            fx.prior(3, "transient", "network")
+            self.assertResult(fx.call().stdout, "engine-unknown", "retries-exhausted")
+            before = len(fx.records())
+            self.assertResult(fx.call(args=fx.open_args()).stdout, "completed", "ok")
+            self.assertEqual(["resume", "stage-open"], [r["kind"] for r in fx.records()[before:]])
+            self.assertResult(fx.call().stdout, "completed", "ok", attempt="a4")
+        with self.subTest("a runner that died"):
+            fx = self.opened()
+            pgid, started = fake_group(self)
+            self.unfinished(fx, dead_pid(), pgid, started)
+            before = len(fx.records())
+            self.assertResult(fx.call(args=fx.open_args()).stdout, "completed", "ok")
+            self.assertEqual([("abandoned", "a1"), ("stage-open", None)],
+                             [(r["kind"], r.get("attempt")) for r in fx.records()[before:]])
+            self.assertTrue(gone_within(pgid, 15))
+            self.assertResult(fx.call().stdout, "completed", "ok", attempt="a2")
+        with self.subTest("a runner that lives"):
+            fx = self.opened()
+            pgid, started = fake_group(self)
+            self.unfinished(fx, os.getpid(), pgid, started)
+            before = fx.ledger_path.read_bytes()
+            self.assertResult(fx.call(args=fx.open_args()).stdout, "engine-unknown", "attempt-unfinished", stage="3")
+            self.assertEqual(before, fx.ledger_path.read_bytes())
+            self.assertTrue(process_alive(pgid))
+        with self.subTest("a leader that started at another time"):
+            fx = self.opened()
+            pgid, started = fake_group(self)
+            self.unfinished(fx, dead_pid(), pgid, started - 100)
+            self.assertResult(fx.call(args=fx.open_args()).stdout, "completed", "ok")
+            self.assertEqual(["a1"], [r["attempt"] for r in fx.kinds("abandoned")])
+            self.assertTrue(process_alive(pgid))
+        with self.subTest("a source that is a link"):
+            fx = self.fixture([completed()], stage_open=False)
+            link = fx.root / "link.md"
+            link.symlink_to(fx.src / "stage-3.md")
+            files = [dict(e, source=str(link)) if e["name"] == "stage-3.md" else e for e in fx.work_files]
+            before = fx.ledger_path.read_bytes()
+            proc = fx.call(args=fx.open_args(files=files))
+            self.assertResult(proc.stdout, "user-action", "source-changed", attempt="none")
+            self.assertEqual(before, fx.ledger_path.read_bytes())
+        with self.subTest("no brief"):
+            fx = self.fixture([completed()], stage_open=False)
+            files = [e for e in fx.work_files if e["name"] != f"{STEM}-xv-brief.md"]
+            before = fx.ledger_path.read_bytes()
+            proc = fx.call(args=fx.open_args(files=files))
+            self.assertResult(proc.stdout, "user-action", "usage")
+            self.assertEqual(before, fx.ledger_path.read_bytes())
+        with self.subTest("the ledger cannot be written"):
+            fx = self.fixture([completed()], stage_open=False)
+            (fx.area / f"{STEM}-xv-ledger.lock").mkdir()
+            with mock.patch.object(self.mod, "LOCK_WAIT_SECONDS", 0.5):
+                code, out = fx.main_with(argv=fx.open_args())
+            self.assertEqual(3, code)
+            self.assertResult(out, "engine-unknown", "ledger-write")
+        with self.subTest("ps cannot be read"):
+            fx = self.opened()
+            pgid, started = fake_group(self)
+            self.unfinished(fx, dead_pid(), pgid, started)
+            with mock.patch.object(self.mod, "leader_start", side_effect=RuntimeError("ps broke")):
+                code, out = fx.main_with(argv=fx.open_args())
+            self.assertResult(out, "engine-unknown", "runner-error")
+            self.assertTrue(process_alive(pgid))
+
+    def test_start_open_call_run_a_stage_end_to_end(self):
+        fx = self.fixture([completed(), completed()], run_start=False, stage_open=False)
+        stage_text = fx.area / f"{STEM}-xv-stage-3.md"
+        write(stage_text, "Stage 3 text.\n")
+        files = [dict(e, source=str(stage_text)) if e["name"] == "stage-3.md" else e for e in fx.work_files]
+        work = fx.root / "work-of-the-call"
+        for argv in (fx.command("start"), fx.open_args(work=work, files=files)):
+            self.assertResult(fx.call(args=argv).stdout, "completed", "ok")
+        self.assertFalse(work.exists())
+        self.assertResult(fx.call().stdout, "completed", "ok", attempt="a1")
+        self.assertEqual(answer_for(3, 1).encode("utf-8"), fx.output().read_bytes())
+        shutil.rmtree(work)
+        self.assertResult(fx.call(args=fx.open_args(work=work, files=files)).stdout, "completed", "ok")
+        self.assertResult(fx.call().stdout, "completed", "ok", attempt="a2")
+        self.assertEqual(answer_for(3, 2).encode("utf-8"), fx.output().read_bytes())
+        self.assertEqual({e["name"]: e["sha256"] for e in files}, dict(fx.calls()[1]["files"]))
+        self.assertEqual(str(work), fx.calls()[1]["argv"][fx.calls()[1]["argv"].index("-C") + 1])
+
+    def test_lifetime_check_counts_the_added_second(self):
+        self.assertEqual(6090, self.mod.CALL_LIFETIME_SECONDS)
+        edge = 1.0 + 0.2 + 1
+        fx = self.fixture([completed()])
+        code, out, _ = fx.in_process(lifetime=edge)
+        self.assertEqual(2, code)
+        self.assertResult(out, "user-action", "usage", attempt="none")
+        self.assertEqual(0, fx.call_count())
+        fx = self.fixture([completed()])
+        code, out, _ = fx.in_process(lifetime=edge + 0.1)
+        self.assertResult(out, "completed", "ok", attempt="a1")
+
+    def test_fake_tool_helpers_read_a_half_written_file_as_absent(self):
+        fx = self.fixture([completed()])
+        write(fx.fake / "pid-1", "")
+        write(fx.fake / "child.pid", "12ab")
+        write(fx.fake / "count", "")
+        write(fx.fake / "quota-count", "")
+        self.assertEqual((None, None, None), (fx.pid_of("pid-1"), fx.pid_of("child.pid"), read_number(fx.fake / "count")))
+        self.assertEqual((0, 0), (fx.call_count(), fx.quota_count()))
+        fx.reap()
+        self.assertResult(fx.call().stdout, "completed", "ok")
+        self.assertEqual(1, fx.call_count())
+
+    def test_network_marker_check_ignores_a_message_that_is_not_text(self):
+        events = completed_events()
+        odd = [{"type": "error", "message": 5}, {"type": "error", "message": None}]
+        fx = self.fixture([completed(events=events[:-1] + odd + events[-1:])], settings=NO_RETRY, test_args=ONE_TRY)
+        proc = fx.call()
+        self.assertResult(proc.stdout, "completed", "ok")
+        self.assertEqual(2, fx.ends()[0]["event_counts"]["error"])
 
 
 if __name__ == "__main__":
