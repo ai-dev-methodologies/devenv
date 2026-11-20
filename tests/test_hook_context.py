@@ -2168,5 +2168,34 @@ class StopOutputWriteTests(LaneCase):
                 self.assertIn("main idle", out["reason"])
 
 
+class LaneCiteStopTests(LaneCase):
+    """premise U1b: the cite notice of lane_ledger.cite_notices reaches the Stop hook's systemMessage, in a session
+    with no lane signal and next to a lane block, and never enters the block."""
+
+    NOTICE = ("lane check: cite: rules/sample-rules.md:4 is cited without its whole line in this message; the whole "
+              "line, what it protects and what this action touches should be shown")
+
+    def test_cite_notice_reaches_the_stop_hook_output(self):
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True, capture_output=True)  # read from its top
+        (self.proj / "rules").mkdir()
+        (self.proj / "rules" / "sample-rules.md").write_bytes((FIXTURES / "premise" / "rules-sample.md").read_bytes())
+        last = (FIXTURES / "premise" / "message-cited.md").read_text(encoding="utf-8")
+        with self.subTest("(a) a session with no lane signal"):
+            proc, out = self.stop(last_assistant_message=last)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIsNotNone(out, proc.stderr)
+            self.assertNotIn("decision", out)
+            self.assertIn(self.NOTICE, out["systemMessage"].split("\n"))
+            self.assertFalse((self.root / "lanes").exists())
+        with self.subTest("(b) a session with a return not handled"):
+            self.lane("a1111111111111111", "bg", finished=True)
+            proc, out = self.stop(last_assistant_message=last)
+            reason = self.assert_blocked(proc, out)
+            self.assertIn("returned lane bg (a1111111111111111)", reason)
+            self.assertTrue(reason.endswith("(lane block 1 of 3 this turn)"), reason)
+            self.assertNotIn("lane check: cite: ", reason)
+            self.assertIn(self.NOTICE, out["systemMessage"].split("\n"))
+
+
 if __name__ == "__main__":
     unittest.main()
