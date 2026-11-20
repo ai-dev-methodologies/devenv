@@ -104,7 +104,7 @@ flowchart TD
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | lean 모드를 켜고, 상태를 읽고, 끈다. 끄기 스킬은 사용자가 입력한다 |
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/cross-verify/SKILL.md` | `/devenv:cross-verify` 스킬이다. 두 검토자가 판정하고 합의하는 단계와 단계마다 쓰는 파일을 정한다 |
-| `scripts/cross_verify_run.py` | 교차 검증 단계의 codex 호출 한 번을 기한 안에서 돌리고, JSON 이벤트와 stderr를 두 파일로 따로 받고, 시도의 끝을 결말 여섯 가운데 하나로 가려 해시 사슬 장부에 덧붙인다. 일시 장애는 스크립트가 수명 안에서 스스로 기다렸다 다시 부르고 더 긴 기다림은 다음 `call`에 넘긴다. 아직 어느 스킬도 부르지 않는다 |
+| `scripts/cross_verify_run.py` | 교차 검증 단계의 codex 호출 한 번을 기한 안에서 돌리고, JSON 이벤트와 stderr를 두 파일로 따로 받고, 단계마다 답을 검사해(빈 값 · 단계의 형식 · 맥락) 통과한 답만 단계 출력 파일로 쓰고, 시도의 끝을 결말 여섯 가운데 하나로 가려 해시 사슬 장부에 덧붙인다. 일시 장애 · 검사에 떨어진 답 · 원인을 모르는 실패는 스크립트가 수명 안에서 스스로 두 번까지 다시 부르고 더 긴 기다림은 다음 `call`에 넘기며, 그 밖의 끝은 결과 줄을 내고 장부에 썼으면 마지막 알림 줄을 더한다. `start` · `open` 명령이 run-start · stage-open 줄을 쓰고 `/devenv:cross-verify`가 세 명령을 부른다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
 | `hooks/hooks.json` | 훅 스크립트 8개의 등록 9개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을 함께 맡는다 |

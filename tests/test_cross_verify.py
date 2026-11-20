@@ -438,11 +438,11 @@ BIG_HEADINGS = ["Call and arguments", "Settings of the two reviewers", "The outp
                 "Recording the run as an order", "Permission prompts"]
 SMALL_HEADINGS = ["A Claude lane", "A <tool> call", "Brief text (S0)", "Reply text (S2)", "Draft text (S3)",
                   "Agreed text (S4)", "Confirmation text (S5)", "Rewrite and second confirmation text (S6)"]
-FILE_NAMES = ["<stem>-xv-brief.md", "<stem>-xv-claude-1.md", "<stem>-xv-<tool>-1.md", "<stem>-xv-<tool>-1-run.log",
-              "<stem>-xv-claude-2.md", "<stem>-xv-<tool>-2.md", "<stem>-xv-<tool>-2-run.log", "<stem>-xv-draft.md",
-              "<stem>-xv-draft-run.log", "<stem>-xv-agreed.md", "<stem>-xv-confirm-1.md",
-              "<stem>-xv-confirm-1-run.log", "<stem>-xv-agreed.r2.md", "<stem>-xv-confirm-2.md",
-              "<stem>-xv-confirm-2-run.log", "<stem>-xv-sent.md"]
+FILE_NAMES = ["<stem>-xv-brief.md", "<stem>-xv-claude-1.md", "<stem>-xv-<tool>-1.md",
+              "<stem>-xv-claude-2.md", "<stem>-xv-<tool>-2.md", "<stem>-xv-draft.md",
+              "<stem>-xv-agreed.md", "<stem>-xv-confirm-1.md",
+              "<stem>-xv-agreed.r2.md", "<stem>-xv-confirm-2.md",
+              "<stem>-xv-sent.md", "<stem>-xv-ledger.jsonl", "<stem>-xv-S<k>-<tool>-a<n>-events.jsonl"]
 STAGE_ROWS = {"S0 brief": "none", "S1 first verdicts": "before", "S2 replies": "before", "S3 draft": "before",
               "S4 agreed text": "none", "S5 confirm": "before", "S6 rewrite, confirm again": "before"}
 STAGE_FIRST_LINES = {"Brief text (S0)": ["# Cross verification brief <stem>"],
@@ -564,8 +564,8 @@ REQUIRED_LINES = [
     ("A text that goes to <tool> names a file by its path in the work folder and never by a path"
      " of this machine."),
     ("The read-only sandbox of <tool> stops writes and does not stop reads: that <tool> reads only"
-     " its work folder is a request of the instruction sentence that the log can only confirm"
-     " afterwards."),
+     " its work folder is a request of the instruction sentence that the events file of the call can"
+     " only confirm afterwards."),
     ("Write every file that lies in the work folder of a call, and every file held back, into"
      " `<stem>-xv-sent.md` before that call."),
     ("Before the first <tool> call tell the user in one line what is sent; the user's call of this"
@@ -582,37 +582,42 @@ REQUIRED_LINES = [
      " `<stem>-xv-brief.md` | none |"),
     ("| S1 first verdicts | a Claude lane and a <tool> call, both at once | the brief only |"
      " `<stem>-xv-brief.md` and the target files | `<stem>-xv-claude-1.md`,"
-     " `<stem>-xv-<tool>-1.md`, `<stem>-xv-<tool>-1-run.log` | before the <tool> call |"),
+     " `<stem>-xv-<tool>-1.md` | before the <tool> call |"),
     ("| S2 replies | a Claude lane and a <tool> call, both at once | the brief, its own first"
      " verdict, the first verdict of the other lane | `<stem>-xv-brief.md`,"
      " `<stem>-xv-claude-1.md`, `<stem>-xv-<tool>-1.md`, `stage-2.md` and the target files |"
-     " `<stem>-xv-claude-2.md`, `<stem>-xv-<tool>-2.md`, `<stem>-xv-<tool>-2-run.log` | before the"
+     " `<stem>-xv-claude-2.md`, `<stem>-xv-<tool>-2.md` | before the"
      " <tool> call |"),
     ("| S3 draft | a <tool> call | the brief, both first verdicts, both replies |"
      " `<stem>-xv-brief.md`, `<stem>-xv-claude-1.md`, `<stem>-xv-<tool>-1.md`,"
      " `<stem>-xv-claude-2.md`, `<stem>-xv-<tool>-2.md`, `stage-3.md` and the target files |"
-     " `<stem>-xv-draft.md`, `<stem>-xv-draft-run.log` | before the <tool> call |"),
+     " `<stem>-xv-draft.md` | before the <tool> call |"),
     ("| S4 agreed text | a Claude lane | the brief, both first verdicts, both replies, the draft |"
      " none | `<stem>-xv-agreed.md` | none |"),
     ("| S5 confirm | a <tool> call | the brief, the agreed text, both first verdicts, both"
      " replies, the draft | `<stem>-xv-brief.md`, `<stem>-xv-agreed.md`, `<stem>-xv-claude-1.md`,"
      " `<stem>-xv-<tool>-1.md`, `<stem>-xv-claude-2.md`, `<stem>-xv-<tool>-2.md`,"
-     " `<stem>-xv-draft.md`, `stage-5.md` and the target files | `<stem>-xv-confirm-1.md`,"
-     " `<stem>-xv-confirm-1-run.log` | before the <tool> call |"),
+     " `<stem>-xv-draft.md`, `stage-5.md` and the target files | `<stem>-xv-confirm-1.md`"
+     " | before the <tool> call |"),
     ("| S6 rewrite, confirm again | a Claude lane, then a <tool> call | the brief, the"
      " confirmation of S5, the agreed text, both first verdicts, both replies, the draft |"
      " `<stem>-xv-brief.md`, `<stem>-xv-confirm-1.md`, `<stem>-xv-agreed.md`,"
      " `<stem>-xv-agreed.r2.md`, `<stem>-xv-claude-1.md`, `<stem>-xv-<tool>-1.md`,"
      " `<stem>-xv-claude-2.md`, `<stem>-xv-<tool>-2.md`, `<stem>-xv-draft.md`, `stage-5.md`,"
-     " `stage-6.md` and the target files | `<stem>-xv-agreed.r2.md`, `<stem>-xv-confirm-2.md`,"
-     " `<stem>-xv-confirm-2-run.log` | before the <tool> call |"),
+     " `stage-6.md` and the target files | `<stem>-xv-agreed.r2.md`, `<stem>-xv-confirm-2.md`"
+     " | before the <tool> call |"),
+    ("A <tool> call also leaves the attempt files of its runner in the output folder, next to the"
+     " runner's ledger `<stem>-xv-ledger.jsonl`: `<stem>-xv-S<k>-<tool>-a<n>-events.jsonl`,"
+     " `-err.log`, `-answer.md` and, after an unknown end, `-tail.txt`."),
     "S6 runs only when the confirmation of S5 has objections.",
     "The next stage is the first stage that has no output file of a valid shape.",
     ("Before resuming, compare the fixed values in the brief with the target now and check every"
      " existing output file again; when a fixed value differs, do not resume and ask the user for"
      " a new stem, and rename a file that is no longer valid and run its stage again."),
-    ("A <tool> call that failed leaves a run log and no output file: a resume does not call it"
-     " again, the report names it, and the user decides on a new stem."),
+    ("A <tool> call that does not end in `outcome=completed` writes no output file (a file that was"
+     " there before the call stays as it was): the run stops at that stage with its notice line, and"
+     " a later run of this skill with the same stem opens that stage again within the limits of the"
+     " stem, except a stage whose output the main did not accept, which is not opened again."),
     ("This skill never edits the target; applying an agreed change is a separate order with its"
      " own review."),
     ("The read list of a <tool> call is every file that lies in its work folder: the files that"
@@ -651,44 +656,75 @@ REQUIRED_LINES = [
     ("Run the quota check (see Quota check) right before the call, and call <tool> only when it"
      " exits 0."),
     ("Build the work folder: copy into it every file of the read list of the stage (see Stages and"
-     " files and What is sent to <tool>), write the stage text into it as `stage-<k>.md` from S2"
-     " on (in S6 also the text of S5 as `stage-5.md`), then count the files in the work folder and"
-     " compare the count with the read list; when the count differs, do not make the call, build"
-     " the folder again once, and when the count still differs end the run as stopped."),
+     " files and What is sent to <tool>), write the stage text from S2 on into the output folder as"
+     " `<stem>-xv-stage-<k>.md` and copy it into the work folder as `stage-<k>.md` (in S6 also the"
+     " text of S5 as `stage-5.md`), then count the files in the work folder and compare the count"
+     " with the read list; when the count differs, do not make the call, build the folder again"
+     " once, and when the count still differs end the run as stopped."),
     ("Search every file in the work folder as What is sent to <tool> says, the brief and the stage"
      " text included, and write the files of the folder into `<stem>-xv-sent.md`; check that the"
      " path of the work folder does not lie under the home folder, because <tool> tells that path"
      " to its model; make no call when a file has a hit or the path lies under the home folder."),
-    "Run the command below as one command in the background:",
-    ("Wait for the completion notice of the command, which carries its exit code; never wait in a"
-     " shell loop or with sleep, and never read the log while it grows."),
-    ("Read the head of the log: the model, the effort and the sandbox must be the ones requested,"
-     " or the stage is not accepted."),
-    ("Read the shell commands in the log: every file read must be on the read list of the stage,"
-     " and a file outside the work folder that is read means the stage is not accepted and the"
-     " main tells the user its path; in S1 the name `<stem>-xv-claude-1.md` anywhere in the log"
-     " means the stage is not accepted, because neither the brief nor the instruction sentence"
-     " names it; a read through a tool other than the shell is reported as an independence that"
-     " could not be confirmed."),
-    ("Check the shape of the output file that the command wrote (see Line shapes and how to read"
-     " them)."),
-    ("<tool> exec -m <model> -c model_reasoning_effort=<effort> -s read-only --skip-git-repo-check"
-     " -C <work folder> -o <output file> \"<instruction sentence>\" < <work"
-     " folder>/<stem>-xv-brief.md > <log file> 2>&1"),
+    ("Run the call with the runner: `start` once for the stem (it writes nothing when the run has"
+     " started already), then `open` once for this stage in this run of the skill, with every file of"
+     " the work folder as `--file <name in the work folder>=<absolute path of its source>` (the"
+     " source of `stage-<k>.md` is `<stem>-xv-stage-<k>.md`), then `call` as one command in the"
+     " background:"),
+    ("devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_verify_run.py start --area <output folder>"
+     " --name <stem> --py ${user_config.python}"),
+    ("devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_verify_run.py open --area <output folder> --name"
+     " <stem> --stage <k> --work-folder <work folder> --file <name>=<source> --py ${user_config.python}"),
+    ("devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_verify_run.py call --area <output folder> --name"
+     " <stem> --stage <k> --model <model> --effort <effort> --py ${user_config.python}"),
+    ("Each command is one line and joins no other command with `;`, `&&` or a pipe, and each prints"
+     " exactly one result line on standard output. A result line of `start` or `open` without"
+     " `outcome=completed` stops the run at this stage as step 6 says, and `call` is not run."
+     " `open` is never run again after a `call` of the"
+     " same run of the skill, because it starts the retries of the stage again. The runner gives"
+     " <tool> the brief on standard input and runs it read only with this fixed argument list:"),
+    ("Wait for the completion notice of the call: the main waits for the completion notice and then"
+     " reads the result line on standard output; never wait in a shell loop or with sleep, and never"
+     " read the files of the call while it runs. A call can run for about 96 minutes, so it never"
+     " runs in the foreground; when it ends with no result line, tell the user the text of the last"
+     " notice line of the ledger, say that the line may come from an earlier call, and stop."),
+    ("Read the result line: on `next=call` run the quota check and then the same `call` command"
+     " again, and nothing else; on any result without `outcome=completed` tell the user the notice"
+     " line (the text after `notice: `, or the result line when the command printed no notice line)"
+     " word for word and stop at that stage."),
+    ("Read the shell commands in the events file of the completed attempt"
+     " (`<stem>-xv-S<k>-<tool>-a<n>-events.jsonl`, `<n>` from the `attempt=` field of the result"
+     " line): every file read must be on the read list of the stage, and a file outside the work"
+     " folder that is read means the stage is not accepted and the main tells the user its path; in"
+     " S1 the name `<stem>-xv-claude-1.md` anywhere in the events file means the stage is not"
+     " accepted, because neither the brief nor the instruction sentence names it; a read through a"
+     " tool other than the shell is reported as an independence that could not be confirmed."),
+    ("On `outcome=completed` the runner has checked the answer against the stage table (Line shapes"
+     " and how to read them) and written it to the output file of the stage; the main still checks"
+     " the events file as step 7 says and the tree hash of a code target (see Code targets). When"
+     " one of them fails, the main renames the output file to `<name>.rej<k>.md`, tells the user the"
+     " reason in one line, and stops at that stage and does not call that stage again; this"
+     " rejection spends no retry, and the output file does not stay as the result of the stage."),
+    ("<tool> exec --json --ignore-user-config -m <model> -c model_reasoning_effort=<effort> -s"
+     " read-only --skip-git-repo-check -C <work folder> -o <answer file> \"<instruction sentence and"
+     " end line sentence>\""),
     ("You are the <tool> lane of a cross verification. The brief is on standard input in every"
      " stage and stays in force; your task is the brief itself in stage 1 and the file"
      " stage-<k>.md in your working folder from stage 2 on. Read every file with shell commands"
      " such as cat or sed -n and with no other tool, so that your log shows what you read. Read"
      " nothing outside your working folder and write no file: your last message is the whole text"
      " of your output file."),
+    ("After this sentence the runner adds `This is stage <k>, attempt <n>; end your last message"
+     " with the line end S<k> a<n>.`, and an answer whose last line is not that end line does not"
+     " pass its check."),
     ("The work folder is a new empty folder in the system temporary folder, outside the repository"
-     " and the home folder, made for each <tool> call and named after the stem, the stage and the"
-     " rewrite number (0 for the first call of a stage, `<k>` for the call after"
-     " `<name>.rej<k>.md`); it holds copies only, and the output file and the log are written by"
-     " absolute path into the output folder."),
-    ("A <tool> call is never retried: a call that failed ends the run as stopped; a malformed"
-     " output and a stage that is not accepted are not retries but one rewrite for that lane (see"
-     " Line shapes and how to read them)."),
+     " and the home folder, made for each <tool> call and named after the stem and the stage; it"
+     " holds copies only, the runner builds it again from the sources of `open` when it is missing or"
+     " differs, and the runner writes the answer, the attempt files and the output file by absolute"
+     " path into the output folder."),
+    ("The runner calls <tool> again by itself, at most twice after the first attempt (after 1 and 5"
+     " minutes), for an answer that fails its check, a lost connection or an unknown failure; a"
+     " failure that is not retried, and the end of the last retry, end the call with one notice"
+     " line."),
     ("Copy a stage text word for word; fill in only file names, numbers and fixed values, and give"
      " it to a Claude lane in the prompt and to the <tool> lane as `stage-<k>.md`."),
     "| Stage | Line 1 | Line 2 | How it is read |",
@@ -701,12 +737,13 @@ REQUIRED_LINES = [
      " `agreed` only when M is 0; N counts the agreed items and M the open ones |"),
     ("| confirmation (S5, S6) | `confirmed` or `objections` | `confirmed n · objections m` | n"
      " plus m is N plus M of the text that was confirmed; line 1 is `confirmed` only when m is 0 |"),
-    ("The main counts every shape line itself; a judging line whose counts do not add up, or a"
-     " first line that does not match the table, is not accepted."),
-    ("A rejected output, and the output of a stage that is not accepted, is renamed to"
-     " `<name>.rej<k>.md` (`<k>` from 1) and its stage is run once more for that lane; the log of"
-     " a rejected <tool> call is renamed to `<name>.rej<k>-run.log` so that a new call never"
-     " overwrites it; a second rejection of the same lane ends the run as stopped."),
+    ("The main counts every shape line of a Claude lane's output itself; a judging line whose counts"
+     " do not add up, or a first line that does not match the table, is not accepted. The runner"
+     " checks the answer of a <tool> call against the same table before it writes the output file."),
+    ("A rejected output of a Claude lane, and its output in a stage that is not accepted, is renamed"
+     " to `<name>.rej<k>.md` (`<k>` from 1) and its stage is run once more for that lane; a second"
+     " rejection of the same lane ends the run as stopped. The output of a <tool> call that is not"
+     " accepted is renamed the same way and its stage is not called again (see A <tool> call)."),
     ("An item is agreed when both lanes hold the same position after S2, or when one lane accepted"
      " a condition of the other in writing and the condition is written in the item; every other"
      " item is open."),
@@ -742,9 +779,11 @@ REQUIRED_LINES = [
     "| agreed-text rewrite | one: S6 |",
     ("| Claude cut retries | three retries for one stage; the retry of a call that was cut and"
      " wrote no output is not counted as a lane call |"),
-    ("| malformed-output rewrite | one for each lane under one stem, for a malformed output or a"
-     " stage that is not accepted; a second one of the same lane ends the run as stopped |"),
-    "| <tool> calls per stem | six: five regular calls (S1, S2, S3, S5, S6) and one rewrite |",
+    ("| malformed-output rewrite | one for the Claude lane under one stem, for a malformed output or"
+     " a stage that is not accepted; a second one ends the run as stopped; a <tool> call has no"
+     " rewrite, its runner calls again by itself |"),
+    ("| <tool> attempts per stem | twelve, counted by the runner from the `attempt-start` lines of"
+     " the ledger; one call runs at most three attempts |"),
     "| Claude lane calls per stem | five: four regular lanes (S1, S2, S4, S6) and one rewrite |",
     "| End state | Condition | What the user gets |",
     ("| End state: complete | the confirmation of S5 or S6 is `confirmed` and M is 0 | the path of"
@@ -756,9 +795,10 @@ REQUIRED_LINES = [
     "| End state: not run | the quota check before S1 failed | one line with the reason |",
     ("| End state: stopped | a later quota check failed, a Claude lane was cut again after its"
      " three retries, a lane gave a malformed output or was not accepted a second time, a <tool>"
-     " call failed, a work folder had a wrong count a second time, or a limit would be exceeded |"
-     " the last output file and the next stage |"),
-    ("A call with the same stem never refills a limit: count the calls from the run logs and the"
+     " call failed or was not accepted, a work folder had a wrong count a second time, or a limit"
+     " would be exceeded | the last output file and the next stage |"),
+    ("A call with the same stem never refills a limit: count the <tool> attempts from the"
+     " `attempt-start` lines of the ledger `<stem>-xv-ledger.jsonl` and the rewrites from the"
      " rejected files."),
     ("A Claude lane that is continued with SendMessage counts as one lane call; count the Claude"
      " lane calls from the output files and the rejected files of the stem."),
@@ -780,8 +820,8 @@ REQUIRED_LINES = [
     "Give no test result to a lane before S1.",
     ("In a session that records its work as orders, record the run as one order of the stage"
      " verification with `--area engine`, seal it before the first lane and before the brief is"
-     " written, and list the files of the stage table, the rejected files and `<stem>-xv-sent.md`"
-     " as its write list."),
+     " written, and list the files of the stage table, the stage texts, the ledger and the attempt"
+     " files of the runner, the rejected files and `<stem>-xv-sent.md` as its write list."),
     ("The role line of that order names the Claude lane (`general-purpose`, its model and its"
      " effort); the <tool> model and effort go into its context."),
     ("Name that order as the stem of `--name`, so that every file named `<stem>-xv-` and a name is"
@@ -789,9 +829,10 @@ REQUIRED_LINES = [
     ("The closing conditions of that order are that the agreed text exists as a file and that the"
      " confirmation of the run has its line `confirmed n · objections m` once; the registry row is"
      " written by the main after it has checked the return."),
-    ("Claude Code asks before each `<tool> exec` call and before each git command, because this"
-     " skill pre-approves only its two scripts; to run without prompts, add `Bash(<tool> exec *)`"
-     " and the git commands you accept to your own permission rules."),
+    ("Claude Code asks before each command of `cross_verify_run.py`, which runs `<tool> exec`"
+     " itself, and before each git command, because this skill pre-approves only its two scripts;"
+     " to run without prompts, add a rule for `cross_verify_run.py` and the git commands you accept"
+     " to your own permission rules."),
     "Tell the user before the first stage which calls will ask.",
 ]
 STAGE_TEXTS = {
@@ -844,6 +885,7 @@ STAGE_TEXTS = {
              " (read), (ran) or (inferred)."),
             ("- Optional: one unnumbered line per part of the target, such as P3: dispatchable or P3:"
              " needs fix (H1, M2). Unnumbered lines are not counted."),
+            "- For the <tool> lane the runner's end line is the one line after these.",
             "- No other line: no preface, no summary, no closing.",
         ]),
     ],
@@ -870,6 +912,7 @@ STAGE_TEXTS = {
             ("- After them, optional lines about your own findings, only to withdraw one or to change"
              " its grade after reading the other verdict: own claude#M3 · withdraw · <reason> (read)"
              " or own <tool>#H2 · regrade M · <reason> (read). These lines are not counted."),
+            "- For the <tool> lane the runner's end line is the one line after these.",
             "- Write no new finding and no other line.",
         ]),
     ],
@@ -902,6 +945,7 @@ STAGE_TEXTS = {
              " (result <result>), then closes: ..."),
             "- Section ## dropped. Per dropped finding: - <tool>#M3 · <why it is dropped>",
             "- Section ## Verdict per part, only when the brief asked for it: one line per part.",
+            "- For the <tool> lane the runner's end line is the one line after these.",
             "- No other line.",
         ]),
     ],
@@ -964,6 +1008,7 @@ STAGE_TEXTS = {
             ("- After them, one line per dropped entry: dropped claude#L2 · confirmed · <reason>"
              " (read) or dropped claude#L2 · objection · <reason> (read). These lines are not counted"
              " in the two numbers, and one objection among them makes line 1 objections."),
+            "- For the <tool> lane the runner's end line is the one line after these.",
             "- Each line ends with (read) or (inferred). No other line.",
         ]),
     ],
@@ -1401,8 +1446,8 @@ class SkillBodyTests(unittest.TestCase):
     def test_tool_inputs_are_copied_counted_and_read_by_shell(self):
         call = self.sec("A <tool> call")
         for prefix in ("2. Build the work folder", "3. Search every file in the work folder",
-                       "5. Wait for the completion notice", "6. Read the head of the log",
-                       "7. Read the shell commands in the log"):
+                       "5. Wait for the completion notice", "6. Read the result line",
+                       "7. Read the shell commands in the events file"):
             with self.subTest(step=prefix[:2]):
                 self.assertEqual(1, len([t for t in call.split("\n") if t.startswith(prefix)]))
         instruction = [x for t in boxes(call) for x in t if x.startswith(tool("You are the <tool> lane"))]
@@ -1410,7 +1455,7 @@ class SkillBodyTests(unittest.TestCase):
         self.assertIn("Read every file with shell commands", instruction[0])
         self.assertIn("with no other tool", instruction[0])
         folder = line_starting(call, "The work folder is a new empty folder in the system temporary folder")
-        for needle in (tool("made for each <tool> call"), "named after the stem, the stage and the rewrite number"):
+        for needle in (tool("made for each <tool> call"), "named after the stem and the stage"):
             self.assertIn(needle, folder)
 
     def test_body_does_not_rely_on_the_delegation_group(self):

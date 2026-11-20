@@ -1384,8 +1384,16 @@ SKILL_SCRIPTS = {
     "cycle": ({"cross_critic.py", "review_exempt.py", "review_rounds.py", "lane_ledger.py"}, False),
     "doctor": ({"doctor.py"}, False),
     "setup": ({"baseline_sync.py", "cross_critic.py"}, False),
-    "cross-verify": ({"cross_verify.py", "cross_critic.py"}, False),
+    "cross-verify": ({"cross_verify.py", "cross_critic.py", "cross_verify_run.py"}, False),
 }
+# Scripts a skill body calls with no allowed-tools rule, so the user confirms each call.
+NOT_PRE_APPROVED = {"cross-verify": {"cross_verify_run.py"}}
+
+
+def pre_approved(name):
+    return SKILL_SCRIPTS[name][0] - NOT_PRE_APPROVED.get(name, set())
+
+
 # Skills only the user may run (`disable-model-invocation: true`); every other skill leaves it out.
 USER_ONLY = {"lean-off", "cycle", "doctor", "setup", "cross-verify"}
 
@@ -1428,13 +1436,31 @@ class SkillFrontmatterTests(unittest.TestCase):
 
     def test_allowed_tools_list_each_called_script(self):
         for name, text in self.texts.items():
-            scripts, env_form = SKILL_SCRIPTS[name]
-            expected = {f"Bash({SCRIPT_PREFIX}{script} *)" for script in scripts}
+            env_form = SKILL_SCRIPTS[name][1]
+            expected = {f"Bash({SCRIPT_PREFIX}{script} *)" for script in pre_approved(name)}
             if env_form:
                 expected.add(f"Bash(env -u CLAUDE_CODE_SESSION_ID {SCRIPT_PREFIX}check_handoff.py *)")
                 self.assertIn("env -u CLAUDE_CODE_SESSION_ID " + SCRIPT_PREFIX + "check_handoff.py", text)
             with self.subTest(skill=name):
                 self.assertEqual(expected, set(allowed_rules(frontmatter(text).get("allowed-tools"))))
+
+    def test_not_pre_approved_holds_only_the_cross_verify_runner(self):
+        self.assertEqual({"cross-verify": {"cross_verify_run.py"}}, NOT_PRE_APPROVED)
+        self.assertIn("cross_verify_run.py", SKILL_SCRIPTS["cross-verify"][0])
+
+    def test_not_pre_approved_script_is_absent_from_the_allowed_tools_line(self):
+        for name, scripts in NOT_PRE_APPROVED.items():
+            value = frontmatter(self.texts[name]).get("allowed-tools") or ""
+            for script in scripts:
+                with self.subTest(skill=name, script=script):
+                    self.assertNotIn(script, value)
+
+    def test_not_pre_approved_skip_leaves_the_other_scripts_required(self):
+        for name in SKILL_SCRIPTS:
+            if name not in NOT_PRE_APPROVED:
+                with self.subTest(skill=name):
+                    self.assertEqual(SKILL_SCRIPTS[name][0], pre_approved(name))
+        self.assertEqual({"cross_verify.py", "cross_critic.py"}, pre_approved("cross-verify"))
 
     def test_engine_has_no_commands_directory(self):
         # The plugin registers skills; commands/ stays empty so no second /handoff appears.
