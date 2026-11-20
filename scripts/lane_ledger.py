@@ -35,6 +35,13 @@ Idle check (idle_problem), at the stop only: a background run (a background_task
 running) while no lane of this session is running (running_lanes) and its ledger holds no waiting record (a waiting
 row that is not invalid, a pending lane that is not stale) blocks the stop as `main idle`, judged after the close
 lines are written; `lane-idle` in the user layer's `## project-off` turns only this check off for a repository.
+Cite notice (cite_notices), at the stop only: a rules file line the last message cites as path.md:line outside code
+fences (the files and forms of the premise check, rules_layer.rule_cites and read_cite) while the message does not
+hold that whole line shows the notice `lane check: cite: <path>:<line> ...`, at most three a stop, read from the
+first 100 cites. A repository path is read under the git toplevel only: none outside git, none whose way passes
+~/.claude (the folder by identity, links followed) or cannot be compared.
+It never blocks and is never counted as a block or an unresolved name; it shows in a session with
+no lane signal too, and a subagent stop, `off` in `## lane-ledger` and `lane-check` in `## project-off` turn it off.
 The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
 its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
 Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
@@ -1964,16 +1971,86 @@ def idle_problem(ctx):
 
 
 # --- the stop --------------------------------------------------------------------------------------------
+def in_user_layer(top, home, cite):
+    """True when the repository path of `cite` (a "rule" cite of rules_layer.rule_cites) under the git toplevel `top`
+    passes the user layer folder `home`/.claude on its way, judged by identity (st_dev and st_ino), not by name: every
+    folder of the path as written is compared, and each link met is walked again as its target with the rest of the
+    path, so another case of the name, a link to the folder and a link that passes through it and leaves again are
+    caught. True too when it cannot be compared (no user layer folder, a missing part, a link loop, a path the system
+    refuses): such a file is read only as a ~/ cite, under the closed list and the link rule of the user layer."""
+    try:
+        want = Path(home, ".claude").stat()
+        todo = [Path(top) / cite["path"]]
+        while todo:
+            path = todo.pop()
+            here = Path(path.anchor)
+            parts = path.parts[1:]
+            for i, part in enumerate(parts, 1):
+                here = here / part
+                got = here.stat()
+                if (got.st_dev, got.st_ino) == (want.st_dev, want.st_ino):  # the same folder, however it is spelled
+                    return True
+                if here.is_symlink():
+                    todo.append(Path(here.parent, os.readlink(here), *parts[i:]))  # a link met on the way: its target and the rest of the path are walked the same way
+                    break  # the rest of this path is walked behind the link
+    except (OSError, RuntimeError, ValueError):
+        return True  # no folder to compare with, a link loop or a path the system refuses: not read
+    return False
+
+
+def cite_notices(last, cwd, home):
+    """The cite notice lines of a stop ([] when there are none): each rules file line the last message `last` cites
+    as path.md:line outside code fences (rules_layer.rule_cites, the rules files of the premise check with the
+    `rule-files` of the user and project layers' `## premise`) whose whole line, spaces around it dropped, the
+    message does not hold anywhere. It reads the first 100 cites (read_cite: a line it cannot read gives no notice)
+    and stops at three notices; past 100 cites one notice says the rest was not read. A text with no path.md:line
+    reads no file. A repository path is read under the git toplevel only (git_layers and the project layer file the
+    settings read, the main worktree's in a linked worktree): outside git, or when ~/.claude lies on its way by
+    identity, links followed, or the way cannot be compared (in_user_layer), it is not read. Never raises: an error
+    anywhere is the one notice `lane check: cite: not judged (<error name>)`, with the error's name and message once
+    on stderr."""
+    out = []
+    try:
+        rl = sibling("rules_layer")
+        if not rl.RULE_CITE.search(last):  # a text without path.md:line reads no file
+            return []
+        top, main_tree = rl.git_layers(Path(cwd))  # the same toplevel and main worktree the settings read of this stop use
+        layer, _ = rl.premise(rl.user_file(home)[0], rl.project_file(top, main_tree)[0] if top else None)
+        cites = rl.rule_cites(last, layer["rule-files"])
+        for cite in cites[:100]:  # a stop reads at most 100 cites
+            if cite["kind"] == "rule" and (top is None or in_user_layer(top, home, cite)):  # no git toplevel or a user layer path is not read as a repository file
+                continue
+            got, _ = rl.read_cite(top, home, cite)
+            if got is not None:
+                line = got["line"]
+                if line.strip() not in last:
+                    out.append(f"lane check: cite: {cite['cite']} "
+                               "is cited without its whole line in this message; the whole line, what it protects and what this action touches should be shown")
+            if len(out) >= 3:  # three notices are enough, read no more
+                break
+        if len(cites) > 100 and len(out) < 3:  # tell that the rest was not read
+            out.append("lane check: cite: more than 100 citations in this message; only the first 100 were checked")
+        return out
+    except Exception as exc:  # a warning check must not break the stop
+        try:  # the name and the message, once, where the stop's error output goes
+            print(f"lane_ledger: cite notice not judged ({type(exc).__name__}: {str(exc)!a})", file=sys.stderr)
+        except Exception:  # an error output that cannot be written leaves the notice and the stop as they are
+            pass
+        return [f"lane check: cite: not judged ({type(exc).__name__})"]
+
+
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
     """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None, "notices":
     [lines], "hash", "unresolved": [row and lane names, `main idle`, `table end line`], "turn": this turn's start
     record id or None}. The table end line and the remaining-work table judged are the latest ones in this turn's main text (the
     last message included) written after the turn's last lane block, or anywhere in the turn when it had none, so a
     table pasted after a blocked one, another column name, a code block or a report without the table clears it;
-    both table problems are named when both hold. Inactive (nothing read beyond the signals, nothing written) for a
+    both table problems are named when both hold. Inactive (nothing read beyond the signals and the cite notice, nothing written) for a
     subagent stop, `off`, a repository the user layer's `## project-off` lists with `lane-check`, or when none of
     these holds: a SubagentStart marker of this session, a meta of a main-thread lane, a ledger event of this
-    session, a table end line or a close line in the last message. `since` (the previous stop's time) picks the
+    session, a table end line or a close line in the last message. A stop inactive for that last reason still
+    returns the cite notice (cite_notices), which reads the last message and the rules files it cites and writes
+    nothing. `since` (the previous stop's time) picks the
     drops to show. Close lines (text_closes) are written first: the rows and returns are judged on the ledger with
     their events (added to the events read, never read again), the table end line on the ledger as it was before
     (the hash a table pasted in this turn can carry), and "hash" is the ledger's hash after them; their blocks come
@@ -2001,6 +2078,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     idle_off = "lane-idle" in rl.project_off_here(rl.user_file(home)[0], cwd)[0]
     now = time.time() if now is None else now
     last = data.get("last_assistant_message") if isinstance(data.get("last_assistant_message"), str) else ""
+    cite_notes = cite_notices(last, cwd, home)
     transcript = Path(path)
     session_dir = transcript.with_suffix("") / "subagents"
     damaged = []
@@ -2024,6 +2102,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     marker_errors = []
     if not (read_markers(root, sid, marker_errors) or marker_errors or lane_meta or mine or footer_seen or close_seen
             or damaged):
+        out["notices"] = writable(cite_notes)  # inactive, but a cite notice still shows
         return out
     ctx = Context(sid, cwd=cwd, root=root, home=home, settings=settings, now=now, session_dir=session_dir,
                   transcript=transcript, at_stop=True, background_tasks=data.get("background_tasks"),
@@ -2078,6 +2157,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
         notices += [f"lane dropped: {ev.get('name')} ({ev.get('note') or 'no note'})"
                     for ev in after.folded["drops"] if float(ev["ts"]) > since]
         notices += [baseline_text(ev) for ev in after.folded["baselines"] if float(ev["ts"]) > since]
+    notices += cite_notes  # the cite notice comes last
     out.update(active=True, block=block, notices=notices, hash=ledger_hash(grown, sid), unresolved=unresolved,
                turn=ctx.turn["key"])
     if block:

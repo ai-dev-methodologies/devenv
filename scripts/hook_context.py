@@ -79,6 +79,9 @@ in the last message also turns the check on: an applied line is a notice, a refu
 is never counted as a block, and the stop after the cap still reads them. The idle check (lane_ledger.idle_problem: a
 background shell running while no lane runs and the ledger holds no waiting record) blocks as `main idle` and counts
 in the same LANE_BLOCKS per turn.
+The cite notice (lane_ledger.cite_notices: a rules file line the last message cites as path.md:line without holding
+that whole line) is a `lane check: cite: ` notice in `systemMessage`, shown in a session with no lane signal too. It
+never blocks and is never counted.
 
 Evidence check (evidence_seal.check, see that module for the files and how they are compared), after the context
 part and before the lane check, only when usage is under the block level and the context part did not block (a

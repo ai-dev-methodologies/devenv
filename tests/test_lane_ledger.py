@@ -4107,5 +4107,272 @@ class IdleCheckTests(Case):  # idlecheck U1: a background run with no running la
             self.assertFalse(any(ln.lstrip().startswith("lane-close: ") for t in texts for ln in t.splitlines()))
 
 
+PREMISE = ROOT / "tests" / "fixtures" / "premise"
+
+
+class CiteNoticeTests(Case):  # premise U1b: the stop notices a rules file line cited without that whole line
+    CITE = "rules/sample-rules.md:4"
+    ERROR = "lane check: cite: not judged (RuntimeError)"
+    TOO_MANY = "lane check: cite: more than 100 citations in this message; only the first 100 were checked"
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "rules").mkdir()
+        (self.repo / "rules" / "sample-rules.md").write_bytes((PREMISE / "rules-sample.md").read_bytes())
+        self.rule_line = (PREMISE / "rules-sample.md").read_text(encoding="utf-8").split("\n")[3]
+        self.calls = []
+
+    def stop(self, last="", background_tasks=(), since=None, **data):
+        payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                   "last_assistant_message": last, "background_tasks": list(background_tasks)}
+        payload.update(data)
+        return self.ll.stop_verdict(payload, root=self.root, home=self.home, settings=self.settings, now=self.now,
+                                    since=since)
+
+    @staticmethod
+    def notice(cite):
+        return (f"lane check: cite: {cite} is cited without its whole line in this message; the whole line, what it "
+                "protects and what this action touches should be shown")
+
+    @staticmethod
+    def message(name):
+        return (PREMISE / name).read_text(encoding="utf-8")
+
+    def swapped(self, name, make):
+        """sibling swapped so the rules_layer module it gives has `name` replaced by make(<the real function>)."""
+        from unittest import mock
+        real = self.ll.sibling
+
+        def fake(module):
+            got = real(module)
+            if module == "rules_layer":
+                setattr(got, name, make(getattr(got, name)))
+            return got
+        return mock.patch.object(self.ll, "sibling", side_effect=fake)
+
+    @staticmethod
+    def boom(_real):
+        def raise_it(*args, **kwargs):
+            raise RuntimeError("boom")
+        return raise_it
+
+    def counted(self, real):
+        def count(*args, **kwargs):
+            self.calls.append(args)
+            return real(*args, **kwargs)
+        return count
+
+    def test_cite_without_its_whole_line_is_noticed_in_a_session_with_no_lane_signal(self):
+        out = self.stop(last=self.message("message-cited.md"))
+        self.assertFalse(out["active"])
+        self.assertEqual([], out["block"])
+        self.assertIsNone(out["reason"])
+        self.assertEqual([], out["unresolved"])
+        self.assertEqual([self.notice(self.CITE)], out["notices"])
+        self.assertFalse((self.root / "lanes").exists())
+
+    def test_cite_with_its_whole_line_in_the_message_is_not_noticed(self):
+        cited = self.message("message-cited.md")
+        with self.subTest("(a) the whole line quoted with > "):
+            self.assertEqual([], self.stop(last=cited + "\n> " + self.rule_line + "\n")["notices"])
+        with self.subTest("(b) the whole line only inside a code fence"):
+            self.assertEqual([], self.stop(last=cited + "\n```\n" + self.rule_line + "\n```\n")["notices"])
+
+    def test_cite_fenced_or_unreadable_is_not_noticed(self):
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "guide.md").write_text("# Guide\n\nRun the slow suite first.\n", encoding="utf-8")
+        for case, last in (("(a) the cite only inside a code fence", f"See this:\n```\n{self.CITE}\n```\nDone."),
+                           ("(b) a file that is not a rules file", "See docs/guide.md:3 for the order."),
+                           ("(c) a missing file", "See rules/missing.md:2 for the order."),
+                           ("(d) a path outside the closed list", "See ~/other/rules/n.md:2 for the order."),
+                           ("(e) a line past the end", "See rules/sample-rules.md:99 for the order."),
+                           ("(f) an empty line", "See rules/sample-rules.md:2 for the order.")):
+            with self.subTest(case):
+                self.assertEqual([], self.stop(last=last)["notices"])
+
+    def test_cite_by_line_number_alone_reads_no_file(self):
+        with self.swapped("premise", self.boom):
+            out = self.stop(last=self.message("message-number-only.md"))
+        self.assertEqual([], out["notices"])  # premise raised if called: its error would be a notice
+
+    def test_cite_notice_never_blocks_and_adds_no_unresolved_name(self):
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        out = self.stop(last=self.message("message-cited.md"))
+        self.assertTrue(out["active"])
+        self.assertEqual(1, len(out["block"]), out["block"])
+        self.assertTrue(out["block"][0].startswith("returned lane"), out["block"])
+        self.assertEqual(["bg"], out["unresolved"])
+        self.assertNotIn("lane check: cite: ", out["reason"])
+        self.assertIn(self.notice(self.CITE), out["notices"])
+
+    def test_cite_check_is_off_where_the_lane_check_is_off(self):
+        last = self.message("message-cited.md")
+        with self.subTest("(a) lane-check in ## project-off"):
+            off = self.home / ".claude" / "devenv.local.md"
+            off.write_text(f"## project-off\n{self.repo}: lane-check\n", encoding="utf-8")
+            out = self.stop(last=last)
+            self.assertEqual(1, len(out["notices"]), out["notices"])
+            self.assertTrue(out["notices"][0].startswith("[devenv] project-off: lane-check off for this repository"))
+            off.unlink()
+        with self.subTest("(b) off in ## lane-ledger"):
+            settings = self.settings
+            self.settings = dict(self.settings, off=True)
+            self.assertEqual([], self.stop(last=last)["notices"])
+            self.settings = settings
+        with self.subTest("(c) a subagent stop"):
+            self.assertEqual([], self.stop(last=last, agent_id="a1")["notices"])
+
+    def test_cite_check_error_is_a_notice_not_a_crash(self):
+        self.lane("a1111111111111111", name="bg", finished=True, age=30)
+        for name in ("read_cite", "premise", "rule_cites"):
+            with self.subTest(name):
+                with self.swapped(name, self.boom):
+                    out = self.stop(last=self.message("message-cited.md"))
+                self.assertIn(self.ERROR, out["notices"])
+                self.assertEqual(1, len(out["block"]), out["block"])
+                self.assertTrue(out["block"][0].startswith("returned lane"), out["block"])
+
+    def test_cite_notices_stop_at_three(self):
+        last = "These bear on it: " + ", ".join(f"rules/sample-rules.md:{n}" for n in (1, 3, 4, 5, 6)) + "."
+        with self.swapped("read_cite", self.counted):
+            out = self.stop(last=last)
+        self.assertEqual([self.notice(f"rules/sample-rules.md:{n}") for n in (1, 3, 4)], out["notices"])
+        self.assertEqual(3, len(self.calls))  # the cites after the third notice are not read
+
+    def test_cite_reads_the_premise_layers_and_the_user_list(self):
+        with self.subTest("(a) a rules file the project layer's ## premise adds"):
+            (self.repo / ".claude").mkdir()
+            (self.repo / ".claude" / "devenv.local.md").write_text("## premise\nrule-files: notes/*.md\n",
+                                                                     encoding="utf-8")
+            (self.repo / "notes").mkdir()
+            (self.repo / "notes" / "a.md").write_text("Run the slow suite before a release.\n", encoding="utf-8")
+            out = self.stop(last="As notes/a.md:1 says, the suite runs first. Shall it?")
+            self.assertEqual([self.notice("notes/a.md:1")], out["notices"])
+        with self.subTest("(b) a rules file in the user layer's rules folder"):
+            (self.home / ".claude" / "rules").mkdir(parents=True)
+            (self.home / ".claude" / "rules" / "u.md").write_text("Ask before a release is tagged.\n",
+                                                                   encoding="utf-8")
+            out = self.stop(last="As ~/.claude/rules/u.md:1 says, ask first. Shall it?")
+            self.assertEqual([self.notice("~/.claude/rules/u.md:1")], out["notices"])
+
+    def test_cite_reads_at_most_a_hundred_cites_and_says_so(self):
+        def cites(numbers):
+            return " ".join(f"rules/sample-rules.md:{n}" for n in numbers)
+        for case, last, reads, notices in (
+                ("(a) 120 cites", cites(range(7, 127)), 100, [self.TOO_MANY]),
+                ("(b) 100 cites", cites(range(7, 107)), 100, []),
+                ("(c) three notices, then 120 cites", cites((1, 3, 4)) + " " + cites(range(7, 127)), 3,
+                 [self.notice(f"rules/sample-rules.md:{n}") for n in (1, 3, 4)])):
+            with self.subTest(case):
+                self.calls = []
+                with self.swapped("read_cite", self.counted):
+                    out = self.stop(last=last)
+                self.assertEqual(reads, len(self.calls))
+                self.assertEqual(notices, out["notices"])
+
+    def test_cite_reads_no_repository_file_outside_a_git_repository_or_in_the_user_layer(self):
+        rules = self.home / ".claude" / "rules"
+        rules.mkdir(parents=True)
+        (self.home / "notes").mkdir()
+        (self.home / "notes" / "private.md").write_text("Keep the private notes out of reports.\n", encoding="utf-8")
+        (rules / "u.md").symlink_to(self.home / "notes" / "private.md")
+        (rules / "u2.md").write_text("Ask before a release is tagged.\n", encoding="utf-8")
+        plain = self.tmp / "plain"
+        (plain / "other").mkdir(parents=True)
+        (plain / "other" / "CLAUDE.md").write_text("Keep the plain folder tidy.\n", encoding="utf-8")
+        for case, cwd, last, notices in (
+                ("(a) a repository form outside git", plain, "As other/CLAUDE.md:1 says, tidy it. Shall it?", []),
+                ("(b) a repository form in a home outside git", self.home,
+                 "As .claude/rules/u.md:1 says, keep it out. Shall it?", []),
+                ("(c) the ~/ form outside git", plain, "As ~/.claude/rules/u2.md:1 says, ask first. Shall it?",
+                 [self.notice("~/.claude/rules/u2.md:1")]),
+                ("(d) a repository form into ~/.claude in a home that is a repository", self.home,
+                 "As .claude/rules/u.md:1 says, keep it out. Shall it?", [])):
+            with self.subTest(case):
+                if case.startswith("(d)"):
+                    subprocess.run(["git", *GIT_ID, "-C", str(self.home), "init", "-q", "-b", "main"], check=True,
+                                   capture_output=True)
+                self.calls = []
+                with self.swapped("read_cite", self.counted):
+                    out = self.stop(last=last, cwd=str(cwd))
+                self.assertEqual(notices, out["notices"])
+                if not notices:
+                    self.assertEqual(0, len(self.calls))
+
+    def test_cite_reads_the_project_layer_file_the_settings_read_in_a_linked_worktree(self):
+        subprocess.run(["git", *GIT_ID, "-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "i"],
+                       check=True, capture_output=True)
+        linked = self.tmp / "linked"
+        subprocess.run(["git", *GIT_ID, "-C", str(self.repo), "worktree", "add", "-q", str(linked)], check=True,
+                       capture_output=True)
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "devenv.local.md").write_text("## premise\nrule-files: notes/*.md\n",
+                                                                 encoding="utf-8")
+        (linked / "notes").mkdir()
+        (linked / "notes" / "a.md").write_text("Run the slow suite before a release.\n", encoding="utf-8")
+        out = self.stop(last="As notes/a.md:1 says, the suite runs first. Shall it?", cwd=str(linked))
+        self.assertEqual([self.notice("notes/a.md:1")], out["notices"])
+
+    def test_cite_notice_comes_after_the_other_notices_of_the_stop(self):
+        self.event("baseline", ago=10, agent_ids=["a1111111111111111"], names=["bg"])
+        base = self.stop(last="Nothing is cited here.", since=self.now - 50)["notices"]
+        out = self.stop(last=self.message("message-cited.md"), since=self.now - 50)
+        self.assertIn("lane baseline: 1 returned lane(s) marked handled: bg (a1111111111111111)", base)
+        self.assertEqual(base + [self.notice(self.CITE)], out["notices"])
+
+    def test_cite_check_error_leaves_its_name_and_message_on_stderr(self):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with self.swapped("read_cite", self.boom), contextlib.redirect_stderr(err):
+            out = self.stop(last=self.message("message-cited.md"))
+        self.assertIn(self.ERROR, out["notices"])
+        self.assertIn("RuntimeError: 'boom'", err.getvalue())
+
+    def test_cite_user_layer_is_the_folder_itself_however_it_is_reached(self):
+        layer, home = self.home / ".claude", self.home
+        (layer / "rules").mkdir(parents=True)
+        (home / "notes").mkdir()
+        (home / "notes" / "private.md").write_text("Keep the private notes out of reports.\n", encoding="utf-8")
+        (layer / "rules" / "u.md").symlink_to(home / "notes" / "private.md")
+        (home / "rules").mkdir()
+        (home / "rules" / "plain.md").write_text("Ask before a release is tagged.\n", encoding="utf-8")
+        (home / "claude-config").symlink_to(layer)
+        (home / "proj").mkdir()
+        (home / "proj" / "rules").symlink_to(Path("..") / ".claude" / "rules")
+        (home / "rules" / "a.md").symlink_to(layer / "rules" / "u.md")
+        (home / "tools").mkdir()
+        (home / "short").symlink_to("tools")
+        (home / "tools" / "rules").symlink_to(Path("..") / ".claude" / "rules")
+        (home / "rules" / "loop.md").symlink_to("loop.md")
+        subprocess.run(["git", *GIT_ID, "-C", str(home), "init", "-q", "-b", "main"], check=True, capture_output=True)
+        bare = self.tmp / "bare"
+        bare.mkdir()
+        folded = (home / ".CLAUDE").exists() and os.path.samefile(home / ".CLAUDE", layer)
+        for case, cites, notices in (
+                ("(a) another case of the folder name", (".CLAUDE/rules/u.md:1",), []),
+                ("(b) a link to the folder", ("claude-config/rules/u.md:1",), []),
+                ("(c) a folder link that passes through it", ("proj/rules/u.md:1",), []),
+                ("(c2) a file link into it", ("rules/a.md:1",), []),
+                ("(c3) a link met through a link", ("short/rules/u.md:1",), []),
+                ("(d) a home with no user layer folder", None, []),
+                ("(e) a missing file and a link loop", ("rules/gone.md:1", "rules/loop.md:1"), []),
+                ("(f) a plain file of a home that is a repository", ("rules/plain.md:1",),
+                 [self.notice("rules/plain.md:1")])):
+            with self.subTest(case):
+                if case.startswith("(a)") and not folded:
+                    continue  # the file system tells the cases apart: nothing to judge here
+                for cite in cites or (None,):
+                    self.calls = []
+                    with self.swapped("read_cite", self.counted):
+                        if cite is None:
+                            got = self.ll.cite_notices(self.message("message-cited.md"), str(self.repo), bare)
+                        else:
+                            got = self.stop(last=f"As {cite} says, keep it out. Shall it?", cwd=str(home))["notices"]
+                    self.assertEqual(notices, got, cite)
+                    if not notices:
+                        self.assertEqual(0, len(self.calls), cite)
+
+
 if __name__ == "__main__":
     unittest.main()
