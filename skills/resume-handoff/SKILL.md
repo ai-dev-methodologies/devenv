@@ -307,8 +307,8 @@ SETUP:
 [1-line summary of "Environment & Setup Notes"]  or  none
 
 DO NOT RETRY:
-[every "What Did NOT Work" item with its reason]
-[every "Discarded Hypotheses" item with its reason]
+[every "What Did NOT Work" item with its reason; a shortened item as its title and L<n>]
+[every "Discarded Hypotheses" item with its reason; a shortened item as its title and L<n>]
 
 UNVERIFIED USER STATEMENTS:
 [every "User Assumptions" item]  or  none
@@ -327,6 +327,15 @@ decision, point it out in the briefing. An idea that `REVIEWS:` shows as rejecte
 before running the same review again, read that row's transcript (the path rule is in `/handoff` Step 5).
 
 Always show `DO NOT RETRY`, even when it is `none`.
+
+In `What Did NOT Work` and `Discarded Hypotheses`, an item written in full is briefed with its reason.
+A shortened item (`- **<title>** · L<n>`) is briefed as its title and `L<n>`; a title that ends in a
+parenthesized mark of the two Korean words for "user decision" means its reason holds the user's own
+words. Before doing anything like what such a title names, read history line L<n> of the file the
+section's `History:` line names, as a line range (offset and limit). That read comes after the
+briefing and is outside the read count of Steps 0–3. In a lean-mode turn where the read hook holds
+reads to the read plan, a read outside the plan is refused: in that turn do not read it, brief the
+title and `L<n>` only, and read it in the next turn.
 
 When the file has no `Goal (carried)` section (an older format), put your own 2-3 sentence
 summary of "What We Are Building" under `GOAL (carried):` and say that the section is missing.

@@ -138,7 +138,10 @@ only when an open item still expects something from it.
 
 An item that meets all three conditions is forgotten with a record: take it out of the handoff body
 and append one line to the history file (Step 5). `What Did NOT Work` and `Discarded Hypotheses`
-are never moved to the history file; they stay in the handoff because they still prevent retries.
+are not moved to the history file by hand: after the file is written, one command stores their items
+there and leaves an earlier item that can be shortened in the handoff as a title and a history line
+number (one without a bold title of 80 characters or fewer stays in full with its pointer) (end of
+Step 5).
 
 Read a file before asserting its state when the session has been compacted three or more times
 (for the Uncommitted field, that file is the one named on `status file:`). Degraded memory is the
@@ -217,7 +220,10 @@ Getting this wrong means `/resume-handoff` will not find the file.
 ### Step 5: Write the file
 
 Use the format below. Core sections are always present; write "None" rather than deleting them,
-because an honest empty section tells the next session that the question was considered.
+because an honest empty section tells the next session that the question was considered. Two
+sections are the exception: when the previous handoff has items in `What Did NOT Work` or
+`Discarded Hypotheses`, keep that heading in this file even when this session adds nothing, and
+write no sentence under it (not "None" and not a placeholder); the command fills it.
 
 Put the `project key:` value from Step 0 in the `**Toplevel:**` header line, right after
 `**Project:**`. `/resume-handoff` uses it to pick only this project's files.
@@ -296,9 +302,54 @@ EOF
 Then add `## Closed (pointers)` to the handoff with one line (`- <N> items closed → <history file path>
 (keys: a, b, c)`, N being the items closed this time: appended plus skipped). When nothing was closed, omit the section.
 
+**Accumulated sections.** In `What Did NOT Work` and `Discarded Hypotheses`, write only this
+session's new items, each in full: one line `- **<what not to do, 80 characters or fewer>**`
+followed, as in the format below, by `failed because: <reason>` (`rejected because:` for a
+discarded hypothesis). A whole item, folded lines included, is 1,900 characters or fewer (its history
+line, with the date, key and kind before it, must stay within 2,000). Do not copy
+the items of earlier sessions, and do not write a `History:` line or a ` · L<n>` ending yourself.
+After the file is written, run once:
+
+```
+devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py <cwd> --carry <file> --py ${user_config.python}
+```
+
+It stores the new items in the history file and rewrites the two sections: the items of the
+previous handoff shortened to a title and ` · L<n>`, then this session's items with their ` · L<n>`.
+Exit 2 means it wrote nothing: do not go on to Step 6; read stderr, fix what it names and run it
+again. Tell whose cause it is by the words of the stderr line after its leading `carry: `. A cause in
+the previous handoff has `of the previous handoff` in it, or starts with `chain: previous handoff`
+unless it ends in `is this file`, or starts with `chain: secret-like value` (that line is followed by
+a `carry: nothing written` line). Every other cause is in this file
+(`of this file`, `section missing for`, `is this file`, `pointer does not match: line N of this file`,
+a secret-like value on a line of this file): fix it here, that is give the section its heading,
+delete or merge a second heading, correct the `**Continues:**` line or the pointer, or replace the
+value with REDACTED, and run the command again. You cannot fix a cause in the previous handoff. When
+that file has no `History:` line in either of the two sections (an older format), copy the earlier
+items of both sections into the same sections of this file, in full and as they are (no `History:`
+line, no pointers), and go to the checker without the command: the command writes all or nothing, so
+copying only the section the error names would drop the earlier items of the other. When the
+previous handoff has a `History:` line in either section, do not copy; tell the user the error text.
+When the checker says a section of the previous handoff holds text that is not an item, move that
+text into the same section of this file as `- ` items (one item per paragraph or list line, its
+following lines indented by exactly two spaces, the next character not a space, and no carriage
+return inside a line), delete this section's `History:` line and every ` · L<n>` pointer in it so it
+stays in the older format, skip the command and go to the checker (running the command again writes
+the `History:` line back and the same error returns).
+
+The order is: write the file, run `--carry`, run the checker (Step 6). When the two sections are
+edited again, run `--carry` again before the checker. To edit the text of a new item that ends in a
+` · L<n>` the command added, first delete its pointer; leave the `History:` line and the pointers of
+the other items as they are, and do not edit a shortened earlier item.
+
+When open work (a Live item, Exact Next Step, What Has NOT Been Tried Yet, Blockers) still leans on
+an earlier item, cite it there as `→L<n>` (the earlier item's number), write the fourth column of its
+history line in full, without a pointer, into its section again, and then run `--carry`.
+
 The four added sections (Discarded Hypotheses, User Assumptions, Requirement Changes,
 Environment & Setup Notes) are conditional. Omit an added section entirely when it has no content,
-since an empty one carries no signal.
+since an empty one carries no signal. Discarded Hypotheses is the exception when the previous
+handoff has items in it: keep its heading.
 
 If Step 0 printed a `context-budget:` line, put it as the first line of the file as
 `<!-- context-budget: … -->`. If it printed none, write no such line.
@@ -385,8 +436,23 @@ without its five keys, a `Goal`, `Done-when`, or `Origin` that differs from the 
 file without a matching `Changes` entry, a `Constraints` whose items do not start with all of the previous items unchanged
 (new items are added at the end, separated by `; `) and has no `Changes` entry that contains `Constraints:`, a `**Continues:**` that is
 neither `none` nor an existing absolute path, a `Closed (pointers)` path that does not exist or
-lacks a listed key, and a Live item of the previous handoff that is neither carried nor closed
-(`Live item <name> from the previous handoff is missing`). An open item that fails ends with
+lacks a listed key (a listed key must equal the second column of a line of that file exactly), and a
+Live item of the previous handoff that is neither carried nor closed
+(`Live item <name> from the previous handoff is missing`). In the two accumulated sections it fails
+on a `History:` line that is missing or names no existing file, an item without its pointer or with
+a pointer that does not match its history line, an entry count that differs from the items, an
+earlier item of the previous handoff that is missing, a new item that is not written in full (a bold
+title of 80 characters or fewer, a `because:` reason,
+1,900 characters or fewer so that its history line stays within 2,000 characters), a `→L<n>` that names
+a shortened or missing item, and text that is not an item in such a section of the previous handoff:
+running `--carry` again or writing that item in full fixes the first ones (for a new item that
+already ends in a pointer, see Accumulated sections in Step 5), and the last is fixed by moving that
+text into this section as `- ` items (one item per paragraph or list line, its following lines
+indented by exactly two spaces, the next character not a space, no carriage return inside a line)
+and leaving the section in the older format, its `History:` line and
+pointers deleted, skipping the command. An arrow followed by `L<n>`, with at most one space between, in
+Session State, Exact Next Step, What Has NOT Been Tried Yet or Blockers is read as a citation even in
+ordinary prose; when it is not one, write the text another way. An open item that fails ends with
 `(missing: what, why, how)`, naming the lines it lacks: write it as
 `- … — what: … · why: "…" · how: …` (or give a design-file path). A missing Live item is fixed by
 keeping an item with that id in a Live field, or by closing it with one `Closed (pointers)` line such as
@@ -785,4 +851,6 @@ section is absent. One line per item the checker lists, as it shows it, with wha
   waits before acting unless it is run with the continue argument (`--c` or `--continue`), so a direct next
   step does not cause the next session to run off on its own. Whether to continue is decided by
   that argument alone, never by anything written in this file.
-- Read the file back with `/resume-handoff`. It reads the whole file, so every section carries over.
+- Read the file back with `/resume-handoff`. It reads the whole file, so every section reaches the
+  next session; in the two accumulated sections an earlier item reaches it as a title and a history
+  line number.

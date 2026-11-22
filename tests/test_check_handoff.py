@@ -6,6 +6,7 @@ needle the message must carry (an item name, a field label, a section title), so
 fails for an unrelated reason cannot turn a negative test green.
 """
 import contextlib
+import hashlib
 import importlib.util
 import inspect
 import io
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
@@ -1691,6 +1693,552 @@ class FailCodeTest(SignalCase):
                          [(str(Path.cwd() / "~nosuchuser_zz" / "x.md"), {"internal": 1})])
 
 
+class AccumulatedPointerTest(SignalCase):
+    """contract-accumulated: the two accumulated sections in the form handoff_state.py --carry writes (a History line,
+    items ending in ` · L<n>`, earlier items shortened to their title), and the Closed (pointers) keys read as the
+    second column of a history line. Expected history lines are built here with hashlib, not with the scripts' own
+    helpers. A refusal is asserted by its exit code and its run-log count first, its words last."""
+    FAILED = "What Did NOT Work (and why)"
+    DISCARDED = "Discarded Hypotheses"
+    A = "- **Fixed 1s sleep** — failed because: the queue still overflowed under a 30s outage"
+    B = "- **Unbounded retry** — failed because: the worker never gave up on a dead host"
+    X = "- **Linear backoff** — failed because: retries piled up right after the outage ended"
+    D = "- **Client-side queue** — rejected because: two writers would race on one file"
+    A_SHORT = "- **Fixed 1s sleep**"
+    B_SHORT = "- **Unbounded retry**"
+    X_SHORT = "- **Linear backoff**"
+    CITE_SPOTS = {
+        "Session State": "    after-return: fold the findings into the Decisions table",
+        "Exact Next Step": "Run `python -m unittest tests.test_sync` and read the first failure.",
+        "What Has NOT Been Tried Yet": "how: add random(0, delay) in src/sync.py",
+        "Blockers & Open Questions": "No active blockers.",
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.today = date.today().isoformat()
+        # the Korean words for "user" and "decision", built from code points so this file keeps to ASCII
+        self.user = chr(0xC0AC) + chr(0xC6A9) + chr(0xC790)
+        self.mark = " (" + self.user + " " + chr(0xACB0) + chr(0xC815) + ")"
+
+    # --- helpers -----------------------------------------------------------
+    def row(self, kind, text):
+        return f"{self.today} · {kind}-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:8]} · {kind} · {text}"
+
+    def hist(self, rows, name="history.md"):
+        path = self.tmp / name
+        path.write_bytes(("\n".join(rows) + "\n").encode("utf-8"))
+        return path
+
+    def body(self, path, items, n=None):
+        return ["", f"History: {path} · {len(items) if n is None else n} entries", *items, ""]
+
+    def put(self, text, title, lines):
+        """`text` with the body of `## <title>` replaced by `lines`; the section is added before What Has NOT Been
+        Tried Yet when `text` has none (valid.md has no Discarded Hypotheses)."""
+        if f"## {title}" not in text.split("\n"):
+            text = text.replace("## What Has NOT Been Tried Yet\n", f"## {title}\n\n---\n\n## What Has NOT Been Tried Yet\n", 1)
+        return set_section(text, title, "\n".join(lines))
+
+    def chain(self, prev_text, text, name="prev.md"):
+        """`text` continuing a previous handoff `prev_text` written to the temporary folder."""
+        prev = self.write(prev_text, name)
+        return text.replace("**Continues:** none", f"**Continues:** {prev}")
+
+    def pair(self, new_items=None, prev_items=None, rows=None):
+        """The default pair: the previous handoff holds A and B shortened (history lines 1 and 2), this file holds them
+        and a new item X in full (line 3). (this file's text, history path)."""
+        path = self.hist(rows if rows is not None else [self.row("did-not-work", t) for t in (self.A, self.B, self.X)])
+        if prev_items is None:
+            prev_items = [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]
+        if new_items is None:
+            new_items = prev_items + [f"{self.X} · L3"]
+        prev = self.put(self.base, self.FAILED, self.body(path, prev_items))
+        return self.chain(prev, self.put(self.base, self.FAILED, self.body(path, new_items))), path
+
+    def cite(self, text, section, number, arrow="→"):
+        spot = self.CITE_SPOTS[section]
+        self.assertIn(spot, text)
+        return text.replace(spot, f"{spot} {arrow}L{number}", 1)
+
+    def outcome(self, text, checker=CHECKER):
+        path = self.write(text, "handoff.md")
+        proc = subprocess.run([sys.executable, str(checker), str(path)], capture_output=True, text=True,
+                              encoding="utf-8", env=self.env())
+        return proc, self.record()["fail_codes"]
+
+    def assertRefused(self, text, count, *fragments, code="contract-accumulated", checker=CHECKER):
+        proc, codes = self.outcome(text, checker)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(codes, {code: count}, proc.stdout)
+        for fragment in fragments:
+            self.assertIn(fragment, proc.stdout)
+        return proc
+
+    def assertAccepted(self, text):
+        proc, codes = self.outcome(text)
+        self.assertEqual((proc.returncode, codes), (0, {}), proc.stdout + proc.stderr)
+        return proc
+
+    def state(self):
+        """scripts/handoff_state.py as a module (with the temporary HOME), to check the shape of an input."""
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            spec = importlib.util.spec_from_file_location("handoff_state_for_accumulated_test",
+                                                          ROOT / "scripts" / "handoff_state.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        return mod
+
+    # --- P0: when the check runs ------------------------------------------------
+    def test_P0_a_pair_without_history_lines_is_judged_as_before(self):
+        with self.subTest("dropped items"):
+            prev = self.put(self.base, self.FAILED, ["", self.A, self.B, self.X, ""])
+            self.assertAccepted(self.chain(prev, self.base))
+        with self.subTest("pointer shaped ends"):
+            prev = self.put(self.base, self.FAILED, ["", self.A, ""])
+            cur = self.put(self.base, self.FAILED, ["", f"{self.A} · L7", f"{self.X_SHORT} · L3", ""])
+            self.assertAccepted(self.chain(prev, cur))
+        with self.subTest("no previous"):
+            self.assertAccepted(self.put(self.base, self.FAILED, ["", f"{self.X_SHORT} · L7", ""]))
+        with self.subTest("one section only"):
+            path = self.hist([self.row("discarded", self.D)])
+            cur = self.put(self.base, self.FAILED, ["", "a sentence that is not an item", f"{self.X_SHORT} · L9", ""])
+            self.assertAccepted(self.put(cur, self.DISCARDED, self.body(path, [f"{self.D} · L1"])))
+        with self.subTest("cited text in an old pair"):
+            prev = self.put(self.base, self.FAILED, ["", self.A, ""])
+            cur = self.cite(self.cite(self.base, "Exact Next Step", 3, "->"), "What Has NOT Been Tried Yet", 4)
+            self.assertAccepted(self.chain(prev, cur))
+
+    def test_P0_a_previous_section_with_a_history_line_needs_one_here(self):
+        with self.subTest("no history line"):
+            text, _ = self.pair()
+            text = self.put(text, self.FAILED, ["", self.A, self.B, self.X, ""])
+            self.assertRefused(text, 1, "has no History line", "--carry")
+        with self.subTest("valid pair"):
+            self.assertAccepted(self.pair()[0])
+
+    def test_P0_a_previous_section_with_a_history_line_needs_the_section(self):
+        with self.subTest("section missing"):
+            text, _ = self.pair()
+            self.assertRefused(without_section(text, self.FAILED), 1, "section is missing, but the previous handoff",
+                               "--carry")
+        with self.subTest("no items before"):
+            path = self.hist([self.row("did-not-work", self.A)])
+            prev = self.put(self.base, self.FAILED, self.body(path, []))
+            self.assertAccepted(self.chain(prev, without_section(self.base, self.FAILED)))
+
+    def test_P0_a_history_line_here_starts_the_check_without_a_previous_file(self):
+        path = self.hist([self.row("did-not-work", self.X)])
+        self.assertIn("**Continues:** none", self.base)
+        with self.subTest("valid full item"):
+            self.assertAccepted(self.put(self.base, self.FAILED, self.body(path, [f"{self.X} · L1"])))
+        with self.subTest("missing line"):
+            self.assertRefused(self.put(self.base, self.FAILED, self.body(path, [f"{self.X} · L99"])), 1,
+                               "does not match its history line")
+        with self.subTest("shortened new item"):
+            self.assertRefused(self.put(self.base, self.FAILED, self.body(path, [f"{self.X_SHORT} · L1"])), 1,
+                               "is new and must be written in full")
+
+    def test_P0_an_unreadable_previous_file_skips_the_comparison(self):
+        path = self.hist([self.row("did-not-work", self.X)])
+        prev = self.tmp / "prev.md"
+        prev.write_bytes(bytes([255, 254]))
+        cur = self.put(self.base, self.FAILED, self.body(path, [f"{self.X_SHORT} · L1"]))
+        self.assertAccepted(cur.replace("**Continues:** none", f"**Continues:** {prev}"))
+
+    # --- P1 to P3: this file's section -----------------------------------------
+    def test_P1_the_history_file_must_exist(self):
+        item = [f"{self.X} · L1", f"{self.A} · L2"]
+        with self.subTest("relative path"):
+            self.hist([self.row("did-not-work", self.X), self.row("did-not-work", self.A)])
+            lines = ["", "History: history.md · 2 entries", *item, ""]
+            self.assertRefused(self.put(self.base, self.FAILED, lines), 1, "History path is not an existing absolute file")
+        with self.subTest("missing file"):
+            text = self.put(self.base, self.FAILED, self.body(self.tmp / "gone.md", item))
+            self.assertRefused(text, 1, "History path is not an existing absolute file")
+        with self.subTest("not a regular file"):  # a device reads as no lines: one refusal, not one per item
+            text = self.put(self.base, self.FAILED, self.body(Path(os.devnull), item))
+            self.assertRefused(text, 1, "History path is not an existing absolute file")
+
+    def test_P2_every_item_needs_a_pointer(self):
+        text, _ = self.pair(new_items=[f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2", self.X])
+        lines = text.split("\n")
+        self.assertRefused(text, 1, "has no pointer", f"line {lines.index(self.X) + 1}")
+
+    def test_P2_the_pointer_must_name_a_valid_line_of_the_same_kind(self):
+        short = [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]
+        with self.subTest("line missing"):
+            self.assertRefused(self.pair(new_items=short + [f"{self.X} · L99"])[0], 1, "does not match its history line")
+        with self.subTest("other text"):
+            self.assertRefused(self.pair(new_items=short + [f"{self.X} · L1"])[0], 1, "does not match its history line")
+        with self.subTest("other kind"):
+            rows = [self.row("did-not-work", t) for t in (self.A, self.B, self.X)] + [self.row("discarded", self.X)]
+            text, _ = self.pair(new_items=short + [f"{self.X} · L4"], rows=rows)
+            self.assertRefused(text, 1, "does not match its history line")
+        path = self.hist([self.row("discarded", self.D), self.row("discarded", self.X.replace("failed", "rejected"))])
+        with self.subTest("discarded section"):
+            self.assertRefused(self.put(self.base, self.DISCARDED, self.body(path, [f"{self.D} · L2"])), 1,
+                               "Discarded Hypotheses", "does not match its history line")
+        with self.subTest("valid line"):
+            self.assertAccepted(self.put(self.base, self.DISCARDED, self.body(path, [f"{self.D} · L1"])))
+
+    def test_P2_a_shortened_item_must_equal_the_shortening_of_its_line(self):
+        quoted = f'- **Keep the schema** — failed because: the {self.user} said "keep the queue schema unchanged"'
+        plain = "- **Plain title** — failed because: no quotation in this one"
+        path = self.hist([self.row("did-not-work", quoted), self.row("did-not-work", plain)])
+        prev = self.put(self.base, self.FAILED, ["", quoted, plain, ""])
+
+        def text(items):
+            return self.chain(prev, self.put(self.base, self.FAILED, self.body(path, items)))
+
+        with self.subTest("mark needed"):
+            self.assertRefused(text(["- **Keep the schema** · L1", "- **Plain title** · L2"]), 2,
+                               "does not match its history line", "of the previous handoff is missing")
+        with self.subTest("mark not expected"):
+            self.assertRefused(text([f"- **Keep the schema**{self.mark} · L1", f"- **Plain title**{self.mark} · L2"]), 2,
+                               "does not match its history line")
+        with self.subTest("other title"):
+            self.assertRefused(text([f"- **Keep the schema**{self.mark} · L1", "- **Other title** · L2"]), 2,
+                               "does not match its history line")
+        with self.subTest("plain shortened"):
+            self.assertAccepted(text([f"- **Keep the schema**{self.mark} · L1", "- **Plain title** · L2"]))
+
+    def test_P2_a_folded_item_is_read_as_one_item(self):
+        head, tail = "- **Linear backoff** — failed because: retries piled up", "right after the outage ended"
+        path = self.hist([self.row("did-not-work", f"{head} {tail}")])
+        self.assertAccepted(self.put(self.base, self.FAILED, self.body(path, [head, f"  {tail} · L1"], n=1)))
+
+    def test_P2_a_cut_history_line_is_refused(self):
+        rows = [self.row("did-not-work", t) for t in (self.A, self.B, self.X)]
+        with self.subTest("shortened over a cut line"):
+            text, _ = self.pair(rows=[rows[0][:-12]] + rows[1:])
+            self.assertRefused(text, 2, "does not match its history line",
+                               "pointer in the previous handoff does not match")
+        with self.subTest("full over a cut line"):
+            text, _ = self.pair(rows=rows[:2] + [rows[2][:-12]])
+            self.assertRefused(text, 1, "does not match its history line")
+
+    def test_P2_lines_are_counted_by_newline_bytes_only(self):
+        odd = "- **Odd line** — failed because: one half" + chr(13) + " and the other half"
+        path = self.hist([self.row("did-not-work", odd), self.row("did-not-work", self.X)])
+        self.assertIn(bytes([13]), path.read_bytes())
+        self.assertAccepted(self.put(self.base, self.FAILED, self.body(path, [f"{self.X} · L2"])))
+
+    def test_P2_a_line_with_a_sample_token_is_compared_as_written(self):
+        """An item holding a documented sample key (a token form with EXAMPLE, which --carry stores as written and
+        the checker prints as REDACTED) is compared as written; only the messages show the masked text."""
+        sample = "AK" + "IA" + "IOSFODNN7" + "EX" + "AMPLE"
+        item = f"- **Do not paste {sample} into tests** — failed because: the sample key was rejected"
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, env=self.env(), check=True)
+        hand = self.home / ".claude" / "handoffs"
+        hand.mkdir(parents=True)
+        base = self.put(self.base, self.DISCARDED, [""])
+
+        def make(name, failed, discarded, prev=None):
+            text = self.put(self.put(base, self.FAILED, ["", *failed, ""]), self.DISCARDED, ["", *discarded, ""])
+            if prev is not None:
+                text = text.replace("**Continues:** none", f"**Continues:** {prev}")
+            path = hand / name
+            path.write_text(text, encoding="utf-8", newline="\n")
+            return path
+
+        def carry(path):
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "handoff_state.py"), str(repo), "--carry",
+                                   str(path)], capture_output=True, text=True, encoding="utf-8", env=self.env())
+
+        def check(path):
+            return subprocess.run([sys.executable, str(CHECKER), str(path)], capture_output=True, text=True,
+                                  encoding="utf-8", env=self.env())
+
+        def runs(path, times):
+            return [carry(path).returncode for _ in range(times)] + [check(path).returncode]
+
+        prev = make("s0-session.tmp", [item], [self.D])
+        self.assertEqual(check(prev).returncode, 0)
+        with self.subTest("s1 new item once"):
+            self.assertEqual(runs(make("s1-session.tmp", [self.X], [], prev), 1), [0, 0])
+        with self.subTest("s2 carry twice"):
+            path = make("s2-session.tmp", [self.X], [], prev)
+            self.assertEqual(carry(path).returncode, 0)
+            history = sorted((hand / "history").iterdir())
+            before = [path.read_bytes()] + [h.read_bytes() for h in history]
+            self.assertEqual(runs(path, 1), [0, 0])
+            self.assertEqual([path.read_bytes()] + [h.read_bytes() for h in history], before)
+        with self.subTest("s3 earlier item written out again"):
+            self.assertEqual(runs(make("s3-session.tmp", [item, self.X], [], prev), 1), [0, 0])
+        with self.subTest("s4 copied in full without the command"):
+            self.assertEqual(runs(make("s4-session.tmp", [item, self.X], [self.D], prev), 0), [0])
+        first = make("s5-session.tmp", [item], [self.D])
+        with self.subTest("s5 first handoff"):
+            self.assertEqual(runs(first, 2), [0, 0, 0])
+        with self.subTest("message hides the sample"):
+            lines = first.read_text(encoding="utf-8").split("\n")
+            lines = [re.sub(r" · L[0-9]+$", "", ln) if sample in ln else ln for ln in lines]
+            bare = hand / "s6-session.tmp"
+            bare.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+            proc = check(bare)
+            self.assertEqual(proc.returncode, 1, proc.stdout)
+            self.assertNotIn(sample, proc.stdout + proc.stderr)  # the value never reaches the output
+            self.assertIn("REDACTED", proc.stdout)
+        with self.subTest("token without the sample word"):
+            token = "AK" + "IA" + "IOSFODNN7" + "QZRTYUV"
+            plain = item.replace(sample, token)
+            path = self.hist([self.row("did-not-work", plain)], "token-history.md")
+            text = self.put(self.base, self.FAILED, self.body(path, [f"{plain} · L1"]))
+            proc, _ = self.outcome(text)
+            self.assertEqual(proc.returncode, 1, proc.stdout)
+            self.assertTrue(proc.stdout.startswith("[FAIL]") and "secret-like" in proc.stdout.split("\n")[0], proc.stdout)
+            self.assertNotIn(token, proc.stdout + proc.stderr)
+        with self.subTest("old pair with a sample item"):
+            old = self.put(self.base, self.FAILED, ["", item, ""])
+            self.assertAccepted(self.chain(old, self.put(self.base, self.FAILED, ["", item, self.X, ""])))
+
+    def test_P3_the_entry_count_must_equal_the_items(self):
+        path = self.hist([self.row("did-not-work", self.X), self.row("did-not-work", self.A)])
+        items = [f"{self.X} · L1", f"{self.A} · L2"]
+        with self.subTest("too many"):
+            self.assertRefused(self.put(self.base, self.FAILED, self.body(path, items, n=3)), 1,
+                               "entries but the section has")
+        with self.subTest("too few"):
+            self.assertRefused(self.put(self.base, self.FAILED, self.body(path, items, n=1)), 1,
+                               "entries but the section has")
+        with self.subTest("equal"):
+            self.assertAccepted(self.put(self.base, self.FAILED, self.body(path, items, n=2)))
+
+    # --- P4: the items of the previous handoff ----------------------------------
+    def test_P4_an_item_of_the_previous_handoff_must_still_be_here(self):
+        with self.subTest("item dropped"):  # A written out again first: without P4 every item here would pass
+            text, _ = self.pair(new_items=[f"{self.A} · L1", f"{self.X} · L3"])
+            self.assertRefused(text, 1, "of the previous handoff is missing", self.B_SHORT, "--carry")
+            text, _ = self.pair(new_items=[f"{self.A_SHORT} · L1", f"{self.X} · L3"])
+            self.assertRefused(text, 1, "of the previous handoff is missing", self.B_SHORT, "--carry")
+        with self.subTest("all kept"):
+            self.assertAccepted(self.pair()[0])
+
+    def test_P4_the_same_title_with_another_text_does_not_stand_in(self):
+        first = "- **Same** — failed because: the first reason"
+        second = "- **Same** — failed because: a second reason"
+        rows = [self.row("did-not-work", t) for t in (first, self.B, second)]
+        text, _ = self.pair(prev_items=["- **Same** · L1"], new_items=[f"{second} · L3"], rows=rows)
+        self.assertRefused(text, 1, "of the previous handoff is missing", "- **Same**")
+
+    def test_P4_every_item_of_an_old_format_previous_handoff_must_be_here(self):
+        c = "- **Short timeout** — failed because: the job gave up before the host came back"
+        d = "- **Ends like a pointer** — failed because: the text itself ends this way · L7"
+        path = self.hist([self.row("did-not-work", t) for t in (self.A, self.B, c, d)])
+        old = self.put(self.base, self.FAILED, ["", self.A, self.B, c, ""])
+
+        def text(prev, items):
+            return self.chain(prev, self.put(self.base, self.FAILED, self.body(path, items)))
+
+        with self.subTest("one missing"):
+            self.assertRefused(text(old, [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]), 1,
+                               "of the previous handoff is missing", "Short timeout")
+        with self.subTest("all present"):
+            self.assertAccepted(text(old, [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2", "- **Short timeout** · L3"]))
+        with self.subTest("pointer shaped old item"):
+            prev = self.put(self.base, self.FAILED, ["", self.A, d, ""])
+            self.assertAccepted(text(prev, [f"{self.A_SHORT} · L1", "- **Ends like a pointer** · L4"]))
+            self.assertRefused(text(prev, [f"{self.A_SHORT} · L1", "- **Ends like a pointer** · L3"]), 2,
+                               "of the previous handoff is missing")
+
+    def test_P4_the_previous_history_file_must_be_readable(self):
+        path = self.hist([self.row("did-not-work", t) for t in (self.A, self.B, self.X)])
+        new = self.put(self.base, self.FAILED,
+                       self.body(path, [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2", f"{self.X} · L3"]))
+        with self.subTest("previous history missing"):
+            prev = self.put(self.base, self.FAILED,
+                            self.body(self.tmp / "gone.md", [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]))
+            self.assertRefused(self.chain(prev, new), 1, "history file of the previous handoff cannot be read")
+        with self.subTest("previous pointer off"):
+            prev = self.put(self.base, self.FAILED, self.body(path, [f"{self.A_SHORT} · L9", f"{self.B_SHORT} · L2"]))
+            self.assertRefused(self.chain(prev, new), 1, "pointer in the previous handoff does not match")
+
+    # --- P5: a new item ---------------------------------------------------------
+    def test_P5_a_new_item_must_be_in_full(self):
+        short = [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]
+        with self.subTest("shortened new item"):
+            self.assertRefused(self.pair(new_items=short + [f"{self.X_SHORT} · L3"])[0], 1,
+                               "is new and must be written in full")
+        with self.subTest("full new item"):
+            self.assertAccepted(self.pair()[0])
+        with self.subTest("revived item in full"):
+            self.assertAccepted(self.pair(new_items=[f"{self.A} · L1", short[1], f"{self.X} · L3"])[0])
+
+    def test_P5_a_new_item_keeps_its_title_reason_and_size(self):
+        def text(item):
+            return self.put(self.base, self.FAILED, self.body(self.hist([self.row("did-not-work", item)]), [f"{item} · L1"]))
+
+        lead = "- **Big** — failed because: "
+        around = len(self.row("did-not-work", ""))  # date, key and kind with their separators: the history line's head
+        cases = {
+            "title of 81": (f"- **{'t' * 81}** — failed because: a long title", "needs a bold title of 1 to 80 characters"),
+            "title of 80": (f"- **{'t' * 80}** — failed because: a long title", None),
+            "no bold title": ("- Plain words — failed because: no bold title here", "needs a bold title of 1 to 80 characters"),
+            "no because": ("- **No reason** — it just did not hold", "needs a because: reason"),
+            "because only in the title": ("- **Never do it because: it failed**", "needs a because: reason"),
+            "size 2000": (lead + "x" * (2000 - around - len(lead)), None),
+            "size 2001": (lead + "x" * (2001 - around - len(lead)), "is over 2000 characters"),
+        }
+        for label in ("size 2000", "size 2001"):
+            self.assertEqual(len(self.row("did-not-work", cases[label][0])), int(label[-4:]))
+        for label, (item, fragment) in cases.items():
+            with self.subTest(label):
+                if fragment is None:
+                    self.assertAccepted(text(item))
+                else:
+                    self.assertRefused(text(item), 1, fragment)
+
+    # --- P6: an open item that leans on an earlier item -------------------------
+    def test_P6_a_cited_item_must_be_here_in_full(self):
+        text, _ = self.pair()
+        with self.subTest("cited in full"):
+            self.assertAccepted(self.cite(text, "Exact Next Step", 3))
+        with self.subTest("cited shortened"):
+            self.assertRefused(self.cite(text, "Exact Next Step", 1), 1, "names an item that is shortened")
+        with self.subTest("cited absent"):
+            self.assertRefused(self.cite(text, "Exact Next Step", 9), 1, "names an item that is not in the body")
+        with self.subTest("each of four sections"):
+            for section in self.CITE_SPOTS:
+                self.assertRefused(self.cite(text, section, 9), 1, section, "names an item that is not in the body")
+                self.assertRefused(self.cite(text, section, 2), 1, section, "names an item that is shortened")
+        with self.subTest("ascii arrow"):
+            self.assertRefused(self.cite(text, "Exact Next Step", 1, "->"), 1, "names an item that is shortened")
+            self.assertRefused(self.cite(text, "Exact Next Step", 9, "->"), 1, "names an item that is not in the body")
+        with self.subTest("arrow with a space"):
+            self.assertRefused(self.cite(text, "Exact Next Step", 1, "→ "), 1, "names an item that is shortened")
+            self.assertAccepted(self.cite(text, "Exact Next Step", 3, "→ "))
+        with self.subTest("cite after a sample token"):  # the masked line would swallow the `-` of `->`
+            sample = "sk-" + "EX" + "AMPLE" + "1234567890abcdefghij"
+            proc = self.assertRefused(self.cite(text, "Exact Next Step", 1, f"{sample}->"), 1,
+                                      "names an item that is shortened")
+            self.assertNotIn(sample, proc.stdout + proc.stderr)
+            self.assertAccepted(self.cite(text, "Exact Next Step", 3, f"{sample}->"))
+        with self.subTest("arrow with two spaces"):  # at most one space between the arrow and L<n>
+            self.assertAccepted(self.cite(text, "Exact Next Step", 1, "→  "))
+            self.assertRefused(self.cite(text, "Exact Next Step", 1, "→ "), 1, "names an item that is shortened")
+        with self.subTest("revived and shortened"):
+            both, _ = self.pair(new_items=[f"{self.A} · L1", f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2",
+                                           f"{self.X} · L3"])
+            self.assertAccepted(self.cite(both, "Exact Next Step", 1))
+
+    # --- Closed (pointers): the key is the second column of a history line ------
+    def test_closed_key_must_be_the_second_column_of_a_history_line(self):
+        def closed(data):
+            path = self.tmp / "closed-history.md"
+            path.write_bytes(data)
+            line = f"- 1 items closed → {path} (keys: zz)"
+            return self.base.replace("## What We Are Building\n", f"## Closed (pointers)\n\n{line}\n\n---\n\n## What We Are Building\n", 1)
+
+        refused = {
+            "fourth column only": "d · k1 · kind · text · zz · more\n",
+            "two columns only": "d · zz\n",
+            "padded key": "d ·  zz · e\n",
+            "lone cr": "d · zz" + chr(13) + " · e\n",
+        }
+        accepted = {
+            "second column": "d · zz · text\n",
+            "later line": "a · b · c\nd · zz · e\n",
+            "extra separators": "d · zz · a · b · c\n",
+            "crlf and no final newline": "a · b · c" + chr(13) + "\nd · zz · e",
+        }
+        for label in ("fourth column only", "second column", "later line", "extra separators",
+                      "crlf and no final newline", "two columns only", "padded key", "lone cr"):
+            with self.subTest(label):
+                if label in refused:
+                    self.assertRefused(closed(refused[label].encode("utf-8")), 1, "keys not found in", code="contract-closed")
+                else:
+                    self.assertAccepted(closed(accepted[label].encode("utf-8")))
+
+    # --- structure, vocabulary, cap, loading ------------------------------------
+    def test_P2_a_section_head_twice_or_a_stray_line_is_refused(self):
+        with self.subTest("head twice"):
+            text, path = self.pair()
+            again = "\n".join([f"## {self.FAILED}"] + self.body(path, [f"{self.A_SHORT} · L1"]) + ["---", "", ""])
+            text = text.replace("## Exact Next Step\n", again + "## Exact Next Step\n", 1)
+            self.assertRefused(text, 1, "heading appears more than once")
+        with self.subTest("stray line"):
+            text, _ = self.pair(new_items=[f"{self.A_SHORT} · L1", "a sentence between the items",
+                                           f"{self.B_SHORT} · L2", f"{self.X} · L3"])
+            text = text.replace("· 4 entries", "· 3 entries", 1)
+            line = text.split("\n").index("a sentence between the items") + 1
+            self.assertRefused(text, 1, "is not an item, a folded part of one or the History line", f"line {line}")
+
+    def test_the_check_has_its_own_code_in_the_vocabulary(self):
+        text, _ = self.pair(new_items=[f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2", self.X])
+        proc, codes = self.outcome(text)
+        self.assertEqual((proc.returncode, codes), (1, {"contract-accumulated": 1}), proc.stdout)
+        self.assertIn("contract-accumulated", load_checker().FAIL_CODES)
+        proc, codes = self.outcome(self.pair()[0])
+        self.assertEqual((proc.returncode, codes), (0, {}), proc.stdout)
+
+    def test_many_problems_in_a_section_show_five_and_a_count(self):
+        items = [f"- **Item {n}** — failed because: reason {n}" for n in range(8)]
+        path = self.hist([self.row("did-not-work", item) for item in items])
+        proc = self.assertRefused(self.put(self.base, self.FAILED, self.body(path, items)), 6,
+                                  "and 3 more problems in this section")
+        self.assertEqual(proc.stdout.count("has no pointer"), 5)
+
+    def test_the_check_refuses_when_the_state_script_is_missing(self):
+        lone = self.tmp / "lone"
+        lone.mkdir()
+        for name in ("check_handoff.py", "run_log.py"):
+            (lone / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+        text, _ = self.pair()
+        with self.subTest("script missing"):
+            for given in (text, self.base):
+                self.assertRefused(given, 1, "check unavailable", checker=lone / "check_handoff.py")
+        with self.subTest("missing name"):
+            source = (ROOT / "scripts" / "handoff_state.py").read_bytes()
+            self.assertEqual(source.count(b"def carry_short("), 1)
+            (lone / "handoff_state.py").write_bytes(source.replace(b"def carry_short(", b"def carry_short_gone("))
+            for given in (text, self.base):
+                self.assertRefused(given, 1, "check unavailable", checker=lone / "check_handoff.py")
+
+    def test_P4_text_that_is_not_an_item_in_the_previous_section_is_refused(self):
+        path = self.hist([self.row("did-not-work", self.X)])
+        here = self.put(self.base, self.FAILED, self.body(path, [f"{self.X} · L1"]))
+        numbered = ["1. tried a fixed sleep and the queue overflowed", "2. tried unbounded retry and it never gave up"]
+        paragraph = ["We tried a fixed sleep and the queue overflowed,", "then unbounded retry, which never gave up."]
+        shapes = {
+            "numbered list": numbered,
+            "asterisk list": ["* tried a fixed sleep and the queue overflowed", "* tried unbounded retry and it never gave up"],
+            "paragraph": paragraph,
+        }
+        for label, lines in shapes.items():
+            with self.subTest(label):
+                prev = self.put(self.base, self.FAILED, ["", *lines, ""])
+                line = prev.split("\n").index(lines[0]) + 1
+                proc = self.assertRefused(self.chain(prev, here), 1, "holds text that is not an item", f"line {line}")
+                if label == "numbered list":
+                    self.assertIn("exactly two spaces", proc.stdout)
+        with self.subTest("placeholder only"):
+            for word in ("No failed approaches yet.", "None.", chr(0xC5C6) + chr(0xC74C)):
+                prev = self.put(self.base, self.FAILED, ["", word, ""])
+                self.assertAccepted(self.chain(prev, here))
+        prev = self.put(self.base, self.FAILED, ["", *numbered, ""])
+        with self.subTest("no history line here"):
+            self.assertAccepted(self.chain(prev, self.put(self.base, self.FAILED, ["", self.X, ""])))
+        with self.subTest("copied back as old format"):
+            state = self.state()
+            copies = {
+                "numbered list": ["- tried a fixed sleep and the queue overflowed", "- tried unbounded retry and it never gave up"],
+                "paragraph": [f"- {paragraph[0]}", f"  {paragraph[1]}"],
+            }
+            for shape, items in copies.items():
+                old = self.put(self.base, self.FAILED, ["", *(numbered if shape == "numbered list" else paragraph), ""])
+                text = self.chain(old, self.put(self.base, self.FAILED, ["", self.X, *items, ""]))
+                lines = text.split("\n")
+                found, hist, bad = state.carry_read(lines, *state.carry_bounds(lines, "What Did NOT Work"))
+                self.assertEqual((len(found), hist, bad), (1 + (2 if shape == "numbered list" else 1), None, None))
+                self.assertAccepted(text)
+        with self.subTest("copied back keeping the history line"):
+            text = self.put(self.base, self.FAILED, self.body(path, [f"{self.X} · L1", *numbered], n=1))
+            self.assertRefused(self.chain(prev, text), 1, "is not an item, a folded part of one or the History line")
+
+
 class PartsInputs:
     def lines_of(self):
         gh, aws, slack = SECRETS[0][1], SECRETS[5][1], SECRETS[4][1]
@@ -1886,14 +2434,17 @@ class BaseStdoutTest(SignalCase):
             labels_old = "  - all three labels  what:/\ubb34\uc5c7\uc744  why:/\uc65c  how:/\uc5b4\ub5bb\uac8c   (case-insensitive, Korean or English), or"
             labels_new = "  - all three labels  what:  why:  how:   (case-insensitive; the Korean labels in LABELS count too), or"
             none_old, none_new = "none or \uc5c6\uc74c is no entry", "none or its Korean word is no entry"
+            closed_old = "    an existing absolute path and has a ` \u00b7 <key> \u00b7 ` line part for every listed key."
+            closed_new = "    an existing absolute path and each listed key is the second ` \u00b7 ` column of one of its lines."
             expected = (old.stdout.replace("(over 16 KiB)", "(over 24 KiB)").replace(labels_old, labels_new)
-                        .replace(none_old, none_new))
+                        .replace(none_old, none_new).replace(closed_old, closed_new))
             self.assertEqual(old.stdout.count("(over 16 KiB)"), 1)
             self.assertEqual(old.stdout.count(labels_old), 1)
             self.assertEqual(old.stdout.count(none_old), 1)
+            self.assertEqual(old.stdout.count(closed_old), 1)
             self.assertEqual((new.returncode, new.stdout), (old.returncode, expected))
             differing = [1 for a, b in zip(old.stdout.splitlines(), new.stdout.splitlines()) if a != b]
-            self.assertEqual(len(differing), 3)
+            self.assertEqual(len(differing), 4)
         with self.subTest(case="unreadable"):
             old, new = self.both([str(self.tmp / "nope.md")])
             self.assertEqual(old.returncode, 2)

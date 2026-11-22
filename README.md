@@ -247,7 +247,7 @@ The continue decision of `/devenv:resume-handoff` still comes only from the argu
 | `## Confidence` | `high` · `medium` · `low` | Decided anew each time |
 | `## Session State` | Branch · HEAD · changed files · three Live fields (`Live subagents` · `Live runners` · `Live scheduled`) | Move each unresolved Live item, or close it in the history file |
 | `## Goal (carried)` | `Origin` · `Goal` · `Done-when` · `Constraints` · `Changes` | Copy as is. Change it only when the user says to. Only adding new items to the end of `Constraints`, separated by `; `, is free. Existing items stay as they are. `none` means zero items |
-| Work record sections | What we are building · what worked · what did not work · discarded hypotheses · what has not been tried · state of files · decisions (`What` · `Why` · `How` table) · blockers | Move what has ended and what later steps do not use to the history file. Keep what did not work and the discarded hypotheses |
+| Work record sections | What we are building · what worked · what did not work · discarded hypotheses · what has not been tried · state of files · decisions (`What` · `Why` · `How` table) · blockers | Move what has ended and what later steps do not use to the history file. Keep what did not work and the discarded hypotheses: new items in full, earlier items that can be shortened cut to a title and a history line number |
 | `## Closed (pointers)` | The history file path and the keys of the closed items | Only when there are closed items |
 | `## Reviews` | One row per review run of the session (optional, right after the decisions) | Not carried over. Keep the conclusions in the decisions |
 | `## Exact Next Step` | What the next session does first | Written anew each time |
@@ -266,14 +266,15 @@ The original goal and purpose, and the context still in progress, are kept acros
 | What was decided not to do, and what is out of scope | The handoff that continues copies them as they are. New items may be added at the end, separated by `; `. Existing items stay as they are. To delete or edit, leave a `Changes` item with the user quote and `Constraints:` | `Constraints` in `Goal (carried)` |
 | The previous handoff | Write the path of the file this session continued | Header line `**Continues:**` |
 | An item that has ended and that later steps do not use | Remove it from the body and append one line to the history file | The history file, and `## Closed (pointers)` of the handoff |
-| Failed methods and discarded hypotheses | Do not move them to the history file. Keep them in the body to prevent retries | `What Did NOT Work`, `Discarded Hypotheses` |
+| Failed methods and discarded hypotheses | New items stay in the body in full. handoff_state.py --carry stores the earlier items in the history file and keeps a one-line title and a history line number in the body for each that can be shortened (the others stay in full with a pointer); nothing is deleted. | `What Did NOT Work`, `Discarded Hypotheses` |
 
 #### History File
 - The path is `~/.claude/handoffs/history/<folder name>-<first 8 characters of the project key hash>.md`. `handoff_state.py` reports it on a `history file: <path> (exists)` or `history file: <path> (new)` line. With `(new)` the file does not exist yet, so create it. With `(exists)`, append to it.
 - The line format is `<date> · <key> · <what ended> · <result or evidence path>`.
 - The handoff skill only appends lines to the history file. It does not delete or edit existing lines.
-- The resume skill does not read the history file by default. It reads it only when the `how` of an open item points to a history key.
+- The resume skill does not read the history file by default. It reads it only when the `how` of an open item points to a history key. A shortened item is the exception: before it acts on something like the item's title, the skill reads that one history line by its line range (not in a report turn).
 - A handoff points to the history file with one line in the `## Closed (pointers)` section.
+- `--carry` writes the items of the two accumulated sections as `<date> · <kind>-<first 8 characters of the hash> · <kind> · <item text>` (the text may hold ` · `). The checker matches each key of `Closed (pointers)` exactly with the second column of a line of this file.
 
 #### After Handoff
 A decision the user gives after `/handoff` starts is not in the file body. Two gates keep it from being lost.
