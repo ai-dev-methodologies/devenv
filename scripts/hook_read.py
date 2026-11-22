@@ -2269,6 +2269,1590 @@ def normalized(command):
     return DROPPED.sub("", expand_braces(text))
 
 
+# The shared reading of a shell command (shell_commands and its helpers). It reads the command text left to right
+# once, as bash and zsh read it, into simple commands with their words, redirections and inner commands, and answers
+# "unknown" where the two shells read the text differently or this reader cannot follow it. No guard calls it yet.
+MAX_DEPTH = 3  # inner command levels read below the text; deeper text is left unread and marked `depth`
+# operator -> (kind, writes standard error too, the shells read it differently)
+SH_OPERATORS = {";": ("sep", False, False), "&": ("sep", False, False), "|": ("sep", False, False),
+                "&&": ("sep", False, False), "||": ("sep", False, False), "|&": ("sep", False, True),
+                "&|": ("sep", False, True), "&!": ("sep", False, True), ";;": ("case", False, False),
+                ";&": ("case", False, True), ";|": ("case", False, True), ";;&": ("case", False, True),
+                "(": ("paren", False, False), ")": ("paren", False, False),
+                "<": ("read", False, False), ">": ("write", False, False), ">|": ("write", False, False),
+                ">>": ("append", False, False), "&>": ("write", True, False),
+                "<>": ("readwrite", False, False),
+                ">&": ("dup", True, False), "<&": ("dup", False, False),
+                "<<": ("heredoc", False, False), "<<-": ("heredoc", False, False), "<<<": ("herestring", False, False),
+                ">!": ("write", False, True), ">>!": ("append", False, True), ">>|": ("append", False, True),
+                "&>|": ("write", True, True), "&>>": ("append", True, True), ">>&": ("append", True, True),
+                ">&!": ("write", True, True), ">>&!": ("append", True, True),
+                ">&|": ("write", True, True), ">>&|": ("append", True, True)}
+# wrapper -> (options with no value, options that take a value); `env` and `sudo` also take assignments
+SH_WRAPPERS = {"env": (frozenset({"-i", "-0", "-v", "--ignore-environment", "--null", "--debug"}),
+                       frozenset({"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"})),
+               "command": (frozenset({"-p"}), frozenset()),
+               "builtin": (frozenset(), frozenset()),
+               "exec": (frozenset({"-c", "-l"}), frozenset({"-a"})),
+               "nice": (frozenset(), frozenset({"-n", "--adjustment"})),
+               "nohup": (frozenset(), frozenset()),
+               "timeout": (frozenset({"-v", "--preserve-status", "--foreground", "--verbose"}),
+                           frozenset({"-s", "-k", "--signal", "--kill-after"})),
+               "xargs": (frozenset({"-0", "-o", "-p", "-r", "-t", "-x", "--null", "--no-run-if-empty", "--interactive",
+                                    "--verbose", "--exit", "--open-tty"}),
+                         frozenset({"-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-J", "-R", "-S", "--max-args",
+                                    "--max-procs", "--max-lines", "--replace", "--delimiter", "--arg-file", "--eof",
+                                    "--max-chars"})),
+               "sudo": (frozenset({"-E", "-H", "-n", "-k", "-P", "-S", "-b", "-A", "-B", "--preserve-env",
+                                   "--non-interactive", "--background", "--askpass", "--stdin"}),
+                        frozenset({"-u", "-g", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "--user", "--group", "--prompt",
+                                   "--close-from", "--chdir", "--role", "--type", "--command-timeout", "--other-user"})),
+               "doas": (frozenset({"-n"}), frozenset({"-u", "-C"}))}
+# every builtin and reserved word of bash 3.2 (`enable -a`, `compgen -k`), bash 4 and zsh 5.9 (builtins, reswords)
+SH_BUILTINS = frozenset({".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen",
+                         "complete", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit",
+                         "export", "false", "fc", "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let",
+                         "local", "logout", "popd", "printf", "pushd", "pwd", "read", "readonly", "return", "set",
+                         "shift", "shopt", "source", "suspend", "test", "times", "trap", "true", "type", "typeset",
+                         "ulimit", "umask", "unalias", "unset", "wait", "mapfile", "readarray", "compopt", "autoload",
+                         "bindkey", "bye", "chdir", "compadd", "comparguments", "compcall", "compctl", "compdescribe",
+                         "compfiles", "compgroups", "compquote", "compset", "comptags", "comptry", "compvalues",
+                         "disable", "echotc", "echoti", "emulate", "float", "functions", "getln", "integer", "limit",
+                         "log", "noglob", "print", "private", "pushln", "r", "rehash", "sched", "setopt", "ttyctl",
+                         "unfunction", "unhash", "unlimit", "unsetopt", "vared", "whence", "where", "which",
+                         "zcompile", "zformat", "zle", "zmodload", "zparseopts", "zregexparse", "zstyle", "!", "[[",
+                         "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else", "end", "esac", "fi", "for",
+                         "foreach", "function", "if", "in", "nocorrect", "repeat", "select", "then", "time", "until",
+                         "while"})
+# the names of SH_BUILTINS that change no later command word: None always, "set" and "assign" with their conditions
+SH_SAFE = {":": None, "true": None, "false": None, "echo": None, "pwd": None, "help": None, "caller": None,
+           "times": None, "cd": None, "pushd": None, "popd": None, "chdir": None, "wait": None,
+           "bg": None, "fg": None, "disown": None, "kill": None, "suspend": None, "ulimit": None, "umask": None,
+           "limit": None, "unlimit": None, "set": "set", "export": "assign", "declare": "assign", "typeset": "assign",
+           "local": "assign", "readonly": "assign", "!": None, "[[": None, "]]": None, "{": None, "}": None,
+           "case": None, "do": None, "done": None, "elif": None, "else": None, "end": None, "esac": None, "fi": None,
+           "if": None, "in": None, "then": None, "until": None, "while": None, "repeat": None}
+SH_SET_SAFE = frozenset({"pipefail", "errexit", "nounset", "xtrace", "verbose"})  # `set -o` names that change no word
+# zsh 5.9 lower case special parameters (`${(kv)parameters}` special, `zmodload -ap`) and four kept from its manual
+SH_ZSH_SPECIAL = frozenset({"_", "argv", "cdpath", "fignore", "fpath", "histchars", "mailpath", "manpath", "module_path",
+                            "parameters", "path", "pipestatus", "prompt", "psvar", "status", "zsh_eval_context",
+                            "aliases", "builtins", "commands", "dirstack", "dis_aliases", "dis_builtins",
+                            "dis_functions", "dis_functions_source", "dis_galiases", "dis_patchars", "dis_reswords",
+                            "dis_saliases", "funcfiletrace", "funcsourcetrace", "funcstack", "functions",
+                            "functions_source", "functrace", "galiases", "history", "historywords", "jobdirs",
+                            "jobstates", "jobtexts", "modules", "nameddirs", "options", "patchars", "reswords",
+                            "saliases", "userdirs", "usergroups", "keymaps", "widgets", "termcap", "terminfo", "watch",
+                            "zsh_scheduled_events", "signals", "errnos", "sysparams", "epochtime"})
+SH_FEEDS = frozenset({"/dev/stdin", "/dev/fd/0", "-"})  # the names a shell or `source` reads its standard input by
+# a name the shells may read: ASCII letters, digits and `_`, and every character outside ASCII (in a UTF-8 locale zsh
+# takes letters and digits, bash 3.2 every byte past 127: the wider reading)
+SH_NAME = r"(?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_]|[^\x00-\x7f])*"
+SH_ASSIGN = re.compile("(" + SH_NAME + r")(\[[^\]]*\])?\+?=")  # an assignment word's head, name unquoted
+SH_FD = re.compile(r"[0-9]+|\{" + SH_NAME + r"\}")  # a descriptor before a redirection operator
+# the places the shells evaluate arithmetic in: a literal number only ("number") or an arithmetic text ("expression")
+SH_ARITH = {"exit": "number", "return": "number", "logout": "number", "bye": "number", "break": "number",
+            "continue": "number", "repeat": "number", "let": "expression", "-eq": "expression", "-ne": "expression",
+            "-lt": "expression", "-le": "expression", "-gt": "expression", "-ge": "expression"}
+
+
+def shell_scan(text):
+    """One pass over a command text as bash and zsh read it, with a stack of contexts (the text, `$(`, a backtick,
+    `<(`, `>(`, `=(`, a double-quoted string, `${`, `$((`, `$[`, a heredoc body). Returns `cls` (one class per
+    character: C code, Q quoted, M comment, B heredoc body, H heredoc word) and `regions` (region 0 is the text; each
+    region has its kind, start, end, inner span, parent, kids, command level, and the word, operator and line-break
+    tokens of a command text), or `unknown` with a reason when the text cannot be followed."""
+    n = len(text)
+    cls = ["C"] * n
+    regions = [{"kind": "top", "start": 0, "end": n, "inner": (0, n), "parent": None, "kids": [], "level": 0,
+                "tokens": [], "escape": False, "dq": False}]
+    stack = [{"r": 0, "k": "top", "c": 0, "w": None, "hd": [], "pd": 0, "lim": n, "next": n, "quoted": False,
+              "last": None}]
+    code = ("top", "cmd", "proc", "tick")
+    pending, i, steps = 0, 0, 0
+    while True:
+        steps += 1
+        if steps > 4 * n + 64:  # guard: a heredoc body is read twice and each context closes once, so this is ample
+            return {"unknown": "reader-steps"}
+        f = stack[-1]
+        k = f["k"]
+        if i >= f["lim"]:
+            if k == "body":
+                stack.pop()
+                i = f["next"]
+                continue
+            if k not in ("top", "tick"):
+                return {"unknown": "unclosed-" + k}
+            if f["w"] is not None:
+                f["w"]["e"], f["w"] = i, None
+            if f["hd"]:
+                return {"unknown": "heredoc-end"}
+            if k == "top":
+                break
+            stack.pop()
+            i += 1
+            continue
+        ch = text[i]
+        blank = ch in " \t\n"  # P2: the shells split words at a blank, a tab and a line break only
+        if blank and k in code:  # H1: a blank in quotes stays in the word
+            cls[i] = "C"
+            if f["w"] is not None:
+                f["w"]["e"], f["w"] = i, None
+            if ch == "\n":
+                if pending > len(f["hd"]):
+                    return {"unknown": "heredoc-line"}
+                regions[f["r"]]["tokens"].append({"t": "nl", "s": i, "e": i + 1})
+                if f["hd"]:
+                    j, frames = i + 1, []
+                    for h in f["hd"]:
+                        start, line_at, logical, found = j, j, "", None
+                        while j <= f["lim"]:
+                            e = text.find("\n", j, f["lim"])
+                            e = f["lim"] if e < 0 else e
+                            line = text[j:e]
+                            if not h["quoted"] and (len(line) - len(line.rstrip("\\"))) % 2:
+                                logical, j = logical + line[:-1], e + 1
+                            else:
+                                if ((logical + line).lstrip("\t") if h["dash"] else logical + line) == h["word"]:
+                                    found = e
+                                    break
+                                logical, j, line_at = "", e + 1, e + 1
+                            if e >= f["lim"]:
+                                break
+                        if found is None:
+                            return {"unknown": "heredoc-end"}
+                        body = text[start:line_at]
+                        if k in ("cmd", "proc") and (any(c in body for c in "'\"`()") or
+                                                     any(x.endswith("\\") for x in body.split("\n"))):
+                            return {"unknown": "shell-differs"}  # bash 3.2 ends the substitution by another `)`
+                        cls[start:found] = ["B"] * (found - start)
+                        r = len(regions)
+                        regions.append({"kind": "body", "start": start, "end": found, "inner": (start, line_at),
+                                        "parent": f["r"], "kids": [], "level": regions[f["c"]]["level"],
+                                        "tokens": None, "escape": False, "dq": False})
+                        regions[f["r"]]["kids"].append(r)
+                        h["tok"]["body"], h["tok"]["bodyspan"] = r, (start, line_at)
+                        frames.append({"r": r, "k": "body", "c": f["c"], "w": None, "hd": [], "pd": 0, "lim": line_at,
+                                       "next": None, "quoted": h["quoted"], "last": None})
+                        j = found + 1
+                    for x, fr in enumerate(frames):
+                        fr["next"] = regions[frames[x + 1]["r"]]["start"] if x + 1 < len(frames) else min(j - 1, f["lim"])
+                    pending -= len(f["hd"])
+                    f["hd"] = []
+                    stack.extend(reversed(frames))
+                    i = regions[frames[0]["r"]]["start"]
+                    continue
+            i += 1
+            continue
+        rk = None
+        if k in code:
+            nxt = text[i + 1:i + 2]
+            if ch == "\\" and nxt == "\n":  # a joined line: the word goes on across it
+                after = text[i + 2:i + 3]
+                if after and after in ";&|<>()" and (f["w"] is not None or text[i - 1:i] in tuple(";&|<>()")):
+                    return {"unknown": "shell-differs"}  # only bash joins the pieces of an operator
+                cls[i:i + 2] = ["C", "C"]
+                i += 2  # I1: a joined line is no word break
+                continue
+            if ch == "#" and f["w"] is None:  # S1: `#` starts a comment only where a word starts
+                if f["last"] is not None and f["last"][0] == i and f["last"][1] not in ("sep", "paren", "case"):
+                    return {"unknown": "comment-after-redirection"}
+                e = text.find("\n", i, f["lim"])  # S2: a comment ends at its line end, a trailing backslash too
+                e = f["lim"] if e < 0 else e
+                cls[i:e] = ["M"] * (e - i)
+                if regions[f["c"]]["dq"] and any(c in text[i:e] for c in "'\"`"):
+                    return {"unknown": "shell-differs"}  # bash 3.2 reads the quote in this comment
+                i = e
+                continue
+            if ch in "<>" and nxt == "(":
+                if f["w"] is not None and SH_FD.fullmatch(text[f["w"]["s"]:i]):
+                    return {"unknown": "shell-differs"}
+                rk, fk, cs = "proc", "proc", i + 2
+            elif ch == "=" and nxt == "(" and f["w"] is None:
+                rk, fk, cs = "proc", "proc", i + 2
+            elif ch == "<":
+                j = i + 1
+                while j < f["lim"] and text[j] in "0123456789":
+                    j += 1
+                if text[j:j + 1] == "-":
+                    j += 1
+                    while j < f["lim"] and text[j] in "0123456789":
+                        j += 1
+                    if text[j:j + 1] == ">":  # zsh's number glob `<1-5>`; bash reads two redirections
+                        if f["w"] is None:
+                            f["w"] = {"t": "w", "s": i, "e": None, "regs": [], "fl": []}
+                            regions[f["r"]]["tokens"].append(f["w"])
+                        f["w"]["fl"].append("numglob")
+                        i = j + 1
+                        continue
+            if rk is None and ch in ";&|<>()":  # A1: an operator ends the word before it
+                for size in (4, 3, 2, 1):  # A3: the longest operator first
+                    op = text[i:i + size]
+                    if op in SH_OPERATORS and i + size <= f["lim"]:
+                        break
+                kind = SH_OPERATORS[op][0]
+                tok = {"t": "op", "s": i, "e": i + size, "op": op, "at": i, "fd": None, "glued": f["w"] is not None,
+                       "fl": []}
+                w = f["w"]
+                if w is not None:
+                    raw = text[w["s"]:i]
+                    if kind not in ("sep", "paren", "case") and not w["regs"] and SH_FD.fullmatch(raw):
+                        if len(raw) == 1 or raw[0] == "{":
+                            regions[f["r"]]["tokens"].pop()
+                            tok["s"], tok["fd"] = w["s"], raw
+                        else:
+                            tok["fl"].append("fd-digits")  # zsh reads `12>` as the word 12 and `>`
+                    w["e"], f["w"] = i, None
+                cls[i:i + size] = ["C"] * size
+                if kind not in ("sep", "paren", "case") and text[i + size:i + size + 1] == "(":
+                    return {"unknown": "shell-differs"}
+                if op == ")" and k in ("cmd", "proc"):
+                    if f["pd"] == 0:
+                        if f["hd"]:
+                            return {"unknown": "heredoc-end"}
+                        stack.pop()
+                        reg = regions[f["r"]]
+                        reg["end"], reg["inner"] = i + 1, (reg["inner"][0], i)
+                        i += 1
+                        continue
+                    f["pd"] -= 1
+                elif op == "(" and k in ("cmd", "proc"):
+                    f["pd"] += 1
+                regions[f["r"]]["tokens"].append(tok)
+                f["last"] = (i + size, kind)
+                i += size
+                if kind == "heredoc":
+                    while i < f["lim"] and text[i] in " \t":
+                        i += 1
+                    s, word, quoted = i, [], False
+                    while i < f["lim"] and text[i] not in " \t\n;&|<>()":
+                        c = text[i]
+                        if c in "'\"":
+                            e = text.find(c, i + 1, f["lim"])
+                            if e < 0 or (c == '"' and any(x in text[i + 1:e] for x in "\\$`")):
+                                return {"unknown": "heredoc-word"}
+                            word.append(text[i + 1:e])
+                            quoted, i = True, e + 1
+                        elif c == "\\":
+                            if text[i + 1:i + 2] in ("", "\n"):
+                                return {"unknown": "heredoc-word"}
+                            word.append(text[i + 1])
+                            quoted, i = True, i + 2
+                        elif c in "$`":
+                            return {"unknown": "heredoc-word"}
+                        else:
+                            word.append(c)
+                            i += 1
+                    if i == s:
+                        return {"unknown": "heredoc-word"}
+                    cls[s:i] = ["H"] * (i - s)
+                    regions[f["r"]]["tokens"].append({"t": "w", "s": s, "e": i, "regs": [], "fl": ["heredoc-word"]})
+                    tok["quoted"], tok["dash"] = quoted, op == "<<-"
+                    f["hd"].append({"tok": tok, "word": "".join(word), "quoted": quoted, "dash": op == "<<-"})
+                    pending += 1
+                continue
+            if f["w"] is None:
+                f["w"] = {"t": "w", "s": i, "e": None, "regs": [], "fl": []}
+                regions[f["r"]]["tokens"].append(f["w"])
+            if rk is None:
+                cls[i] = "C"
+                if ch == "\\":
+                    if i + 1 >= f["lim"]:
+                        return {"unknown": "trailing-backslash"}
+                    cls[i:i + 2] = ["Q", "Q"]
+                    i += 2
+                    continue
+                if ch == "'":
+                    e = text.find("'", i + 1, f["lim"])  # I2: a single-quoted string ends at the next quote only
+                    if e < 0:
+                        return {"unknown": "unclosed-quote"}
+                    cls[i:e + 1] = ["Q"] * (e + 1 - i)
+                    i = e + 1
+                    continue
+                if ch == '"':
+                    rk, fk, cs = "dq", "dq", i + 1
+                    cls[i] = "Q"
+        elif k == "dq":
+            cls[i] = "Q"
+            if ch == '"':
+                stack.pop()
+                reg = regions[f["r"]]
+                reg["end"], reg["inner"] = i + 1, (reg["inner"][0], i)
+                i += 1
+                continue
+            if ch == "\\" and text[i + 1:i + 2] in ("$", "`", '"', "\\", "\n") and i + 1 < f["lim"]:
+                cls[i + 1] = "Q"
+                i += 2
+                continue
+            if ch == "\n" and pending:
+                return {"unknown": "heredoc-line"}
+        elif k == "param":
+            if ch == "}":
+                stack.pop()
+                reg = regions[f["r"]]
+                reg["end"], reg["inner"] = i + 1, (reg["inner"][0], i)
+                i += 1
+                continue
+            if ch == "\\":
+                i += 2
+                continue
+            if ch in "'\"{" or (ch == "\n" and pending):
+                return {"unknown": "shell-differs"}
+        elif k in ("arith", "abr"):
+            if ch in "'\"\\" or (ch == "\n" and pending):
+                return {"unknown": "shell-differs"}
+            if ch in "([" and ch == ("(" if k == "arith" else "["):
+                f["pd"] += 1
+                i += 1
+                continue
+            if ch == ("]" if k == "abr" else ")"):
+                if f["pd"]:
+                    f["pd"] -= 1
+                    i += 1
+                    continue
+                size = 1 if k == "abr" else 2
+                if k == "arith" and text[i + 1:i + 2] != ")":
+                    return {"unknown": "arith-paren"}
+                stack.pop()
+                reg = regions[f["r"]]
+                reg["end"], reg["inner"] = i + size, (reg["inner"][0], i)
+                i += size
+                continue
+        elif k == "body":
+            if f["quoted"]:
+                i = f["lim"]
+                continue
+            cls[i] = "B"
+            if ch == "\\" and text[i + 1:i + 2] in ("$", "`", "\\", "\n") and i + 1 < f["lim"]:
+                cls[i + 1] = "B"
+                i += 2
+                continue
+        if rk is None and ch == "`":
+            j = i + 1
+            while j < f["lim"] and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            if j >= f["lim"]:
+                return {"unknown": "unclosed-backtick"}
+            inner = text[i + 1:j]
+            if "'" in inner or '"' in inner:
+                return {"unknown": "shell-differs"}  # the shells end a backtick with quotes in it differently
+            rk, fk, cs = "tick", ("tick" if "\\" not in inner else None), i + 1
+        elif rk is None and ch == "$":
+            j = i + 1
+            while k in code + ("dq", "body") and text.startswith("\\\n", j):
+                j += 2
+            nx = text[j:j + 1]
+            if nx == "(" and text[j + 1:j + 2] == "(":
+                rk, fk, cs = "arith", "arith", j + 2
+            elif nx == "(":
+                if text.startswith("\\\n(", j + 1):
+                    return {"unknown": "shell-differs"}
+                rk, fk, cs = "cmd", "cmd", j + 1
+            elif nx == "{":
+                rk, fk, cs = "param", "param", j + 1
+            elif nx == "[":
+                rk, fk, cs = "abr", "abr", j + 1
+            elif nx == "'" and k in code:
+                e = j + 1
+                while e < f["lim"] and text[e] != "'":
+                    e += 2 if text[e] == "\\" else 1
+                if e >= f["lim"]:
+                    return {"unknown": "unclosed-quote"}
+                rk, fk, cs = "ansi", None, j + 1
+            elif nx == '"' and k in code:
+                rk, fk, cs = "locale", "dq", j + 1
+        if rk is None:
+            i += 1
+            continue
+        r = len(regions)
+        command_kind = fk in ("cmd", "proc", "tick") or rk == "tick"
+        regions.append({"kind": rk, "start": i, "end": None, "inner": (cs, None), "parent": f["r"], "kids": [],
+                        "level": regions[f["c"]]["level"] + (1 if command_kind else 0),
+                        "tokens": [] if command_kind else None, "escape": rk == "tick" and fk is None,
+                        "dq": k == "dq" or regions[f["c"]]["dq"]})
+        regions[f["r"]]["kids"].append(r)
+        if k in code:
+            f["w"]["regs"].append(r)
+        if rk == "tick":
+            regions[r]["end"], regions[r]["inner"] = j + 1, (i + 1, j)
+        elif rk == "ansi":
+            regions[r]["end"], regions[r]["inner"] = e + 1, (j + 1, e)
+            cls[i:e + 1] = ["Q"] * (e + 1 - i)
+            i = e + 1
+            continue
+        if fk is None:
+            i = j + 1
+            continue
+        stack.append({"r": r, "k": fk, "c": r if command_kind else f["c"], "w": None, "hd": [], "pd": 0,
+                      "lim": j if fk == "tick" else f["lim"], "next": None, "quoted": False, "last": None})
+        i = cs
+    for r in regions:
+        if r["kind"] in ("cmd", "proc") and any(t["t"] == "w" and text[t["s"]:t["e"]] == "case" for t in r["tokens"]):
+            return {"unknown": "shell-differs"}  # bash 3.2 ends the substitution at a `case` pattern's `)`
+    return {"cls": cls, "regions": regions}
+
+
+def shell_word(raw, home=None):
+    """One word's text as the shells fill it in: `raw`, `value` (None unless every atom of the word is one of
+    `allowed`, the atoms bash 3.2 and zsh 5.9 read alike), `lower`, `marks` (variable, substitution, glob, brace,
+    tilde, procsub, zsh-equals, shell-differs: those of each other atom, never empty when `value` is None), `pattern`
+    (the value as an fnmatch pattern with its quoted glob characters bracketed, `*` when the value is not known) and
+    `pattern_lower`; for the reader also `arith` (the arithmetic texts it holds), `sets` (the names a `${NAME:=...}`
+    assigns, an empty name when the name is built), `home_used`, `joined` (the word with its joined lines removed, or
+    None) and `differs` (the command holding the word reads otherwise in one shell). `home` False means HOME (or IFS)
+    is assigned: `~` and `$HOME` stay unknown; `home` None is the environment's HOME as written.
+    An unset or empty HOME (or an empty `home`) is not known: `~`, `$HOME` and `"$HOME"` stay unknown; so does `~`
+    when the home text holds a character other than ASCII letters and digits, `._-/+:@%,`, a blank, a tab, and
+    non-ASCII letters and digits. zsh is assumed to run with its default options: with `magic_equal_subst`,
+    `brace_ccl` or `rc_quotes` set, the value of an allowed atom may differ."""
+    res = {"raw": raw, "value": None, "lower": None, "marks": [], "pattern": "*", "pattern_lower": "*", "arith": [],
+           "sets": [], "home_used": False, "joined": None, "differs": False}
+    if not isinstance(raw, str):
+        res["marks"] = ["shell-differs"]
+        return res
+    sp = shell_scan(raw)
+    if "unknown" in sp:
+        res["marks"] = ["shell-differs"]
+        return res
+    regs = sp["regions"]
+    at = {(r["parent"], r["start"]): (x, r) for x, r in enumerate(regs) if x}
+    # the environment's HOME as written (a final `/` or `/./` kept), as the shells use it; empty or unset: not known
+    hometext = None if home is False else (str(home) if home is not None else os.environ.get("HOME")) or None
+    assign = SH_ASSIGN.match(raw)
+    # a word made of these atoms alone has a value (bare characters are no atom): bash 3.2 and zsh 5.9 print it alike;
+    # any other atom leaves the value unknown with the marks `signs` gives it (shell-differs where it names none)
+    bare = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/+:@%,")
+    allowed = frozenset({
+        "X",
+        "U",
+        "SQ",
+        "DQ",
+        "ESC",
+        "DQ_ESC",
+        "TILDE",
+        "HOME",
+        "DQ_HOME",
+        "ASSIGN",
+        "BRACE_LIT",
+    })
+    signs = {"GLOB": "glob", "CLASS": "glob", "CLASS_ODD": "glob shell-differs", "BRACE_LIST": "brace",
+             "BRACE_RANGE": "brace", "BRACE_NEST": "brace", "BRACE_TE": "brace", "VAR": "variable",
+             "DQ_VAR": "variable", "VAR_ODD": "variable shell-differs", "VAROP": "variable", "DQ_VAROP": "variable", "ARITH": "variable",
+             "DQ_ARITH": "variable", "SUBST": "substitution", "DQ_SUBST": "substitution", "PROC": "procsub",
+             "TUSER": "tilde", "TILDE_ODD": "tilde", "TILDE_MID": "tilde", "EQHEAD": "zsh-equals",
+             "EQ_MID": "zsh-equals"}
+    pieces, atoms, marks, joins, stack = [], [], [], [], []
+    if assign:  # `NAME=` or `NAME+=` heads the word; `NAME[...]=` is read apart
+        atoms.append("ASSIGN" if assign.group(2) is None else "ASSIGN_SUB")
+        pieces.append(("plain", raw[:assign.end()]))
+    # zsh runs code a value holds through a flag or `~` `=` `^` in `${...}` (nested ones too) or `$~x`; bash refuses
+    if re.search(r"\$\{[(~=^]|\$[~=^+](?:[A-Za-z_]|[^\x00-\x7f])", raw):  # S25 S39
+        marks.append("shell-differs")
+        res["arith"].append(("expression", None))  # a value run as code changes later commands like `arith`
+        res["differs"] = True
+    i, n, dq, dq_id, steps, shut = assign.end() if assign else 0, len(raw), None, 0, 0, -1
+    while i < n:
+        steps += 1
+        if steps > n + 1:  # guard: a pass that does not move on ends the word as unknown
+            atoms.append("OTHER")
+            break
+        ch = raw[i]
+        if dq is not None and i == dq - 1:
+            dq = None
+            i += 1
+            continue
+        hit = at.get((dq_id if dq is not None else 0, i))
+        if hit is not None:
+            x, r = hit
+            kind, e = r["kind"], r["end"]
+            body = raw[r["inner"][0]:r["inner"][1]]
+            q = "" if dq is None else "DQ_"
+            if kind == "dq":
+                atoms.append("DQ")
+                dq, dq_id = e, x
+                i += 1
+                continue
+            if kind in ("ansi", "locale"):
+                atoms.append(kind.upper())  # `$'...'` and `$"..."` are not filled in: the shells read some apart
+            elif kind in ("cmd", "tick"):
+                atoms.append(q + "SUBST")
+            elif kind == "proc":
+                atoms.append("EQHEAD" if raw[i] == "=" else "PROC")
+            elif kind == "param" and body == "HOME":
+                atoms.append(q + "HOME")
+                if hometext is not None:
+                    pieces.append(("home", hometext))
+                    res["home_used"] = True
+            elif kind == "param":
+                atoms.append(q + ("VAR" if re.fullmatch(SH_NAME, body) else "VAROP"))
+                head = re.match(r"([#!]?)(" + SH_NAME + r"|[0-9]+|[@*#?$!-])(?:\[([^\]]*)\])?", body)
+                if body[:1] in ("(", "$", "{") or head is None:
+                    if "=" in body:
+                        res["sets"].append("")  # a flag or a nested name: the assigned name is not known
+                else:
+                    rest = body[head.end():]
+                    if head.group(3) is not None and head.group(3) not in ("@", "*"):
+                        res["arith"].append(("expression", head.group(3)))
+                    if rest.startswith(("::=", ":=", "=")):
+                        res["sets"].append("" if head.group(1) else head.group(2))
+                    elif rest[:1] == ":" and rest[1:2] not in ("-", "=", "?", "+"):
+                        res["arith"].append(("expression", rest[1:]))
+            else:
+                atoms.append(q + "ARITH")
+                res["arith"].append(("expression", body))
+            joins.extend(i + m.start() for m in re.finditer(r"\\\n", raw[i:e]) if kind != "ansi")  # S46: inside too
+            i = e
+            continue
+        if ch == "\\":
+            nx = raw[i + 1:i + 2]
+            if nx == "\n":
+                joins.append(i)
+                i += 2
+                continue
+            if dq is not None and nx not in ("$", "`", '"', "\\"):
+                pieces.append(("lit", "\\"))
+                i += 1
+                continue
+            atoms.append("OTHER" if not nx else "ESC" if dq is None else "DQ_ESC")
+            pieces.append(("lit", nx))
+            i += 2
+            continue
+        if ch == "$" and (raw[i + 1:i + 2] in ("=", "~", "^", "+") or
+                          re.match(r"#(?:[A-Za-z_{]|[^\x00-\x7f])", raw[i + 1:i + 3])):
+            atoms.append("OTHER")  # zsh's `$=x`, `$~x`, `$^x`, `$+x`, `$#x`; bash reads `$` or `$#` and a word
+            i = re.compile(r"[=~^+#]+(?:[A-Za-z_0-9]|[^\x00-\x7f])*").match(raw, i + 1).end()
+            continue
+        if ch == "$":
+            m = re.compile(SH_NAME + r"|[0-9]|[@*#?$!-]").match(raw, i + 1)  # a name as wide as the shells read it
+            if m is None:  # no name after it: the `$` is a character
+                atoms.append("X" if dq is None else "DQ")
+                pieces.append(("lit", "$"))
+                i += 1
+                continue
+            j = m.end()
+            atoms.append(("" if dq is None else "DQ_") + ("HOME" if m.group(0) == "HOME" else "VAR"))
+            if m.group(0) == "HOME" and hometext is not None:
+                pieces.append(("home", hometext))
+                res["home_used"] = True
+            if raw[j:j + 1] == "[" and re.match(SH_NAME, m.group(0)):
+                close = raw.find("]", j)
+                atoms.append("VAR_ODD")  # zsh reads `$name[...]` as a subscript, bash as a word and `[...]`
+                res["arith"].append(("expression", raw[j + 1:close] if close > 0 else None))
+            if raw[j:j + 1] == ":" and re.match(SH_NAME, raw[j + 1:j + 2]):
+                atoms.append("VAR_ODD")  # zsh's modifier `$name:h`; bash reads `:h` as text
+                break
+            i = j
+            continue
+        if dq is not None:
+            pieces.append(("lit", ch))
+            i += 1
+            continue
+        if ch == "'":
+            e = raw.find("'", i + 1)
+            if e < 0:  # S35: no closing quote (an apostrophe from a comment, say): unknown, and the pass ends here
+                atoms.append("OTHER")
+                break
+            atoms.append("SQ")
+            pieces.append(("lit", raw[i + 1:e]))
+            i = e + 1
+            continue
+        if ch in bare:
+            if stack and (ch == "," or raw[i:i + 2] == ".."):
+                stack[-1][1 if ch == "," else 2] = True  # a list or a range: the shells expand the pair
+        elif ch == "~" and i == 0:
+            j = (raw + "/").find("/")
+            if j == 1:  # S50: `~` alone or before `/` is the home folder; any other text after it is not known
+                atoms.append("TILDE")
+                if hometext is not None:
+                    pieces.append(("home", hometext))
+                    res["home_used"] = True
+                i += 1
+                continue
+            atoms.append("TUSER" if re.fullmatch(r"[A-Za-z0-9._-]+", raw[1:j]) else "TILDE_ODD")  # S20
+        elif ch == "~":
+            atoms.append("TILDE_MID" if assign else "X")  # bash fills in `~` after `NAME=` and `:`, zsh does not
+        elif ch == "=" and assign and (i == assign.end() or raw[i - 1] == ":"):
+            atoms.append("EQ_MID")  # zsh fills in `=name` at the head of a value and after its `:`
+        elif ch == "=":
+            atoms.append("EQHEAD" if i == 0 and n > 1 else "X")
+        elif ch == "!":
+            atoms.append("X")
+        elif ch in "#^":
+            atoms.append("XG")  # zsh's extended glob characters: a pattern where that option is on
+        elif ch in "*?":
+            atoms.append("GLOB")
+        elif ch == "[":
+            if i > shut:  # the class ends at the first `]` after it, past `[:...:]`; looked for once per stretch
+                j = i + 1 + (raw[i + 1:i + 2] in ("!", "^"))
+                j += raw[j:j + 1] == "]"
+                while j < n and raw[j] != "]":
+                    if raw[j] == "[" and raw[j + 1:j + 2] in (":", ".", "="):
+                        k = raw.find(raw[j + 1] + "]", j + 2)
+                        j = n if k < 0 else k + 2
+                    else:
+                        j += 1
+                shut = j
+                if j < n and re.fullmatch(r"[!^]?[A-Za-z0-9._-]*", raw[i + 1:j]):
+                    atoms.append("CLASS")
+                    i = j + 1
+                    continue
+            atoms.append("CLASS_ODD")  # quotes, regions or other characters in it, or no `]` after it
+        elif ch == "{":
+            stack.append([len(pieces), False, False, False])
+        elif ch == "}" and stack:
+            start, comma, dots, nest = stack.pop()
+            if stack:
+                stack[-1][3] = True
+            # zsh also reads `..` (and bash or zsh `,` `{` `}`) in quotes or after a backslash in the pair: not known
+            comma = comma or (not nest and any(k != "plain" and re.search(r"[,.{}]", t) for k, t in pieces[start:]))
+            atoms.append("BRACE_NEST" if nest else "BRACE_LIST" if comma else "BRACE_RANGE" if dots else "BRACE_LIT")
+        elif ch == "}":
+            atoms.append("OTHER")
+            res["differs"] = True  # a stray `}`: zsh fails, bash keeps it
+        elif ord(ch) > 127 and (ch.isalpha() or ch.isdigit()):
+            atoms.append("U")
+        else:
+            atoms.append("OTHER")  # blanks of other kinds, control characters, `]`, `(`, `<` and the like in a word
+        pieces.append(("plain", ch))
+        i += 1
+    # zsh reads the first character once quotes and backslashes are gone (`""~/x`, `''=rm`), bash as written; so do
+    # the value of `NAME=` and each part after its `:`. A bare `~` or `=` that was not written first is not known
+    starts = [raw] + (raw[assign.end():].split(":") if assign else [])
+    firsts = [(re.sub(r"\$['\"]|['\"\\]", "", s)[:1], s[:1]) for s in starts]
+    marks.extend({"~": "tilde", "=": "zsh-equals"}[c] for c, w in firsts if c in ("~", "=") and c != w)  # S36 S37
+    if stack:
+        atoms.append("OTHER")  # a `{` with no `}`
+    if ("~" in raw or "=" in raw) and any(a.startswith("BRACE_") for a in atoms):
+        atoms.append("BRACE_TE")  # the shells fill in `~` and `=` in the words a list leaves (`{,}~/x`)
+    atoms = [] if raw in ("[", "]", "{", "}") else atoms  # a test bracket or a group brace alone is a plain word
+    atoms += ["JOIN"] if joins else []
+    unset = ("TILDE", "HOME", "DQ_HOME") if hometext is None else ()  # HOME is assigned in the text
+    marks.extend(("variable", "tilde")[a == "TILDE"] for a in atoms if a in unset)  # so `~` and `$HOME` are unknown
+    # bash splits an unquoted `$HOME` at IFS characters and globs it: known only for a home of bare characters
+    marks.extend("variable" for a in atoms if a in ("HOME",) and not set(hometext or "") <= bare)
+    # a leading `~` keeps the home text as written in both shells only for these characters (bash 3.2 drops 0x01 and
+    # 0x7f and globs `*?[`): ASCII letters and digits, `._-/+:@%,`, a blank, a tab, letters and digits outside ASCII
+    marks.extend("tilde" for a in atoms if a == "TILDE" and not all(ord(c) > 127 and (c.isalpha() or c.isdigit())
+                                                                  for c in set(hometext or "") - bare - {" ", chr(9)}))
+    bad = [a for a in dict.fromkeys(atoms) if a not in allowed]
+    marks.extend(m for a in bad if a != "JOIN" for m in signs.get(a, "shell-differs").split())
+    res["marks"] = list(dict.fromkeys(marks))
+    if not res["marks"]:  # every atom is allowed: the value, and as a pattern with its quoted glob characters kept
+        res["value"] = "".join(t for _, t in pieces)
+        res["lower"] = res["value"].lower()
+        res["pattern"] = "".join(t if k != "lit" else t.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+                                 for k, t in pieces)  # S6
+        res["pattern_lower"] = res["pattern"].lower()
+    if joins:
+        res["joined"] = "".join(raw[a + 2:b] for a, b in zip([-2] + joins, joins + [n]))
+    alt = shell_word(res["joined"], home) if joins else None  # S11: R1, the shells read the word with its lines joined
+    if alt is not None and (alt["value"], alt["marks"], alt["pattern"]) != (res["value"], res["marks"], res["pattern"]):
+        res.update({key: alt[key] for key in ("arith", "sets", "home_used")})
+        res.update(marks=list(dict.fromkeys(alt["marks"] + ["shell-differs"])), value=None, lower=None, differs=True)
+    if "JOIN" in bad:  # a joined line in the word: the shells read it joined, this reader does not say it knows it
+        res.update(value=None, lower=None, pattern="*", pattern_lower="*",
+                   marks=list(dict.fromkeys(res["marks"] + ["shell-differs"])))
+    return res
+
+
+def redirect_form(op, target=None):
+    """The kind of one redirection from its operator (with the descriptor before it) and its target word (a word dict
+    or text): `op`, `fd`, `kind` (write, append, readwrite, read, dup, close, heredoc, herestring, procsub, unknown),
+    `both` (standard error too), `target`, `target_unknown` and `shell_differs` (the shells read it apart; the kind is
+    the reading of the shell that writes more)."""
+    res = {"op": op, "fd": None, "kind": "unknown", "both": False, "target": None, "target_unknown": True,
+           "shell_differs": False}
+    try:
+        if not isinstance(op, str):
+            return res
+        if isinstance(target, str):
+            target = shell_word(target)
+        target = target if isinstance(target, dict) else None
+        if target is not None and not (isinstance(target["raw"], str) and isinstance(target["marks"], list) and
+                                       (target["value"] is None or isinstance(target["value"], str))):
+            raise ValueError("a target word this reader did not make")
+        res["target"] = target
+        m = SH_FD.match(op)
+        core = op[m.end():] if m else op
+        if m:
+            res["fd"] = m.group(0)
+            res["shell_differs"] = len(res["fd"]) > 1  # two digits or `{name}`: bash 3.2 or zsh reads a word
+        form = SH_OPERATORS.get(core)
+        if form is None or form[0] in ("sep", "paren", "case"):
+            return res
+        kind, res["both"] = form[0], form[1]
+        res["shell_differs"] = res["shell_differs"] or form[2]
+        value = target["value"] if target else None
+        traw = target["raw"] if target else ""
+        if kind == "dup":
+            digits = value is not None and re.fullmatch(r"[0-9]+", value) is not None  # A4: digits copy, a name writes
+            if digits:
+                kind, res["both"] = "dup", False
+            elif value == "-":
+                kind, res["both"] = "close", False
+            elif core == ">&" and value is not None and re.fullmatch(r"[0-9]+-", value):
+                kind, res["shell_differs"] = "write", True  # bash moves the descriptor, zsh writes the file `1-`
+            elif core == ">&":
+                kind = "write"
+                res["shell_differs"] = res["shell_differs"] or res["fd"] is not None
+            else:
+                kind = "unknown"
+        if kind in ("write", "append", "read") and traw[:2] in ("<(", ">("):  # A6: a process substitution as the target
+            kind = "procsub"
+        res["kind"] = kind
+        if kind in ("dup", "close", "heredoc"):
+            res["target_unknown"] = target is None
+        else:
+            res["target_unknown"] = target is None or value is None
+    except Exception:  # S30: R19, a target this reader trips on is unknown, never an exception
+        return {"op": op, "fd": None, "kind": "unknown", "both": False, "target": None, "target_unknown": True,
+                "shell_differs": False}
+    return res
+
+
+def command_position(words, home=None, depth=0):
+    """The command word of one simple command's words (word dicts): the leading reserved words (`keywords`), the
+    assignments, the wrappers with their options and option values (a split `env -S` string is read again), the
+    command word, its arguments, `chdir` (`env -C`, `sudo -D`), `unknown` (reasons), and for the reader `causes`
+    (`builtin`, `assign`: what may change a later command word) and `arith` (texts the shells evaluate)."""
+    out = {"keywords": [], "assigns": [], "wrappers": [], "command": None, "args": [], "chdir": None, "unknown": [],
+           "causes": [], "arith": []}
+    try:
+        ws = list(words)
+        if not all(isinstance(w["raw"], str) and isinstance(w["marks"], list) and
+                   (w["value"] is None or isinstance(w["value"], str)) for w in ws):
+            raise ValueError("a word this reader did not make")
+        k, keys = 0, ("if", "then", "else", "elif", "do", "while", "until", "!")
+        while k < len(ws) and (ws[k].get("joined") or ws[k]["raw"]) in keys:  # E1: keywords; S10: read joined
+            out["keywords"].append(ws[k])
+            k += 1
+        differs = any(w.get("joined") for w in out["keywords"])  # a joined line made the word a reserved word
+        shell_level, env_level, splits, at_command, brace_head = True, False, 0, False, False
+        while k < len(ws):
+            w = ws[k]
+            raw, value = w.get("joined") or w["raw"], w["value"]  # S9: R1, the shells read the word with lines joined
+            head = SH_ASSIGN.match(raw) if shell_level else (SH_ASSIGN.match(value) if env_level and value else None)
+            differs = differs or (shell_level and (head is None) != (SH_ASSIGN.match(w["raw"]) is None))
+            if head is not None:
+                a = dict(w)
+                name = head.group(1)
+                if head.group(2) is not None:
+                    out["arith"].append(("expression", head.group(2)[1:-1]))
+                safe = re.fullmatch(r"[a-z_][a-z0-9_]*(?<!_functions)", name) and name not in SH_ZSH_SPECIAL  # S32
+                if head.group(2) is not None or not safe:  # a zsh `*_functions` array names hook functions
+                    out["causes"].append("assign")
+                out["assigns"].append(a)
+                k += 1
+                continue
+            if env_level and value is None:
+                out["unknown"].append("env-word")
+                out["args"] = ws[k:]
+                break
+            brace_head = brace_head or (shell_level and len(raw) > 1 and raw[0] == "{")  # S22: zsh may read a group
+            name = value.rsplit("/", 1)[-1] if value else None
+            if shell_level and raw in ("time", "noglob", "nocorrect", "-", "repeat", "coproc"):
+                differs = differs or raw != w["raw"]  # a joined line made the word a reserved word or a zsh wrapper
+            if raw == "time" and shell_level:
+                out["wrappers"].append(w)
+                k += 1
+                if k < len(ws) and (ws[k]["value"] or "").startswith("-"):
+                    out["unknown"].append("shell-differs")  # bash 3.2 takes `time -p`, zsh runs `-p`
+                    if ws[k]["value"] == "-p":
+                        out["wrappers"].append(ws[k])
+                        k += 1
+                continue
+            if raw in ("noglob", "nocorrect", "-") and shell_level:
+                out["wrappers"].append(w)
+                out["unknown"].append("shell-differs")  # zsh only
+                if raw == "noglob":
+                    out["causes"].append("builtin")
+                k += 1
+                continue
+            if raw == "repeat" and shell_level and k + 1 < len(ws):
+                out["wrappers"].extend(ws[k:k + 2])
+                out["arith"].append(("number", ws[k + 1]["value"]))
+                out["unknown"].append("shell-differs")
+                k += 2
+                continue
+            if raw == "coproc":
+                out["unknown"].append("coproc")
+                out["args"] = ws[k:]
+                break
+            if name not in SH_WRAPPERS:
+                at_command = True
+                break
+            noval, takes = SH_WRAPPERS[name]
+            out["wrappers"].append(w)
+            k += 1
+            stop, found = None, []
+            while k < len(ws) and stop is None:
+                o = ws[k]
+                ov = o["value"]
+                if ov is None:
+                    stop = "wrapper-option"
+                    break
+                if ov == "--":
+                    out["wrappers"].append(o)
+                    k += 1
+                    break
+                if name == "env" and ov == "-":
+                    out["wrappers"].append(o)
+                    k += 1
+                    continue
+                if not ov.startswith("-") or ov == "-":
+                    break
+                out["wrappers"].append(o)
+                k += 1
+                if name == "nice" and re.fullmatch(r"-[0-9]+", ov):
+                    continue
+                if ov.startswith("--"):
+                    key, eq, rest = ov.partition("=")
+                    if key in takes and not eq and k < len(ws):
+                        valword, k = ws[k], k + 1
+                        out["wrappers"].append(valword)
+                        found.append((key, valword["value"], valword))
+                    elif key in takes and eq:
+                        found.append((key, rest, None))
+                    elif key not in noval or eq:
+                        stop = "wrapper-option"
+                    continue
+                j = 1
+                while j < len(ov):
+                    flag = "-" + ov[j]
+                    if flag in noval:
+                        j += 1
+                        continue
+                    if flag in takes and j + 1 < len(ov):
+                        found.append((flag, ov[j + 1:], None))
+                    elif flag in takes and k < len(ws):
+                        valword, k = ws[k], k + 1  # E2: the option's value is the next word
+                        out["wrappers"].append(valword)
+                        found.append((flag, valword["value"], valword))
+                    else:
+                        stop = "wrapper-option"
+                    break
+            for flag, text, valword in found:
+                if flag in ("-C", "--chdir", "-D") and name in ("env", "sudo"):
+                    out["chdir"] = valword if valword is not None else dict(shell_word(text if text else "", home),
+                                                                            span=w.get("span"))
+                elif flag == "-P" and name == "env":
+                    stop = "env-path"  # another search path for the command word
+                elif flag in ("-S", "--split-string") and name == "env":
+                    sp = shell_scan(text) if isinstance(text, str) and not any(x in text for x in "$#\\") else None
+                    splits += 1
+                    if sp is None or "unknown" in sp or len(sp["regions"]) > 1 or splits > MAX_DEPTH - depth or \
+                            any(t["t"] != "w" for t in sp["regions"][0]["tokens"]):
+                        stop = "env-split"
+                        continue
+                    new = [dict(shell_word(text[t["s"]:t["e"]], home), span=(valword or w).get("span"))
+                           for t in sp["regions"][0]["tokens"]]
+                    ws[k:k] = new  # E3: the `env -S` string is split again by shell rules
+            if stop:
+                out["unknown"].append(stop)
+                out["args"] = ws[k:]
+                if name in ("command", "builtin", "exec"):
+                    out["causes"].append("builtin")  # the command word not found may be any builtin
+                break
+            if name == "timeout":
+                if k < len(ws) and re.fullmatch(r"[0-9]+(\.[0-9]+)?[smhd]?", ws[k]["value"] or ""):
+                    out["wrappers"].append(ws[k])
+                    k += 1
+                else:
+                    out["unknown"].append("timeout-duration")
+                    out["args"] = ws[k:]
+                    break
+            shell_level, env_level = False, name in ("env", "sudo")
+        if at_command:
+            out["command"] = ws[k]
+            out["args"] = ws[k + 1:]
+        if differs:
+            out["unknown"].append("shell-differs")  # S13: the word as written and the word joined read apart
+        if brace_head:
+            out["unknown"].append("shell-differs")  # `{rm` or `{a,b}` as the command word: zsh reads a group or a word
+        every = out["keywords"] + out["assigns"] + out["wrappers"] + out["args"] + \
+            ([out["command"]] if out["command"] else [])
+        for x in every:
+            out["arith"].extend(x.get("arith", []))
+            out["causes"].extend("assign" for nm in x.get("sets", []) if not (
+                re.fullmatch(r"[a-z_][a-z0-9_]*(?<!_functions)", nm) and nm not in SH_ZSH_SPECIAL))
+            if any(q in x["raw"] for q in "'\"") and "[" in x["raw"] and ("$(" in x["raw"] or "`" in x["raw"]):
+                out["arith"].append(("number", None))  # bash evaluates a quoted subscript with a substitution in it
+        command = out["command"]
+        if command is not None:
+            value, args = command["value"], [a["value"] for a in out["args"]]
+            name = value.rsplit("/", 1)[-1] if value else None
+            if value is None:
+                out["causes"].append("builtin")  # a command word built at run time may be any builtin
+            if name == "find" and any(a in FIND_ACTIONS for a in args):
+                out["unknown"].append("exec-command")
+            if value == "time":
+                out["unknown"].append("exec-command")  # S18: the program `time` (quoted, or after a wrapper) runs args
+            safe = SH_SAFE.get(value, False)
+            if safe == "set":
+                j, safe = 0, None
+                while j < len(args) and args[j] != "--" and safe is None:
+                    a = args[j]
+                    if a is not None and len(a) > 1 and re.fullmatch(r"[-+][euxv]*o?", a):
+                        j += 2 if a.endswith("o") else 1
+                        if a.endswith("o") and (j > len(args) or args[j - 1] not in SH_SET_SAFE):
+                            safe = False
+                    else:
+                        safe = False
+            elif safe == "assign":
+                safe = None if all(a is not None and re.fullmatch(r"[a-z_][a-z0-9_]*(?<!_functions)(=.*)?", a, re.S)
+                                   and a.split("=", 1)[0] not in SH_ZSH_SPECIAL for a in args) else False
+            if value in SH_BUILTINS and safe is not None:  # S7: a builtin outside the safe set may change later words
+                out["causes"].append("builtin")
+            if SH_ARITH.get(value) in ("number", "expression"):
+                out["arith"].extend((SH_ARITH[value], a) for a in args)
+            if value in ("[", "test"):
+                out["arith"].extend(("number", args[x + 1] if x + 1 < len(args) else None)
+                                    for x, a in enumerate(args) if a in ("-t", "-v"))
+            if value == "printf":
+                j = 2 if args[:1] == ["-v"] else 0
+                fmt = args[j] if j < len(args) else ""
+                if fmt is None or re.search(r"%[-+ #0-9.*]*[diouxXeEfFgGaA]", fmt):
+                    out["arith"].extend(("number", a) for a in args[j + 1:])
+    except Exception:  # S29: R19, words this reader trips on are unknown, never an exception
+        return {"keywords": [], "assigns": [], "wrappers": [], "command": None, "args": [], "chdir": None,
+                "unknown": ["reader-error"], "causes": [], "arith": []}
+    return out
+
+
+def shell_compare(text, scan):
+    """R24: each command text the scan holds (the text and each inner command text up to MAX_DEPTH levels) is
+    compared with `parse` of the same text with its inner texts masked (`"xx..x"`, line breaks kept). Returns
+    (`parse-differs` or None, the positions of the heredoc and here-string operators `data_ops` finds to be data).
+    `parse` and `data_ops` serve this comparison and the data positions only; no word comes from them."""
+    regions = scan["regions"]
+    masks = {}
+    for x, r in enumerate(regions):
+        p = r["parent"]
+        if p is not None and regions[p]["kind"] == "body":
+            p = regions[p]["parent"]
+        if p is not None and regions[p]["kind"] in ("top", "cmd", "proc", "tick") and \
+                (r["kind"] not in ("dq", "body") or (r["kind"] == "dq" and r["kids"])):
+            masks.setdefault(p, []).append((r["start"], r["end"]))
+    data = set()
+    for x, r in enumerate(regions):
+        if r["kind"] not in ("top", "cmd", "proc", "tick") or r["escape"] or r["level"] > MAX_DEPTH:
+            continue
+        a, b = r["inner"]
+        chars, hidden = list(text[a:b]), bytearray(b - a)
+        for s, e in masks.get(x, ()):
+            for j in range(s - a, e - a):
+                hidden[j] = 1
+                chars[j] = chars[j] if chars[j] == "\n" else "x"
+            chars[s - a] = chars[e - 1 - a] = '"'
+        masked = "".join(chars)
+        parsed = parse(masked)
+        if parsed is None:
+            return "parse-differs", data
+        theirs = ["C"] * (b - a)
+        for s, e in parsed["quotes"]:
+            theirs[s:e] = ["Q"] * (e - s)
+        skel = parsed["skel"]
+        for j in range(b - a - 1):
+            if skel[j] == "Q" and masked[j] == "\\":  # an escape outside quotes, `QQ` in the skeleton
+                theirs[j] = theirs[j + 1] = "Q"
+        for kind, pos, _ in parsed["ops"]:
+            m = HEREDOC_OPEN.match(masked, pos) if kind == "hd" else None
+            for j in range(m.start() + 2 + (m.group(1) == "-"), m.end()) if m else ():
+                theirs[j] = "C" if masked[j] in " \t" else "H"
+        for s, e in parsed["comments"]:
+            theirs[s:e] = ["M"] * (e - s)
+        for _, s, d in parsed["bodies"]:
+            e = masked.find("\n", d)
+            e = len(masked) if e < 0 else e
+            theirs[s:e] = ["B"] * (e - s)
+        mine = scan["cls"][a:b]
+        if any(not hidden[j] and mine[j] != theirs[j] for j in range(b - a)):
+            return "parse-differs", data
+        if 0 < len(parsed["ops"]) <= 64:  # ceiling: data_ops costs heredocs times commands; past 64 a body is `other`
+            data.update(parsed["ops"][index][1] + a for index in data_ops(masked, parsed))
+    return None, data
+
+
+def shell_grammar(text, scan, ctx, base, home, data_at):
+    """The simple commands of one command text of the scan (region `ctx`) at depth `base`: reserved words, groups,
+    subshells, `case`, `for`, `[[ ]]`, `(( ))`, function definitions and the redirections after a compound command
+    are read here, each command's words with shell_word, command_position and redirect_form. Returns `commands`,
+    `deep` (a command lies deeper than MAX_DEPTH) and `unknown` (a form this reader does not follow)."""
+    regions = scan["regions"]
+    toks = regions[ctx]["tokens"]
+    ckind = {"top": "top", "cmd": "substitution", "proc": "procsub", "tick": "backtick"}[regions[ctx]["kind"]]
+    fail, differs = {"commands": [], "deep": False, "unknown": "syntax"}, {"commands": [], "deep": False,
+                                                                          "unknown": "shell-differs"}
+    out, gstack, fns, lead, groups = [], [], [], [], []  # groups: the subshells and groups around, innermost last
+    live = []  # the function definitions not yet closed (`fns` holds them all)
+    frag, state, short, after_ok, dangling, piped, deep = None, "cmd", False, False, False, None, False
+    i, n, steps = 0, len(toks), 0
+    while True:
+        steps += 1
+        if steps > 3 * n + 3:  # guard: a token is taken at most twice (zsh's short form looks at it again)
+            return {"commands": [], "deep": False, "unknown": "reader-steps"}
+        live = [fn for fn in live if fn["end"] is None]  # S27: the loops below walk the open definitions only
+        # ceiling: past 256 open definitions (`a() a() ...` with no body yet) the text is unknown; 16,000 of them
+        # (64 KB) end in 0.1 s here. Raise it after timing such a chain near the 65,536 ceiling
+        if sum(fn["end"] is None for fn in live) > 256:  # S45
+            return {"commands": [], "deep": False, "unknown": "too-many-functions"}
+        tok = toks[i] if i < n else None
+        t = tok["t"] if tok else None
+        op = tok["op"] if t == "op" else None
+        opk = SH_OPERATORS[op][0] if op else None
+        raw = text[tok["s"]:tok["e"]].replace("\\\n", "") if t == "w" else None  # R1: a reserved word is read joined
+        rejoined = t == "w" and len(raw) != tok["e"] - tok["s"]
+        if frag is not None and (frag["done"] or tok is None or t == "nl" or op == ")" or
+                                 (state != "pat" and opk in ("sep", "case"))):
+            sep = "" if tok is None or op == ")" or frag["done"] else ("\n" if t == "nl" else op)
+            depth, kind = base + len(groups), groups[-1] if groups else ckind
+            after_ok, c = True, None
+            if frag["closing"] and not frag["redirs"]:
+                pass
+            elif depth > MAX_DEPTH:
+                deep = True
+            else:
+                wd = [dict(shell_word(text[w["s"]:w["e"]], home), span=(w["s"], w["e"])) for w in frag["words"]]
+                wd = [dict(shell_word("".join(ch for ch, cl in zip(text[w["s"]:w["e"]], scan["cls"][w["s"]:w["e"]])
+                                              if cl != "M"), home), raw=text[w["s"]:w["e"]], span=(w["s"], w["e"]))
+                      if w.get("cut") else d for w, d in zip(frag["words"], wd)]  # merged words: comments left out
+                if frag["head"] is None and not frag["closing"]:
+                    cp = command_position(wd, home, depth)  # S33: the depth bounds a split `env -S` string
+                    words = cp["keywords"] + cp["assigns"] + cp["wrappers"] + ([cp["command"]] if cp["command"] else [])
+                    words += cp["args"]
+                else:
+                    cp = {"keywords": [], "assigns": [], "wrappers": [], "command": None, "args": [], "chdir": None,
+                          "unknown": [], "causes": [], "arith": [x for d in wd for x in d["arith"]]}
+                    cp["causes"] = ["assign" for d in wd for nm in d["sets"] if not (
+                        re.fullmatch(r"[a-z_][a-z0-9_]*(?<!_functions)", nm) and nm not in SH_ZSH_SPECIAL)]
+                    words = wd
+                c = {"span": (frag["start"], frag["end"]), "kind": kind, "depth": depth, "parent": None, "sep": sep,
+                     "assigns": cp["assigns"], "wrappers": cp["wrappers"], "command": cp["command"], "args": cp["args"],
+                     "chdir": cp["chdir"], "words": words, "unknown": frag["fl"] + cp["unknown"], "rewired_by": [],
+                     "redirects": [], "keywords": cp["keywords"], "keyword": frag["head"],
+                     "causes": frag["causes"] + cp["causes"], "defines": 0, "_from": piped, "_texts": [], "_inner": []}
+                arith, todo = frag["arith"] + cp["arith"], [r for w in frag["words"] for r in w["regs"]]
+                for optok, tg in frag["redirs"]:
+                    tw = dict(shell_word(text[tg["s"]:tg["e"]], home), span=(tg["s"], tg["e"])) if tg else None
+                    rd = redirect_form(text[optok["s"]:optok["e"]], tw)
+                    rd["span"] = (optok["s"], (tg or optok)["e"])
+                    rd["shell_differs"] = rd["shell_differs"] or "fd-digits" in optok["fl"]
+                    if rd["kind"] in ("heredoc", "herestring"):
+                        rd["body"], rd["quoted"] = optok.get("bodyspan"), optok.get("quoted", False)
+                        tool = (cp["command"] or {}).get("value")  # R21 as decided: a data body for `cat` and `tee`
+                        rd["body_use"] = "data" if optok["at"] in data_at and tool in ("cat", "tee") else "other"  # S34
+                        body_text = text[rd["body"][0]:rd["body"][1]] if rd["body"] and not rd["quoted"] else ""
+                        if re.search(r"\$\{[(~=^]|\$[~=^+](?:[A-Za-z_]|[^\x00-\x7f])", body_text):  # S40: zsh runs it
+                            c["unknown"].append("shell-differs")
+                            arith.append(("expression", None))  # like `arith`: the commands after it are rewired
+                    if tw:
+                        arith += tw["arith"]
+                        c["causes"] += ["assign" for nm in tw["sets"] if not (
+                            re.fullmatch(r"[a-z_][a-z0-9_]*(?<!_functions)", nm) and nm not in SH_ZSH_SPECIAL)]
+                    c["redirects"].append(rd)
+                    todo += (tg["regs"] if tg else []) + ([optok["body"]] if "body" in optok else [])
+                if any(w["differs"] for w in wd + [rd["target"] for rd in c["redirects"] if rd["target"]]) and \
+                        "shell-differs" not in c["unknown"]:
+                    c["unknown"].append("shell-differs")  # a word read joined, a value run as code, a stray `}`
+                while todo:
+                    r = todo.pop()
+                    if regions[r]["kind"] in ("cmd", "proc", "tick"):
+                        c["_inner"].append(r)
+                    else:
+                        todo.extend(regions[r]["kids"])
+                c["_inner"].sort()
+                if any(v is None or not re.fullmatch(r"[0-9]+" if p == "number" else r"[0-9+\-*/%<>=!&|^~?:() \t]*", v)
+                       for p, v in arith):  # S8: an arithmetic place holding more than numbers may run code
+                    c["unknown"].append("arith")
+                    c["causes"].append("arith")
+                if sep in ("|&", "&|", "&!", ";&", ";|", ";;&") or \
+                        any("numglob" in w["fl"] for w in frag["words"] + [tg for _, tg in frag["redirs"] if tg]):
+                    c["unknown"].append("shell-differs")  # bash 4 or zsh forms, and zsh's number glob `<1-5>`
+                name = (c["command"] or {}).get("value")
+                tail = name.rsplit("/", 1)[-1] if name else None
+                av = [a["value"] for a in c["args"]]
+                c["_echo"] = " ".join(av) if name == "echo" and not (c["wrappers"] or c["assigns"] or c["redirects"]) and \
+                    not (av and (av[0] or "-").startswith("-")) and \
+                    all(a["value"] is not None and "\\" not in a["raw"] for a in c["args"]) else None
+                stdin = False
+                if tail in SHELLS and tail in ("sh", "bash", "zsh", "dash", "ksh", "mksh", "oksh", "pdksh", "yash",
+                                               "ash", "hush", "rbash", "posh"):
+                    j, cflag, odd = 0, False, False
+                    while j < len(av) and av[j] and av[j][0] in "-+" and av[j] not in ("-", "--"):
+                        cluster = re.fullmatch(r"[-+][A-Za-z]+", av[j]) is not None  # one-letter options run together
+                        # S14: a long option (`--norc`, `--rcfile F`) or an `o` inside a cluster: the text is not read
+                        odd = odd or not cluster or re.fullmatch(r"[-+][A-Za-z]*[oO][A-Za-z]+", av[j]) is not None
+                        cflag = cflag or (cluster and av[j][0] == "-" and "c" in av[j][1:])
+                        stdin = stdin or (cluster and av[j][0] == "-" and "s" in av[j][1:])
+                        j += 2 if cluster and av[j][-1] in "oO" else 1  # S15: `-o name`, `-eo name`: the value is next
+                    j += 1 if j < len(av) and av[j] == "--" else 0
+                    if odd:
+                        stdin = False
+                        c["unknown"].append("shell-fed")
+                    elif cflag:
+                        c["_texts"].append(("shell-string", av[j] if j < len(av) else "",
+                                            c["args"][j]["span"] if j < len(av) else c["span"]))
+                    elif j < len(av) and not stdin and av[j] is None:  # S16 S41: `<(...)`, `=(...)`, `$X`, `${F}`
+                        c["unknown"].append("shell-fed")  # a script or option word not known may be `-c` or a file
+                    else:
+                        stdin = stdin or j >= len(av) or av[j] in SH_FEEDS
+                elif tail in SHELLS:
+                    c["unknown"].append("shell-fed")  # a shell language this reader does not read
+                elif name == "eval" and av:
+                    c["_texts"].append(("shell-string", None if None in av else " ".join(av),
+                                        (c["args"][0]["span"][0], c["args"][-1]["span"][1])))
+                elif name == "trap" and av:
+                    j = 1 if av[0] == "--" else 0
+                    if j < len(av) and (av[j] is None or (av[j] not in ("", "-") and not av[j].startswith("-"))):
+                        c["_texts"].append(("shell-string", av[j], c["args"][j]["span"]))
+                elif name == "alias":
+                    c["_texts"] += [("shell-string", a["value"].split("=", 1)[1] if a["value"] else None, a["span"])
+                                    for a in c["args"] if a["value"] is None or "=" in a["value"]]
+                elif name in (".", "source") and av:
+                    stdin = av[0] in SH_FEEDS
+                    proc = [r for r in c["_inner"] if regions[r]["kind"] == "proc" and
+                            regions[r]["start"] == c["args"][0]["span"][0]]
+                    if proc:
+                        c["_srcproc"] = proc[0]
+                        c["unknown"].append("shell-differs")  # bash 3.2 reads nothing from `. <(...)`, zsh runs it
+                if stdin:
+                    feeds = [rd for rd in c["redirects"] if rd["kind"] in ("heredoc", "herestring", "read")]
+                    if feeds and feeds[-1]["kind"] == "heredoc":
+                        feeds[-1]["body_use"] = "shell"
+                        body = text[feeds[-1]["body"][0]:feeds[-1]["body"][1]]
+                        if feeds[-1]["op"].endswith("<<-"):
+                            body = "\n".join(x.lstrip("\t") for x in body.split("\n"))
+                        if not feeds[-1]["quoted"] and any(x in body for x in "\\$`"):  # S4: the outer shell fills it in
+                            c["unknown"].append("shell-fed")
+                        else:
+                            c["_texts"].append(("heredoc-shell", body, feeds[-1]["body"]))
+                    elif feeds and feeds[-1]["kind"] == "herestring":
+                        feeds[-1]["body_use"] = "shell"
+                        target = feeds[-1]["target"]
+                        c["_texts"].append(("heredoc-shell", target["value"] if target else None,
+                                            target["span"] if target else feeds[-1]["span"]))
+                    elif not feeds and isinstance(piped, dict) and piped.get("_echo") is not None:
+                        c["_texts"].append(("fed-shell", piped["_echo"], (piped["args"][0]["span"][0], piped["args"][-1][
+                            "span"][1]) if piped["args"] else piped["span"]))
+                    else:
+                        c["unknown"].append("shell-fed")
+                if any(x[1] is None for x in c["_texts"]):
+                    c["_texts"] = [x for x in c["_texts"] if x[1] is not None]
+                    c["unknown"].append("shell-fed")
+                for fn in live:  # only the definitions not yet closed, never all of them per command
+                    if fn["first"] is None and fn["end"] is None:
+                        fn["first"] = c
+                        fn["end"] = c["span"][1] if fn["open"] is None else None
+                out.append(c)
+            piped = (c if c is not None else "compound") if sep in ("|", "|&") else None
+            frag = None
+        if tok is None:
+            break
+        if state == "pat":
+            if t == "nl" or (op == "(" and frag is None):
+                i += 1
+                continue
+            if t == "w" and raw == "esac" and frag is None:
+                if not gstack or gstack[-1] != "case" or rejoined:
+                    return fail
+                gstack.pop()
+                for fn in live:
+                    fn["end"] = tok["e"] if fn["end"] is None and fn["open"] == len(gstack) else fn["end"]
+                frag = {"words": [], "redirs": [], "fl": [], "arith": [], "causes": [], "start": tok["s"],
+                        "end": tok["e"], "closing": True, "head": None, "done": False, "short_ok": False}
+                state, lead = "closed", []
+                i += 1
+                continue
+            if op == ")":
+                state, lead = "cmd", []
+                i += 1
+                continue
+            if t == "w" or op == "|":
+                if frag is None:
+                    frag = {"words": [], "redirs": [], "fl": [], "arith": [], "causes": [], "start": tok["s"],
+                            "end": tok["e"], "closing": False, "head": "pattern", "done": False, "short_ok": False}
+                if t == "w":
+                    frag["words"].append(tok)
+                frag["end"] = tok["e"]
+                i += 1
+                continue
+            return fail
+        if t == "nl":
+            lead, after_ok = [], False
+            state = "cmd" if state == "closed" else state
+            i += 1
+            continue
+        if opk in ("sep", "case"):
+            if not after_ok or (opk == "case" and (not gstack or gstack[-1] != "case")):
+                return fail
+            state, lead, after_ok, dangling = ("pat" if opk == "case" else "cmd"), [], False, op in ("&&", "||", "|", "|&")
+            i += 1
+            continue
+        dangling = False
+        if state == "closed" and t == "w":
+            if frag is None or not frag["short_ok"]:
+                return fail
+            frag["done"], state, short = True, "cmd", True  # zsh's short form: the next word starts a command
+            if gstack and gstack[-1] in ("if", "loop"):
+                gstack.pop()  # the short form's body is one command with no `fi` or `done`
+            continue
+        if op == ")":
+            if not gstack or gstack[-1] != "(":
+                return fail
+            gstack.pop()
+            groups.pop()
+            for fn in live:
+                fn["end"] = tok["e"] if fn["end"] is None and fn["open"] == len(gstack) else fn["end"]
+            frag = {"words": [], "redirs": [], "fl": [], "arith": [], "causes": [], "start": tok["s"], "end": tok["e"],
+                    "closing": True, "head": None, "done": False, "short_ok": False}
+            state, lead = "closed", []
+            i += 1
+            continue
+        if t == "op" and opk != "paren":
+            if frag is None:
+                frag = {"words": list(lead), "redirs": [], "fl": ["shell-differs"] if short else [], "arith": [],
+                        "causes": [], "start": (lead or [tok])[0]["s"], "end": tok["e"], "closing": False, "head": None,
+                        "done": False, "short_ok": False}
+                state, lead, short = "frag", [], False
+            j = i + 1  # A5: a redirection's target is the next word, never one past a line break
+            tg = toks[j] if j < n and toks[j]["t"] == "w" else None
+            frag["redirs"].append((tok, tg))
+            frag["end"] = (tg or tok)["e"]
+            i = j + 1 if tg is not None else i + 1
+            continue
+        if state == "closed":
+            return fail
+        if frag is None:
+            word = raw if t == "w" else None
+            if rejoined and word in ("{", "}", "fi", "done", "esac", "case", "for", "select", "function", "foreach",
+                                     "[["):
+                return differs  # a joined line makes the word a reserved word: not read as one or the other
+            lead_word = text[lead[-1]["s"]:lead[-1]["e"]] if lead else None
+            opens = {"if": "if", "while": "loop", "until": "loop", "{": "{", "case": "case", "for": "loop",
+                     "select": "loop"}.get(word)
+            if op == "(":
+                opens = "(" if not (i + 1 < n and toks[i + 1].get("op") == "(" and toks[i + 1]["s"] == tok["e"]) else None
+            if opens is not None:
+                for fn in live:
+                    fn["open"] = len(gstack) if fn["open"] is None and fn["first"] is None and fn["end"] is None else \
+                        fn["open"]
+                gstack.append(opens)
+                groups += {"(": ["subshell"], "{": ["group"]}.get(opens, [])
+            if word in ("if", "then", "else", "elif", "do", "while", "until", "!", "time"):
+                lead.append(tok)
+                i += 1
+                continue
+            if word == "{" or op == "(" and opens == "(":
+                lead = []
+                i += 1
+                continue
+            if word in ("}", "fi", "done", "esac"):
+                if not gstack or gstack[-1] != {"}": "{", "fi": "if", "done": "loop", "esac": "case"}[word]:
+                    return fail
+                gstack.pop()
+                del groups[len(groups) - (word == "}"):]
+                for fn in live:
+                    fn["end"] = tok["e"] if fn["end"] is None and fn["open"] == len(gstack) else fn["end"]
+                frag = {"words": [], "redirs": [], "fl": [], "arith": [], "causes": [], "start": tok["s"],
+                        "end": tok["e"], "closing": True, "head": None, "done": False, "short_ok": False}
+                state, lead = "closed", []
+                i += 1
+                continue
+            if word == "case":
+                if i + 2 >= n or toks[i + 1]["t"] != "w" or text[toks[i + 2]["s"]:toks[i + 2]["e"]] != "in":
+                    return fail
+                frag = {"words": [toks[i + 1]], "redirs": [], "fl": [], "arith": [], "causes": [], "start": tok["s"],
+                        "end": toks[i + 2]["e"], "closing": False, "head": "case", "done": True, "short_ok": False}
+                state, lead = "pat", []
+                i += 3
+                continue
+            if word in ("for", "select"):
+                nt = toks[i + 1] if i + 1 < n else None
+                if nt is not None and nt.get("op") == "(":
+                    lead = [tok]  # an arithmetic `for ((...))`: the `((` reading below takes it
+                    i += 1
+                    continue
+                name = text[nt["s"]:nt["e"]] if nt is not None and nt["t"] == "w" else ""
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                    return differs
+                frag = {"words": [nt], "redirs": [], "fl": [], "arith": [], "causes": [], "start": tok["s"],
+                        "end": nt["e"], "closing": False, "head": word, "done": False, "short_ok": False}
+                if not (re.fullmatch(r"[a-z_][a-z0-9_]*(?<!_functions)", name) and name not in SH_ZSH_SPECIAL):
+                    frag["causes"].append("assign")  # the loop variable is an assignment
+                j = i + 2
+                after = toks[j] if j < n else None
+                after_raw = text[after["s"]:after["e"]] if after is not None and after["t"] == "w" else None
+                if after_raw == "in":
+                    j += 1
+                    while j < n and toks[j]["t"] == "w":
+                        frag["words"].append(toks[j])
+                        frag["end"] = toks[j]["e"]
+                        j += 1
+                    if j < n and toks[j]["t"] != "nl" and toks[j].get("op") != ";":
+                        return differs
+                elif after_raw == "do":
+                    frag["done"] = True
+                elif not (after is None or after["t"] == "nl" or after.get("op") == ";"):
+                    return differs  # zsh's short forms (`for x (a b) cmd`) run in zsh only
+                state, lead = ("cmd" if frag["done"] else "closed"), []
+                i = j
+                continue
+            if word == "foreach":
+                return differs
+            if word == "function":
+                if i + 1 >= n or toks[i + 1]["t"] != "w":
+                    return fail
+                fns.append({"start": tok["s"], "open": None, "end": None, "first": None})
+                live.append(fns[-1])
+                j = i + 2
+                if j + 1 < n and toks[j].get("op") == "(" and toks[j + 1].get("op") == ")":
+                    j += 2
+                lead = []
+                i = j
+                continue
+            if word == "[[":
+                j, items = i + 1, []
+                while j < n and not (toks[j]["t"] == "w" and text[toks[j]["s"]:toks[j]["e"]] == "]]"):
+                    if toks[j]["t"] == "nl" or toks[j].get("op") in (";", "&", ";;", ";&", ";|", ";;&", "|&", "&|", "&!"):
+                        return fail
+                    items.append(toks[j])
+                    j += 1
+                if j >= n:
+                    return fail
+                frag = {"words": [x for x in items if x["t"] == "w"], "redirs": [], "fl": [], "arith": [], "causes": [],
+                        "start": tok["s"], "end": toks[j]["e"], "closing": False, "head": "[[", "done": False,
+                        "short_ok": lead_word in ("if", "elif", "while", "until")}
+                for x, item in enumerate(items):
+                    if item["t"] == "w" and text[item["s"]:item["e"]].startswith("-") and \
+                            text[item["s"]:item["e"]] in SH_ARITH:
+                        for nb in (items[x - 1] if x else None, items[x + 1] if x + 1 < len(items) else None):
+                            frag["arith"].append(("expression", shell_word(text[nb["s"]:nb["e"]], home)["value"]
+                                                  if nb is not None and nb["t"] == "w" else None))
+                    if item["t"] == "op" and item["op"] == "(" and item["glued"]:
+                        frag["fl"].append("glob-qualifier")
+                state, lead = "closed", []
+                i = j + 1
+                continue
+            if op == "(":
+                j, d = i + 2, 0
+                while j < n:
+                    o = toks[j].get("op")
+                    if o == ")" and not d:
+                        if j + 1 < n and toks[j + 1].get("op") == ")" and toks[j + 1]["s"] == toks[j]["e"]:
+                            break
+                        return fail
+                    d += {"(": 1, ")": -1}.get(o, 0)
+                    j += 1
+                if j >= n:
+                    return fail
+                frag = {"words": [x for x in toks[i + 2:j] if x["t"] == "w"], "redirs": [], "fl": [],
+                        "arith": [("expression", text[toks[i + 1]["e"]:toks[j]["s"]])], "causes": [],
+                        "start": tok["s"], "end": toks[j + 1]["e"], "closing": False, "head": "((", "done": False,
+                        "short_ok": lead_word in ("if", "elif", "while", "until", "for", "select")}
+                state, lead = "closed", []
+                i = j + 2
+                continue
+            if t == "w" and not lead and i + 2 < n and toks[i + 1].get("op") == "(" and toks[i + 2].get("op") == ")":
+                if any(q in raw for q in "'\"\\$`"):
+                    return fail
+                fns.append({"start": tok["s"], "open": None, "end": None, "first": None})
+                live.append(fns[-1])
+                i += 3
+                continue
+            frag = {"words": lead + [tok], "redirs": [], "fl": ["shell-differs"] if short else [], "arith": [],
+                    "causes": [], "start": (lead or [tok])[0]["s"], "end": tok["e"], "closing": False, "head": None,
+                    "done": False, "short_ok": False}
+            state, lead, short = "frag", [], False
+            i += 1
+            continue
+        if t == "w":
+            frag["words"].append(tok)
+            frag["end"] = tok["e"]
+            if raw == "}":
+                frag["fl"].append("shell-differs")  # zsh may close a group at a lone `}` here
+            i += 1
+            continue
+        last = frag["words"][-1] if frag["words"] else None
+        if len(frag["words"]) == 1 and not frag["redirs"] and i + 1 < n and toks[i + 1].get("op") == ")" and \
+                not any(q in text[last["s"]:last["e"]] for q in "'\"\\$`"):
+            fns.append({"start": frag["start"], "open": None, "end": None, "first": None})
+            live.append(fns[-1])
+            frag, state = None, "cmd"
+            i += 2
+            continue
+        glued = tok["glued"] and last is not None
+        k0, before = frag.get("before", (0, None))  # the first word that is no assignment or reserved word
+        while before is None and k0 < len(frag["words"]) - 1:
+            p = text[frag["words"][k0]["s"]:frag["words"][k0]["e"]]
+            before = None if SH_ASSIGN.match(p) or p in ("if", "then", "else", "elif", "do", "while", "until", "!",
+                                                         "time") else p
+            k0 += 1
+        frag["before"] = (k0, before)  # kept so a long run of array assignments is read once
+        array = glued and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\+?=", text[last["s"]:last["e"]]) is not None and \
+            before in (None, "declare", "typeset", "local", "export", "readonly")  # S19: an assignment's place only
+        if not array:
+            frag["fl"].append("glob-qualifier")  # S5: zsh reads a `(` not at a word start as a glob qualifier
+        j, d = i + 1, 0
+        while j < n and not (toks[j].get("op") == ")" and not d):
+            d += {"(": 1, ")": -1}.get(toks[j].get("op"), 0)
+            j += 1
+        if j >= n:
+            return fail
+        merged = {"t": "w", "s": last["s"] if glued else tok["s"], "e": toks[j]["e"], "fl": [],
+                  "regs": (last["regs"] if glued else []) + [r for x in toks[i:j] if x["t"] == "w" for r in x["regs"]]}
+        merged["cut"] = "M" in scan["cls"][merged["s"]:merged["e"]]  # it spans a comment: read without it
+        frag["words"][-1:] = [merged] if glued else [last, merged]
+        frag["end"] = merged["e"]
+        i = j + 1
+    if gstack or state == "pat" or dangling or lead or any(fn["first"] is None for fn in fns):
+        return fail
+    for fn in fns:
+        if fn["end"] is not None:
+            fn["first"]["_fn"] = (fn["start"], fn["end"])
+    return {"commands": out, "deep": deep, "unknown": None}
+
+
+def shell_commands(command, home=None, depth=0):
+    """The simple commands of a command text as bash and zsh read it. Returns `unknown` (None, or the reason the
+    whole text cannot be followed; then `commands` is empty) and `commands` in text order, each command's inner
+    commands right after it. A command has span, kind, depth, parent, sep, assigns, wrappers, command, args, chdir,
+    words, unknown, rewired_by and redirects (the order's contract), and keywords, keyword (a `case`, `for`, `[[` or
+    `((` head), causes and defines (the commands of the function body it starts); a command read again from a text
+    handed to a shell also has text and text_span. Unknown is never an exception."""
+    result = {"unknown": None, "commands": []}
+    try:
+        if not isinstance(command, str):
+            result["unknown"] = "not-a-string"
+        elif "\x00" in command:
+            result["unknown"] = "nul"
+        elif len(command) > 65536:  # ceiling: at this length nested `$(` took 1.2 s, `r<NL>` 0.8 s (R20); time to raise
+            result["unknown"] = "too-long"
+        elif not isinstance(depth, int) or isinstance(depth, bool) or not 0 <= depth <= MAX_DEPTH:
+            result["unknown"] = "depth"
+        if result["unknown"]:
+            return result
+        scan = shell_scan(command)
+        if "unknown" in scan:
+            result["unknown"] = scan["unknown"]
+            return result
+        regions = scan["regions"]
+        differs, data_at = shell_compare(command, scan)
+        if differs:  # S3: a text the old reader splits another way is not known
+            result["unknown"] = differs
+            return result
+        heads = [(re.sub(r"[\"'\\]", "", command[t["s"]:min(t["e"], t["s"] + 300)].replace("\\\n", "")),  # S12
+                  t["e"] - t["s"]) for r in regions if r["tokens"] for t in r["tokens"] if t["t"] == "w"]
+        # each word's first 300 characters, quotes and joined lines dropped: a word that starts with the name HOME
+        # (`HOME=`, `HOME[1]=`, `read HOME`, `for HOME`) or a `${HOME` that is no plain read may change HOME; IFS
+        # the same way changes how bash splits `$HOME`, so it is read as HOME assigned (`~` too stays unknown)
+        assigned = any(re.match(r"(?:HOME|IFS)(?![A-Za-z0-9_])", x) or (len(x) < 6 and size > 300)
+                       for x, size in heads) or \
+            re.search(r"\$\{HOME(?!\})", command.replace("\\\n", "")) is not None  # S17
+        # anywhere in the joined text (quotes, arithmetic, inner texts): the name HOME before an assignment operator
+        joined_text = command.replace("\\\n", "")
+        assigned = assigned or re.search(r"(?<![A-Za-z0-9_])(?:HOME|IFS)(\[[^\]]*\])?\s*[-+*/%&|^:<>]*=(?![=~])",
+                                         joined_text) is not None  # S42
+        assigned = assigned or any(command[t["s"]:t["e"]] in ("eval", "source") or (command[t["s"]:t["e"]] == "." and (
+            k == 0 or r["tokens"][k - 1]["t"] != "w")) for r in regions if r["tokens"]  # S43: text run by the shell
+            for k, t in enumerate(r["tokens"]) if t["t"] == "w")
+        word_home = False if assigned else home  # P1: once HOME is assigned anywhere, `~` and `$HOME` stay unknown
+        lists, work = {}, [(0, depth, None)]
+        while work:
+            ctx, base, owner = work.pop()
+            got = shell_grammar(command, scan, ctx, base, word_home, data_at)
+            if got["unknown"] or (got["deep"] and owner is None):
+                result["unknown"] = got["unknown"] or "depth"
+                return result
+            if got["deep"]:
+                owner["unknown"].append("depth")
+            lists[ctx] = got["commands"]
+            for c in got["commands"]:
+                c["_sub"] = []
+                for r in c.pop("_inner"):
+                    if regions[r]["escape"]:
+                        c["unknown"].append("backtick-escape")  # the shell undoes the backslashes and reads again
+                    elif c["depth"] + 1 > MAX_DEPTH:
+                        c["unknown"].append("depth")
+                    else:
+                        c["_sub"].append(("list", r))
+                        work.append((r, c["depth"] + 1, c))
+        # arithmetic may assign any name through a value (HOME too): read the text once more with HOME not known
+        # and so may a builtin outside the safe set (`[` and `test` assign no name) or a `${...:=}` whose name is built
+        cs = [c for got in lists.values() for c in got]
+        moved = any(("builtin" in c["causes"] and (c["command"] or {}).get("value") not in ("[", "test")) or  # S52
+                    any("" in w.get("sets", ()) for w in c["words"] + [r["target"] for r in c["redirects"]] if w)
+                    for c in cs)
+        # a text with no `~`, no `HOME` and no backslash (no joined line, no escape that writes `~`) reads the same
+        if word_home is not False and (moved or any("arith" in c["causes"] for c in cs)) and \
+                re.search(r"[~\\]|HOME", command):  # S44
+            return shell_commands(command, False, depth)
+        for cs in list(lists.values()):
+            for c in cs:
+                proc = c.pop("_srcproc", None)
+                if proc is not None:
+                    fed = lists.get(proc, [])
+                    if len(fed) == 1 and fed[0]["_echo"] is not None:
+                        c["_texts"].append(("fed-shell", fed[0]["_echo"], fed[0]["span"]))
+                    else:
+                        c["unknown"].append("shell-fed")
+                for kind, text, span in c.pop("_texts"):
+                    inner = shell_commands(text, word_home, c["depth"] + 1) if c["depth"] < MAX_DEPTH else None
+                    if inner is None or inner["unknown"]:
+                        c["unknown"].append("depth" if inner is None else "shell-text")
+                        continue
+                    for x in inner["commands"]:
+                        x.setdefault("text_span", x["span"])
+                        x.setdefault("text", text)
+                        x["span"] = span
+                        x["kind"] = kind if x["parent"] is None and x["kind"] == "top" else x["kind"]
+                    c["_sub"].append(("block", inner["commands"]))
+        final, st = [], [("list", lists[0], 0, None)]
+        while st:
+            how, lst, k, owner = st.pop()
+            if how == "block":
+                start = len(final)
+                for x in lst:
+                    x["parent"] = owner if x["parent"] is None else x["parent"] + start
+                    final.append(x)
+                continue
+            if k >= len(lst):
+                continue
+            c = lst[k]
+            st.append(("list", lst, k + 1, owner))
+            c["parent"], at = owner, len(final)
+            final.append(c)  # B1: every command is listed, the inner ones too
+            for how2, ref in reversed(c.pop("_sub")):
+                st.append((how2, lists[ref] if how2 == "list" else ref, 0, at))
+        for x, c in enumerate(final):
+            fn = c.pop("_fn", None)
+            if fn is not None:
+                j = x + 1
+                while j < len(final) and fn[0] <= final[j]["span"][0] < fn[1]:
+                    j += 1
+                c["defines"] = j - x
+        active, later, listed = (), {}, []
+        for x, c in enumerate(final):
+            own = tuple(later.pop(x, ())) + tuple((x, rule) for rule in dict.fromkeys(c["causes"])
+                                                  if rule in ("builtin", "assign"))
+            reach = active + own if own else active
+            # ceiling: past 256 causes the text is unknown (`rewired-limit`), so each command's list stays short;
+            # raise it after timing `r<NL>` repeated up to the 65,536 ceiling
+            if len(reach) > 256:  # S28
+                return {"unknown": "rewired-limit", "commands": []}
+            listed = listed if len(listed) == len(reach) else list(reach)  # a command with no new cause shares it
+            c["unknown"] = [u for u in c["unknown"] if u != "rewired"] + (["rewired"] if reach else [])
+            c["rewired_by"] = listed
+            active = reach + ((x, "arith"),) if "arith" in c["causes"] else reach
+            if c["defines"]:
+                later.setdefault(x + c["defines"], []).append((x, "function"))
+        for c in final:
+            for key in ("_from", "_echo", "_texts", "_sub", "_inner", "_srcproc", "_fn"):
+                c.pop(key, None)
+        result["commands"] = final
+    except Exception:  # R19: an input this reader trips on is unknown, never an exception
+        return {"unknown": "reader-error", "commands": []}
+    return result
+
+
 def lean_off_command(command):
     """True when the normalized command names the state tool and has the words `lean` and `off`. Deliberately
     coarse: the words may sit in another command of the same line (accepted false positive)."""

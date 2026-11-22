@@ -2049,6 +2049,37 @@ class DispatchSealGuardTests(HookReadCase):
             with self.subTest(unsealed=cmd):
                 self.assertAllowed(data)
 
+    def test_a_built_word_read_either_way_keeps_the_seal_reason(self):  # wrgap-u0 judge r4 M1, M2, replay r4
+        """Each reading of a word the shell builds holds its own case: a brace list after a redirection names a
+        guarded glob in the marked reading only, a brace list in a copy target or a glob of the seal folder beside a
+        ledger glob keeps the seal reason ahead of the removal guard, a brace list closed inside a name, and a copy
+        source built with `$` into the state folder are refused as seal writes (lines the U0 tests did not hold)."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state, name = self.seals.parent, self.seals.name
+        head, last = name[:-2], name[-1]
+        ledger = load("hook_read").WIPE_NAMES[0][0][:9]
+        for label, cmd in (("G1", f"cd /tmp ; echo x > {{b,a/state/{ledger}*/x.json}} ; echo $y"),
+                           ("G2", f"echo x > {{b,{state}/{ledger}*/x.json}}"),
+                           ("G3", f"git clean -fdx ; cp /tmp/f {{a/state/{head}*,b}}"),
+                           ("G4", f"find . -delete ; cp /tmp/f {{a/state/{head}*,b}}"),
+                           ("G5", f"echo x > {state}/{head}{{b,?{last}/x}}"),
+                           ("G6", f"rm -rf {state}/{ledger}* {state}/{head}?{last}"),
+                           ("G7", f"mv {state}/{ledger}* {state}/{head}?{last} /tmp/away"),
+                           ("G8", f"c$''p -r /tmp/kept/state/{head}*$x {state}/")):
+            with self.subTest(label, cmd=cmd):
+                self.assertIn("dispatch", self.assertDenied(self.bash(cmd)))
+
+    def test_a_built_word_fitting_no_guarded_name_is_removed_or_moved(self):  # wrgap-u0 replay r4 (X09)
+        """A removal or move of a state folder name built with `$` or a backtick that fits no guarded name passes in a
+        repository that holds seals: such a word is not judged by the removal guard (wipe_name)."""
+        self.seals.mkdir(parents=True, exist_ok=True)
+        state = self.seals.parent
+        for label, cmd in (("G9", f"rm -rf {state}/${{n}}-1.md"), ("G10", f"mv {state}/${{n}}-1.md /tmp/away"),
+                           ("G11", f"rm -rf {state}/x`true`{{1..2}}-1.md"),
+                           ("G12", f"mv {state}/x`true`{{1..2}}-1.md /tmp/away")):
+            with self.subTest(label, allowed=cmd):
+                self.assertAllowed(self.bash(cmd))
+
     def test_denials_are_recorded_as_guard_14_and_15(self):
         self.dev_on()
         self.assertDenied(self.write(self.seal))
