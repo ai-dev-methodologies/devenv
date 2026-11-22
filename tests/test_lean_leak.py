@@ -32,8 +32,7 @@ SID = "00000000-0000-4000-8000-000000000001"  # read_read.json's session id; als
 TRANSCRIPT = FIXTURES / "transcript" / "incident.jsonl"
 DELEGATE = "delegate the table to a subagent"
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
-CJK = re.compile("[ᄀ-ᇿ぀-ヿ㄰-㆏ㇰ-ㇿ㐀-䶿一-鿿ꥠ-꥿"
-                 "가-힣ힰ-퟿豈-﫿ｦ-ﾟ]")
+COMMON = re.compile("[\u0080-\u024f\u0370-\u06ff\u2000-\u2bff\u3000-\u30ff\u31f0-\u31ff\uac00-\ud7a3]")
 PLAN_LINE = re.compile(r"^read plan: (\d+)/(\d+) file=(.+?) offset=(\d+) limit=(\d+) \(~(\d+) tokens, (.+)\)$")
 PLAN_TOTAL = re.compile(r"^read plan: (\d+) ranges, ~(\d+) tokens$")
 
@@ -52,9 +51,10 @@ hook_read = load("hook_read")
 
 
 def tokens(line):
-    """The order's estimate (D5): a Hangul, CJK or kana character is one token, four other characters are one."""
-    cjk = len(CJK.findall(line))
-    return cjk + -(-(len(line) - cjk) // 4)
+    """The estimate: a Hangul syllable, kana or common symbol is two tokens, any other non-ASCII character four, two ASCII characters one (rounded up), and each line two more."""
+    ascii_n = len(line.encode("ascii", "ignore"))
+    common = len(COMMON.findall(line))
+    return 2 * common + 4 * (len(line) - ascii_n - common) + -(-ascii_n // 2) + 2
 
 
 def filler(chars, word="가나다"):
