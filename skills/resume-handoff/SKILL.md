@@ -57,8 +57,9 @@ read plan: <k>/<n> file=<path> offset=<o> limit=<l> (~<T> tokens, <section headi
 read plan: <n> ranges, ~<T> tokens
 ```
 
-A range holds at most about 20,000 tokens (a Hangul, CJK or kana character counts as one token, four
-other characters as one) and ends at a `## ` heading when the next section does not fit. A line over
+A range holds at most about 20,000 tokens (a Hangul syllable, kana or common symbol counts as two
+tokens, any other non-ASCII character as four, two ASCII characters as one, and each line adds two)
+and ends at a `## ` heading when the next section does not fit. A line over
 2,000 characters that the checker warns about is a range of its own (the head, quote lines and the
 lines of `## Before Handoff`, `## Work After Handoff` and `## After Handoff` are not warned and stay in
 their ranges). A line over 25,000 tokens is cut into pieces in
@@ -221,6 +222,15 @@ one call. Read all of them before summarizing anything. A range whose file is th
 between them, they are that line. When the script printed `WARNING: read plan not made …` or
 `WARNING: long-line file not written …` instead of a plan (no `read plan:` line at all), read the file
 in ranges of at most 400 lines.
+If a read of a range is refused because it is over the size limit (the plan estimated it too small),
+do not read that range again with `allow_large` and do not run the Step 0 script again. Split the
+range's lines in two (offset and limit), read each half once, and split a half again if it is refused
+too. A single line that is refused on its own is not read whole: have one read-only agent return a
+summary of that line (at most 40 lines) and brief from that summary; a field Step 4 shows verbatim
+that lies on such a line is shown as that summary, marked as a summary. This recovery is an
+exception to the call list and the read bound of the Steps 0–3 table above: its reads and its agent
+call count in the `TOOLS USED` line (so `read N` can be above `plan M`), and the briefing's warnings
+name each range read in halves and each line read by summary.
 In a lean report turn (a full table or report request), the hook refuses Reads outside the stored
 plan. A session with no usable stored plan (`CLAUDE_CODE_SESSION_ID` not a UUID, or a plan the file
 has changed since) can still read files under `~/.claude/handoffs/`, but its rules files are refused
@@ -394,6 +404,8 @@ result; for a dispatch or a resent message, check that lane's state; for a write
   recorded commit is not in this repository, the `since handoff:` line reads
   `since handoff: unknown (commit not found)`; report that line as it is.
 - A file the subagent reported missing: `WARNING: <path> not found`.
+- A range read in halves or a line read by a summary (Step 2): name each by its `read plan:` number or
+  its line number, and, for a line read by a summary, say that its text comes from a summary.
 
 ## Notes
 

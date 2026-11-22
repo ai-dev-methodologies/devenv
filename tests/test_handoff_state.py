@@ -3930,5 +3930,126 @@ class LeanModeTests(StateTestCase):
         self.assertEqual(sorted(p.name for p in self.state_dir.iterdir()), ["lean-mode.json"])
 
 
+class ReadEstimateTests(StateTestCase):
+    """The read plan's token estimate (line_tokens, line_pieces) is never below what the reading call counts."""
+
+    # (label, common characters, other non-ASCII characters, ASCII characters, reading call count, measured text);
+    # common = Hangul syllable, kana or general symbol. The last seven rows are odd scripts, not real documents.
+    MEASURED = [
+        ("korean docs", 43864, 1, 69312, 94026, True),
+        ("python code", 189, 0, 199559, 74820, True),
+        ("python tests", 338, 0, 199224, 79186, True),
+        ("english prose", 182, 4, 199494, 69045, True),
+        ("korean tables", 25602, 0, 124600, 95085, True),
+        ("commit hashes", 0, 0, 200000, 86648, True),
+        ("path list", 0, 0, 200000, 82037, True),
+        ("json lines", 1155, 0, 196535, 96056, True),
+        ("english words", 0, 0, 200000, 54637, True),
+        ("korean prose", 48495, 0, 54514, 89294, True),
+        ("handoff line 34964", 18652, 0, 16312, 33450, True),
+        ("range 17117", 12838, 0, 17116, 26337, True),
+        ("range 16250", 12188, 0, 16248, 25224, True),
+        ("order 250 lines", 7957, 0, 25962, 25705, True),
+        ("order hp2 358 lines", 14306, 0, 37690, 39638, True),
+        ("emoji", 0, 50000, 0, 134759, False),
+        ("fullwidth", 0, 66666, 0, 153511, False),
+        ("jamo", 0, 66666, 0, 200008, False),
+        ("hanja", 0, 66666, 0, 139811, False),
+        ("kana", 66666, 0, 0, 85491, False),
+        ("symbols", 66666, 0, 0, 82410, False),
+        ("other scripts", 92889, 0, 14222, 134161, False),
+    ]
+
+    def load_state(self):
+        """scripts/handoff_state.py loaded as a module with HOME set to the temporary home."""
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            spec = importlib.util.spec_from_file_location("handoff_state_estimate_test", SCRIPT)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        return mod
+
+    @staticmethod
+    def line_of(common, rare, ascii_count):
+        return chr(0xAC00) * common + chr(0x4E00) * rare + "a" * ascii_count
+
+    def test_estimate_is_not_below_the_tool_count_of_measured_text(self):
+        mod = self.load_state()
+        for label, common, rare, ascii_count, tool, _real in self.MEASURED:
+            with self.subTest(label):
+                estimate = mod.line_tokens(self.line_of(common, rare, ascii_count))
+                self.assertGreaterEqual(estimate, tool)
+                self.assertLessEqual(estimate, tool * 2)
+
+    def test_plan_limits_stand_under_the_read_cap_by_the_least_measured_ratio(self):
+        mod = self.load_state()
+        worst = max(tool / mod.line_tokens(self.line_of(common, rare, ascii_count))
+                    for _label, common, rare, ascii_count, tool, real in self.MEASURED if real)
+        with self.subTest("split limit"):
+            self.assertLessEqual(mod.SPLIT_TOKENS * worst, 24500)
+        with self.subTest("range limit"):
+            self.assertLessEqual(mod.PLAN_TOKENS * worst, 20000)
+
+    def test_pieces_of_a_long_line_hold_at_most_the_plan_limit_by_the_same_estimate(self):
+        mod = self.load_state()
+        cases = {"all common": self.line_of(30000, 0, 0), "mixed": self.line_of(10000, 5000, 20000)}
+        for label, line in cases.items():
+            with self.subTest(label):
+                pieces = mod.line_pieces(line)
+                self.assertEqual("".join(pieces), line)
+                self.assertTrue(all(mod.line_tokens(p) <= mod.PLAN_TOKENS for p in pieces))
+                self.assertGreaterEqual(len(pieces), 2)
+                for piece, after in zip(pieces, pieces[1:]):
+                    self.assertGreater(mod.line_tokens(piece + after[0]), mod.PLAN_TOKENS)
+                if label == "all common":
+                    self.assertEqual([len(p) for p in pieces], [9999, 9999, 9999, 3])
+                    self.assertEqual([mod.line_tokens(p) for p in pieces], [20000, 20000, 20000, 8])
+
+    def test_a_plan_cuts_its_ranges_by_the_new_estimate(self):
+        mod = self.load_state()
+        source, long_file = self.tmp / "handoff.md", self.tmp / "long.txt"
+        with self.subTest("ranges of 1900"):
+            source.write_bytes(("\n".join([self.line_of(1900, 0, 0)] * 10) + "\n").encode("utf-8"))
+            ranges, warns, pieces = mod.plan_ranges(source, long_file)
+            self.assertEqual([(r["offset"], r["limit"], r["tokens"]) for r in ranges], [(1, 5, 19010), (6, 5, 19010)])
+            self.assertEqual(warns, [])
+            self.assertEqual(pieces, [])
+        with self.subTest("split boundary"):
+            source.write_bytes("\n".join(["head", "a" * 49996, "tail"]).encode("utf-8") + b"\n")
+            ranges, _warns, pieces = mod.plan_ranges(source, long_file)
+            middle = [r for r in ranges if r["offset"] == 2 and r["file"] == str(source)]
+            self.assertEqual([(r["offset"], r["limit"], r["tokens"], r["label"]) for r in middle],
+                             [(2, 1, 25000, "long line")])
+            self.assertEqual(pieces, [])
+            source.write_bytes("\n".join(["head", "a" * 50000, "tail"]).encode("utf-8") + b"\n")
+            ranges, _warns, pieces = mod.plan_ranges(source, long_file)
+            self.assertGreaterEqual(len(pieces), 2)
+            self.assertEqual("".join(pieces), "a" * 50000)
+            self.assertEqual(len(ranges[1:-1]), len(pieces))
+            self.assertTrue(all(r["file"] == str(long_file) for r in ranges[1:-1]))
+
+    def test_estimate_weights_a_character_by_its_class(self):
+        mod = self.load_state()
+        cases = [
+            ("empty", "", 2),
+            ("two ascii characters", "ab", 3),
+            ("three ascii characters", "abc", 4),
+            ("hangul", chr(0xAC00), 4),
+            ("kana", chr(0x3042), 4),
+            ("middle dot", chr(0xB7), 4),
+            ("corner bracket", chr(0x300C), 4),
+            ("arrow", chr(0x2192), 4),
+            ("cyrillic", chr(0x0416), 4),
+            ("cjk ideograph", chr(0x4E00), 6),
+            ("jamo", chr(0x3131), 6),
+            ("fullwidth", chr(0xFF21), 6),
+            ("thai", chr(0x0E01), 6),
+            ("emoji", chr(0x1F600), 6),
+            ("mixed", chr(0xAC00) * 3 + "abcde" + chr(0x4E00), 15),
+        ]
+        for label, text, expected in cases:
+            with self.subTest(label):
+                self.assertEqual(mod.line_tokens(text), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -139,8 +139,9 @@ the resume excerpt (a resume cannot shrink the file); the checker's own run reco
 In resume mode, after those lines and before `handoff age:`, the read plan of the chosen file: one
 `read plan: <k>/<n> file=<path> offset=<o> limit=<l> (~<T> tokens, <section heading | head | long line>)` line per
 range, then `read plan: <n> ranges, ~<T> tokens`, then one `WARNING: long line <n> (...)` line per line planned on
-its own. /resume-handoff reads each range once, in order. Tokens are estimated (line_tokens): a Hangul, CJK or kana
-character is one token, four other characters are one (rounded up), newlines not counted. Ranges cover the file
+its own. /resume-handoff reads each range once, in order. Tokens are estimated (line_tokens): a Hangul syllable, kana,
+Latin, Greek, Cyrillic or Arabic letter, punctuation or symbol up to U+2BFF is two tokens, any other non-ASCII
+character four, two ASCII characters one (rounded up), and each line two more (its number and newline). Ranges cover the file
 from line 1 to its end without gaps or overlaps; a range holds at most PLAN_TOKENS tokens, is cut at a `## ` heading
 when the next section does not fit, else at a line. A line over 2000 characters that the checker warns about
 (check_handoff.long_lines) or over PLAN_TOKENS tokens is a range of its own; a line over SPLIT_TOKENS tokens is cut
@@ -221,10 +222,13 @@ SIZE_WARNING = "WARNING: handoff file is "
 LONG_LINE_WARNING = "WARNING: handoff line "  # = check_handoff.LONG_LINE_WARNING; the plan carries these lines
 PLAN_TOKENS = 20000  # one Read range, below the Read tool's 25,000-token output cap
 SPLIT_TOKENS = 25000  # a line over this cannot be read in one Read: its pieces go to the long-line file
+COMMON_TOKENS = 2  # estimated tokens of a Hangul syllable, kana, Latin, Greek, Cyrillic, Arabic letter or symbol (COMMON_RE); basis in CHANGELOG
+OTHER_TOKENS = 4  # estimated tokens of any other non-ASCII character, the UTF-8 byte maximum; basis in CHANGELOG
+ASCII_PER_TOKEN = 2  # ASCII characters per estimated token; basis in CHANGELOG
+LINE_TOKENS = 2  # estimated tokens one line adds (its number and newline); basis in CHANGELOG
 READ_PLAN = "read-plan"  # folder under the state folder; hook_read.py reads the same name
 LONG_SUFFIX = ".long.txt"
-WIDE_RE = re.compile("[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
-                     "\ua960-\ua97f\uac00-\ud7a3\ud7b0-\ud7ff\uf900-\ufaff\uff66-\uff9f]")
+COMMON_RE = re.compile("[\u0080-\u024f\u0370-\u06ff\u2000-\u2bff\u3000-\u30ff\u31f0-\u31ff\uac00-\ud7a3]")
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")  # = run_log.SESSION_ID
 UNRECORDED = "no (unrecorded messages after handoff)"
 NOT_CHECKED_WARNING = "WARNING: after-handoff messages not checked:"
@@ -853,20 +857,25 @@ def live_subagent_lines(path: Path) -> None:
 
 
 def line_tokens(line: str) -> int:
-    """Estimated tokens of one line: a Hangul, CJK or kana character is one, four other characters are one."""
-    wide = len(WIDE_RE.findall(line))
-    return wide + -(-(len(line) - wide) // 4)
+    """Estimated tokens of one line: two per Hangul syllable, kana or common symbol, four per other non-ASCII character, one per two ASCII characters, and two for the line itself."""
+    ascii_n = len(line.encode("ascii", "ignore"))
+    common = len(COMMON_RE.findall(line))
+    return (COMMON_TOKENS * common + OTHER_TOKENS * (len(line) - ascii_n - common)
+            + -(-ascii_n // ASCII_PER_TOKEN) + LINE_TOKENS)
 
 
 def line_pieces(line: str) -> list[str]:
-    """`line` cut, in order, into pieces of at most PLAN_TOKENS tokens; the pieces joined are the line."""
-    pieces, start, wide, other = [], 0, 0, 0
+    """`line` cut, in order, into pieces of at most PLAN_TOKENS tokens by line_tokens; the pieces joined are the line."""
+    pieces, start, common, other, ascii_n = [], 0, 0, 0, 0
     for i, char in enumerate(line):
-        is_wide = bool(WIDE_RE.match(char))
-        if wide + is_wide + -(-(other + (not is_wide)) // 4) > PLAN_TOKENS:
+        is_ascii = char.isascii()
+        is_common = bool(COMMON_RE.match(char))
+        is_other = not (is_ascii or is_common)
+        if (COMMON_TOKENS * (common + is_common) + OTHER_TOKENS * (other + is_other)
+                + -(-(ascii_n + is_ascii) // ASCII_PER_TOKEN) + LINE_TOKENS) > PLAN_TOKENS:
             pieces.append(line[start:i])
-            start, wide, other = i, 0, 0
-        wide, other = wide + is_wide, other + (not is_wide)
+            start, common, other, ascii_n = i, 0, 0, 0
+        common, other, ascii_n = common + is_common, other + is_other, ascii_n + is_ascii
     pieces.append(line[start:])
     return pieces
 
