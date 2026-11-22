@@ -21,6 +21,24 @@ Usage:
       repeated in the input, is skipped. A malformed line (not four ` · ` fields, date not YYYY-MM-DD, empty
       key) writes nothing: exit 2 and `line N: <reason>` on stderr. Last stdout line:
       `history: appended N · skipped M · <path>`.
+  python3 ~/.claude/scripts/handoff_state.py <cwd> --carry <handoff file>
+      /handoff compaction, keeping half: the file must be a regular file inside ~/.claude/handoffs/ (links followed).
+      Reads the items (`- ` lines; indented lines under one are the rest of it, joined with one space) of the
+      `## What Did NOT Work` and `## Discarded Hypotheses` sections, up to the next `## ` or `---` line. Any other line
+      in a section that has items (a sentence, a lone indented line, a CR) is an exit 2 with `line N`. Each item
+      that does not end in ` · L<n>` goes whole to the project's history file as one line
+      `<YYYY-MM-DD> · <kind>-<8 hex of sha1 of the item text> · <kind> · <item text>` (kind `did-not-work` or `discarded`;
+      the last field runs to the end of the line and may hold ` · `), unless a valid line with that key and text is
+      there already: a line is valid when its date, key, kind and the key's hash of its last field all agree; any
+      other line is ignored. A key with a valid line of another text is an exit 2. A secret-like value anywhere in the
+      file, or a checker that cannot be loaded, is an exit 2 before anything is written. Then the history file is read
+      again and each stored item ends in ` · L<n>`, its line number there (lines split on newline bytes), and the first
+      item of the section is preceded by one `History: <history file> · <N> entries` line (N = items in the section).
+      The history file is written first and the handoff file last, by a temporary file in its folder; if any step
+      fails nothing in the handoff file changed. Run it again on the same file and nothing changes. Last stdout line:
+      `carry: did-not-work new=<a> kept=<b> stored=<c> ignored=<d> · discarded new=… · <history file>` (new = items
+      without a pointer, kept = items with one, stored = lines added, ignored = unusable history lines of a key of
+      this file). Exit 0, or 2 with `carry: <reason>` on stderr.
 
 The project key is the main worktree of a linked worktree, else the toplevel, else (outside
 git) the cwd. Without a path argument, only handoffs whose `**Toplevel:**` line (or, in older
@@ -1126,6 +1144,237 @@ def append_history(cwd: Path) -> int:
     return 0
 
 
+# --- `--carry`: the items of the two accumulated handoff sections go to the history file ---------------------
+CARRY_SECTIONS = (("did-not-work", "What Did NOT Work"), ("discarded", "Discarded Hypotheses"))
+CARRY_KEY_RE = re.compile(r"^(did-not-work|discarded)-[0-9a-f]{8}$")
+CARRY_POINTER_RE = re.compile(r" · L[1-9][0-9]*$")
+CARRY_HISTORY_RE = re.compile(r"^History: (.+) · [0-9]+ entries$")
+
+
+def carry_key(kind: str, text: str) -> str:
+    """The key of an item: its kind and 8 hex digits of the sha1 of its whole joined text (the one place that
+    makes a key, for a new line and for the validity of an old one)."""
+    return f"{kind}-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:8]}"
+
+
+def carry_append(path: Path, payload: bytes) -> None:
+    """The one place the history file is written: one O_APPEND write of all the bytes (a short write is an error)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab", buffering=0) as f:  # unbuffered append: one write call, which may come back short
+        if f.write(payload) != len(payload):
+            raise OSError("short write")
+
+
+def carry_replace(path: Path, text: str) -> None:
+    """Replace the file (links followed) by `text` in one step: a uniquely named temporary file in its folder, the
+    permission bits copied, then os.replace. The temporary name does not end in the handoff candidates' suffix."""
+    real = path.resolve()
+    mode = os.stat(real).st_mode & 0o7777
+    temp = real.with_name(f".{real.name}.{os.urandom(6).hex()}.carry")
+    try:
+        quiet = os.umask(0o077)  # the exclusive create below starts owner-only: no gap before the chmod
+        try:
+            stream = temp.open("xb")
+        finally:
+            os.umask(quiet)
+        with stream as f:
+            f.write(text.encode("utf-8"))
+        os.chmod(temp, mode)
+        os.replace(temp, real)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def carry_bounds(lines: list[str], name: str):
+    """(first body line, end) of the first `## <name>...` section: its lines run to the next `## ` line or a
+    line that is exactly `---` (or the end). None when the file has no such section."""
+    for i, line in enumerate(lines):
+        if line.startswith("## ") and line[3:].startswith(name):
+            end = i + 1
+            while end < len(lines) and not lines[end].startswith("## ") and lines[end] != "---":
+                end += 1
+            return i + 1, end
+    return None
+
+
+def carry_read(lines: list[str], start: int, end: int):
+    """(items, History line index or None, first unknown line index or None) of one section body. An item is
+    (first line, last line, joined text, has a pointer): the `- ` line plus the lines that follow it with exactly two
+    spaces, each as a space and the line from its third character. Known lines: blank, items, their folded parts and
+    one History line before the first item. Splitting is on newline only: a line with a CR is unknown."""
+    spans, hist, bad, prev = [], None, None, "blank"
+    for i in range(start, end):
+        line = lines[i]
+        if line == "":
+            kind = "blank"
+        elif line.startswith("- "):
+            kind = "item"
+        elif prev in ("item", "cont") and line.startswith("  ") and len(line) > 2 and not line[2].isspace():
+            kind = "cont"
+        elif not spans and hist is None and CARRY_HISTORY_RE.match(line):
+            kind = "history"
+        else:
+            kind = "bad"
+        if kind == "bad" or "\r" in line:  # a CR makes any line unknown, an item line with a CR still counts as an item
+            if bad is None:
+                bad = i
+        if kind == "item":
+            spans.append([i, i, line])
+        elif kind == "cont":
+            spans[-1][1] = i
+            spans[-1][2] += " " + line[2:]
+        elif kind == "history":
+            hist = i
+        prev = kind
+    return [(a, b, t, CARRY_POINTER_RE.search(t) is not None) for a, b, t in spans], hist, bad
+
+
+def carry_rows(data: bytes):
+    """({key: [(line number, text)]} of the valid history lines, the second field of each other line). Lines are the
+    pieces between newline bytes, numbered from 1; a valid one is UTF-8 with four ` · ` fields (the last runs to the
+    end of the line) whose date is real, whose key is `<kind>-<8 hex>` with the kind of the third field, whose last
+    field is not empty and hashes to the key."""
+    pieces = data.split(b"\n")
+    if pieces and pieces[-1] == b"":
+        pieces.pop()
+    valid, broken = {}, []
+    for number, piece in enumerate(pieces, 1):
+        try:
+            row, strict = piece.decode("utf-8"), True
+        except UnicodeDecodeError:
+            row, strict = piece.decode("utf-8", errors="replace"), False
+        cols = row.split(" · ", 3)
+        match = CARRY_KEY_RE.match(cols[1]) if len(cols) == 4 else None
+        if strict and match and valid_date(cols[0]) and match.group(1) == cols[2] and cols[3] \
+                and carry_key(cols[2], cols[3]) == cols[1]:
+            valid.setdefault(cols[1], []).append((number, cols[3]))
+        elif len(cols) > 1:
+            broken.append(cols[1])
+    return valid, broken
+
+
+def carry_find(valid: dict, key: str, text: str):
+    """The number of the first valid history line with this key and text, or None."""
+    return next((number for number, found in valid.get(key, []) if found == text), None)
+
+
+def carry_fail(message: str) -> int:
+    sys.stderr.write(f"carry: {message}\n")
+    return 2
+
+
+def carry(cwd: Path, target: str) -> int:
+    """`--carry <handoff file>`: store the items of the two accumulated sections in the history file, then mark
+    them in the file with their history line numbers (module docstring). Exit 2 with nothing changed in the
+    handoff file on any failure."""
+    project = devenv_state().git_project(cwd)["project"]
+    RUN["project"] = project
+    history = history_path(project)
+    path = Path(target).expanduser()
+    try:
+        is_file = path.is_file()
+    except OSError:
+        is_file = False
+    if not is_file:
+        return carry_fail("the argument is not a file")
+    if not under_handoffs(path):
+        return carry_fail("the file is outside the handoffs folder")
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return carry_fail("the file is not valid UTF-8")
+    except OSError as exc:
+        return carry_fail(f"the file is not readable ({type(exc).__name__})")
+    lines = text.split("\n")
+    found = []
+    for kind, name in CARRY_SECTIONS:
+        bounds = carry_bounds(lines, name)
+        items, hist, bad = carry_read(lines, *bounds) if bounds else ([], None, None)
+        if items and bad is not None:
+            return carry_fail(f"line {bad + 1} in the {name} section is not an item, a folded part of one or "
+                              "the one History line before the items; nothing written")
+        found.append((kind, items, hist))
+    # a secret-like value must not reach a history file that is only ever appended to: no check, no write
+    check = getattr(checker_module(), "secret_parts", None)
+    if check is None:
+        return carry_fail("secret check unavailable (check_handoff.py did not load); nothing written")
+    problems = check(lines + [f"History: {history} · {len(items)} entries" for _, items, _ in found if items])
+    if problems:
+        for _, message in problems:
+            sys.stderr.write(f"carry: {message}\n")
+        return carry_fail("nothing written")
+    for _, items, hist in found:
+        if hist is not None and any(item[3] for item in items) \
+                and CARRY_HISTORY_RE.match(lines[hist]).group(1) != str(history):
+            return carry_fail("a History line names another history file than this project's; nothing written")
+    try:
+        old = history.read_bytes() if history.is_file() else b""
+    except OSError as exc:
+        return carry_fail(f"history file not readable ({type(exc).__name__})")
+    valid, broken = carry_rows(old)
+    pending, fresh, targets, counts = {}, {}, [], {}
+    for kind, items, _ in found:
+        keys = set()
+        for first, _, joined, pointed in items:
+            if pointed:
+                continue
+            key = carry_key(kind, joined)
+            keys.add(key)
+            stored = valid.get(key, [])
+            if pending.setdefault(key, joined) != joined or (stored and not any(t == joined for _, t in stored)):
+                return carry_fail(f"same key, different text for {key}; nothing written")
+            targets.append((first, key, joined))
+            if not stored:
+                fresh.setdefault(key, (kind, joined))
+        counts[kind] = (sum(1 for item in items if not item[3]), sum(1 for item in items if item[3]),
+                        sum(1 for added, _ in fresh.values() if added == kind),
+                        sum(1 for other in broken if other in keys))
+    rows = [f"{date.today().isoformat()} · {key} · {kind} · {joined}\n" for key, (kind, joined) in fresh.items()]
+    if rows:
+        lead = b"\n" if old and not old.endswith(b"\n") else b""
+        try:
+            carry_append(history, lead + "".join(rows).encode("utf-8"))
+        except OSError as exc:
+            return carry_fail(f"history file not written ({exc})")
+    numbers = {}
+    if targets:
+        try:
+            again, _ = carry_rows(history.read_bytes())
+        except OSError as exc:
+            return carry_fail(f"history file not readable ({type(exc).__name__})")
+        for first, key, joined in targets:
+            numbers[first] = carry_find(again, key, joined)
+            if numbers[first] is None:
+                return carry_fail("an item has no valid history line after the write; the handoff file is unchanged")
+    replaced, before = {}, {}
+    for _, items, hist in found:
+        if not items:
+            continue
+        for first, last, _, pointed in items:
+            if not pointed:
+                replaced[last] = f"{lines[last]} · L{numbers[first]}"
+        head = f"History: {history} · {len(items)} entries"
+        if hist is not None:
+            replaced[hist] = head
+        else:
+            before[items[0][0]] = head
+    new_lines = []
+    for i, line in enumerate(lines):
+        if i in before:
+            new_lines.append(before[i])
+        new_lines.append(replaced.get(i, line))
+    if "\n".join(new_lines) != text:
+        try:
+            carry_replace(path, "\n".join(new_lines))
+        except OSError as exc:
+            return carry_fail(f"handoff file not written ({exc})")
+    print("carry: " + " · ".join(f"{kind} new={counts[kind][0]} kept={counts[kind][1]} stored={counts[kind][2]} "
+                                 f"ignored={counts[kind][3]}" for kind, _ in CARRY_SECTIONS) + f" · {history}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -1144,6 +1393,11 @@ def main(argv: list[str]) -> int:
             print(__doc__)
             return 2
         return append_history(cwd)
+    if rest[:1] == ["--carry"]:
+        if len(rest) != 2:
+            print(__doc__)
+            return 2
+        return carry(cwd, rest[1])
     resume = bool(rest) and rest[0] == "--resume"
     in_git, branch = state_block(cwd, with_diffstat=not resume)
     if not resume:
