@@ -1,14 +1,13 @@
 ---
 name: cross-verify
-description: Have a Claude reviewer and a codex reviewer judge a design document or a code range on their own, answer each other, and agree on one text of findings, stage by stage, with a quota check before every codex call. User-invoked only (/devenv:cross-verify).
+description: A Claude reviewer and a codex reviewer judge a design document or a code range on their own, answer each other, and agree on one text, stage by stage, with a quota check before every codex call. Use when the user asks for it (council, cross-verify) or types /devenv:cross-verify; never unasked.
 argument-hint: "--doc <path> | --range <base>..<tip> [--name <stem>] [--area <area>] [--claude-model M] [--claude-effort E] [--codex-model M] [--codex-effort E]"
-disable-model-invocation: true
 allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_verify.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *)
 ---
 
 # Cross Verify
 
-A Claude reviewer and a codex reviewer judge the same target on their own, answer each other's findings, and agree on one text of findings, stage by stage. Only the user calls this skill, because the target is sent to codex, an outside tool. The seven stages (S0 to S6) are linked by files in one output folder, so a run that was cut resumes from its files.
+A Claude reviewer and a codex reviewer judge the same target on their own, answer each other's findings, and agree on one text of findings, stage by stage. Run this skill only when the user asks for it in their own words (a council, cross-verify, two reviewers who agree) or types /devenv:cross-verify, and never start it on your own judgment, because every run sends the target to codex, an outside tool. The seven stages (S0 to S6) are linked by files in one output folder, so a run that was cut resumes from its files.
 
 ## Call and arguments
 
@@ -26,7 +25,7 @@ The arguments of this run are `$ARGUMENTS`. A call with no target is not run: as
 - The output folder is `<records_root>/<area>/`, where `records_root` is the key of that name in the `## paths` section of the rules files, read as the rules layer reads it (the project file over the user file), or `.claude/reports` when no layer sets it; create the folder when it is missing.
 - The user file is `~/.claude/devenv.local.md`; the project file is `.claude/devenv.local.md` under the top folder of the work tree, or under the main work tree when the session is in a linked work tree and the first one is missing; a `records_root` value that is empty, starts with `/` or `~`, or holds a `..` part is not used and the value of the layer below it stays; a `records_root` that is `.claude` itself, inside `.git` or inside a folder of Claude Code in `.claude` is a problem that the rules layer reports: do not write there, stop and tell the user.
 - `--name <stem>` is the front of every file name: lowercase letters, digits and hyphens, never ending in `-order`, `-return` or `-verdict` and never starting with `main-`.
-- When `--name` is not given, ask the user for the stem before anything else and never make one up, because the limits and the resume count by stem.
+- When `--name` is not given, ask the user for the stem before anything else and never make one up, because the limits and the resume count by stem; a stem the main proposes is shown in the line of the first codex call below and used only after the user's yes.
 
 ## Settings of the two reviewers
 
@@ -114,7 +113,7 @@ codex is an outside tool: everything it reads leaves the machine.
 - A text that goes to codex names a file by its path in the work folder and never by a path of this machine.
 - The read-only sandbox of codex stops writes and does not stop reads: that codex reads only its work folder is a request of the instruction sentence that the events file of the call can only confirm afterwards.
 - Write every file that lies in the work folder of a call, and every file held back, into `<stem>-xv-sent.md` before that call.
-- Before the first codex call tell the user in one line what is sent; the user's call of this skill is the confirmation of what is sent:
+- Before the first codex call tell the user in one line what is sent. The user's request is the confirmation of what is sent only when the user named the target (in flags or in their own words); when the main chose the target, the scope or the stem itself, show this line and wait for the user's yes before the first codex call:
 
 ```text
 sends to codex: <targets> (<k> files, scope: tracked files | named targets only) with <model> · <effort>

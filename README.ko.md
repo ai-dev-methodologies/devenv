@@ -196,7 +196,7 @@ devenv의 스킬은 8개다. 각각 `/devenv:<이름>`으로 부른다.
 | `/devenv:lean` · `session` · `status` | 사용자 또는 모델 | 인자가 없거나 `on`이면 이 프로젝트에 lean 모드를 켠다. `session`은 이 세션에만 켠다. `status`는 상태만 알리고 켜지 않는다 |
 | `/devenv:lean-off` | 사용자만, 직접 입력 | 이 프로젝트의 lean 모드를 끈다. 그 안의 「이 세션만」 항목도 지운다 |
 | `/devenv:cycle <작업>` | 사용자만 | 기본 사이클을 돌린다. 계획 1회, critic 1레인, 재검토 없는 개정, 실행, H만 고치는 적대 검증 1회다 |
-| `/devenv:cross-verify` · `--doc <경로>` · `--range <base>..<tip>` | 사용자만 | Claude 검토자와 codex 검토자가 설계 문서나 코드 범위를 각자 판정하고, 서로 답하고, 합의본 하나를 만든다. codex를 부르므로 대상이 이 컴퓨터 밖으로 나간다 |
+| `/devenv:cross-verify` · `--doc <경로>` · `--range <base>..<tip>` | 사용자 요청 때(말이나 직접 입력) | Claude 검토자와 codex 검토자가 설계 문서나 코드 범위를 각자 판정하고, 서로 답하고, 합의본 하나를 만든다. codex를 부르므로 대상이 이 컴퓨터 밖으로 나간다 |
 | `/devenv:doctor` | 사용자만 | 설치를 점검하고, 개발자 모드를 바꾸고(`dev on`·`dev off`·`dev status`·`dev report`), 프로젝트 규칙 파일을 만든다(`init-project`) |
 | `/devenv:setup` · `decline` | 사용자만 | 기본 묶음이 바꿀 것을 보여 주고, 충돌과 겹치는 줄을 하나씩 묻고, 동의를 받은 뒤 반영한다. `decline`은 이 버전을 거절했다고 기록한다 |
 

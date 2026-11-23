@@ -1395,7 +1395,7 @@ def pre_approved(name):
 
 
 # Skills only the user may run (`disable-model-invocation: true`); every other skill leaves it out.
-USER_ONLY = {"lean-off", "cycle", "doctor", "setup", "cross-verify"}
+USER_ONLY = {"lean-off", "cycle", "doctor", "setup"}
 
 
 class SkillFrontmatterTests(unittest.TestCase):

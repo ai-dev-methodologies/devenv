@@ -305,7 +305,7 @@ flowchart TD
 | `/devenv:lean` · `session` · `status` | The user or the model | Turns lean mode on for this project or this session, or reports its state | Where you want the lean hooks to act |
 | `/devenv:lean-off` | The user only, by typing it | Turns lean mode off for this project | When lean mode should stop; the model cannot call it |
 | `/devenv:cycle <task>` | The user only | Runs the default cycle: plan, one critic lane, a revision, execution, one adversarial verify pass | For a task that should go through plan, review and verification |
-| `/devenv:cross-verify` | The user only | Has two reviewers on different tools judge a target on their own, answer each other, and agree on one text | When a design document or a code change needs two independent judgements |
+| `/devenv:cross-verify` | On the user's request | Has two reviewers on different tools judge a target on their own, answer each other, and agree on one text | When a design document or a code change needs two independent judgements |
 | `/devenv:doctor` | The user only | Checks the install, switches developer mode, or creates the project rules file | After install, after an update, and when something does not act |
 | `/devenv:setup` · `decline` | The user only | Reviews and applies the baseline after your consent, or records a no for this version | Once after install, and when a conflict or a new group needs your answer |
 

@@ -185,7 +185,7 @@ devenv has eight skills. Each is called as `/devenv:<name>`.
 | `/devenv:lean` · `session` · `status` | The user or the model | With no argument (or `on`), turns lean mode on for this project. `session` turns it on for this session only. `status` reports its state and turns nothing on |
 | `/devenv:lean-off` | The user only, by typing it | Turns lean mode off for this project, including a this-session-only entry inside it |
 | `/devenv:cycle <task>` | The user only | Runs the default cycle: one planner run, one critic lane, a revision without re-review, execution, one adversarial verify pass that fixes H findings only |
-| `/devenv:cross-verify` · `--doc <path>` · `--range <base>..<tip>` | The user only | Has a Claude reviewer and a codex reviewer judge a design document or a code range on their own, answer each other, and agree on one text. It calls codex, so the target leaves the machine |
+| `/devenv:cross-verify` · `--doc <path>` · `--range <base>..<tip>` | The model when the user asks for it, or the user by typing it | Has a Claude reviewer and a codex reviewer judge a design document or a code range on their own, answer each other, and agree on one text. It calls codex, so the target leaves the machine |
 | `/devenv:doctor` | The user only | Checks the install, switches developer mode (`dev on`, `dev off`, `dev status`, `dev report`), or creates the project rules file (`init-project`) |
 | `/devenv:setup` · `decline` | The user only | Shows what the baseline would change, asks about each conflict and each overlapping line, and applies it after your consent. `decline` records a no for this version |
 
