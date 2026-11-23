@@ -805,5 +805,207 @@ class CloseReadsTheSealTests(QuestionCase):
                     box.closes(path, "--judged", "C8")
 
 
+class ResealLineTests(QuestionCase):
+    """The close of a resealed order with a question file reads again the rules file lines its baseline entry holds
+    and lists each one that reads differently now, or cannot be read now, as a `close: main to sort:` line; the list
+    changes no verdict and no exit code, and a seal edited by hand cannot make this reading end the close with an
+    error, though the question check can still refuse such a seal with exit 6."""
+
+    NOT_NAMED = "the seal no longer names it as a rules file line"
+
+    @staticmethod
+    def differs(cite):
+        return f"close: main to sort: resealed: rules line {cite} reads differently now than in the seal"
+
+    @staticmethod
+    def unreadable(cite, why):
+        return f"close: main to sort: resealed: rules line {cite} cannot be read now ({why})"
+
+    @staticmethod
+    def rules_lines(out):
+        return [ln for ln in out.splitlines() if "resealed: rules line" in ln]
+
+    def closed(self, box, path, code):
+        """The close of `path` in `box` with C8 confirmed: no traceback, exit `code`; its stdout."""
+        proc = box.close(path, "--judged", "C8")
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(code, proc.returncode, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def test_reseal_close_lists_a_rules_line_that_reads_differently_now(self):
+        lines = fixture("rules-sample.md").splitlines(keepends=True)
+        edited = "".join(lines[:3] + [f"- Keep every benchmark run for a year.{NL}"] + lines[4:])
+        question = card(rule_line(LINE4), TYPES)
+        with self.subTest("a changed"):
+            box = self.fresh()
+            path = box.asked(question, text=box.variant(rules_item=True))
+            box.rules_file(edited)
+            box.reseal(path)
+            self.assertEqual([self.differs(CITE)], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("b unchanged"):
+            box = self.fresh()
+            path = box.asked(question, text=box.variant(rules_item=True))
+            box.reseal(path)
+            self.assertEqual([], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("c past the end"):
+            box = self.fresh()
+            path = box.asked(question, text=box.variant(rules_item=True))
+            box.rules_file("".join(lines[:3]))
+            box.reseal(path)
+            self.assertEqual([self.unreadable(CITE, PAST_END)], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("d not resealed"):
+            box = self.fresh()
+            path = box.asked(question, text=box.variant(rules_item=True))
+            box.rules_file(edited)
+            self.assertEqual([], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("e no question file"):
+            box = self.fresh()
+            path = box.asked(None, text=box.variant(question=False))
+            box.rules_file(edited)
+            box.reseal(path)
+            self.assertEqual([], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("f first entry without premise"):
+            box = self.fresh()
+            path = box.asked(question, text=box.variant(rules_item=True))
+            box.drop_premise(first_only=True)
+            box.reseal(path)
+            box.rules_file(edited)
+            self.assertEqual([], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("g user layer under the home it is given"):
+            box = self.fresh()
+            mine, said = "~/.claude/rules/sample-user.md:2", "- Ask before a step that cannot be undone."
+            folder = box.home / ".claude" / "rules"
+            folder.mkdir(parents=True)
+            (folder / "sample-user.md").write_text(f"# User rules{NL}{said}{NL}", encoding="utf-8")
+            path = box.asked(card(rule_line(said, mine), TYPES), text=box.variant(cite=mine))
+            box.reseal(path)
+            (folder / "sample-user.md").write_text(f"# User rules{NL}- Ask after every step.{NL}", encoding="utf-8")
+            decoy = box.tmp / "decoy"  # the process home holds no user layer: only the --home folder may be read
+            decoy.mkdir()
+            proc = base.subprocess.run([sys.executable, str(base.SCRIPT), "close", "--judged", "C8", str(path),
+                                        "--home", str(box.home)], capture_output=True, text=True, encoding="utf-8",
+                                       cwd=str(box.top), timeout=60,
+                                       env=dict(os.environ, HOME=str(decoy), USERPROFILE=str(decoy)))
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            self.assertEqual([self.differs(mine)], self.rules_lines(proc.stdout))
+        with self.subTest("h dry run lists the same line"):
+            box = self.fresh()
+            path = box.asked(question, text=box.variant(rules_item=True))
+            box.rules_file(edited)
+            box.reseal(path)
+            dry = box.close(path, "--dry-run", "--judged", "C8")
+            self.assertNotIn("Traceback", dry.stderr)
+            self.assertEqual(0, dry.returncode, dry.stdout + dry.stderr)
+            self.assertEqual([self.differs(CITE)], self.rules_lines(dry.stdout))
+            self.assertEqual([self.differs(CITE)], self.rules_lines(self.closed(box, path, 0)))
+
+    def test_reseal_close_line_ignores_a_mark_the_seal_holds(self):
+        mark, first = chr(0xFEFF), f"{RULES}:1"
+        lines = fixture("rules-sample.md").splitlines(keepends=True)
+        self.assertEqual("# Sample rules" + NL, lines[0])
+        for label, line1, held, listed in (
+                ("a mark", mark + lines[0], mark + "# Sample rules", False),
+                ("b mark and spaces", mark + "  " + lines[0], mark + "  # Sample rules", False),
+                ("c two marks", mark + mark + lines[0], mark + "# Sample rules", False),
+                ("d changed under a mark", mark + lines[0], mark + "# Other rules", True)):
+            with self.subTest(label):
+                box = self.fresh()
+                box.commit_rules([line1] + lines[1:])
+                path = box.asked(card(rule_line(held, first), TYPES), text=box.variant(cite=first))
+                data = box.seal_data()  # the seal as a version before this one wrote it: the mark in the line text
+                data["entries"][0]["premise"]["cites"][0]["line"] = held
+                box.seal_path().write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + NL,
+                                           encoding="utf-8")
+                box.reseal(path)
+                self.assertEqual(held, box.seal_data()["entries"][-1]["premise"]["cites"][0]["line"])
+                self.assertEqual([self.differs(first)] if listed else [], self.rules_lines(self.closed(box, path, 0)))
+
+    def test_reseal_close_line_survives_a_seal_edited_by_hand(self):
+        cite = "docs/handbook.md:3"
+        lines = fixture("rules-sample.md").splitlines(keepends=True)
+
+        def edited(change, more=False):
+            """An order that cites a project layer rules file line, resealed, its baseline entry changed by `change`
+            and written with ASCII escapes."""
+            box = self.fresh()
+            if more:  # the rules file holds 126 lines
+                box.commit_rules(lines + [f"- Many line {n}.{NL}" for n in range(7, 127)])
+            (box.top / "docs").mkdir()
+            (box.top / "docs" / "handbook.md").write_text(f"# Handbook{NL}{NL}- Write each step as one line.{NL}",
+                                                          encoding="utf-8")
+            base.git(box.top, "add", "docs")
+            box.commit(box.top, "docs")
+            box.layer(f"{NL}## premise{NL}rule-files: docs/handbook.md{NL}")
+            path = box.asked(card(rule_line("- Write each step as one line.", cite), TYPES),
+                             text=box.variant(cite=cite))
+            box.reseal(path)
+            data = box.seal_data()
+            change(data["entries"][-1]["premise"], data["entries"][-1])
+            box.seal_path().write_text(json.dumps(data, indent=1, sort_keys=True) + NL, encoding="utf-8")
+            return box, path
+
+        with self.subTest("a rule-files number"):
+            box, path = edited(lambda p, e: p["layer"].update({"rule-files": 7}))
+            self.assertEqual([self.unreadable(cite, self.NOT_NAMED)], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("b rule-files with a number"):
+            box, path = edited(lambda p, e: p["layer"].update({"rule-files": [7, "docs/handbook.md"]}))
+            self.assertEqual([], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("c cites number"):
+            box, path = edited(lambda p, e: p.update({"cites": 5}))
+            self.assertEqual([], self.rules_lines(self.closed(box, path, 6)))
+        with self.subTest("d cite not named"):
+            box, path = edited(lambda p, e: p["cites"].append({"cite": "rules/gone.md:3" + chr(0xD800), "kind": "rule",
+                                                               "line": "x"}))
+            self.assertIn("rules/gone.md:3" + chr(92) + "ud800", box.seal_path().read_text(encoding="utf-8"))
+            want = ("close: main to sort: resealed: rules line rules/gone.md:3" + chr(92) + "ud800"
+                    + " cannot be read now (the seal no longer names it as a rules file line)")
+            self.assertEqual([want], self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("e more than 100"):
+            box, path = edited(lambda p, e: p.update({"cites": [{"cite": f"{RULES}:{n}", "kind": "rule",
+                                                                 "line": "stale"} for n in range(7, 108)]}),
+                               more=True)
+            self.assertEqual(101, len(box.seal_data()["entries"][-1]["premise"]["cites"]))
+            out = self.closed(box, path, 6)
+            self.assertEqual(100, sum(1 for ln in self.rules_lines(out) if ln.endswith("reads differently now than in "
+                                                                                       "the seal")), out)
+            self.assertEqual(1, out.splitlines().count("close: main to sort: resealed: the seal holds more than 100 "
+                                                       "rules lines, only the first 100 were read again"), out)
+        for label, change in (
+                ("premise a text", lambda p, e: e.update({"premise": "x"})),
+                ("layer a list", lambda p, e: p.update({"layer": ["docs/handbook.md"]})),
+                ("cites item a number", lambda p, e: p["cites"].append(5)),
+                ("cite a number", lambda p, e: p["cites"].append({"cite": 5, "kind": "rule", "line": "x"})),
+                ("line None with a reason", lambda p, e: p["cites"].append({"cite": f"{RULES}:5", "kind": "rule",
+                                                                            "line": None, "reason": PAST_END})),
+                ("line a number", lambda p, e: p["cites"].append({"cite": f"{RULES}:5", "kind": "rule", "line": 7}))):
+            with self.subTest("f other shapes", shape=label):
+                box, path = edited(change)
+                # a layer that is not a mapping holds no rule-files, as in a: the project layer cite is not named again
+                listed = [self.unreadable(cite, self.NOT_NAMED)] if label == "layer a list" else []
+                self.assertEqual(listed, self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("g a cite that holds a line break"):
+            tail = "close: PASS"
+            breaks = ((NL, "n"), (chr(13), "r"), (chr(0x1B), "x1b"), (chr(0x2028), "u2028"))
+            box, path = edited(lambda p, e: p["cites"].extend({"cite": "rules/gone.md:3" + ch + tail, "kind": "rule",
+                                                               "line": "x"} for ch, _ in breaks))
+            want = [self.unreadable("rules/gone.md:3" + chr(92) + shown + tail, self.NOT_NAMED) for _, shown in breaks]
+            self.assertEqual(want, self.rules_lines(self.closed(box, path, 0)))
+        with self.subTest("h exactly 100"):
+            box, path = edited(lambda p, e: p.update({"cites": [{"cite": f"{RULES}:{n}", "kind": "rule",
+                                                                 "line": "stale"} for n in range(7, 107)]}),
+                               more=True)
+            self.assertEqual(100, len(box.seal_data()["entries"][-1]["premise"]["cites"]))
+            out = self.closed(box, path, 6)
+            self.assertEqual(100, sum(1 for ln in self.rules_lines(out) if ln.endswith("reads differently now than in "
+                                                                                       "the seal")), out)
+            self.assertEqual([], [ln for ln in out.splitlines() if "resealed: the seal holds more than" in ln], out)
+        with self.subTest("i outside the closed list"):
+            far = ("../up/rules/n.md:2", "/abs/rules/n.md:2", "~/.claude/rules/sub/n.md:2", "~/other/rules/n.md:2")
+            box, path = edited(lambda p, e: p["cites"].extend({"cite": c, "kind": "outside", "line": "x"} for c in far))
+            self.assertEqual([self.unreadable(c, self.NOT_NAMED) for c in far],
+                             self.rules_lines(self.closed(box, path, 0)))
+
+
 if __name__ == "__main__":
     unittest.main()
