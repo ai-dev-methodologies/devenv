@@ -181,10 +181,14 @@ Close (`close`, X0 to X8): the main session runs it after the return, before it 
       Lines inside code fences are not read, the two types are not judged, and no rules file is read again: the
       baseline entry's lines decide. Each failure is a `close: question:` line.
       The refusal for a cite the baseline entry holds with the reason it was not read gives that reason.
+      The close of a resealed order reads the cited lines again only to list the ones that read differently now or
+      cannot be read now (premise_changes); the verdict still comes from the baseline entry's lines.
 Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
 sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
 what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
-the status content of the other worktrees, area files; reseal_changes), with `--order-amended` `close: main to
+the status content of the other worktrees, area files; reseal_changes), for a resealed order with a question file
+`close: main to sort: resealed: rules line <cite> ...` lines for the cited rules lines that read differently now or
+cannot be read now (premise_changes), with `--order-amended` `close: main to
 sort: amended: <line>` for every line appended to the sealed order and `close: main to sort: amended: widened:
 <tree>: <item>` for every widened item (amended_lines), `close: CONFIRMED (--sorted): ...` and `close: sorted key
 ...` lines, one line per row `C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`, `close: resealed: <reason> (entry
@@ -1162,7 +1166,7 @@ def check_order(path: Path, home, closing=False) -> list:
     check_layer(o, out)
     if not closing:  # O12 judges the next order, not the closing of this one
         check_registry(o, out)
-    if not closing:  # a citation is read once, at order time; close reads the seal
+    if not closing:  # a citation is read once, at order time; close judges from the seal and reads the lines again only to list a changed one (premise_changes)
         check_premise(o, out)
     return list(dict.fromkeys(out)), o
 
@@ -1365,7 +1369,7 @@ def snapshot(o: Order, reason) -> dict:
              "made_ns": now, "reason": reason, "files": load_sibling("evidence_seal").fingerprint(files),
              "links": sorted(area_links(o.area)), "texts": texts, "trees": trees, "branches": heads,
              "worktrees": found, "others": others,
-             "premise": o.premise}  # the cited rules lines (check_premise); close reads them, never the files
+             "premise": o.premise}  # the cited rules lines (check_premise); close judges from them and reads the files again only to list a changed line (premise_changes)
     if reason is not None:
         entry["used"] = False
     return entry
@@ -1937,6 +1941,45 @@ def reseal_changes(o: Order, first: dict, last: dict) -> list:
     return out
 
 
+def premise_changes(o: Order, first: dict, last: dict) -> list:
+    """`close: main to sort: resealed: rules line ...` lines of a resealed order with a question file (question_items)
+    whose first seal entry holds premise: the rules file lines the baseline entry `last` holds are read again
+    (rules_layer.rule_cites with its rule-files, read_cite; its first CITES_PER_ORDER lines) and each one that reads
+    differently now, or cannot be read now, is listed. A held line that starts with a byte order mark (a seal written
+    while the mark stayed in a first line) reads the same as that line without the mark and the spaces after it.
+    It only lists: the verdict stays with the held lines, nothing is written, and a field of another shape (a seal
+    edited by hand) is read as empty."""
+    if first is last or not question_items(o) or not isinstance(first.get("premise"), dict):
+        return []
+    rl = load_sibling("rules_layer")
+    home = Path(o.home) if o.home is not None else Path.home()
+    kept = last.get("premise") if isinstance(last.get("premise"), dict) else {}
+    layer = kept.get("layer") if isinstance(kept.get("layer"), dict) else {}
+    held = kept.get("cites") if isinstance(kept.get("cites"), list) else []
+    held = [c for c in held
+            if isinstance(c, dict) and isinstance(c.get("cite"), str) and isinstance(c.get("line"), str)]
+    globs = layer.get("rule-files") if isinstance(layer.get("rule-files"), list) else []
+    globs = tuple(g for g in globs if isinstance(g, str))
+    out = []
+    for entry in held[:CITES_PER_ORDER]:
+        name = one_line(entry["cite"]).encode("utf-8", "backslashreplace").decode("utf-8")
+        found = rl.rule_cites(entry["cite"], globs)
+        if len(found) == 1 and found[0]["cite"] == entry["cite"] and found[0]["kind"] != "outside":
+            got, why = rl.read_cite(o.top, home, found[0])
+        else:
+            got, why = None, "the seal no longer names it as a rules file line"
+        if got is None:
+            out.append(f"close: main to sort: resealed: rules line {name} cannot be read now ({one_line(why)})")
+            continue
+        same = got["line"] == entry["line"] or (entry["line"].startswith(chr(0xFEFF)) and got["line"] == entry["line"][1:].strip())
+        if not same:
+            out.append(f"close: main to sort: resealed: rules line {name} reads differently now than in the seal")
+    if len(held) > CITES_PER_ORDER:
+        out.append(f"close: main to sort: resealed: the seal holds more than {CITES_PER_ORDER} "
+                   f"rules lines, only the first {CITES_PER_ORDER} were read again")
+    return out
+
+
 def row_command(body: str):
     m = re.fullmatch(r"`([^`]+)`", body.strip())
     try:
@@ -2279,7 +2322,7 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
                 covered[by] += 1
             else:
                 failures.append(line)
-        sort += notes + reseal_changes(o, seal["entries"][0], entry)
+        sort += notes + reseal_changes(o, seal["entries"][0], entry) + premise_changes(o, seal["entries"][0], entry)
         if amended:
             sort += amended_lines(o, entry)
         if changed:
