@@ -7,7 +7,7 @@ same value that every run writes to the run log as `version`.
 ## Unreleased
 
 ### Added
-- `/devenv:cross-verify` (user-invoked only): a Claude reviewer and a codex reviewer judge a design document or a code
+- `/devenv:cross-verify` (run on the user's request only): a Claude reviewer and a codex reviewer judge a design document or a code
   range on their own, answer each other, and agree on one text in stages, each stage writing its own file. The quota
   check runs before every codex call, codex runs read only, and a target is sent only as the skill's send scope says.
   The settings of the two reviewers apply to these two reviewers only.
@@ -54,6 +54,10 @@ same value that every run writes to the run log as `version`.
 - Handoff checker, `Closed (pointers)`: each listed key must equal the second column of a history line (a line split at ` · `); before, a key passed when ` · <key> · ` stood anywhere in the file, so a key written as several ids joined by ` · ` is now refused.
 - Resume read plan, token estimate: `handoff_state.py` now estimates tokens by character class (a Hangul syllable, kana or common symbol 2, any other non-ASCII character 4, two ASCII characters 1, and 2 for each line) instead of counting Hangul, CJK and kana as 1 and four other characters as 1. The old estimate was below the count the reading call reports on measured text (code, tables, path lists, and a 34,964-character line that it estimated at 22,730 while the reading call counted 33,450); the new one is at or above that count on every measured text. The limits (20,000 per range, 25,000 per long line) and the `read plan:` line format are unchanged; token values are larger, so a plan can hold more ranges than before.
 - Resume, a refused range: the resume skill's Step 2 now reads a range the reading call refuses as over its size limit in halves (never again whole, and without running the Step 0 script again), and receives a single refused line as a summary from one read-only agent, marked as a summary; the briefing's warnings name each such range or line.
+- Cross-verify: the skill no longer sets disable-model-invocation, so the main session may call it when the user
+  asks for a council or a cross-verification in their own words; it is never started on the main session's own
+  judgment, because every run calls codex (the description and the first paragraph of the skill say so). A target,
+  scope or stem that the main chose itself is sent only after the user's yes to the line that shows what is sent.
 
 ## [2026.11.14-1] - 2026-11-14
 

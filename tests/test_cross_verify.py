@@ -471,7 +471,8 @@ REQUIRED_LINES = [
     ("`--name <stem>` is the front of every file name: lowercase letters, digits and hyphens,"
      " never ending in `-order`, `-return` or `-verdict` and never starting with `main-`."),
     ("When `--name` is not given, ask the user for the stem before anything else and never make"
-     " one up, because the limits and the resume count by stem."),
+     " one up, because the limits and the resume count by stem; a stem the main proposes is shown in"
+     " the line of the first <tool> call below and used only after the user's yes."),
     ("These settings apply to the two reviewers of this skill only; the model and the effort of an"
      " ordinary delegation (an implementation, a review or an exploration lane) are chosen by the"
      " routing rules and never by these settings."),
@@ -568,8 +569,10 @@ REQUIRED_LINES = [
      " only confirm afterwards."),
     ("Write every file that lies in the work folder of a call, and every file held back, into"
      " `<stem>-xv-sent.md` before that call."),
-    ("Before the first <tool> call tell the user in one line what is sent; the user's call of this"
-     " skill is the confirmation of what is sent:"),
+    ("Before the first <tool> call tell the user in one line what is sent. The user's request is the"
+     " confirmation of what is sent only when the user named the target (in flags or in their own"
+     " words); when the main chose the target, the scope or the stem itself, show this line and wait"
+     " for the user's yes before the first <tool> call:"),
     ("sends to <tool>: <targets> (<k> files, scope: tracked files | named targets only) with"
      " <model> · <effort>"),
     ("When the scope leaves out code that the questions depend on, the agreement is only half of a"
@@ -1372,6 +1375,20 @@ class SkillBodyTests(unittest.TestCase):
 
     def test_permission_note_names_tool_and_git_prompts(self):
         check_permission_note(self.body)
+
+    def test_the_main_session_runs_it_on_request_and_never_unasked(self):
+        head = self.raw.split("\n---\n", 1)[0]
+        description = next(t for t in head.split("\n") if t.startswith("description: "))[len("description: "):]
+        self.assertIn("/devenv:cross-verify", description)
+        self.assertIn("never unasked", description)
+        self.assertLessEqual(len(description), 300)
+        flat = " ".join(self.body.split())
+        self.assertIn("only when the user asks for it", flat)
+        self.assertNotIn("Only the user calls this skill", flat)
+        self.assertIn("and never start it on your own judgment", flat)
+        self.assertNotIn("the user's call of this skill is the confirmation", flat)
+        self.assertIn(tool("when the main chose the target, the scope or the stem itself, "
+                           "show this line and wait for the user's yes before the first <tool> call"), flat)
 
     def test_resolve_call_passes_only_the_four_flags_and_no_home(self):
         calls = [t for t in self.body.split("\n") if t.startswith("devenv-py ") and " resolve " in t]
