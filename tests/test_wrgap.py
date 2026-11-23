@@ -1706,5 +1706,170 @@ class SharedReadingTests(ReaderCase):
             self.assertLess(self.fastest("a()(:)\n" * 9000), 3 * self.fastest("a()(:)\n" * 4500) + 0.05)
 
 
+class RefusingKinds:
+    """A stand-in for WRITE_KINDS whose membership test raises, so the new branch fails inside the guards."""
+
+    def __contains__(self, item):
+        raise RuntimeError("kinds unreadable")
+
+
+class GuardWiringTests(unittest.TestCase):
+    """The shared reading wired into the evidence guards (evidence_hit, writes_to, cd_seal_write, shell_write_hit):
+    what the reader reads exactly is judged, what it does not know is left as it was. Commands are judged as text by
+    decide (judged for a subagent) and never run; the root, the home and the project are temporary folders.
+    `<P>` is a session transcript under the root (guard 3), `<PS>` the project's seal folder."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.root, self.home, self.proj = self.tmp / "root", self.tmp / "home", self.tmp / "proj"
+        for d in (self.root, self.home, self.proj):
+            d.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.seal = self.proj / ".improve" / "state" / "dispatch-seal"
+        self.seal.mkdir(parents=True)  # a project with seals (guard 14 scope)
+        r, state = str(self.root), str(self.proj / ".improve" / "state")
+        self.P = r + "/projects/-p/s1.jsonl"
+        self.guarded = ((self.P, 3), (r + "/state/lanes/l.jsonl", 6), (r + "/plugins/installed_plugins.json", 8),
+                        (r + "/scripts/devenv_engine.py", 12), (r + "/state/context-guard/s1.json", 13),
+                        (str(self.seal) + "/x.json", 14))
+        self.EX, self.RR = state + "/review-exemptions.tsv", state + "/review-rounds.tsv"
+        self.BASE = r + "/state/devenv-baseline.json"
+
+    def fill(self, text):
+        return text.replace("<PS>", str(self.seal)).replace("<P>", self.P).replace("<root>", str(self.root)) \
+            .replace("<proj>", str(self.proj))
+
+    def judge(self, command, subagent=False, cwd=None):
+        """(decision, counter guard, reason) for one Bash call."""
+        data = {"session_id": "00000000-0000-4000-8000-000000000001", "hook_event_name": "PreToolUse",
+                "tool_name": "Bash", "tool_input": {"command": self.fill(command)}, "cwd": str(cwd or self.proj)}
+        if subagent:
+            data.update(agent_id="a0123456789abcdef", agent_type="general-purpose")
+        out, counters, _ = (hook_read.judged if subagent else hook_read.decide)(data, str(self.root))
+        spec = (out or {}).get("hookSpecificOutput") or {}
+        return (spec.get("permissionDecision") or "allow", (counters or {}).get("guard"),
+                spec.get("permissionDecisionReason") or "")
+
+    def refused(self, command, guard, cwd=None, both=True):
+        """A refusal by `guard` (any guard when None), in the main session and, when `both`, in a subagent."""
+        for subagent in (False, True) if both else (False,):
+            with self.subTest(command=command, subagent=subagent):
+                decision, got, _ = self.judge(command, subagent, cwd)
+                self.assertEqual(decision, "deny")
+                if guard is not None:
+                    self.assertEqual(got, guard)
+
+    def passes(self, command, cwd=None):
+        with self.subTest(allowed=command):
+            self.assertEqual(self.judge(command, cwd=cwd)[0], "allow")
+
+    def klass(self, command):
+        """The class shell_write_hit names for a command, with a test rule that accepts a word holding <P>."""
+        p = self.P.lower()
+        return hook_read.shell_write_hit(hook_read.shell_commands(self.fill(command)), lambda token: p in token,
+                                         None, frozenset())
+
+    def test_redirection_forms_that_write_are_refused(self):
+        bq = chr(96)
+        forms = ("echo x ->{}", "echo x -> {}", "echo x 1<>{}", "ls <>{}", "echo x >>& {}", "echo x >&| {}",
+                 "echo x >&{}", "echo x >& {}", "echo x >!{}", "echo x >! {}", "echo x >>! {}")
+        for form in forms:
+            for target, guard in self.guarded:
+                self.refused(form.format(target), guard)
+        self.refused("echo $(echo x -><P>)", 3)
+        self.refused("echo " + bq + "echo x -><P>" + bq, 3)
+        self.refused("echo x -><root>/STATE/context-guard/s1.json", 13)
+        self.refused("echo x ->~/.claude/projects/-p/s1.jsonl", 3)  # the root is outside the home: only `~` matches
+        lanes = self.root / "state" / "lanes"
+        lanes.mkdir(parents=True)
+        with open(lanes / "proj-12345678.jsonl", "w", encoding="utf-8", newline="\n") as f:
+            f.write("{}\n")
+        links = self.tmp / "links"
+        links.mkdir()
+        os.link(lanes / "proj-12345678.jsonl", links / "alias.json")
+        for command, guard in (("echo x ->" + self.EX, 4), ("echo x >&" + self.RR, 10),
+                               ("echo x ->" + self.BASE, 5), ("echo x ->" + str(links / "alias.json"), 9)):
+            self.refused(command, guard)
+        self.refused("(echo x) >&<P>", 3)  # after a close a word is a syntax error (`(echo x) ->P` is unknown)
+        self.refused("{ echo x; } >&<P>", 3)
+        plain = self.tmp / "plain"  # no repository and no seal folder: outside the scope of the seals
+        plain.mkdir()
+        self.refused("echo x ->" + str(self.tmp / "other" / ".improve" / "state" / "dispatch-seal" / "x.json"), 14,
+                     cwd=plain)
+        for tail in ("echo ->x", "echo hi 1<>.git", "ls >>&ls", "echo hi >&|cat", "ls <>f"):
+            self.refused("cd <PS> && " + tail, 14, both=False)
+        for command in ("echo rm <P>", "cat <P>", "cat <P> 2>&1", "cat <P> >&2", "cat <P> 2>/dev/null",
+                        "cat <P> 3>&1-", "cat <P> >&-", "cat <<P>", "diff <(cat <P>) /tmp/x", "cat <P> > >(wc -l)",
+                        'cat <P> > "$HOME/out.txt"', 'grep -n "->" <P>', 'echo "-><P>"', "echo x ->/tmp/o",
+                        "cd <PS> && ls -la", "cd <PS> && cat <f"):
+            self.passes(command)
+
+    def test_commands_inside_subshells_groups_and_substitutions_are_judged(self):
+        for command in ("(rm <P>)", "( rm <P> )", "true && (rm <P>)", "echo a; (rm <P>)", "(echo x -><P>)",
+                        "{ echo x -><P>; }", "true && { rm <P>; }", "sh -c 'rm <P>'", 'echo "$(rm <P>)"',
+                        "rm $(echo <P>)", 'rm "$(echo <P>)"', "{ rm <P>; }",
+                        "(rm ~/.claude/projects/-p/s1.jsonl)"):  # an argument's `~` spelling matches as written
+            self.refused(command, 3)
+        for command in ("(cat <P>)", "( ls <P> )", "(cd <proj> && ls)", "echo $(cat <P>)", "wc -l $(echo <P>)"):
+            self.passes(command)
+
+    def test_the_real_command_after_keywords_wrappers_and_quoted_assignments_is_judged(self):
+        for command in ("if rm <P>; then :; fi", "! rm <P>", "timeout 5 rm <P>", "timeout -s KILL 5 rm <P>",
+                        "nice -n 10 rm <P>", "env -u X rm <P>", "env -u X -u Y rm <P>", "sudo -u U rm <P>",
+                        "exec -a x rm <P>", "env -S'rm <P>'", "env --split-string='rm <P>'", 'x="a b" rm <P>',
+                        "x=\"a b\" y='c d' rm <P>", "timeout 5 uv run rm <P>"):
+            self.refused(command, 3)
+        self.refused('x="a b" rm -rf <root>/state', None)  # a folder above several guarded ones
+        for command in ("timeout 5 uv run cat <P>", "env -u X cat <P>", "sudo -u U ls <P>",
+                        "if true; then cat <P>; fi", "time ls <P>", "nice -n 10 cat <P>", "env -S'ls <P>'",
+                        'x="a b" rm -rf /tmp/x', 'git commit -m "a b"'):
+            self.passes(command)
+
+    def test_what_the_reader_does_not_know_adds_no_refusal(self):
+        # wrgap-u2a: the reader does not know these, so this unit adds no class for them; the name rule in the next unit decides
+        for command in ('X="a b" rm <P>', 'X="a b" cat <P>', 'timeout 5 cp "$V" <P>', 'cat <P> > "$(mktemp)"',
+                        "find " + str(Path(self.P).parent) + " -name '*.jsonl' -exec grep -l a {} +",
+                        "alias ls=rm; ls <P>", "[ -f x ]; (rm <P>)"):
+            with self.subTest(command=command):
+                self.assertNotIn(self.klass(command), hook_read.WRITE_CLASSES)
+
+    def test_reads_data_and_old_refusals_hold_and_an_error_never_skips_a_guard(self):
+        nl = chr(10)
+        for command in ("echo 'x > <P>'", "grep 'x > <P>' notes.md", "cat > /tmp/n.md <<'X'" + nl + "rm <P>" + nl + "X",
+                        "cat <P> 2>&1", "uv run python3 -c \"print('a > <P>')\""):
+            self.passes(command)
+        for command in ("rm <P>", "echo x > <P>", "echo x >> <P>"):
+            self.refused(command, 3)
+        carry = f"{sys.executable} {ROOT / 'scripts' / 'handoff_state.py'} {self.proj} --carry {self.root}/handoffs/h.tmp"
+        self.assertEqual(hook_read.evidence_hit("Bash", {"command": carry}, str(self.root), str(self.proj)), 0)
+        self.assertEqual(self.klass("echo x -><P>"), "known-target")
+        self.assertEqual(self.klass("(rm <P>)"), "known-inner")
+        self.assertEqual(self.klass('X="a b" rm <P>'), "")
+
+        def later_guards_answer():
+            for command, guard in (("echo x > " + self.BASE, 5), ("echo x > " + self.RR, 10),
+                                   ("cd <PS> && rm x", 14), ("cd <PS> && rm x 2>/dev/null", 14)):
+                with self.subTest(command=command):
+                    self.assertEqual(self.judge(command)[:2], ("deny", guard))
+            self.passes("echo x")
+        with mock.patch.object(hook_read, "shell_commands", side_effect=RuntimeError("reader down")):
+            later_guards_answer()
+        with mock.patch.object(hook_read, "WRITE_KINDS", RefusingKinds()):
+            later_guards_answer()
+        text = "; ".join(["echo a"] * 1800)  # about 14 KB with no guarded word: the new branch reads every guard through
+        for command, decision in ((text, "allow"), (text + "; rm <P>", "deny")):
+            with self.subTest(size=len(command), decision=decision):
+                got = self.judge(command, subagent=True)
+                self.assertEqual(got[0], decision)
+                self.assertNotIn("no decision within", got[2])
+                if decision == "allow":
+                    self.assertNotEqual(got[1], 17)
+
+
 if __name__ == "__main__":
     unittest.main()

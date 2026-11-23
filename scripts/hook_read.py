@@ -751,16 +751,19 @@ def segment_writes(words, matches, folder, ancestors, depth):
     return False
 
 
-def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0):
+def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0, reading=None):
     """True when a Bash command writes to a path `matches(token)` accepts (the text is normalized first).
     `folder(token)`, when given, also accepts a cp/mv/install target folder holding a source with the file name
-    `matches` looks for; `ancestors` are folders whose removal or move removes what is guarded."""
+    `matches` looks for; `ancestors` are folders whose removal or move removes what is guarded. `reading`, the
+    shared reading of the call's text, adds what it reads exactly (shell_write_hit); it is not passed further down."""
     text = normalized(re.sub(r"\\[ntr]", " ", command)) if depth == 0 else command
     if any(matches(collapse(m.group(1))) for m in REDIRECT.finditer(text)):
         return True
     for seg in SEGMENT_BREAK.split(text):
         if segment_writes(seg.split(), matches, folder, ancestors, depth):
             return True
+    if reading is not None and depth == 0 and shell_write_hit(reading, matches, folder, ancestors):
+        return True
     return False
 
 
@@ -911,11 +914,12 @@ def seal_token(token, names=((SEAL_NAME, 14),)):
         for m in SEAL_GLOB.finditer(token))
 
 
-def cd_seal_write(command, cwd):
+def cd_seal_write(command, cwd, reading=None):
     """True when a Bash command changes into the order seal folder, a `state` folder, or a folder holding
     `state/dispatch-seal` (an improve root; relative to `cwd`) with `cd` or `pushd`, and also writes: a
     redirection, or a simple command other than a read (CD_READS, `find` without -delete or -exec). File names
-    written after such a `cd` hold no guarded word, so the folder decides."""
+    written after such a `cd` hold no guarded word, so the folder decides. `reading`, the shared reading of the
+    call's text, adds the write redirections it reads with a known target."""
     text = normalized(command)
     guarded = False
     for m in CD_TARGET.finditer(text):
@@ -926,6 +930,12 @@ def cd_seal_write(command, cwd):
             guarded = True
     if not guarded:
         return False
+    try:  # a failure here leaves the checks below to answer, never a pass
+        if reading is not None and any(r["kind"] in WRITE_KINDS and not r["target_unknown"]
+                                       for c in reading["commands"] for r in c["redirects"]):
+            return True
+    except Exception:
+        pass
     if REDIRECT.search(text):
         return True
     for seg in SEGMENT_BREAK.split(text):
@@ -2180,46 +2190,55 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     placed), 6 for a change in the lane ledger folder, 10 for a change to the review round ledger or its kept copies,
     else 0."""
     if tool == "Bash":
+        whole = tool_input.get("command") or ""
+        try:  # the shared reading of the call's own text, once; the guards below judge what it reads exactly too
+            reading = shell_commands(whole)
+        except Exception:  # the old reading still judges the call (a time limit is no Exception and goes on up)
+            reading = None
         command = without_data(tool_input.get("command") or "")  # C-79: data in a simple form is not judged
-        if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects")):
+        if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects"), reading=reading):
             return 3
-        if writes_to(command, lanes_token(root), ancestors=ancestors_of(root, "state", "lanes")):
+        if writes_to(command, lanes_token(root), ancestors=ancestors_of(root, "state", "lanes"), reading=reading):
             return 6
-        if writes_to(command, plugin_token(root), ancestors=ancestors_of(root, "plugins")):
+        if writes_to(command, plugin_token(root), ancestors=ancestors_of(root, "plugins"), reading=reading):
             return 8
         anc = hook_state_ancestors(root)
-        if writes_to(command, engine_token(root), ancestors=anc - ancestors_of(root, "plugins", "data")):
+        if writes_to(command, engine_token(root), ancestors=anc - ancestors_of(root, "plugins", "data"),
+                     reading=reading):
             return 12
-        if writes_to(command, hook_state_token(root), ancestors=anc):
+        if writes_to(command, hook_state_token(root), ancestors=anc, reading=reading):
             return 13
         cache = {}
-        if writes_to(command, lambda token: linked_to_guarded(token, root, cache, cwd)):
+        if writes_to(command, lambda token: linked_to_guarded(token, root, cache, cwd), reading=reading):
             return 9
         ledger_anc = ledger_ancestors(cwd, root)
-        if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root), ledger_anc):
+        if writes_to(command, lambda token: LEDGER_NAME in token, ledger_folder(cwd, root), ledger_anc,
+                     reading=reading):
             return 4
-        if writes_to(command, rounds_token, ledger_folder(cwd, root), ledger_anc):
+        if writes_to(command, rounds_token, ledger_folder(cwd, root), ledger_anc, reading=reading):
             return 10
-        whole = tool_input.get("command") or ""
         marked = re.sub(r"[$`{}]", "#", command)  # a glob built at run time or by braces stays unlike the shell's
-        if any(writes_to(c, seal_token, ledger_folder(cwd, root), ledger_anc) for c in (command, marked)) or \
-                cd_seal_write(command, cwd) or marked != command and writes_to(
-                    command, lambda t: SEAL_GLOB.search(collapse(t)) is not None, ledger_folder(cwd, root), ledger_anc):
+        if any(writes_to(c, seal_token, ledger_folder(cwd, root), ledger_anc, reading=reading)
+               for c in (command, marked)) or \
+                cd_seal_write(command, cwd, reading=reading) or marked != command and writes_to(
+                    command, lambda t: SEAL_GLOB.search(collapse(t)) is not None, ledger_folder(cwd, root), ledger_anc,
+                    reading=reading):
             # a write naming the seal folder is refused in any project (a first seal is not forged), the rest only in
             # the scope of the seals (seal_scope)
-            if writes_to(command, lambda token: SEAL_SEGMENT.search(collapse(token)) is not None) or \
+            if writes_to(command, lambda token: SEAL_SEGMENT.search(collapse(token)) is not None, reading=reading) or \
                     seal_scope(whole, cwd, root):
                 return 14
         hit = state_wipe(command, cwd, root)  # TD-062: removals that name no guarded file
         if hit and seal_scope(whole, cwd, root):
             return hit
         # a glob fitting another guarded name in a write state_wipe does not read (a redirection, `sed -i`, `touch`)
-        if any(writes_to(c, lambda token: seal_token(token, WIPE_NAMES), ledger_folder(cwd, root), ledger_anc)
+        if any(writes_to(c, lambda token: seal_token(token, WIPE_NAMES), ledger_folder(cwd, root), ledger_anc,
+                         reading=reading)
                for c in (command, marked)) and seal_scope(whole, cwd, root):
             return 14
         names = gate_agents(root)
         anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
-        return 5 if writes_to(command, gate_token(root, names), ancestors=anc) else 0
+        return 5 if writes_to(command, gate_token(root, names), ancestors=anc, reading=reading) else 0
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not path or "\x00" in path:  # no file has a NUL in its name
         return 0
@@ -3866,6 +3885,51 @@ def shell_commands(command, home=None, depth=0):
     except Exception:  # R19: an input this reader trips on is unknown, never an exception
         return {"unknown": "reader-error", "commands": []}
     return result
+
+
+# The write guards' use of the shared reading: only what it reads exactly adds a refusal; what it does not know is
+# left to the old reading (REDIRECT, SEGMENT_BREAK, segment_writes), which still judges every call.
+WRITE_CLASSES = ("known-target", "known-inner")
+WRITE_KINDS = ("write", "append", "readwrite")
+
+
+def shell_write_hit(reading, matches, folder, ancestors):
+    """The class of the first write the shared reading `reading` reads exactly to a path `matches` accepts:
+    `known-target` for a command of the text itself, `known-inner` for one inside a subshell, a group, a
+    substitution or a text handed to a shell; an empty text when there is none. A write redirection counts when its
+    target is known, whatever its command; a command when it has no unknown reason and its command word and every
+    argument are known. Each word is given as its value in lower case and as the old reading spells it (normalized),
+    so a `~/.claude` spelling matches as before. An error answers an empty text (the old judgement stands)."""
+    try:
+        for c in reading["commands"]:
+            klass = WRITE_CLASSES[0] if c["kind"] == "top" else WRITE_CLASSES[1]
+            for r in c["redirects"]:
+                if r["kind"] in WRITE_KINDS and not r["target_unknown"]:
+                    t = r["target"]
+                    if any(matches(collapse(s)) for s in {t["lower"] or normalized(t["raw"]), normalized(t["raw"])}):
+                        return klass
+            words = [c["command"]] + c["args"] if c["command"] else []
+            if not words or c["unknown"] or any(w["value"] is None for w in words):
+                continue
+            known = [w["lower"] or normalized(w["raw"]) for w in words]
+            spelled = [normalized(w["raw"]) for w in words]
+            for spelling in [known] if known == spelled else [known, spelled]:
+                listed = spelling
+                for _ in range(3):  # a runner (`uv run`) is taken off as segment_writes would, up to its three levels
+                    if not listed or os.path.basename(listed[0]) not in RUNNERS:
+                        break
+                    rest = listed[1:]
+                    if RUNNERS[os.path.basename(listed[0])] and rest[:1] == [RUNNERS[os.path.basename(listed[0])]]:
+                        rest = rest[1:]
+                    while rest and rest[0].startswith("-"):
+                        rest = rest[1:]
+                    listed = rest
+                # depth 3: segment_writes joins no word back into text (its eval, shell -c, runner arms need depth < 3)
+                if listed and segment_writes(listed, matches, folder, ancestors, 3):
+                    return klass
+        return ""
+    except Exception:
+        return ""
 
 
 def lean_off_command(command):

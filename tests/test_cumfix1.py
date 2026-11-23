@@ -329,9 +329,12 @@ class ClosedListTests(HookCase):
         for cmd in self.DENY:
             with self.subTest(cmd):
                 self.assertEqual("deny", self.bash(cmd)[0])
-        for cmd in self.DENY[:12]:
+        for cmd in self.DENY[:3] + self.DENY[7:12]:
             with self.subTest(main=cmd):
                 self.assertEqual("allow", self.bash(cmd, subagent=False)[0])
+        for cmd in self.DENY[3:7]:  # wrgap-u2a: spellings the old reader missed are refused in the main session too
+            with self.subTest(main_refused=cmd):
+                self.assertEqual("deny", self.bash(cmd, subagent=False)[0])
 
     def test_reads_tests_and_engine_reads_pass(self):
         for cmd in self.ALLOW:
