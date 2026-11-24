@@ -16,7 +16,7 @@ same value that every run writes to the run log as `version`.
   review tool is not open yet. The delegation group now holds ten agent definitions; a machine that chose the
   group gets the two new files at the next baseline update.
 - Second judgment lane in the Agent gate: a second judgment of one unit (a call of one of the second-judgment
-  agent definitions, which now carries one `Verdict file:` line naming a `-judge-verdict` file, or a call of any
+  agent definitions, which now carries one `Verdict file:` line whose review key ends in `-judge`, or a call of any
   type whose `Verdict file:` names a file whose review key ends in `-judge`) whose type is not the project's lane
   is refused, and so is every such call while the lane cannot be read. `review record` records round 1 of a
   `-judge` key only after the gate reserved it for such a call, and takes a `-judge` verdict file under its own key
