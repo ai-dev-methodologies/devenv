@@ -327,7 +327,7 @@ Setup installs what the engine itself relies on without a question, and asks onl
 | Always installed | The rule for when devenv's Stop hook blocks for context, `context-stop-handoff.md` | `~/.claude/rules/` |
 | Always installed | The fixed entry script `devenv_engine.py` (see "Fixed Entry Script") | `~/.claude/scripts/` |
 | Always installed | The user rules file with the handoff additions and `## doctor-settings`, placed only when missing | `~/.claude/devenv.local.md` |
-| Asked: 1. delegation (group `delegation`, recommended) | Eight agent definitions (one exploration tier, three implementation tiers, two review tiers, two adjudication tiers, each pinning a model family alias and an effort; see `baseline/files/agents/`), the rules `subagent-model-routing.md` and `main-session-scope.md`, and three block items: delegation structure, the cap on concurrent agents, and messages sent to a running subagent. Choosing it also turns on the Agent gate (see "Agent Gate"): every subagent call in every session names a model and an effort that match the type's pins | `~/.claude/agents/`, `~/.claude/rules/`, the block |
+| Asked: 1. delegation (group `delegation`, recommended) | Ten agent definitions (one exploration tier, three implementation tiers, two review tiers, four adjudication tiers, each pinning a model family alias and an effort; see `baseline/files/agents/`), the rules `subagent-model-routing.md` and `main-session-scope.md`, and three block items: delegation structure, the cap on concurrent agents, and messages sent to a running subagent. Choosing it also turns on the Agent gate (see "Agent Gate"): every subagent call in every session names a model and an effort that match the type's pins | `~/.claude/agents/`, `~/.claude/rules/`, the block |
 | Asked: 2. main session (group `main-session`, recommended) | The rules `parallel-first-main-role.md` (with the work order) and `user-input-visibility.md` | `~/.claude/rules/` |
 | Asked: 3. block sections | The sections of the block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` (49 items in 10 sections; recommended: Operating rules, Git hygiene, Coding guidelines). Single items can be added or dropped by id. With nothing chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
 | Asked: 4. cross critic | The cross critic choice (see "Cross Critic"). Only with Codex is the quota check script `codex_quota.py` placed (group `codex`) | `## cross-critic`, `~/.claude/scripts/` |
@@ -378,7 +378,7 @@ A cross critic is a second reviewer from another tool or model that reviews plan
 - Not in use yet: `resolve` checks only the grammar, and the judging function `judge_command_text` is in the script, but no command of the skill calls it. Until a later change adds that command, the key admits nothing.
 
 ## Subagents and Instructions
-The eight tier agent definitions of the baseline set `omitClaudeMd: true`. A subagent of those types starts without the instruction files and gets only what its task needs.
+The ten tier agent definitions of the baseline set `omitClaudeMd: true`. A subagent of those types starts without the instruction files and gets only what its task needs.
 
 - Left out: the user's `~/.claude/CLAUDE.md`, the project's `CLAUDE.md` and `CLAUDE.local.md`, and the user's rules files without a path scope. Path-scoped rules files and managed policy files still load.
 - Given instead: the definition's own `## Worker rules` section, and the order. The order states every project fact the task needs: paths, decisions, formats and prohibitions.
@@ -918,6 +918,7 @@ The project layer overrides only the points below, each with a `## <identifier>`
 | The 14 cycle points | `plan-lane`, `critic-lanes`, `review-rounds`, `grading`, and the others listed in `skills/cycle/SKILL.md` | `/devenv:cycle` · the Agent gate reads `rounds:` of `review-rounds` and `command:` of `dispatch-check` |
 | `lane-ledger` (one of the cycle points) | `key: value` lines the lane ledger reads; the project layer only makes them stricter. See [lane-ledger Settings](#lane-ledger-settings) | The `lanes` commands · the lane check · `/devenv:doctor` line `lane-ledger` |
 | `premise` | `rule-files:` (more rules files, paths or globs) lines for the premise check; the project layer can only add | The order check and the closing check |
+| `second-judgment` | One `lane:` line: which of the second-judgment agent definitions the routing rule lists runs the second judgment of a unit after implementation. Read from the project layer only (the user layer's section is not read and warns); a value that is not one of them, a second line or an unreadable file stops the second judgment instead of falling back to the default. It is not the cycle points `judge-conditions` or `grading`, which set the verify lanes of `/devenv:cycle` | `devenv_engine.py second-judgment` · the routing rule |
 
 - The four handoff points and the 14 cycle points are applied by the model that reads the skill documents; no code checks what they hold. The exceptions are read by the engine: `lane-ledger`, the `rounds:` line of `review-rounds` (the project layer only lowers it; see "Review Rounds"), and the `command:` lines of `dispatch-check` (every layer's run; see "Order Check"). The `values` size cap does not reach the checker: `check_handoff.py` warns above a fixed 24 KiB.
 - A `lean-limits` value can raise a limit to at most 4 times its default. Example: 1600 for `read_lines`, 120 for `return_lines`, 10000 for `return_chars`.
@@ -1099,7 +1100,7 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check") and `publish-check` (`publish_check.py`, see "Before a Public Push"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `second-judgment` (`rules_layer.py second-judgment`, see "Which Points the Project Layer Overrides"), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check") and `publish-check` (`publish_check.py`, see "Before a Public Push"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
@@ -1119,6 +1120,7 @@ A project hook or gate tool that calls the entry script follows these rules:
 | Command | Pass code | What a gate does with the rest |
 |---|---|---|
 | `paths` | 0 | Block |
+| `second-judgment` | 0 | Block: usage (2), a setting that cannot be used (3) |
 | `exempt-check` | 0 | Block: no exemption (1), configuration or file error (3, 5), transcript (6, 7) |
 | `exempt-record` | 0 | Block: nothing was written |
 | `agent-def` | 0 | Block, or judge 1 (no definition) by its own rule first and call without `--gate` |

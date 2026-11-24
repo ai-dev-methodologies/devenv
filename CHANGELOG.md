@@ -6,6 +6,16 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+### Changed
+
+- Second judgment lane: the second judgment of one unit after implementation now runs by default on a new
+  extra-high-effort judge definition instead of the medium-effort one, and a project picks one of the other two
+  judge definitions for it in the new `## second-judgment` section of its project rules file (one `lane:` line),
+  read with the new entry command `second-judgment`. A bad, unknown or unreadable setting stops the second
+  judgment instead of falling back to the default, the user layer does not set it, and the lane of an outside
+  review tool is not open yet. The delegation group now holds ten agent definitions; a machine that chose the
+  group gets the two new files at the next baseline update.
+
 ## [2026.11.24-1] - 2026-11-24
 
 This version holds every change made after 2026.11.14-1, and the four version numbers in between (2026.11.16-1, 2026.11.17-1, 2026.11.20-1 and 2026.11.23-1) were installed on a single machine only and were never published.

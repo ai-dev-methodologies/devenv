@@ -1271,28 +1271,58 @@ class ReadmePairTests(unittest.TestCase):
 
 
 class AgentCountDocTests(unittest.TestCase):
-    """The docs count the agent definitions of the delegation group: eight, two of them adjudication tiers."""
+    """The docs count the agent definitions of the delegation group: ten, four of them adjudication tiers."""  # judgedef-u1:
 
-    def test_the_docs_count_eight_agent_definitions_with_two_adjudication_tiers(self):
+    def test_the_docs_count_ten_agent_definitions_with_four_adjudication_tiers(self):
         dot = chr(0xB7)
         files = {
-            README: ["Eight agent definitions", "two adjudication tiers", "The eight tier agent definitions"],
-            README_KO: ["에이전트 정의 8개", "판정 2단계", "tier 에이전트 정의 8개는", "정의 8개는 모두"],
+            README: ["Ten agent definitions", "four adjudication tiers", "The ten tier agent definitions"],  # judgedef-u1:
+            README_KO: ["에이전트 정의 10개", "판정 4단계", "tier 에이전트 정의 10개는", "정의 10개는 모두"],  # judgedef-u1:
             ROOT / "docs" / "blueprint.md": [
-                "Eight tier agent definitions (one exploration, three implementation, two review, two adjudication tiers)",
-                "Places the eight tier agent definitions"],
+                "Ten tier agent definitions (one exploration, three implementation, two review, four adjudication tiers)",  # judgedef-u1:
+                "Places the ten tier agent definitions"],  # judgedef-u1:
             ROOT / "docs" / "blueprint.ko.md": [
-                f"tier 에이전트 정의 8개(탐색 1{dot}구현 3{dot}검토 2{dot}판정 2단계)", "tier 에이전트 정의 8개와"],
-            ROOT / "skills" / "setup" / "SKILL.md": ["install the eight tier agent definitions"],
+                f"tier 에이전트 정의 10개(탐색 1{dot}구현 3{dot}검토 2{dot}판정 4단계)", "tier 에이전트 정의 10개와"],  # judgedef-u1:
+            ROOT / "skills" / "setup" / "SKILL.md": ["install the ten tier agent definitions"],  # judgedef-u1:
         }
         for path, phrases in files.items():
             text = read(path)
             for phrase in phrases:
                 with self.subTest(file=path.name, phrase=phrase):
                     self.assertIn(phrase, text)
-            for old in (r"(?i)seven (tier )?agent", "정의 7개", "판정 1단계"):
+            for old in (r"(?i)seven (tier )?agent", "정의 7개", "판정 1단계", r"(?i)eight (tier )?agent", "정의 8개",
+                        "판정 2단계"):  # judgedef-u1:
                 with self.subTest(file=path.name, old=old):
                     self.assertIsNone(re.search(old, text))
+
+
+class SecondJudgmentDocTests(unittest.TestCase):
+    """The docs name the `second-judgment` override point and its entry command."""
+
+    def test_the_docs_name_the_second_judgment_point_and_its_entry_command(self):
+        en, ko = read(README), read(README_KO)
+        for phrase in ("stops the second judgment instead of falling back to the default",
+                       "a setting that cannot be used (3)",
+                       "`second-judgment` (`rules_layer.py second-judgment`"):
+            with self.subTest(file=README.name, phrase=phrase):
+                self.assertIn(phrase, en)
+        for phrase in ("기본값으로 가지 않고 둘째 판정을 멈춘다", "쓸 수 없는 설정(3)",
+                       "- `second-judgment`: `rules_layer.py second-judgment`"):
+            with self.subTest(file=README_KO.name, phrase=phrase):
+                self.assertIn(phrase, ko)
+        # the rows name the point and the command, never a lane type or a model: the routing rule owns those
+        names = ("judge-xhigh", "judge-med", "judge-unit-max", "opus")
+        for path, text in ((README, en), (README_KO, ko)):
+            rows = [line for line in text.splitlines() if "second-judgment" in line]
+            self.assertTrue(rows, path.name)
+            for line in rows:
+                with self.subTest(file=path.name, line=line[:60]):
+                    self.assertFalse([n for n in names if n in line], line)
+        # the override-table row says it is not the cycle points of the same family (the exit-code row is the other)
+        for path, text in ((README, en), (README_KO, ko)):
+            rows = [line for line in text.splitlines() if line.startswith("| `second-judgment` |")]
+            self.assertEqual(2, len(rows), path.name)
+            self.assertEqual(1, len([line for line in rows if "judge-conditions" in line]), path.name)
 
 
 class RunReportDocTests(unittest.TestCase):
