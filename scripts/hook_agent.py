@@ -73,6 +73,16 @@ Denied:
      this. A refused call carries no warning context: its reason, which the model sees, holds the first CHECK_LINES
      output lines (each cut to 200 characters), failure lines first, leaving out any line with a control or format
      character (Unicode Cc, Cf).
+  6. Second judgment lane, judged before every other rule (so for the exempt types and in subagents too, and a
+     refused call runs no order check and reserves no round): a call that is the second judgment of a unit, of a
+     type in rules_layer SECOND_JUDGMENT_LANES (case ignored) or of any type with a `Verdict file:` whose review key
+     (review_rounds.key_of: `<name>-judge-verdict.md`, `<name>-judge-verdict.r<N>.md`, `<name>-judge.md` and
+     `<name>-judge` all give `<name>-judge`) ends in review_rounds.JUDGE_SUFFIX (case ignored), whose type is not the
+     lane that `rules_layer.py second-judgment <cwd>` prints. Where that command exits 3 (the lane cannot be read),
+     every such call is denied with its reason; it never falls back to the default lane. A call of a second-judgment
+     type also carries exactly one such `Verdict file:` line, so the round it reserves is the one review_rounds.py
+     records (round 1 of a `-judge` key is recorded only with that reservation). The final judge's calls name
+     verdict files of other keys and pass this rule.
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
@@ -411,6 +421,48 @@ def advise(out, advice: list):
     return dict(out or {}, hookSpecificOutput=spec)
 
 
+def second_judgment_problem(kind: str, prompt, claude: Path, cwd: Path) -> str | None:
+    """Rule 6: the refusal reason when this call is the second judgment of a unit (a second-judgment type, or a
+    `Verdict file:` whose review key (review_rounds.key_of) ends in review_rounds.JUDGE_SUFFIX) and its type is not
+    the lane `rules_layer.py second-judgment` prints for `cwd`, or that lane cannot be read; None for any other call,
+    which reads no lane. Raises Skip for output the command never prints."""
+    rules = load_sibling("rules_layer")
+    verdicts = field_values(prompt, VERDICT_FIELD)
+    rr = load_sibling("review_rounds") if verdicts else None
+    named = [v for v in verdicts if rr.key_of(Path(Path(v).name.casefold())).endswith(rr.JUDGE_SUFFIX)]
+    typed = kind.casefold() in {lane.casefold() for lane in rules.SECOND_JUDGMENT_LANES}
+    if not typed and not named:
+        return None
+    if typed and (len(verdicts) != 1 or len(named) != 1):
+        found = "none" if not verdicts else (f"{len(verdicts)} lines" if len(verdicts) > 1 else f"`{verdicts[0]}`")
+        return (f"[devenv] Denied: subagent_type {kind} is a second-judgment type and is called with exactly one "
+                f"prompt line `{VERDICT_FIELD}: <name>-judge-verdict.md` (rounds `.r<N>` too), so the gate reserves "
+                f"the round the round ledger records; this call has {found}. Add the line.")
+    why = (f"subagent_type {kind} is a second-judgment type" if typed else
+           f"its `{VERDICT_FIELD}:` names a second-judgment verdict file ({Path(named[0]).name})")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = rules.main(["second-judgment", str(cwd), "--home", str(claude.parent)])
+    if code == rules.EXIT_CONFIG:
+        line = next((ln for ln in err.getvalue().splitlines() if ln.startswith("second-judgment: ")), "exit 3")
+        return (f"[devenv] Denied: this call is the second judgment of a unit ({why}), and the second-judgment lane "
+                f"of {cwd} cannot be read: {line}. The second judgment does not fall back to the default lane. The "
+                f"project's lane is set by the user in the `## second-judgment` section of the project layer and this "
+                f"session does not edit that section: show this reason to the user and stop the second judgment; if "
+                f"the setting needs a change, tell the user why and let the user make it.")
+    parts = out.getvalue().split()
+    if code != 0 or len(parts) != 3 or parts[0] != "lane:" or parts[2] not in ("(engine)", "(project)"):
+        raise Skip(f"second-judgment lane unreadable for {cwd} (exit {code})")
+    if kind.casefold() == parts[1].casefold():
+        return None
+    return (f"[devenv] Denied: this call is the second judgment of a unit ({why}); the second-judgment lane here is "
+            f"{parts[1]} {parts[2]}, as `rules_layer.py second-judgment` prints it for {cwd}, and this call's "
+            f"subagent_type is {kind}. The project's lane is set by the user in the `## second-judgment` section of "
+            f"the project layer and this session does not edit that section: run the second judgment as {parts[1]}, "
+            f"or if it cannot run so (its model is not available, for one), show this reason to the user and stop "
+            f"the second judgment; if the setting needs a change, tell the user why and let the user make it.")
+
+
 def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
     """None when review_exempt.py check (with --require-key-in-question) exempts this round, else its reason."""
     ex = load_sibling("review_exempt")
@@ -624,6 +676,9 @@ def decide(data: dict, claude: Path):
     kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
     cwd = data.get("cwd")
     cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
+    lane_problem = second_judgment_problem(kind, tool_input.get("prompt"), claude, cwd.resolve())
+    if lane_problem:
+        return deny(lane_problem)
     if kind.casefold() == FORK:  # Claude Code ignores the case of a type name
         lines = tool_input.get("prompt").splitlines() if isinstance(tool_input.get("prompt"), str) else []
         if not any(ln.strip() == FORK_LINE for ln in lines):
