@@ -98,8 +98,11 @@ class RoutingRule(RuleTestCase):
                          "means the placed entry script is older than the engine")  # judgedef-u1:
         self.assertFalse(any("always goes to" in line for line in self.lines))  # judgedef-u1:
         self.assertFalse(any("The second adversarial lane" in line for line in self.lines))
-        self.assert_line(self.lines, f"When {FAMILY} is not available", "runs as `judge-xhigh`",
-                         "Do not edit the agent definitions")  # judgedef-u1:
+        self.assert_line(self.lines, f"When {FAMILY} is not available", "does not run as another type",  # judgedef-u2:
+                         "the Agent gate refuses any type but the lane", f"`judge-xhigh` (opus{MIDDLE_DOT}xhigh)",  # judgedef-u2:
+                         "<toplevel>/.claude/devenv.local.md", "or removes that section to use the engine default",  # judgedef-u2:
+                         "the session never edits that section itself", "Do not edit the agent definitions")  # judgedef-u2:
+        self.assertFalse(any("runs as `judge-xhigh`" in line for line in self.lines))  # judgedef-u2:
         self.assertFalse(any(REVIEWER_XHIGH in line and "second judgment" in line for line in self.lines))  # judgedef-u1:
         self.assertFalse(any(f"change the {JUDGE_MAX} definition" in line for line in self.lines))
 

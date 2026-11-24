@@ -15,6 +15,13 @@ same value that every run writes to the run log as `version`.
   judgment instead of falling back to the default, the user layer does not set it, and the lane of an outside
   review tool is not open yet. The delegation group now holds ten agent definitions; a machine that chose the
   group gets the two new files at the next baseline update.
+- Second judgment lane in the Agent gate: a second judgment of one unit (a call of one of the second-judgment
+  agent definitions, which now carries one `Verdict file:` line naming a `-judge-verdict` file, or a call of any
+  type whose `Verdict file:` names a file whose review key ends in `-judge`) whose type is not the project's lane
+  is refused, and so is every such call while the lane cannot be read. `review record` records round 1 of a
+  `-judge` key only after the gate reserved it for such a call, and takes a `-judge` verdict file under its own key
+  only. The final judge keeps its final verdicts under other file names, and the example name of a second review
+  lane in `/devenv:cycle` is now `<key>-second-verdict.md`.
 
 ## [2026.11.24-1] - 2026-11-24
 

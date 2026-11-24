@@ -1173,5 +1173,251 @@ class AgentOutputWriteTests(Case):
                 self.assertIn(str(repo), out["systemMessage"])
 
 
+class SecondJudgmentLaneTests(Case):
+    """Rule 6: the second judgment of a unit (a call of a second-judgment type, or of any type whose `Verdict file:`
+    names a `<name>-judge-verdict.md` file) runs only as the lane `rules_layer.py second-judgment` prints for the
+    call's folder, and the round ledger records round 1 of a `-judge` key only after the gate reserved it. The lane
+    names, the definitions and their pins are read from the bundle, so none is written here."""
+
+    FINAL = "judge" + "-max"  # the final judge
+    WIDE = "reviewer" + "-xhigh"  # the single structural review lane
+
+    @staticmethod
+    def script(name):
+        spec = importlib.util.spec_from_file_location(f"{name}_for_lane_tests", ROOT / "scripts" / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def setUp(self):
+        super().setUp()
+        rules = self.script("rules_layer")
+        self.lanes = list(rules.SECOND_JUDGMENT_LANES)
+        self.default = rules.SECOND_JUDGMENT_DEFAULT
+        self.closed = rules.SECOND_JUDGMENT_CLOSED
+        self.others = [lane for lane in self.lanes if lane != self.default]
+        self.assertEqual(2, len(self.others))
+        for name in self.lanes + [self.FINAL, self.WIDE]:
+            text = (ROOT / "baseline" / "files" / "agents" / f"{name}.md").read_text(encoding="utf-8")
+            (self.root / "agents" / f"{name}.md").write_text(text, encoding="utf-8")
+        self.pins = {}
+        for path in (self.root / "agents").glob("*.md"):
+            head = path.read_text(encoding="utf-8").split("\n---", 1)[0].splitlines()[1:]
+            fields = dict(line.split(":", 1) for line in head if ":" in line)
+            self.pins[path.stem] = {k: fields[k].strip() for k in ("model", "effort") if k in fields}
+        self.home = self.tmp / "home"
+        (self.home / ".claude" / "state").mkdir(parents=True)
+        self.home_state()
+        (self.proj / "work").mkdir()
+        self.ledger = self.proj / ".improve" / "state" / "review-rounds.tsv"
+
+    def home_state(self, groups=None):
+        state = {"version": "x", "consent": True, "groups": [GROUP] if groups is None else groups}
+        (self.home / ".claude" / "state" / "devenv-baseline.json").write_text(json.dumps(state), encoding="utf-8")
+
+    def project(self, text):
+        (self.proj / ".claude").mkdir(exist_ok=True)
+        (self.proj / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def ask(self, kind, verdict=None, head="Verdict file", agent_id=None, prompt="Judge the unit.\n"):
+        line = f"{head}: {self.proj / 'work' / verdict}\n" if verdict else ""
+        fields = self.pins.get(kind.casefold(), {})
+        return self.call(kind, agent_id=agent_id, prompt=prompt + line, **fields)
+
+    def verdict(self, name, h):
+        (self.proj / "work" / name).write_text(review_verdict(h), encoding="utf-8")
+
+    def record(self, name, *extra, home=None):
+        """review_rounds.py record in a child process whose HOME is `home` (self.home by default)."""
+        env = dict(os.environ, HOME=str(home or self.home), USERPROFILE=str(home or self.home))
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "review_rounds.py"), "record", str(self.proj),
+                               str(self.proj / "work" / name), "--home", str(self.home), *extra],
+                              capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+
+    def record_here(self, name, *extra, home_arg=None):
+        """review_rounds.main in this process with HOME and the account's home both self.home: (exit, output)."""
+        rr = self.script("review_rounds")
+        out, err = io.StringIO(), io.StringIO()
+        env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_dir=str(self.home))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rr.main(["record", str(self.proj), str(self.proj / "work" / name), "--home",
+                            str(home_arg or self.home), *extra])
+        return code, out.getvalue() + err.getvalue()
+
+    def rows(self, key):
+        text = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else ""
+        return [line for line in text.splitlines() if line.split("\t")[0] == key]
+
+    def test_a_second_judgment_type_other_than_the_lane_is_denied_and_the_lane_passes(self):
+        # (a) no project file: the engine default is the lane
+        self.assertIsNone(self.passed(self.ask(self.default, "a1-judge-verdict.md")))
+        for n, other in enumerate(self.others):
+            with self.subTest(other=other):
+                reason = self.denied(self.ask(other, f"b{n}-judge-verdict.md"))
+                for needle in (self.default, "(engine)", "rules_layer.py second-judgment",
+                               "show this reason to the user", "is set by the user in the `## second-judgment` section",
+                               f"subagent_type {other} is a second-judgment type"):
+                    self.assertIn(needle, reason)
+                for needle in ("then call again", "sets another lane"):
+                    self.assertNotIn(needle, reason)
+        upper = self.others[0].upper()
+        reason = self.denied(self.call(upper, prompt=f"Verdict file: {self.proj / 'work' / 'b3-judge-verdict.md'}\n",
+                                       **self.pins[self.others[0]]))
+        self.assertIn(f"subagent_type {upper} is a second-judgment type", reason)
+        self.assertIsNone(self.passed(self.call(self.default.upper(),
+                                                prompt=f"Verdict file: {self.proj / 'work' / 'a4-judge-verdict.md'}\n",
+                                                **self.pins[self.default])))
+        # (b) a call of a second-judgment type carries exactly one `-judge-verdict` line
+        for verdict, head in ((None, "Verdict file"), ("a2-judge-verdict.md", "verdict file"),
+                              ("a3-verdict.md", "Verdict file")):
+            with self.subTest(verdict=verdict, head=head):
+                reason = self.denied(self.ask(self.default, verdict, head=head))
+                self.assertIn("exactly one prompt line", reason)
+                self.assertNotIn("then call again", reason)
+        # (c) the project layer sets another lane
+        lane = self.others[0]
+        self.project(f"## second-judgment\nlane: {lane}\n")
+        self.assertIsNone(self.passed(self.ask(lane, "c1-judge-verdict.md")))
+        reason = self.denied(self.ask(self.default, "c2-judge-verdict.md"))
+        for needle in (lane, "(project)", "is set by the user in the `## second-judgment` section"):
+            self.assertIn(needle, reason)
+
+    def test_a_judge_verdict_file_is_a_second_judgment_whatever_the_type(self):
+        for verdict in ("x-judge-verdict.md", "x-judge-verdict.r2.md", "X-Judge-Verdict.md", "x-judge-verdict.MD"):
+            with self.subTest(verdict=verdict):
+                reason = self.denied(self.ask("pinned-agent", verdict))
+                self.assertIn(verdict, reason)
+                self.assertIn(self.default, reason)
+                self.assertNotIn("then call again", reason)
+        for kind, prompt in (("fork", FORK_PROMPT + "\n"), ("statusline-setup", "Set it up.\n"),
+                             (self.WIDE, "Review.\n"), (self.FINAL, "Judge.\n")):
+            with self.subTest(kind=kind):
+                reason = self.denied(self.ask(kind, "x-judge-verdict.md", prompt=prompt))
+                self.assertIn("x-judge-verdict.md", reason)
+                self.assertIn(self.default, reason)
+        for verdict in ("x-verdict.md", "x-goal-verdict.md"):
+            with self.subTest(verdict=verdict):
+                self.assertIsNone(self.passed(self.ask("pinned-agent", verdict)))
+        self.assertIsNone(self.passed(self.ask(self.FINAL)))
+        self.assertIsNone(self.passed(self.ask(self.FINAL, "x-final-verdict.md")))
+        # every name the round ledger keys as `-judge` (review_rounds.key_of), not only `-judge-verdict.md`
+        for kind, verdict in ((self.WIDE, "p-judge.md"), ("statusline-setup", "q-judge"),
+                              ("pinned-agent", "u-judge-verdict"), ("pinned-agent", "V-JUDGE.md")):
+            with self.subTest(kind=kind, verdict=verdict):
+                reason = self.denied(self.ask(kind, verdict))
+                self.assertIn(verdict, reason)
+                self.assertIn(self.default, reason)
+        for verdict in ("x-judged.md", "judge.md"):
+            with self.subTest(verdict=verdict):
+                self.assertIsNone(self.passed(self.ask("pinned-agent", verdict)))
+
+    def test_a_judge_round_is_recorded_only_after_the_gate_reserved_it_for_the_lane(self):
+        # (a) no reservation: refused, whatever key, user layer home or HOME the caller gives
+        self.verdict("z-judge-verdict.md", 0)
+        proc = self.record("z-judge-verdict.md")
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("no reservation", proc.stderr)
+        for extra in (("--key", "z-JUDGE"), ("--key", "z-other")):
+            with self.subTest(extra=extra):
+                proc = self.record("z-judge-verdict.md", *extra)
+                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        empty = self.tmp / "empty-home"
+        empty.mkdir()
+        code, text = self.record_here("z-judge-verdict.md", home_arg=empty)
+        self.assertEqual(2, code, text)
+        proc = self.record("z-judge-verdict.md", home=empty)
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        for key in ("z-judge", "z-JUDGE", "z-other"):
+            self.assertEqual([], self.rows(key))
+        # (b) the lane's call reserves round 1; later rounds follow the recorded row; another key is still refused
+        self.assertIsNone(self.passed(self.ask(self.default, "x-judge-verdict.md")))
+        self.verdict("x-judge-verdict.md", 1)
+        proc = self.record("x-judge-verdict.md")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.verdict("x-judge-verdict.r2.md", 0)
+        proc = self.record("x-judge-verdict.r2.md")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(2, len(self.rows("x-judge")))
+        self.verdict("v-judge-verdict.md", 0)
+        proc = self.record("v-judge-verdict.md")
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([], self.rows("v-judge"))
+        # (c) other keys need no reservation
+        for name in ("y-verdict.md", "y-goal-verdict.md"):
+            with self.subTest(name=name):
+                self.verdict(name, 0)
+                proc = self.record(name)
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        # a `-judge` verdict file is recorded under its own key only: --key cannot move it to a recorded key
+        with self.subTest(case="--key names a recorded key"):
+            self.verdict("m-verdict.md", 1)
+            proc = self.record("m-verdict.md")
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            proc = self.record("z-judge-verdict.md", "--key", "m")
+            self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+            self.assertIn("is recorded under that key only", proc.stderr)
+            self.assertEqual(1, len(self.rows("m")))
+        # ... nor to a key the first review lane reserved
+        with self.subTest(case="--key names a reserved key"):
+            self.assertIsNone(self.passed(self.ask("pinned-agent", "n-verdict.md")))
+            proc = self.record("z-judge-verdict.md", "--key", "n")
+            self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+            self.assertEqual([], self.rows("n"))
+            self.assertEqual([], self.rows("z-judge"))
+        # a call the gate refused for a `-judge` key reserves nothing, so its verdict is not recorded
+        with self.subTest(case="a refused call leaves no reservation"):
+            self.denied(self.ask(self.WIDE, "p-judge.md"))
+            self.verdict("p-judge.md", 0)
+            proc = self.record("p-judge.md")
+            self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+            self.assertIn("no reservation", proc.stderr)
+            self.assertEqual([], self.rows("p-judge"))
+        # (d) where the Agent gate of the home folder is off, the check is off
+        self.home_state([])
+        self.verdict("w-judge-verdict.md", 0)
+        code, text = self.record_here("w-judge-verdict.md")
+        self.assertEqual(0, code, text)
+        self.assertEqual(1, len(self.rows("w-judge")))
+
+    def test_a_lane_the_project_cannot_give_refuses_every_second_judgment_call_and_nothing_else(self):
+        plain = self.ask("pinned-agent")
+        self.project(f"## second-judgment\nlane: {self.closed}\n")
+        for n, lane in enumerate(self.lanes):
+            with self.subTest(lane=lane):
+                reason = self.denied(self.ask(lane, f"d{n}-judge-verdict.md"))
+                for needle in ("second-judgment: ", "not open", "does not fall back", "show this reason to the user",
+                               "is set by the user in the `## second-judgment` section"):
+                    self.assertIn(needle, reason)
+                self.assertNotIn("then call again", reason)
+        self.assertIsNone(self.passed(plain))
+        self.project("## second-judgment\nlane: opus\n")
+        self.assertIn("is not one of", self.denied(self.ask(self.default, "e1-judge-verdict.md")))
+        self.assertIsNone(self.passed(plain))
+        (self.proj / ".claude" / "devenv.local.md").unlink()
+        (self.proj / ".claude" / "devenv.local.md").mkdir()
+        self.assertIn("unreadable", self.denied(self.ask(self.default, "e2-judge-verdict.md")))
+        self.assertIsNone(self.passed(plain))
+
+    def test_the_lane_check_runs_first_in_subagents_too_and_is_off_where_the_gate_is_off(self):
+        other = self.others[0]
+        # (a) a call from a subagent
+        reason = self.denied(self.ask(other, "q-judge-verdict.md", agent_id="a1"))
+        self.assertIn(f"subagent_type {other} is a second-judgment type", reason)
+        # (b) a refused call reserves no round: the lane's call with the same line passes next
+        self.denied(self.ask("pinned-agent", "r-judge-verdict.md"))
+        self.assertIsNone(self.passed(self.ask(self.default, "r-judge-verdict.md")))
+        # (c) `## project-off` turns it off with the gate
+        user = self.root / "devenv.local.md"
+        user.write_text(f"## project-off\n{self.proj}: agent-gate\n", encoding="utf-8")
+        out = self.passed(self.ask(other, "s-judge-verdict.md"))
+        self.assertIn("Agent gate off", out["systemMessage"])
+        user.unlink()
+        # (d) a gate that is off judges nothing
+        self.chosen([])
+        self.assertIsNone(self.run_hook(self.ask(other, "s-judge-verdict.md")))
+
+
 if __name__ == "__main__":
     unittest.main()

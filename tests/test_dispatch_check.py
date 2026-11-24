@@ -7,7 +7,9 @@ runs the script with `--home` pointed at an empty folder, so the real user layer
 uses a neutral role id and relative tree paths only. The closing cases (CloseCase) commit the project, add a linked
 worktree `../wt` on branch `feat/x` and write orders from tests/fixtures/dispatch/close.md.
 """
+import contextlib  # judgedef-u2:
 import importlib.util
+import io  # judgedef-u2:
 import json
 import os
 import shutil
@@ -16,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock  # judgedef-u2:
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "dispatch_check.py"
@@ -616,9 +619,17 @@ class CloseCase(Case):
         (self.area / f"{name}-return.md").write_text(ret, encoding="utf-8")
 
     def record(self, path):
-        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "review_rounds.py"), "record", str(self.top),
-                               str(path), "--home", str(self.home)], capture_output=True, text=True, timeout=60)
-        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        spec = importlib.util.spec_from_file_location("review_rounds_for_close", ROOT / "scripts" / "review_rounds.py")  # judgedef-u2:
+        rr = importlib.util.module_from_spec(spec)  # judgedef-u2:
+        spec.loader.exec_module(rr)  # judgedef-u2:
+        out, err = io.StringIO(), io.StringIO()  # judgedef-u2:
+        with contextlib.ExitStack() as stack:  # judgedef-u2:
+            stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}))  # judgedef-u2:
+            stack.enter_context(mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_dir=str(self.home))))  # judgedef-u2:
+            stack.enter_context(contextlib.redirect_stdout(out))  # judgedef-u2:
+            stack.enter_context(contextlib.redirect_stderr(err))  # judgedef-u2:
+            code = rr.main(["record", str(self.top), str(path), "--home", str(self.home)])  # judgedef-u2:
+        self.assertEqual(0, code, out.getvalue() + err.getvalue())  # judgedef-u2:
 
     def review(self, name="demo", first=VERDICT, judge=VERDICT):
         for suffix, text in (("verdict", first), ("judge-verdict", judge)):

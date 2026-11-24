@@ -77,7 +77,7 @@ Executor:
 Every verdict written to a `Verdict file:` is one review round of the target that file names: its key is the file
 name without `.md` and without a `-verdict` or `-verdict.r<N>` ending (`plan-review-verdict.md` and
 `plan-review-verdict.r2.md` are both `plan-review`). A `.r<N>` ending marks the next round of the same review lane;
-a second lane writes its own file name (such as `<key>-judge-verdict.md`), so it is its own key. As soon as the
+a second lane writes its own file name (such as `<key>-second-verdict.md`; `-judge-verdict` is the name of a unit's second judgment, which the Agent gate holds to the project's lane), so it is its own key. As soon as the
 verdict is there, and before the next review call with the same `Verdict file:` line, record it:
 `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py record <toplevel> <verdict file> --py ${user_config.python}`.
 It reads `H n · M n · L n` from line 2, counts the round and prints the next step: proceed, a fix pass, one

@@ -494,6 +494,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 프롬프트 줄 `Order file: <절대 경로>`가 있는 호출에서 `## dispatch-check` 명령이 0이 아닌 코드로 끝나거나 실행되지 못함 | 명령, 그 층, 종료 코드, 출력 앞 3줄(「발주문 검사」 참고) |
 | 서브에이전트의 호출(입력에 `agent_id`가 있음)인데 프롬프트에 `Order file:` 줄이 있거나 그 줄을 요구하는 타입을 부르고, `## dispatch-check` 명령이 걸려 있음 | 발주는 메인 세션만 한다는 것 |
 | 정의에 `devenv-requires-order-line: Order file`이 있는 타입을 프롬프트 줄 `Order file: <절대 경로>` 정확히 1개 없이 부른 호출. 호출 폴더에 `## dispatch-check` 명령이 걸려 있을 때만 해당한다. 기본 묶음은 구현 tier 셋에 이 키를 둔다 | 키와 프롬프트에 있는 것 |
+| 단위의 둘째 판정인데 타입이 프로젝트의 둘째 판정 레인(호출 폴더의 저장소에 대해 `devenv_engine.py second-judgment`가 내는 레인)이 아닌 호출: 라우팅 규칙이 적는 둘째 판정 에이전트 정의를 부른 호출, 또는 타입과 관계없이 `Verdict file:`이 key가 `-judge`로 끝나는 파일(`<name>-judge-verdict.md`와 그 회차 `.r<N>`, 또는 `<name>-judge.md`. key는 파일 이름에서 `.md`와 `-verdict` · `-verdict.r<N>`을 뺀 이름)을 가리키는 호출. 그 정의를 그런 줄 정확히 1개 없이 부른 호출. 그 명령이 레인을 내지 못하면(종료 3) 그런 호출은 모두 거부한다. 다른 줄보다 먼저 판정하고 예외 타입과 서브에이전트 안의 호출에도 적용한다 | 레인과 그 출처, 레인을 읽을 수 없는 사유, 또는 더할 줄 |
 | 게이트가 켜진 설치에서 판정할 수 없는 호출 | `the Agent gate cannot judge this call:`과 무엇이 깨졌는지 |
 
 - 타입 이름은 Claude Code처럼 비교한다. 앞뒤 공백은 빼고 대소문자는 가리지 않는다(`Worker-A`는 `worker-a` 정의다). 플러그인 접두와 예외 타입도 같고, `agent-def`도 같은 방식으로 비교한다.
@@ -506,14 +507,14 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 보지 않는 것: managed 설정과 `--agents` 플래그의 정의, 호출이 적은 모델이 실제로 돌았는지.
 
 #### 검토 회차
-프롬프트에 `Verdict file: <경로>` 줄이 1개 있는 호출은 검토 대상의 한 회차다. 이 줄은 검수 에이전트 정의가 판정문을 쓰는 필드이고, 상대 경로는 호출한 폴더 기준으로 읽는다. key는 파일 이름에서 `.md`와 끝의 `-verdict` 또는 `-verdict.r<N>`을 뗀 값이다. `plan-review-verdict.md`와 `plan-review-verdict.r2.md`의 key는 둘 다 `plan-review`다. `.r<N>` 끝은 같은 검토 레인의 다음 회차를 뜻한다. 둘째 레인은 자기 파일 이름(예: `<key>-judge-verdict.md`)을 쓰므로 따로 센다.
+프롬프트에 `Verdict file: <경로>` 줄이 1개 있는 호출은 검토 대상의 한 회차다. 이 줄은 검수 에이전트 정의가 판정문을 쓰는 필드이고, 상대 경로는 호출한 폴더 기준으로 읽는다. key는 파일 이름에서 `.md`와 끝의 `-verdict` 또는 `-verdict.r<N>`을 뗀 값이다. `plan-review-verdict.md`와 `plan-review-verdict.r2.md`의 key는 둘 다 `plan-review`다. `.r<N>` 끝은 같은 검토 레인의 다음 회차를 뜻한다. 둘째 레인은 자기 파일 이름(예: `<key>-second-verdict.md`. `-judge-verdict`는 단위의 둘째 판정 이름이고 Agent 게이트가 프로젝트 레인으로 묶는다)을 쓰므로 따로 센다.
 
 ```
 <python> ~/.claude/scripts/devenv_engine.py review record <dir> <verdict file> [--key <key>]
 <python> ~/.claude/scripts/devenv_engine.py review status <dir> [--key <key>]
 ```
 
-- 같은 파일로 다음 검토를 부르기 전에 판정문을 기록한다. 그 경로의 판정문에 행이 없으면 게이트가 호출을 거부한다. 예약된 회차의 판정문 파일이 예약 때 바이트와 다른 동안에는, 그 회차를 기록할 때까지 같은 key의 다음 호출은 경로·시각과 관계없이 모두 거부한다. `review record`는 판정문 둘째 줄의 `H n · M n · L n`을 읽어 `<improve_root>/state/review-rounds.tsv`에 1행(key, 회차, H, M, L, sha256, UTC 시각, 보관본)을 쓰고, 판정문 사본을 `<improve_root>/state/review-archive/` 아래 보관하고, 다음 단계를 출력한다. 같은 바이트를 같은 key로 다시 기록하면 아무것도 쓰지 않는다. 다른 key로 기록하면 그 key의 회차가 된다. 보관본 이름은 key의 해시로 정한다. 999999보다 큰 개수는 거부한다. 장부를 읽고 쓸 때 저장소 최상위 폴더 아래의 링크는 따라가지 않는다. `review status`는 key마다 회차를 보인다.
+- 같은 파일로 다음 검토를 부르기 전에 판정문을 기록한다. 그 경로의 판정문에 행이 없으면 게이트가 호출을 거부한다. 예약된 회차의 판정문 파일이 예약 때 바이트와 다른 동안에는, 그 회차를 기록할 때까지 같은 key의 다음 호출은 경로·시각과 관계없이 모두 거부한다. `review record`는 판정문 둘째 줄의 `H n · M n · L n`을 읽어 `<improve_root>/state/review-rounds.tsv`에 1행(key, 회차, H, M, L, sha256, UTC 시각, 보관본)을 쓰고, 판정문 사본을 `<improve_root>/state/review-archive/` 아래 보관하고, 다음 단계를 출력한다. 같은 바이트를 같은 key로 다시 기록하면 아무것도 쓰지 않는다. 다른 key로 기록하면 그 key의 회차가 된다. 보관본 이름은 key의 해시로 정한다. 999999보다 큰 개수는 거부한다. 장부를 읽고 쓸 때 저장소 최상위 폴더 아래의 링크는 따라가지 않는다. `review status`는 key마다 회차를 보인다. 둘째 판정 key(`-judge`로 끝나는 key)의 1회차는 Agent 게이트가 프로젝트 레인 호출에 그 1회차를 예약했을 때만 기록한다(「Agent 게이트」 참고). 그 key의 뒤 회차(확인 회차 등)는 새 예약이 필요 없고, 게이트가 꺼진 곳에서는 이 검사도 꺼진다.
 - key마다 한 번에 한 회차만 돈다. 통과한 호출은 그 회차를 `<improve_root>/state/review-running.tsv`에 예약한다. 그 회차가 기록될 때까지 같은 key의 다른 호출은 거부한다. 상한 안의 예약은 판정문 파일이 그대로이면 1시간 뒤에도 풀린다. 다른 엔진 규칙이 거부한 호출은 예약하지 않는다.
 - 예약의 한계: 상한을 넘은 예약은 시간으로 풀리지 않고, 그 회차가 기록될 때 끝난다. 판정문을 잃었으면 다른 바이트로 새 판정문을 그 파일에 쓰고 기록하거나(회차로 센다), 사용자가 review-running.tsv를 손으로 지운다. 돌지 않은 회차는 사용자가 예약을 지워서만 푼다. 판정문을 직접 써서 풀지 않는다. 상한 안에서는 기록 없는 회차가 1시간에 1번 다시 열린다. 판정문을 쓴 뒤 지우거나 예약 때 바이트로 되돌리면 쓰지 않은 회차로 보이기 때문이다. 파일을 지우면 막힌 key뿐 아니라 모든 key의 예약이 풀린다.
 - 상한은 `## review-rounds`의 `rounds: <n>`이다(1~10, 엔진 기본값 1). 사용자 층이 정하고 프로젝트 층은 낮추기만 한다. 상한에 닿은 회차가 H 1 이상으로 기록되면 면제 없이 확인 회차 1회가 뒤따른다. 확인 회차는 그 지적이 닫혔는지만 보고 상한에 세지 않으며, `review record`가 그 회차를 안내한다. 상한을 넘으면(회차가 상한보다 많거나, 상한과 같고 마지막 회차가 H 0) 게이트가 다음 회차 번호로 `exempt-check --require-key-in-question`을 실행하고 exit 0일 때만 호출을 통과시킨다(「검토 회차 면제」 참고).
@@ -526,7 +527,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 종료 코드 | `review record`와 `review status` |
 |---|---|
 | 0 | 기록함, 이미 기록됨, 출력함 |
-| 2 | 사용법 오류, 읽을 수 없거나 둘째 줄이 `H n · M n · L n`이 아닌 판정문, key가 아닌 값(글자·숫자·`._:/@+-`) |
+| 2 | 사용법 오류, 읽을 수 없거나 둘째 줄이 `H n · M n · L n`이 아닌 판정문, key가 아닌 값(글자·숫자·`._:/@+-`), Agent 게이트의 예약이 없는 `-judge` key의 1회차, `--key`로 다른 key를 준 `-judge` 판정문 |
 | 3 | 경로를 풀 수 없음, git 밖 폴더 |
 | 5 | 해석할 수 없는 장부 줄, 바이트가 다른 보관본이 이미 있음 |
 
@@ -1171,6 +1172,17 @@ flowchart TD
 - `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000.
 - 더 큰 값은 상한으로 잘라 쓰고 경고를 낸다. `/devenv:doctor`는 이를 `rules-limits` 줄에 WARN으로 보고한다.
 - 상한을 두는 이유: lean 모드가 켜져 있어도 모델이 규칙 파일을 쓸 수 있다. 상한이 없으면 값 하나로 기준이 꺼진다.
+
+둘째 판정 레인을 한 자리에 모으면 다음과 같다(라우팅 규칙이 에이전트 타입을 적고, 프로젝트는 아래처럼 하나를 고른다).
+- 자리: 프로젝트 층 파일 `<저장소>/.claude/devenv.local.md`의 절 하나, 줄 하나. 사용자가 직접 쓴다.
+  ```
+  ## second-judgment
+  lane: judge-med
+  ```
+- 값: 엔진 기본값 `judge-xhigh`는 opus로 extra-high effort에서 돈다. `judge-med`는 medium effort, `judge-unit-max`는 기본값과 같은 extra-high effort에서 돌고, 둘 다 기본값과 다른 모델, 곧 묶음 정의 파일(`agents/judge-med.md`·`agents/judge-unit-max.md`)이 고정한 모델로 돈다. 그래서 `judge-unit-max`와 기본값의 차이는 모델뿐이다. 바깥 검토 도구 값 `cross-critic`은 지금은 거부하고 뒤 단위가 연다.
+- 절이나 프로젝트 파일이 없으면 엔진 기본값이 돈다. 사용자 층 `~/.claude/devenv.local.md`의 같은 절은 읽지 않고 경고만 한다.
+- 목록에 없는 값·둘째 `lane:` 줄·다른 키·절처럼 보이지만 맞지 않는 제목·읽을 수 없는 파일은 둘째 판정을 멈춘다(종료 3). 기본값으로 가지 않는다.
+- Agent 게이트는 레인이 아닌 타입의 둘째 판정을 거부하고(「Agent 게이트」 참고), 세션은 이 절을 고치지 않는다. 레인의 모델을 쓸 수 없으면 메인 세션이 그 사실과 설정을 바꾸는 방법을 보이고 멈춘다. 사용자가 `lane: judge-xhigh`로 바꾸거나 절을 지우면 엔진 기본값이 돈다.
 
 `project-off`도 `doctor-settings`처럼 사용자 층에서만 읽는다(「project-off」 참고).
 

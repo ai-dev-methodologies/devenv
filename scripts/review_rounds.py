@@ -56,6 +56,17 @@ that ended without writing). The user may delete the file by hand outside the se
 that lifts every key's reservations. A round that never ran is cleared only that way: a verdict written to clear it
 would count as a round no reviewer ran.
 
+Second judgment: round 1 of a key that ends in `-judge` (JUDGE_SUFFIX, case ignored; the key of
+`<name>-judge-verdict.md`) is recorded only when the running rounds file holds the Agent gate's reservation of that
+key's round 1, which the gate leaves only for a call of the project's second-judgment lane (hook_agent.py rule 6). A
+key that already has a recorded row takes its later rounds without one (a confirmation round woken by a message). A
+verdict file whose own key ends in `-judge` is recorded under that key only: `--key` naming another key for it is
+refused, so `--key` cannot turn the check off. Where the Agent gate is off (hook_agent.gate_on false, or the repository
+listed with agent-gate under `## project-off`), judged from `~/.claude` of the home folder (Path.home(), never
+`--home`), the check is off; where its state cannot be read, or where HOME is not the account's home folder
+(review_exempt.account_home), it holds. A refusal is exit 2 and is judged before anything is read, copied or written
+(judge_round_problem).
+
 After recording it prints the next step: `next: proceed` (H 0), `next: fix pass, then review round <r+1> of <cap>`
 (H above 0, rounds left), the confirmation line (H above 0 in the round that reaches the cap): one confirmation round
 <r+1> checks only that these findings are closed and is not counted against the cap, or the cap line (H above 0 past
@@ -72,7 +83,8 @@ Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
   2  usage: a missing or unknown argument, a folder that does not exist, a verdict that cannot be read as UTF-8 or
      has no `H <n> · M <n> · L <n>` second line, or a key that is not a key; with --from-file also a saved return
      outside the returns folder or not a regular file, a --line2 that is missing or differs, a rewrite name, an earlier
-     larger saved return with the same second line, or a verdict file that is already there
+     larger saved return with the same second line, or a verdict file that is already there; round 1 of a `-judge` key
+     with no reservation, or a `-judge` verdict file recorded under another key
   3  configuration: the paths do not resolve (rules_layer.py paths --strict --main-worktree), or not in git
   5  ledger: unreadable, a line that does not parse, or a kept copy with other bytes
 Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
@@ -114,6 +126,7 @@ NUMBER_RE = re.compile(r"0|[1-9][0-9]{0,5}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 UTC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 VERDICT_SUFFIX = "-verdict"
+JUDGE_SUFFIX = "-judge"
 NUMBERED_RE = re.compile(r"(.+)-verdict\.r[1-9][0-9]*\.md")  # the next round of the same review lane
 SECTION = "review-rounds"
 ROUNDS_DEFAULT = 1  # the engine default of `## review-rounds` (skills/cycle/SKILL.md)
@@ -542,11 +555,45 @@ def copy_saved(args, verdict: Path) -> tuple:
     return counts
 
 
+def judge_round_problem(args, key: str, state: Path, top: Path) -> str | None:
+    """The refusal reason when round 1 of a second-judgment key (JUDGE_SUFFIX, case ignored; the key recorded or the
+    verdict file's own key) has no reservation of the Agent gate where that gate is on, else None. Reads, never
+    writes. Raises Stop(FILE_ERROR) for a ledger or running rounds file that cannot be read."""
+    own = key_of(Path(args.verdict))
+    if not any(k.casefold().endswith(JUDGE_SUFFIX) for k in (key, own)):
+        return None
+    if own.casefold().endswith(JUDGE_SUFFIX) and key != own:
+        return (f"the verdict file {Path(args.verdict).name} is a second-judgment verdict (its key {own} ends in "
+                f"`-judge`) and is recorded under that key only: --key {key} is refused. Record it without --key.")
+    if any(r[0] == key for r in read_rows(state / LEDGER_NAME, top)):
+        return None  # a later round of a key whose round 1 is recorded
+    if any(r[0] == key and r[1] == 1 for r in read_running(state, top)):
+        return None
+    try:
+        real = load_sibling("review_exempt").account_home()
+        if real is None or Path.home().resolve() == Path(real).resolve():
+            ha = load_sibling("hook_agent")
+            claude = Path.home() / ".claude"
+            on = ha.gate_on(claude) and ha.project_off({"cwd": str(Path(args.dir).expanduser().resolve())},
+                                                       claude) is None
+            if not on:
+                return None
+    except Exception:  # fail-closed: a gate whose state cannot be read counts as on
+        pass
+    return (f"round 1 of second-judgment key {key} has no reservation of the Agent gate: the gate leaves one only for "
+            f"a call of the project's second-judgment lane with the line `Verdict file: {key}-verdict.md`, so a "
+            f"verdict written another way is not recorded. Show this to the user and run the second judgment as that "
+            f"call; this session does not write the running rounds file.")
+
+
 def record(args, state: Path, top: Path) -> str:
     key = args.key if args.key is not None else key_of(Path(args.verdict))
     if not KEY_RE.fullmatch(key):
         raise Stop(USAGE, f"not a key {key!r} (letters, digits and ._:/@+-, at most 200 characters); give one with "
                           f"--key")
+    unreserved = judge_round_problem(args, key, state, top)
+    if unreserved:
+        raise Stop(USAGE, unreserved)
     if args.from_file is not None:
         data, h, m, l = copy_saved(args, Path(args.verdict))
     else:
