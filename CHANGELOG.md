@@ -22,6 +22,17 @@ same value that every run writes to the run log as `version`.
   `-judge` key only after the gate reserved it for such a call, and takes a `-judge` verdict file under its own key
   only. The final judge keeps its final verdicts under other file names, and the example name of a second review
   lane in `/devenv:cycle` is now `<key>-second-verdict.md`.
+- Handoff files in the project: in a git repository a new handoff, its history file and its saved results now go
+  to the fixed folder `.devenv-handoff/` of the project's main worktree (`sessions/`, `history.md`, `results/`)
+  instead of `~/.claude/handoffs/`, and git must ignore that folder (outside a git repository nothing changes: they
+  stay under `~/.claude/handoffs/`). `handoff_state.py` prints a `handoff folder:` line; `--carry` and
+  `--append-history` write nothing and exit 2 while the folder is refused; the checker fails a handoff file in a
+  refused folder with the new code `handoff-folder`; a resume of such a file says
+  `continue: no (handoff folder refused: <reason>)`. A resume still finds the files under `~/.claude/handoffs/`,
+  which are not moved, and the first history write copies the older history file of the project once so its line
+  numbers stay valid. The context stop also finds this session's handoff in the new folder. The run log, the event
+  log, the status file and the long-line files stay under `~/.claude/handoffs/.state/`.
+  The lean read exemption for the new folder comes in a later unit, so this change is installed together with it.
 
 ## [2026.11.24-1] - 2026-11-24
 

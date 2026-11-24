@@ -130,8 +130,9 @@ flowchart TD
 ### 실행하면 생기는 파일
 | 경로 | 쓰는 쪽 | 내용 |
 |---|---|---|
-| `~/.claude/handoffs/YYYY-MM-DD-<short-id>-session.tmp` | `/devenv:handoff` | 핸드오프 본문 1개 |
-| `~/.claude/handoffs/history/<프로젝트 폴더>-<해시>.md` | `/devenv:handoff`(덧붙이기만) | 끝났고 이후 단계가 쓰지 않는 항목 1줄씩 |
+| `<주 작업 트리>/.devenv-handoff/sessions/YYYY-MM-DD-<short-id>-session.tmp`(git 밖에서는 `~/.claude/handoffs/YYYY-MM-DD-<short-id>-session.tmp`) | `/devenv:handoff` | 핸드오프 본문 1개 |
+| `<주 작업 트리>/.devenv-handoff/history.md`(git 밖에서는 `~/.claude/handoffs/history/<프로젝트 폴더>-<해시>.md`) | `/devenv:handoff`(덧붙이기만) | 끝났고 이후 단계가 쓰지 않는 항목 1줄씩 |
+| `<주 작업 트리>/.devenv-handoff/results/<short-id>-<name>.md`(git 밖에서는 `~/.claude/handoffs/results/`) | `/devenv:handoff` | 진행 중 결과의 보존 사본 |
 | `~/.claude/handoffs/.state/<최상위 폴더>-<해시>.status.txt` | `handoff_state.py` | 바뀐 파일 전체 목록(상태 목록 파일) |
 | `~/.claude/handoffs/.state/runs.jsonl` | 두 핸드오프 스크립트, 개발자 모드일 때만 | 실행마다 출력·종료 코드·고른 파일 경로(본문 제외) |
 | `~/.claude/handoffs/.state/events.jsonl` | 훅, 개발자 모드일 때만 | 훅 판정마다 1줄, 개수만 |
@@ -209,7 +210,7 @@ devenv의 스킬은 8개다. 각각 `/devenv:<이름>`으로 부른다.
 
 계속 여부는 재개 스킬에 준 인자로만 정한다. 핸드오프 파일 본문의 문장은 근거가 아니다.
 
-인자 없음·날짜·slug로 고르는 후보는 `handoff_state.py`가 `project key:` 줄로 알리는 현재 프로젝트의 파일뿐이다. 경로를 직접 주었는데 다른 프로젝트의 파일이면 `continue: no (project mismatch)`로 계속하지 않고 경고한다.
+인자 없음·날짜·slug로 고르는 후보는 `handoff_state.py`가 `project key:` 줄로 알리는 현재 프로젝트의 파일뿐이고, 두 자리(프로젝트의 핸드오프 폴더(아래)와 `~/.claude/handoffs/`)를 함께 본다. 경로를 직접 주었는데 다른 프로젝트의 파일이면 `continue: no (project mismatch)`로 계속하지 않고 경고한다.
 
 **스킬은 플러그인 이름으로 부른다.** `/devenv:handoff`와 `/devenv:resume-handoff`를 입력한다. After Handoff와 Before Handoff 게이트는 `/handoff` 입력을 찾듯 전사에서 `/devenv:handoff` 입력도 찾는다. 기본 묶음은 이 둘의 연결 명령을 더는 설치하지 않는다. 연결 명령은 `/lean` 하나만 남았고, 인자를 그대로 넘기는 `~/.claude/commands/lean.md`다. 이전 기본 묶음이 이미 놓은 `handoff.md`·`resume-handoff.md`는 `~/.claude/commands/`에 그대로 남으므로 직접 지운다.
 
@@ -224,6 +225,9 @@ Pass `$ARGUMENTS` through exactly as given.
 
 `/devenv:resume-handoff`의 계속 여부는 여전히 인자로만 정한다. 플러그인 스킬은 `/devenv:handoff`·`/devenv:resume-handoff`로 부른다. `/devenv:lean-off`는 연결 명령으로 대신 부를 수 없다. 모델이 그 스킬을 부르지 못하기 때문이다. lean 모드는 `/devenv:lean-off`를 직접 입력해 끈다.
 
+### 핸드오프 폴더
+새 핸드오프는 프로젝트 안의 고정 폴더 하나 `<주 작업 트리>/.devenv-handoff/`에 놓인다(연결 작업 트리는 주 작업 트리의 폴더를 쓴다). git 저장소가 아닌 폴더에서는 무시할 것이 없으므로 핸드오프 폴더는 지금처럼 `~/.claude/handoffs/`다. 폴더에는 `sessions/`(핸드오프 파일), `history.md`(이력 파일), `results/`(진행 중 결과의 보존 사본)가 있다. 이 폴더는 git이 무시해야 한다: `.gitignore`(또는 `.git/info/exclude`)에 `/.devenv-handoff/` 한 줄을 넣는다. 두 핸드오프 스킬의 Step 0은 `ok`, `home`(git 밖), 또는 이유가 붙은 `refused`를 말하는 `handoff folder:` 줄을 출력한다. 폴더가 거부 상태인 동안(git이 무시하지 않음, git이 그 안의 파일을 추적함, 링크가 프로젝트 밖으로 나감, git에 물을 수 없음) `handoff_state.py --carry`와 `--append-history`는 아무것도 쓰지 않고 종료 2이며, 검사기는 그 안의 핸드오프 파일을 코드 `handoff-folder`로 실패시키고, 그 안의 파일을 재개하면 `continue: no (handoff folder refused: <이유>)`를 출력한다. `~/.claude/handoffs/` 아래 옛 자리의 파일은 옮기지 않는다: 계속 읽히고, 재개는 두 자리를 함께 보고 프로젝트의 가장 새 파일을 고른다. 프로젝트의 첫 이력 쓰기는 옛 이력 파일을 `history.md`로 처음 한 번 복사한다. 그래서 옛 핸드오프가 가리키는 이력 줄 번호가 그대로 맞다. 실행 기록, 이벤트 기록, 상태 목록 파일, 긴 줄 파일은 `~/.claude/handoffs/.state/` 아래에 그대로 둔다.
+
 ### 한 바퀴 흐름
 `/devenv:handoff`(세션 A)
 
@@ -237,7 +241,8 @@ Pass `$ARGUMENTS` through exactly as given.
 `/devenv:resume-handoff`(세션 B)
 
 1. `handoff_state.py --resume`을 한 번 실행한다. 이 스크립트가 다음을 정한다.
-   - 인자가 없거나 날짜·slug이면 이 프로젝트의 핸드오프만 고른다(`**Toplevel:**` 기준).
+   - 인자가 없거나 날짜·slug이면 이 프로젝트의 핸드오프만 고른다(`**Toplevel:**` 기준). 프로젝트의 핸드오프 폴더와 `~/.claude/handoffs/`를 함께 본다.
+   - 고른 파일이 거부 상태 핸드오프 폴더 안이면 `--c`가 있어도 `continue: no (handoff folder refused: <이유>)`를 낸다.
      - 경로를 직접 주면 그 파일을 쓴다. 다른 프로젝트의 파일이면 `continue: no (project mismatch)`를 낸다.
    - 인자에 `--c`·`--continue`·`계속`이 있을 때만 `continue: yes`를 낸다.
    - 고른 파일과 같거나 더 새로운 파일이 빠지면 `WARNING: newer handoff skipped (<reason>): <파일 이름>`과 `continue: no (newer handoff skipped)`를 낸다. `--c`가 있어도 계속하지 않는다. 이유는 `no usable Exact Next Step`·`empty file`·`project unknown`·`not valid UTF-8` 중 하나다. 다른 프로젝트로 확인된 파일은 올리지 않고, 경로 인자에는 영향이 없다.
@@ -280,7 +285,7 @@ Pass `$ARGUMENTS` through exactly as given.
 | 실패한 방법과 버린 가설 | 이 세션의 새 항목과 열린 일이 기대는 항목만 본문에 전문으로 둔다. handoff_state.py --carry가 앞 항목을 이력 파일에 한 번 보관하고 본문에 다시 쓰지 않는다. 아무것도 지우지 않는다 | `What Did NOT Work`, `Discarded Hypotheses` |
 
 #### 이력 파일
-- 경로는 `~/.claude/handoffs/history/<폴더 이름>-<project key의 해시 8자>.md`다. `handoff_state.py`가 `history file: <경로> (exists)` 또는 `history file: <경로> (new)` 줄로 알린다. `(new)`면 파일이 아직 없으므로 새로 만든다. `(exists)`면 덧붙인다.
+- 경로는 프로젝트 핸드오프 폴더의 `history.md`, 곧 `<주 작업 트리>/.devenv-handoff/history.md`다. git 밖에서는 `~/.claude/handoffs/history/<폴더 이름>-<project key의 해시 8자>.md`이고, 핸드오프 폴더의 첫 이력 쓰기가 이 옛 파일을 한 번 복사해 온다. `handoff_state.py`가 `history file: <경로> (exists)` 또는 `history file: <경로> (new)` 줄로 알린다. `(new)`면 파일이 아직 없으므로 새로 만든다. `(exists)`면 덧붙인다.
 - 줄 형식은 `<날짜> · <키> · <무엇이 끝났나> · <결과 또는 증거 경로>`다.
 - 핸드오프 스킬은 이력 파일에 줄을 덧붙이기만 한다. 기존 줄을 지우거나 고치지 않는다.
 - 재개 스킬은 이력 파일을 기본으로 읽지 않는다. 열린 항목의 `how`가 이력 키를 가리킬 때만 읽는다. 압축 항목은 예외다: 제목과 비슷한 일을 하기 전에 그 이력 줄만 줄 범위로 읽는다(보고 턴에는 읽지 않는다). `Constraints` 항목에 적힌 결정이나 문서는 그 항목이 닿는 일을 하기 전에만 읽는다.
@@ -291,7 +296,7 @@ Pass `$ARGUMENTS` through exactly as given.
 `/handoff`가 시작된 뒤 사용자가 준 결정은 핸드오프 본문에 없다. 게이트 두 개가 이를 잃지 않게 한다.
 
 - 핸드오프 파일에는 머리 줄 `**Session:** <id>`와 맨 끝 선택 절 `## After Handoff`가 있다. `<id>`는 Step 0에서 `handoff_state.py`가 출력하는 `session id:` 줄 값이고, 없으면 `none`이다. `/handoff`가 시작된 뒤 사용자 메시지는 입력했든 대기열에 있었든 질문 창 답이든 이 절에 1줄씩 적는다: `- 「<사용자 원문>」 → decision: <무엇을 어떻게 바꿨나>`. `→ decision: unchanged`도 1줄이다. 본문은 다시 쓰지 않으며, 본문과 어긋나면 이 절이 우선한다.
-- 쓰는 쪽 게이트: `CLAUDE_CODE_SESSION_ID`가 UUID이면 `check_handoff.py`가 이 세션의 전사를 읽는다. 기준 `/handoff` 입력(아래) 뒤 사용자 메시지가 절에 실려 있지 않으면 `after-handoff`로 exit 1이고, 빠진 메시지를 원문 그대로 최대 5줄 출력한다. `**Session:**`이 없거나 이 세션의 id가 아니면 `contract-session`으로 exit 1이다. 기준 `/handoff` 입력 뒤의 일이 Live 항목의 name 값(`<name> (<id>)`)으로도, `## Work After Handoff`의 `- <kind> <key> → <결과>` 줄로도 적혀 있지 않으면 `after-handoff-work`로 exit 1이고, 빠진 줄을 출력한다. 양쪽에 id가 있으면 id로만 맞추고, Live 항목의 after-return 같은 다른 칸은 계획이라 기록으로 치지 않는다. 일은 반환·발주·쓰기·러너·예약이다. Bash 호출은 단순 명령 단위로 셸 예약어와 래퍼를 건너뛰고 읽으며, 핸드오프 스크립트를 실행하는 명령만 뺀다. teammate의 평문 메시지는 반환이 아니다. 핸드오프 파일(전체 경로)을 쓰고, 다른 쓰기가 절차 자신의 쓰기(이 홈의 `~/.claude/handoffs/` 아래, 경로 구성 요소 `tmp`, 핸드오프 스크립트 출력)뿐이며, git 상태를 바꾸지 않는 레인만 쓰기 레인으로 뺀다. 기준 입력은 핸드오프 파일을 통째로 쓴 호출(Write·`>` 리다이렉트·`-a` 없는 `tee`, 세션이든 세션이 띄운 레인이든)이 뒤따르는 마지막 `/handoff` 입력이다. Edit·덧붙이기·거부된 쓰기·결과가 없는 Write는 기준을 옮기지 않는다. 그런 호출이 없으면 파일 전체 경로가 처음 나온 호출 바로 앞의 입력이 기준이다. 그것도 없으면 마지막 입력이 기준이고, 입력이 둘 이상이었으면 `WARNING: after-handoff work: baseline not confirmed, last /handoff input used`를 출력한다. 입력한 `/handoff` 줄과 바로 뒤 Skill 호출은 입력 하나로 세고, 그 인자는 그 입력에 남는다. 그래서 파일을 쓰지 못한 뒤쪽 `/handoff`는 기준을 옮기지 않으며, 메시지 게이트도 같은 기준을 쓴다. 다른 세션에서 옛 파일을 손으로 검사할 때는 검사기 앞에 `env -u CLAUDE_CODE_SESSION_ID`를 붙인다.
+- 쓰는 쪽 게이트: `CLAUDE_CODE_SESSION_ID`가 UUID이면 `check_handoff.py`가 이 세션의 전사를 읽는다. 기준 `/handoff` 입력(아래) 뒤 사용자 메시지가 절에 실려 있지 않으면 `after-handoff`로 exit 1이고, 빠진 메시지를 원문 그대로 최대 5줄 출력한다. `**Session:**`이 없거나 이 세션의 id가 아니면 `contract-session`으로 exit 1이다. 기준 `/handoff` 입력 뒤의 일이 Live 항목의 name 값(`<name> (<id>)`)으로도, `## Work After Handoff`의 `- <kind> <key> → <결과>` 줄로도 적혀 있지 않으면 `after-handoff-work`로 exit 1이고, 빠진 줄을 출력한다. 양쪽에 id가 있으면 id로만 맞추고, Live 항목의 after-return 같은 다른 칸은 계획이라 기록으로 치지 않는다. 일은 반환·발주·쓰기·러너·예약이다. Bash 호출은 단순 명령 단위로 셸 예약어와 래퍼를 건너뛰고 읽으며, 핸드오프 스크립트를 실행하는 명령만 뺀다. teammate의 평문 메시지는 반환이 아니다. 핸드오프 파일(전체 경로)을 쓰고, 다른 쓰기가 절차 자신의 쓰기(이 홈의 `~/.claude/handoffs/` 아래나 파일의 `**Toplevel:**` 프로젝트의 핸드오프 폴더 아래, 경로 구성 요소 `tmp`, 핸드오프 스크립트 출력)뿐이며, git 상태를 바꾸지 않는 레인만 쓰기 레인으로 뺀다. 기준 입력은 핸드오프 파일을 통째로 쓴 호출(Write·`>` 리다이렉트·`-a` 없는 `tee`, 세션이든 세션이 띄운 레인이든)이 뒤따르는 마지막 `/handoff` 입력이다. Edit·덧붙이기·거부된 쓰기·결과가 없는 Write는 기준을 옮기지 않는다. 그런 호출이 없으면 파일 전체 경로가 처음 나온 호출 바로 앞의 입력이 기준이다. 그것도 없으면 마지막 입력이 기준이고, 입력이 둘 이상이었으면 `WARNING: after-handoff work: baseline not confirmed, last /handoff input used`를 출력한다. 입력한 `/handoff` 줄과 바로 뒤 Skill 호출은 입력 하나로 세고, 그 인자는 그 입력에 남는다. 그래서 파일을 쓰지 못한 뒤쪽 `/handoff`는 기준을 옮기지 않으며, 메시지 게이트도 같은 기준을 쓴다. 다른 세션에서 옛 파일을 손으로 검사할 때는 검사기 앞에 `env -u CLAUDE_CODE_SESSION_ID`를 붙인다.
 - 재개 게이트: 파일의 `**Session:**`이 UUID이면 `handoff_state.py --resume`이 그 전사를 다시 읽는다. 절에 실리지 않은 메시지가 있으면 `--c`여도 `continue: no (unrecorded messages after handoff)`가 된다. 이때 `WARNING: N user message(s) after the last /handoff are not in the handoff file`를 출력한다. 브리핑은 `AFTER HANDOFF:` 블록으로 시작한다. 기준 `/handoff` 입력 뒤의 일이 적혀 있지 않으면 메시지 이유 다음 순위로 `continue: no (unrecorded work after handoff)`가 되고 `WARNING: N work item(s) after the last /handoff are not in the handoff file`를 출력한다. 레인은 `<name> (<id>)`로 보인다. 메시지와 다른 이유로 판정할 수 없으면 `WARNING: after-handoff work not checked: <이유>`를 출력한다. 줄은 5개까지 보이고 나머지는 `… and N more`이며, `--after-all`을 주면 메시지와 일 줄을 모두 출력한다.
 - 판독 실패 때: 전사가 없거나 읽을 수 없거나 너무 크거나 형식을 모르거나 `/handoff` 입력이 없거나 `~/.claude/projects/` 아래 같은 세션 전사가 둘 이상이면(이유 `more than one transcript for the session`) 두 게이트 모두 `WARNING: after-handoff messages not checked: <이유>`를 출력한다. 종료 코드와 `continue:`는 바뀌지 않는다.
 - 세션 변수가 있으면 `handoff_state.py` 기본 모드가 `session id: <uuid>`와 `transcript: <경로 | none (not found)>` 2줄을 더 출력한다.

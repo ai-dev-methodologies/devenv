@@ -156,7 +156,7 @@ def code_slug(text: str) -> str:
 
 
 FAIL_CODES = (  # the closed vocabulary of the run log's fail_codes: constants only, never message text
-    ("decisions-table", "contract-toplevel", "contract-continues", "contract-closed", "contract-live-chain",
+    ("decisions-table", "contract-toplevel", "contract-continues", "contract-closed", "contract-live-chain", "handoff-folder",
      "contract-goal-missing", "contract-goal-drift", "contract-session-state", "contract-next-step",
      "usage", "unreadable", "internal", "secret:other", "after-handoff", "contract-session",
      "contract-next-step-deps", "before-handoff", "reviews", "after-handoff-work", "contract-accumulated")
@@ -428,6 +428,71 @@ def toplevel_failures(lines: "list[str]") -> "list[str]":
     return []
 
 
+def place_problem(path: Path) -> "str | None":
+    """The refusal of a handoff file in the folder it sits in, or None. A file in a project's handoff folder
+    (`<root>/<PLACE_PARTS>/sessions/<file>`, by the names of its parents as written, not followed through links) fails
+    while that folder is refused (devenv_state.handoff_place of the root) or when the root is not the project of its
+    own folder (a linked worktree's folder: `not the fixed place`). A file in the older folder ~/.claude/handoffs/
+    fails only on the writing side (writer_session) when its head names this session and a `**Toplevel:**` whose
+    state is not `home`: this session wrote a new handoff of a git repository to the older folder. A resume or another
+    session reading an older file is not affected. None for a file anywhere else, for a root outside git (state
+    `home`), and when handoff_state.py or its devenv_state cannot be loaded."""
+    full = Path(path).absolute()
+    parents = full.parents
+    state = state_module()
+    try:
+        ds = state.devenv_state() if state is not None else None
+    except Exception:
+        ds = None
+    if ds is None:
+        return None
+    depth = len(ds.PLACE_PARTS) + 1
+    if len(parents) > depth and tuple(parents[i].name for i in range(depth)) == \
+            (ds.PLACE_SESSIONS,) + tuple(reversed(ds.PLACE_PARTS)):
+        root = parents[depth]
+        try:
+            found = ds.handoff_place(str(root))
+        except Exception:
+            found = {"state": "refused", "reason": "git check failed", "place": parents[depth - 1], "project": None}
+        if found["state"] == "home":
+            return None
+        place, reason = found["place"], found["reason"]
+        if found["state"] != "refused":
+            if Path(found["project"]).resolve() == root.resolve():
+                return None
+            place, reason = parents[depth - 1], "not the fixed place"
+        message = f"handoff folder is refused ({reason}): {place}"
+        if reason == "not ignored":
+            name = "/" + "/".join(ds.PLACE_PARTS) + "/"
+            message += f"; add the line {name} to .gitignore (or .git/info/exclude); nothing is written until git ignores the folder"
+        return message
+    try:
+        in_home = full.parent.resolve() == state.HANDOFF_DIR.resolve()
+    except (OSError, RuntimeError):
+        in_home = False
+    session = writer_session()
+    if not in_home or session is None:
+        return None
+    try:
+        lines = full.read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        return None
+    top = head_value(lines, TOPLEVEL_RE)
+    if head_value(lines, SESSION_RE) != session or not top or not is_absolute_path(top):
+        return None
+    try:
+        found = ds.handoff_place(str(Path(top).expanduser()))
+    except Exception:
+        return None
+    if found["state"] == "home":
+        return None
+    message = (f"handoff file of a git repository is in the older folder ~/.claude/handoffs/; write it to "
+               f"{found['place']}/{ds.PLACE_SESSIONS}/ (the handoff file folder: line of Step 0)")
+    if found["state"] == "refused":
+        message += f"; the handoff folder is refused ({found['reason']})"
+    return message
+
+
 def continues_path(lines: "list[str]") -> "Path | None":
     """The previous handoff `**Continues:**` names, when it is an existing file; None otherwise."""
     value = head_value(lines, CONTINUES_RE)
@@ -645,7 +710,7 @@ def state_module():
     global _state_mod
     if _state_mod is False:
         names = ("carry_bounds", "carry_read", "carry_rows", "carry_key", "carry_short", "history_path", "CARRY_SECTIONS",
-                 "CARRY_KEY_RE", "CARRY_POINTER_RE", "CARRY_HISTORY_RE")
+                 "CARRY_KEY_RE", "CARRY_POINTER_RE", "CARRY_HISTORY_RE", "history_read_path")
         try:
             spec = importlib.util.spec_from_file_location("handoff_state", Path(__file__).with_name("handoff_state.py"))
             mod = importlib.util.module_from_spec(spec)
@@ -759,7 +824,7 @@ def accumulated_stored(state, raw: "list[str]", lines: "list[str]") -> "tuple[se
             break
     if head is None:
         top = head_value(lines, TOPLEVEL_RE)
-        head = str(state.history_path(top)) if top and is_absolute_path(top) else None
+        head = str(state.history_read_path(top)) if top and is_absolute_path(top) else None
     valid = state.carry_rows((accumulated_bytes(head) if head else None) or b"")[0]
     return set(valid), {(state.CARRY_KEY_RE.match(key).group(1), redact(text))
                         for key, found in valid.items() for _, text in found}
@@ -1791,13 +1856,16 @@ def full_target(target: str, cwd: str) -> str:
     return clean_path(t)
 
 
-def is_lane_procedure_write(target: str, cwd: str, script: bool) -> bool:
+def is_lane_procedure_write(target: str, cwd: str, script: bool, place: "str | None" = None) -> bool:
     """A writer lane's write that is the procedure's own, not another write (section 3.3): under this home's
-    ~/.claude/handoffs/ (history, results, the design file kept there), a path with a directory component exactly
+    ~/.claude/handoffs/ or, with `place`, under the handoff folder of this file's project (`<Toplevel>/.devenv-handoff`)
+    (history, results, the design file kept there), a path with a directory component exactly
     WORK_SCRATCH (`/tmp` included), or a redirect of a simple command that runs a handoff script."""
     if script:
         return True
     full = full_target(target, cwd)
+    if place is not None and full.startswith(place + "/") and ".." not in full.split("/"):
+        return True
     homes = {clean_path(str(Path.home())).rstrip("/")}
     try:
         homes.add(clean_path(str(Path.home().resolve())).rstrip("/"))  # a home reached through a link
@@ -1986,11 +2054,14 @@ def path_forms(path: str, cwd: str) -> "set[str]":
     return {f for f in forms if f}
 
 
-def is_procedure_write(path: str, handoff_name: str) -> bool:
-    """A write of the handoff procedure (section 3.3): under ~/.claude/handoffs/, the handoff file's own name, or a
-    directory component exactly WORK_SCRATCH."""
+def is_procedure_write(path: str, handoff_name: str, place: "str | None" = None) -> bool:
+    """A write of the handoff procedure (section 3.3): under ~/.claude/handoffs/, with `place` under the handoff
+    folder of this file's project (`<Toplevel>/.devenv-handoff`; another project's folder is not), the handoff file's
+    own name, or a directory component exactly WORK_SCRATCH."""
     clean = clean_path(path)
     if "/.claude/handoffs/" in clean:  # ~/.claude/handoffs/… and every absolute form of it
+        return True
+    if place is not None and clean.startswith(place + "/") and ".." not in clean.split("/"):
         return True
     parts = clean.split("/")
     return parts[-1] == handoff_name or WORK_SCRATCH in parts[:-1]
@@ -2058,10 +2129,10 @@ def return_body(rec: dict) -> str:
     return normalize(tags.get("result") or tags.get("summary") or text)
 
 
-def lane_writes(sub: "Path | list[Path]", forms: "set[str]") -> bool:
+def lane_writes(sub: "Path | list[Path]", forms: "set[str]", place: "str | None" = None) -> bool:
     """True when a subagent transcript (or the transcripts of one lane, lane_files) is the writer lane (section
     3.3): it writes the handoff file by its full path, every other write it makes (Write, Edit, MultiEdit,
-    NotebookEdit, a Bash redirect or `tee`) is the procedure's own (is_lane_procedure_write), and none of its Bash calls is a git call that changes state. Reading or naming the
+    NotebookEdit, a Bash redirect or `tee`) is the procedure's own (is_lane_procedure_write, `place` passed on), and none of its Bash calls is a git call that changes state. Reading or naming the
     file does not count; a write by another command (python, cp, mv, sed -i) is not seen."""
     wrote = False
     try:
@@ -2083,7 +2154,7 @@ def lane_writes(sub: "Path | list[Path]", forms: "set[str]") -> bool:
                         for target, _, script in call_writes(given, tool):
                             if is_handoff_target(target, forms, cwd):
                                 wrote = True
-                            elif not is_lane_procedure_write(target, cwd, script):
+                            elif not is_lane_procedure_write(target, cwd, script, place=place):
                                 return False
     except OSError:
         return False
@@ -2193,11 +2264,12 @@ def read_work_window(path: Path, forms: "set[str]", is_writer=None) -> dict:
 
 
 def work_items(rec: dict, results: dict, handoff_name: str,
-               failed: "set[str] | frozenset" = frozenset()) -> "list[tuple[str, str, set, str]]":
+               failed: "set[str] | frozenset" = frozenset(),
+               place: "str | None" = None) -> "list[tuple[str, str, set, str]]":
     """(kind, shown key, other keys, aux) per work item a window record holds (section 3.1). aux is the lane key of
     a return or a SendMessage, the `name` of an Agent call (empty when it has none), a runner's description, else
     "". The other keys are the ids a call result or a task notification gives. An Agent or Workflow call whose id
-    is in `failed` never launched and is no item."""
+    is in `failed` never launched and is no item. `place` goes to is_procedure_write."""
     out = []
     got = return_of(rec)
     if got:
@@ -2220,7 +2292,7 @@ def work_items(rec: dict, results: dict, handoff_name: str,
                 out.append(("send", to, set(), to))
         elif tool in WORK_TOOLS:
             path = given.get("file_path") or given.get("notebook_path")
-            if isinstance(path, str) and path and not is_procedure_write(path, handoff_name):
+            if isinstance(path, str) and path and not is_procedure_write(path, handoff_name, place=place):
                 out.append(("write", path, set(), ""))
         elif tool == "Bash":
             command = given.get("command") if isinstance(given.get("command"), str) else ""
@@ -2274,13 +2346,20 @@ def work_after_handoff(session_id: str, handoff_path: "Path | str", lines: "list
         handoff_name = Path(str(handoff_path)).name
         forms = handoff_forms(handoff_path)
         writer_cache: dict = {}
+        top = head_value(lines, TOPLEVEL_RE)  # the handoff folder of this file's project: its writes are the procedure's
+        state = state_module()
+        try:
+            parts = state.devenv_state().PLACE_PARTS if state is not None else None
+        except Exception:
+            parts = None
+        place = clean_path(top).rstrip("/") + "/" + "/".join(parts) if parts and top and is_absolute_path(top) else None
 
         def is_writer(lane: "str | None") -> bool:
             if not lane:
                 return False
             if lane not in writer_cache:
                 subs = lane_files(transcript.parent, lane)
-                writer_cache[lane] = bool(subs) and lane_writes(subs, forms)
+                writer_cache[lane] = bool(subs) and lane_writes(subs, forms, place=place)
             return writer_cache[lane]
 
         got = read_work_window(transcript, forms)
@@ -2335,7 +2414,7 @@ def work_after_handoff(session_id: str, handoff_path: "Path | str", lines: "list
         missing, sent, writers = [], set(), set()
         for rec in got["window"]:
             ts = message_time(rec)
-            for kind, key, extra, aux in work_items(rec, got["results"], handoff_name, got["failed"]):
+            for kind, key, extra, aux in work_items(rec, got["results"], handoff_name, got["failed"], place=place):
                 shown = key
                 if kind == "agent":
                     ident = min(extra) if extra else None
@@ -2536,6 +2615,8 @@ def main(argv: "list[str]") -> int:
                 failures.append((title, flat[:120] + f" (missing: {', '.join(missing_labels(item))})"))
     decisions = decisions_failures(lines)
     contract_pairs = resume_contract_parts(lines, git, path)
+    folder_problem = place_problem(path)  # the checker's first git call, only for a file in a project's handoff folder
+    contract_pairs.append(("handoff-folder", [folder_problem] if folder_problem else []))
     session, after, after_reason, before, reviews, review_reason = writer_session(), [], None, [], [], None
     work, work_reason, notes = [], None, []
     if session:  # the writing side: the head names this session, and its messages and review runs are recorded

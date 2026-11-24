@@ -1,6 +1,6 @@
 ---
 name: resume-handoff
-description: Load a /handoff file from ~/.claude/handoffs/, check the background work it lists, and brief before acting. Counterpart of /handoff.
+description: Load a /handoff file from the project's handoff folder or ~/.claude/handoffs/, check the background work it lists, and brief before acting. Counterpart of /handoff.
 argument-hint: "[<path>|<date>|<slug>] [--c]"
 allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py *)
 ---
@@ -16,7 +16,7 @@ command.
 ## Usage
 
 ```
-/resume-handoff                      # newest eligible file of this project in ~/.claude/handoffs/
+/resume-handoff                      # newest eligible file of this project in its handoff folder or ~/.claude/handoffs/
 /resume-handoff 2026-11-01           # newest eligible file of this project for that date
 /resume-handoff payments             # newest eligible file of this project whose short-id starts with that slug
 /resume-handoff <path>               # exactly that file
@@ -179,9 +179,11 @@ The Step 0 script resolves it and prints `handoff: <path>`. These are the rules 
   is not filtered by project; when it belongs to another project the script prints
   `continue: no (project mismatch)` and `WARNING: handoff project differs: <value>`, even with
   `--c`.
-- A date or slug argument: candidates are `~/.claude/handoffs/<date>-*-session.tmp` or
-  `~/.claude/handoffs/????-??-??-<slug>*-session.tmp` (the slug must start right after the date).
-- No argument: candidates are all `~/.claude/handoffs/*-session.tmp`.
+- A date or slug argument: candidates are `<date>-*-session.tmp` or `????-??-??-<slug>*-session.tmp` (the slug
+  must start right after the date) in both places: its handoff folder (`sessions/` of the `handoff folder:` line,
+  in a git repository) and `~/.claude/handoffs/`. Outside git only `~/.claude/handoffs/` is looked at.
+- No argument: candidates are all `*-session.tmp` files of its handoff folder and of `~/.claude/handoffs/`. The
+  older files under `~/.claude/handoffs/` are not moved; they stay candidates.
 - Argument words that are neither a continue token nor a date, a path, or a matching slug are
   dropped with `WARNING: ignored argument words: <words>`.
 
@@ -202,12 +204,15 @@ script prints `WARNING: newer handoff skipped (<reason>): <file name>` (at most 
 `no usable Exact Next Step`, `empty file`, `project unknown`, or `not valid UTF-8`. A file confirmed
 to belong to another project is not listed. A path argument is not affected by this rule.
 
-The `continue:` line carries one reason. When several apply, the order is `project mismatch` >
-`newer handoff skipped` > `unrecorded messages after handoff` > `unrecorded work after handoff`. The unrecorded-messages WARNING and
+A file chosen from the `sessions/` folder of a handoff folder whose `handoff folder:` line says `refused` gives
+`continue: no (handoff folder refused: <reason>)`, even with `--c`; a file chosen from `~/.claude/handoffs/` does not.
+
+The `continue:` line carries one reason. When several apply, the order is
+`project mismatch` > `handoff folder refused` > `newer handoff skipped` > `unrecorded messages after handoff` > `unrecorded work after handoff`. The unrecorded-messages WARNING and
 its quoted lines are printed whichever reason wins, and so are the work WARNING and its lines; `--c` does not change any of them.
 
 If the script prints `handoff: none found for this project`, report
-`No handoff file found for this project in ~/.claude/handoffs/` and stop. When the newest file
+`No handoff file found for this project in its handoff folder or ~/.claude/handoffs/` and stop. When the newest file
 overall belongs to another project, the script also prints
 `WARNING: newest handoff belongs to another project: <value>`; report it with the stop message.
 When only skipped files exist, the script prints the same `newer handoff skipped` WARNING lines
@@ -360,7 +365,7 @@ Decisions Made or Requirement Changes does not count.
 | `continue:` line | Action |
 |---|---|
 | `continue: yes (<token>)` | Print the briefing, then in the same turn: for every `returned` item, run its `after-return` first; leave `running` and `running?` items alone and wait for them; for every `lost` item, re-dispatch it from its `after-return` and the Decisions Made row its `decision` names; then carry out "Exact Next Step". Never end that turn with a question dialog |
-| `continue: no`, `continue: no (project mismatch)`, `continue: no (newer handoff skipped)`, `continue: no (unrecorded messages after handoff)`, or `continue: no (unrecorded work after handoff)` | Print the briefing and wait. Do not start working and do not touch files. When the user says to continue, act as in the row above; for `unrecorded messages after handoff` or `unrecorded work after handoff`, first follow the paragraph below for it |
+| `continue: no`, `continue: no (project mismatch)`, `continue: no (handoff folder refused: <reason>)`, `continue: no (newer handoff skipped)`, `continue: no (unrecorded messages after handoff)`, or `continue: no (unrecorded work after handoff)` | Print the briefing and wait. Do not start working and do not touch files. When the user says to continue, act as in the row above; for `unrecorded messages after handoff` or `unrecorded work after handoff`, first follow the paragraph below for it |
 
 For `continue: no (unrecorded messages after handoff)`, show the unrecorded message lines first
 (`AFTER HANDOFF:`) and wait. The user either records them in the old session or says to continue here.

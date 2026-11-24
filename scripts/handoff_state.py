@@ -7,7 +7,7 @@ Both commands start with the same bounded state block, so what /handoff writes i
 Usage:
   python3 ~/.claude/scripts/handoff_state.py <cwd>
       /handoff Step 0+2: state block (user rules file, toplevel, linked worktree, project key,
-      previous handoff, history file, project rules file, branch, head, upstream ahead/behind,
+      handoff folder, previous handoff, history file, project rules file, branch, head, upstream ahead/behind,
       status summary + status file, lockfile-changed, diffstat).
   python3 ~/.claude/scripts/handoff_state.py <cwd> --resume [<arg> ...] [--after-all]
       /resume-handoff Step 0+1: the same state block (without previous handoff, history file and
@@ -20,9 +20,12 @@ Usage:
       from stdin and appends them to the `history file:` of the project key; a key already in the file, or
       repeated in the input, is skipped. A malformed line (not four ` · ` fields, date not YYYY-MM-DD, empty
       key) writes nothing: exit 2 and `line N: <reason>` on stderr. Last stdout line:
-      `history: appended N · skipped M · <path>`.
+      `history: appended N · skipped M · <path>`. While the handoff folder is refused (below) it writes nothing:
+      exit 2 and `history: handoff folder refused (<reason>); nothing written` on stderr.
   python3 ~/.claude/scripts/handoff_state.py <cwd> --carry <handoff file>
-      /handoff compaction, keeping half: the file must be a regular file inside ~/.claude/handoffs/ (links followed).
+      /handoff compaction, keeping half: the file must be a regular file inside the sessions/ folder of the project's
+      handoff folder while its state is ok, or inside ~/.claude/handoffs/ (links followed). While the handoff folder is
+      refused it writes nothing at all: exit 2 and `carry: handoff folder refused (<reason>); nothing written`.
       Reads the items (`- ` lines; indented lines under one are the rest of it, joined with one space) of the
       `## What Did NOT Work` and `## Discarded Hypotheses` sections, up to the next `## ` or `---` line. Any other line
       in a section that has items (a sentence, a lone indented line, a CR) is an exit 2 with `line N`. Each item
@@ -36,7 +39,9 @@ Usage:
       again and each stored item ends in ` · L<n>`, its line number there (lines split on newline bytes), and the first
       item of the section is preceded by one `History: <history file> · <N> entries` line (N = items in the section).
       The history file is written first and the handoff file last, by a temporary file in its folder; if any step
-      fails nothing in the handoff file changed. Run it again on the same file and nothing changes. Last stdout line:
+      fails nothing in the handoff file changed. A History line naming the project's older history file under
+      ~/.claude/handoffs/history/ names the same file while that file's bytes start the history file (its copy, below).
+      Run it again on the same file and nothing changes. Last stdout line:
       `carry: did-not-work new=<a> kept=<b> stored=<c> ignored=<d> · discarded new=… · <history file>` (new = items
       without a pointer, kept = items with one, stored = lines added, ignored = unusable history lines of a key of
       this file). Exit 0, or 2 with `carry: <reason>` on stderr.
@@ -74,7 +79,7 @@ newest ~/.claude/projects/*/<id>.jsonl. Without the variable there are no such l
 In resume mode, when the chosen handoff's head carries `**Session:** <UUID>`, that session's transcript
 is read again: the messages the user gave it after its baseline /handoff input (below) that the file's
 `## After Handoff` section does not quote make `continue: no (unrecorded messages after handoff)`, even
-with `--c`. A `project mismatch` or `newer handoff skipped` reason wins over it, but either way
+with `--c`. A `project mismatch`, `handoff folder refused` or `newer handoff skipped` reason wins over it, but either way
 `WARNING: N user message(s) after the last /handoff are not in the handoff file` and one indented
 `「<message>」 (HH:MM:SSZ)` line per message (at most 5, then `… and N more`) follow the `handoff:` line.
 When the transcript cannot be judged, `WARNING: after-handoff messages not checked: <reason>` takes that
@@ -108,10 +113,27 @@ printed as `context-budget: <first line, cut to 200 chars>`. Exit 0 and 2 both c
 (2 means over budget); any other exit code or empty output prints a `WARNING: context-budget ...`
 line instead. The exit code of this script never changes. No file, no line, no warning.
 
+`handoff folder:` follows `project key:` in both modes (devenv_state.handoff_place). In a git repository the handoff
+folder is the fixed folder <main worktree>/.devenv-handoff/ (sessions/ for the handoff files, history.md, results/;
+in a bare repository's layout, which has no main worktree, the folder of the worktree itself, whose toplevel is then
+the project key),
+and git must ignore it: `handoff folder: <folder> (ok)` and `handoff file folder: <folder>/sessions`, or
+`handoff folder: <folder> (refused: <reason>)` (not ignored, tracked files, unsafe link, main worktree not found,
+git check failed, not the fixed place) with one fixing line for `not ignored` and `tracked files`; the script never
+adds the ignore line itself. Outside git (no .git in the cwd or above it) it is
+`handoff folder: ~/.claude/handoffs (home: not a git repository)` and `handoff file folder:` names the same folder,
+as before. Candidates are the files of ~/.claude/handoffs/ and, unless the state is home, of the project's sessions/
+folder (older files are not moved). In resume mode a chosen file inside the sessions/ folder of a refused handoff
+folder makes `continue: no (handoff folder refused: <reason>)`, even with `--c`, after `project mismatch` and before
+`newer handoff skipped`.
+
 `previous handoff:` is the newest handoff of the project key (a candidate for the new file's
-`**Continues:**`). `history file:` is the project's append-only record of closed items,
-~/.claude/handoffs/history/<project folder>-<sha1(project key)[:8]>.md, printed with `(exists)` or
-`(new)` so the model knows whether to create it or append to it.
+`**Continues:**`). `history file:` is the project's append-only record of closed items, history.md of the handoff
+folder (outside git ~/.claude/handoffs/history/<project folder>-<sha1(project key)[:8]>.md, as before), printed with
+`(exists)` or `(new)` so the model knows whether to create it or append to it. When it does not exist and the older
+file ~/.claude/handoffs/history/<project folder>-<sha1(project key)[:8]>.md does, a
+`history file (older place): <path> (exists; copied to the new place on the first history write)` line follows: the
+first `--append-history` or `--carry` copies it byte for byte (it stays as it was), so older line numbers hold.
 
 `head:` is the short sha of HEAD, or none. In resume mode, when the chosen handoff records a
 `- **HEAD:**` commit that exists in this repository, `since handoff: <N> commits · <M> files changed`
@@ -151,23 +173,25 @@ into pieces of at most PLAN_TOKENS tokens, written in order with one newline bet
 ~/.claude/handoffs/.state/<handoff file name>.long.txt (replaced on each run; the pieces joined give the line's bytes),
 and its ranges name that file instead; the handoff itself is never changed. The checker's
 `WARNING: handoff line …` lines are left out of the excerpt, as the size WARNING is. When CLAUDE_CODE_SESSION_ID is a
-UUID and the file is inside ~/.claude/handoffs/ the plan is also written to <state folder>/read-plan/<session id>.json (devenv_state.default_root(), read by
+UUID and the file is inside ~/.claude/handoffs/ or the sessions/ folder of an ok handoff folder the plan is also written to <state folder>/read-plan/<session id>.json (devenv_state.default_root(), read by
 hook_read.py in a report turn): {"version", "session", "handoff", "files": {path: {"size", "mtime_ns"}}, "ranges":
 [{"file", "offset", "limit"}], "rules": [the `user rules file:` and `rules file:` paths]}; otherwise nothing is
 written and nothing is printed about it. Every resume first removes the session's older plan file, so a resume
-that stores none (no handoff found, no plan made, a path outside ~/.claude/handoffs/) leaves none.
+that stores none (no handoff found, no plan made, a path outside both folders) leaves none.
 
 Each kind of WARNING line is capped at 3 lines; the third then says how many more there were.
 Every run appends one record to the run log (run_log.py next to this file).
 
-Exit codes: 0 ok · 1 resume found no handoff for this project · 2 usage, or Python older
-than 3.9 · 3 checker missing or crashed (a `WARNING: checker ...` line says which) · 4 internal
+Exit codes: 0 ok · 1 resume found no handoff for this project · 2 usage, Python older
+than 3.9, or --carry / --append-history refused (a refused handoff folder among the reasons) · 3 checker missing
+or crashed (a `WARNING: checker ...` line says which) · 4 internal
 error (traceback tail on stderr).
 Set HANDOFF_CHECKER to use a checker other than check_handoff.py next to this file.
 """
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import json
@@ -343,8 +367,114 @@ def write_status_file(top: Path, entries: list[tuple[str, str, str | None]]) -> 
     return str(target)
 
 
-def history_path(project: str) -> Path:
+def legacy_history_path(project: str) -> Path:
+    """The history file of the project in the older home folder (outside git it is still the history file)."""
     return HANDOFF_DIR / "history" / f"{Path(project).name}-{project_digest(project)}.md"
+
+
+def history_path(project: str) -> Path:
+    """The project's history file: history.md of its handoff folder, or the older home file when the folder state
+    of this run (RUN["handoff_folder"], set before any caller) is `home` (outside git)."""
+    if RUN.get("handoff_folder", {}).get("state") == "home":
+        return legacy_history_path(project)
+    return devenv_state().place_path(project) / devenv_state().PLACE_HISTORY
+
+
+def history_read_path(project: str) -> Path:
+    """The history file a read-only caller reads: the new one when it exists, else the older home one when that
+    exists, else the new one."""
+    new = history_path(project)
+    if new.is_file():
+        return new
+    old = legacy_history_path(project)
+    return old if old.is_file() else new
+
+
+def same_history_file(named: str, history: Path, project: str) -> bool:
+    """True when a History line naming `named` names `history`: the same path, or the older home history file of
+    the project while it is a regular file whose bytes start `history` (its copy, so its line numbers hold)."""
+    if named == str(history):
+        return True
+    old = legacy_history_path(project)
+    if named != str(old):
+        return False
+    try:
+        if old.is_symlink() or not old.is_file():
+            return False
+        return history.read_bytes().startswith(old.read_bytes())
+    except OSError:
+        return False
+
+
+def adopt_older_history(project: str) -> str | None:
+    """Copy the older home history file of the project, byte for byte, to the new history file once: nothing when
+    the new file exists or the older one is not a regular file. The copy is written to a temporary file in the
+    folder and linked into place, so an existing file is never written over and the older file is left as it was;
+    where the file system allows no hard links the bytes go in one exclusive create instead (removed again when the
+    write fails). Returns None, or why the copy failed (the caller then writes nothing)."""
+    new, old = history_path(project), legacy_history_path(project)
+    if new == old:
+        return None
+    temp = None
+    try:
+        if new.exists() or new.is_symlink() or old.is_symlink() or not old.is_file():
+            return None
+        data = old.read_bytes()
+        new.parent.mkdir(parents=True, exist_ok=True)
+        temp = new.with_name(f".{new.name}.{os.urandom(6).hex()}.adopt")
+        with temp.open("xb") as f:
+            f.write(data)
+        try:
+            os.link(temp, new)
+        except FileExistsError:
+            pass  # written meanwhile: that file stays
+        except OSError as exc:  # no hard links on this file system: one exclusive write, never over a file
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP):
+                raise
+            try:
+                out = new.open("xb")
+            except FileExistsError:
+                return None
+            try:
+                with out:
+                    out.write(data)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.unlink(new)
+                raise
+        return None
+    except OSError as exc:
+        return f"older history file not copied ({type(exc).__name__}: {exc})"
+    finally:
+        if temp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+
+
+def candidate_folders(project: str) -> list[Path]:
+    """The folders whose handoff files are candidates: the older home folder and, unless the folder state of this
+    run is `home` (outside git), the project's sessions/ folder."""
+    if RUN.get("handoff_folder", {}).get("state") == "home":
+        return [HANDOFF_DIR]
+    ds = devenv_state()
+    return [HANDOFF_DIR, ds.place_path(project) / ds.PLACE_SESSIONS]
+
+
+def handoff_folder_lines(place: dict) -> list[str]:
+    """The `handoff folder:` line of the state block (devenv_state.handoff_place), with the `handoff file folder:`
+    line when it is not refused, or the fixing line of a refusal git can be told about."""
+    if place["state"] == "home":
+        return [f"handoff folder: {HANDOFF_DIR} (home: {place['reason']})", f"handoff file folder: {HANDOFF_DIR}"]
+    if place["state"] == "ok":
+        return [f"handoff folder: {place['place']} (ok)",
+                f"handoff file folder: {place['place'] / devenv_state().PLACE_SESSIONS}"]
+    lines = [f"handoff folder: {place['place']} (refused: {place['reason']})"]
+    if place["reason"] == "not ignored":
+        name = "/" + "/".join(devenv_state().PLACE_PARTS) + "/"
+        lines.append(f"  add the line {name} to .gitignore (or .git/info/exclude); nothing is written until git ignores the folder")
+    elif place["reason"] == "tracked files":
+        lines.append("  git tracks a file in it; untrack it (the folder must hold only ignored files)")
+    return lines
 
 
 def chain_lines() -> None:
@@ -356,6 +486,9 @@ def chain_lines() -> None:
     RUN["handoff"] = str(previous) if previous else None
     history = history_path(RUN["project"])
     print(f"history file: {history} ({'exists' if history.is_file() else 'new'})")
+    old = legacy_history_path(RUN["project"])
+    if RUN.get("handoff_folder", {}).get("state") in ("ok", "refused") and not history.is_file() and old.is_file():
+        print(f"history file (older place): {old} (exists; copied to the new place on the first history write)")
 
 
 def state_block(cwd: Path, with_diffstat: bool) -> tuple[bool, str | None]:
@@ -370,6 +503,8 @@ def state_block(cwd: Path, with_diffstat: bool) -> tuple[bool, str | None]:
         print(f"toplevel: not a git repository ({cwd})")
         RUN["project"] = found["project"]
         print(f"project key: {RUN['project']}")
+        RUN["handoff_folder"] = devenv_state().handoff_place(cwd)
+        print("\n".join(handoff_folder_lines(RUN["handoff_folder"])))
         if with_diffstat:
             chain_lines()
         print("head: none")
@@ -381,8 +516,10 @@ def state_block(cwd: Path, with_diffstat: bool) -> tuple[bool, str | None]:
     linked = found["linked"]
     main_tree = Path(found["project"])
     print(f"linked worktree: {'yes' if linked else 'no'}" + (f" (main: {main_tree})" if linked else ""))
-    RUN["project"] = main_tree.as_posix()
+    RUN["handoff_folder"] = devenv_state().handoff_place(cwd)
+    RUN["project"] = RUN["handoff_folder"]["project"]  # the main worktree; a bare repository's worktree itself
     print(f"project key: {RUN['project']}")
+    print("\n".join(handoff_folder_lines(RUN["handoff_folder"])))
     if with_diffstat:
         chain_lines()
 
@@ -508,7 +645,8 @@ def is_selector_word(word: str) -> bool:
     """A date, a path, or a slug that names at least one handoff file."""
     if DATE_RE.match(word) or "/" in word or "\\" in word or word.endswith(".tmp"):
         return True
-    return any(HANDOFF_DIR.glob(f"????-??-??-{word}*-session.tmp"))
+    folders = candidate_folders(RUN["project"]) if "project" in RUN else [HANDOFF_DIR]
+    return any(any(folder.glob(f"????-??-??-{word}*-session.tmp")) for folder in folders)
 
 
 def parse_args(args: list[str]) -> tuple[str | None, str | None, list[str]]:
@@ -610,7 +748,7 @@ def resolve_handoff(selector: str | None, project: str) -> tuple[Path | None, li
         pattern = "*-session.tmp"
     key = path_key(project)
     found, skipped, unreadable = [], [], []
-    for p in HANDOFF_DIR.glob(pattern):
+    for p in [hit for folder in candidate_folders(project) for hit in folder.glob(pattern)]:
         if not p.is_file():
             continue
         try:
@@ -959,12 +1097,18 @@ def drop_plan() -> None:
 
 
 def under_handoffs(path: Path) -> bool:
-    """True when `path` (links followed) is inside the handoffs folder."""
-    try:
-        path.resolve().relative_to(HANDOFF_DIR.resolve())
-    except (OSError, ValueError, RuntimeError):
-        return False
-    return True
+    """True when `path` (links followed) is inside the older home handoffs folder or, when the folder state of this
+    run is `ok`, inside the sessions/ folder of the project's handoff folder."""
+    folders = [HANDOFF_DIR]
+    if RUN.get("handoff_folder", {}).get("state") == "ok" and RUN.get("project"):
+        folders.append(devenv_state().place_path(RUN["project"]) / devenv_state().PLACE_SESSIONS)
+    for folder in folders:
+        try:
+            path.resolve().relative_to(folder.resolve())
+        except (OSError, ValueError, RuntimeError):
+            continue
+        return True
+    return False
 
 
 def read_plan_lines(path: Path) -> None:
@@ -1057,6 +1201,14 @@ def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
         key, shown = handoff_project(path.read_text(encoding="utf-8", errors="replace"))
         if key != path_key(RUN["project"]):
             mismatch = shown or "unknown"
+    folder = RUN.get("handoff_folder", {})
+    refused = None  # a file chosen from the project's handoff folder while that folder is refused
+    if path is not None and folder.get("state") == "refused":
+        try:
+            path.resolve().relative_to((devenv_state().place_path(RUN["project"]) / "sessions").resolve())
+            refused = folder["reason"]
+        except (OSError, ValueError, RuntimeError):
+            pass
     unrecorded, gate, before = handoff_gate_lines(path, after_all) if path is not None else (False, [], [])
     unrecorded_work, work = unrecorded_work_lines(path, after_all) if path is not None else (False, [])
     if work[:1] and gate[:1] and work[0].startswith(WORK_NOT_CHECKED_WARNING) and \
@@ -1064,6 +1216,8 @@ def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
         work = []  # the same transcript failed the same way: the messages WARNING says it
     if mismatch:
         RUN["continue"] = "no (project mismatch)"
+    elif refused:
+        RUN["continue"] = f"no (handoff folder refused: {refused})"
     elif skipped:
         RUN["continue"] = "no (newer handoff skipped)"
     elif unrecorded:
@@ -1114,8 +1268,13 @@ def valid_date(text: str) -> bool:
 
 
 def append_history(cwd: Path) -> int:
-    """`--append-history`: stdin lines to the project's history file. All or nothing; known keys are skipped."""
-    project = devenv_state().git_project(cwd)["project"]
+    """`--append-history`: stdin lines to the project's history file. All or nothing; known keys are skipped.
+    Nothing is written while the project's handoff folder is refused."""
+    RUN["handoff_folder"] = place = devenv_state().handoff_place(cwd)
+    if place["state"] == "refused":
+        sys.stderr.write(f"history: handoff folder refused ({place['reason']}); nothing written\n")
+        return 2
+    project = place["project"]
     RUN["project"] = project
     path = history_path(project)
     try:
@@ -1139,6 +1298,10 @@ def append_history(cwd: Path) -> int:
             rows.append((fields[1].strip(), line))
             continue
         sys.stderr.write(f"line {number}: {reason}\n")
+        return 2
+    problem = adopt_older_history(project) if place["state"] == "ok" else None
+    if problem:
+        sys.stderr.write(f"history: {problem}; nothing written\n")
         return 2
     try:
         existing = path.read_bytes() if path.is_file() else b""
@@ -1367,8 +1530,12 @@ def carry(cwd: Path, target: str) -> int:
     """`--carry <handoff file>`: store the items of the two accumulated sections in the history file, then mark
     them in the file with their history line numbers; with a previous handoff, also store its items and the
     Constraints and Changes entries of its Goal (carried), without writing them back (module docstring). Exit 2
-    with nothing changed in the handoff file on any failure."""
-    project = devenv_state().git_project(cwd)["project"]
+    with nothing changed in the handoff file on any failure, and with nothing written at all while the project's
+    handoff folder is refused."""
+    RUN["handoff_folder"] = place = devenv_state().handoff_place(cwd)
+    if place["state"] == "refused":
+        return carry_fail(f"handoff folder refused ({place['reason']}); nothing written")
+    project = place["project"]
     RUN["project"] = project
     history = history_path(project)
     path = Path(target).expanduser()
@@ -1451,13 +1618,16 @@ def carry(cwd: Path, target: str) -> int:
         for _, message in problems:
             sys.stderr.write(f"carry: chain: {message}\n")
         return carry_fail("nothing written")
+    problem = adopt_older_history(project) if place["state"] == "ok" else None  # before the History lines are compared
+    if problem:
+        return carry_fail(f"{problem}; nothing written")
     for _, _, _, items, hist, _ in sections:
         if hist is not None and any(item[3] for item in items) \
-                and CARRY_HISTORY_RE.match(lines[hist]).group(1) != str(history):
+                and not same_history_file(CARRY_HISTORY_RE.match(lines[hist]).group(1), history, project):
             return carry_fail("a History line names another history file than this project's; nothing written")
     for old_items, old_hist in earlier.values():
         if old_hist is not None and any(item[3] for item in old_items) \
-                and CARRY_HISTORY_RE.match(prev[old_hist]).group(1) != str(history):
+                and not same_history_file(CARRY_HISTORY_RE.match(prev[old_hist]).group(1), history, project):
             return carry_fail("chain: previous handoff names another history file; nothing written")
     try:
         old = history.read_bytes() if history.is_file() else b""

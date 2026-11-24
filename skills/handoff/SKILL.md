@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a session handoff file to ~/.claude/handoffs/ without stopping any running work, so a future session can resume with full context. Read back with /resume-handoff.
+description: Write a session handoff file to the project's handoff folder (.devenv-handoff/ of a git repository, which git must ignore; ~/.claude/handoffs/ outside git) without stopping any running work, so a future session can resume with full context. Read back with /resume-handoff.
 allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py *), Bash(env -u CLAUDE_CODE_SESSION_ID devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py *)
 ---
 
@@ -19,7 +19,7 @@ command.
   `forbidden-writes`). The history file is appended to, never written over: the command never rewrites,
   deletes, or edits existing lines in it. A lane that writes the handoff file for the session may make the
   same writes; only a design file outside `~/.claude/handoffs/` makes its dispatch and return count as work
-  (Step 6). The lines such a lane still has to add are written by the session with an Edit or handed to a
+  (Step 6; the project's handoff folder of Step 0 counts as that folder too). The lines such a lane still has to add are written by the session with an Edit or handed to a
   new lane; sending the same lane again makes another send and return.
 - It never stops subagents, background jobs, monitors, or scheduled tasks, and never tells them
   to stop.
@@ -52,7 +52,7 @@ rules file paths, branch, upstream ahead/behind, a one-line git status summary, 
 lockfile-changed flag, a `diffstat:` line, a `head:` line (the short commit id, or `none`), a
 `previous handoff:` line (the most recent handoff of the same project key, or `none`; a candidate
 for the `**Continues:**` header), a `history file:` line (the path of this project's history file
-followed by `(exists)` or `(new)`, printed even when the file does not exist yet), and optionally a
+followed by `(exists)` or `(new)`, printed even when the file does not exist yet), a `handoff folder:` line (the handoff folder and its state: `ok`, `home` outside git, or `refused: <reason>`) and, when it is not refused, a `handoff file folder:` line, and optionally a
 `context-budget:` line. The status block never lists file names: the full list goes to the file
 named on the `status file:` line.
 
@@ -95,6 +95,9 @@ that section is not applied.
 
 `/resume-handoff` runs the same script with `--resume`. Whatever this step prints is what the next
 session will compare against, so `Session State` is written from this output and nothing else.
+
+When the `handoff folder:` line says `refused`, write nothing in any later step, results included:
+show the reason to the user and stop.
 
 ### Step 1: Gather what only this session knows
 
@@ -171,7 +174,7 @@ scheduled item has the same keys with `fires-at` in place of `result`:
 path), never a sentence. A `result` under `.claude/jobs/` fails the checker, because that location
 is cleaned up automatically. A `result` under `/tmp/claude-` or `/private/tmp/claude-` (background
 task output) fails the same way. For a finished item whose result sits there, copy the result to a
-durable location (for example `~/.claude/handoffs/results/<short-id>-<name>.md`, written with Write)
+durable location (for example `<handoff folder>/results/<short-id>-<name>.md`, written with Write while the `handoff folder:` line says `ok` or `home`)
 and put the copy's path in `result`. For an item still running whose output will land there, put
 the jobs path in `done-when` (where to watch), put the durable destination in `result`, and make
 the first step of `after-return` "copy the jobs result to `result`". The next session judges live
@@ -187,14 +190,15 @@ results; they cost network and database calls, and several of the usual commands
 
 ### Step 3: Locate the folder
 
-The handoff folder is `~/.claude/handoffs/`. Write creates the parent folder when the file is
+The handoff folder is the folder named on the `handoff folder:` line of Step 0 (`<project>/.devenv-handoff/` in a
+git repository, fixed, and git must ignore it; `~/.claude/handoffs/` outside git). Write creates the parent folder when the file is
 written, so no separate folder-creation command is needed. Never write into
 `~/.claude/session-data/` or any other folder owned by a plugin, and never into a path the project
 layer lists under `forbidden-writes`.
 
 ### Step 4: Choose the filename
 
-Write to `~/.claude/handoffs/YYYY-MM-DD-<short-id>-session.tmp` using today's actual date.
+Write to `<handoff file folder>/YYYY-MM-DD-<short-id>-session.tmp` using today's actual date, where `<handoff file folder>` is the folder on the `handoff file folder:` line of Step 0.
 
 The short-id rules:
 
@@ -490,7 +494,7 @@ handoff file; a handoff file written only by a relative or variable path (`cd <f
 `"$H/<name>"`), found only by the checker run or not at all; a lane's `H=…; cat >> "$H"` and a checker run
 piped into `tee <log>`, which count as other writes of that lane; and a line added to the handoff file with a
 Write, which moves the baseline (add lines with an Edit or `>>`). The handoff procedure's own calls are not work:
-writes under `~/.claude/handoffs/` or to the handoff file's name; writes to a path with a component `tmp` (`/tmp` included), so real work there is not counted
+writes under `~/.claude/handoffs/`, under the handoff folder of the file's own `**Toplevel:**` project (`<Toplevel>/.devenv-handoff/`; a write under another project's folder is work), or to the handoff file's name; writes to a path with a component `tmp` (`/tmp` included), so real work there is not counted
 either; a simple command that runs one of the three handoff scripts (that command only: `git add` of a script
 is work); and the writer lane, whose transcript has a Write or Edit of the handoff file or a Bash redirect or
 `tee` into the handoff file (full path compared), writes nothing but such procedure writes or a handoff script's

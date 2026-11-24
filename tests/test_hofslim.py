@@ -72,6 +72,8 @@ class HandoffSlimTests(unittest.TestCase):
         (self.repo / "a.txt").write_text("a\n", encoding="utf-8", newline="\n")
         for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
             subprocess.run(["git", *ident, "-C", str(self.repo), *args], capture_output=True, env=self.env(), check=True)
+        (self.repo / ".git" / "info").mkdir(parents=True, exist_ok=True)  # hofhome-u1: K2
+        (self.repo / ".git" / "info" / "exclude").write_text("/.devenv-handoff/\n", encoding="utf-8")  # hofhome-u1: K2
         self.base = VALID.read_text(encoding="utf-8").replace("**Toplevel:** /home/u/sample-project",
                                                               f"**Toplevel:** {self.repo.as_posix()}", 1)
         self.today = date.today().isoformat()
@@ -104,7 +106,7 @@ class HandoffSlimTests(unittest.TestCase):
         return SEP.join((self.today, f"{kind}-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:8]}", kind, text))
 
     def history(self):
-        found = sorted((self.handoffs / "history").glob("*.md"))
+        found = sorted((self.repo / ".devenv-handoff").glob("history.md"))  # hofhome-u1: K1
         self.assertEqual(len(found), 1, found)
         return found[0]
 
@@ -157,8 +159,7 @@ class HandoffSlimTests(unittest.TestCase):
 
     def project_history(self):
         """The project history file `--carry` writes and the checker reads, its path built here with hashlib."""
-        digest = hashlib.sha1(self.repo.as_posix().encode("utf-8")).hexdigest()[:8]
-        return self.handoffs / "history" / f"{self.repo.name}-{digest}.md"
+        return self.repo / ".devenv-handoff" / "history.md"  # hofhome-u1: K1
 
     def assert_kept(self, earlier, new):
         """Every earlier text is the text of a history line or stands in the new file."""

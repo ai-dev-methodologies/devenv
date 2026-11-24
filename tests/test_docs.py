@@ -753,7 +753,7 @@ class ResumeDocTests(Base):
         block = self._briefing_block()
         self.assertLess(block.index("AFTER HANDOFF:"), block.index("GOAL (carried):"))
         step1 = self.text.split("### Step 1", 1)[1].split("### Step 2", 1)[0]
-        self.matches(r"(?s)project mismatch.{0,12}>.{0,12}newer handoff skipped.{0,12}>.{0,12}unrecorded messages after handoff", step1)
+        self.matches(r"(?s)project mismatch.{0,12}>.{0,12}handoff folder refused.{0,12}>.{0,12}newer handoff skipped.{0,12}>.{0,12}unrecorded messages after handoff", step1)  # hofhome-u1: K4
         rows = [r for r in self._table_rows() if r.lstrip().startswith("| `continue: no`")]
         self.assertTrue(rows)
         self.has("continue: no (unrecorded messages after handoff)", rows[0])
