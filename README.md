@@ -327,7 +327,7 @@ Setup installs what the engine itself relies on without a question, and asks onl
 | Always installed | The rule for when devenv's Stop hook blocks for context, `context-stop-handoff.md` | `~/.claude/rules/` |
 | Always installed | The fixed entry script `devenv_engine.py` (see "Fixed Entry Script") | `~/.claude/scripts/` |
 | Always installed | The user rules file with the handoff additions and `## doctor-settings`, placed only when missing | `~/.claude/devenv.local.md` |
-| Asked: 1. delegation (group `delegation`, recommended) | Seven agent definitions (one exploration tier, three implementation tiers, two review tiers, one adjudication tier, each pinning a model family alias and an effort; see `baseline/files/agents/`), the rules `subagent-model-routing.md` and `main-session-scope.md`, and three block items: delegation structure, the cap on concurrent agents, and messages sent to a running subagent. Choosing it also turns on the Agent gate (see "Agent Gate"): every subagent call in every session names a model and an effort that match the type's pins | `~/.claude/agents/`, `~/.claude/rules/`, the block |
+| Asked: 1. delegation (group `delegation`, recommended) | Eight agent definitions (one exploration tier, three implementation tiers, two review tiers, two adjudication tiers, each pinning a model family alias and an effort; see `baseline/files/agents/`), the rules `subagent-model-routing.md` and `main-session-scope.md`, and three block items: delegation structure, the cap on concurrent agents, and messages sent to a running subagent. Choosing it also turns on the Agent gate (see "Agent Gate"): every subagent call in every session names a model and an effort that match the type's pins | `~/.claude/agents/`, `~/.claude/rules/`, the block |
 | Asked: 2. main session (group `main-session`, recommended) | The rules `parallel-first-main-role.md` (with the work order) and `user-input-visibility.md` | `~/.claude/rules/` |
 | Asked: 3. block sections | The sections of the block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` (49 items in 10 sections; recommended: Operating rules, Git hygiene, Coding guidelines). Single items can be added or dropped by id. With nothing chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
 | Asked: 4. cross critic | The cross critic choice (see "Cross Critic"). Only with Codex is the quota check script `codex_quota.py` placed (group `codex`) | `## cross-critic`, `~/.claude/scripts/` |
@@ -377,7 +377,7 @@ A cross critic is a second reviewer from another tool or model that reviews plan
 - Not in use yet: `resolve` checks only the grammar, and the judging function `judge_command_text` is in the script, but no command of the skill calls it. Until a later change adds that command, the key admits nothing.
 
 ## Subagents and Instructions
-The seven tier agent definitions of the baseline set `omitClaudeMd: true`. A subagent of those types starts without the instruction files and gets only what its task needs.
+The eight tier agent definitions of the baseline set `omitClaudeMd: true`. A subagent of those types starts without the instruction files and gets only what its task needs.
 
 - Left out: the user's `~/.claude/CLAUDE.md`, the project's `CLAUDE.md` and `CLAUDE.local.md`, and the user's rules files without a path scope. Path-scoped rules files and managed policy files still load.
 - Given instead: the definition's own `## Worker rules` section, and the order. The order states every project fact the task needs: paths, decisions, formats and prohibitions.

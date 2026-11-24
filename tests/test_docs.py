@@ -1247,6 +1247,31 @@ class ReadmePairTests(unittest.TestCase):
             self.assertNotIn("`developer_backlog`", text)
 
 
+class AgentCountDocTests(unittest.TestCase):
+    """The docs count the agent definitions of the delegation group: eight, two of them adjudication tiers."""
+
+    def test_the_docs_count_eight_agent_definitions_with_two_adjudication_tiers(self):
+        dot = chr(0xB7)
+        files = {
+            README: ["Eight agent definitions", "two adjudication tiers", "The eight tier agent definitions"],
+            README_KO: ["에이전트 정의 8개", "판정 2단계", "tier 에이전트 정의 8개는", "정의 8개는 모두"],
+            ROOT / "docs" / "blueprint.md": [
+                "Eight tier agent definitions (one exploration, three implementation, two review, two adjudication tiers)",
+                "Places the eight tier agent definitions"],
+            ROOT / "docs" / "blueprint.ko.md": [
+                f"tier 에이전트 정의 8개(탐색 1{dot}구현 3{dot}검토 2{dot}판정 2단계)", "tier 에이전트 정의 8개와"],
+            ROOT / "skills" / "setup" / "SKILL.md": ["install the eight tier agent definitions"],
+        }
+        for path, phrases in files.items():
+            text = read(path)
+            for phrase in phrases:
+                with self.subTest(file=path.name, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for old in (r"(?i)seven (tier )?agent", "정의 7개", "판정 1단계"):
+                with self.subTest(file=path.name, old=old):
+                    self.assertIsNone(re.search(old, text))
+
+
 class RunReportDocTests(unittest.TestCase):
     """The run log fields, run_report.py, and where the report call may appear."""
 

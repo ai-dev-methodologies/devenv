@@ -348,7 +348,7 @@ flowchart TD
 | 컨텍스트 정지 규칙 | `context-stop-handoff.md` | `~/.claude/rules/` | 항상 |
 | 고정 진입 스크립트 | `devenv_engine.py` | `~/.claude/scripts/` | 항상 |
 | 사용자 규칙 파일 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 `devenv.local.md` | `~/.claude/` | 항상. 없을 때만 놓고 추적하지 않는다 |
-| 위임 구조 묶음 | tier 에이전트 정의 7개(탐색 1·구현 3·검토 2·판정 1단계), `subagent-model-routing.md`, `main-session-scope.md`, 블록 항목 3개 | `~/.claude/agents/`·`~/.claude/rules/`·블록 | 고를 때. Agent 게이트도 켜진다 |
+| 위임 구조 묶음 | tier 에이전트 정의 8개(탐색 1·구현 3·검토 2·판정 2단계), `subagent-model-routing.md`, `main-session-scope.md`, 블록 항목 3개 | `~/.claude/agents/`·`~/.claude/rules/`·블록 | 고를 때. Agent 게이트도 켜진다 |
 | 메인 세션 묶음 | `parallel-first-main-role.md`·`user-input-visibility.md` | `~/.claude/rules/` | 고를 때 |
 | `CLAUDE.md` 블록 | `DEVENV:START`와 `DEVENV:END` 표지 사이의 항목 49개(절 10개) | `~/.claude/CLAUDE.md` | 고른 절과 항목만 |
 | 교차 비판 한도 확인 스크립트 | 교차 비판이 지정할 수 있는 외부 검토 도구용 스크립트 하나 | `~/.claude/scripts/` | 그 도구를 고를 때만 |
@@ -398,7 +398,7 @@ macOS와 Linux를 지원한다. `bin/devenv-py`가 POSIX 셸 스크립트라 Win
 
 | 질문 | 권장 | 「예」가 바꾸는 것 |
 |---|---|---|
-| 1. 위임 구조 | 예 | tier 에이전트 정의 7개와 라우팅 규칙을 놓고, 블록 항목 3개를 더하고, 모든 세션에 Agent 게이트를 켠다 |
+| 1. 위임 구조 | 예 | tier 에이전트 정의 8개와 라우팅 규칙을 놓고, 블록 항목 3개를 더하고, 모든 세션에 Agent 게이트를 켠다 |
 | 2. 메인 세션 | 예 | 작업 순서 규칙과 사용자 입력 표시 규칙을 놓는다 |
 | 3. 블록 절 | Operating rules·Git hygiene·Coding guidelines | 고른 항목을 `~/.claude/CLAUDE.md`의 표시 블록에 쓴다. 아무것도 고르지 않으면 `CLAUDE.md`를 열지 않는다 |
 | 4. 교차 비판 | 이미 쓰는 것. 없으면 none | 도구·model·effort를 사용자 층의 `## cross-critic`에 저장한다. `none`이면 교차 비판이 없다 |

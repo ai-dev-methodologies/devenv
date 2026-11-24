@@ -1402,7 +1402,7 @@ class ShippedBundleTests(unittest.TestCase):
     def test_shipped_bundle_parses_with_the_plugin_version(self):
         self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"],
                          self.bundle.version)
-        self.assertEqual(16, len(self.bundle.files))
+        self.assertEqual(17, len(self.bundle.files))
 
     def test_every_source_exists_and_targets_stay_in_the_allowed_places(self):
         for src, target in self.bundle.files:
@@ -1490,7 +1490,7 @@ class ShippedBundleTests(unittest.TestCase):
 
     def test_agent_definitions_pin_name_model_and_effort(self):
         agents = [(src, t) for src, t in self.bundle.files if t.startswith("agents/")]
-        self.assertEqual(7, len(agents))
+        self.assertEqual(8, len(agents))
         for src, target in agents:
             with self.subTest(target=target):
                 fields = frontmatter_fields(src.read_text(encoding="utf-8"))
@@ -1498,6 +1498,18 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertEqual(Path(target).stem, fields.get("name"))
                 self.assertIn(fields.get("model"), ALIASES)
                 self.assertIn(fields.get("effort"), EFFORTS)
+
+    def test_the_second_judgment_definition_pins_the_narrow_effort_with_the_keys_of_the_final_one(self):
+        agents = BUNDLE / "files" / "agents"
+        narrow = frontmatter_fields((agents / "judge-med.md").read_text(encoding="utf-8"))
+        final = frontmatter_fields((agents / ("judge" + "-max.md")).read_text(encoding="utf-8"))
+        self.assertIsNotNone(narrow, "no frontmatter")
+        self.assertEqual("judge-med", narrow.get("name"))
+        self.assertEqual("fa" + "ble", narrow.get("model"))
+        self.assertEqual("medium", narrow.get("effort"))
+        self.assertEqual("true", narrow.get("omitClaudeMd"))
+        self.assertEqual(set(final), set(narrow))
+        self.assertEqual(final.get("disallowedTools"), narrow.get("disallowedTools"))
 
     def agent_bodies(self):
         for src, target in self.bundle.files:
@@ -1735,21 +1747,21 @@ class ShippedApplyTests(unittest.TestCase):
 
     def test_empty_home_without_groups_gets_the_always_installed_files_only(self):
         m, _ = self.sync("--apply")
-        self.assertEqual(("4", "12", "4", "none"), (m["new"], m["unchosen"], m["writes"], m["block"]))
+        self.assertEqual(("4", "13", "4", "none"), (m["new"], m["unchosen"], m["writes"], m["block"]))
         self.assertFalse((self.home / ".claude" / "agents").exists())
         self.assertFalse((self.home / ".claude" / "scripts" / f"{TOOL}_quota.py").exists())
         self.assertTrue((self.home / ".claude" / "scripts" / "devenv_engine.py").exists())
 
     def test_empty_home_with_every_group_gets_all_files_and_the_delegation_items(self):
         m, _ = self.sync("--apply", "--groups", ALL_GROUPS)
-        self.assertEqual(("16", "17", "new"), (m["new"], m["writes"], m["block"]))
+        self.assertEqual(("17", "18", "new"), (m["new"], m["writes"], m["block"]))
         for src, target in self.files:
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
         block = (self.home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
         self.assertEqual(["## Delegation", "## Lessons: Scope"], re.findall(r"(?m)^## .*$", block))
         self.assertEqual(3, len(re.findall(r"(?m)^- ", block)), "the three items that come with the group")
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "15", "1", "0", "same"), (m["new"], m["same"], m["kuf"], m["writes"], m["block"]))
+        self.assertEqual(("0", "16", "1", "0", "same"), (m["new"], m["same"], m["kuf"], m["writes"], m["block"]))
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -1760,7 +1772,7 @@ class ShippedApplyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
         m, out = self.sync("--apply", "--groups", ALL_GROUPS)
-        self.assertEqual(("0", "15", "1", "1", "new"), (m["new"], m["cu"], m["kuf"], m["writes"], m["block"]),
+        self.assertEqual(("0", "16", "1", "1", "new"), (m["new"], m["cu"], m["kuf"], m["writes"], m["block"]),
                          "only the block of the delegation items is written")
         self.assertIn("kept-user-file devenv.local.md", out)
         for _, target in self.files:

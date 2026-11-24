@@ -20,6 +20,8 @@ EXECUTOR_MAX = "executor" + "-max"
 REVIEWER_HIGH = "reviewer" + "-high"
 REVIEWER_XHIGH = "reviewer" + "-xhigh"
 JUDGE_MAX = "judge" + "-max"
+FAMILY = "fa" + "ble"
+MIDDLE_DOT = chr(0xB7)
 REVIEW_DEFS = [FILES / "agents" / f"{name}.md" for name in (REVIEWER_HIGH, REVIEWER_XHIGH, JUDGE_MAX)]
 EXECUTOR_DEFS = [FILES / "agents" / f"{name}.md" for name in (EXPLORER_LOW, EXECUTOR_MED, EXECUTOR_HIGH, EXECUTOR_MAX)]
 
@@ -86,6 +88,15 @@ class RoutingRule(RuleTestCase):
                          f"`{EXECUTOR_HIGH}`", f"`{EXECUTOR_MAX}`", f"`{REVIEWER_HIGH}`")
         review = next(i for i, line in enumerate(self.lines) if line.startswith(f"   - Review → `{REVIEWER_HIGH}`"))
         self.assertIn("Plan lane of a grade ③ change →", self.lines[review + 1])
+
+    def test_the_second_judgment_goes_to_the_narrow_lane_and_the_final_judge_keeps_the_final_verdicts(self):
+        self.assert_line(self.lines, "`judge-med`", f"({FAMILY}{MIDDLE_DOT}medium)", f"`{JUDGE_MAX}`",
+                         f"({FAMILY}{MIDDLE_DOT}xhigh)", "always goes to", "permission and security controls included",
+                         "used only for a final verdict")
+        self.assertFalse(any("The second adversarial lane" in line for line in self.lines))
+        self.assert_line(self.lines, f"When {FAMILY} is not available", "judge-med", f"`{REVIEWER_XHIGH}`",
+                         "Do not edit the agent definitions")
+        self.assertFalse(any(f"change the {JUDGE_MAX} definition" in line for line in self.lines))
 
     def test_decision_points_section_position(self):
         self.assertEqual(sum(1 for line in self.lines if line == "## Decision points"), 1)
@@ -233,6 +244,36 @@ class ReviewDefinitions(RuleTestCase):
     def test_executor_family_has_no_same_cause_tag(self):
         for path in EXECUTOR_DEFS:
             self.assertNotIn("[H same cause]", read(path), path.name)
+
+
+class SecondJudgmentDefinition(RuleTestCase):
+    FINDINGS = "## Findings across rounds"
+
+    def setUp(self):
+        self.text = read(FILES / "agents" / "judge-med.md")
+        self.lines = self.text.split("\n")
+
+    def test_the_body_holds_the_read_list_the_three_questions_and_the_two_severities(self):
+        for heading in ("## What you read", "## What you ask", "## What you report"):
+            self.assertEqual(self.lines.count(heading), 1, heading)
+        asked = section(self.text, "## What you ask")
+        for line in ("1. Does an input that was blocked before now pass?",
+                     "2. Does a legitimate input that used to pass now fail, with no way around it?",
+                     "3. Does a decision of the user or a clause the order quotes break?"):
+            self.assertIn(line, asked)
+        self.assert_line(asked, "4. The one question of this unit")
+        self.assert_line(section(self.text, "## What you read"),
+                         "Do not read the verdict of the other review lane of this unit",
+                         "In a confirm round, read only your own verdict of the earlier round")
+        self.assert_line(section(self.text, "## What you report"), "Only H and M",
+                         f"`H n {MIDDLE_DOT} M n {MIDDLE_DOT} L 0`")
+        self.assertLessEqual(len(self.lines), 60)
+
+    def test_everything_from_the_findings_section_on_equals_the_final_judge(self):
+        # An intended coupling: the shared return rules stay one text. When the two definitions are made to differ
+        # on purpose, release this test and say why in a comment here.
+        final = read(FILES / "agents" / f"{JUDGE_MAX}.md")
+        self.assertEqual(final[final.index(self.FINDINGS):], self.text[self.text.index(self.FINDINGS):])
 
 
 if __name__ == "__main__":

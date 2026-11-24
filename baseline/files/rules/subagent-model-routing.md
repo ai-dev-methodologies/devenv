@@ -13,9 +13,9 @@ Model names in agent definitions and rules are family aliases (haiku, sonnet, op
    - General implementation, ordinary debugging, first-pass review, document structuring → `sonnet`
    - Review → `reviewer-high` (opus·high). When a structural change gets a single review lane → `reviewer-xhigh` (opus·xhigh)
    - Plan lane of a grade ③ change → `executor-high` (sonnet·high), of a grade ④ change → `executor-max` (opus·high, upgrade basis ①). The review before implementation and the goal review → `reviewer-high` (opus·high)
-   - Adversarial judgment, batch audits, money, permissions, concurrency, security → `opus`. The second adversarial lane `judge-max` (fable·xhigh) is used only for changes that meet upgrade criterion ① and for ADR, release-gate, legal, money, permission and security verdicts
+   - Adversarial judgment, batch audits, money, permissions, concurrency, security → `opus`. The second judgment of a unit after implementation always goes to `judge-med` (fable·medium), whatever the unit changes, permission and security controls included; `judge-max` (fable·xhigh) is never a review of a unit and is used only for a final verdict: a verdict that opens a public release (push, tag or release), the adoption of an ADR, or a decision on law, money, permission or security itself
    - Final release-gate verdict → `fable` (first-pass evidence gathering may use opus)
-   - When fable is not available, change the judge-max definition to `model: opus` and `effort: xhigh`, so a call that states the pin states those values, and use opus·xhigh wherever these rules name fable.
+   - When fable is not available, run the second judgment as `reviewer-xhigh` (opus·xhigh) and give it the scope of judge-med in the call prompt (its read list, the three fixed questions and the question of the unit, H and M only); the final verdict that belongs to judge-max waits until fable is back or goes to the user. Do not edit the agent definitions.
    - Labeling and generation-quality work is never downshifted.
 4. The main session judges, combines and reports. Never trust a subagent's result without checking it. The independent verification gate is a separate opus agent; the final release-gate verdict is fable.
 5. Naming, upgrades, checks:
