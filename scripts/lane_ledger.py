@@ -10,6 +10,13 @@ session folder.
         one row is one dispatch.
   defer <name> (the same arguments)   new blockers for a waiting row of this session, judged the same way
   done <lane>      a returned lane's result was handled; it also closes a pending lane or a stale one
+  done <lane> --stopped --note <why>   a running lane of this session that never returned, which a TaskStop of this
+                   session's main transcript stopped after the lane's last prompt record (stop_proof: the call names
+                   its agent id, or its name when no other lane of the session has it; a success by name counts only
+                   when its command is the lane's description; a `No task found` answer counts for a teammate's name
+                   only; with two or more main transcripts of the session it is refused). It is handled up to that
+                   TaskStop: a prompt to the lane after it opens the lane again, a return after it is a return to
+                   handle, and the next stop shows the note.
   pending <lane> --note <why>   a returned lane that will be woken again: running for blockers, not a return to
                    handle, until it returns again; run again on a pending lane gone stale, it renews it
   drop <name> --note <why>   the row leaves the table; the next stop shows the note
@@ -29,8 +36,9 @@ session folder.
 Close lines (text_closes), for where the commands cannot run: a line of its own in this turn's main text that starts
 with `lane-close: ` and goes on with the arguments of done, pending, add, defer or drop (the full agent id for done
 and pending), outside code blocks, quotes and backticks, at most CLOSE_MAX a stop. The Stop hook runs each through
-the checks the command uses (done and pending also refuse a lane woken again after this turn started) and writes the
-same event with `via` `stop-text`, `turn` and `line`; a refused line blocks the stop with the reason.
+the checks the command uses (done and pending also refuse a lane woken again after this turn started, except done
+--stopped when that TaskStop came after the wake) and writes the same event with `via` `stop-text`, `turn` and
+`line`; a refused line blocks the stop with the reason.
 Idle check (idle_problem), at the stop only: a background run (a background_tasks entry with type shell and status
 running) while no lane of this session is running (running_lanes) and its ledger holds no waiting record (a waiting
 row that is not invalid, a pending lane that is not stale) blocks the stop as `main idle`, judged after the close
@@ -45,8 +53,8 @@ no lane signal too, and a subagent stop, `off` in `## lane-ledger` and `lane-che
 The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
 its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
 Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
-lane that has not returned · 6 no blocker holds (add, defer), or check found a row or a return to fix · 7 watch
-timed out.
+lane that has not returned, or a refused `done --stopped` · 6 no blocker holds (add, defer), or check found a row or a
+return to fix · 7 watch timed out.
 Exit 8 (return): the lane returned but its text cannot be printed whole.
 
 Ledger: <state folder>/lanes/<project folder>-<sha1(project key)[:8]>.jsonl (state folder ~/.claude/state), one
@@ -251,8 +259,9 @@ def ledger_hash(events, sid: str) -> str:
 
 def fold(events, sid: str) -> dict:
     """This session's ledger: open rows by name, done times by agent id, the last baseline, declared counts by name,
-    and the drop events."""
+    and the drop events. done --stopped closes by agent id with their TaskStop times, and those events."""
     rows, done, declared, drops, baselines, baseline, pending = {}, {}, {}, [], [], 0.0, {}
+    stopped, stops = {}, []
     for ev, _ in events:
         if ev["session"] != sid:
             continue
@@ -276,6 +285,10 @@ def fold(events, sid: str) -> dict:
         elif op in ("done", "pending") and isinstance(ev.get("agent_id"), str):
             # the return it handled, at least: a return read after the command started is still that return
             at = max(ts, float(ev["returned_at"]) if isinstance(ev.get("returned_at"), (int, float)) else 0.0)
+            if op == "done" and ev.get("stopped") is True and isinstance(ev.get("stopped_at"), (int, float)):
+                at = float(ev["stopped_at"])  # done --stopped: handled up to that TaskStop, so a later return is new
+                stopped[ev["agent_id"]] = at
+                stops.append(ev)
             target = done if op == "done" else pending
             target[ev["agent_id"]] = max(target.get(ev["agent_id"], 0.0), at)
             if op == "done":
@@ -284,7 +297,7 @@ def fold(events, sid: str) -> dict:
             baseline = max(baseline, ts)
             baselines.append(ev)
     return {"rows": rows, "done": done, "baseline": baseline, "declared": declared, "drops": drops,
-            "baselines": baselines, "pending": pending}
+            "baselines": baselines, "pending": pending, "stopped": stopped, "stops": stops}
 
 
 def other_open_rows(events, sid: str) -> int:
@@ -663,6 +676,82 @@ def lane_label(lane: dict) -> str:
 
 
 # --- wake-ups (the stop hook's report turn and `return` read them here, one home) ---------------------------
+STOP_DONE = "Successfully stopped task: "
+STOP_GONE = re.compile(r"No task found with ID: ([A-Za-z0-9_-]+)")
+
+
+def last_prompt(lane) -> float | None:
+    """The time of the lane's last prompt record (its first prompt or the latest wake, is_prompt), read from the end
+    of its transcript in windows four times larger each time until one holds a prompt record or is the whole file.
+    None when there is no transcript, no prompt record, or a prompt record of that window has no readable time."""
+    path, size = lane.get("transcript"), TAIL_BYTES
+    while path is not None:
+        recs, whole = tail_window(path, size)
+        times = [parse_ts(rec.get("timestamp")) for rec in recs if is_prompt(rec)]
+        if times or whole:
+            return None if not times or None in times else max(times)
+        size *= 4
+    return None
+
+
+def stop_proof(ctx, lane) -> tuple:
+    """(the time of the last TaskStop of this session's main transcript that stopped `lane` after its last prompt
+    (last_prompt), or None, why not). A TaskStop counts when its tool_use is in a main-thread assistant record whose
+    time is at or after the last prompt and names the lane by its agent id, or by its meta name when no other lane of
+    this session has that name, and its tool_result is in a main-thread user record whose time is at or after the last
+    prompt: a result whose JSON message starts with STOP_DONE (for the name, only when its JSON command is the lane's
+    meta description, so a lane without one is never closed by name), or, for the name only, the error
+    `No task found with ID: <that name>` (STOP_GONE) when the lane is a teammate. With two or more main transcripts
+    of this session (`*/<session id>.jsonl` under ~/.claude/projects) it is refused.
+    The main transcript is read from its end in windows four times larger each time until one holds a record older
+    than the last prompt or is the whole file, so every record since that prompt is read."""
+    wake = last_prompt(lane)
+    if wake is None:
+        return None, "the lane's transcript has no prompt record with a time"
+    if ctx.transcript is None:
+        return None, "this session's main transcript is not found"
+    copies = len(list((ctx.home / ".claude" / "projects").glob(f"*/{ctx.sid}.jsonl")))
+    if copies > 1:
+        return None, f"this session has {copies} main transcripts, so none of them is trusted"
+    name = lane["name"] if lane["name"] and [l["name"] for l in ctx.lanes].count(lane["name"]) == 1 else None
+    size = MAIN_TAIL_BYTES
+    while True:
+        recs, whole = tail_window(ctx.transcript, size)
+        if whole or any(t is not None and t < wake for t in (parse_ts(rec.get("timestamp")) for rec in recs)):
+            break
+        size *= 4
+    calls, found = {}, None
+    for rec in recs:
+        content = content_of(rec)
+        if rec.get("isSidechain") is True or not isinstance(content, list):
+            continue
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            if rec.get("type") == "assistant" and b.get("type") == "tool_use" and b.get("name") == "TaskStop" \
+                    and isinstance(b.get("id"), str) and isinstance(b.get("input"), dict):
+                target = b["input"].get("task_id")
+                used = parse_ts(rec.get("timestamp"))
+                if isinstance(target, str) and target in (lane["agent_id"], name) and used is not None and used >= wake:
+                    calls[b["id"]] = target
+            elif rec.get("type") == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                target, at, text = calls[b["tool_use_id"]], parse_ts(rec.get("timestamp")), text_of(b.get("content"))
+                if at is None or at < wake:
+                    continue
+                try:
+                    said = json.loads(text) if b.get("is_error") is not True else None
+                except ValueError:
+                    said = None
+                said = said if isinstance(said, dict) else {}
+                m = STOP_GONE.search(text)
+                ok = isinstance(said.get("message"), str) and said["message"].startswith(STOP_DONE)
+                ok = ok and (target != name or (bool(lane["description"]) and said.get("command") == lane["description"]))
+                gone = b.get("is_error") is True and target == name and lane["teammate"] and m is not None and m.group(1) == target
+                if ok or gone:
+                    found = at if found is None else max(found, at)
+    return (found, "") if found is not None else (None, "no such TaskStop after its last prompt")
+
+
 def lane_activity(lane):
     """The latest of the lane's `started` and the prompt records' times in its transcript tail, or None."""
     times = [lane.get("started")]
@@ -723,6 +812,11 @@ class Context:
             if lane["state"] == STALE and lane["returned_at"] is None and closed is not None \
                     and closed >= (mtime(lane["transcript"]) or 0.0):
                 lane["state"], lane["returned_at"], lane["reason"] = RETURNED, closed, ""
+        for lane in self.lanes:  # closed with `done --stopped`: closed until a prompt record comes after that TaskStop
+            shut = self.folded["stopped"].get(lane["agent_id"])
+            if shut is not None and lane["state"] in (RUNNING, STALE) and lane["returned_at"] is None \
+                    and (last_prompt(lane) or math.inf) <= shut:
+                lane["state"], lane["returned_at"], lane["reason"] = RETURNED, shut, ""
         for lane in self.lanes:  # a return marked pending (`lanes pending`) waits to be woken: running for blockers
             at = self.folded["pending"].get(lane["agent_id"])
             if lane["state"] == RETURNED and at is not None and lane["returned_at"] is not None \
@@ -1725,13 +1819,15 @@ def close_one(ctx, line, start, seen) -> tuple:
         return "refused", "this turn's start has no readable time in the transcript"
     activity = wake_time(lane, start)
     woken = lane["started"] is not None and activity is not None and lane["started"] < start <= activity
+    stopped = verb == "done" and parsed[1] is not None  # done --stopped: stop_proof judges the wake itself
     if woken and lane["returned_at"] is not None and lane["returned_at"] >= activity:  # (T1) back after that wake
         return "refused", f"{word} returned after this turn started, so this report cannot have handled it"
-    if woken and lane["returned_at"] is None and lane["state"] in (RUNNING, STALE):  # (T2) still on that wake
+    if woken and lane["returned_at"] is None and lane["state"] in (RUNNING, STALE) and not stopped:  # (T2) still on that wake
         return "woken", f"{word} was woken again after this turn started and is running; nothing was recorded for it"
     if verb == "done":
-        event, why = done_check(lane, word)
-        return ("refused", why) if event is None else ("ok", event, f"done {lane_label(lane)} ({word})")
+        event, why = done_check(lane, word, parsed[1], ctx)
+        said = f"done {lane_label(lane)} ({word})" + (f" as stopped: {parsed[1]}" if parsed[1] is not None else "")
+        return ("refused", why) if event is None else ("ok", event, said)
     event, why = pending_check(lane, word, parsed[1])
     return ("refused", why) if event is None else ("ok", event, f"pending {lane_label(lane)} ({word}): {parsed[1]}")
 
@@ -2156,6 +2252,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if since is not None:
         notices += [f"lane dropped: {ev.get('name')} ({ev.get('note') or 'no note'})"
                     for ev in after.folded["drops"] if float(ev["ts"]) > since]
+        notices += [f"lane closed as stopped: {ev.get('name')} ({ev.get('agent_id')}): {ev.get('note') or 'no note'}"
+                    for ev in after.folded["stops"] if float(ev["ts"]) > since]
         notices += [baseline_text(ev) for ev in after.folded["baselines"] if float(ev["ts"]) > since]
     notices += cite_notes  # the cite notice comes last
     out.update(active=True, block=block, notices=notices, hash=ledger_hash(grown, sid), unresolved=unresolved,
@@ -2284,8 +2382,9 @@ def unchanged_line(end: str, hhmm: str, settings) -> str:
 # --- commands --------------------------------------------------------------------------------------------
 USAGE = ("usage: lane_ledger.py add|defer <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] "
          "[--files <path>...] [--eta-min N]\n"
-         "       lane_ledger.py done <lane> | pending <lane> --note <text> | drop <name> --note <text> | baseline | table "
-         "| check | watch [--timeout-min N]\n"
+         "       lane_ledger.py done <lane> [--stopped --note <text>] | pending <lane> --note <text> "
+         "| drop <name> --note <text>\n"
+         "       lane_ledger.py baseline | table | check | watch [--timeout-min N]\n"
          "       lane_ledger.py table [--if-changed] | return <agent id or row name> [--lines A-B] [--page N]\n"
          f"       kinds: {', '.join(KINDS)}")
 EXIT_WRITE, EXIT_USAGE, EXIT_SESSION, EXIT_NOT_FOUND, EXIT_INVALID, EXIT_TIMEOUT = 1, 2, 3, 5, 6, 7
@@ -2364,9 +2463,13 @@ def parse(cmd: str, args: list) -> tuple:
     if cmd in ("add", "defer"):
         return parse_row(args)
     if cmd == "done":
+        if "--stopped" in args[1:]:
+            if len(args) != 4 or args[1:3] != ["--stopped", "--note"] or not args[3].strip() or len(args[3]) > NOTE_CHARS:
+                raise Usage(f"done <lane> --stopped --note <why, 1 to {NOTE_CHARS} characters>")
+            return args[0], args[3].strip()
         if len(args) != 1:
             raise Usage("done takes one lane")
-        return (args[0],)
+        return args[0], None
     if cmd == "watch":
         if not args:
             return (WATCH_TIMEOUT_MIN,)
@@ -2477,10 +2580,23 @@ def row_check(ctx, cmd, parsed) -> tuple:
     return event, why if status == UNJUDGED else "", 0
 
 
-def done_check(lane, target) -> tuple:
-    """(the done event or None, the refusal) for `lane`, the lane `target` names (None: no such lane)."""
+def done_check(lane, target, note=None, ctx=None) -> tuple:
+    """(the done event or None, the refusal) for `lane`, the lane `target` names (None: no such lane). With `note`
+    (done --stopped): a lane of this session's folder that is running or stale, never returned and not pending,
+    which a TaskStop of this session stopped after its last prompt (stop_proof); its event carries `stopped`, the
+    note and that TaskStop's time `stopped_at`."""
     if lane is None:
         return None, f"no lane named {target!r} in this session"
+    if note is not None:
+        if lane.get("other_session"):
+            return None, f"{target} is a lane of another session's folder; --stopped closes a lane of this session only"
+        if lane["state"] not in (RUNNING, STALE) or lane["returned_at"] is not None or lane.get("pending"):
+            return None, f"{target} is {lane['state']}, not a running lane that never returned; close it with done alone"
+        at, why = stop_proof(ctx, lane)
+        if at is None:
+            return None, f"{target} is {lane['state']}, not returned, and no TaskStop of this session stopped it ({why})"
+        return {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"], "returned_at": None,
+                "stopped": True, "stopped_at": at, "note": note}, ""
     if lane["state"] not in (RETURNED, STALE) and not lane.get("pending"):  # pending or stale lanes close too
         return None, f"{target} is {lane['state']}, not returned"
     return {"op": "done", "name": lane_label(lane), "agent_id": lane["agent_id"], "returned_at": lane["returned_at"]}, ""
@@ -2517,15 +2633,15 @@ def cmd_row(ctx, cmd, parsed) -> int:
     return 0
 
 
-def cmd_done(ctx, target) -> int:
+def cmd_done(ctx, target, note=None) -> int:
     lane = find_lane(ctx.lanes, target)
-    event, why = done_check(lane, target)
+    event, why = done_check(lane, target, note, ctx)
     if event is None:
         say(f"lanes: {why}", err=True)
         return EXIT_NOT_FOUND
     if not write(ctx, event):
         return EXIT_WRITE
-    say(f"lanes: done {lane_label(lane)} ({lane['agent_id']})")
+    say(f"lanes: done {lane_label(lane)} ({lane['agent_id']})" + (f" as stopped: {note}" if note is not None else ""))
     return 0
 
 

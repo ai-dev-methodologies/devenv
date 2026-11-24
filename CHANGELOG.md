@@ -22,6 +22,10 @@ same value that every run writes to the run log as `version`.
   `-judge` key only after the gate reserved it for such a call, and takes a `-judge` verdict file under its own key
   only. The final judge keeps its final verdicts under other file names, and the example name of a second review
   lane in `/devenv:cycle` is now `<key>-second-verdict.md`.
+- Closing a stopped lane: `lanes done <lane> --stopped --note "<why>"` (and the same `lane-close: ` line) closes a
+  running lane that never returned when this session's main transcript holds a TaskStop of that lane after its last
+  prompt, instead of waiting `stale-minutes`. A prompt to the lane after that TaskStop opens it again, a return after
+  it is a return to handle, and the next stop shows the note. A plain `done` on a running lane is refused as before.
 
 ## [2026.11.24-1] - 2026-11-24
 

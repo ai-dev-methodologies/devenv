@@ -899,7 +899,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 ```
 <python> ~/.claude/scripts/devenv_engine.py lanes add <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] [--files <path>...] [--eta-min N]
 <python> ~/.claude/scripts/devenv_engine.py lanes defer <name> --blocker <kind> --evidence <text> [...]
-<python> ~/.claude/scripts/devenv_engine.py lanes done <lane>
+<python> ~/.claude/scripts/devenv_engine.py lanes done <lane> [--stopped --note <why>]
 <python> ~/.claude/scripts/devenv_engine.py lanes drop <name> --note <why>
 <python> ~/.claude/scripts/devenv_engine.py lanes baseline
 <python> ~/.claude/scripts/devenv_engine.py lanes table
@@ -913,7 +913,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 |---|---|
 | `add` | 대기 행을 더한다. 차단 사유 가운데 하나가 맞을 때만 기록한다. 이름에 `→`·`->`·`=>`가 있으면 거부한다. 행 하나는 발주 하나다 |
 | `defer` | 대기 행의 차단 사유를 새로 적는다. 판정은 `add`와 같다 |
-| `done` | 반환한 레인의 결과를 처리했다고 적는다. pending 레인과 반환 없이 stale이 된 레인도 닫는다 |
+| `done` | 반환한 레인의 결과를 처리했다고 적는다. pending 레인과 반환 없이 stale이 된 레인도 닫는다. `--stopped --note <why>`를 붙이면, 이 세션의 메인 기록에 그 레인의 마지막 프롬프트 뒤 TaskStop이 있으면 반환하지 않은 실행 중 레인도 닫는다(호출은 에이전트 id나, 이 세션에서 그 레인만 가진 이름으로 겨눈다. 이름으로 겨눈 성공은 결과의 command가 레인 설명과 같을 때만 세고, No task found 답은 팀원의 이름일 때만 센다). 다른 세션 폴더의 레인, 반환한 레인, pending 레인은 거부하고, 이 세션의 메인 기록 파일이 둘 이상이면 --stopped는 모두 거부한다. 그 TaskStop 뒤에 레인에 프롬프트가 오면 다시 열리고, 그 뒤의 반환은 처리할 반환이며, 다음 Stop이 메모를 보인다 |
 | `drop` | 행을 뺀다. 다음 Stop이 메모를 보여 준다 |
 | `baseline` | 지금까지의 반환을 모두 처리한 것으로 적는다. 장부 없이 레인을 돌린 세션에 쓴다. 처리로 친 레인 이름을 출력하고, 다음 Stop이 사용자에게도 보인다 |
 | `table` | 남은 작업 표와 끝 줄을 출력한다 |
@@ -935,7 +935,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
   - 1: 장부를 쓰지 못함
   - 2: 사용법 오류
   - 3: 세션 id 없음
-  - 5: 그런 행이나 레인이 없음. 반환하지 않은 레인에 `done`을 부른 경우도 포함
+  - 5: 그런 행이나 레인이 없음. 반환하지 않은 레인에 `done`을 부른 경우와 거부된 `done --stopped`도 포함
   - 6: 맞는 차단 사유가 없음. `check`가 문제를 찾은 경우도 포함
   - 7: `watch`가 시간 안에 반환을 보지 못함
   - 8: `return`이 돌아온 레인을 찾았으나 글을 온전히 출력하지 못함
@@ -982,7 +982,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 반환한 레인은 agent id로 적는다(`done <agent id>`). 끝이 아닌 반환은 `pending <agent id> --note "<why>"`로 적는다. pending 레인이 `stale-minutes` 안에 다시 깨어나지 않으면 막지 않고 알림을 보인다. 그 레인은 `done <agent id>`로 닫는다. 아직 다시 깨울 레인이면 `pending <agent id> --note "<why>"`를 한 번 더 실행해 갱신한다. 지금까지의 반환을 한 번에 처리하려면 `baseline`을 쓴다.
 - 나가는 길은 그대로 실행되는 명령으로 적는다. 그 Stop을 판정한 엔진의 `<python> <engine>/scripts/lane_ledger.py …`를 훅이 쓰는 인터프리터로 적는다. 진입 스크립트는 적지 않는다. 설치 기록이 가리키는 엔진을 부르므로, 그 엔진이 없거나 버전이 다를 수 있기 때문이다.
 - 그래서 `/devenv:setup`이 진입 스크립트를 놓지 않은 설치에서도 같은 규칙으로 막고, 실행되는 명령을 보인다. 그런 설치에서 끄려면 사용자 층의 `## lane-ledger` `off: true`나 `## project-off`를 쓴다.
-- 장부 명령을 못 돌리는 프로젝트(Bash를 허용 목록으로 묶음)에서는 보고에 `lane-close: ` 머리와 명령 인자(`done <agent id>`·`pending <agent id> --note "<why>"`·`add <name> --blocker <kind> --evidence <text>`·`defer <name> ...`·`drop <name> --note "<why>"`)를 홀로 선 줄로 쓴다. 그러면 Stop이 이번 턴 메인 글에서 그 줄을 읽어 명령과 같은 검사를 거쳐 같은 사건(`via` `stop-text`)으로 장부에 쓴다. 에이전트 id는 전체여야 하고 이름이나 그 일부는 받지 않는다. `done`·`pending` 줄은 이번 턴 시작 뒤에 다시 깨워진 레인에는 적용하지 않는다(그 깨움 뒤에 반환했으면 사유와 함께 막고, 도는 중이면 알림만 보인다). 깨움 뒤에 다른 종류의 턴 시작 기록(예: 다른 레인의 끝 알림)이 도착하면 이 검사가 견주는 턴 시작이 그 뒤로 옮겨 가므로 그 레인은 다른 레인처럼 상태로 판정한다. 깨움 직후에 쓴 `pending` 줄도 같다. 코드 블록·인용·백틱 안의 줄은 읽지 않고, 한 Stop에서 20줄까지 읽는다. 닫음 줄은 턴의 마지막 보고에 쓴다. 턴 가운데 도착한 작업 알림은 새 턴을 열어, 그 앞 글의 줄은 읽지 않기 때문이다. 거부한 줄은 사유와 함께 막고(`close line not applied (...)`), 적용한 줄은 `lane check: recorded from the report: ...`로 보인다. 마지막 글의 닫음 줄은 레인 검사를 켜는 신호이기도 하다. 반환 글을 보고에 옮길 때는 `> `로 인용해 그 줄이 읽히지 않게 한다. 표 끝 줄은 Stop이 쓰기 전의 장부로 대조한다.
+- 장부 명령을 못 돌리는 프로젝트(Bash를 허용 목록으로 묶음)에서는 보고에 `lane-close: ` 머리와 명령 인자(`done <agent id>`·`pending <agent id> --note "<why>"`·`add <name> --blocker <kind> --evidence <text>`·`defer <name> ...`·`drop <name> --note "<why>"`)를 홀로 선 줄로 쓴다. 그러면 Stop이 이번 턴 메인 글에서 그 줄을 읽어 명령과 같은 검사를 거쳐 같은 사건(`via` `stop-text`)으로 장부에 쓴다. 에이전트 id는 전체여야 하고 이름이나 그 일부는 받지 않는다. `done`·`pending` 줄은 이번 턴 시작 뒤에 다시 깨워진 레인에는 적용하지 않는다(그 깨움 뒤에 반환했으면 사유와 함께 막고, 도는 중이면 알림만 보인다). `done <agent id> --stopped --note "<why>"` 줄은 그 깨움 뒤에 TaskStop이 있고 그 뒤로 반환하지 않았으면 적용한다. 깨움 뒤에 다른 종류의 턴 시작 기록(예: 다른 레인의 끝 알림)이 도착하면 이 검사가 견주는 턴 시작이 그 뒤로 옮겨 가므로 그 레인은 다른 레인처럼 상태로 판정한다. 깨움 직후에 쓴 `pending` 줄도 같다. 코드 블록·인용·백틱 안의 줄은 읽지 않고, 한 Stop에서 20줄까지 읽는다. 닫음 줄은 턴의 마지막 보고에 쓴다. 턴 가운데 도착한 작업 알림은 새 턴을 열어, 그 앞 글의 줄은 읽지 않기 때문이다. 거부한 줄은 사유와 함께 막고(`close line not applied (...)`), 적용한 줄은 `lane check: recorded from the report: ...`로 보인다. 마지막 글의 닫음 줄은 레인 검사를 켜는 신호이기도 하다. 반환 글을 보고에 옮길 때는 `> `로 인용해 그 줄이 읽히지 않게 한다. 표 끝 줄은 Stop이 쓰기 전의 장부로 대조한다.
 - 대기 검사는 턴을 끝낼 때 백그라운드 실행이 돌고, 도는 레인이 없고, 장부에 이 세션의 기다리는 행이 없으면 막는다. 실행은 Stop 입력 `background_tasks`에서 type이 `shell`이고 status가 `running`인 항목이다. 팀원 항목은 실행이 아니고, 그 목록이 없는 Stop 입력은 판정하지 않는다. 도는 레인은 상태가 running인 레인(팀원은 목록에 그 description을 가진 running 팀원 항목이 하나 있고 그 description을 가진 다른 팀원 레인이 없을 때만), stale이 되었지만 기록이 `stale-minutes` 안에 바뀐 레인, 시작한 지 2분이 안 되어 meta가 아직 없는 레인이다(다른 세션 폴더에서 들여온 레인은 세지 않고, 멈춘 팀원은 running 항목이 보이는 동안 센다). 기록은 무효가 아닌 대기 행, 또는 stale이 아닌 pending 레인이다. 레인에 묶인 행과 다른 세션의 행은 기록이 아니다. 막는 글은 실행들과 나가는 길을 적는다. 결과가 필요 없는 일은 레인을 띄우고, 기다리는 것은 기록한다(`add`·`pending`·`lane-close: ` 줄). 이 막음도 턴당 세 번 상한에 함께 센다. `## project-off`에 `lane-idle`을 적으면 그 저장소에서 이 검사만 끄고, 조건이 참인 동안 Stop이 `lane check: idle: off for this repository`를 보인다.
 - 인용 알림은 턴의 마지막 글이 코드 블록 밖에서 규칙 파일의 줄을 `경로:줄`로 인용하고 그 줄 전체를 담지 않을 때 선다. Stop이 그 인용과 함께 `lane check: cite:` 알림을 보인다(최대 셋). 이 알림은 막지 않고 막음 횟수에 들지 않으며, 레인 신호가 없는 세션에서도 서고, `## project-off`의 `lane-check`나 `## lane-ledger`의 `off`가 끈다. 물음 검사와 같은 파일과 같은 인용 표기를 읽으므로(발주 종결 참고) 줄 번호만 쓴 인용, 읽지 못하는 파일, 닫힌 목록 밖의 경로는 판정하지 않는다. 줄은 적힌 그대로 대조한다. 목록 표지 없이 옮긴 줄에는 알림이 서고, 글 안에 우연히 들어갈 만큼 짧은 줄에는 서지 않는다. Stop은 한 글의 인용을 앞 100개까지만 읽고, 더 있으면 그렇다고 알린다. 글 본문이 아니라 선택지 대화로 올린 물음은 보지 않고, 읽지 못하는 줄에는 알림이 서지 않는다(`~/.claude` 아래에서 그 밖으로 이어지는 링크인 규칙 파일, 2 MiB를 넘거나 CR로만 나눈 파일, 4000자를 넘는 줄, 줄을 끝내는 글자가 든 줄). 검사 자체가 실패하면 Stop은 오류 이름과 함께 `lane check: cite: not judged`를 보이고 계속한다. 경로는 작업 폴더가 아니라 세션의 git 맨 위 폴더 기준으로 읽는다. 하위 폴더 기준으로 쓴 인용은 맨 위 폴더에 같은 상대 경로의 파일이 있으면 그 파일의 줄로 판정하고 없으면 판정하지 않으며, git 저장소 밖 세션에서 저장소 파일을 가리킨 인용(그곳에서는 사용자 층의 닫힌 목록인 `~/.claude/rules/<이름>.md`와 `~/.claude/CLAUDE.md`를 `~/` 형식으로 쓴 인용만 읽는다)과 저장소 안 파일을 절대 경로로 쓴 인용은 판정하지 않는다. 저장소 경로가 가는 길에 `~/.claude`가 있으면 판정하지 않는다. 길의 폴더를 링크까지 모두 따라가 이름이 아니라 폴더의 정체로 `~/.claude`와 비교하므로 폴더 이름의 대소문자가 다른 표기, 그 폴더로 가는 링크, 그 폴더를 지나갔다 나오는 링크, 링크로 적은 git 맨 위 폴더도 걸리고, 비교할 수 없는 경로(없는 폴더, 링크 고리)는 읽지 않는다. `~/.claude` 폴더가 없는 홈에서는 비교할 대상이 없어 저장소 파일 인용을 하나도 판정하지 않는다. 홈 폴더가 git 저장소이면 그것도 다른 곳과 같은 맨 위 폴더라서 그 아래 다른 프로젝트의 파일도 저장소 파일로 읽힌다. `--path-format=absolute` 옵션을 모르는 옛 git에서는 git 맨 위 폴더를 얻지 못해 저장소 파일을 가리킨 인용을 읽지 않는다. 줄은 코드 블록 안을 포함해 글 어디에든 있으면 실은 것으로 본다. 연결된 작업 트리에서는 레인 설정이 읽는 같은 프로젝트 층 파일(주 작업 트리의 것)의 `rule-files`가 적용된다.
 - 표 끝 줄은 `remaining N min · done by HH:MM · rows R · ledger <hash>`이고 시각은 현지 시각이다.
