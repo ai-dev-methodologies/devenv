@@ -41,17 +41,19 @@ Usage:
       without a pointer, kept = items with one, stored = lines added, ignored = unusable history lines of a key of
       this file). Exit 0, or 2 with `carry: <reason>` on stderr.
       With `**Continues:** <previous handoff>` in the head (found as the checker finds it; the previous file is only
-      read) the items of its two sections are carried on: those without a pointer are stored the same way (a previous
-      handoff of the old format is converted this way) and every item is written into the same section here, before
-      the items of this file, as one line `- **<title of 1 to 80 characters>** · L<n>`, with the user-decision mark
-      after the title when the item holds a quotation and the word for user. An item without such a title stays
-      whole, an item this file wrote out again (same key) stays as written here, items of one key become one.
-      A pointer counts only when its history line holds the item whole or shortened, else exit 2 with `pointer
-      does not match`. Exit 2 also for a previous handoff that is outside the handoffs folder, is not UTF-8 text,
-      is this file, names another history file, has items in a section this file lacks or has a secret-like value in
-      its two sections, and for a section head that comes twice in either file (also without a previous handoff).
-      The last stdout line then has ` · chain taken=<a> compressed=<b> merged=<c>` before the history file (a = items
-      by key, b = of them shortened, c = repeats merged).
+      read) the items of its two sections without a pointer, and the `Constraints` and `Changes` entries of its
+      `## Goal (carried)` (read as the checker reads them; kind `constraint` or `change`), are stored the same way,
+      once (a previous handoff of the old format is converted this way); so is each other line of its two sections
+      that is not blank, a none word or its History line, as it is, with the kind of its section. None of them is written back into this
+      file: each section holds its History line and this file's items, and a section without items of this file
+      becomes its History line with `0 entries`. A pointer counts only when its history line holds the item whole
+      or shortened, else exit 2 with `pointer does not match`. Exit 2 also for a previous handoff that is outside
+      the handoffs folder, is not UTF-8 text, is this file, names another history file, has items in a section this
+      file lacks or has a secret-like value in its two sections or its Goal (carried), and for a section head that
+      comes twice in either file (also without a previous handoff). The last stdout line then has
+      ` · chain taken=<a> merged=<c>` (a = items by key, c = repeats merged), then ` · constraint L<first>-L<last>`
+      and ` · change L<first>-L<last>` for each kind that has entries (the lowest and the highest history line
+      number of its entries), before the history file.
 
 The project key is the main worktree of a linked worktree, else the toplevel, else (outside
 git) the cwd. Without a path argument, only handoffs whose `**Toplevel:**` line (or, in older
@@ -1168,7 +1170,8 @@ def append_history(cwd: Path) -> int:
 
 # --- `--carry`: the items of the two accumulated handoff sections go to the history file ---------------------
 CARRY_SECTIONS = (("did-not-work", "What Did NOT Work"), ("discarded", "Discarded Hypotheses"))
-CARRY_KEY_RE = re.compile(r"^(did-not-work|discarded)-[0-9a-f]{8}$")
+CARRY_KEY_RE = re.compile(r"^(did-not-work|discarded|constraint|change)-[0-9a-f]{8}$")
+CARRY_GOAL_KINDS = ("constraint", "change")  # the Constraints and Changes entries of the previous Goal (carried)
 CARRY_POINTER_RE = re.compile(r" · L[1-9][0-9]*$")
 CARRY_HISTORY_RE = re.compile(r"^History: (.+) · [0-9]+ entries$")
 # the Korean word for "user" and the mark " (user decision)" built from it, spelled as code points
@@ -1231,7 +1234,15 @@ def carry_read(lines: list[str], start: int, end: int):
     one History line before the first item. The pointer flag is set only in a section that has a History line: the
     same ending in a section without one is part of the item text. Splitting is on newline only: a line with a CR
     is unknown."""
-    spans, hist, bad, prev = [], None, None, "blank"
+    spans, hist, bad, _ = carry_scan(lines, start, end)
+    return [(a, b, t, hist is not None and CARRY_POINTER_RE.search(t) is not None) for a, b, t in spans], hist, bad
+
+
+def carry_scan(lines: list[str], start: int, end: int):
+    """carry_read's reading of one section body: ([first line, last line, joined text] of each item, History line
+    index or None, first unknown line index or None, the indexes of the lines that are no item, no folded part of one
+    and no History line)."""
+    spans, hist, bad, prev, loose = [], None, None, "blank", []
     for i in range(start, end):
         line = lines[i]
         if line == "":
@@ -1254,8 +1265,10 @@ def carry_read(lines: list[str], start: int, end: int):
             spans[-1][2] += " " + line[2:]
         elif kind == "history":
             hist = i
+        elif kind == "bad":
+            loose.append(i)
         prev = kind
-    return [(a, b, t, hist is not None and CARRY_POINTER_RE.search(t) is not None) for a, b, t in spans], hist, bad
+    return spans, hist, bad, loose
 
 
 def carry_rows(data: bytes):
@@ -1352,8 +1365,9 @@ def carry_unknown(number: int, name: str) -> int:
 
 def carry(cwd: Path, target: str) -> int:
     """`--carry <handoff file>`: store the items of the two accumulated sections in the history file, then mark
-    them in the file with their history line numbers (module docstring). Exit 2 with nothing changed in the
-    handoff file on any failure."""
+    them in the file with their history line numbers; with a previous handoff, also store its items and the
+    Constraints and Changes entries of its Goal (carried), without writing them back (module docstring). Exit 2
+    with nothing changed in the handoff file on any failure."""
     project = devenv_state().git_project(cwd)["project"]
     RUN["project"] = project
     history = history_path(project)
@@ -1388,28 +1402,45 @@ def carry(cwd: Path, target: str) -> int:
     check = getattr(checker, "secret_parts", None)
     quote = getattr(checker, "QUOTE_RE", None)
     find = getattr(checker, "continues_path", None)
-    if check is None or quote is None or find is None:
+    goal_of = getattr(checker, "goal_fields", None)
+    goal_title = getattr(checker, "GOAL_SECTION", None)
+    none_words = getattr(checker, "NONE_WORDS", None)
+    split_goal = {"constraint": getattr(checker, "constraint_entries", None), "change": getattr(checker, "change_entries", None)}
+    if check is None or quote is None or find is None or goal_of is None or goal_title is None or none_words is None \
+            or None in split_goal.values():
         return carry_fail("secret check unavailable (check_handoff.py did not load); nothing written")
     prev, problem = carry_previous(lines, path, find)
     if problem is not None:
         return carry_fail(problem)
     earlier, masked = {}, [""] * len(prev or [])  # earlier: kind -> (items, History line index) of the previous file
+    loose_entries = []  # (kind, line) of each line of the previous sections that is no item, stored as it is
     for kind, name, bounds, _, _, bad in sections:
         old_items, old_hist, old_bounds = [], None, carry_bounds(prev, name) if prev is not None else None
         if old_bounds is not None:
             second = carry_second(prev, name, old_bounds[0])
             if second is not None:
                 return carry_chain_line(second + 1, name, "the previous handoff", "is a second heading of this name")
-            old_items, old_hist, old_bad = carry_read(prev, *old_bounds)
-            if old_items and old_bad is not None:
-                return carry_chain_line(old_bad + 1, name, "the previous handoff", "is not an item, a folded part "
-                                        "of one or the one History line before the items")
+            old_items, old_hist, _ = carry_read(prev, *old_bounds)
+            for i in carry_scan(prev, *old_bounds)[3]:  # not blank, a none word or the History line
+                word = prev[i].strip()
+                if word and (word[:-1] if word.endswith(".") else word).lower() not in none_words:
+                    loose_entries.append((kind, prev[i]))
             masked[old_bounds[0]:old_bounds[1]] = prev[old_bounds[0]:old_bounds[1]]
             if old_items and bounds is None:
                 return carry_fail(f"chain: section missing for {name}; nothing written")
             if old_items and bad is not None:
                 return carry_unknown(bad + 1, name)
         earlier[kind] = (old_items, old_hist)
+    # the Constraints and Changes entries of the previous Goal (carried), read as the checker reads them; its section
+    # (heading to the next `## `) joins the masked lines, so a secret-like value there writes nothing either
+    goal_entries = []  # (kind, entry text)
+    goal_at = next((i for i, line in enumerate(prev or []) if line.strip() == f"## {goal_title}"), None)
+    if goal_at is not None:
+        goal_end = next((i for i in range(goal_at + 1, len(prev)) if prev[i].startswith("## ")), len(prev))
+        masked[goal_at:goal_end] = prev[goal_at:goal_end]
+        fields = goal_of(prev) or {}
+        goal_entries = [(kind, entry) for kind, label in zip(CARRY_GOAL_KINDS, ("Constraints", "Changes"))
+                        for entry in split_goal[kind](fields.get(label, "none"))]
     problems = check(lines + [f"History: {history} · {len(items)} entries" for _, _, _, items, _, _ in sections if items])
     if problems:
         for _, message in problems:
@@ -1451,6 +1482,16 @@ def carry(cwd: Path, target: str) -> int:
                 numbers[which, first] = sure[2]
                 members[which, kind].append((first, last, sure[0], sure[1], True))
     pending, fresh, targets, counts = {}, {}, [], {}
+
+    def keep(kind, text):  # stored once, like an item: a key with a valid line of this text is not added again
+        key = carry_key(kind, text)
+        stored = valid.get(key, [])
+        if pending.setdefault(key, text) != text or (stored and not any(t == text for _, t in stored)):
+            return carry_fail(f"same key, different text for {key}; nothing written")
+        if not stored:
+            fresh.setdefault(key, (kind, text))
+        return None
+
     for kind, _ in CARRY_SECTIONS:
         keys = set()
         for which in (there, here):
@@ -1464,18 +1505,25 @@ def carry(cwd: Path, target: str) -> int:
                 targets.append((which, first, key, joined))
                 if not stored:
                     fresh.setdefault(key, (kind, joined))
+        for line_kind, line in loose_entries:  # a line of the previous section that is no item, as it is
+            if line_kind == kind and keep(kind, line) is not None:
+                return 2
         counts[kind] = (sum(1 for item in members[here, kind] if not item[4]),
                         sum(1 for item in members[here, kind] if item[4]),
                         sum(1 for added, _ in fresh.values() if added == kind),
                         sum(1 for other in broken if other in keys))
-    rows = [f"{date.today().isoformat()} · {key} · {kind} · {joined}\n" for key, (kind, joined) in fresh.items()]
+    for kind, entry in goal_entries:
+        if keep(kind, entry) is not None:
+            return 2
+    rows =[f"{date.today().isoformat()} · {key} · {kind} · {joined}\n" for key, (kind, joined) in fresh.items()]
     if rows:
         lead = b"\n" if old and not old.endswith(b"\n") else b""
         try:
             carry_append(history, lead + "".join(rows).encode("utf-8"))
         except OSError as exc:
             return carry_fail(f"history file not written ({exc})")
-    if targets:
+    ranges = {}  # kind -> the history line numbers of the stored Constraints or Changes entries
+    if targets or goal_entries or loose_entries:
         try:
             again, _ = carry_rows(history.read_bytes())
         except OSError as exc:
@@ -1484,44 +1532,31 @@ def carry(cwd: Path, target: str) -> int:
             numbers[which, first] = carry_find(again, key, joined)
             if numbers[which, first] is None:
                 return carry_fail("an item has no valid history line after the write; the handoff file is unchanged")
-    # each section body: the lines before the first item of this file (History line replaced or added), then the
-    # items of the previous handoff in its order (an item of this file with the same key stands in its place), then the
-    # other items of this file in theirs, then the blank lines after the last one. An item of this file keeps the blank
-    # lines that follow it; a section without items of this file is the History line and the items between blank lines.
-    def same(member):  # two items are one item when their keys are equal
-        return member[2]
-
-    bodies, taken, shrunk, merged = {}, 0, 0, 0
+        for kind, entry in goal_entries + loose_entries:
+            number = carry_find(again, carry_key(kind, entry), entry)
+            if number is None:
+                return carry_fail("an item has no valid history line after the write; the handoff file is unchanged")
+            if kind in CARRY_GOAL_KINDS:
+                ranges.setdefault(kind, []).append(number)
+    # each section body: the lines before the first item of this file (History line replaced or added), then the items
+    # of this file in their order, then the blank lines after the last one; an item of this file keeps the blank lines
+    # that follow it. The items of the previous handoff are only in the history file and are not written back: a
+    # section without items of this file is its History line between blank lines.
+    bodies, taken, merged = {}, 0, 0
     for kind, name, bounds, _, hist, _ in sections:
         new, old_ones = members[here, kind], members[there, kind]
+        keys = {member[2] for member in old_ones}  # items of one key are one item
+        taken += len(keys)
+        merged += len(old_ones) - len(keys)
         if not new and not old_ones:
             continue
         start, end = bounds
-        chunks = []
+        entries = []
         for index, (first, last, _, _, pointed) in enumerate(new):
             chunk = lines[first:new[index + 1][0] if index + 1 < len(new) else last + 1]
             if not pointed:
                 chunk[last - first] += f" · L{numbers[here, first]}"
-            chunks.append(chunk)
-        firsts = {}
-        for member in old_ones:
-            firsts.setdefault(same(member), member)
-        taken += len(firsts)
-        merged += len(old_ones) - len(firsts)
-        entries = []
-        for key, (first, last, _, whole, pointed) in firsts.items():
-            if any(same(member) == key for member in new):
-                entries += [chunks[i] for i, member in enumerate(new) if same(member) == key]
-                continue
-            short = carry_short(whole, quote)
-            if short is not None:
-                entries.append([f"{short} · L{numbers[there, first]}"])
-                shrunk += 1
-                continue
-            entries.append(prev[first:last + 1])
-            if not pointed:
-                entries[-1][-1] += f" · L{numbers[there, first]}"
-        entries += [chunks[i] for i, member in enumerate(new) if same(member) not in firsts]
+            entries.append(chunk)
         head = f"History: {history} · {len(entries)} entries"
         flat = [line for entry in entries for line in entry]
         if new:
@@ -1543,7 +1578,8 @@ def carry(cwd: Path, target: str) -> int:
             carry_replace(path, "\n".join(new_lines))
         except OSError as exc:
             return carry_fail(f"handoff file not written ({exc})")
-    chain = f" · chain taken={taken} compressed={shrunk} merged={merged}" if prev is not None else ""
+    chain = f" · chain taken={taken} merged={merged}" if prev is not None else ""
+    chain += "".join(f" · {kind} L{min(ranges[kind])}-L{max(ranges[kind])}" for kind in CARRY_GOAL_KINDS if kind in ranges)
     print("carry: " + " · ".join(f"{kind} new={counts[kind][0]} kept={counts[kind][1]} stored={counts[kind][2]} "
                                  f"ignored={counts[kind][3]}" for kind, _ in CARRY_SECTIONS) + chain + f" · {history}")
     return 0

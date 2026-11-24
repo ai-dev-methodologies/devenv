@@ -59,6 +59,11 @@ same value that every run writes to the run log as `version`.
   asks for a council or a cross-verification in their own words; it is never started on the main session's own
   judgment, because every run calls codex (the description and the first paragraph of the skill say so). A target,
   scope or stem that the main chose itself is sent only after the user's yes to the line that shows what is sent.
+- Handoff carry-over: the checker no longer asks a new handoff to carry the `Constraints` and `Changes` entries of
+  the previous one or the items of its two accumulated sections (the checks of a new item's form, of pointers, of
+  Live items and of the carried goal stay); `--carry` stores the previous items and those `Constraints` and
+  `Changes` entries in the history file once and writes only this session's items into the body; and the handoff
+  skill writes only what open work depends on.
 
 ## [2026.11.14-1] - 2026-11-14
 

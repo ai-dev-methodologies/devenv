@@ -347,6 +347,8 @@ briefing and is outside the read count of Steps 0–3. In a lean-mode turn where
 reads to the read plan, a read outside the plan is refused: in that turn do not read it, brief the
 title and `L<n>` only, and read it in the next turn.
 
+A `Constraints` entry may name a decision or a document as its basis: read that document, or the source of that decision, only before doing something the entry bears on, after the briefing and under the same lean-mode rule as above.
+
 When the file has no `Goal (carried)` section (an older format), put your own 2-3 sentence
 summary of "What We Are Building" under `GOAL (carried):` and say that the section is missing.
 

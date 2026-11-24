@@ -74,6 +74,27 @@ def goal_section(origin=ORIGIN,
 
 CHANGE_1 = '2026-11-09 "also cover the queue" : sync job only → sync job and queue'
 CHANGE_2 = '2026-11-10 "drop the queue again" : sync job and queue → sync job only'
+SAMPLE_TOPLEVEL = "/home/u/sample-project"  # the Toplevel of both fixtures
+
+
+def history_row(kind, text):
+    """A valid history line of `kind` holding `text`, built here with hashlib (dated today)."""
+    sep = " " + chr(0xB7) + " "
+    return sep.join((date.today().isoformat(), f"{kind}-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:8]}", kind, text))
+
+
+def store_history(home, rows, toplevel=SAMPLE_TOPLEVEL):
+    """Append `rows` to the project history file under `home` (the one the checker reads when this file has no
+    History line); its path is built here from the Toplevel value with hashlib."""
+    digest = hashlib.sha1(toplevel.encode("utf-8")).hexdigest()[:8]
+    path = home / ".claude" / "handoffs" / "history" / f"{Path(toplevel).name}-{digest}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as f:
+        f.write("".join(row + "\n" for row in rows))
+    return path
+
+
+KEPT = "entry of the previous handoff is neither here nor in the history file"  # the refusal of a lost earlier entry
 
 
 def live_item(name="review-high", omit=(), item_id="a1b2c3d4", **override):
@@ -814,8 +835,13 @@ class GoalChainTest(CheckerCase):
         self.assertFailsWith(proc, "Goal (carried) changed without a Changes entry")
 
     def test_C1_changes_entries_removed_fails(self):
+        # a new file need not carry the earlier Changes entries, as long as they are in the history file
         prev = dict(changes=f"{CHANGE_1} | {CHANGE_2}")
-        self.assertFailsWith(self.chain(goal_kw=dict(changes=CHANGE_1), prev_kw=prev), "Goal (carried)", "Changes")
+        with self.subTest("the left-out entry is nowhere"):
+            self.assertFailsWith(self.chain(goal_kw=dict(changes=CHANGE_1), prev_kw=prev), "Changes " + KEPT)
+        with self.subTest("the left-out entry is in the history file"):
+            store_history(self.home, [history_row("change", CHANGE_2)])
+            self.assertPasses(self.chain(goal_kw=dict(changes=CHANGE_1), prev_kw=prev))
 
     def test_C1_previous_without_goal_section_skips_comparison(self):
         prev_text = without_section(self.prev_text, "Goal (carried)")
@@ -1041,12 +1067,20 @@ class ChainStrictTest(CheckerCase):
     def test_M1_rewritten_previous_changes_entry_fails_at_equal_count(self):
         prev = dict(changes=CHANGE_1)
         cur = dict(changes='2026-11-09 "something else entirely" : a → b')
-        self.assertFailsWith(self.chain(goal_kw=cur, prev_kw=prev), "Goal (carried)", "Changes")
+        with self.subTest("the earlier entry is nowhere"):
+            self.assertFailsWith(self.chain(goal_kw=cur, prev_kw=prev), "Changes " + KEPT)
+        with self.subTest("the earlier entry is in the history file"):  # a new entry with a quote; the old one is stored
+            store_history(self.home, [history_row("change", CHANGE_1)])
+            self.assertPasses(self.chain(goal_kw=cur, prev_kw=prev))
 
     def test_M1_rewritten_previous_changes_entry_fails_when_one_is_added(self):
         prev = dict(changes=CHANGE_1)
         cur = dict(changes=f'2026-11-09 "rewritten" : a → b | {CHANGE_2}')
-        self.assertFailsWith(self.chain(goal_kw=cur, prev_kw=prev), "Goal (carried)", "Changes")
+        with self.subTest("the earlier entry is nowhere"):
+            self.assertFailsWith(self.chain(goal_kw=cur, prev_kw=prev), "Changes " + KEPT)
+        with self.subTest("the earlier entry is in the history file"):  # two new entries, each with a quote
+            store_history(self.home, [history_row("change", CHANGE_1)])
+            self.assertPasses(self.chain(goal_kw=cur, prev_kw=prev))
 
     def test_M1_continues_pointing_at_this_file_fails(self):
         path = self.tmp / "handoff.md"
@@ -1443,18 +1477,26 @@ class ConstraintsTest(CheckerCase):
         self.assertPasses(self.chain(goal_kw=dict(constraints="keep events in order"), prev_kw=dict(constraints="none")))
 
     def test_C1_constraint_removed_or_rewritten_without_changes_entry_fails(self):
+        with self.subTest("a left-out entry is nowhere"):
+            self.assertFailsWith(self.chain(goal_kw=dict(constraints="none")), "Constraints " + KEPT)
+        store_history(self.home, [history_row("constraint", e) for e in CONSTRAINTS.split("; ")])
         for value in ("edit src/sync.py only", "none", "edit src/sync.py and src/queue.py; keep the queue schema unchanged",
                       f"keep events in order; {CONSTRAINTS}"):
-            with self.subTest(constraints=value):
-                self.assertFailsWith(self.chain(goal_kw=dict(constraints=value)), "Goal (carried)", "Constraints")
+            with self.subTest(constraints=value):  # not compared with the previous file; the history file holds them
+                self.assertPasses(self.chain(goal_kw=dict(constraints=value)))
 
     def test_C1_constraint_removed_with_a_changes_entry_naming_constraints_passes(self):
         change = '2026-11-09 "the queue schema may change now" : Constraints: keep the queue schema unchanged → removed'
+        store_history(self.home, [history_row("constraint", "keep the queue schema unchanged")])  # the removed entry
         self.assertPasses(self.chain(goal_kw=dict(constraints="edit src/sync.py only", changes=change)))
 
     def test_C1_quoted_goal_change_does_not_drop_constraints(self):
         kw = dict(goal="Sync job and queue. User: \"also cover the queue\"", changes=CHANGE_1, constraints="none")
-        self.assertFailsWith(self.chain(goal_kw=kw), "Goal (carried)", "Constraints")
+        with self.subTest("the earlier entries are nowhere"):
+            self.assertFailsWith(self.chain(goal_kw=kw), "Constraints " + KEPT)
+        with self.subTest("the earlier entries are in the history file"):
+            store_history(self.home, [history_row("constraint", e) for e in CONSTRAINTS.split("; ")])
+            self.assertPasses(self.chain(goal_kw=kw))
 
     def test_M3_a_new_entry_after_one_entry_passes(self):
         prev = dict(constraints="edit src/sync.py only")
@@ -1465,10 +1507,14 @@ class ConstraintsTest(CheckerCase):
         cases = ((CONSTRAINTS, f"{CONSTRAINTS} and the table"),
                  ("edit src/sync.py only", "edit src/sync.py only, and keep events in order"),
                  ("edit src/sync.py only", "edit src/sync.py only (until Friday)"))
+        with self.subTest("the earlier entry is nowhere"):
+            proc = self.chain(goal_kw=dict(constraints=cases[0][1]), prev_kw=dict(constraints=cases[0][0]))
+            self.assertFailsWith(proc, "Constraints " + KEPT)
+        store_history(self.home, [history_row("constraint", e) for before, _ in cases for e in before.split("; ")])
         for before, after in cases:
             with self.subTest(after=after[-24:]):
                 proc = self.chain(goal_kw=dict(constraints=after), prev_kw=dict(constraints=before))
-                self.assertFailsWith(proc, "Goal (carried) Constraints dropped or rewrote an entry")
+                self.assertPasses(proc)
 
     def test_L3_none_words_are_no_entries(self):
         for word in ("없음", "None", "NONE", "none"):
@@ -1478,9 +1524,13 @@ class ConstraintsTest(CheckerCase):
 
     def test_L6_an_older_changes_entry_naming_constraints_does_not_excuse_a_new_drop(self):
         old = '2026-11-08 "the schema rule stays" : Constraints: edit src/sync.py only → kept'
-        proc = self.chain(goal_kw=dict(constraints="edit src/sync.py only", changes=old),
-                          prev_kw=dict(changes=old))
-        self.assertFailsWith(proc, "Goal (carried) Constraints dropped or rewrote an entry")
+        with self.subTest("the dropped entry is nowhere"):
+            proc = self.chain(goal_kw=dict(constraints="edit src/sync.py only", changes=old), prev_kw=dict(changes=old))
+            self.assertFailsWith(proc, "Constraints " + KEPT)
+        with self.subTest("the dropped entry is in the history file"):
+            store_history(self.home, [history_row("constraint", "keep the queue schema unchanged")])
+            proc = self.chain(goal_kw=dict(constraints="edit src/sync.py only", changes=old), prev_kw=dict(changes=old))
+            self.assertPasses(proc)
 
 
 # --- L-3: the template fixture is the current command template ----------------------------------------
@@ -1693,6 +1743,121 @@ class FailCodeTest(SignalCase):
                          [(str(Path.cwd() / "~nosuchuser_zz" / "x.md"), {"internal": 1})])
 
 
+class NoCarryOverTests(CheckerCase):
+    """A new handoff need not carry the Constraints and Changes entries or the accumulated items of the previous one
+    (handoff_state.py --carry keeps them in the history file); the checks that stay still refuse, and no refusal of
+    the removed carry-over checks is printed. Expected history lines are built here with hashlib."""
+    FAILED = "What Did NOT Work (and why)"
+    DISCARDED = "Discarded Hypotheses"
+    SEP = " " + chr(0xB7) + " "  # the field separator of a history line, also before a pointer
+    A = "- **Fixed 1s sleep** - failed because: the queue still overflowed under a 30s outage"
+    B = "- **Unbounded retry** - failed because: the worker never gave up on a dead host"
+    D = "- **Client-side queue** - rejected because: two writers would race on one file"
+    X = "- **Linear backoff** - failed because: retries piled up right after the outage ended"
+    NO_REASON = "- **No reason** - it just did not hold"
+    GONE = ("Changes lost", "Changes rewrote an entry", "Constraints dropped or rewrote", "of the previous handoff is missing",
+            "has no History line, but the previous", "section is missing, but the previous handoff",
+            "holds text that is not an item")
+
+    def setUp(self):
+        super().setUp()
+        self.prev = self.tmp / "previous.md"
+        self.today = date.today().isoformat()
+
+    def row(self, kind, text):
+        return self.SEP.join((self.today, f"{kind}-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:8]}", kind, text))
+
+    def head(self, path, count):
+        return f"History: {path}{self.SEP}{count} entries"
+
+    def at(self, text, number):
+        return f"{text}{self.SEP}L{number}"
+
+    def hist(self, rows):
+        """The project history file (the one a file without a History line is checked against) holding `rows`."""
+        return store_history(self.home, rows)
+
+    def put(self, text, title, lines):
+        """`text` with the body of `## <title>` replaced by `lines` (the section is added when `text` has none)."""
+        if f"## {title}" not in text.split("\n"):
+            text = text.replace("## What Has NOT Been Tried Yet\n", f"## {title}\n\n---\n\n## What Has NOT Been Tried Yet\n", 1)
+        return set_section(text, title, "\n".join(lines))
+
+    def goal(self, text, **kw):
+        return set_section(text, "Goal (carried)", goal_section(**kw))
+
+    def pair(self, prev_text, text):
+        """Check `text` continuing a previous handoff `prev_text`."""
+        self.prev.write_text(prev_text, encoding="utf-8", newline="\n")
+        return self.run_text(text.replace("**Continues:** none", f"**Continues:** {self.prev}"))
+
+    def assertOnly(self, proc, needle):
+        self.assertFailsWith(proc, needle)
+        for gone in self.GONE:
+            self.assertNotIn(gone.lower(), proc.stdout.lower(), proc.stdout)
+
+    def test_a_new_file_may_leave_out_the_constraints_and_changes_of_the_previous_one(self):
+        prev = self.goal(self.base, constraints=CONSTRAINTS, changes=f"{CHANGE_1} | {CHANGE_2}")
+        with self.subTest("left out and not in the history file"):
+            proc = self.pair(prev, self.goal(self.base, constraints="none", changes="none"))
+            self.assertFailsWith(proc, "Constraints " + KEPT, "Changes " + KEPT)
+        self.hist([history_row("constraint", e) for e in CONSTRAINTS.split("; ")]
+                  + [history_row("change", e) for e in (CHANGE_1, CHANGE_2)])
+        with self.subTest("none"):
+            self.assertPasses(self.pair(prev, self.goal(self.base, constraints="none", changes="none")))
+        with self.subTest("other constraints"):
+            self.assertPasses(self.pair(prev, self.goal(self.base, constraints="keep events in order", changes="none")))
+
+    def test_a_new_file_may_leave_out_the_items_of_the_previous_sections(self):
+        with self.subTest("left out and not in the history file"):
+            old = self.put(self.put(self.base, self.FAILED, ["", self.B, ""]), self.DISCARDED, ["", self.D, ""])
+            proc = self.pair(old, without_section(self.base, self.FAILED))
+            self.assertFailsWith(proc, "What Did NOT Work " + KEPT, "Discarded Hypotheses " + KEPT, "Unbounded retry")
+        path = self.hist([self.row("did-not-work", self.A), self.row("did-not-work", self.B), self.row("discarded", self.D)])
+        prev = self.put(self.base, self.FAILED, ["", self.head(path, 2), self.at(self.A, 1),
+                                                 self.at("- **Unbounded retry**", 2), ""])
+        prev = self.put(prev, self.DISCARDED, ["", self.head(path, 1), self.at(self.D, 3), ""])
+        empty = ["", self.head(path, 0), ""]
+        with self.subTest("history lines only"):
+            self.assertPasses(self.pair(prev, self.put(self.put(self.base, self.FAILED, empty), self.DISCARDED, empty)))
+        with self.subTest("sections left out"):
+            self.assertPasses(self.pair(prev, without_section(self.base, self.FAILED)))
+
+    def test_the_checks_that_stay_still_fail(self):
+        prev = self.goal(self.base, changes=CHANGE_1)  # an entry and two constraints the new files leave out
+        cur = self.goal(self.base, constraints="none", changes="none")
+        with self.subTest("new Changes entry without a quote"):
+            proc = self.pair(prev, self.goal(self.base, changes=CHANGE_1.replace('"also cover the queue" ', "")))
+            self.assertOnly(proc, "Changes entry has no quoted user sentence")
+        with self.subTest("goal changed only"):
+            proc = self.pair(prev, self.goal(self.base, goal="A drifted goal", constraints="none", changes="none"))
+            self.assertOnly(proc, "Goal (carried) changed without a Changes entry")
+        with self.subTest("previous Live item missing"):
+            text = set_section(cur, "Session State", state_section(subagents=live_item(), runners=None))
+            self.assertOnly(self.pair(prev, text), "Live item full-tests (b7f3e2) from the previous handoff is missing")
+        path = self.hist([self.row("did-not-work", t) for t in (self.A, self.B, self.NO_REASON)])
+        prev = self.put(prev, self.FAILED, ["", self.head(path, 2), self.at(self.A, 1), self.at("- **Unbounded retry**", 2), ""])
+        with self.subTest("new item without a reason"):
+            text = self.put(cur, self.FAILED, ["", self.head(path, 1), self.at(self.NO_REASON, 3), ""])
+            self.assertOnly(self.pair(prev, text), "needs a because: reason")
+        with self.subTest("pointer that does not match its history line"):
+            text = self.put(cur, self.FAILED, ["", self.head(path, 1), self.at(self.X, 1), ""])
+            self.assertOnly(self.pair(prev, text), "does not match its history line")
+        with self.subTest("new item without a title or a reason and no History line here"):  # the form check stays
+            text = self.put(cur, self.FAILED, ["", "- a loose note without a title or a reason", ""])
+            proc = self.pair(prev, text)
+            self.assertOnly(proc, "needs a bold title of 1 to 80 characters")
+            self.assertIn("needs a because: reason", proc.stdout)
+
+    def test_a_changes_entry_copied_from_the_previous_file_does_not_excuse_a_goal_change(self):
+        cases = {"one of two entries": (f"{CHANGE_1} | {CHANGE_2}", CHANGE_2), "the same entry": (CHANGE_1, CHANGE_1)}
+        for label, (before, now) in cases.items():
+            with self.subTest(label):
+                prev = self.goal(self.base, changes=before)
+                proc = self.pair(prev, self.goal(self.base, goal='A drifted goal. User: "drift"', changes=now))
+                self.assertOnly(proc, "Goal (carried) changed without a Changes entry")
+
+
 class AccumulatedPointerTest(SignalCase):
     """contract-accumulated: the two accumulated sections in the form handoff_state.py --carry writes (a History line,
     items ending in ` · L<n>`, earlier items shortened to their title), and the Closed (pointers) keys read as the
@@ -1791,10 +1956,16 @@ class AccumulatedPointerTest(SignalCase):
 
     # --- P0: when the check runs ------------------------------------------------
     def test_P0_a_pair_without_history_lines_is_judged_as_before(self):
-        with self.subTest("dropped items"):
+        with self.subTest("dropped items nowhere"):
+            prev = self.put(self.base, self.FAILED, ["", self.A, self.B, self.X, ""])
+            self.assertRefused(self.chain(prev, self.base), 2, "What Did NOT Work " + KEPT, "Unbounded retry",
+                               "Linear backoff")
+        with self.subTest("dropped items"):  # dropped here, kept in the history file
+            store_history(self.home, [self.row("did-not-work", t) for t in (self.B, self.X)])
             prev = self.put(self.base, self.FAILED, ["", self.A, self.B, self.X, ""])
             self.assertAccepted(self.chain(prev, self.base))
-        with self.subTest("pointer shaped ends"):
+        with self.subTest("pointer shaped ends"):  # A is written here with a pointer-shaped end: it is in the history file
+            store_history(self.home, [self.row("did-not-work", self.A)])
             prev = self.put(self.base, self.FAILED, ["", self.A, ""])
             cur = self.put(self.base, self.FAILED, ["", f"{self.A} · L7", f"{self.X_SHORT} · L3", ""])
             self.assertAccepted(self.chain(prev, cur))
@@ -1810,18 +1981,24 @@ class AccumulatedPointerTest(SignalCase):
             self.assertAccepted(self.chain(prev, cur))
 
     def test_P0_a_previous_section_with_a_history_line_needs_one_here(self):
-        with self.subTest("no history line"):
+        with self.subTest("no history line"):  # the previous items are written here again
             text, _ = self.pair()
             text = self.put(text, self.FAILED, ["", self.A, self.B, self.X, ""])
-            self.assertRefused(text, 1, "has no History line", "--carry")
+            self.assertAccepted(text)
+        with self.subTest("no history line and the previous items nowhere"):
+            text, _ = self.pair()
+            self.assertRefused(self.put(text, self.FAILED, ["", self.X, ""]), 2, "What Did NOT Work " + KEPT)
         with self.subTest("valid pair"):
             self.assertAccepted(self.pair()[0])
 
     def test_P0_a_previous_section_with_a_history_line_needs_the_section(self):
-        with self.subTest("section missing"):
+        with self.subTest("section missing and the previous items nowhere"):
             text, _ = self.pair()
-            self.assertRefused(without_section(text, self.FAILED), 1, "section is missing, but the previous handoff",
-                               "--carry")
+            self.assertRefused(without_section(text, self.FAILED), 2, "What Did NOT Work " + KEPT)
+        with self.subTest("section missing"):  # the project history file, read without a History line, holds them
+            store_history(self.home, [self.row("did-not-work", t) for t in (self.A, self.B)])
+            text, _ = self.pair()
+            self.assertAccepted(without_section(text, self.FAILED))
         with self.subTest("no items before"):
             path = self.hist([self.row("did-not-work", self.A)])
             prev = self.put(self.base, self.FAILED, self.body(path, []))
@@ -1892,13 +2069,13 @@ class AccumulatedPointerTest(SignalCase):
             return self.chain(prev, self.put(self.base, self.FAILED, self.body(path, items)))
 
         with self.subTest("mark needed"):
-            self.assertRefused(text(["- **Keep the schema** · L1", "- **Plain title** · L2"]), 2,
-                               "does not match its history line", "of the previous handoff is missing")
+            self.assertRefused(text(["- **Keep the schema** · L1", "- **Plain title** · L2"]), 1,
+                               "does not match its history line")
         with self.subTest("mark not expected"):
-            self.assertRefused(text([f"- **Keep the schema**{self.mark} · L1", f"- **Plain title**{self.mark} · L2"]), 2,
+            self.assertRefused(text([f"- **Keep the schema**{self.mark} · L1", f"- **Plain title**{self.mark} · L2"]), 1,
                                "does not match its history line")
         with self.subTest("other title"):
-            self.assertRefused(text([f"- **Keep the schema**{self.mark} · L1", "- **Other title** · L2"]), 2,
+            self.assertRefused(text([f"- **Keep the schema**{self.mark} · L1", "- **Other title** · L2"]), 1,
                                "does not match its history line")
         with self.subTest("plain shortened"):
             self.assertAccepted(text([f"- **Keep the schema**{self.mark} · L1", "- **Plain title** · L2"]))
@@ -2009,20 +2186,30 @@ class AccumulatedPointerTest(SignalCase):
 
     # --- P4: the items of the previous handoff ----------------------------------
     def test_P4_an_item_of_the_previous_handoff_must_still_be_here(self):
-        with self.subTest("item dropped"):  # A written out again first: without P4 every item here would pass
+        with self.subTest("item dropped"):  # a previous item left out is in the history file: not refused
             text, _ = self.pair(new_items=[f"{self.A} · L1", f"{self.X} · L3"])
-            self.assertRefused(text, 1, "of the previous handoff is missing", self.B_SHORT, "--carry")
+            self.assertAccepted(text)
             text, _ = self.pair(new_items=[f"{self.A_SHORT} · L1", f"{self.X} · L3"])
-            self.assertRefused(text, 1, "of the previous handoff is missing", self.B_SHORT, "--carry")
+            self.assertAccepted(text)
         with self.subTest("all kept"):
             self.assertAccepted(self.pair()[0])
+        with self.subTest("item dropped and not in the history file"):
+            other = self.hist([self.row("did-not-work", t) for t in (self.A, self.X)], "other-history.md")
+            prev = self.put(self.base, self.FAILED, ["", self.A, self.B, ""])
+            text = self.chain(prev, self.put(self.base, self.FAILED, self.body(other, [f"{self.A} · L1", f"{self.X} · L2"])))
+            self.assertRefused(text, 1, "What Did NOT Work " + KEPT, "Unbounded retry")
 
     def test_P4_the_same_title_with_another_text_does_not_stand_in(self):
         first = "- **Same** — failed because: the first reason"
         second = "- **Same** — failed because: a second reason"
         rows = [self.row("did-not-work", t) for t in (first, self.B, second)]
         text, _ = self.pair(prev_items=["- **Same** · L1"], new_items=[f"{second} · L3"], rows=rows)
-        self.assertRefused(text, 1, "of the previous handoff is missing", "- **Same**")
+        self.assertAccepted(text)  # a new item in full; the previous one stays in the history file
+        with self.subTest("the previous one not in the history file"):
+            other = self.hist([self.row("did-not-work", second)], "other-history.md")
+            prev = self.put(self.base, self.FAILED, ["", first, ""])
+            text = self.chain(prev, self.put(self.base, self.FAILED, self.body(other, [f"{second} · L1"])))
+            self.assertRefused(text, 1, "What Did NOT Work " + KEPT, "the first reason")
 
     def test_P4_every_item_of_an_old_format_previous_handoff_must_be_here(self):
         c = "- **Short timeout** — failed because: the job gave up before the host came back"
@@ -2033,16 +2220,19 @@ class AccumulatedPointerTest(SignalCase):
         def text(prev, items):
             return self.chain(prev, self.put(self.base, self.FAILED, self.body(path, items)))
 
-        with self.subTest("one missing"):
-            self.assertRefused(text(old, [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]), 1,
-                               "of the previous handoff is missing", "Short timeout")
+        with self.subTest("one missing"):  # Short timeout is in the history file
+            self.assertAccepted(text(old, [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]))
+        with self.subTest("one missing and not in the history file"):
+            other = self.hist([self.row("did-not-work", t) for t in (self.A, self.B)], "other-history.md")
+            cur = self.put(self.base, self.FAILED, self.body(other, [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2"]))
+            self.assertRefused(self.chain(old, cur), 1, "What Did NOT Work " + KEPT, "Short timeout")
         with self.subTest("all present"):
             self.assertAccepted(text(old, [f"{self.A_SHORT} · L1", f"{self.B_SHORT} · L2", "- **Short timeout** · L3"]))
         with self.subTest("pointer shaped old item"):
             prev = self.put(self.base, self.FAILED, ["", self.A, d, ""])
             self.assertAccepted(text(prev, [f"{self.A_SHORT} · L1", "- **Ends like a pointer** · L4"]))
-            self.assertRefused(text(prev, [f"{self.A_SHORT} · L1", "- **Ends like a pointer** · L3"]), 2,
-                               "of the previous handoff is missing")
+            self.assertRefused(text(prev, [f"{self.A_SHORT} · L1", "- **Ends like a pointer** · L3"]), 1,
+                               "does not match its history line")
 
     def test_P4_the_previous_history_file_must_be_readable(self):
         path = self.hist([self.row("did-not-work", t) for t in (self.A, self.B, self.X)])
@@ -2198,8 +2388,6 @@ class AccumulatedPointerTest(SignalCase):
                 self.assertRefused(given, 1, "check unavailable", checker=lone / "check_handoff.py")
 
     def test_P4_text_that_is_not_an_item_in_the_previous_section_is_refused(self):
-        path = self.hist([self.row("did-not-work", self.X)])
-        here = self.put(self.base, self.FAILED, self.body(path, [f"{self.X} · L1"]))
         numbered = ["1. tried a fixed sleep and the queue overflowed", "2. tried unbounded retry and it never gave up"]
         paragraph = ["We tried a fixed sleep and the queue overflowed,", "then unbounded retry, which never gave up."]
         shapes = {
@@ -2207,13 +2395,19 @@ class AccumulatedPointerTest(SignalCase):
             "asterisk list": ["* tried a fixed sleep and the queue overflowed", "* tried unbounded retry and it never gave up"],
             "paragraph": paragraph,
         }
+        loose = [self.row("did-not-work", line) for lines in shapes.values() for line in lines]
+        with self.subTest("not in the history file"):
+            other = self.hist([self.row("did-not-work", self.X)], "other-history.md")
+            prev = self.put(self.base, self.FAILED, ["", *numbered, ""])
+            cur = self.put(self.base, self.FAILED, self.body(other, [f"{self.X} · L1"]))
+            self.assertRefused(self.chain(prev, cur), 2, "What Did NOT Work " + KEPT, numbered[0])
+        path = self.hist([self.row("did-not-work", self.X)] + loose)  # --carry stores each such line as it is
+        store_history(self.home, loose)  # the history file of a file without a History line
+        here = self.put(self.base, self.FAILED, self.body(path, [f"{self.X} · L1"]))
         for label, lines in shapes.items():
-            with self.subTest(label):
+            with self.subTest(label):  # text of the previous section is not moved here: it is in the history file
                 prev = self.put(self.base, self.FAILED, ["", *lines, ""])
-                line = prev.split("\n").index(lines[0]) + 1
-                proc = self.assertRefused(self.chain(prev, here), 1, "holds text that is not an item", f"line {line}")
-                if label == "numbered list":
-                    self.assertIn("exactly two spaces", proc.stdout)
+                self.assertAccepted(self.chain(prev, here))
         with self.subTest("placeholder only"):
             for word in ("No failed approaches yet.", "None.", chr(0xC5C6) + chr(0xC74C)):
                 prev = self.put(self.base, self.FAILED, ["", word, ""])
@@ -2433,18 +2627,30 @@ class BaseStdoutTest(SignalCase):
             # the enumerated usage differences: the size line, and the labels and none-word lines in English (2026.11.10-5)
             labels_old = "  - all three labels  what:/\ubb34\uc5c7\uc744  why:/\uc65c  how:/\uc5b4\ub5bb\uac8c   (case-insensitive, Korean or English), or"
             labels_new = "  - all three labels  what:  why:  how:   (case-insensitive; the Korean labels in LABELS count too), or"
-            none_old, none_new = "none or \uc5c6\uc74c is no entry", "none or its Korean word is no entry"
             closed_old = "    an existing absolute path and has a ` \u00b7 <key> \u00b7 ` line part for every listed key."
             closed_new = "    an existing absolute path and each listed key is the second ` \u00b7 ` column of one of its lines."
+            # the earlier Changes and Constraints entries need not be carried (handoff carry-over), the none-word line
+            # of the base included
+            none_old = "none or " + chr(0xC5C6) + chr(0xC74C) + " is no entry"
+            goal_old = "\n".join([
+                "    section, only the keys that file carries are compared: Origin is byte-identical to it, its Changes",
+                "    entries are the first entries here unchanged, Goal and Done-when are byte-identical unless Changes",
+                "    gained an entry, and its Constraints entries (split at `; `; " + none_old + ") are the first",
+                "    entries here, whole and unchanged, unless a new Changes entry names `Constraints:`; a new entry"])
+            goal_new = "\n".join([
+                "    section, only the keys that file carries are compared: Origin is byte-identical to it, and Goal and",
+                "    Done-when are byte-identical unless Changes gained an entry. Its Changes and Constraints entries need",
+                "    not be carried here: each is here or in the history file (handoff_state.py --carry stores them there);",
+                "    a new Changes entry"])
             expected = (old.stdout.replace("(over 16 KiB)", "(over 24 KiB)").replace(labels_old, labels_new)
-                        .replace(none_old, none_new).replace(closed_old, closed_new))
+                        .replace(goal_old, goal_new).replace(closed_old, closed_new))
             self.assertEqual(old.stdout.count("(over 16 KiB)"), 1)
             self.assertEqual(old.stdout.count(labels_old), 1)
-            self.assertEqual(old.stdout.count(none_old), 1)
+            self.assertEqual(old.stdout.count(goal_old), 1)
             self.assertEqual(old.stdout.count(closed_old), 1)
             self.assertEqual((new.returncode, new.stdout), (old.returncode, expected))
             differing = [1 for a, b in zip(old.stdout.splitlines(), new.stdout.splitlines()) if a != b]
-            self.assertEqual(len(differing), 4)
+            self.assertEqual(len(differing), 7)
         with self.subTest(case="unreadable"):
             old, new = self.both([str(self.tmp / "nope.md")])
             self.assertEqual(old.returncode, 2)

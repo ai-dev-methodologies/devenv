@@ -2155,9 +2155,9 @@ class CarryStoreTests(StateTestCase):
 
 
 class CarryChainTests(StateTestCase):
-    """`--carry` with a previous handoff named by `**Continues:**`: its items of the two sections come first in the new
-    file, shortened to a title and a history line number unless this file wrote them out again. Expected values are
-    computed here with hashlib and bytes, not with the script's own helpers."""
+    """`--carry` with a previous handoff named by `**Continues:**`: its items of the two sections are stored in the
+    history file and not written back; the new file keeps only its own items. Expected values are computed here with
+    hashlib and bytes, not with the script's own helpers."""
     FAILED_HEAD = "## What Did NOT Work (and why)"
     DISCARDED_HEAD = "## Discarded Hypotheses"
 
@@ -2293,24 +2293,24 @@ class CarryChainTests(StateTestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         after = new.read_text(encoding="utf-8")
         failed, discarded = self.section(after, self.FAILED_HEAD), self.section(after, self.DISCARDED_HEAD)
-        with self.subTest("shortened items"):
-            self.assertEqual(failed[2:4], [self.short("Alpha", 1), self.short("Beta", 2)])
-            self.assertEqual(discarded[2], self.short("Delta", 3))
-        with self.subTest("new items last"):
-            self.assertEqual(failed, ["", f"History: {self.history} · 3 entries", self.short("Alpha", 1),
-                                      self.short("Beta", 2), x + " · L4", ""])
-            self.assertEqual(discarded, ["", f"History: {self.history} · 2 entries", self.short("Delta", 3),
-                                         y + " · L5", ""])
+        with self.subTest("previous items stored, not written back"):
+            self.assertEqual(self.hist_rows()[:3], [self.hist_line(kind, t).encode("utf-8") for kind, t in
+                                                    (("did-not-work", a), ("did-not-work", b), ("discarded", d))])
+            for title in ("Alpha", "Beta", "Delta"):
+                self.assertNotIn(f"**{title}**", after)
+        with self.subTest("new items only"):
+            self.assertEqual(failed, ["", f"History: {self.history} · 1 entries", x + " · L4", ""])
+            self.assertEqual(discarded, ["", f"History: {self.history} · 1 entries", y + " · L5", ""])
         with self.subTest("numbers"):
             old = self.section(prev.read_text(encoding="utf-8"), self.FAILED_HEAD)
             self.assertEqual([ln.rsplit(" · L", 1)[1] for ln in old[2:4]], ["1", "2"])
-            self.assertEqual([ln.rsplit(" · L", 1)[1] for ln in failed[2:4]], ["1", "2"])
+            self.assertEqual(failed[2].rsplit(" · L", 1)[1], "4")
         with self.subTest("history bytes"):
             self.assertEqual(self.history.read_bytes(), prefix + (self.hist_line("did-not-work", x) + "\n"
                                                                   + self.hist_line("discarded", y) + "\n").encode("utf-8"))
         with self.subTest("entries count"):
-            self.assertEqual(failed[1], f"History: {self.history} · 3 entries")
-            self.assertEqual(discarded[1], f"History: {self.history} · 2 entries")
+            self.assertEqual(failed[1], f"History: {self.history} · 1 entries")
+            self.assertEqual(discarded[1], f"History: {self.history} · 1 entries")
         with self.subTest("home path"):
             tilde = (Path("~") / prev.relative_to(self.home)).as_posix()
             again = self.chained(prev, ([x], [y]), "tilde-session.tmp", continues=tilde)
@@ -2338,14 +2338,12 @@ class CarryChainTests(StateTestCase):
                                                 self.hist_line("did-not-work", x).encode("utf-8"),
                                                 self.hist_line("discarded", d).encode("utf-8"),
                                                 self.hist_line("discarded", y).encode("utf-8")])
-        with self.subTest("shortened"):
-            self.assertEqual(failed, ["", f"History: {self.history} · 3 entries", self.short("Alpha", 1),
-                                      self.short("Folded", 2), x + " · L3", ""])
-            self.assertEqual(discarded, ["", f"History: {self.history} · 2 entries", self.short("Delta", 4),
-                                         y + " · L5", ""])
+        with self.subTest("not written back"):
+            self.assertEqual(failed, ["", f"History: {self.history} · 1 entries", x + " · L3", ""])
+            self.assertEqual(discarded, ["", f"History: {self.history} · 1 entries", y + " · L5", ""])
         with self.subTest("folded item"):
             self.assertNotIn("  second part", after)
-            self.assertEqual(failed[3], self.short("Folded", 2))
+            self.assertNotIn("**Folded**", after)
         with self.subTest("numbers"):
             self.assertIn(self.counts("did-not-work", 1, 0, 3, 0), proc.stdout)
             self.assertIn(self.counts("discarded", 1, 0, 2, 0), proc.stdout)
@@ -2360,10 +2358,11 @@ class CarryChainTests(StateTestCase):
         proc = self.carry(new)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         failed = self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD)
-        with self.subTest("previous first"):
-            self.assertEqual(failed[2:5], [self.short("Alpha", 1), self.short("Beta", 2), self.short("Gamma", 3)])
+        with self.subTest("previous only in the history file"):
+            self.assertEqual(self.hist_rows()[:3], [self.hist_line("did-not-work", t).encode("utf-8") for t in (a, b, c)])
+            self.assertFalse([ln for ln in failed if ln.startswith(("- **Alpha**", "- **Beta**", "- **Gamma**"))], failed)
         with self.subTest("new in written order"):
-            self.assertEqual(failed[5:7], [y + " · L4", x + " · L5"])
+            self.assertEqual(failed, ["", f"History: {self.history} · 2 entries", y + " · L4", x + " · L5", ""])
         self.assertEqual(prev.read_bytes(), prev_bytes)
 
     def test_carry_keeps_a_new_item_with_the_title_of_a_previous_item(self):
@@ -2374,8 +2373,7 @@ class CarryChainTests(StateTestCase):
         proc = self.carry(new)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         failed = self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD)
-        self.assertEqual(failed, ["", f"History: {self.history} · 2 entries", self.short("Same", 1),
-                                  fresh + " · L2", ""])
+        self.assertEqual(failed, ["", f"History: {self.history} · 1 entries", fresh + " · L2", ""])
         self.assertEqual(self.hist_rows(), [self.hist_line("did-not-work", old).encode("utf-8"),
                                             self.hist_line("did-not-work", fresh).encode("utf-8")])
         self.assertEqual(prev.read_bytes(), prev_bytes)
@@ -2388,9 +2386,8 @@ class CarryChainTests(StateTestCase):
         proc = self.carry(new)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         failed = self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD)
-        with self.subTest("kept in full"):
-            self.assertEqual(failed, ["", f"History: {self.history} · 3 entries", a + " · L1",
-                                      self.short("Beta", 2), x + " · L3", ""])
+        with self.subTest("kept in full"):  # this file wrote it again; Beta stays only in the history file
+            self.assertEqual(failed, ["", f"History: {self.history} · 2 entries", a + " · L1", x + " · L3", ""])
         with self.subTest("no new history line"):
             rows = self.hist_rows()
             self.assertEqual(rows, [self.hist_line("did-not-work", t).encode("utf-8") for t in (a, b, x)])
@@ -2407,13 +2404,8 @@ class CarryChainTests(StateTestCase):
         proc = self.carry(new)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         lines = self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD)
-        with self.subTest("no title head"):
-            self.assertEqual(lines[2:4], ["- no title head here", "  folded second part · L1"])
-        with self.subTest("title too long"):
-            self.assertEqual(lines[4], long81 + " · L2")
-        with self.subTest("title of 80 characters"):
-            self.assertEqual(lines[5], "- **" + "u" * 80 + "** · L3")
-            self.assertEqual(len(lines), 7)
+        with self.subTest("none written back"):  # whether it could be shortened or not, it is only in the history file
+            self.assertEqual(lines, ["", f"History: {self.history} · 0 entries", ""])
         self.assertEqual(self.hist_rows(), [self.hist_line("did-not-work", "- no title head here folded second part").encode("utf-8"),
                                             self.hist_line("did-not-work", long81).encode("utf-8"),
                                             self.hist_line("did-not-work", fits80).encode("utf-8")])
@@ -2427,20 +2419,19 @@ class CarryChainTests(StateTestCase):
         proc = self.carry(new)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         lines = self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD)
-        with self.subTest("quote and word"):
-            self.assertEqual(lines[2], self.short("Both", 1, self.mark))
-        with self.subTest("quote only"):
-            self.assertEqual(lines[3], self.short("Quote", 2))
-        with self.subTest("word only"):
-            self.assertEqual(lines[4], self.short("Word", 3))
+        with self.subTest("the user's words stay whole in the history file"):
+            self.assertEqual(self.hist_rows(), [self.hist_line("did-not-work", t).encode("utf-8") for t in items])
+        with self.subTest("no marked title written back"):
+            self.assertEqual(lines, ["", f"History: {self.history} · 0 entries", ""])
+            self.assertNotIn(self.mark, new.read_text(encoding="utf-8"))
         with self.subTest("corner quote and word"):
             corner = self.item("Corner", f"{self.user} said " + chr(0x300C) + "stop" + chr(0x300D))
             prev = self.old_format(([corner], None), "corner-old-session.tmp")
             new = self.chained(prev, ([], None), "corner-new-session.tmp")
             proc = self.carry(new)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD)[2],
-                             self.short("Corner", 4, self.mark))
+            self.assertEqual(self.hist_rows()[3], self.hist_line("did-not-work", corner).encode("utf-8"))
+            self.assertNotIn(self.mark, new.read_text(encoding="utf-8"))
 
     def test_carry_merges_items_with_one_key(self):
         a, b = self.item("Alpha", "reason a"), self.item("Beta", "reason b")
@@ -2449,10 +2440,9 @@ class CarryChainTests(StateTestCase):
         new = self.chained(prev, ([], None), "new-session.tmp")
         proc = self.carry(new)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        with self.subTest("one body line"):
+        with self.subTest("no body line"):
             self.assertEqual(self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD),
-                             ["", f"History: {self.history} · 2 entries", self.short("Alpha", 1),
-                              self.short("Beta", 2), ""])
+                             ["", f"History: {self.history} · 0 entries", ""])
             self.assertIn("merged=1", proc.stdout)
         with self.subTest("one history line"):
             self.assertEqual(self.hist_rows(), [self.hist_line("did-not-work", a).encode("utf-8"),
@@ -2491,13 +2481,15 @@ class CarryChainTests(StateTestCase):
             new = self.chained(prev, ([self.item("Other new", "after the edit")], None), "other-new-session.tmp")
             before = self.snapshot(new, prev)
             self.assert_untouched(self.carry(new), (new, prev), before, "names another history file")
-        with self.subTest("unknown line"):
+        with self.subTest("unknown line"):  # a line of the previous handoff that is no item is stored as it is
             sentence = "A sentence that is no item."
             prev = self.old_format(([self.item("Known", "why"), sentence], None), "unknown-prev-session.tmp")
-            number = prev.read_bytes().decode("utf-8").split("\n").index(sentence) + 1
+            prev_bytes = prev.read_bytes()
             new = self.chained(prev, ([self.item("Unknown new", "after")], None), "unknown-new-session.tmp")
-            before = self.snapshot(new, prev)
-            self.assert_untouched(self.carry(new), (new, prev), before, f"chain: line {number}")
+            proc = self.carry(new)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(self.hist_line("did-not-work", sentence).encode("utf-8"), self.hist_rows())
+            self.assertEqual(prev.read_bytes(), prev_bytes)
 
     def test_carry_acts_alone_when_the_continues_line_names_no_file(self):
         cases = (("no line", None), ("none", "none"),
@@ -2562,11 +2554,10 @@ class CarryChainTests(StateTestCase):
                 first = self.carry(new)
                 self.assertEqual(first.returncode, 0, first.stderr)
                 num = self.number
+                for text in (a, folded[0] + " second part", bare):  # stored once, not written back
+                    self.assertEqual(self.hist_rows().count(self.hist_line("did-not-work", text).encode("utf-8")), 1)
                 self.assertEqual(self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD),
-                                 ["", f"History: {self.history} · 4 entries",
-                                  self.short(f"Alpha {tag}", num("did-not-work", a)),
-                                  self.short(f"Folded {tag}", num("did-not-work", folded[0] + " second part")),
-                                  bare + f" · L{num('did-not-work', bare)}",
+                                 ["", f"History: {self.history} · 1 entries",
                                   x + f" · L{num('did-not-work', x)}", ""])
                 handoff_bytes, history_bytes = new.read_bytes(), self.history.read_bytes()
                 second = self.carry(new)
@@ -2586,7 +2577,7 @@ class CarryChainTests(StateTestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "carry: " + self.counts("did-not-work", 1, 0, 3, 0) + " · "
                          + self.counts("discarded", 1, 0, 2, 0)
-                         + f" · chain taken=3 compressed=2 merged=1 · {self.history}\n")
+                         + f" · chain taken=3 merged=1 · {self.history}\n")
         self.assertEqual(prev.read_bytes(), prev_bytes)
 
     def test_carry_takes_a_pointer_shape_only_in_a_section_with_a_history_line(self):
@@ -2683,13 +2674,12 @@ class CarryChainTests(StateTestCase):
         a, b = self.item("Alpha", "reason a"), self.item("Beta", "reason b")
         prev = self.made(([a, b], None), "prev-session.tmp")
         prev_bytes = prev.read_bytes()
-        with self.subTest("empty section filled"):
+        with self.subTest("empty section gets the History line only"):
             new = self.chained(prev, ([], None), "fill-session.tmp")
             proc = self.carry(new)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD),
-                             ["", f"History: {self.history} · 2 entries", self.short("Alpha", 1),
-                              self.short("Beta", 2), ""])
+                             ["", f"History: {self.history} · 0 entries", ""])
         with self.subTest("no section"):
             new = self.chained(prev, (None, None), "nosection-session.tmp")
             before = self.snapshot(new, prev)
@@ -2713,10 +2703,9 @@ class CarryChainTests(StateTestCase):
         new = self.chained(prev, ([x], None), "new-session.tmp")
         proc = self.carry(new)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        with self.subTest("stored and shortened"):
+        with self.subTest("stored, not written back"):
             self.assertEqual(self.section(new.read_text(encoding="utf-8"), self.FAILED_HEAD),
-                             ["", f"History: {self.history} · 4 entries", self.short("Alpha", 1), self.short("Beta", 2),
-                              self.short("Zulu", 3), x + " · L4", ""])
+                             ["", f"History: {self.history} · 1 entries", x + " · L4", ""])
             self.assertIn(self.counts("did-not-work", 1, 0, 2, 0), proc.stdout)
         with self.subTest("history lines"):
             self.assertEqual(self.hist_rows(), [self.hist_line("did-not-work", t).encode("utf-8") for t in (a, b, z, x)])
@@ -2749,6 +2738,129 @@ class CarryChainTests(StateTestCase):
             number = with_second_head(alone)
             before = self.snapshot(alone)
             self.assert_untouched(self.carry(alone), (alone,), before, f"chain: line {number}")
+
+
+class CarryMoveTests(CarryChainTests):
+    """`--carry` with a previous handoff stores the items of its two sections and the Constraints and Changes entries
+    of its Goal (carried) in the history file once, and writes only this file's items back into the body. Expected
+    history lines are computed here with hashlib (the helpers of CarryChainTests)."""
+    SEP = " " + chr(0xB7) + " "  # the field separator of a history line and of the last stdout line
+    C1, C2 = "edit src/sync.py only", "keep the queue schema unchanged"
+    H1 = 'first change "cover the queue too" : sync job only to sync job and queue'
+    H2 = 'second change "drop the queue again" : sync job and queue to sync job only'
+
+    def with_goal(self, path, constraints, changes):
+        """`path` with a Goal (carried) section before Session State: Constraints joined by `; `, Changes by ` | `."""
+        goal = ["## Goal (carried)", "", "- **Origin:** /home/u/first-session.tmp", "- **Goal:** keep the sync job alive",
+                "- **Done-when:** no event is lost", "- **Constraints:** " + ("; ".join(constraints) or "none"),
+                "- **Changes:** " + (" | ".join(changes) or "none"), "", "---", "", ""]
+        text = path.read_text(encoding="utf-8").replace("## Session State\n", "\n".join(goal) + "## Session State\n", 1)
+        path.write_text(text, encoding="utf-8", newline="\n")
+        return path
+
+    def last_line(self, proc):
+        return proc.stdout.rstrip("\n").split("\n")[-1]
+
+    def test_carry_stores_the_previous_items_and_does_not_write_them_back(self):
+        a, b, d = self.item("Alpha", "reason a"), self.item("Beta", "reason b"), self.item("Delta", "reason d")
+        prev = self.old_format(([a, b], [d]), "move-prev-session.tmp")
+        x, y = self.item("Xray", "reason x"), self.item("Yank", "reason y")
+        new = self.chained(prev, ([x], [y]), "move-new-session.tmp")
+        proc = self.carry(new)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = self.hist_rows()
+        with self.subTest("previous items in the history file"):
+            for kind, text in (("did-not-work", a), ("did-not-work", b), ("discarded", d)):
+                self.assertEqual(rows.count(self.hist_line(kind, text).encode("utf-8")), 1)
+        after = new.read_text(encoding="utf-8")
+        with self.subTest("body holds the History line and this file's items"):
+            self.assertEqual(self.section(after, self.FAILED_HEAD),
+                             ["", f"History: {self.history}{self.SEP}1 entries",
+                              f"{x}{self.SEP}L{self.number('did-not-work', x)}", ""])
+            self.assertEqual(self.section(after, self.DISCARDED_HEAD),
+                             ["", f"History: {self.history}{self.SEP}1 entries",
+                              f"{y}{self.SEP}L{self.number('discarded', y)}", ""])
+        with self.subTest("no title line of a previous item"):
+            for title in ("Alpha", "Beta", "Delta"):
+                self.assertNotIn(f"**{title}**", after)
+        with self.subTest("lines that are not items go to the history file one by one"):
+            numbered = ["1. tried a fixed sleep and the queue overflowed", "2. tried unbounded retry and it never gave up"]
+            paragraph = ["We tried a fixed sleep and the queue overflowed,", "  then unbounded retry, which never gave up."]
+            loose = self.old_format((numbered + ["", "None."], paragraph), "loose-prev-session.tmp")
+            later = self.chained(loose, ([self.item("Zulu", "reason z")], None), "loose-new-session.tmp")
+            proc = self.carry(later)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = self.hist_rows()
+            for kind, line in [("did-not-work", t) for t in numbered] + [("discarded", t) for t in paragraph]:
+                self.assertEqual(rows.count(self.hist_line(kind, line).encode("utf-8")), 1, line)
+            self.assertFalse([row for row in rows if row.endswith(self.SEP.encode("utf-8") + b"None.")])
+            again = self.carry(later)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(self.hist_rows(), rows)
+
+    def test_carry_stores_the_previous_constraints_and_changes_once(self):
+        prev = self.with_goal(self.old_format(([self.item("Alpha", "reason a")], None), "once-prev-session.tmp"),
+                              [self.C1, self.C2], [self.H1, self.H2])
+        new = self.chained(prev, ([self.item("Xray", "reason x")], None), "once-new-session.tmp")
+        proc = self.carry(new)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with self.subTest("one line per entry"):
+            rows = self.hist_rows()
+            for kind, text in (("constraint", self.C1), ("constraint", self.C2), ("change", self.H1), ("change", self.H2)):
+                self.assertEqual(rows.count(self.hist_line(kind, text).encode("utf-8")), 1, (kind, text))
+        history, handoff = self.history.read_bytes(), new.read_bytes()
+        with self.subTest("the same command again"):
+            again = self.carry(new)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(self.history.read_bytes(), history)
+            self.assertEqual(new.read_bytes(), handoff)
+        with self.subTest("another file continuing the same previous one"):
+            other = self.chained(prev, ([], None), "once-other-session.tmp")
+            proc = self.carry(other)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(self.history.read_bytes(), history)
+
+    def test_carry_prints_the_history_range_of_the_stored_entries(self):
+        a, x = self.item("Alpha", "reason a"), self.item("Xray", "reason x")
+        prev = self.with_goal(self.old_format(([a], None), "range-prev-session.tmp"), [self.C1, self.C2], [self.H1])
+        new = self.chained(prev, ([x], None), "range-new-session.tmp")
+        proc = self.carry(new)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        kept = [self.number("constraint", t) for t in (self.C1, self.C2)]
+        changed = self.number("change", self.H1)
+        with self.subTest("both kinds"):
+            self.assertTrue(self.last_line(proc).endswith(
+                f"{self.SEP}chain taken=1 merged=0{self.SEP}constraint L{min(kept)}-L{max(kept)}"
+                f"{self.SEP}change L{changed}-L{changed}{self.SEP}{self.history}"), proc.stdout)
+        with self.subTest("a kind without entries is not printed"):
+            only = self.with_goal(self.old_format(([a], None), "range-only-prev-session.tmp"), [self.C1], [])
+            proc = self.carry(self.chained(only, ([], None), "range-only-new-session.tmp"))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            number = self.number("constraint", self.C1)
+            self.assertTrue(self.last_line(proc).endswith(
+                f"{self.SEP}constraint L{number}-L{number}{self.SEP}{self.history}"), proc.stdout)
+            self.assertNotIn("change L", proc.stdout)
+        with self.subTest("no Goal (carried) in the previous file"):
+            plain = self.old_format(([a], None), "range-plain-prev-session.tmp")
+            proc = self.carry(self.chained(plain, ([], None), "range-plain-new-session.tmp"))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("constraint L", proc.stdout)
+            self.assertNotIn("change L", proc.stdout)
+
+    def test_carry_with_a_secret_in_the_previous_constraints_writes_nothing(self):
+        token = self.secret()
+        cases = {"in Constraints": ([self.C1, "never paste " + token], []),
+                 "in Changes": ([self.C1], [f'a change "keep {token} out" : a to b'])}
+        for label, (constraints, changes) in cases.items():
+            with self.subTest(label):
+                name = label.replace(" ", "-").lower()
+                prev = self.with_goal(self.old_format(([self.item("Plain", "no secret")], None),
+                                                      f"{name}-prev-session.tmp"), constraints, changes)
+                new = self.chained(prev, ([self.item("Xray", "reason x")], None), f"{name}-new-session.tmp")
+                before = self.snapshot(new, prev)
+                proc = self.carry(new)
+                self.assert_untouched(proc, (new, prev), before, "chain: ", "nothing written")
+                self.assertNotIn(token, proc.stdout + proc.stderr)
 
 
 class HeadAndSinceTests(StateTestCase):

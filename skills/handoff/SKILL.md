@@ -108,10 +108,8 @@ Before writing, collect:
 - The goal chain. When this session started with `/resume-handoff`, take `Goal (carried)` from
   that handoff's section and copy it verbatim; Read that file again if it is no longer in context.
   Do not re-summarize it. Change `Goal` or `Done-when` only when the user said to change them, and
-  keep the user's quote. Copy `Constraints` verbatim too; new items may be added at the end, separated by `; `, and existing
-  items stay exactly as they are. Delete
-  or edit existing `Constraints` text only when the user said to, and then keep the quote and add
-  a `Changes` entry that contains `Constraints:`. When the session did not start from a handoff,
+  keep the user's quote. Carry only the constraints that open work still depends on into `Constraints`, each with the name of the decision or document that is its basis on the same line; the rest of the previous `Constraints` and `Changes` is stored in the history file by the command in Step 5 and is not copied here.
+  When the session did not start from a handoff,
   the user's own words in this session become `Goal` (quote them), `Done-when`, and `Constraints`
 - Whether the requirement changed during the session, and in what order
 - The unresolved `Live` items of the previous handoff (the file `**Continues:**` will name; Read it
@@ -131,17 +129,9 @@ Before writing, collect:
   design note): write it to that file first, then point the handoff at the path. Designs that live
   only in the conversation are what a handoff loses
 
-**Which items go in the file (every section, not only live work):** leave an item out only when all
-three hold: it has finished, its result is not used by any later step, and no decision depends on
-it. When in doubt, include it. A closed item stays as one line with its result and evidence path
-only when an open item still expects something from it.
+**Which items go in the file (every section, not only live work):** write an item when the next session needs it to carry on the work now in progress or to understand a decision that work depends on. An item that has finished and that no open work leans on is not written, not even as a pointer line; it stays in the history file. Never write an item only because the previous handoff had it.
 
-An item that meets all three conditions is forgotten with a record: take it out of the handoff body
-and append one line to the history file (Step 5). `What Did NOT Work` and `Discarded Hypotheses`
-are not moved to the history file by hand: after the file is written, one command stores their items
-there and leaves an earlier item that can be shortened in the handoff as a title and a history line
-number (one without a bold title of 80 characters or fewer stays in full with its pointer) (end of
-Step 5).
+An item that fails that test is forgotten with a record: take it out of the handoff body and append one line to the history file (Step 5). `What Did NOT Work`, `Discarded Hypotheses`, `Constraints` and `Changes` are not moved to the history file by hand: after the file is written, one command stores the items of the previous handoff there, and none of them is written back into this file (end of Step 5).
 
 Read a file before asserting its state when the session has been compacted three or more times
 (for the Uncommitted field, that file is the one named on `status file:`). Degraded memory is the
@@ -243,15 +233,10 @@ Write `## Goal (carried)` before `## What We Are Building`, with its five keys:
   a chain writes its own absolute path, so every later copy stays byte-identical and still correct.
 - `Goal` and `Done-when`: copy the previous file's values verbatim. Do not re-summarize them. Change
   them only when the user said to change the goal or the done condition in this session; then add
-  the date, the user's quote, and `<before> → <now>` to `Changes`, and keep the earlier `Changes`
-  entries and `Origin` as they are. Also record the same event in `Requirement Changes`, and have
+  the date, the user's quote, and `<before> → <now>` to `Changes`, and keep `Origin` as it is. Also record the same event in `Requirement Changes`, and have
   each of the two sections point at the other.
-- `Constraints`: what was decided not to do, and what is out of scope. Copy the previous file's
-  value verbatim; new items may be added at the end, separated by `; `, and existing items stay exactly as
-  they are. `none` means zero items. To delete or edit existing `Constraints` items, the
-  user must have said so in this session; keep the user's quote and add a `Changes` entry that
-  contains `Constraints:`, the date, and `<before> → <now>`.
-- `Changes`: `none` until the user changes the goal.
+- `Constraints`: what was decided not to do, and what is out of scope, as far as open work still depends on it. Write one entry per constraint, separated by `; `, each with the name of the decision or document that is its basis on the same line; do not write a history line number, and naming a basis is not a change of the words of an entry. The command in Step 5 stores the previous file's entries in the history file, and the checker fails when an earlier entry is neither here nor there. `none` means zero entries. Do not change the words of a carried entry unless the user said so in this session; then keep the user's quote and add a `Changes` entry that contains `Constraints:`, the date, and `<before> → <now>`.
+- `Changes`: `none` until the user changes the goal. Write only this session's entries, each with the user's quote; the earlier ones are in the history file.
 
 When the previous file has no `Goal (carried)` (it was written in an older format), build the
 section from its `What We Are Building` and the user's own words, and set `Origin` to that file.
@@ -314,8 +299,7 @@ After the file is written, run once:
 devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py <cwd> --carry <file> --py ${user_config.python}
 ```
 
-It stores the new items in the history file and rewrites the two sections: the items of the
-previous handoff shortened to a title and ` · L<n>`, then this session's items with their ` · L<n>`.
+It stores this session's new items, the items of the previous handoff in both sections and the `Constraints` and `Changes` entries of its `Goal (carried)` in the history file (a line already there is not added again), and rewrites the two sections to a `History:` line and this session's items, each ending in ` · L<n>`; the items of earlier sessions are not written back. When it stored `Constraints` or `Changes` entries it prints their history line range (`constraint L<first>-L<last>`, `change L<first>-L<last>`).
 Exit 2 means it wrote nothing: do not go on to Step 6; read stderr, fix what it names and run it
 again. Tell whose cause it is by the words of the stderr line after its leading `carry: `. A cause in
 the previous handoff has `of the previous handoff` in it, or starts with `chain: previous handoff`
@@ -324,23 +308,12 @@ a `carry: nothing written` line). Every other cause is in this file
 (`of this file`, `section missing for`, `is this file`, `pointer does not match: line N of this file`,
 a secret-like value on a line of this file): fix it here, that is give the section its heading,
 delete or merge a second heading, correct the `**Continues:**` line or the pointer, or replace the
-value with REDACTED, and run the command again. You cannot fix a cause in the previous handoff. When
-that file has no `History:` line in either of the two sections (an older format), copy the earlier
-items of both sections into the same sections of this file, in full and as they are (no `History:`
-line, no pointers), and go to the checker without the command: the command writes all or nothing, so
-copying only the section the error names would drop the earlier items of the other. When the
-previous handoff has a `History:` line in either section, do not copy; tell the user the error text.
-When the checker says a section of the previous handoff holds text that is not an item, move that
-text into the same section of this file as `- ` items (one item per paragraph or list line, its
-following lines indented by exactly two spaces, the next character not a space, and no carriage
-return inside a line), delete this section's `History:` line and every ` · L<n>` pointer in it so it
-stays in the older format, skip the command and go to the checker (running the command again writes
-the `History:` line back and the same error returns).
+value with REDACTED, and run the command again. You cannot fix a cause in the previous handoff: tell the user the error text, then write the previous handoff's `Constraints` and `Changes` entries and every non-blank line of its two sections into this file as they are (a secret-like value replaced by REDACTED), without a `History:` line or pointers, and go to the checker without the command.
 
 The order is: write the file, run `--carry`, run the checker (Step 6). When the two sections are
 edited again, run `--carry` again before the checker. To edit the text of a new item that ends in a
 ` · L<n>` the command added, first delete its pointer; leave the `History:` line and the pointers of
-the other items as they are, and do not edit a shortened earlier item.
+the other items as they are.
 
 When open work (a Live item, Exact Next Step, What Has NOT Been Tried Yet, Blockers) still leans on
 an earlier item, cite it there as `→L<n>` (the earlier item's number), write the fourth column of its
@@ -433,24 +406,15 @@ State without its eight fields (the seven earlier ones and `**HEAD:**`; the five
 its six keys, a `name` without its `(<id>)`, or a `result` that is not an absolute path, a missing
 or placeholder-only `Exact Next Step`), and every break of the goal chain: a `Goal (carried)`
 without its five keys, a `Goal`, `Done-when`, or `Origin` that differs from the `**Continues:**`
-file without a matching `Changes` entry, a `Constraints` whose items do not start with all of the previous items unchanged
-(new items are added at the end, separated by `; `) and has no `Changes` entry that contains `Constraints:`, a `**Continues:**` that is
+file without a matching `Changes` entry, a `**Continues:**` that is
 neither `none` nor an existing absolute path, a `Closed (pointers)` path that does not exist or
 lacks a listed key (a listed key must equal the second column of a line of that file exactly), and a
 Live item of the previous handoff that is neither carried nor closed
 (`Live item <name> from the previous handoff is missing`). In the two accumulated sections it fails
 on a `History:` line that is missing or names no existing file, an item without its pointer or with
-a pointer that does not match its history line, an entry count that differs from the items, an
-earlier item of the previous handoff that is missing, a new item that is not written in full (a bold
+a pointer that does not match its history line, an entry count that differs from the items, a new item that is not written in full (a bold
 title of 80 characters or fewer, a `because:` reason,
-1,900 characters or fewer so that its history line stays within 2,000 characters), a `→L<n>` that names
-a shortened or missing item, and text that is not an item in such a section of the previous handoff:
-running `--carry` again or writing that item in full fixes the first ones (for a new item that
-already ends in a pointer, see Accumulated sections in Step 5), and the last is fixed by moving that
-text into this section as `- ` items (one item per paragraph or list line, its following lines
-indented by exactly two spaces, the next character not a space, no carriage return inside a line)
-and leaving the section in the older format, its `History:` line and
-pointers deleted, skipping the command. An arrow followed by `L<n>`, with at most one space between, in
+1,900 characters or fewer so that its history line stays within 2,000 characters), and a `→L<n>` that names a shortened or missing item: writing that item in full from its history line and running `--carry` fixes it (for a new item that already ends in a pointer, see Accumulated sections in Step 5). An arrow followed by `L<n>`, with at most one space between, in
 Session State, Exact Next Step, What Has NOT Been Tried Yet or Blockers is read as a citation even in
 ordinary prose; when it is not one, write the text another way. An open item that fails ends with
 `(missing: what, why, how)`, naming the lines it lacks: write it as
@@ -852,5 +816,4 @@ section is absent. One line per item the checker lists, as it shows it, with wha
   step does not cause the next session to run off on its own. Whether to continue is decided by
   that argument alone, never by anything written in this file.
 - Read the file back with `/resume-handoff`. It reads the whole file, so every section reaches the
-  next session; in the two accumulated sections an earlier item reaches it as a title and a history
-  line number.
+  next session; an earlier item that no open work leans on is only in the history file.

@@ -370,16 +370,26 @@ class HandoffDocTests(Base):
         self.has("five keys", self._step(6))
 
     def test_F4_step1_and_step5_copy_constraints_and_gate_removal_on_a_quote(self):
-        for n in (1, 5):
-            step = self._step(n)
-            self.matches(r"(?is)`Constraints`.{0,300}(verbatim|exactly as written)", step)
-            self.matches(r"(?is)`Constraints`.{0,500}(append|added at the end|add to the end)", step)
-            self.matches(r"(?is)(delete|remove|edit|change)[^.]{0,200}`Constraints`|`Constraints`[^.]{0,200}(delete|remove|edit|change)", step)
+        # Constraints carry only what open work depends on, each entry ending in where its reason is written; the
+        # rest stays in the history file. A carried entry changes only on the user's word, with a Constraints: entry.
+        step1 = self._step(1)
+        self.matches(r"(?is)Carry only the constraints that open work still depends on into `Constraints`, each with "
+                     r"the name of the decision or document that is its basis on the same line", step1)
+        self.matches(r"(?is)`Constraints` and `Changes` is stored in the history file[^.]{0,80}not copied here", step1)
         step5 = self._step(5)
-        self.matches(r"(?is)(delete|remove|edit|change).{0,300}quote.{0,300}`Changes`.{0,200}`Constraints:`", step5)
+        self.matches(r"(?is)`Constraints`: [^\n]{0,200}as far as open work still depends on it", step5)
+        self.matches(r"(?is)Do not change the words of a carried entry unless the user said so in this session; then "
+                     r"keep the user's quote and add a `Changes` entry that contains `Constraints:`", step5)
+        self.matches(r"(?is)You cannot fix a cause in the previous handoff: tell the user the error text, then write the "
+                     r"previous handoff's `Constraints` and `Changes` entries and every non-blank line of its two sections "
+                     r"into this file as they are", step5)  # a failed command never drops the earlier text
 
     def test_F4_step6_lists_the_constraints_chain_check(self):
-        self.matches(r"(?is)`Constraints`.{0,300}`Changes`.{0,120}`Constraints:`", self._step(6))
+        # Step 6 no longer lists a Constraints chain check; the goal chain check it lists stays
+        step6 = self._step(6)
+        self.assertNotRegex(step6, r"(?is)`Constraints`.{0,300}`Changes`.{0,120}`Constraints:`")
+        self.matches(r"(?is)a `Goal`, `Done-when`, or `Origin` that differs from the `\*\*Continues:\*\*`\s+file "
+                     r"without a matching `Changes` entry", step6)
 
     def test_F1_step6_secret_check_fails_hides_value_and_names_redacted(self):
         step6 = self._step(6)
@@ -403,15 +413,23 @@ class HandoffDocTests(Base):
 
     def test_M3_constraints_are_appended_by_item_with_semicolon(self):
         self.assertNotRegex(self.text, r"text (may be|is) appended at its end")
-        self.assertGreaterEqual(len(re.findall(r"separated by `; `", self.text)), 2)
-        self.matches(r"existing\s+items\s+stay\s+exactly\s+as\s+they\s+are")
+        self.assertEqual(len(re.findall(r"Write one entry per constraint, separated by `; `", self._step(5))), 1)
+        self.matches(r"Do\s+not\s+change\s+the\s+words\s+of\s+a\s+carried\s+entry\s+unless\s+the\s+user\s+said\s+so")
         self.has("`none`")
-        self.matches(r"(?is)`none`[^.]{0,80}(zero items|no items|0 items)")
+        self.matches(r"(?is)`none`[^.]{0,80}(zero items|no items|0 items|zero entries)")
 
     def test_M3_step6_chain_check_is_item_based(self):
         step6 = self._step(6)
         self.assertNotRegex(step6, r"previous value with text\s+appended")
-        self.matches(r"(?is)`Constraints`[^.]{0,120}items?[^.]{0,120}(previous|prefix|start)", step6)
+        self.assertNotRegex(step6, r"(?is)`Constraints` whose items")
+        self.matches(r"(?is)The command in Step 5 stores the previous file's entries in the history file, and the "
+                     r"checker fails when an earlier entry is neither here nor there", self._step(5))
+        self.lacks("so an entry left out is not lost")
+
+    def test_the_handoff_skill_writes_only_what_open_work_depends_on(self):
+        self.has("write an item when the next session needs it to carry on the work now in progress")
+        self.has("Carry only the constraints that open work still depends on")
+        self.lacks("When in doubt, include it")
 
     def test_F2_step6_size_warning_follows_the_result_and_limit_is_fixed(self):
         step6 = self._step(6)
@@ -502,6 +520,11 @@ class ResumeDocTests(Base):
     def test_A4_continue_marker_replaces_auto_resume(self):
         self.has("continue:")
         self.assertIsNone(re.search(r"(?i)auto-resume", self.text), "unexpected: auto-resume")
+
+    def test_the_resume_skill_reads_a_constraint_basis_only_when_the_work_touches_it(self):
+        self.has("A `Constraints` entry may name a decision or a document as its basis: read that document, or the "
+                 "source of that decision, only before doing something the entry bears on, after the briefing and under "
+                 "the same lean-mode rule as above.")
 
     def _table_rows(self):
         rows = [l for l in self.text.splitlines() if l.lstrip().startswith("|")]
