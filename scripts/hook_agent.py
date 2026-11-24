@@ -436,7 +436,7 @@ def second_judgment_problem(kind: str, prompt, claude: Path, cwd: Path) -> str |
     if typed and (len(verdicts) != 1 or len(named) != 1):
         found = "none" if not verdicts else (f"{len(verdicts)} lines" if len(verdicts) > 1 else f"`{verdicts[0]}`")
         return (f"[devenv] Denied: subagent_type {kind} is a second-judgment type and is called with exactly one "
-                f"prompt line `{VERDICT_FIELD}: <name>-judge-verdict.md` (rounds `.r<N>` too), so the gate reserves "
+                f"prompt line `{VERDICT_FIELD}: <path>` whose review key ends in `-judge` (for example `<name>-judge-verdict.md`, rounds `.r<N>` too), so the gate reserves "
                 f"the round the round ledger records; this call has {found}. Add the line.")
     why = (f"subagent_type {kind} is a second-judgment type" if typed else
            f"its `{VERDICT_FIELD}:` names a second-judgment verdict file ({Path(named[0]).name})")
