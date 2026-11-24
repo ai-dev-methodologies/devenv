@@ -272,7 +272,7 @@ The original goal and purpose, and the context still in progress, are kept acros
 - The path is `~/.claude/handoffs/history/<folder name>-<first 8 characters of the project key hash>.md`. `handoff_state.py` reports it on a `history file: <path> (exists)` or `history file: <path> (new)` line. With `(new)` the file does not exist yet, so create it. With `(exists)`, append to it.
 - The line format is `<date> · <key> · <what ended> · <result or evidence path>`.
 - The handoff skill only appends lines to the history file. It does not delete or edit existing lines.
-- The resume skill does not read the history file by default. It reads it only when the `how` of an open item points to a history key. A shortened item is the exception: before it acts on something like the item's title, the skill reads that one history line by its line range (not in a report turn). The document or history line at the end of a `Constraints` entry is read only before work that the entry bears on.
+- The resume skill does not read the history file by default. It reads it only when the `how` of an open item points to a history key. A shortened item is the exception: before it acts on something like the item's title, the skill reads that one history line by its line range (not in a report turn). The decision or document named in a `Constraints` entry is read only before work that the entry bears on.
 - A handoff points to the history file with one line in the `## Closed (pointers)` section.
 - `--carry` writes the items of the two accumulated sections as `<date> · <kind>-<first 8 characters of the hash> · <kind> · <item text>` (the text may hold ` · `). The checker matches each key of `Closed (pointers)` exactly with the second column of a line of this file.
 
