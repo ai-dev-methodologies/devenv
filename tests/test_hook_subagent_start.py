@@ -119,7 +119,7 @@ class WorkerRulesTests(SubagentStartCase):
         for path in bundled:
             shutil.copy2(path, self.claude / "agents" / path.name)
         tiers = [path.name[:-len(".md")] for path in bundled]
-        self.assertEqual(8, len(tiers))
+        self.assertEqual(10, len(tiers))  # judgedef-u1:
         for tier in tiers:
             with self.subTest(tier):
                 _, out = self.run_hook(tier)

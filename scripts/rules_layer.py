@@ -46,6 +46,13 @@ in a folder named rules, a file named CLAUDE.md, and the user layer's closed lis
 add: each takes its first PREMISE_FILES relative paths of at most PREMISE_ITEM_CHARS characters, and any other key
 (`off`, a key that removes a file) and every item left out warns and is not applied.
 
+`## second-judgment` (second_judgment; project layer only) holds one `lane:` line naming the agent type that runs
+the second judgment of a unit after implementation: one of SECOND_JUDGMENT_LANES, SECOND_JUDGMENT_DEFAULT when no
+project file sets it. The section in the user layer is not read and warns. A value outside the list
+(SECOND_JUDGMENT_CLOSED, the lane of the outside review tool, included), no or a second `lane:` line, any other key
+or line, the section in the older file name and an unreadable project file are problems: the `second-judgment`
+command exits 3 and never falls back to the default.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
 (USER_ONLY_IDS, read by doctor.py) and `## project-off` are read from the user layer only. They are not override
@@ -71,6 +78,9 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
   rules_layer.py priority <dir> [--home <dir>]
     Prints `layer: <user|project>` and the `## priority` classes as `N. <id>: <description>`, highest first,
     or `none` (exit 0). The project layer's section wins whole. Warnings go to stderr; usage errors exit 2.
+  rules_layer.py second-judgment <dir> [--home <dir>]
+    Prints `lane: <type> (<engine|project>)` for the project holding <dir> (exit 0); warnings go to stderr.
+    A problem prints one stderr line `second-judgment: <reason>` and nothing on stdout (exit 3); usage errors exit 2.
 """
 from __future__ import annotations
 
@@ -89,10 +99,14 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise")
+ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise", "second-judgment")
 # Read from the user layer only (doctor.py); not an override point, so a project file gets the warning.
 USER_ONLY_IDS = ("doctor-settings", "project-off")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
+# The outside review tool's lane is known and refused until the unit that defines its call and verdict opens it.
+SECOND_JUDGMENT_DEFAULT = "judge-xhigh"
+SECOND_JUDGMENT_LANES = ("judge-xhigh", "judge-med", "judge-unit-max")
+SECOND_JUDGMENT_CLOSED = "cross-critic"
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30, "return_chars": 2500}
 # A layer may raise a limit to at most 4 x its default (read_lines 1600, return_lines 120, ...). The rules files
@@ -169,6 +183,8 @@ Override points (copy a heading out of the block to use it):
 ## worker-rules
 ## priority
 ## premise
+## second-judgment
+lane: judge-xhigh
 ## paths
 improve_root: .improve
 artifacts_root: scratch
@@ -430,6 +446,73 @@ def priority(user, project) -> tuple:
     return None, [], []
 
 
+def second_judgment(user, project) -> tuple:
+    """(lane or None, layer, warnings, problem or None) of `## second-judgment`: the project layer's one `lane:` line
+    names the agent type of the second judgment of a unit, the engine default when no project file sets it. The user
+    layer's section is not read and warns. Every other case (a value outside SECOND_JUDGMENT_LANES, the closed
+    outside-tool value included, a heading that only looks like the section, the older file name, a line that is
+    not `key: value`, another key, no or a second `lane:` line, an unreadable file) is a problem with lane None:
+    the caller stops and never falls back to the default."""
+    warns = []
+    if user is not None and Path(user).is_file():
+        try:
+            if any(section_id(title, ("second-judgment",)) is not None for title, _ in sections(user)):
+                warns.append(f"WARNING: `## second-judgment` in {user} is not read; only the project layer sets the "
+                             f"second-judgment lane")
+        except (OSError, UnicodeDecodeError):
+            warns.append(f"WARNING: rules file unreadable: {user}")
+    if project is None or not Path(project).is_file():
+        return SECOND_JUDGMENT_DEFAULT, "engine", warns, None
+
+    def problem(reason):
+        return None, "project", warns, reason
+
+    try:
+        found = sections(project)
+        text = devenv_state().regular_text(project)
+        stray = stray_lines(project, "second-judgment")
+        lines = section_lines(project, "second-judgment")
+    except (OSError, UnicodeDecodeError):
+        return problem(f"rules file unreadable: {project}")
+    all_lines = text.splitlines()
+    flags = fence_flags(all_lines)
+    tail = len(all_lines)  # first line of the run of fenced lines that reaches the end of a fence never closed
+    if fence_flags(all_lines + ["x"])[-1]:
+        while tail > 0 and flags[tail - 1]:
+            tail -= 1
+    for i, ln in enumerate(all_lines):
+        if flags[i] and i < tail:
+            continue
+        norm = ln.lstrip(" \t" + chr(0xFEFF))  # an indented or BOM-led heading is not a section to sections()
+        head = norm.lstrip("#").strip().lower()
+        if not norm.startswith("#") or not head.startswith("second") or "judg" not in head:
+            continue
+        if flags[i]:
+            return problem(f"{ln.strip()[:40]!r} in {project} sits in a code fence that is never closed; close the "
+                           f"fence or remove the heading")
+        if not (ln.startswith("## ") and section_id(ln[3:].strip(), ("second-judgment",)) is not None):
+            return problem(f"{ln.strip()[:40]!r} in {project} looks like a `## second-judgment` heading but is not "
+                           f"one; write the heading exactly `## second-judgment`")
+    if not any(section_id(title, ("second-judgment",)) is not None for title, _ in found):
+        return SECOND_JUDGMENT_DEFAULT, "engine", warns, None
+    if Path(project).name != NEW_NAME:
+        return problem(f"`## second-judgment` is not read from the older file name; rename {project} to {NEW_NAME}")
+    if stray:
+        return problem(f"`## second-judgment` in {project} holds a line that is not `key: value`: {stray[0][:40]!r}")
+    for key, _, _ in lines:
+        if key != "lane":
+            return problem(f"`## second-judgment` in {project} holds an unknown key {key!r}; only `lane:` is read")
+    if len(lines) != 1:
+        return problem(f"`## second-judgment` in {project} holds {len(lines)} `lane:` lines; write exactly one")
+    value = lines[0][1]
+    if value == SECOND_JUDGMENT_CLOSED:
+        return problem(f"lane {value!r} in {project} is the outside review tool, which is not open as a "
+                       f"second-judgment lane yet; set one of {', '.join(SECOND_JUDGMENT_LANES)} or remove the section")
+    if value not in SECOND_JUDGMENT_LANES:
+        return problem(f"lane {value!r} in {project} is not one of {', '.join(SECOND_JUDGMENT_LANES)}")
+    return value, "project", warns, None
+
+
 def resolve_priority(folder: Path, home: Path | None = None) -> tuple:
     """(layer or None, classes, warnings) for the project holding `folder`."""
     folder = Path(folder).resolve()
@@ -459,6 +542,50 @@ def priority_command(args: list[str]) -> int:
         sys.stdout.write("none\n")
         return 0
     sys.stdout.write(f"layer: {layer}\n" + "".join(f"{i}. {cid}: {text}\n" for i, (cid, text) in enumerate(classes, 1)))
+    return 0
+
+
+def second_judgment_command(args: list[str]) -> int:
+    usage = "usage: rules_layer.py second-judgment <dir> [--home <dir>]\n"
+    home = None
+    if len(args) == 3 and args[1] == "--home":
+        home = Path(args[2]).expanduser()
+    elif len(args) != 1:
+        sys.stderr.write(usage)
+        return EXIT_USAGE
+    folder = Path(args[0]).expanduser()
+    if not folder.is_dir():
+        sys.stderr.write(f"rules_layer: not a folder: {folder}\n")
+        return EXIT_USAGE
+    folder = folder.resolve()
+    top, main_tree = git_layers(folder)
+    project, pw = project_file(top, main_tree) if top else project_file(folder)
+    user, uw = user_file(home)
+    for w in uw + pw:
+        sys.stderr.write(w + "\n")
+    tops = [top] + ([main_tree] if main_tree is not None and main_tree != top else []) if top else [folder]
+    # `pick` skips a place that is not a regular file (a folder, a FIFO, a broken link); here that is a problem
+    blocked = next((p for p in (t / ".claude" / NEW_NAME for t in tops) if (p.is_symlink() or p.exists())
+                    and not p.is_file()), None)
+    if blocked is not None:
+        lane, layer, warns, problem = None, "project", [], f"rules file unreadable: {blocked}"
+    else:
+        lane, layer, warns, problem = second_judgment(user, project)
+        if problem is None:
+            # `pick` leaves an older-name file aside when the new name exists; a section there is still a problem
+            for t in tops:
+                legacy = t / ".claude" / LEGACY_NAME
+                if legacy.is_file() and legacy != project:
+                    problem = second_judgment(None, legacy)[3]
+                    if problem is not None:
+                        lane = None
+                        break
+    for w in warns:
+        sys.stderr.write(w + "\n")
+    if problem is not None:
+        sys.stderr.write(f"second-judgment: {problem}\n")
+        return EXIT_CONFIG
+    sys.stdout.write(f"lane: {lane} ({layer})\n")
     return 0
 
 
@@ -1139,6 +1266,8 @@ def main(argv: list[str] | None = None) -> int:
         return paths_command(args[1:])
     if args[:1] == ["priority"]:
         return priority_command(args[1:])
+    if args[:1] == ["second-judgment"]:
+        return second_judgment_command(args[1:])
     append = "--append-gitignore" in args
     args = [a for a in args if a != "--append-gitignore"]
     if len(args) != 2 or args[0] != "init-project":

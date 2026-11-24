@@ -338,7 +338,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 항상 설치 | devenv Stop 훅이 컨텍스트 때문에 막을 때의 규칙 `context-stop-handoff.md` | `~/.claude/rules/` |
 | 항상 설치 | 고정 진입 스크립트 `devenv_engine.py`(「고정 진입 스크립트」 참고) | `~/.claude/scripts/` |
 | 항상 설치 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 사용자 규칙 파일. 없을 때만 놓는다 | `~/.claude/devenv.local.md` |
-| 묻는 것 1. 위임 구조(묶음 `delegation`, 권장) | 에이전트 정의 8개, 규칙 `subagent-model-routing.md`·`main-session-scope.md`, 블록 항목 3개. 정의는 탐색 1·구현 3·검토 2·판정 2단계이고 각각 모델 계열 별칭과 effort를 고정한다. 블록 항목은 위임 구조·동시 실행 상한·실행 중 서브에이전트에 보낸 메시지다. 고르면 Agent 게이트(「Agent 게이트」 참고)도 켜진다. 모든 세션의 서브에이전트 호출은 model·effort를 적어야 하고 정의의 고정값과 맞아야 한다 | `~/.claude/agents/`, `~/.claude/rules/`, 블록 |
+| 묻는 것 1. 위임 구조(묶음 `delegation`, 권장) | 에이전트 정의 10개, 규칙 `subagent-model-routing.md`·`main-session-scope.md`, 블록 항목 3개. 정의는 탐색 1·구현 3·검토 2·판정 4단계이고 각각 모델 계열 별칭과 effort를 고정한다. 블록 항목은 위임 구조·동시 실행 상한·실행 중 서브에이전트에 보낸 메시지다. 고르면 Agent 게이트(「Agent 게이트」 참고)도 켜진다. 모든 세션의 서브에이전트 호출은 model·effort를 적어야 하고 정의의 고정값과 맞아야 한다 | `~/.claude/agents/`, `~/.claude/rules/`, 블록 |
 | 묻는 것 2. 메인 세션 운영 방식(묶음 `main-session`, 권장) | 규칙 `parallel-first-main-role.md`(작업 순서 포함)·`user-input-visibility.md` | `~/.claude/rules/` |
 | 묻는 것 3. 블록 절 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이 블록의 절. 10개 절에 항목 49개다. 권장은 Operating rules·Git hygiene·Coding guidelines다. 항목 id로 하나씩 더하거나 뺄 수 있다. 아무것도 고르지 않으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
 | 묻는 것 4. 교차 비판 | 교차 비판 선택(「교차 비판」 참고). Codex를 고를 때만 한도 확인 스크립트 `codex_quota.py`를 놓는다(묶음 `codex`) | `## cross-critic`, `~/.claude/scripts/` |
@@ -403,11 +403,11 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 아직 쓰이지 않는다: `resolve`는 문법만 보고, 판정 함수 `judge_command_text`는 스크립트에 있지만 스킬의 어느 명령도 아직 부르지 않는다. 그 명령이 뒤 변경에서 들어오기 전까지 이 키는 아무것도 인정하지 않는다.
 
 ## 서브에이전트와 지침
-기본 묶음의 tier 에이전트 정의 8개는 `omitClaudeMd: true`를 둔다. 이 타입의 서브에이전트는 지침 파일 없이 시작하고, 작업에 필요한 것만 받는다.
+기본 묶음의 tier 에이전트 정의 10개는 `omitClaudeMd: true`를 둔다. 이 타입의 서브에이전트는 지침 파일 없이 시작하고, 작업에 필요한 것만 받는다.
 
 - 빠지는 것: 사용자의 `~/.claude/CLAUDE.md`, 프로젝트의 `CLAUDE.md`와 `CLAUDE.local.md`, 경로 한정이 없는 사용자 규칙 파일. 경로 한정 규칙 파일과 managed 정책 파일은 그대로 로드된다.
 - 대신 받는 것: 정의 안의 `## Worker rules` 절과 발주문. 발주문에는 작업에 필요한 프로젝트 사실(경로·결정·형식·금지 사항)을 다 적는다.
-- 검수·판정 정의는 발주문에 `Verdict file: <path>` 줄이 있을 때만 판정문 전체를 그 파일에 쓴다. 발주문의 다른 곳에 있는 경로(메인이 반환을 저장할 곳 등)는 촉발하지 않는다. 그 줄이 있으면 반환은 첫 줄들과 경로만 담고 그 뒤에 맺음 줄 두 줄을 두며, 없으면 반환에 지적을 담는다. 파일은 그 경로로 가는 heredoc Bash 명령 하나로 쓰고, 이 정의들은 `review record`를 실행하지 않는다(판정문은 메인이 기록한다). 검수 정의가 쓴 본문의 백틱·스크립트 이름·인용한 엔진 경로는 명령이 아니라 글이다. 다른 타입이 쓴 본문은 `~/.claude/` 같은 보호 대상을 함께 적으면 적힌 대로 판정한다. 훅이 heredoc을 거부하면 판정문 전체를 반환의 `--- verdict ---` 줄과 `--- end ---` 줄 사이에 싣고, 메인이 그 원문을 파일로 쓴다. 읽기 전용 탐색 정의는 파일을 쓰는 도구가 없어 파일을 쓰지 않으며 반환이 답 전부다. 정의 8개는 모두 반환의 맨 끝을 영어 고정 라벨 두 줄(`Key decision and why:`·`Order wrong or better way:`)로 맺으라고 작업자에게 지시한다. 발주문이 끝줄로 고정한 줄(경로 등)은 이 두 줄 앞에 둔다. 발주문이 같은 뜻의 줄을 요구하면 그 줄이 맺음 줄이다.
+- 검수·판정 정의는 발주문에 `Verdict file: <path>` 줄이 있을 때만 판정문 전체를 그 파일에 쓴다. 발주문의 다른 곳에 있는 경로(메인이 반환을 저장할 곳 등)는 촉발하지 않는다. 그 줄이 있으면 반환은 첫 줄들과 경로만 담고 그 뒤에 맺음 줄 두 줄을 두며, 없으면 반환에 지적을 담는다. 파일은 그 경로로 가는 heredoc Bash 명령 하나로 쓰고, 이 정의들은 `review record`를 실행하지 않는다(판정문은 메인이 기록한다). 검수 정의가 쓴 본문의 백틱·스크립트 이름·인용한 엔진 경로는 명령이 아니라 글이다. 다른 타입이 쓴 본문은 `~/.claude/` 같은 보호 대상을 함께 적으면 적힌 대로 판정한다. 훅이 heredoc을 거부하면 판정문 전체를 반환의 `--- verdict ---` 줄과 `--- end ---` 줄 사이에 싣고, 메인이 그 원문을 파일로 쓴다. 읽기 전용 탐색 정의는 파일을 쓰는 도구가 없어 파일을 쓰지 않으며 반환이 답 전부다. 정의 10개는 모두 반환의 맨 끝을 영어 고정 라벨 두 줄(`Key decision and why:`·`Order wrong or better way:`)로 맺으라고 작업자에게 지시한다. 발주문이 끝줄로 고정한 줄(경로 등)은 이 두 줄 앞에 둔다. 발주문이 같은 뜻의 줄을 요구하면 그 줄이 맺음 줄이다.
 - 어느 작업자든 지켜야 하는 규칙은 `devenv.local.md`의 `## worker-rules` 절에 둔다. 사용자 층과 프로젝트 층 어느 쪽에든, 둘 다에도 둘 수 있다. SubagentStart 훅 `scripts/hook_subagent_start.py`가 서브에이전트의 첫 프롬프트 앞에 넣는다.
 - 주입문은 `User layer (takes precedence):`와 `Project layer:`로 층을 나눈다. 그 앞에 「발주문과 에이전트 정의가 먼저이고, 프로젝트 층 줄은 사용자 층 줄이나 정의의 규칙을 취소하지 못한다」는 줄을 둔다.
 - 절은 다음 `## ` 제목까지라서, 그 안의 `# ` 제목도 함께 들어간다.
@@ -1165,6 +1165,7 @@ flowchart TD
 | 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` · Agent 게이트가 `review-rounds`의 `rounds:`와 `dispatch-check`의 `command:`를 읽는다 |
 | `lane-ledger`(사이클 지점의 하나) | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 |
 | `premise` | 전제 검토가 읽는 줄: 규칙 파일을 더하는 `rule-files:` 줄(경로나 글롭). 프로젝트 층은 더하기만 한다 | 발주 검사 · 종결 검사 |
+| `second-judgment` | `lane:` 줄 하나: 라우팅 규칙이 적는 둘째 판정 에이전트 정의 가운데 구현 뒤 단위의 둘째 판정을 맡을 것. 프로젝트 층에서만 읽고(사용자 층의 절은 읽지 않고 경고한다), 그 가운데 하나가 아닌 값·둘째 줄·읽을 수 없는 파일은 기본값으로 가지 않고 둘째 판정을 멈춘다. `/devenv:cycle`의 verify 레인을 정하는 사이클 지점 `judge-conditions`·`grading`과는 다르다 | `devenv_engine.py second-judgment` · 라우팅 규칙 |
 
 - 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. 예외는 엔진이 읽는다: `lane-ledger`, `review-rounds`의 `rounds:` 줄(프로젝트 층은 낮추기만 한다. 「검토 회차」 참고), `dispatch-check`의 `command:` 줄(모든 층의 명령을 실행한다. 「발주문 검사」 참고). `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
 - `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000.
@@ -1351,6 +1352,7 @@ worktree 브랜치를 통합 브랜치에 합칠 때는 아래 순서를 따른�
 - 같은 파이썬으로 엔진 스크립트를 실행하고 표준 입력·표준 출력·표준 오류·종료 코드를 그대로 넘긴다.
 - 명령은 닫힌 목록이다. 다른 명령은 exit 2다.
   - `paths`: `rules_layer.py paths`
+  - `second-judgment`: `rules_layer.py second-judgment`(「프로젝트 층이 덮어쓰는 지점」 참고)
   - `exempt-record`·`exempt-check`: `review_exempt.py record`·`check`(「검토 회차 면제」 참고)
   - `agent-def`: `agent_def.py`(「에이전트 정의 조회」 참고)
   - `records`: `records.py`(「기록 등록부」 참고)
@@ -1377,6 +1379,7 @@ worktree 브랜치를 통합 브랜치에 합칠 때는 아래 순서를 따른�
 | 명령 | 합격 코드 | 게이트가 나머지를 다루는 방법 |
 |---|---|---|
 | `paths` | 0 | 차단 |
+| `second-judgment` | 0 | 차단: 사용법(2), 쓸 수 없는 설정(3) |
 | `exempt-check` | 0 | 차단: 면제 없음(1), 설정·파일 오류(3·5), 전사(6·7) |
 | `exempt-record` | 0 | 차단: 아무것도 쓰지 않았다 |
 | `agent-def` | 0 | 차단. 1(정의 없음)을 자기 규칙으로 먼저 판정하려면 `--gate` 없이 부른다 |

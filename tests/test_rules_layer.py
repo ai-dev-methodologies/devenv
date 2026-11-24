@@ -193,8 +193,8 @@ class SectionTests(Case):
                                                       "values"))
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
                          set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "paths", "worker-rules", "priority",
-                                                                  "premise"})
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 23)
+                                                                  "premise", "second-judgment"})  # judgedef-u1:
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 24)  # judgedef-u1:
         # doctor-settings is read from the user layer only, so a project file gets the warning
         project = self.put(self.repo / NEW, "## doctor-settings\n- env.X\n")
         self.assertEqual(self.rl.section_warnings(project), [f"{OUTSIDE} doctor-settings"])
@@ -204,7 +204,8 @@ class SectionTests(Case):
         legacy = self.put(self.repo / LEGACY, "".join(f"## {sid}\ntext\n\n" for sid in self.rl.KNOWN_SECTIONS))
         self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} {sid}" for sid in CYCLE]
                          + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} paths",
-                            f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority", f"{OUTSIDE} premise"])
+                            f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority", f"{OUTSIDE} premise",
+                            f"{OUTSIDE} second-judgment"])  # judgedef-u1:
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)

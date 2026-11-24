@@ -1402,7 +1402,7 @@ class ShippedBundleTests(unittest.TestCase):
     def test_shipped_bundle_parses_with_the_plugin_version(self):
         self.assertEqual(json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"],
                          self.bundle.version)
-        self.assertEqual(17, len(self.bundle.files))
+        self.assertEqual(19, len(self.bundle.files))  # judgedef-u1:
 
     def test_every_source_exists_and_targets_stay_in_the_allowed_places(self):
         for src, target in self.bundle.files:
@@ -1490,7 +1490,7 @@ class ShippedBundleTests(unittest.TestCase):
 
     def test_agent_definitions_pin_name_model_and_effort(self):
         agents = [(src, t) for src, t in self.bundle.files if t.startswith("agents/")]
-        self.assertEqual(8, len(agents))
+        self.assertEqual(10, len(agents))  # judgedef-u1:
         for src, target in agents:
             with self.subTest(target=target):
                 fields = frontmatter_fields(src.read_text(encoding="utf-8"))
@@ -1510,6 +1510,30 @@ class ShippedBundleTests(unittest.TestCase):
         self.assertEqual("true", narrow.get("omitClaudeMd"))
         self.assertEqual(set(final), set(narrow))
         self.assertEqual(final.get("disallowedTools"), narrow.get("disallowedTools"))
+
+    def test_the_two_new_second_judgment_definitions_pin_their_lanes_and_carry_the_body_of_the_narrow_one(self):
+        agents = BUNDLE / "files" / "agents"
+        narrow_text = (agents / "judge-med.md").read_text(encoding="utf-8")
+        narrow = frontmatter_fields(narrow_text)
+        narrow_lines = narrow_text.split("\n")
+        expected = {"judge-xhigh": ("opus", "# Judge (xhigh)"), "judge-unit-max": ("fa" + "ble", "# Judge (unit, max)")}
+        for name, (model, title) in expected.items():
+            with self.subTest(agent=name):
+                text = (agents / f"{name}.md").read_text(encoding="utf-8")
+                fields = frontmatter_fields(text)
+                self.assertIsNotNone(fields, "no frontmatter")
+                self.assertEqual(name, fields.get("name"))
+                self.assertEqual(model, fields.get("model"))
+                self.assertEqual("xhigh", fields.get("effort"))
+                self.assertEqual("true", fields.get("omitClaudeMd"))
+                self.assertEqual(set(narrow), set(fields))
+                self.assertEqual(narrow.get("disallowedTools"), fields.get("disallowedTools"))
+                lines = text.split("\n")
+                self.assertEqual(title, lines[9])
+                self.assertEqual(narrow_lines[10:], lines[10:])
+        listed = (BUNDLE / "manifest").read_text(encoding="utf-8").splitlines()
+        for name in expected:
+            self.assertIn(f"files/agents/{name}.md -> agents/{name}.md [delegation]", listed)
 
     def agent_bodies(self):
         for src, target in self.bundle.files:
@@ -1747,21 +1771,21 @@ class ShippedApplyTests(unittest.TestCase):
 
     def test_empty_home_without_groups_gets_the_always_installed_files_only(self):
         m, _ = self.sync("--apply")
-        self.assertEqual(("4", "13", "4", "none"), (m["new"], m["unchosen"], m["writes"], m["block"]))
+        self.assertEqual(("4", "15", "4", "none"), (m["new"], m["unchosen"], m["writes"], m["block"]))  # judgedef-u1:
         self.assertFalse((self.home / ".claude" / "agents").exists())
         self.assertFalse((self.home / ".claude" / "scripts" / f"{TOOL}_quota.py").exists())
         self.assertTrue((self.home / ".claude" / "scripts" / "devenv_engine.py").exists())
 
     def test_empty_home_with_every_group_gets_all_files_and_the_delegation_items(self):
         m, _ = self.sync("--apply", "--groups", ALL_GROUPS)
-        self.assertEqual(("17", "18", "new"), (m["new"], m["writes"], m["block"]))
+        self.assertEqual(("19", "20", "new"), (m["new"], m["writes"], m["block"]))  # judgedef-u1:
         for src, target in self.files:
             self.assertEqual(src.read_bytes(), (self.home / ".claude" / target).read_bytes(), target)
         block = (self.home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
         self.assertEqual(["## Delegation", "## Lessons: Scope"], re.findall(r"(?m)^## .*$", block))
         self.assertEqual(3, len(re.findall(r"(?m)^- ", block)), "the three items that come with the group")
         m, _ = self.sync("--apply")
-        self.assertEqual(("0", "16", "1", "0", "same"), (m["new"], m["same"], m["kuf"], m["writes"], m["block"]))
+        self.assertEqual(("0", "18", "1", "0", "same"), (m["new"], m["same"], m["kuf"], m["writes"], m["block"]))  # judgedef-u1:
 
     def test_existing_files_without_a_record_are_all_conflicts(self):
         claude_md = self.home / ".claude" / "CLAUDE.md"
@@ -1772,7 +1796,7 @@ class ShippedApplyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"# {target} 개인 한글 판\n".encode("utf-8"))
         m, out = self.sync("--apply", "--groups", ALL_GROUPS)
-        self.assertEqual(("0", "16", "1", "1", "new"), (m["new"], m["cu"], m["kuf"], m["writes"], m["block"]),
+        self.assertEqual(("0", "18", "1", "1", "new"), (m["new"], m["cu"], m["kuf"], m["writes"], m["block"]),  # judgedef-u1:
                          "only the block of the delegation items is written")
         self.assertIn("kept-user-file devenv.local.md", out)
         for _, target in self.files:

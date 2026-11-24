@@ -335,7 +335,7 @@ Details: [What the Hooks Enforce](../README.md#what-the-hooks-enforce).
 | Rule for the context stop | `context-stop-handoff.md` | `~/.claude/rules/` | Always |
 | Fixed entry script | `devenv_engine.py` | `~/.claude/scripts/` | Always |
 | User rules file | `devenv.local.md` with the handoff additions and `## doctor-settings` | `~/.claude/` | Always, only when missing, never tracked |
-| Delegation group | Eight tier agent definitions (one exploration, three implementation, two review, two adjudication tiers), `subagent-model-routing.md`, `main-session-scope.md`, three block items | `~/.claude/agents/`, `~/.claude/rules/`, the block | When chosen; also turns on the Agent gate |
+| Delegation group | Ten tier agent definitions (one exploration, three implementation, two review, four adjudication tiers), `subagent-model-routing.md`, `main-session-scope.md`, three block items | `~/.claude/agents/`, `~/.claude/rules/`, the block | When chosen; also turns on the Agent gate |
 | Main-session group | `parallel-first-main-role.md`, `user-input-visibility.md` | `~/.claude/rules/` | When chosen |
 | `CLAUDE.md` block | 49 items in 10 sections, between the `DEVENV:START` and `DEVENV:END` markers | `~/.claude/CLAUDE.md` | Only the sections and items you choose |
 | Cross critic quota script | One script for the outside review tool the cross critic may name | `~/.claude/scripts/` | Only with that tool chosen |
@@ -385,7 +385,7 @@ Run `/devenv:setup` in a session. It asks four questions, each with its recommen
 
 | Question | Recommended | What a yes changes |
 |---|---|---|
-| 1. Delegation | Yes | Places the eight tier agent definitions and the routing rules, adds three block items, and turns on the Agent gate for every session |
+| 1. Delegation | Yes | Places the ten tier agent definitions and the routing rules, adds three block items, and turns on the Agent gate for every session |
 | 2. Main session | Yes | Places the work order rule and the user-input visibility rule |
 | 3. Block sections | Operating rules, Git hygiene, Coding guidelines | Writes the chosen items into the marked block of `~/.claude/CLAUDE.md`; with nothing chosen, `CLAUDE.md` is never opened |
 | 4. Cross critic | The one you already use, else none | Saves the tool, model and effort in `## cross-critic` of the user layer; `none` means no cross critic |
@@ -482,7 +482,7 @@ A project hook or gate tool calls the engine through the fixed entry script, nev
 <python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]
 ```
 
-- The commands are a closed list: `paths`, `exempt-record`, `exempt-check`, `agent-def`, `records`, `lanes`, `review`, `dispatch`, `publish-check`.
+- The commands are a closed list: `paths`, `second-judgment`, `exempt-record`, `exempt-check`, `agent-def`, `records`, `lanes`, `review`, `dispatch`, `publish-check`.
 - `--gate` keeps exit 0 and turns every other exit into 2, which a PreToolUse hook reads as a block. Exit 4 (engine not found) is always a block in a gate.
 - A hook that needs another pass code (`agent-def` exit 1, no definition) calls without `--gate` and folds the codes itself.
 - A Stop hook does not use `--gate`, and it passes on exit 4 with a message to the user: blocking there would block every turn end.

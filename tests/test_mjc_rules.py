@@ -89,13 +89,18 @@ class RoutingRule(RuleTestCase):
         review = next(i for i, line in enumerate(self.lines) if line.startswith(f"   - Review → `{REVIEWER_HIGH}`"))
         self.assertIn("Plan lane of a grade ③ change →", self.lines[review + 1])
 
-    def test_the_second_judgment_goes_to_the_narrow_lane_and_the_final_judge_keeps_the_final_verdicts(self):
-        self.assert_line(self.lines, "`judge-med`", f"({FAMILY}{MIDDLE_DOT}medium)", f"`{JUDGE_MAX}`",
-                         f"({FAMILY}{MIDDLE_DOT}xhigh)", "always goes to", "permission and security controls included",
-                         "used only for a final verdict")
+    def test_the_second_judgment_goes_to_the_project_lane_and_the_final_judge_keeps_the_final_verdicts(self):
+        self.assert_line(self.lines, f"`judge-xhigh` (opus{MIDDLE_DOT}xhigh)", "permission and security controls included",
+                         "`## second-judgment`", f"`judge-med` ({FAMILY}{MIDDLE_DOT}medium)",
+                         f"`judge-unit-max` ({FAMILY}{MIDDLE_DOT}xhigh)", "devenv_engine.py second-judgment <toplevel>",
+                         "does not fall back to the default lane", f"`{JUDGE_MAX}` ({FAMILY}{MIDDLE_DOT}xhigh)",
+                         "used only for a final verdict", "On exit 0 it copies any stderr line of the command into its report",
+                         "means the placed entry script is older than the engine")  # judgedef-u1:
+        self.assertFalse(any("always goes to" in line for line in self.lines))  # judgedef-u1:
         self.assertFalse(any("The second adversarial lane" in line for line in self.lines))
-        self.assert_line(self.lines, f"When {FAMILY} is not available", "judge-med", f"`{REVIEWER_XHIGH}`",
-                         "Do not edit the agent definitions")
+        self.assert_line(self.lines, f"When {FAMILY} is not available", "runs as `judge-xhigh`",
+                         "Do not edit the agent definitions")  # judgedef-u1:
+        self.assertFalse(any(REVIEWER_XHIGH in line and "second judgment" in line for line in self.lines))  # judgedef-u1:
         self.assertFalse(any(f"change the {JUDGE_MAX} definition" in line for line in self.lines))
 
     def test_decision_points_section_position(self):
