@@ -4374,5 +4374,325 @@ class CiteNoticeTests(Case):  # premise U1b: the stop notices a rules file line 
                         self.assertEqual(0, len(self.calls), cite)
 
 
+class StoppedLaneTests(CliCase):  # lanestop U1: `done <lane> --stopped --note <why>` closes a lane the main stopped
+    A, B, D, E = "a1111111111111111", "a2222222222222222", "a4444444444444444", "a5555555555555555"
+    NO_STOP = "no TaskStop of this session stopped it"
+
+    def fresh(self):
+        """A new temporary home, repository and session for the next sub-case."""
+        self.setUp()
+
+    def task_stop(self, ts, task_id, answer="ok", record_type="assistant", sidechain=False, path=None,
+                  result_type=None, result_at=None, command="a lane"):
+        """Two main transcript records: a TaskStop tool use naming `task_id` at `ts` and its result at `result_at`
+        (ts + 1 by default): a success (`ok`), `No task found` (`gone`) or `is not running` (`completed`)."""
+        self.stop_calls = getattr(self, "stop_calls", 0) + 1
+        call = f"toolu_stop_{self.stop_calls}"
+        if answer == "ok":
+            result = {"type": "tool_result", "tool_use_id": call, "content": json.dumps({
+                "message": "Successfully stopped task: t1234abcd (a lane)", "task_id": "t1234abcd",
+                "task_type": "in_process_teammate", "command": command})}
+        elif answer == "gone":
+            result = {"type": "tool_result", "tool_use_id": call, "is_error": True, "content":
+                      f"<tool_use_error>No task found with ID: {task_id}. Running teammates: other@session-1"
+                      "</tool_use_error>"}
+        else:
+            result = {"type": "tool_result", "tool_use_id": call, "is_error": True, "content":
+                      f"<tool_use_error>Task {task_id} is not running (status: completed)</tool_use_error>"}
+        use = {"type": record_type, "timestamp": iso(ts), "message": {"content": [
+            {"type": "tool_use", "id": call, "name": "TaskStop", "input": {"task_id": task_id}}]}}
+        answered = {"type": result_type or ("user" if record_type == "assistant" else record_type),
+                    "timestamp": iso(ts + 1 if result_at is None else result_at), "message": {"content": [result]}}
+        for rec in (use, answered):
+            if sidechain:
+                rec["isSidechain"] = True
+            if record_type == "api-request-blob":
+                rec.pop("timestamp")
+        with (path or self.transcript).open("a", encoding="utf-8") as fh:
+            for rec in (use, answered):
+                fh.write(json.dumps(rec) + "\n")
+
+    def stop(self, last, since=None, background_tasks=()):
+        payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                   "last_assistant_message": last, "background_tasks": list(background_tasks)}
+        return self.ll.stop_verdict(payload, root=self.root, home=self.home, settings=self.settings, now=self.now,
+                                    since=since)
+
+    def stopped(self, target, note="plan changed"):
+        return self.cli("done", target, "--stopped", "--note", note)
+
+    @staticmethod
+    def append(path, *records):
+        with path.open("a", encoding="utf-8") as fh:
+            for rec in records:
+                fh.write(json.dumps(rec) + "\n")
+
+    def second_transcript(self):
+        """An empty second main transcript of this session in another project folder, an hour older than the first
+        (find_session still picks the first)."""
+        copy = self.project.parent / "-elsewhere" / f"{SID}.jsonl"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("", encoding="utf-8")
+        os.utime(copy, (self.now - 3600, self.now - 3600))
+
+    def test_a_lane_the_main_stopped_closes_with_a_note(self):
+        with self.subTest("(a) a teammate stopped while it worked"):
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            proc = self.cli("done", "worker")
+            self.assertEqual(5, proc.returncode, proc.stderr)
+            self.assertIn("is running, not returned", proc.stderr)
+            self.assertEqual([], self.lines())
+            proc = self.stopped("worker", "plan changed, not needed")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn(f"lanes: done worker ({self.A}) as stopped: plan changed, not needed", proc.stdout)
+            ev = json.loads(self.lines()[-1])
+            self.assertEqual(("done", self.A, True, "plan changed, not needed", None),
+                             (ev["op"], ev["agent_id"], ev["stopped"], ev["note"], ev["returned_at"]))
+            self.assertAlmostEqual(self.now - 99, ev["stopped_at"], delta=1)
+            proc = self.cli("check")
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            self.assertNotIn("worker", "\n".join(TableTests.table(self)))
+        with self.subTest("(b) a teammate stopped after it was woken"):
+            self.fresh()
+            self.lane(self.B, name="mate2", teammate=True, started=self.now - 300,
+                      records=[self.end_turn(self.now - 250), self.wake(self.now - 200)])
+            self.task_stop(self.now - 150, "mate2")
+            proc = self.stopped("mate2")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+        with self.subTest("(c) No task found for its name"):
+            self.fresh()
+            self.lane(self.A, name="gone1", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "gone1", answer="gone")
+            proc = self.stopped("gone1")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+        with self.subTest("(d) a background lane, not a teammate, stopped by its agent id"):
+            self.fresh()
+            self.lane(self.D, description="bg job", started=self.now - 300)
+            self.task_stop(self.now - 100, self.D)
+            proc = self.stopped(self.D, "not needed any more")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def test_a_running_lane_is_not_closed_by_a_note_alone(self):
+        def refused(label, target="worker", why=None):
+            proc = self.stopped(target)
+            self.assertEqual(5, proc.returncode, (label, proc.stderr))
+            self.assertIn(why or self.NO_STOP, proc.stderr, label)
+            self.assertEqual([], self.lines(), label)
+
+        with self.subTest("(a) no TaskStop"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            refused("(a)")
+        with self.subTest("(b) a TaskStop before the last wake"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300, records=[self.wake(self.now - 100)])
+            self.task_stop(self.now - 150, "worker")
+            refused("(b)")
+        with self.subTest("(c) another error"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker", answer="completed")
+            refused("(c)")
+        with self.subTest("(d) No task found for an agent id"):
+            self.fresh()
+            self.lane(self.A, teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, self.A, answer="gone")
+            refused("(d)", self.A)
+        for label, kw in (("(e) a side thread", {"sidechain": True}),
+                          ("(e) an api-request-blob record", {"record_type": "api-request-blob"}),
+                          ("(e) a progress record with a time", {"result_type": "progress"})):
+            with self.subTest(label):
+                self.fresh()
+                self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+                self.task_stop(self.now - 100, "worker", **kw)
+                refused(label)
+        with self.subTest("(f) a name two lanes hold"):
+            self.fresh()
+            self.lane(self.A, name="twin", teammate=True, started=self.now - 400, records=[self.end_turn(self.now - 350)])
+            self.lane(self.B, name="twin", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "twin")
+            refused("(f)", self.B)
+        with self.subTest("(j) a success by name for another description"):
+            self.fresh()
+            self.lane(self.A, name="worker", description="worker job", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            refused("(j)")
+        with self.subTest("(k) a tool use before the last wake, its result after it"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300, records=[self.wake(self.now - 105)])
+            self.task_stop(self.now - 110, "worker", result_at=self.now - 100)
+            refused("(k)")
+        with self.subTest("(l) a tool use after the last wake, its result recorded before it"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300, records=[self.wake(self.now - 100)])
+            self.task_stop(self.now - 95, "worker", result_at=self.now - 105)
+            refused("(l)")
+        with self.subTest("(m) No task found for the name of a lane that is not a teammate"):
+            self.fresh()
+            self.lane(self.D, name="bgnamed", description="bg job", started=self.now - 300)
+            self.task_stop(self.now - 100, "bgnamed", answer="gone")
+            refused("(m)", "bgnamed")
+        with self.subTest("(n) a success by name for a lane without a description"):
+            self.fresh()
+            self.lane(self.A, name="worker", description=None, teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            refused("(n)")
+        with self.subTest("(o) two main transcripts of this session"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            self.second_transcript()
+            refused("(o)", why="2 main transcripts")
+        with self.subTest("(g) usage"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            for args in (("worker", "--stopped"), ("worker", "--stopped", "--note", ""), ("worker", "--note", "x"),
+                         ("worker", "--note", "x", "--stopped")):
+                proc = self.cli("done", *args)
+                self.assertEqual(2, proc.returncode, (args, proc.stderr))
+            proc = self.cli("done", "worker", "extra")
+            self.assertEqual(2, proc.returncode, proc.stderr)
+            self.assertIn("done takes one lane", proc.stderr)
+            self.assertEqual([], self.lines())
+        with self.subTest("(h) a returned lane"):
+            self.fresh()
+            self.lane(self.A, name="worker", finished=True, started=self.now - 300, age=30)
+            self.task_stop(self.now - 100, "worker")
+            refused("(h)", why="close it with done alone")
+            proc = self.cli("done", "worker")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+        with self.subTest("(i) a pending lane"):
+            self.fresh()
+            self.lane(self.A, name="worker", finished=True, started=self.now - 300, age=30)
+            self.event("pending", "worker", agent_id=self.A, note="waits", returned_at=self.now - 30)
+            self.task_stop(self.now - 20, "worker")
+            proc = self.stopped("worker")
+            self.assertEqual(5, proc.returncode, proc.stderr)
+            self.assertIn("close it with done alone", proc.stderr)
+            self.assertEqual(["pending"], [json.loads(l)["op"] for l in self.lines()])
+
+    def test_a_lane_of_another_session_is_not_closed_with_stopped(self):
+        with self.subTest("(a) a lane of another session's folder"):
+            folder = self.project / OTHER / "subagents"
+            folder.mkdir(parents=True)
+            (folder / f"agent-{self.E}.meta.json").write_text(json.dumps(
+                {"agentType": "worker", "description": "far lane", "requestShape": "background"}), encoding="utf-8")
+            (folder / f"agent-{self.E}.jsonl").write_text(json.dumps(
+                {"type": "user", "isSidechain": True, "timestamp": iso(self.now - 300),
+                 "message": {"role": "user", "content": "Work on scripts/a.py"}}) + "\n", encoding="utf-8")
+            self.add("waits", lane(self.E))
+            self.task_stop(self.now - 100, self.E)
+            proc = self.stopped(self.E)
+            self.assertEqual(5, proc.returncode, proc.stderr)
+            self.assertIn("another session's folder", proc.stderr)
+            self.assertEqual(["add"], [json.loads(l)["op"] for l in self.lines()])
+        with self.subTest("(b) a TaskStop only in another session's main transcript"):
+            self.fresh()
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker", path=self.project / f"{OTHER}.jsonl")
+            proc = self.stopped("worker")
+            self.assertEqual(5, proc.returncode, proc.stderr)
+            self.assertIn(self.NO_STOP, proc.stderr)
+            self.assertEqual([], self.lines())
+        with self.subTest("(c) another session's events stay as they were"):
+            self.fresh()
+            self.add("far-row", {"kind": "declared", "evidence": DeclaredTests.REASON}, session=OTHER)
+            before = self.ll.fold(self.ll.read_events(self.ledger()), OTHER)
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            proc = self.stopped("worker")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            after = self.ll.fold(self.ll.read_events(self.ledger()), OTHER)
+            self.assertEqual(["far-row"], list(after["rows"]))
+            self.assertEqual(before["rows"], after["rows"])
+            self.assertEqual({}, after["done"])
+
+    def test_a_return_after_a_stopped_close_is_still_a_return_to_handle(self):
+        with self.subTest("(a) a return after the TaskStop"):
+            path = self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            proc = self.stopped("worker")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            ev = json.loads(self.lines()[-1])
+            self.assertAlmostEqual(self.now - 99, ev["stopped_at"], delta=1)
+            self.assertLess(self.now - 50, ev["ts"])
+            self.append(path, self.end_turn(self.now - 50))
+            proc = self.cli("check")
+            self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+            self.assertIn("returned lane worker", proc.stdout)
+            self.assertIn("NOT DONE", "\n".join(TableTests.table(self)))
+            proc = self.cli("done", "worker")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            proc = self.cli("check")
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        with self.subTest("(b) a wake after the TaskStop opens it again"):
+            self.fresh()
+            path = self.lane(self.A, name="worker", teammate=True, started=self.now - 300)
+            self.task_stop(self.now - 100, "worker")
+            proc = self.stopped("worker")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.append(path, self.wake(self.now - 10))
+            self.assertEqual("running", next(l for l in self.ctx().lanes if l["agent_id"] == self.A)["state"])
+            self.assertIn("| worker | running |", "\n".join(TableTests.table(self)))
+            proc = self.stopped("worker")
+            self.assertEqual(5, proc.returncode, proc.stderr)
+            self.assertIn(self.NO_STOP, proc.stderr)
+            self.task_stop(self.now - 5, "worker")
+            proc = self.stopped("worker")
+            self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def test_a_close_line_closes_a_lane_stopped_in_this_turn(self):
+        line = f'lane-close: done {self.A} --stopped --note "plan changed"'
+
+        def woken_and_stopped(stop=True):
+            self.lane(self.A, name="worker", teammate=True, started=self.now - 300,
+                      records=[self.end_turn(self.now - 200), self.wake(self.now - 40)])
+            self.main_records(self.user_input(self.now - 60))
+            if stop:
+                self.task_stop(self.now - 30, "worker")
+
+        def events():
+            return [ev for ev, _ in self.ll.read_events(self.ledger())]
+
+        with self.subTest("(a) the lane was woken in this turn and stopped after it"):
+            woken_and_stopped()
+            out = self.stop(line)
+            self.assertEqual([], out["block"])
+            written = events()
+            self.assertEqual(1, len(written), written)
+            self.assertEqual(("stop-text", True, "plan changed"),
+                             (written[0].get("via"), written[0].get("stopped"), written[0].get("note")))
+            self.assertIn(f"lane check: recorded from the report: done worker ({self.A}) as stopped: plan changed",
+                          out["notices"])
+            out = self.stop(line, since=self.now - 5)
+            self.assertIn(f"lane closed as stopped: worker ({self.A}): plan changed", out["notices"])
+        with self.subTest("(b) no TaskStop: the line blocks with the reason"):
+            self.fresh()
+            woken_and_stopped(stop=False)
+            out = self.stop(line)
+            blocks = [b for b in out["block"] if b.startswith("close line not applied (")]
+            self.assertEqual(1, len(blocks), out["block"])
+            self.assertIn(self.NO_STOP, blocks[0])
+            self.assertEqual([], events())
+        with self.subTest("(c) a line without --stopped is judged as before"):
+            self.fresh()
+            woken_and_stopped()
+            out = self.stop(f"lane-close: done {self.A}")
+            self.assertEqual([], events())
+            self.assertTrue(any("was woken again after this turn started" in n for n in out["notices"]),
+                            out["notices"])
+        with self.subTest("(d) two main transcripts of this session: the line blocks with the reason"):
+            self.fresh()
+            woken_and_stopped()
+            self.second_transcript()
+            out = self.stop(line)
+            blocks = [b for b in out["block"] if b.startswith("close line not applied (")]
+            self.assertEqual(1, len(blocks), out["block"])
+            self.assertIn("2 main transcripts", blocks[0])
+            self.assertEqual([], events())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,10 @@ same value that every run writes to the run log as `version`.
   the session folder replaced) because the disk device number changed, which a restart does for the same volume
   and used to report as every transcript replaced. A file counts as replaced only when its inode differs, and its
   bytes are still judged by its size and the hashes of its first and last 4 KiB.
+- Closing a stopped lane: `lanes done <lane> --stopped --note "<why>"` (and the same `lane-close: ` line) closes a
+  running lane that never returned when this session's main transcript holds a TaskStop of that lane after its last
+  prompt, instead of waiting `stale-minutes`. A prompt to the lane after that TaskStop opens it again, a return after
+  it is a return to handle, and the next stop shows the note. A plain `done` on a running lane is refused as before.
 
 ## [2026.11.24-1] - 2026-11-24
 
