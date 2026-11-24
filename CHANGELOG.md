@@ -22,6 +22,10 @@ same value that every run writes to the run log as `version`.
   `-judge` key only after the gate reserved it for such a call, and takes a `-judge` verdict file under its own key
   only. The final judge keeps its final verdicts under other file names, and the example name of a second review
   lane in `/devenv:cycle` is now `<key>-second-verdict.md`.
+- Evidence seal, device number: the end-of-turn compare of the evidence files no longer calls a file replaced (or
+  the session folder replaced) because the disk device number changed, which a restart does for the same volume
+  and used to report as every transcript replaced. A file counts as replaced only when its inode differs, and its
+  bytes are still judged by its size and the hashes of its first and last 4 KiB.
 
 ## [2026.11.24-1] - 2026-11-24
 

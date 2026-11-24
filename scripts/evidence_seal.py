@@ -39,9 +39,10 @@ the bundle lists is compared with the seal and then with the bundle's own file. 
 engine entry script keep their seal compare as before, so a change to them is still reported once even when
 /devenv:setup wrote it.
 
-Compare (compare()): append: removed, replaced (another inode), truncated (smaller), rewritten (the first EDGE
-bytes or the last EDGE bytes of the sealed size differ). A same-length change in the middle of an append file is
-not seen (accepted limit). fixed: removed, changed (sha256). entries: removed, rewritten (seal_entries and
+Compare (compare()): append: removed, replaced (another inode; the device number is not compared),
+truncated (smaller), rewritten (the first EDGE bytes or the last EDGE bytes of the sealed size
+differ). A same-length change in the middle of an append file is not seen (accepted
+limit). fixed: removed, changed (sha256). entries: removed, rewritten (seal_entries and
 entries_kept; a seal that was no JSON when sealed is compared by sha256). present: removed. sections: section changed. A path
 that is no longer a regular file (a FIFO or a folder in its place) is removed and is never opened. append, fixed
 and entries: unreadable (the file can no longer be read); its entry keeps what was last read (key, sha256 or edges), and
@@ -369,6 +370,8 @@ def entry_for(path, kind, prev, now, floor=None):
         if kind == "sections":
             return {"kind": kind, "key": None, "settled": True, "digest": sections_digest(None)}
         return None
+    # The device number is kept but only decides a re-read, never a change (a restart gives a volume another one).
+    # The inode says whether it is the same file, the size and the edge hashes say whether its bytes are intact.
     key = [st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns]
     settled = now - st.st_ctime_ns > SETTLE_NS
     if prev is not None and prev.get("key") == key and prev.get("settled"):
@@ -390,7 +393,7 @@ def entry_for(path, kind, prev, now, floor=None):
             entry["entries"] = seal_entries(path)
         elif kind == "append":
             entry["head"], entry["tail"] = edges(path, st.st_size)
-            if ref is not None and ref["key"][:2] == key[:2] and st.st_size >= ref["key"][2]:
+            if ref is not None and ref["key"][1] == key[1] and st.st_size >= ref["key"][2]:
                 entry["intact"] = edges(path, ref["key"][2]) == (ref.get("head"), ref.get("tail"))
         elif kind == "sections":
             entry["digest"] = sections_digest(path)
@@ -432,7 +435,7 @@ def compare(before: dict, after: dict) -> list:
         if kind == "folder":
             if a is None:
                 changes.append((path, "folder moved or removed"))
-            elif a["key"][:2] != b["key"][:2]:
+            elif a["key"][1] != b["key"][1]:
                 changes.append((path, "folder replaced"))
             continue
         ref = last_read(b)  # sealed unreadable: what was read before it, if anything
@@ -450,7 +453,7 @@ def compare(before: dict, after: dict) -> list:
         elif kind == "entries" and not entries_kept(ref, a):
             changes.append((path, "rewritten"))
         elif kind == "append":
-            if a["key"][:2] != ref["key"][:2]:
+            if a["key"][1] != ref["key"][1]:
                 changes.append((path, "replaced"))
             elif a["key"][2] < ref["key"][2]:
                 changes.append((path, "truncated"))
