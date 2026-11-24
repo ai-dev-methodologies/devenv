@@ -2109,6 +2109,8 @@ class AccumulatedPointerTest(SignalCase):
         repo = self.tmp / "repo"
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, env=self.env(), check=True)
+        (repo / ".git" / "info").mkdir(parents=True, exist_ok=True)  # hofhome-u1: K2
+        (repo / ".git" / "info" / "exclude").write_text("/.devenv-handoff/\n", encoding="utf-8")  # hofhome-u1: K2
         hand = self.home / ".claude" / "handoffs"
         hand.mkdir(parents=True)
         base = self.put(self.base, self.DISCARDED, [""])
@@ -2139,7 +2141,7 @@ class AccumulatedPointerTest(SignalCase):
         with self.subTest("s2 carry twice"):
             path = make("s2-session.tmp", [self.X], [], prev)
             self.assertEqual(carry(path).returncode, 0)
-            history = sorted((hand / "history").iterdir())
+            history = [repo / ".devenv-handoff" / "history.md"]  # hofhome-u1: K1
             before = [path.read_bytes()] + [h.read_bytes() for h in history]
             self.assertEqual(runs(path, 1), [0, 0])
             self.assertEqual([path.read_bytes()] + [h.read_bytes() for h in history], before)

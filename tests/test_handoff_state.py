@@ -79,6 +79,9 @@ class StateTestCase(unittest.TestCase):
     def init_repo(self, files):
         """git init, then commit `files` (name -> text). Branch is main."""
         self.git("init", "-q", "-b", "main")
+        (self.repo / ".git" / "info").mkdir(parents=True, exist_ok=True)  # hofhome-u1: K2
+        with (self.repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:  # hofhome-u1: K2
+            f.write("/.devenv-handoff/\n")  # hofhome-u1: K2
         for name, text in files.items():
             p = self.repo / name
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -172,7 +175,7 @@ class StatusBlockTests(StateTestCase):
         out = proc.stdout
         for n in names:
             self.assertNotIn(n, out, f"changed file name leaked into stdout: {n}")
-        self.assertLessEqual(len(out.splitlines()), 15, out)
+        self.assertLessEqual(len(out.splitlines()), 18, out)  # hofhome-u1: K5 (15 + handoff folder + handoff file folder or its fixing line + older history file)
         status = self.lines_with(out, "status:")
         self.assertEqual(status, ["status: 63 changed (?? 60 · M 3)"], out)
         files = self.lines_with(out, "status file: ")
@@ -1348,8 +1351,10 @@ class BrokenCheckerRecordTests(StateTestCase):
                         capture_output=True, text=True, encoding="utf-8", errors="replace",
                         env=self.env(HANDOFF_LOG=str(logs[label])), cwd=str(self.tmp))
                 new, base = runs["new"], runs["base"]
-                plan_free = "".join(ln for ln in new.stdout.splitlines(True) if not ln.startswith("read plan:"))
-                self.assertEqual((new.returncode, plan_free), (base.returncode, base.stdout))  # the read plan is new
+                plan_free = "".join(ln for ln in new.stdout.splitlines(True) if not ln.startswith(("read plan:", "handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
+                old_history = self.home / ".claude" / "handoffs" / "history" / f"proj-{hashlib.sha1(self.repo.as_posix().encode('utf-8')).hexdigest()[:8]}.md"  # hofhome-u1: K1
+                expected = base.stdout.replace(f"history file: {old_history} ", f"history file: {self.repo / '.devenv-handoff' / 'history.md'} ")  # hofhome-u1: K1
+                self.assertEqual((new.returncode, plan_free), (base.returncode, expected))  # the read plan is new  # hofhome-u1: K1 K3
                 self.assertIn("WARNING: placeholder check unavailable", new.stdout)
                 recs = [json.loads(ln) for ln in logs["new"].read_text(encoding="utf-8").splitlines()]
                 self.assertEqual(len(recs), 1, new.stderr)
@@ -1505,7 +1510,7 @@ class ChainLinesTests(StateTestCase):
 
     def test_C3_history_file_path_has_folder_and_project_hash(self):
         self.init_repo({"a.txt": "a\n"})
-        expected = self.home / ".claude" / "handoffs" / "history" / self.history_name("proj", self.repo.as_posix())
+        expected = self.repo / ".devenv-handoff" / "history.md"  # hofhome-u1: K1
         got = Path(self.one(self.run_state(), "history file:"))
         self.assertEqual(got.resolve(), expected.resolve())
         self.assertFalse(got.exists(), "the script prints the path only; the model appends to it")
@@ -1522,16 +1527,16 @@ class ChainLinesTests(StateTestCase):
         self.init_repo({"a.txt": "a\n"})
         wt = self.tmp / "wt"
         self.git("worktree", "add", "-q", "-b", "feat", str(wt))
-        expected = self.home / ".claude" / "handoffs" / "history" / self.history_name("proj", self.repo.as_posix())
+        expected = self.repo / ".devenv-handoff" / "history.md"  # hofhome-u1: K1
         self.assertEqual(Path(self.one(self.run_state(cwd=wt), "history file:")).resolve(), expected.resolve())
 
-    def test_C2_default_mode_block_stays_within_15_lines_with_a_previous_handoff(self):
+    def test_C2_default_mode_block_stays_within_18_lines_with_a_previous_handoff(self):  # hofhome-u1: K5
         self.init_repo({"a.txt": "a\n"})
         self.write("a.txt", "b\n")
         self.write("new_untracked_file.txt", "x\n")
         self.write_handoff("2026-11-01-mine-session.tmp", self.valid_handoff_text())
         out = self.run_state().stdout
-        self.assertLessEqual(len(out.splitlines()), 15, out)
+        self.assertLessEqual(len(out.splitlines()), 18, out)  # hofhome-u1: K5 (15 + handoff folder + handoff file folder or its fixing line + older history file)
         for name in ("a.txt", "new_untracked_file.txt"):
             self.assertNotIn(name, out)
 
@@ -1911,6 +1916,7 @@ class CarryStoreTests(StateTestCase):
     def test_carry_leaves_the_file_alone_when_the_history_is_not_written(self):
         path = self.handoff(([self.item("Never stored", "history is blocked")], None))
         before = path.read_bytes()
+        self.history.parent.parent.mkdir(parents=True, exist_ok=True)  # hofhome-u1: K1
         self.history.parent.write_text("a file where the history folder should be\n", encoding="utf-8")
         proc = self.carry(path)
         self.assertEqual(proc.returncode, 2, proc.stderr)
@@ -2118,6 +2124,8 @@ class CarryStoreTests(StateTestCase):
             other = self.tmp / "other"
             other.mkdir()
             self.git("init", "-q", "-b", "main", repo=other)
+            (other / ".git" / "info").mkdir(parents=True, exist_ok=True)  # hofhome-u1: K2
+            (other / ".git" / "info" / "exclude").write_text("/.devenv-handoff/\n", encoding="utf-8")  # hofhome-u1: K2
             handoff_bytes, history_bytes = path.read_bytes(), self.history.read_bytes()
             proc = self.carry(path, cwd=other)
             self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
@@ -3384,12 +3392,15 @@ class ResumeGateTests(StateTestCase):
                                            env=self.env(HANDOFF_LOG="off", **env), cwd=str(self.tmp))
                             for script in (old / "handoff_state.py", self.script)]
                     # the read plan (leanfix) is new output of every resume; everything else stays as it was
-                    new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith("read plan:"))
+                    new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith(("read plan:", "handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
                     self.assertEqual((runs[1].returncode, new), (runs[0].returncode, runs[0].stdout))
         default = [subprocess.run([sys.executable, str(script), str(self.repo)], capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", env=self.env(HANDOFF_LOG="off"), cwd=str(self.tmp))
                    for script in (old / "handoff_state.py", self.script)]
-        self.assertEqual((default[1].returncode, default[1].stdout), (default[0].returncode, default[0].stdout))
+        new_default = "".join(ln for ln in default[1].stdout.splitlines(True) if not ln.startswith(("handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
+        old_history = self.home / ".claude" / "handoffs" / "history" / f"proj-{hashlib.sha1(self.repo.as_posix().encode('utf-8')).hexdigest()[:8]}.md"  # hofhome-u1: K1
+        expected = default[0].stdout.replace(f"history file: {old_history} ", f"history file: {self.repo / '.devenv-handoff' / 'history.md'} ")  # hofhome-u1: K1
+        self.assertEqual((default[1].returncode, new_default), (default[0].returncode, expected))  # hofhome-u1: K1 K3
 
     def test_AH25b_session_line_in_body_is_not_the_head(self):
         put_transcript(self.home, FULL, [m3_line()])
@@ -3527,7 +3538,7 @@ class ResumeBeforeTests(StateTestCase):
                                            env=self.env(HANDOFF_LOG="off", **env), cwd=str(self.tmp))
                             for script in (old / "handoff_state.py", SCRIPT)]
                     # the read plan (leanfix) is new output of every resume; everything else stays as it was
-                    new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith("read plan:"))
+                    new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith(("read plan:", "handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
                     self.assertEqual((runs[1].returncode, new), (runs[0].returncode, runs[0].stdout))
 
     def test_BH35_privacy(self):
@@ -3556,7 +3567,10 @@ class ResumeBeforeTests(StateTestCase):
         before = subprocess.run([sys.executable, str(old / "handoff_state.py"), str(self.repo)], capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", env=self.env(HANDOFF_LOG="off"),
                                 cwd=str(self.tmp))
-        self.assertEqual((proc.returncode, proc.stdout), (before.returncode, before.stdout))
+        new_stdout = "".join(ln for ln in proc.stdout.splitlines(True) if not ln.startswith(("handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
+        old_history = self.home / ".claude" / "handoffs" / "history" / f"proj-{hashlib.sha1(self.repo.as_posix().encode('utf-8')).hexdigest()[:8]}.md"  # hofhome-u1: K1
+        expected = before.stdout.replace(f"history file: {old_history} ", f"history file: {self.repo / '.devenv-handoff' / 'history.md'} ")  # hofhome-u1: K1
+        self.assertEqual((proc.returncode, new_stdout), (before.returncode, expected))  # hofhome-u1: K1 K3
         path.unlink()
         self.run_state()
         recs = [json.loads(ln) for ln in self.log.read_text(encoding="utf-8").splitlines()]

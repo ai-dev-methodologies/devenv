@@ -28,7 +28,9 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
   compaction point and warns on stderr) and over:
   `{"decision": "block", "reason": ...}` naming the level used and asking for /devenv:handoff and the end of the
   turn, at most `max-blocks` (2) times per fill cycle. No block when a handoff file of this session
-  (~/.claude/handoffs/*-session.tmp with `**Session:** <session_id>` in its head) was written in the last
+  (*-session.tmp in sessions/ of the handoff folder of the input's `cwd` while that folder's state is `ok`, none
+  while it is refused, ~/.claude/handoffs/*-session.tmp outside git or without a `cwd`, with
+  `**Session:** <session_id>` in its head) was written in the last
   FRESH_SECONDS before the first block, or after the last block while usage is less than RISE_POINTS above the
   blocked level.
 - `off: true`: nothing at all.
@@ -455,15 +457,31 @@ def save_state(folder, key, state):
     return True
 
 
-def handoff_written(session, since, home=None):
-    """True when ~/.claude/handoffs holds a handoff of this session modified at or after `since`."""
+def handoff_written(session, since, home=None, cwd=None):
+    """True when the handoff folder of `cwd` holds a handoff of this session modified at or after `since`: the
+    sessions/ folder of the project's handoff folder while its state is `ok` (devenv_state.handoff_place), nothing
+    while it is refused, and ~/.claude/handoffs when the state is `home` (outside git), when `cwd` is not given, or
+    when the state cannot be judged. A new handoff of a git repository written to ~/.claude/handoffs does not count."""
     if not isinstance(session, str) or not session:
         return False
-    folder = (Path(home) if home is not None else Path.home()) / ".claude" / "handoffs"
-    try:
-        candidates = [p for p in folder.glob("*-session.tmp") if p.stat().st_mtime >= since]
-    except OSError:
-        return False
+    home_folder = (Path(home) if home is not None else Path.home()) / ".claude" / "handoffs"
+    folders = [home_folder]
+    if isinstance(cwd, str) and cwd:
+        try:
+            state = load_sibling("devenv_state")
+            place = state.handoff_place(cwd)
+            if place["state"] == "ok":
+                folders = [place["place"] / state.PLACE_SESSIONS]
+            elif place["state"] != "home":
+                folders = []
+        except Exception:  # the folder cannot be judged: the home folder counts, as before
+            folders = [home_folder]
+    candidates = []
+    for folder in folders:
+        try:
+            candidates += [p for p in folder.glob("*-session.tmp") if p.stat().st_mtime >= since]
+        except OSError:
+            continue
     for path in candidates:
         try:
             with load_sibling("devenv_state").regular_open(path) as fh:  # a FIFO raises OSError instead of blocking
@@ -523,10 +541,10 @@ def context_part(data, root, settings, home=None):
             return None, True
         now = time.time()
         if state["blocked_at"] is None:  # no block yet: a handoff of the last minutes counts
-            handed_off = handoff_written(data.get("session_id"), now - FRESH_SECONDS, home)
+            handed_off = handoff_written(data.get("session_id"), now - FRESH_SECONDS, home, data.get("cwd"))
         else:  # after a block: a later handoff counts until usage rises RISE_POINTS above the blocked level
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
-            handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home)
+            handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home, data.get("cwd"))
         if handed_off:
             return None, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)

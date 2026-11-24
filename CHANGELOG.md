@@ -30,6 +30,17 @@ same value that every run writes to the run log as `version`.
   running lane that never returned when this session's main transcript holds a TaskStop of that lane after its last
   prompt, instead of waiting `stale-minutes`. A prompt to the lane after that TaskStop opens it again, a return after
   it is a return to handle, and the next stop shows the note. A plain `done` on a running lane is refused as before.
+- Handoff files in the project: in a git repository a new handoff, its history file and its saved results now go
+  to the fixed folder `.devenv-handoff/` of the project's main worktree (`sessions/`, `history.md`, `results/`)
+  instead of `~/.claude/handoffs/`, and git must ignore that folder (outside a git repository nothing changes: they
+  stay under `~/.claude/handoffs/`). `handoff_state.py` prints a `handoff folder:` line; `--carry` and
+  `--append-history` write nothing and exit 2 while the folder is refused; the checker fails a handoff file in a
+  refused folder with the new code `handoff-folder`; a resume of such a file says
+  `continue: no (handoff folder refused: <reason>)`. A resume still finds the files under `~/.claude/handoffs/`,
+  which are not moved, and the first history write copies the older history file of the project once so its line
+  numbers stay valid. The context stop also finds this session's handoff in the new folder. The run log, the event
+  log, the status file and the long-line files stay under `~/.claude/handoffs/.state/`.
+  The lean read exemption for the new folder comes in a later unit, so this change is installed together with it.
 
 ## [2026.11.24-1] - 2026-11-24
 

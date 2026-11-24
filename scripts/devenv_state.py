@@ -108,15 +108,32 @@ def contains(outer: str, inner: str) -> bool:
     return inner.startswith(outer if outer.endswith("/") else outer + "/")
 
 
-def git_project(cwd) -> dict:
+# The fixed handoff folder of a project: <main worktree>/.devenv-handoff/ with sessions/ (the handoff files),
+# history.md (the history file) and results/ (durable copies of live results). Git must ignore it (handoff_place).
+# Not under .claude/: Claude Code asks before every Write there, so a handoff written in an unattended turn would stop.
+PLACE_PARTS = (".devenv-handoff",)
+PLACE_PROBES = ("sessions/probe-session.tmp", "history.md", "results/probe.md")
+PLACE_REASONS = ("not a git repository", "main worktree not found", "unsafe link", "tracked files", "not ignored", "git check failed", "not the fixed place")
+PLACE_SESSIONS = "sessions"
+PLACE_HISTORY = "history.md"
+PLACE_RESULTS = "results"
+
+
+def place_path(project: str) -> Path:
+    """The fixed handoff folder of a project key (no git call)."""
+    return Path(project).joinpath(*PLACE_PARTS)
+
+
+def git_project(cwd, timeout=None) -> dict:
     """{"toplevel": str|None, "linked": bool, "project": str} for `cwd`. The project key is the main worktree
     of a linked worktree, else the git toplevel, else (outside git, or git cannot run) `cwd` as given. The
-    resume script (handoff_state.py) and lean_status / lean_set share this one function."""
+    resume script (handoff_state.py) and lean_status / lean_set share this one function. `timeout` (seconds, None
+    = no limit) bounds each git call; a call that times out counts as git not running."""
     def rev_parse(*args) -> str:
         try:
             proc = subprocess.run(["git", "-C", str(cwd), "rev-parse", *args], capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace")
-        except OSError:
+                                  encoding="utf-8", errors="replace", timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
             return ""
         return proc.stdout.strip() if proc.returncode == 0 else ""
 
@@ -128,6 +145,95 @@ def git_project(cwd) -> dict:
     linked = bool(git_dir and common and Path(git_dir) != Path(common))
     main = Path(common).parent if linked else Path(top)
     return {"toplevel": str(Path(top)), "linked": linked, "project": main.as_posix()}
+
+
+def handoff_place(cwd) -> dict:
+    """{"project", "place", "state", "reason"} of the fixed handoff folder for `cwd`. `project` is the project key
+    (git_project: the main worktree of a linked worktree; in a bare repository's layout, which has no main worktree,
+    the worktree of `cwd` itself), `place` is place_path(project). `state` is `ok` (git
+    ignores the folder: the new handoff, the history file and the saved results go there), `home` (no `.git` in
+    `cwd` or above it: nothing to ignore, the older folder ~/.claude/handoffs/ is used as before; not a refusal) or
+    `refused` with one of the other PLACE_REASONS, the first that applies: `git check failed` (a `.git` is there but
+    git gives no toplevel; the git-dir and common-dir, asked again, are not two absolute paths or do not lead to the
+    project; whether the repository is bare is not answered), `not the fixed place` (`cwd` is inside the folder of
+    a linked worktree of a repository with a main worktree), `main
+    worktree not found`, `unsafe link` (the folder is a link, or it resolves outside the project),
+    `tracked files` (git tracks a file in it), `not ignored` (one of PLACE_PROBES is not ignored, whatever the rule's
+    source). Every git call has a 10-second limit; a call that fails, times out or gives an unexpected exit code is
+    `git check failed`. Creates and changes nothing, and never raises."""
+    def run(*args):
+        return subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=10)
+
+    def answer(state, reason):
+        return {"project": project, "place": place, "state": state, "reason": reason}
+
+    found = git_project(cwd, timeout=10)
+    project = found["project"]
+    place = place_path(project)
+    try:
+        try:
+            here = Path(cwd).resolve()
+        except (OSError, RuntimeError):
+            here = Path(cwd).absolute()
+        if found["toplevel"] is None:
+            for folder in [here] + list(here.parents):
+                try:
+                    os.lstat(str(folder / ".git"))
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError:
+                    pass  # cannot tell: a .git may be there
+                return answer("refused", "git check failed")  # a repository git cannot judge: closed
+            return answer("home", "not a git repository")
+        pair = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-dir",
+                               "--git-common-dir"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=10)
+        dirs = pair.stdout.splitlines() if pair.returncode == 0 else []
+        if len(dirs) != 2 or not all(Path(d).is_absolute() for d in dirs):
+            return answer("refused", "git check failed")  # a git without --path-format echoes it: three lines
+        bare = subprocess.run(["git", "--git-dir", dirs[1], "rev-parse", "--is-bare-repository"], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=10).stdout.strip()
+        if bare not in ("true", "false"):
+            return answer("refused", "git check failed")
+        if bare == "true":  # no main worktree: the folder of this worktree itself
+            project = Path(found["toplevel"]).as_posix()
+            place = place_path(project)
+        elif (Path(dirs[1]).parent if Path(dirs[0]) != Path(dirs[1]) else Path(found["toplevel"])).resolve() \
+                != Path(project).resolve():
+            return answer("refused", "git check failed")
+        if found["linked"] and bare == "false":
+            inner = Path(found["toplevel"]).resolve().joinpath(*PLACE_PARTS)
+            if here == inner or inner in here.parents:
+                return answer("refused", "not the fixed place")
+        top = run("rev-parse", "--show-toplevel")
+        if top.returncode != 0 or not top.stdout.strip() or \
+                Path(top.stdout.strip()).resolve() != Path(project).resolve():
+            return answer("refused", "main worktree not found")
+        root = Path(project).resolve()
+        if any(Path(project).joinpath(*PLACE_PARTS[:n]).is_symlink() for n in range(1, len(PLACE_PARTS) + 1)):
+            return answer("refused", "unsafe link")
+        real = place.resolve()
+        if real != root and root not in real.parents:
+            return answer("refused", "unsafe link")
+        tracked = run("ls-files", "--", "/".join(PLACE_PARTS))
+        if tracked.returncode != 0:
+            return answer("refused", "git check failed")
+        if tracked.stdout.strip():
+            return answer("refused", "tracked files")
+        codes = []
+        for probe in PLACE_PROBES:  # `-q` takes one path: one call each
+            try:
+                codes.append(run("check-ignore", "-q", "--", "/".join(PLACE_PARTS) + "/" + probe).returncode)
+            except (OSError, subprocess.TimeoutExpired):
+                codes.append(None)
+        if any(code not in (0, 1) for code in codes):
+            return answer("refused", "git check failed")
+        if 1 in codes:
+            return answer("refused", "not ignored")
+        return answer("ok", None)
+    except Exception:  # a timeout, an OSError or anything unforeseen: a folder git cannot vouch for is closed
+        return answer("refused", "git check failed")
 
 
 def project_roots(cwd):
