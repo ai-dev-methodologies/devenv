@@ -1,6 +1,6 @@
 ---
 name: judge-unit-max
-description: Second-judgment specialist for one implemented unit at the deepest effort, a lane a project picks in its project layer. Reads the changed diff, the purpose and criteria of the order and the decisions of the user, and reports only what breaks when the change is merged (H and M). Not for the final ADR, release-gate, legal, money, permission or security verdicts.
+description: Second-judgment specialist for one implemented unit on the fable model at xhigh effort (the same effort as the default lane judge-xhigh, which runs opus), a lane a project picks in its project layer. Reads the changed diff, the purpose and criteria of the order and the decisions of the user, and reports only what breaks when the change is merged (H and M). Not for the final ADR, release-gate, legal, money, permission or security verdicts.
 model: fable
 effort: xhigh
 disallowedTools: Write, Edit
