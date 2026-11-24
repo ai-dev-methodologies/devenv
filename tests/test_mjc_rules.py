@@ -126,7 +126,7 @@ class ScopeRule(RuleTestCase):
                                     "## Running lanes, costly checks, records"])
 
     def test_sections_are_a_head_line_and_bullets(self):
-        counts = {"## Reviews and rounds": 6, "## What the user decides": 6, "## Running lanes, costly checks, records": 5}
+        counts = {"## Reviews and rounds": 6, "## What the user decides": 6, "## Running lanes, costly checks, records": 6}  # placed-u1: one more rule line
         for heading, count in counts.items():
             body = [line for line in section(self.text, heading) if line.strip()]
             self.assertTrue(all(line.startswith("- ") for line in body), heading)

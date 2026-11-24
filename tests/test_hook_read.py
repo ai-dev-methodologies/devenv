@@ -638,10 +638,10 @@ class EvidenceGuardMoreTests(HookReadCase):
         self.assertAllowed(self.bash("devenv-py /p/scripts/baseline_sync.py --apply --groups none --py /usr/bin/python3"))
         self.assertAllowed(self.bash(f"cat {agent}"))
 
-    def test_agent_definitions_are_free_when_the_gate_is_off(self):
+    def test_agent_definitions_are_guarded_when_the_gate_is_off(self):  # placed-u1: a placed file is guarded always
         state, agent = self.gate_on()
         state.write_text(json.dumps({"consent": True, "groups": []}), encoding="utf-8")
-        self.assertAllowed(self.payload("edit", file_path=str(agent), old_string="opus", new_string="sonnet"))
+        self.assertDenied(self.payload("edit", file_path=str(agent), old_string="opus", new_string="sonnet"))  # placed-u1: guard 18
         self.assertDenied(self.payload("write", file_path=str(state), content="{}"))
 
 
@@ -2201,6 +2201,7 @@ class ReadOutputWriteTests(HookReadCase):
                 self.setUp()
                 scripts = self.tmp / "scripts"
                 shutil.copytree(SCRIPTS, scripts)
+                shutil.copytree(ROOT / "baseline", self.tmp / "baseline")  # placed-u1: an install ships baseline/ too
                 if broken:
                     (scripts / "devenv_state.py").write_text('raise RuntimeError("broken")\n', encoding="utf-8")
                 data = dict(self.payload("write", file_path=str(self.root / "lean-mode.json")), agent_id="a1")

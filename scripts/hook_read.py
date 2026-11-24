@@ -1392,12 +1392,140 @@ def gate_token(root, names):
     return matches
 
 
-LINK_REASON = ("[devenv] Denied: this path is a hard link to a guarded file (the baseline state, an agent definition "
-               "the baseline placed, the plugin install record, the user rules file or the lane ledger), so writing "
-               "it changes that file. Remove the link outside the session.")
+PLACED_FOLDERS = ("agents", "rules", "commands", "scripts")
+CLAUDE_MD_MARKS = ("DEVENV:START", "DEVENV:END")
+PLACED_REASON = (
+    "[devenv] Denied: this call would change a file that /devenv:setup placed under ~/.claude (an agent definition, "
+    "a rule, a command or a script) or the devenv block of ~/.claude/CLAUDE.md, and a session does not change those. "
+    "Change the file under baseline/files/ in the engine repository and place it with /devenv:setup. "
+    "A Write or an Edit that leaves the block as it is passes.")
 
 
-def guarded_inodes(root) -> set:
+def placed_targets(root):
+    """The files the baseline placed or ships under the claude folder, as relative paths in lower case: the keys of
+    `files` in the install record (a string, relative, with no `..` or empty part; `\\` read as `/`) together with
+    the bundle's files under PLACED_FOLDERS (baseline/files/). A record that is missing, unreadable, no object or
+    without a `files` object adds no key; ValueError when neither gives a name."""
+    keys = set()
+    try:
+        record = json.loads(load_sibling("devenv_state").regular_text(claude_dir(root) / "state" / BASELINE_STATE))
+    except (OSError, ValueError):
+        record = None
+    files = record.get("files") if isinstance(record, dict) else None
+    if isinstance(files, dict):
+        for key in files:
+            if not isinstance(key, str):
+                continue
+            parts = key.replace("\\", "/").split("/")
+            if any(part in ("", "..") for part in parts):
+                continue  # an unsafe key protects nothing; the other keys still count
+            keys.add("/".join(parts).lower())
+    bundle = SCRIPTS_DIR.parent / "baseline" / "files"
+    shipped = set()
+    try:
+        for folder in PLACED_FOLDERS:
+            for path in (bundle / folder).rglob("*"):
+                if path.is_file():
+                    shipped.add(path.relative_to(bundle).as_posix().lower())
+    except OSError:  # an unreadable bundle lists nothing; the record's keys still count
+        shipped = set()
+    found = keys | shipped
+    if not found:
+        raise ValueError("no placed file list: the install record has no files and the bundle lists none")
+    return found
+
+
+def placed_token(root, targets):
+    """Accepts a normalized path token naming one of `targets` (placed_targets) under the claude folder, or a glob
+    in the folder of one of them that fits its name."""
+    prefixes = claude_prefixes(root)
+    names = {}
+    for target in targets:
+        folder, _, name = target.rpartition("/")
+        names.setdefault(folder, set()).add(name)
+
+    def matches(token):
+        token = collapse(token).rstrip("/")
+        for p in prefixes:
+            if not token.startswith(p + "/"):
+                continue
+            rel = token[len(p) + 1:]
+            if rel in targets:
+                return True
+            folder, _, glob = rel.rpartition("/")
+            if folder in names and any(fnmatch.fnmatch(n, glob) for n in names[folder]):
+                return True
+        return False
+    return matches
+
+
+def placed_path(real, root):
+    """True when the real path is a file the baseline placed or ships under the claude folder (placed_targets)."""
+    claude = claude_dir(root)
+    return any(same_path(real, str(claude / key)) for key in placed_targets(root))
+
+
+def claude_md_hit(tool, tool_input, root):
+    """True when a Write or an Edit of <claude>/CLAUDE.md would change its devenv block. The block is the text from
+    the start of the first line holding the start mark to the end of the last line after it holding the end mark
+    (to the end of the text without one). The text the call leaves (an Edit: every place `old_string` fits
+    replaced; a Write: `content`) must keep both the lines holding a mark and the block exactly as they are now. Lines
+    are split as baseline_sync.parse_doc splits them when it looks for the block (a line feed ends a line, nothing
+    else does), and the file is read as bytes, so no other character can move a mark. An empty or missing
+    `old_string`, an `old_string` the file does not hold word for word (the tool may match it another way) and a
+    field that is no string count as a change, a file that cannot be read is a change, a missing file is an empty
+    text. An Edit with an empty `new_string` is judged on both texts: as written, and with the line feed after each
+    place taken too (the tool does that)."""
+    path = tool_input.get("file_path")
+    claude_md = str(claude_dir(root) / "CLAUDE.md")
+    if tool not in ("Write", "Edit") or not isinstance(path, str) or not path or "\x00" in path \
+            or not same_path(os.path.realpath(path), claude_md):
+        return False
+    sync = load_sibling("baseline_sync")
+    try:
+        now = load_sibling("devenv_state").regular_bytes(claude_md).decode("utf-8")
+    except FileNotFoundError:
+        now = ""
+    except (OSError, ValueError):  # a folder, a FIFO, a text that is not UTF-8
+        return True
+    trimmed = None
+    if tool == "Write":
+        after = tool_input.get("content")
+        if not isinstance(after, str):
+            return True
+    else:
+        old, new = tool_input.get("old_string"), tool_input.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or not old:
+            return True
+        if old not in now:
+            return True
+        after = now.replace(old, new)
+        if not new:  # the tool also takes one line feed (LF or CRLF) after each place an empty new_string empties
+            trimmed = re.sub(re.escape(old) + "(?:\r\n|\n)?", "", now)
+
+    def shape(text):
+        doc = sync.parse_doc(text.encode("utf-8"))
+        lines = [ln + end for ln, end in zip(doc.lines, doc.ends)]
+        marked = [ln for ln in lines if any(m in ln for m in CLAUDE_MD_MARKS)]
+        start = next((i for i, ln in enumerate(lines) if CLAUDE_MD_MARKS[0] in ln), None)
+        if start is None:
+            return marked, ""
+        end = max((i for i in range(start, len(lines)) if CLAUDE_MD_MARKS[1] in lines[i]), default=len(lines) - 1)
+        return marked, "".join(lines[start:end + 1])
+    try:
+        if trimmed is not None and shape(now) != shape(trimmed):
+            return True
+        return shape(now) != shape(after)
+    except (ValueError, sync.SyncError):  # a text that cannot be encoded or parsed is a change
+        return True
+
+
+LINK_REASON = ("[devenv] Denied: this path is a hard link to a guarded file (the baseline state, a file the baseline "
+               "places or ships, the devenv block file ~/.claude/CLAUDE.md, the plugin install record, the user rules "
+               "file or the lane ledger), so writing it changes that file. Remove the link outside the session.")
+
+
+def guarded_inodes(root, claude_md=True) -> set:
     """(device, inode) of the small guarded files a hard link could reach: the baseline state, the agent definitions
     the baseline placed, the plugin install record, the user rules file, and the lane ledger folder's files."""
     claude = claude_dir(root)
@@ -1409,6 +1537,10 @@ def guarded_inodes(root) -> set:
     try:
         files += [claude / "agents" / name for name in gate_agents(root)]
     except Exception:  # the gate's state cannot be read: the other files still count
+        pass
+    try:
+        files += [claude / key for key in placed_targets(root)] + ([claude / "CLAUDE.md"] if claude_md else [])
+    except Exception:  # the placed file list cannot be read: the other files still count
         pass
     found = set()
     for path in files:
@@ -2188,7 +2320,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     """3 for a change to a session transcript (a subagent meta file included), 4 for a change to the review exemption
     file, 5 for a change to what the Agent gate reads (the baseline state, the agent definitions the baseline
     placed), 6 for a change in the lane ledger folder, 10 for a change to the review round ledger or its kept copies,
-    else 0."""
+    18 for a change to a file the baseline placed or ships under the claude folder or to the devenv block of its
+    CLAUDE.md (placed_targets, claude_md_hit), else 0."""
     if tool == "Bash":
         whole = tool_input.get("command") or ""
         try:  # the shared reading of the call's own text, once; the guards below judge what it reads exactly too
@@ -2238,7 +2371,15 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 14
         names = gate_agents(root)
         anc = ancestors_of(root, "state") | (ancestors_of(root, "agents") if names else frozenset())
-        return 5 if writes_to(command, gate_token(root, names), ancestors=anc, reading=reading) else 0
+        if writes_to(command, gate_token(root, names), ancestors=anc, reading=reading):
+            return 5
+        # a placed file or CLAUDE.md (whose block a command cannot be told to keep), whether the gate is on or off
+        targets = placed_targets(root)
+        anc = frozenset().union(*(ancestors_of(root, f) for f in PLACED_FOLDERS
+                                  if any(t.startswith(f + "/") for t in targets)))
+        if writes_to(command, placed_token(root, targets | {"claude.md"}), ancestors=anc, reading=reading):
+            return 18
+        return 0
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not path or "\x00" in path:  # no file has a NUL in its name
         return 0
@@ -2251,7 +2392,16 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         return 12
     if hook_state_path(real, root):
         return 13
-    if linked_to_guarded(path, root, {}, cwd):
+    # CLAUDE.md by any name (a hard link too) is judged by its block rule after the name guards, unless a guarded file
+    # other than CLAUDE.md is the same file: then guard 9 and the name guards answer as before
+    md_name, md_alone = same_path(real, str(claude_dir(root) / "CLAUDE.md")), False
+    if md_name:
+        try:
+            st = os.stat(real)
+            md_alone = (st.st_dev, st.st_ino) not in guarded_inodes(root, claude_md=False)
+        except OSError:  # no such file yet: no other file can be it
+            md_alone = True
+    if not md_alone and linked_to_guarded(path, root, {}, cwd):
         return 9
     plugins = claude_dir(root) / "plugins"
     if same_path(real, str(plugins / "installed_plugins.json")) or inside(real, str(plugins / "cache")):
@@ -2269,6 +2419,10 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     if inside(real, str(claude / "agents")) and os.path.basename(real).lower() in gate_agents(root) \
             and same_path(os.path.dirname(real), str(claude / "agents")):
         return 5
+    if placed_path(real, root):
+        return 18
+    if md_name:  # last: the block rule passes a call only after every other guard has not answered
+        return 18 if claude_md_hit(tool, tool_input, root) else 0
     return 0
 
 
@@ -4734,6 +4888,8 @@ def decide(data, root):
         return deny(HOOK_STATE_REASON), {"guard": 13, "unknown": 0}, None
     if hit == 14:
         return deny(SEAL_REASON), {"guard": 14, "unknown": 0}, None
+    if hit == 18:
+        return deny(PLACED_REASON), {"guard": 18, "unknown": 0}, None
     sub_bash = tool == "Bash" and isinstance(agent, str) and bool(agent)
     # a review lane's verdict heredoc (one `cat > <name>-verdict*.md <<'DEVENV_VERDICT_EOF'`): its body is data, so the
     # subagent guards below do not read it (main decision 17); the target path was judged above
