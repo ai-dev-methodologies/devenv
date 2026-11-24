@@ -361,6 +361,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
   - 묶음 도입 전에 쓴 상태(동의는 있고 `groups`가 없음)는 「고른 묶음 없음」으로 읽지 않는다. `/devenv:setup`에서 묶음을 고를 때까지 갱신은 아무것도 쓰지 않고 setup을 안내한다.
 - 갱신: 동의 뒤에는 SessionStart 훅이 반영한 버전과 플러그인 버전을 비교한다. 버전이 다르면 충돌 없는 쓰기만 적용하고, 바뀐 것을 1줄로 알린다. 충돌이 하나라도 있으면 아무것도 쓰지 않고 `/devenv:setup`을 안내한다. 이 알림은 사용자에게도 보이고, 쓴 파일 이름을 담는다. 블록 밖 줄은 지우지 않는다.
 - 사용자 파일 우선: devenv가 쓴 뒤 사용자가 고친 파일은 충돌로 보고한다. 기록 없이 이미 있던 파일도 충돌이다. `/devenv:setup`에서 「기본 묶음으로 바꾸기」를 고를 때만 덮어쓴다. devenv가 놓은 뒤 사용자가 지운 파일은 `user-removed`로 보고하고 되살리지 않는다. `/devenv:setup`에서 다시 고르면 놓는다.
+- 놓인 파일은 플러그인으로만 바꾼다: 설치 기록 `~/.claude/state/devenv-baseline.json`의 `files` 맵에 적힌 파일이나 플러그인 `baseline/files/`에 든 파일(`/devenv:setup`이 놓는 에이전트 정의·규칙·명령·스크립트)을 쓰거나 지우는 Write·Edit·Bash 호출, 그리고 `~/.claude/CLAUDE.md`의 블록을 바꾸는 호출은 Agent 게이트가 켜져 있든 꺼져 있든 메인 세션과 서브에이전트 모두에서 거부한다(카운터 `guard` 18). 블록을 그대로 두는 Write·Edit는 통과하고 `~/.claude/CLAUDE.md`를 대상으로 삼는 Bash 명령은 통째로 거부한다. 호출 때 거부하는 것은 Write·Edit와 증거 가드가 정확히 읽는 Bash 목표이고(「훅이 막지 못하는 것」 참고), 그 밖의 방법으로 바꾼 것은 메인 세션의 턴 종료에 설치 기록과 견주어 다른 동안 턴마다 한 번 막는다(「증거 보호」 참고. 기록 없이 묶음에만 있는 이름은 세션 봉인과 견준다). 놓인 파일은 플러그인의 `baseline/files/`에서 고쳐 `/devenv:setup`으로 놓고, 지우려면 세션 밖에서 한다. 고쳐 둔 놓인 파일(/devenv:setup의 「Keep mine」이나 ## baseline-skip에 적은 파일)은 /devenv:setup이 묶음 판을 다시 놓기 전까지 메인 세션의 턴 종료를 매 턴 막는다.
 - 블록 대체: 쓸 때마다 저장된 선택으로 블록 전체를 다시 만든다. 블록 안을 손으로 고친 줄은 덮인다(백업에 남는다). 묶음에서 빠진 항목은 1줄로 알리고 뺀다. 묶음에 새로 생긴 항목은 자동으로 고르지 않는다. 손으로 지운 블록은 저장된 선택으로 다시 만든다. 블록을 아주 없애려면 `/devenv:setup`에서 항목을 하나도 고르지 않는다.
 - 블록 밖 줄: 사용자가 `/devenv:setup`에서 고른 줄만 지운다. 고른 항목과 뜻이 같은 줄이 후보다.
 - 파일 빼기: `~/.claude/devenv.local.md`의 `## baseline-skip` 절에 `- file: <~/.claude 아래 경로>`를 적는다.
@@ -463,7 +464,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
-| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. 기준은 줄 수와 고른 줄의 바이트 수로 잰다. 보고 턴에는 `/devenv:resume-handoff` 읽기 계획 밖의 메인 스레드 Read를 거부한다(「전체 응답 키워드」 참고). lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·검토 회차 장부와 보관본·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경·회차 기록은 언제나 거부한다(「증거 보호」 참고) |
+| `hook_read.py` | PreToolUse(Read, Write, Edit, Bash) | 32 KiB 또는 400줄을 넘는 텍스트 파일의 Read는 기준 안의 줄 범위를 지정하지 않으면 거부한다. 기준은 줄 수와 고른 줄의 바이트 수로 잰다. 보고 턴에는 `/devenv:resume-handoff` 읽기 계획 밖의 메인 스레드 Read를 거부한다(「전체 응답 키워드」 참고). lean 상태 파일의 Write·Edit와 상태 도구의 `lean off`를 실행하는 Bash 명령도 거부한다(「훅이 막지 못하는 것」 참고). lean 모드와 관계없이 서브에이전트까지, 세션 전사·검토 면제 파일·검토 회차 장부와 보관본·레인 장부 폴더를 바꾸는 호출과 서브에이전트의 장부 변경·회차 기록은 언제나 거부한다(「증거 보호」 참고). 또 ~/.claude 아래 기본 묶음이 놓은 파일과 ~/.claude/CLAUDE.md의 devenv 블록을 바꾸는 호출도 거부한다(「기본 묶음」 참고) |
 | `hook_bash.py` | PostToolUse(Bash) | 16 KiB 또는 200줄을 넘는 출력을 앞 40줄과 전체 출력 파일 경로로 바꾼다 |
 | `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 서브에이전트 반환을 저장하고, 층 한도 `return_lines`와 `return_chars`(기본 30줄과 2,500자)를 넘거나 확인 방법 표기가 없는 반환과, 가리킴 규칙이 있는 타입이 `return file:` 줄을 달고 낸 반환 가운데 8줄이나 1,200자(층 한도가 더 작으면 그 값)를 넘거나 비어 있지 않은 파일을 가리키지 않는 것을 한 번 돌려보내 다시 쓰게 한다 |
 | `hook_session_start.py` | SessionStart | lean 모드가 켜져 있음을 세션에 알리고, 시작 로드가 48 KiB를 넘으면 보고한다 |
@@ -775,7 +776,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 이 세션 프로젝트 폴더의 전사(서브에이전트 전사 포함)·레인 장부 파일·`review-rounds.tsv`·`review-exemptions.tsv`: 지움·갈아끼움·자름·읽을 수 없게 함, 처음이나 끝 4 KiB 다시 씀
   - 서브에이전트 `.meta.json`: 지움
   - 발주 봉인 `<improve_root>/state/dispatch-seal/<name>.json`: 지움, 머리나 항목을 바꾸거나 뺌, 쓴 재봉인 항목을 안 쓴 것으로 되돌림. 같은 폴더의 종결 표지: 지움. 같은 폴더의 close 실패 기록 `<name>.close-fail`: 지움·바꿔치기·잘라 냄·고쳐 씀
-  - 기본 묶음 상태 파일(`devenv-baseline.json`)·기본 묶음이 놓은 에이전트 정의·플러그인 설치 기록·진입 스크립트·판정문 사본(`review-archive/`)·설치된 devenv 플러그인 파일: 바꿈·지움·읽을 수 없게 함
+  - 기본 묶음 상태 파일(`devenv-baseline.json`)·기본 묶음이 놓은 에이전트 정의·플러그인 설치 기록·진입 스크립트·판정문 사본(`review-archive/`)·설치된 devenv 플러그인 파일: 바꿈·지움·읽을 수 없게 함. 기본 묶음이 놓거나 싣는 파일과 ~/.claude/CLAUDE.md의 devenv 블록은 설치 기록에 없는 내용일 때만 세므로 /devenv:setup이 쓴 것은 알리지 않는다 (묶음 에이전트 정의와 엔진 진입 스크립트는 setup이 쓴 것도 지금처럼 바뀌면 한 번 알린다)
   - `~/.claude/devenv.local.md`의 보호 절: 바꿈
   - 이 세션의 프로젝트 폴더: 옮김·링크로 바꿈·지움
   - 기준 자신(`~/.claude/state/evidence-seal/`): 지움·깨짐(빈 기준, 다른 세션이나 버전의 기준 포함)

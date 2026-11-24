@@ -106,6 +106,7 @@ it, and ask once for all of them:
 2. Choose per file: ask about each listed file; note `--take <target>` for each one the user takes.
 3. Keep mine: the files stay as they are. To stop one being reported, the user can add `- file: <target>` under
    `## baseline-skip` in `~/.claude/devenv.local.md`.
+   A placed file kept this way differs from the install record, so it blocks the end of each main session turn until /devenv:setup puts the bundle version back.
 
 For each `user-removed <target>` line (a file the user deleted after it was placed), say that it stays
 removed, and ask whether to place it again; yes adds `--take <target>`.

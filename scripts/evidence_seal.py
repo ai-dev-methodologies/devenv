@@ -32,6 +32,13 @@ kind, so moving `cwd` to another repository changes nothing and the ledgers left
 Not watched: the hooks' own state (review-running.tsv, context-guard, agent-gate-off, handback, lanes/stop, the
 evidence seals), transcripts of other project folders, plugin code outside the devenv install, memory notes.
 
+Placed files: the files of the install record under agents/, rules/, commands/ and scripts/ and the devenv block of
+<claude>/CLAUDE.md are compared with the install record (sha256 and block_hash) at every stop, not with the seal, so
+a difference present at the session start or made while a stop was skipped blocks too, once per turn; a file only
+the bundle lists is compared with the seal and then with the bundle's own file. The bundled agent definitions and the
+engine entry script keep their seal compare as before, so a change to them is still reported once even when
+/devenv:setup wrote it.
+
 Compare (compare()): append: removed, replaced (another inode), truncated (smaller), rewritten (the first EDGE
 bytes or the last EDGE bytes of the sealed size differ). A same-length change in the middle of an append file is
 not seen (accepted limit). fixed: removed, changed (sha256). entries: removed, rewritten (seal_entries and
@@ -105,6 +112,9 @@ DEFAULT = object()
 LEGITIMATE = ("Changes that are not tampering: /devenv:setup (baseline state, agent definitions, entry script), "
               "`claude plugin update` (install record, plugin code), the user's own edit of a guarded section of "
               "~/.claude/devenv.local.md, and Claude Code removing old transcripts.")
+PLACED_STOP_REASON = ("[devenv] A file that /devenv:setup placed, or the devenv block of ~/.claude/CLAUDE.md, differs "
+                      "from the install record: {}. Put the bundle version back with /devenv:setup (take the "
+                      "baseline).")
 
 
 def load_sibling(name):
@@ -186,6 +196,36 @@ def baseline_agents():
     return sorted(t.split("/", 1)[1] for t in groups if t.startswith("agents/") and t.endswith(".md"))
 
 
+def placed_expected(claude, state) -> dict:
+    """{path under `claude`: its expected sha256 (hex) or None (not known, counted as changed)} of the placed files:
+    the bundle's files under agents/, rules/, commands/ and scripts/ with their own sha256, and the keys of `files`
+    in the install record <state>/devenv-baseline.json (relative, no `..` or empty part, `\\` read as `/`) with the
+    record's value when it is 64 hex characters (hook_read.placed_targets reads the same set). An install record
+    that cannot be read is no record."""
+    claude = Path(claude)
+    expected = {}
+    bundle = PLUGIN_ROOT / "baseline" / "files"
+    for folder in ("agents", "rules", "commands", "scripts"):
+        for path in walk(bundle / folder):
+            try:
+                expected[str(claude / path.relative_to(bundle).as_posix())] = digest_range(path, 0,
+                                                                                          os.stat(path).st_size)
+            except OSError:
+                expected[str(claude / path.relative_to(bundle).as_posix())] = None
+    try:
+        record = json.loads(load_sibling("devenv_state").regular_text(Path(state) / "devenv-baseline.json"))
+    except (OSError, ValueError, RecursionError):
+        record = None
+    files = record.get("files") if isinstance(record, dict) else None
+    for key, value in (files.items() if isinstance(files, dict) else ()):
+        parts = key.replace("\\", "/").split("/") if isinstance(key, str) else [""]
+        if any(part in ("", "..") for part in parts):
+            continue  # an unsafe key names no placed file
+        known = isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+        expected[str(claude.joinpath(*parts))] = value if known else None
+    return expected
+
+
 def targets(claude, state, *, transcript=None, cwd=None, home=None, plugin_root=DEFAULT) -> dict:
     """{path: kind} of the evidence files that exist now (the user layer is listed even when missing)."""
     claude, state = Path(claude), Path(state)
@@ -223,6 +263,8 @@ def targets(claude, state, *, transcript=None, cwd=None, home=None, plugin_root=
     for path in fixed:
         if path.is_file():
             files[str(path)] = "fixed"
+    placed = [Path(p) for p in placed_expected(claude, state)] + [claude / "CLAUDE.md"]  # placed_changes judges them
+    files.update({str(path): "fixed" for path in placed if path.is_file()})
     plugin = PLUGIN_ROOT if plugin_root is DEFAULT else plugin_root
     cache = claude / "plugins" / "cache"
     if plugin is not None and Path(plugin).is_dir() and cache.is_dir() and inside(plugin, cache):
@@ -667,6 +709,93 @@ def same_turn(blocked, key, data, now):
         isinstance(at, (int, float)) and 0 <= now - at < TURN_SECONDS
 
 
+def block_differs(claude, state) -> bool:
+    """True when the devenv block of <claude>/CLAUDE.md differs from `block_hash` in the install record
+    <state>/devenv-baseline.json (baseline_sync's inner_hash of the lines between the marks). Asked first: without a
+    block_hash in the record nothing is compared (the call-time rule of hook_read.claude_md_hit keeps the block). With
+    one, a block whose marks are broken, a file that cannot be read and a missing block or file differ too."""
+    state_tool, sync = load_sibling("devenv_state"), load_sibling("baseline_sync")
+    try:
+        record = json.loads(state_tool.regular_text(Path(state) / "devenv-baseline.json"))
+    except (OSError, ValueError, RecursionError):
+        record = None
+    recorded = record.get("block_hash") if isinstance(record, dict) else None
+    if recorded is None:  # first: without a block_hash no branch compares the block
+        return False
+    try:
+        text = state_tool.regular_text(Path(claude) / "CLAUDE.md")
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return True
+    try:
+        doc = sync.parse_doc(text.encode("utf-8"))
+        fenced, _ = sync.fence_flags(doc.lines)
+        block = sync.find_block(doc.lines, fenced)
+    except sync.SyncError:
+        return True
+    if block is None:
+        return True
+    return sync.inner_hash(doc.lines[block[0] + 1:block[1]]) != recorded
+
+
+def placed_changes(changes, before, after, claude, state):
+    """(changes to keep, the relative keys of the placed files among them) for this stop's `changes` (compare and
+    cleaned; `before` is the seal's files, None without a seal, and `after` this stop's fingerprint). The paths the
+    seal watched before (the entry script, the agent definitions the manifest places) keep their compare result and
+    gain the install record compare only. The other placed paths (placed_expected) and CLAUDE.md are judged here:
+    a recorded file that is there and whose sha256 is not the record's (or cannot be read) is changed, one sealed and
+    gone is removed, one gone since before the seal (user-removed) is no change; a file only the bundle lists keeps a
+    compare change unless it now holds the bundle's own text (a removal is no change), and one made after the seal
+    is changed unless it holds that text; CLAUDE.md is changed when block_differs."""
+    claude = Path(claude)
+    expected = placed_expected(claude, state)
+    try:
+        record = json.loads(load_sibling("devenv_state").regular_text(Path(state) / "devenv-baseline.json"))
+    except (OSError, ValueError, RecursionError):
+        record = None
+    files = record.get("files") if isinstance(record, dict) else None
+    recorded = set()
+    for key in (files if isinstance(files, dict) else ()):
+        parts = key.replace("\\", "/").split("/") if isinstance(key, str) else [""]
+        if not any(part in ("", "..") for part in parts):
+            recorded.add(str(claude.joinpath(*parts)))
+    sealed = [Path(state) / "devenv-baseline.json", claude / "plugins" / "installed_plugins.json",
+              claude / "scripts" / "devenv_engine.py"] + [claude / "agents" / n for n in baseline_agents()]
+    sealed = {str(p) for p in sealed}
+    md = str(claude / "CLAUDE.md")
+    judged = (set(expected) - sealed) | {md}
+    keep = [(p, c) for p, c in changes if p not in judged]
+
+    def add(path, change):
+        if all(p != path for p, _ in keep):
+            keep.append((path, change))
+
+    def holds(path, sha):
+        entry = after.get(path)
+        return entry is not None and not entry.get("unreadable") and sha is not None and entry.get("sha") == sha
+
+    for path in sorted(recorded):
+        if after.get(path) is None:
+            if path not in sealed and before is not None and path in before:
+                add(path, "removed")
+        elif not holds(path, expected[path]):
+            add(path, "changed")
+    for path in sorted(set(expected) - recorded - sealed):
+        if before is None:
+            continue  # no seal: nothing to compare a name only the bundle lists with
+        if path in before:
+            for p, c in changes:
+                if p == path and c != "removed" and not holds(path, expected[path]):
+                    add(path, c)
+        elif after.get(path) is not None and not holds(path, expected[path]):
+            add(path, "changed")
+    if block_differs(claude, state):
+        add(md, "changed")
+    keys = [Path(p).relative_to(claude).as_posix() for p, _ in keep if p in expected or p == md]
+    return keep, keys
+
+
 def check(data, state, home):
     """Stop: compares against the seal without writing. None when this input is not sealed, else
     {"session", "changes": [(path, change)] found, "reason": text or None, "message": text or None, "files": the new
@@ -694,6 +823,7 @@ def check(data, state, home):
                            "compare; a seal is written now.")
         else:
             changes, lost = [(str(seal_path(state, sid)), "seal lost")], True
+    changes, placed = placed_changes(changes, before, after, claude, state)  # compared with the install record too
     if old:
         notices.append("[devenv] evidence check: Claude Code's transcript cleanup (cleanupPeriodDays) removed "
                        "files older than the cleanup period; not a block:\n" + "\n".join(listed(old, home)))
@@ -707,6 +837,8 @@ def check(data, state, home):
                            "blocks on them:\n" + reason_text(changes, home, lost))
         else:
             reason = reason_text(changes, home, lost)
+            if placed:
+                reason += "\n" + PLACED_STOP_REASON.format(", ".join(shown(k, home) for k in placed[:SHOWN]))
             blocked = {"turn": key, "at": now}
     counts = {"changes": len(changes), "blocked": int(reason is not None), "capped": int(capped),
               "lost": int(lost), "cleanup": len(old)}
