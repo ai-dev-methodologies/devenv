@@ -19,6 +19,7 @@ files/agents/executor-max.md -> agents/executor-max.md [delegation]
 files/agents/reviewer-high.md -> agents/reviewer-high.md [delegation]
 files/agents/reviewer-xhigh.md -> agents/reviewer-xhigh.md [delegation]
 files/agents/judge-max.md -> agents/judge-max.md [delegation]
+files/agents/judge-med.md -> agents/judge-med.md [delegation]
 files/commands/lean.md -> commands/lean.md
 files/devenv.local.md -> devenv.local.md
 files/scripts/codex_quota.py -> scripts/codex_quota.py [codex]

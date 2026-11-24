@@ -59,6 +59,12 @@ same value that every run writes to the run log as `version`.
   asks for a council or a cross-verification in their own words; it is never started on the main session's own
   judgment, because every run calls codex (the description and the first paragraph of the skill say so). A target,
   scope or stem that the main chose itself is sent only after the user's yes to the line that shows what is sent.
+- Second judgment: the baseline gains an agent definition for the second judgment of one unit. It reads the changed
+  diff, the purpose and criteria of the order and the decisions of the user, asks three fixed questions and one of
+  the unit, and reports only what breaks on merge (H and M) at medium effort. The routing rule sends the second
+  judgment of a unit to it and keeps the maximum-effort judge for final ADR, release-gate, legal, money, permission
+  and security verdicts. The delegation group now holds eight agent definitions; a machine that chose the group gets
+  the new file at the next baseline update.
 
 ## [2026.11.14-1] - 2026-11-14
 
