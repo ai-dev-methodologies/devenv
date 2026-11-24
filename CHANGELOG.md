@@ -6,6 +6,10 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+## [2026.11.24-1] - 2026-11-24
+
+This version holds every change made after 2026.11.14-1, and the four version numbers in between (2026.11.16-1, 2026.11.17-1, 2026.11.20-1 and 2026.11.23-1) were installed on a single machine only and were never published.
+
 ### Added
 - `/devenv:cross-verify` (run on the user's request only): a Claude reviewer and a codex reviewer judge a design document or a code
   range on their own, answer each other, and agree on one text in stages, each stage writing its own file. The quota
