@@ -751,5 +751,85 @@ class DispatchSealTests(SealCase):
         self.assertEqual({str(self.order_seal): "removed", str(self.closed): "removed"}, self.changes(before))
 
 
+class DeviceNumberTests(SealCase):
+    """A restart may give the same volume another device number: a seal made before it holds the old one. Only the
+    inode says whether a file was replaced; its bytes are still judged by its size and its edge hashes."""
+
+    def moved(self, before):
+        """Raises the device number of every sealed key by one, as a seal made before a restart holds it."""
+        for entry in before.values():
+            if isinstance(entry.get("key"), list):
+                entry["key"][0] += 1
+
+    def test_a_device_number_that_moved_alone_is_no_change(self):
+        before = self.sealed()
+        self.moved(before)
+        self.assertEqual(self.changes(before), {})
+        for path in (self.transcript, self.ledger):
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write('{"appended": true}\n')
+        self.put(self.folder / "33333333-0000-4000-8000-000000000003.jsonl", "new\n")
+        self.assertEqual(self.changes(before), {})
+
+    def test_a_device_number_that_moved_does_not_hide_a_content_change(self):
+        before = self.sealed()
+        self.moved(before)
+        with self.other.open("r+b") as fh:  # truncated
+            fh.truncate(100)
+        data = bytearray(self.sub_transcript.read_bytes())  # the first bytes, same length
+        data[0:7] = b'{"n": 9'
+        self.sub_transcript.write_bytes(bytes(data))
+        data = bytearray(self.transcript.read_bytes())  # the last bytes, same length, the final newline kept
+        self.assertGreater(len(data), 8192)
+        data[-13:-1] = b"Z" * 12
+        self.transcript.write_bytes(bytes(data))
+        self.assertEqual(self.changes(before), {str(self.other): "truncated", str(self.sub_transcript): "rewritten",
+                                                str(self.transcript): "rewritten"})
+
+    def test_another_inode_is_replaced_whatever_the_device_number(self):
+        for label, raise_device, other_bytes in (("same device", False, False), ("device moved", True, False),
+                                                 ("device moved, other bytes", True, True)):
+            with self.subTest(label):
+                self.setUp()
+                before = self.sealed()
+                if raise_device:
+                    before[str(self.sub_transcript)]["key"][0] += 1
+                data = self.sub_transcript.read_bytes()
+                if other_bytes:
+                    data = b"Z" * 7 + data[7:]
+                swap = self.tmp / "swap.jsonl"  # another inode
+                swap.write_bytes(data)
+                os.replace(swap, self.sub_transcript)
+                self.assertEqual(self.changes(before), {str(self.sub_transcript): "replaced"})
+        for label, raise_device in (("folder, same device", False), ("folder, device moved", True)):
+            with self.subTest(label):
+                self.setUp()
+                before = self.sealed()
+                if raise_device:
+                    before[str(self.folder)]["key"][0] += 1
+                os.rename(self.folder, self.tmp / "moved-away")
+                self.folder.mkdir()  # another inode at the same path
+                self.assertEqual(self.changes(before), {str(self.folder): "folder replaced"})
+
+    def test_a_seal_made_before_the_device_number_moved_is_read_as_it_is_and_the_format_stays(self):
+        self.assertIsNone(seal.start(self.payload(), self.state, self.home))
+        seal_file = self.state / "evidence-seal" / f"{SID}.json"
+        data = json.loads(seal_file.read_text(encoding="utf-8"))
+        key = data["files"][str(self.transcript)]["key"]
+        self.assertEqual(len(key), 4)
+        self.assertEqual(key[0], os.stat(self.transcript).st_dev)
+        self.assertEqual(seal.read_seal(self.state, SID)[0], "ok")
+        self.moved(data["files"])  # the seal as it was written before a restart
+        seal_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(seal.read_seal(self.state, SID)[0], "ok")
+        result = seal.check(self.payload(), self.state, self.home)
+        self.assertEqual(result["changes"], [])
+        self.assertIsNone(result["reason"])
+        self.assertIsNone(seal.commit(self.state, SID, result["files"]))
+        self.assertEqual(seal.check(self.payload(), self.state, self.home)["changes"], [])
+        healed = json.loads(seal_file.read_text(encoding="utf-8"))["files"][str(self.transcript)]["key"]
+        self.assertEqual(healed[0], os.stat(self.transcript).st_dev)
+
+
 if __name__ == "__main__":
     unittest.main()
