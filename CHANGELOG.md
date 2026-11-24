@@ -66,6 +66,11 @@ same value that every run writes to the run log as `version`.
   judgment of a unit to it and keeps the maximum-effort judge for final ADR, release-gate, legal, money, permission
   and security verdicts. The delegation group now holds eight agent definitions; a machine that chose the group gets
   the new file at the next baseline update.
+- Handoff carry-over: the checker no longer asks a new handoff to carry the `Constraints` and `Changes` entries of
+  the previous one or the items of its two accumulated sections (the checks of a new item's form, of pointers, of
+  Live items and of the carried goal stay); `--carry` stores the previous items and those `Constraints` and
+  `Changes` entries in the history file once and writes only this session's items into the body; and the handoff
+  skill writes only what open work depends on.
 
 ## [2026.11.14-1] - 2026-11-14
 

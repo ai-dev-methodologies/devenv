@@ -20,10 +20,10 @@ Resume contract (what /resume-handoff needs without running anything but handoff
     of the same Toplevel when both files carry one.
   - "Goal (carried)" carries Origin, Goal, Done-when, Constraints and Changes with real values (Constraints
     may be none); Origin starts with an absolute path. When Continues names a file that has the same
-    section, only the keys that file carries are compared: Origin is byte-identical to it, its Changes
-    entries are the first entries here unchanged, Goal and Done-when are byte-identical unless Changes
-    gained an entry, and its Constraints entries (split at `; `; none or its Korean word is no entry) are the first
-    entries here, whole and unchanged, unless a new Changes entry names `Constraints:`; a new entry
+    section, only the keys that file carries are compared: Origin is byte-identical to it, and Goal and
+    Done-when are byte-identical unless Changes gained an entry. Its Changes and Constraints entries need
+    not be carried here: each is here or in the history file (handoff_state.py --carry stores them there);
+    a new Changes entry
     carries a quoted user sentence. Both sides are compared with secret-like values replaced by
     REDACTED, so masking a carried token is not a change.
   - Every live item of the Continues file (key: the id in its name, else the whole name) appears in one
@@ -92,7 +92,6 @@ GOAL_SECTION = "Goal (carried)"
 GOAL_KEYS = ("Origin", "Goal", "Done-when", "Constraints", "Changes")
 GOAL_SAME_KEYS = ("Origin", "Goal", "Done-when")  # carried verbatim unless Changes gained an entry
 CONSTRAINT_SPLIT_RE = re.compile(r"\s*;\s+")
-CONSTRAINTS_CHANGE = "Constraints:"  # a new Changes entry naming this may drop or rewrite a constraint
 CHANGE_SPLIT_RE = re.compile(r"\s*\|\s+")
 QUOTE_RE = re.compile(r"\"[^\"]+\"|“[^”]+”|「[^」]+」")
 CLOSED_SECTION = "Closed (pointers)"
@@ -492,7 +491,8 @@ def change_entries(value: str) -> "list[str]":
 
 
 def goal_parts(lines: "list[str]") -> "tuple[list[str], list[str]]":
-    """Goal (carried) as (missing, drift): the five real values, then no silent drift from the previous handoff."""
+    """Goal (carried) as (missing, drift): the five real values, then no silent drift of Origin, Goal and Done-when
+    from the previous handoff."""
     goal = goal_fields(lines)
     if goal is None:
         return [f"{GOAL_SECTION} section is missing ({', '.join(GOAL_KEYS)})"], []
@@ -515,17 +515,10 @@ def goal_parts(lines: "list[str]") -> "tuple[list[str], list[str]]":
     # secret-like value masked as REDACTED on either side is not a change.
     goal = {k: redact(v) for k, v in goal.items()}
     prev = {k: redact(v) for k, v in prev.items() if k in GOAL_KEYS}
+    # The earlier Changes and Constraints entries are kept in the history file (handoff_state.py --carry), not here:
+    # a Changes entry is new when the previous file does not have it.
     before, now = change_entries(prev.get("Changes", "none")), change_entries(goal["Changes"])
-    if len(now) < len(before):
-        return [], [f"{GOAL_SECTION} Changes lost {len(before) - len(now)} entr(ies) of the previous handoff; entries are never removed"]
-    if now[:len(before)] != before:
-        problems.append(f"{GOAL_SECTION} Changes rewrote an entry of {prev_path.name}; earlier entries are copied unchanged, new ones appended")
-    added = now[len(before):]
-    if "Constraints" in prev:
-        kept = constraint_entries(prev["Constraints"])
-        if constraint_entries(goal["Constraints"])[:len(kept)] != kept and not any(CONSTRAINTS_CHANGE in e for e in added):
-            problems.append(f"{GOAL_SECTION} Constraints dropped or rewrote an entry of {prev_path.name}; append new ones "
-                            f"after it, or name {CONSTRAINTS_CHANGE} in a new Changes entry")
+    added = [e for e in now if e not in before]
     if added:
         if "Origin" in prev and goal["Origin"] != prev["Origin"]:
             problems.append(f"{GOAL_SECTION} Origin differs from {prev_path.name}; Origin is copied unchanged")
@@ -642,6 +635,7 @@ def next_step_dep_failures(lines: "list[str]") -> "list[str]":
 
 _state_mod = False  # False = not loaded yet, None = could not be loaded or lacks a name accumulated_failures uses
 ACCUMULATED_SHOWN = 5  # messages per accumulated section; the rest are counted on one line
+ACCUMULATED_KEPT = "entry of the previous handoff is neither here nor in the history file"  # an earlier text lost
 ACCUMULATED_CITE_RE = re.compile(r"(?:→|->) ?L([1-9][0-9]*)(?![0-9])")  # an open item leaning on an earlier item
 
 
@@ -650,7 +644,7 @@ def state_module():
     lacks one of the names accumulated_failures uses. Not imported at the top: that script loads this one."""
     global _state_mod
     if _state_mod is False:
-        names = ("carry_bounds", "carry_read", "carry_rows", "carry_key", "carry_short", "CARRY_SECTIONS",
+        names = ("carry_bounds", "carry_read", "carry_rows", "carry_key", "carry_short", "history_path", "CARRY_SECTIONS",
                  "CARRY_KEY_RE", "CARRY_POINTER_RE", "CARRY_HISTORY_RE")
         try:
             spec = importlib.util.spec_from_file_location("handoff_state", Path(__file__).with_name("handoff_state.py"))
@@ -721,11 +715,11 @@ def accumulated_text(state, masked: "list[str]", first: int, last: int) -> str:
 
 
 def accumulated_earlier(state, before: "list[str]", masked: "list[str]", items: list, hist: "int | None", kind: str,
-                        name: str, problems: "list[str]") -> "tuple[list[tuple[str, str]], bool]":
-    """((key, printed text) of each item of the previous handoff's section whose key is known, whether every key is
-    known). In a section with a History line an item ending in a pointer has the key of the history line the pointer
-    names; every other item has the key of its whole joined text. `before` are that file's lines as written,
-    `masked` the same lines with secret-like values masked."""
+                        name: str, problems: "list[str]") -> "tuple[list[tuple[str, str, str]], bool]":
+    """((key, printed text, joined text) of each item of the previous handoff's section whose key is known, whether
+    every key is known). In a section with a History line an item ending in a pointer has the key of the history line
+    the pointer names; every other item has the key of its whole joined text. `before` are that file's lines as
+    written, `masked` the same lines with secret-like values masked."""
     rows = None
     if hist is not None and any(state.CARRY_POINTER_RE.search(joined) for _, _, joined, _ in items):
         head = state.CARRY_HISTORY_RE.match(before[hist]).group(1)
@@ -737,7 +731,7 @@ def accumulated_earlier(state, before: "list[str]", masked: "list[str]", items: 
     earlier, known = [], True
     for first, last, joined, _ in items:
         if hist is None or state.CARRY_POINTER_RE.search(joined) is None:
-            earlier.append((state.carry_key(kind, joined), accumulated_text(state, masked, first, last)))
+            earlier.append((state.carry_key(kind, joined), accumulated_text(state, masked, first, last), joined))
             continue
         if rows is None:
             known = False
@@ -748,52 +742,116 @@ def accumulated_earlier(state, before: "list[str]", masked: "list[str]", items: 
             problems.append(f"{name} pointer in the previous handoff does not match a valid line L{number} of its "
                             f"history file (its line {last + 1}): {accumulated_text(state, masked, first, last)}")
             continue
-        earlier.append((key, accumulated_text(state, masked, first, last)))
+        earlier.append((key, accumulated_text(state, masked, first, last), joined))
     return earlier, known
+
+
+def accumulated_stored(state, raw: "list[str]", lines: "list[str]") -> "tuple[set, set]":
+    """(keys, (kind, masked text) pairs) of the valid lines of the history file this file is checked against: the one
+    the first History line of its two sections names, else the project's (handoff_state.history_path of its
+    **Toplevel:** value). A history file that is missing or cannot be read holds nothing."""
+    head = None
+    for _, name in state.CARRY_SECTIONS:
+        bounds = state.carry_bounds(raw, name)
+        hist = state.carry_read(raw, *bounds)[1] if bounds else None
+        if hist is not None:
+            head = state.CARRY_HISTORY_RE.match(raw[hist]).group(1)
+            break
+    if head is None:
+        top = head_value(lines, TOPLEVEL_RE)
+        head = str(state.history_path(top)) if top and is_absolute_path(top) else None
+    valid = state.carry_rows((accumulated_bytes(head) if head else None) or b"")[0]
+    return set(valid), {(state.CARRY_KEY_RE.match(key).group(1), redact(text))
+                        for key, found in valid.items() for _, text in found}
+
+
+def accumulated_lost(label: str, shown: str) -> str:
+    return (f"{label} {ACCUMULATED_KEPT}: {shown}; run handoff_state.py --carry on this file (when it exits 2, copy the "
+            "earlier entries here as they are)")
+
+
+def accumulated_placeholder(line: str) -> bool:
+    """A blank line, or a none word or the no-failures sentence (a final full stop ignored): not an earlier text."""
+    word = line.strip()
+    word = (word[:-1] if word.endswith(".") else word).lower()
+    return not word or word in NONE_WORDS + ("no failed approaches yet",)
+
+
+def accumulated_kept(state, kind: str, name: str, lines: "list[str]", bounds, items: list, before: "list[str]",
+                     masked_before: "list[str]", there, old_items: list, old_hist: "int | None", earlier: list,
+                     stored: "tuple[set, set]") -> "list[str]":
+    """One message per earlier text of this section of the previous handoff (an item whose key is known, or a line
+    that is no item, no History line and no none word) that is neither in this file's section, the same text
+    (masked on both sides), nor a valid line of this kind in the history file `stored` describes."""
+    keys, texts = stored
+    here_keys = {state.carry_key(kind, joined) for _, _, joined, _ in items}
+    here = {redact(joined) for _, _, joined, _ in items} | {redact(line) for line in lines[slice(*bounds)]} if bounds else set()
+    lost = [shown for key, shown, joined in earlier
+            if key not in keys and key not in here_keys and redact(joined) not in here and (kind, redact(joined)) not in texts]
+    covered = {i for first, last, _, _ in old_items for i in range(first, last + 1)}
+    for i in range(*there) if there else ():
+        line = before[i]
+        if i in covered or i == old_hist or accumulated_placeholder(line):
+            continue
+        if state.carry_key(kind, line) not in keys and redact(line) not in here and (kind, redact(line)) not in texts:
+            lost.append(masked_before[i].strip()[:60])
+    return accumulated_shown(name, [accumulated_lost(name, shown) for shown in lost])
+
+
+def accumulated_form(state, kind: str, name: str, key: str, whole: str, number: int, shown: str,
+                     problems: "list[str]") -> None:
+    """The form of a new item: a bold title of 1 to 80 characters, a because: reason after it, and a history line of
+    at most 2000 characters."""
+    if state.carry_short(whole, QUOTE_RE) is None:
+        problems.append(f"{name} new item on line {number} needs a bold title of 1 to 80 characters: {shown}")
+    reason = whole[whole.find("**", 4) + 2:] if whole.startswith("- **") and whole.find("**", 4) > 4 else whole
+    if "because:" not in reason.lower():  # the reason after the bold title, not a word inside the title
+        problems.append(f"{name} new item on line {number} needs a because: reason: {shown}")
+    size = len(" · ".join(("YYYY-MM-DD", key, kind, whole)))  # the whole history line: date, key, kind, text
+    if size > 2000:
+        problems.append(f"{name} new item on line {number}: its history line is over 2000 characters ({size})")
 
 
 def accumulated_section(state, lines: "list[str]", masked: "list[str]", before: "list[str] | None",
                         masked_before: "list[str] | None", kind: str, name: str,
-                        pointed: dict, refused: set) -> "tuple[bool | None, list[str]]":
-    """(None when this section is not checked, False when its structure fails, True otherwise; its messages) for one
-    accumulated section of this file. `lines` and `before` are this file's and the previous handoff's lines as
-    written (compared), `masked` and `masked_before` the same lines with secret-like values masked (printed).
+                        pointed: dict, refused: set, stored: "tuple[set, set]") -> "tuple[bool | None, list[str]]":
+    """(None when this section's form is not checked, False when its structure fails, True otherwise; its messages)
+    for one accumulated section of this file. `lines` and `before` are this file's and the previous handoff's lines
+    as written (compared), `masked` and `masked_before` the same lines with secret-like values masked (printed).
     `before` is [] when there is no previous handoff, None when it is unknown. `pointed` gathers line number ->
-    [written in full] of the items that match their lines, `refused` the line numbers of items that do not."""
+    [written in full] of the items that match their lines, `refused` the line numbers of items that do not. Every
+    earlier text of the previous handoff's section is here or in the history file (accumulated_kept); without a
+    History line here, a new item keeps its form when the previous section has one."""
     bounds = state.carry_bounds(lines, name)
     items, hist, bad = state.carry_read(lines, *bounds) if bounds else ([], None, None)
     there = state.carry_bounds(before, name) if before else None
     old_items, old_hist, _ = state.carry_read(before, *there) if there else ([], None, None)
-    if hist is None:
-        if old_hist is not None and old_items:
-            if bounds is None:
-                return None, [f"{name} section is missing, but the previous handoff has a History line and items in it; "
-                              "keep the heading here and run handoff_state.py --carry on this file"]
-            return None, [f"{name} has no History line, but the previous handoff has one; run handoff_state.py --carry "
-                          "on this file"]
-        return None, []
+    early, earlier, known = [], [], True
+    if before and old_items:
+        earlier, known = accumulated_earlier(state, before, masked_before, old_items, old_hist, kind, name, early)
+    kept = accumulated_kept(state, kind, name, lines, bounds, items, before, masked_before, there, old_items, old_hist,
+                            earlier, stored) if before else []
+    if hist is None:  # no History line here: an earlier item need not be carried, a new one keeps its form
+        if before is None or old_hist is None or not known:
+            return None, accumulated_shown(name, early) + kept
+        olds = {key for key, _, _ in earlier}
+        for first, last, joined, _ in items:
+            key = state.carry_key(kind, joined)
+            if key not in olds:
+                accumulated_form(state, kind, name, key, joined, first + 1, accumulated_text(state, masked, first, last),
+                                 early)
+        return None, accumulated_shown(name, early) + kept
     second = state.carry_bounds(lines[bounds[1]:], name)
     if second is not None:
-        return False, [f"{name} heading appears more than once (line {bounds[1] + second[0]})"]
+        return False, [f"{name} heading appears more than once (line {bounds[1] + second[0]})"] + kept
     if bad is not None:
-        return False, [f"{name} line {bad + 1} is not an item, a folded part of one or the History line"]
-    if before and there is not None and not old_items:
-        for i in range(*there):
-            word = before[i].strip()
-            word = (word[:-1] if word.endswith(".") else word).lower()
-            if word and i != old_hist and word not in NONE_WORDS + ("no failed approaches yet",):
-                return False, [f"{name} of the previous handoff holds text that is not an item (its line {i + 1}: "
-                               f"{masked_before[i].strip()[:60]}); move that text into this section as `- ` items (one "
-                               "per paragraph or list line, its following lines indented by exactly two spaces, the next "
-                               "character not a space, and no carriage return inside a line), delete this section's "
-                               "History line and every ` · L<n>` pointer in it, and run the checker without running "
-                               "--carry again"]
+        return False, [f"{name} line {bad + 1} is not an item, a folded part of one or the History line"] + kept
     head = state.CARRY_HISTORY_RE.match(lines[hist]).group(1)
     data = accumulated_bytes(head)
     if data is None:
         refused.update(int(state.CARRY_POINTER_RE.search(joined).group(0)[4:])
                        for _, _, joined, _ in items if state.CARRY_POINTER_RE.search(joined))
-        return True, [f"{name} History path is not an existing absolute file: {redact(head)[:100]}"]
+        return True, [f"{name} History path is not an existing absolute file: {redact(head)[:100]}"] + kept
     rows, problems, new = accumulated_rows(state, data), [], []
     for first, last, joined, _ in items:
         shown = accumulated_text(state, masked, first, last)
@@ -812,30 +870,31 @@ def accumulated_section(state, lines: "list[str]", masked: "list[str]", before: 
         problems.append(f"{name} History line names {count} entries but the section has {len(items)} items")
     if before is None:  # the previous handoff is unknown: nothing to compare with, and no way to tell a new item
         return True, accumulated_shown(name, problems)
-    earlier, known = accumulated_earlier(state, before, masked_before, old_items, old_hist, kind, name, problems)
-    keys = {key for key, _, _, _, _ in new}
-    for key, shown in earlier:
-        if key not in keys:
-            problems.append(f"{name} item of the previous handoff is missing: {shown}; keep it here or run "
-                            "handoff_state.py --carry")
+    problems += early
     if not known:  # an earlier item whose key is unknown cannot be told from a new one
-        return True, accumulated_shown(name, problems)
-    olds = {key for key, _ in earlier}
+        return True, accumulated_shown(name, problems) + kept
+    olds = {key for key, _, _ in earlier}
     for key, whole, full, number, shown in new:
         if key in olds:
             continue
         if not full:
             problems.append(f"{name} item on line {number} is new and must be written in full: {shown}")
             continue
-        if state.carry_short(whole, QUOTE_RE) is None:
-            problems.append(f"{name} new item on line {number} needs a bold title of 1 to 80 characters: {shown}")
-        reason = whole[whole.find("**", 4) + 2:] if whole.startswith("- **") and whole.find("**", 4) > 4 else whole
-        if "because:" not in reason.lower():  # the reason after the bold title, not a word inside the title
-            problems.append(f"{name} new item on line {number} needs a because: reason: {shown}")
-        size = len(" · ".join(("YYYY-MM-DD", key, kind, whole)))  # the whole history line: date, key, kind, text
-        if size > 2000:
-            problems.append(f"{name} new item on line {number}: its history line is over 2000 characters ({size})")
-    return True, accumulated_shown(name, problems)
+        accumulated_form(state, kind, name, key, whole, number, shown, problems)
+    return True, accumulated_shown(name, problems) + kept
+
+
+def accumulated_goal_kept(lines: "list[str]", masked_before: "list[str]", texts: set) -> "list[str]":
+    """One message per Constraints or Changes entry of the previous handoff's Goal (carried) that is neither an entry
+    of the same key here nor a valid line of its kind (`constraint`, `change`) in the history file; both sides masked."""
+    prev, here, problems = goal_fields(masked_before), goal_fields(lines) or {}, []
+    if prev is None:
+        return []
+    for kind, label, split in (("constraint", "Constraints", constraint_entries), ("change", "Changes", change_entries)):
+        mine = set(split(here.get(label, "none")))
+        lost = [entry[:60] for entry in split(prev.get(label, "none")) if entry not in mine and (kind, entry) not in texts]
+        problems += accumulated_shown(label, [accumulated_lost(label, shown) for shown in lost])
+    return problems
 
 
 def accumulated_cited(lines: "list[str]", pointed: dict, refused: set) -> "list[str]":
@@ -861,9 +920,11 @@ def accumulated_cited(lines: "list[str]", pointed: dict, refused: set) -> "list[
 
 def accumulated_failures(lines: "list[str]", path: "Path | None" = None) -> "list[str]":
     """What Did NOT Work and Discarded Hypotheses in the form handoff_state.py --carry writes, checked per section
-    only where this file's section, or the previous handoff's section with items, has a History line. The line
-    form, the keys and the shortening are handoff_state.py's own functions. `lines` are masked (main); the sections
-    are compared as written (accumulated_raw) and printed masked."""
+    where this file's section has a History line; a new item keeps its form also where only the previous handoff's
+    section has one. Every earlier text of the previous handoff (its Constraints and Changes entries, and the items
+    and other lines of its two sections) is here or in the history file. The line form, the keys and the shortening
+    are handoff_state.py's own functions. `lines` are masked (main); the sections are compared as written
+    (accumulated_raw) and printed masked."""
     state = state_module()
     if state is None:
         return ["accumulated-section check unavailable: handoff_state.py did not load"]
@@ -873,9 +934,13 @@ def accumulated_failures(lines: "list[str]", path: "Path | None" = None) -> "lis
     before = accumulated_raw(found, masked_before) if masked_before else masked_before
     raw = accumulated_raw(path, lines)
     pointed, refused, results = {}, set(), []
+    stored = accumulated_stored(state, raw, lines) if before else (set(), set())
     for kind, name in state.CARRY_SECTIONS:
-        results.append(accumulated_section(state, raw, lines, before, masked_before, kind, name, pointed, refused))
+        results.append(accumulated_section(state, raw, lines, before, masked_before, kind, name, pointed, refused,
+                                           stored))
     problems = [message for _, messages in results for message in messages]
+    if before:
+        problems += accumulated_goal_kept(lines, masked_before, stored[1])
     checked = [passed for passed, _ in results if passed is not None]
     if checked and all(checked):
         problems += accumulated_cited(raw, pointed, refused)  # as written: a masked value may swallow an arrow
