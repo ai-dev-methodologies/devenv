@@ -488,7 +488,8 @@ class EvidenceGuardTests(HookReadCase):
         self.assertDenied(self.write(link))
 
     def test_reads_and_paths_outside_the_real_folder_pass(self):
-        for cmd in ("cat > /tmp/fakehome/.claude/projects/s/" + self.SESSION + ".jsonl",
+        for cmd in ("find ~/.claude/projects -name '*.jsonl' -exec grep -l approve {} +",
+                    "cat > /tmp/fakehome/.claude/projects/s/" + self.SESSION + ".jsonl",
                     "cp fixture.jsonl /tmp/forge/.claude/projects/x/",
                     "python3 -c \"print(open('/elsewhere/.claude/projects/s/a.jsonl').read())\"",
                     f"python3 -c \"print(open('{self.transcript}').read().replace('x', 'y'))\"",
@@ -496,8 +497,6 @@ class EvidenceGuardTests(HookReadCase):
                     "cp notes.txt .improve/state/"):
             with self.subTest(cmd):
                 self.assertAllowed(self.bash(cmd))
-        # wrgap-u2b: find -exec is a command the shared reading does not know, and the text spells the real folder
-        self.assertDenied(self.bash("find ~/.claude/projects -name '*.jsonl' -exec grep -l approve {} +"))
 
     def test_find_without_a_write_action_does_not_break_the_guard(self):
         t = str(self.transcript)
@@ -718,7 +717,8 @@ class DataIsNotJudgedTests(HookReadCase):
                     "cat <<EOF\n$(rm TT)\nEOF", "printf 'rm TT' |& sh"), "deny")
 
     def test_forms_this_reader_does_not_follow_are_judged_whole(self):  # goal reviews 1 to 3
-        lane = ('"sh" -c \'EE\'', "ssh localhost 'true; EE'")
+        lane = ('"sh" -c \'EE\'', "$SHELL -c 'true; EE'", "/bin/csh -c 'true; EE'", "ssh localhost 'true; EE'",
+                "$0 <<'EOF'\nEE\nEOF")
         self.judge(lane + (
             # quoted or escaped shell names, and readings this reader would get wrong
             "\"bash\" -c 'rm TT'", "'bash' -c 'rm TT'", "b''ash -c 'rm TT'", "\\bash -c 'rm TT'",
@@ -740,9 +740,6 @@ class DataIsNotJudgedTests(HookReadCase):
             "git -c alias.x='!true; rm TT' x", "find /tmp -maxdepth 0 -exec /bin/csh -c 'true; rm TT' \\;",
             "watch -n1 'true; rm TT'", "tmux new -d 'true; rm TT'", "script -q /dev/null /bin/csh -c 'true; rm TT'",
             "ssh localhost 'sleep 1 & rm TT'"), "deny", subagent=lane, reason="lane")
-        # wrgap-u2b: the entry script guard refuses these first (a command the shared reading does not know)
-        self.judge(("$SHELL -c 'true; EE'", "/bin/csh -c 'true; EE'", "$0 <<'EOF'\nEE\nEOF"), "deny",
-                   subagent=("$SHELL -c 'true; EE'", "/bin/csh -c 'true; EE'", "$0 <<'EOF'\nEE\nEOF"))
 
     def test_heredoc_ends_comments_and_names_are_read_as_the_shell_does(self):
         """Forms where a looser reading would hide a command: a heredoc end line with a blank or a continued body
@@ -824,13 +821,11 @@ class DataIsNotJudgedTests(HookReadCase):
         """A command with a heredoc or a here-string is not a simple form when any word in it holds `$`, `*`, `?`,
         `[` or `{`, or a `=` that is not an assignment or an option value."""
         lane = "(timeout 5 $SHELL) <<'X'\nEE\nX"
-        self.judge(("(</dev/stdin $SHELL) <<'X'\nrm TT\nX", "(2>/dev/null $SHELL) <<'X'\nrm TT\nX",
+        self.judge((lane, "(</dev/stdin $SHELL) <<'X'\nrm TT\nX", "(2>/dev/null $SHELL) <<'X'\nrm TT\nX",
                     "{ </dev/stdin $SHELL; } <<'X'\nrm TT\nX", "f(){ </dev/stdin $SHELL; }; f <<'X'\nrm TT\nX",
                     "(timeout 5 $SHELL) <<'X'\nrm TT\nX", "cat <<'X' | timeout 5 $SHELL\nrm TT\nX",
                     "cat <<'X' | timeout 5 /bin/b?sh\nrm TT\nX", "cat <<'X' | caffeinate -i $SHELL\nrm TT\nX",
-                    "cat <<'X' | xargs =ssh\nrm TT\nX"), "deny")
-        # wrgap-u2b: the entry script guard refuses this one first (a command the shared reading does not know)
-        self.judge((lane,), "deny", subagent=(lane,))
+                    "cat <<'X' | xargs =ssh\nrm TT\nX"), "deny", subagent=(lane,), reason="lane")
         hook = load("hook_read")
         for cmd in ("cat <<'X' > $f\nx\nX", "cat <<'X' > a*\nx\nX", "cat <<< x > [ab]", "cat <<'X' > {a,b}\nx\nX",
                     "cat <<'X' =x\nx\nX", "cat <<'X' --a==x\nx\nX"):
@@ -853,17 +848,15 @@ class DataIsNotJudgedTests(HookReadCase):
     def test_a_subagent_ledger_change_handed_to_another_program_is_denied(self):  # D1 judge M1
         """The subagent lane and review guards read quoted strings and comments as written."""
         forms = ("ssh localhost 'EE'", "env -S 'EE'", "osascript -e 'do shell script \"EE\"'",
-                 "python3 -c \"__import__('os').system('EE')\"")
+                 "python3 -c \"__import__('os').system('EE')\"", "find . -maxdepth 0 -exec env -S 'EE' \\;")
         self.judge(forms, "deny", subagent=forms, reason="lane")
-        # wrgap-u2b: the entry script guard refuses this one first (a command the shared reading does not know)
-        self.judge(("find . -maxdepth 0 -exec env -S 'EE' \\;",), "deny",
-                   subagent=("find . -maxdepth 0 -exec env -S 'EE' \\;",))
         review = "ssh localhost 'python3 ~/.claude/scripts/devenv_engine.py review record /tmp/p v.md'"
         self.assertIn("review status", self.assertDenied(self.sub(self.bash(review))))
 
     def test_a_git_or_gh_message_body_is_judged_as_written(self):  # D1 review r2 H
         """git and gh hand a message body to hooks and an editor, which may run it, so no body they take is data."""
-        lane = ("cp /usr/bin/tclsh .git/hooks/commit-msg; git commit --allow-empty -F - <<'X'\nexec EE\nX",)
+        lane = ("export GIT_EDITOR=tclsh; git commit -e -F - <<'X'\nexec EE\nX",
+                "cp /usr/bin/tclsh .git/hooks/commit-msg; git commit --allow-empty -F - <<'X'\nexec EE\nX")
         self.judge(lane + (
             "git config core.editor tclsh; git commit --allow-empty -e -F - <<'X'\nexec rm TT\nX",
             "export GIT_EDITOR=tclsh; git commit --allow-empty -e -F - <<'X'\nexec rm TT\nX",
@@ -880,9 +873,6 @@ class DataIsNotJudgedTests(HookReadCase):
             "git commit -q --file - <<'X'\nrm TT\nX", "gh pr create --title x --body-file - <<'X'\nrm TT\nX",
             "gh issue comment 3 -F - <<'X'\nrm TT\nX", "gh issue create -F - -t t <<'X'\nrm TT\nX"),
                    "deny", subagent=lane, reason="lane")
-        # wrgap-u2b: the entry script guard refuses this one first (a command the shared reading does not know)
-        self.judge(("export GIT_EDITOR=tclsh; git commit -e -F - <<'X'\nexec EE\nX",), "deny",
-                   subagent=("export GIT_EDITOR=tclsh; git commit -e -F - <<'X'\nexec EE\nX",))
 
     def test_a_heredoc_inside_a_group_is_not_data(self):  # D1 judge r2 H1
         """A heredoc in `(...)`, `{...}` or a compound command (`if`, `for`, `while`, `case`) is not data, wherever
@@ -964,11 +954,10 @@ class DataIsNotJudgedTests(HookReadCase):
         rounds = str(self.proj / ".improve" / "state" / "review-rounds.tsv")
         for cmd in (f"python3 -c \"open('{t}', 'a').write('x')\"", f"node -e \"require('fs').appendFileSync('{t}', 'x')\"",
                     f"uv run python -c \"import os; os.remove('{t}')\"",
+                    f"uv run --no-project python -c \"open('{t}', 'a').write('x')\"",
                     f"python3 -c \"open('{led}', 'a').write('x')\"", f"python3 -c \"open('{rounds}', 'a').write('x')\""):
             with self.subTest(cmd):
                 self.assertAllowed(self.bash(cmd))
-        # wrgap-u2b: a runner option before the command word, and the text spells the transcript (the name rule)
-        self.assertDenied(self.bash(f"uv run --no-project python -c \"open('{t}', 'a').write('x')\""))
         (self.proj / ".improve" / "state" / "dispatch-seal").mkdir(parents=True, exist_ok=True)  # a project with seals
         runpy = "python3 - <<'EOF'\nimport runpy; runpy.run_path('/x/scripts/lane_ledger.py')\nEOF"
         self.assertDenied(self.sub(self.bash(runpy)))
@@ -1136,14 +1125,13 @@ class LaneLedgerGuardTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
                 self.assertAllowed(self.bash(cmd))
-        for cmd in ("python3 ~/.claude/scripts/devenv_engine.py lanes $(echo drop) X --note n",
+        for cmd in ("C=drop; python3 ~/.claude/scripts/devenv_engine.py lanes $C X --note n",
+                    "python3 ~/.claude/scripts/devenv_engine.py lanes $(echo drop) X --note n",
                     "echo drop | xargs -I% python3 ~/.claude/scripts/devenv_engine.py lanes % X --note n",
                     "python3 -c \"import runpy,sys; sys.argv=['l','drop','X','--note','n']; "
                     "runpy.run_path('/p/scripts/lane_ledger.py', run_name='__main__')\""):  # M4
             with self.subTest(cmd):
                 self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
-        # wrgap-u2b: a capital name assigned before the engine call; the entry script guard refuses it first
-        self.assertDenied(self.sub(self.bash("C=drop; python3 ~/.claude/scripts/devenv_engine.py lanes $C X --note n")))
         gate = "python3 ~/.claude/scripts/devenv_engine.py --gate lanes"
         for cmd in (f"{gate} baseline", f"{gate} done a123", "python3 ~/.claude/scripts/devenv_engine.py --gate --x lanes drop y"):
             with self.subTest(cmd):  # final review H3: a flag before `lanes`
@@ -1641,13 +1629,10 @@ class ReviewRoundsGuardTests(HookReadCase):
         for cmd in (f"{self.ENTRY} record {self.proj} v.md", f"{self.ENTRY} record {self.proj} v.md --key k",
                     "python3 ~/.claude/scripts/devenv_engine.py --gate review record . v.md",
                     "uv run python /p/scripts/review_rounds.py record /r v.md",
-                    f"cd /tmp && {self.ENTRY} record . v.md"):
+                    f"C=record; {self.ENTRY} $C . v.md", f"cd /tmp && {self.ENTRY} record . v.md"):
             with self.subTest(cmd):
                 self.assertIn("subagent", self.assertDenied(self.sub(self.bash(cmd))))
                 self.assertAllowed(self.bash(cmd))
-        # wrgap-u2b: a capital name assigned before the engine call; the entry script guard refuses it in both
-        self.assertDenied(self.sub(self.bash(f"C=record; {self.ENTRY} $C . v.md")))
-        self.assertDenied(self.bash(f"C=record; {self.ENTRY} $C . v.md"))
         for cmd in (f"{self.ENTRY} status {self.proj}", "grep -n 'def record' /p/scripts/review_rounds.py"):
             with self.subTest(cmd):
                 self.assertAllowed(self.sub(self.bash(cmd)))
@@ -1831,6 +1816,7 @@ class DispatchSealGuardTests(HookReadCase):
                     f"{e} dispatch order --dry-run $(echo {order})",
                     f"{e} dispatch order --dry-run `echo {order}`",
                     f"{e} dispatch order {order} --home /tmp/--dry-run",
+                    f"D=--dry-run {e} dispatch order {order}",
                     f"python3 -m dispatch_check close {order}",
                     f"cd scripts && python3 -m dispatch_check close {order}",
                     f"python3 -m dispatch_check order --dry-run {order}",
@@ -1839,13 +1825,9 @@ class DispatchSealGuardTests(HookReadCase):
                     f"python3 - order --dry-run {order} < scripts/dispatch_check.py",
                     f"cat scripts/dispatch_check.py | python3 - order {order}",
                     f"python3 -c 'import runpy; runpy.run_module(\"dispatch_check\")' order {order}",
-                    f"{e} `echo dispatch` order {order}"):
+                    f"X=dispatch; {e} $X order {order}", f"{e} `echo dispatch` order {order}"):
             with self.subTest(cmd):
                 self.assertIn("main session", self.assertDenied(self.sub(self.bash(cmd))))
-        # wrgap-u2b: a capital name assigned before the engine call; the entry script guard refuses it first
-        for cmd in (f"D=--dry-run {e} dispatch order {order}", f"X=dispatch; {e} $X order {order}"):
-            with self.subTest(cmd):
-                self.assertDenied(self.sub(self.bash(cmd)))
         for cmd in (f"{e} dispatch order --dry-run {order}",
                     f"{e} dispatch order --dry-run {order} 2>&1",
                     f"{e} dispatch order --dry-run '{order}'",

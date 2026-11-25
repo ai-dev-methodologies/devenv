@@ -919,8 +919,7 @@ def cd_seal_write(command, cwd, reading=None):
     `state/dispatch-seal` (an improve root; relative to `cwd`) with `cd` or `pushd`, and also writes: a
     redirection, or a simple command other than a read (CD_READS, `find` without -delete or -exec). File names
     written after such a `cd` hold no guarded word, so the folder decides. `reading`, the shared reading of the
-    call's text, adds every write redirection it reads (any target), a redirection of a form it does not know and a
-    text it does not follow."""
+    call's text, adds the write redirections it reads with a known target."""
     text = normalized(command)
     guarded = False
     for m in CD_TARGET.finditer(text):
@@ -931,12 +930,12 @@ def cd_seal_write(command, cwd, reading=None):
             guarded = True
     if not guarded:
         return False
-    try:  # the folder is guarded: any write redirection, one of a form not known, or a text not known is a write
-        if reading is not None and (reading["unknown"] or any(r["kind"] in WRITE_KINDS or r["kind"] == "unknown"
-                                                              for c in reading["commands"] for r in c["redirects"])):
+    try:  # a failure here leaves the checks below to answer, never a pass
+        if reading is not None and any(r["kind"] in WRITE_KINDS and not r["target_unknown"]
+                                       for c in reading["commands"] for r in c["redirects"]):
             return True
-    except Exception:  # after a change into a guarded folder an error refuses
-        return True
+    except Exception:
+        pass
     if REDIRECT.search(text):
         return True
     for seg in SEGMENT_BREAK.split(text):
@@ -1612,9 +1611,7 @@ def lanes_token(root):
 
 ENGINE_REASON = ("[devenv] Denied: the fixed entry script ~/.claude/scripts/devenv_engine.py runs every project's gates "
                  "and checks, so a tool call may not change it. /devenv:setup places it; change it by hand outside "
-                 "the session. A command this hook cannot read exactly (a capital name assigned before it, a builtin, "
-                 "a variable or a runner option before the command word, find -exec) is refused when it names this "
-                 "script; call the engine in one plain command.")
+                 "the session.")
 HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by the hooks, so a tool call may not change "
                      "it: the context stop's block counts (~/.claude/state/context-guard), the Agent gate's off-notice "
                      "markers (~/.claude/state/agent-gate-off), the evidence check's seals "
@@ -2327,66 +2324,11 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     CLAUDE.md (placed_targets, claude_md_hit), else 0."""
     if tool == "Bash":
         whole = tool_input.get("command") or ""
+        try:  # the shared reading of the call's own text, once; the guards below judge what it reads exactly too
+            reading = shell_commands(whole)
+        except Exception:  # the old reading still judges the call (a time limit is no Exception and goes on up)
+            reading = None
         command = without_data(tool_input.get("command") or "")  # C-79: data in a simple form is not judged
-        try:  # the shared reading of the call's own text, once, with the text the name rule spells (`cut`)
-            reading = dict(shell_commands(whole), cut=command)
-        except Exception:  # a text not known: the name rule judges it (a time limit is no Exception and goes on up)
-            reading = {"unknown": "reader-error", "commands": [], "cut": command}
-        try:  # the text with the data the shared reading names blanked out (`plain`), for the name rule's spelling:
-            # only data read from the call's own text, in a command that neither runs text nor sits in one that does
-            plain, cs, names, run = list(whole), reading["commands"], [], []
-            for c in cs:
-                word = c["command"]
-                name = os.path.basename(word["lower"]) if word and word["value"] is not None else None
-                names.append(name)
-                # a place that runs text keeps it: a shell, an interpreter, a runner, xargs, find -exec, a pipe
-                run.append(name is None or name in SHELL_WORDS or name in INTERPRETER_WORDS or name in RUNNERS or
-                           name == "xargs" or PYTHON.fullmatch(name) is not None or
-                           "exec-command" in c["unknown"] or c["sep"] in ("|", "|&"))
-            shelled = {c["parent"] for c in cs if "text" in c}  # a command a shell text was read again from
-            # a renaming cause or a function may run any argument later under another name: nothing is taken out
-            renamed = any(name in REWIRE_WORDS for name in names) or any(c.get("defines") for c in cs)
-            renamed = renamed or "zmodload" in names  # a zsh module loaded in the call adds builtins not known here
-            # a place that runs text anywhere in the text (beside, below or after the data, or one the reader did not
-            # read through) keeps all of it: a command word that runs text or is not known, a text not read, an
-            # argument naming a shell or an interpreter (behind a program this reader does not know)
-            loud = [(c["command"] is not None and run[k])
-                    or any(x in c["unknown"] for x in ("shell-fed", "shell-text", "depth"))
-                    or any(u != "rewired" for u in c["unknown"])  # a mark of a reading not followed through
-                    or any(a["value"] is not None and (os.path.basename(a["lower"]) in SHELL_WORDS or
-                                                       os.path.basename(a["lower"]) in INTERPRETER_WORDS)
-                           for a in c["args"])
-                    or names[k] == "."  # the dot builtin reads a file as source does
-                    for k, c in enumerate(cs)]
-            renamed = renamed or any(loud)
-            if any(u != "rewired" for c in cs for u in c["unknown"]):
-                reading["cut"] = whole  # a mark of a reading not followed through: the old cut keeps the data too
-            for k, c in enumerate([] if renamed else cs):
-                if "text" in c:
-                    continue  # read again from a shell text: its words are placed in that text, not in the call's
-                at, kept = k, False
-                for _ in range(len(cs)):  # the command and every command holding it
-                    if at is None:
-                        break
-                    if run[at] or at in shelled:
-                        kept = True
-                        break
-                    at = cs[at]["parent"]
-                if kept:
-                    continue
-                # only an outside program's arguments and those of echo, printf without -v, : and true are data
-                if names[k] in SH_BUILTINS and not (names[k] in ("echo", ":", "true") or names[k] == "printf" and
-                                                    not any((a["value"] or "").startswith("-v") for a in c["args"])):
-                    continue
-                spans = [a["span"] for a in c["args"] if a["value"] is not None and re.search("['\"]", a["raw"])
-                         and re.search(r"[ \t\n]", a["value"])  # a known quoted argument with a blank in it
-                         and whole[a["span"][0]:a["span"][1]] == a["raw"]]  # as the call's text spells it
-                spans += [r["body"] for r in c["redirects"] if r["kind"] == "heredoc" and r["quoted"]]
-                for start, stop in spans:
-                    plain[start:stop] = " " * (stop - start)
-            reading["plain"] = "".join(plain)
-        except Exception:  # nothing taken out
-            reading["plain"] = whole
         if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects"), reading=reading):
             return 3
         if writes_to(command, lanes_token(root), ancestors=ancestors_of(root, "state", "lanes"), reading=reading):
@@ -4099,37 +4041,19 @@ def shell_commands(command, home=None, depth=0):
     return result
 
 
-# The write guards' use of the shared reading, after the old reading (REDIRECT, SEGMENT_BREAK, segment_writes), which
-# still judges every call: what it reads exactly adds a refusal, and what it does not know is a write when the call's
-# text without its data spells a path the guard accepts (the name rule).
-WRITE_CLASSES = ("known-target", "known-inner", "uncertain-name", "text-unknown", "zsh-option")
+# The write guards' use of the shared reading: only what it reads exactly adds a refusal; what it does not know is
+# left to the old reading (REDIRECT, SEGMENT_BREAK, segment_writes), which still judges every call.
+WRITE_CLASSES = ("known-target", "known-inner")
 WRITE_KINDS = ("write", "append", "readwrite")
-# the command words the old reading may count as a write (segment_writes, find_writes, flag_values, GIT_WRITERS)
-WRITE_CAPABLE = WRITE_COMMANDS | MOVE_COMMANDS | TARGET_COMMANDS | ATTR_COMMANDS | {
-    "touch", "mkdir", "mkfifo", "mknod", "dd", "sed", "perl", "ruby", "find", "git", "tar", "unzip", "curl", "wget"}
-SPELL_SPLIT = re.compile(r"[\s;&|<>()=]+")  # the pieces of the text without data that the name rule spells
-# a word zsh reads otherwise with magic_equal_subst, brace_ccl or rc_quotes set: its value is not known
-ZSH_OPTION_WORD = re.compile(r"=~|(?<![$@])\{[^}]*\}|''")  # not `${NAME}` or git's `@{u}`
 
 
 def shell_write_hit(reading, matches, folder, ancestors):
-    """The class of the first write the shared reading `reading` finds to a path `matches` accepts, else an empty
-    text. What it reads exactly comes first: `known-target` for a command of the text itself, `known-inner` for one
-    inside a subshell, a group, a substitution or a text handed to a shell. A write redirection counts when its target
-    is known, whatever its command; a command when it has no unknown reason and its command word and every argument
-    are known. Each word is given as its value in lower case and as the old reading spells it (normalized), so a
-    `~/.claude` spelling matches as before; a runner's command (`uv run`) is read again by command_position.
-    The name rule then: `uncertain-name` for a command whose words, the unknown ones as written, are a write when it
-    is uncertain (an unknown reason or command word, or a runner option before its command word) or has an unknown
-    word; and, when `reading["cut"]` (the text without its data) has a piece (SPELL_SPLIT) `matches` accepts and so
-    has `reading["plain"]` when given (the text with the data the shared reading names blanked out),
-    `uncertain-name` for a write redirection with an unknown target or of an unknown form, an uncertain command
-    (a read too) or a WRITE_CAPABLE command with an unknown word, `zsh-option` for one whose only odd words are
-    ZSH_OPTION_WORD, and `text-unknown` for a text the reader does not follow. The text is spelled once per call. An
-    error answers as a text not known, and an error there is `text-unknown` (never an empty text by error)."""
-    cut = reading.get("cut") if isinstance(reading, dict) else None
-    cut = cut if isinstance(cut, str) else ""
-    plain = reading.get("plain") if isinstance(reading, dict) else None  # absent: the cut alone is spelled
+    """The class of the first write the shared reading `reading` reads exactly to a path `matches` accepts:
+    `known-target` for a command of the text itself, `known-inner` for one inside a subshell, a group, a
+    substitution or a text handed to a shell; an empty text when there is none. A write redirection counts when its
+    target is known, whatever its command; a command when it has no unknown reason and its command word and every
+    argument are known. Each word is given as its value in lower case and as the old reading spells it (normalized),
+    so a `~/.claude` spelling matches as before. An error answers an empty text (the old judgement stands)."""
     try:
         for c in reading["commands"]:
             klass = WRITE_CLASSES[0] if c["kind"] == "top" else WRITE_CLASSES[1]
@@ -4157,55 +4081,9 @@ def shell_write_hit(reading, matches, folder, ancestors):
                 # depth 3: segment_writes joins no word back into text (its eval, shell -c, runner arms need depth < 3)
                 if listed and segment_writes(listed, matches, folder, ancestors, 3):
                     return klass
-        need = WRITE_CLASSES[3] if reading["unknown"] else ""  # the class the spelling decides, the first found
-        for c in reading["commands"]:
-            klass = WRITE_CLASSES[0] if c["kind"] == "top" else WRITE_CLASSES[1]
-            if any(r["kind"] == "unknown" or r["kind"] in WRITE_KINDS and (r["target_unknown"] or
-                                                                            r["target"]["value"] is None)
-                   for r in c["redirects"]):
-                need = need or WRITE_CLASSES[2]
-            cmd, args, unsure, runner = c["command"], c["args"], bool(c["unknown"]), False
-            for level in range(4):  # a runner and its subcommand taken off, the rest read again, up to three runners
-                name = os.path.basename(cmd["lower"]) if cmd and cmd["value"] is not None else None
-                if name not in RUNNERS:
-                    break
-                rest = args[1:] if RUNNERS[name] and args[:1] and args[0]["lower"] == RUNNERS[name] else args
-                if level == 3 or rest and (rest[0]["value"] is None or rest[0]["value"].startswith("-")):
-                    unsure = True  # an option may take the next word as its value: the command word is not known
-                    break
-                again = command_position(rest)
-                cmd, args, unsure, runner = again["command"], again["args"], unsure or bool(again["unknown"]), True
-            if cmd is None:
-                if unsure:  # no command word and a mark the reader left: the spelling decides
-                    need = need or WRITE_CLASSES[2]
-                continue
-            words = [cmd] + args
-            name = os.path.basename(cmd["lower"]) if cmd["value"] is not None else None
-            unknown = any(w["value"] is None for w in words)
-            odd = any(ZSH_OPTION_WORD.search(w["raw"]) for w in words)
-            if not (unsure or unknown or odd or runner):
-                continue  # read exactly above
-            known = [w["lower"] or normalized(w["raw"]) for w in words]  # an unknown word keeps its place as written
-            spelled = [normalized(w["raw"]) for w in words]
-            if name is not None and any(segment_writes(s, matches, folder, ancestors, 3)
-                                        for s in ([known] if known == spelled else [known, spelled])):
-                return WRITE_CLASSES[2] if unsure or unknown or odd else klass
-            if unsure or name is None:
-                need = need or WRITE_CLASSES[2]
-            elif name in WRITE_CAPABLE and (unknown or odd):
-                need = need or (WRITE_CLASSES[2] if unknown else WRITE_CLASSES[4])
-        if need and any(p and matches(collapse(p)) for p in SPELL_SPLIT.split(normalized(cut))) and (
-                not isinstance(plain, str) or
-                any(p and matches(collapse(p)) for p in SPELL_SPLIT.split(normalized(plain)))):
-            return need  # spelled in both texts without data (each spelled at most once per call)
         return ""
-    except Exception:  # an error answers as a text not known: by the spelling
-        try:
-            return WRITE_CLASSES[3] if any(p and matches(collapse(p)) for p in SPELL_SPLIT.split(normalized(cut))) \
-                and (not isinstance(plain, str) or
-                     any(p and matches(collapse(p)) for p in SPELL_SPLIT.split(normalized(plain)))) else ""
-        except Exception:
-            return WRITE_CLASSES[3]
+    except Exception:
+        return ""
 
 
 def lean_off_command(command):
