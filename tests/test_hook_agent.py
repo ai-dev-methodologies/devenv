@@ -1419,5 +1419,298 @@ class SecondJudgmentLaneTests(Case):
         self.assertIsNone(self.run_hook(self.ask(other, "s-judge-verdict.md")))
 
 
+# The twenty rows of units wrgap-u2b and wrgap-f2 in the real ledger, as tests/test_rcgate.py keeps them (copied, not
+# imported): key, round, H, M, L, sha256, UTC time, kept copy.
+STRUCTURE_REAL_ROWS = (
+    ("wrgap-u2b-goal", "1", "1", "4", "5", "5ad81a24c92b99f0af07e21914c8226163899e6db11c102bf870dab31485ca25",
+     "2026-11-24T05:26:54Z", "review-archive/5760d2cc628a22db798c2e0992c75424-r1.md"),
+    ("wrgap-u2b-goal", "2", "0", "1", "2", "545eabe39954ed68bba8b16297222409441908d69b3ad650a1ecad0fd302e45a",
+     "2026-11-24T05:31:53Z", "review-archive/5760d2cc628a22db798c2e0992c75424-r2.md"),
+    ("wrgap-u2b", "1", "0", "3", "3", "3906e04bafe62e5c80a217327d4b51a105feb3db76529ad6df33a676917f637a",
+     "2026-11-24T06:45:17Z", "review-archive/1511e72b4baab9245b20370af8f34c0a-r1.md"),
+    ("wrgap-u2b-judge", "1", "0", "1", "0", "7e346f58b0dbc5c89e47df17c6b76cffb32942899efa1a0fc001de95b96696ef",
+     "2026-11-24T06:55:57Z", "review-archive/934087eee14cc77411f9bfe29c95fabd-r1.md"),
+    ("wrgap-u2b-judge", "2", "1", "1", "0", "402cff520bdd6988e666655e6ad5e11019655ca7d4f7d60bd11e659ed4514a13",
+     "2026-11-24T07:36:11Z", "review-archive/934087eee14cc77411f9bfe29c95fabd-r2.md"),
+    ("wrgap-u2b", "2", "1", "1", "2", "997062afd6c2cb9942f9ef9a63da0a6bdef3fa8e2541e067b39861793afdb776",
+     "2026-11-24T07:38:41Z", "review-archive/1511e72b4baab9245b20370af8f34c0a-r2.md"),
+    ("wrgap-u2b-judge", "3", "2", "0", "0", "abe0bbfa36663e2b3135ecf829bece5b98542ef814d5262f07774e8039ad1c5b",
+     "2026-11-24T11:19:10Z", "review-archive/934087eee14cc77411f9bfe29c95fabd-r3.md"),
+    ("wrgap-u2b", "3", "2", "1", "1", "74363b48860cce97460666e918e012dadb2dc0e2474f6dfe9d72dd21ce9cb8f0",
+     "2026-11-24T11:40:29Z", "review-archive/1511e72b4baab9245b20370af8f34c0a-r3.md"),
+    ("wrgap-u2b-judge", "4", "1", "0", "0", "59fbcb10c36b348f4f3bd18191bcfe8d5546a785a461a4e3dd98206d9f14e6b2",
+     "2026-11-24T12:28:35Z", "review-archive/934087eee14cc77411f9bfe29c95fabd-r4.md"),
+    ("wrgap-u2b", "4", "0", "0", "1", "cb6afe30d6090c2e5dc120646b006a2193b1d446d87063ad50fc1f3f5a5a2a02",
+     "2026-11-24T12:45:03Z", "review-archive/1511e72b4baab9245b20370af8f34c0a-r4.md"),
+    ("wrgap-u2b-judge", "5", "1", "0", "0", "38974730f4a127699f6f35d9cb873478a838c3e6c16e279489e791b17edd781c",
+     "2026-11-24T17:39:28Z", "review-archive/934087eee14cc77411f9bfe29c95fabd-r5.md"),
+    ("wrgap-u2b", "5", "2", "1", "0", "9e1eaa788c432abbada8ff290ce39ddc153e8dc1d13986d03d1676bac7035656",
+     "2026-11-24T18:00:34Z", "review-archive/1511e72b4baab9245b20370af8f34c0a-r5.md"),
+    ("wrgap-u2b-judge", "6", "0", "1", "0", "d6efdf5479bc89190b80f8170f4369c1cf0d6cebbdb38b5957d01feb320172a4",
+     "2026-11-25T00:21:16Z", "review-archive/934087eee14cc77411f9bfe29c95fabd-r6.md"),
+    ("wrgap-u2b", "6", "1", "0", "0", "2750b9256250e764076b3f9cffe4ae851942b7d31f475f5d7320e3a40519c505",
+     "2026-11-25T00:29:13Z", "review-archive/1511e72b4baab9245b20370af8f34c0a-r6.md"),
+    ("wrgap-u2b", "7", "0", "0", "0", "088abea7a3697eab6da746530ed3fe7146e586db99419f38c5d20bc50557f675",
+     "2026-11-25T01:32:32Z", "review-archive/1511e72b4baab9245b20370af8f34c0a-r7.md"),
+    ("wrgap-f2-goal", "1", "2", "3", "3", "e9eed02b9c076c347537a7a1654ad8492c5bd2727cc5ed5c27ab667a249f3597",
+     "2026-11-25T05:21:52Z", "review-archive/56bc30de289b6ec30cb17164dc768382-r1.md"),
+    ("wrgap-f2-goal", "2", "1", "0", "1", "0fab2d6b2c1749f0998e9acfc44a0c208470bcb0628ea4ee4ac815e37af204eb",
+     "2026-11-25T05:57:22Z", "review-archive/56bc30de289b6ec30cb17164dc768382-r2.md"),
+    ("wrgap-f2-goal", "3", "0", "0", "1", "5cc9a7289f7bc52c0dc7e63b99670790047440f2f79ff6b83fbc21c1c9375021",
+     "2026-11-25T07:07:07Z", "review-archive/56bc30de289b6ec30cb17164dc768382-r3.md"),
+    ("wrgap-f2-judge", "1", "1", "0", "0", "5e6311217231201e00aa4a1edffff4266880ce73634f3f45676defae25943fee",
+     "2026-11-25T07:35:57Z", "review-archive/38ef985e54adaf102b26f48f83056c0a-r1.md"),
+    ("wrgap-f2", "1", "2", "2", "1", "b375fc54fd15deb5aaed1f6a61937648fe72f8bdf1cb0f80336026fbb2ef8586",
+     "2026-11-25T08:21:27Z", "review-archive/cc7d17a30489705cf78dd342a0b201c6-r1.md"),
+)
+
+
+class StructureGateTests(Case):
+    """A unit the round ledger counts as needing a structure review (review_rounds.unit_state) gets no `Order file:`
+    order and no `Verdict file:` round of its own keys until its structure verdict is recorded, then the chosen option
+    line and, from its second structure review on, the user's decision; the user's own word in a question dialog
+    opens it unless the project layer turns that off (`## review-rounds` `user-open:`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        (self.root / "devenv.local.md").write_text("## review-rounds\nrounds: 3\n", encoding="utf-8")
+        self.area = self.proj / ".improve" / "engine"
+        self.area.mkdir(parents=True)
+        self.state = self.proj / ".improve" / "state"
+        self.ledger = self.state / "review-rounds.tsv"
+        self.answers = 0
+
+    def rows(self, *rows):
+        """Appends ledger rows: the eight cells as they are, or (key, round, H) with a fresh sha256 and the time now."""
+        import time
+        self.state.mkdir(parents=True, exist_ok=True)
+        lines = [] if self.ledger.exists() else [load_hook().load_sibling("review_rounds").HEADER.rstrip("\n")]
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        for row in rows:
+            if len(row) == 3:
+                key, rnd, h = row
+                row = (key, str(rnd), str(h), "0", "0", os.urandom(32).hex(), stamp, f"review-archive/{key}-r{rnd}.md")
+            lines.append("\t".join(row))
+        with self.ledger.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def order(self, name):
+        path = self.area / f"{name}-order.md"
+        path.write_text("order\n", encoding="utf-8")
+        return self.call("pinned-agent", model="opus", effort="xhigh", prompt=f"Do the work.\nOrder file: {path}\n")
+
+    def review(self, name):
+        return self.call("pinned-agent", model="opus", effort="xhigh",
+                         prompt=f"Review it.\nVerdict file: .improve/engine/{name}\n")
+
+    def chosen_line(self, *rounds):
+        (self.area / "main-x.md").write_text(
+            "# main\n" + "".join(f"고른 안: x-structure r{r} · 구조 안 1 · 까닭\n" for r in rounds), encoding="utf-8")
+
+    def running_keys(self):
+        running = self.state / "review-running.tsv"
+        if not running.exists():
+            return []
+        return [ln.split("\t")[0] for ln in running.read_text(encoding="utf-8").splitlines()[1:]]
+
+    def in_process(self):
+        """The hook module with the account's home pointed at the temporary home (as in ReviewRoundTests)."""
+        module = load_hook()
+        module.ACCOUNT_HOME = self.home
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return module
+
+    def denied_here(self, module, data):
+        out = module.decide(data, self.root)
+        spec = (out or {}).get("hookSpecificOutput") or {}
+        self.assertEqual("deny", spec.get("permissionDecision"), out)
+        return spec["permissionDecisionReason"]
+
+    def passed_here(self, module, data):
+        out = module.decide(data, self.root)
+        self.assertNotEqual("deny", ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), out)
+
+    def answer(self, module, key, rnd):
+        """The user's answer `Run round <rnd> once` to a question dialog naming `key` and `round <rnd>`, in the session
+        transcript, then the exemption row of `key` and that round recorded with the transcript check."""
+        self.answers += 1
+        label = f"Run round {rnd} once"
+        question = f"Go on with {key} for round {rnd}?"
+        folder = self.home / ".claude" / "projects" / "-proj"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / f"{SESSION}.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(
+                {"type": "user", "uuid": f"u-structure-{self.answers}", "sourceToolAssistantUUID": f"a{self.answers}",
+                 "message": {"role": "user", "content": [
+                     {"type": "tool_result", "tool_use_id": f"toolu_s{self.answers}",
+                      "content": f'The user answered: "{question}"="{label}".'}]},
+                 "toolUseResult": {"questions": [{"question": question, "header": "Structure", "multiSelect": False,
+                                                  "options": [{"label": label, "description": ""}]}],
+                                   "answers": {question: label}, "annotations": {}}}) + "\n")
+        ex = module.load_sibling("review_exempt")
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            code = ex.main(["record", str(self.proj), "--key", key, "--round", str(rnd), "--quote", label,
+                            "--session", SESSION, "--require-key-in-question"], account_home=self.home)
+        self.assertEqual(0, code, err.getvalue())
+
+    def test_a_unit_at_its_third_verdict_with_h_refuses_its_orders_and_reviews_and_lets_others_through(self):
+        self.rows(*STRUCTURE_REAL_ROWS)
+        # (a) the order of a unit that needs a structure review
+        reason = self.denied(self.order("wrgap-f2"))
+        for needle in ("wrgap-f2 needs a structure review", "wrgap-f2-structure-verdict.md",
+                       "instead of Additional instructions received, write no verdict file, and return the whole "
+                       "structure verdict"):
+            self.assertIn(needle, reason)
+        # (b) a review round of the unit within the cap, then one past it: refused before the reservation and the
+        # exemption
+        self.assertIn("wrgap-f2 needs a structure review", self.denied(self.review("wrgap-f2-verdict.md")))
+        self.assertNotIn("wrgap-f2", self.running_keys())
+        reason = self.denied(self.review("wrgap-f2-goal-verdict.r4.md"))
+        self.assertIn("wrgap-f2 needs a structure review", reason)
+        self.assertNotIn("has used its", reason)
+        # (c) the structure review itself
+        self.assertIsNone(self.passed(self.review("wrgap-f2-structure-verdict.md")))
+        # (d) another unit
+        self.assertIsNone(self.passed(self.order("other")))
+        self.assertIsNone(self.passed(self.review("other-verdict.md")))
+        # (e) a closed unit: its verdict keys pass, its order name does not
+        seal = self.state / "dispatch-seal"
+        seal.mkdir(parents=True)
+        (seal / "wrgap-u2b.closed").write_text("{}\n", encoding="utf-8")
+        self.assertIn("wrgap-u2b needs a structure review", self.denied(self.order("wrgap-u2b")))
+        self.assertIsNone(self.passed(self.review("wrgap-u2b-goal-verdict.r9.md")))
+        # (f) the same order written another way is judged too: a relative path, a `~/` path, two lines (another
+        # unit's first) and the ending in capitals; those ways pass for a unit that does not stand
+        def ask(*paths, cwd=None):
+            data = self.call("pinned-agent", model="opus", effort="xhigh",
+                             prompt="Do the work.\n" + "".join(f"Order file: {p}\n" for p in paths))
+            if cwd is not None:
+                data["cwd"] = str(cwd)
+            return data
+
+        for unit in ("wrgap-f2", "other"):
+            ways = (ask(f".improve/engine/{unit}-order.md"), ask(f"~/{unit}-order.md"),
+                    ask(self.area / "another-order.md", self.area / f"{unit}-order.md"),
+                    ask(self.area / f"{unit}-ORDER.md"))
+            for data in ways:
+                if unit == "other":
+                    self.assertIsNone(self.passed(data))
+                else:
+                    self.assertIn("wrgap-f2 needs a structure review", self.denied(data))
+        # (g) outside git the gate is skipped; paths the ledger cannot be found from refuse the call (2-a)
+        outside = self.tmp / "outside"
+        (outside / ".improve" / "state").mkdir(parents=True)
+        (outside / ".improve" / "state" / "review-rounds.tsv").write_bytes(self.ledger.read_bytes())
+        self.assertIsNone(self.passed(ask(outside / "wrgap-f2-order.md", cwd=outside)))
+        (self.proj / ".claude").mkdir(exist_ok=True)
+        (self.proj / ".claude" / "devenv.local.md").write_text("## paths\nimprove_root: /abs\n", encoding="utf-8")
+        self.assertIn("review round ledger", self.denied(self.order("other")))
+
+    def test_after_a_structure_verdict_the_next_call_of_the_unit_needs_the_chosen_option_line(self):
+        self.rows(("x-goal", 1, 1), ("x", 1, 1), ("x-judge", 1, 1))
+        # (a) standing
+        self.assertIn("x needs a structure review", self.denied(self.order("x")))
+        # (b) the structure verdict is recorded: the chosen option line of its round is asked for
+        self.rows(("x-structure", 1, 0))
+        reason = self.denied(self.order("x"))
+        for needle in ("main-x.md", "고른 안: x-structure r1 · "):
+            self.assertIn(needle, reason)
+        # (c) a line of another round does not do
+        self.chosen_line(2)
+        self.assertIn("main-x.md", self.denied(self.order("x")))
+        # (d) the line of that round lets the order and the next review round through
+        self.chosen_line(1)
+        self.assertIsNone(self.passed(self.order("x")))
+        self.assertIsNone(self.passed(self.review("x-goal-verdict.r2.md")))
+        # (e) a structure verdict recorded before the unit stood does not count: the line asked for names the ledger
+        # round of the one that counts (r2), and that line lets the order through
+        self.rows(("y", 1, 1), ("y-structure", 1, 0), ("y-goal", 1, 1), ("y-judge", 1, 1), ("y-structure", 2, 0))
+        self.assertIn("고른 안: y-structure r2 · ", self.denied(self.order("y")))
+        (self.area / "main-y.md").write_text("고른 안: y-structure r2 · 구조 안 1 · 까닭\n", encoding="utf-8")
+        self.assertIsNone(self.passed(self.order("y")))
+
+    def test_the_second_structure_review_of_a_unit_clears_only_with_the_users_decision(self):
+        module = self.in_process()
+        self.rows(("x-goal", 1, 1), ("x", 1, 1), ("x-judge", 1, 1), ("x-structure", 1, 0), ("x", 2, 1), ("x", 3, 1),
+                  ("x-judge", 2, 1))
+        self.chosen_line(1)
+        # (a) standing again after a structure verdict
+        reason = self.denied_here(module, self.order("x"))
+        for needle in ("needs a structure review", "x-structure-verdict.r2.md", "the user's decision"):
+            self.assertIn(needle, reason)
+        # (b) the second structure verdict and its chosen option line: the user's decision is asked for
+        self.rows(("x-structure", 2, 0))
+        self.chosen_line(1, 2)
+        reason = self.denied_here(module, self.order("x"))
+        for needle in ("x-structure-decision", "round 2", "Run round 2 once", "exempt-record"):
+            self.assertIn(needle, reason)
+        # (c) the user's answer recorded with the transcript check lets it through
+        self.answer(module, "x-structure-decision", 2)
+        self.passed_here(module, self.order("x"))
+
+    def test_a_unit_that_needs_a_structure_review_opens_with_the_users_word_unless_the_project_turns_it_off(self):
+        module = self.in_process()
+        self.rows(("x-goal", 1, 1), ("x", 1, 1), ("x-judge", 1, 1))
+        # (a) standing, no project layer file: the way to open it is named, for round n (3 verdicts with H)
+        reason = self.denied_here(module, self.order("x"))
+        for needle in ("x needs a structure review", "x-structure-open", "round 3", "Run round 3 once"):
+            self.assertIn(needle, reason)
+        # (b) the user's answer for round 3 opens it
+        self.answer(module, "x-structure-open", 3)
+        self.passed_here(module, self.order("x"))
+        self.passed_here(module, self.review("x-goal-verdict.r2.md"))
+        # (c) two more verdicts with H stay open (n 4, then 5)
+        self.rows(("x", 2, 1))
+        self.passed_here(module, self.order("x"))
+        self.rows(("x-judge", 2, 1))
+        self.passed_here(module, self.order("x"))
+        # (d) the third stands again (n 6)
+        self.rows(("x-goal", 2, 1))
+        self.assertIn("round 6", self.denied_here(module, self.order("x")))
+        # (e) the project layer turns the way off; a value other than on is off too
+        self.answer(module, "x-structure-open", 6)
+        project = self.proj / ".claude" / "devenv.local.md"
+        project.parent.mkdir(exist_ok=True)
+        project.write_text("## review-rounds\nuser-open: off\n", encoding="utf-8")
+        self.assertNotIn("x-structure-open", self.denied_here(module, self.order("x")))
+        project.write_text("## review-rounds\nuser-open: maybe\n", encoding="utf-8")
+        self.denied_here(module, self.order("x"))
+        project.write_text("## review-rounds\nuser-open: on\n", encoding="utf-8")
+        self.passed_here(module, self.order("x"))
+        # (f) after a structure verdict, the next time it stands needs an answer for its own round (n 9)
+        self.rows(("x-structure", 1, 0))
+        self.chosen_line(1)
+        self.rows(("x", 3, 1), ("x-judge", 3, 1), ("x-goal", 3, 1))
+        self.assertIn("round 9", self.denied_here(module, self.order("x")))
+        # (g) with the answer for round 9 recorded it opens while the line reads on; off holds on the `Verdict file:`
+        # way too, and another spelling of the key, two lines or the older file name are off
+        self.answer(module, "x-structure-open", 9)
+        self.passed_here(module, self.order("x"))
+        project.write_text("## review-rounds\nuser-open: off\n", encoding="utf-8")
+        self.assertIn("x needs a structure review", self.denied_here(module, self.review("x-goal-verdict.r4.md")))
+        for text in ("## review-rounds\nUser-Open: off\n", "## review-rounds\nuser-open: on\nuser-open: off\n"):
+            project.write_text(text, encoding="utf-8")
+            self.assertIn("x needs a structure review", self.denied_here(module, self.order("x")))
+        project.unlink()
+        (project.parent / "handoff-rules.local.md").write_text("## review-rounds\nuser-open: off\n", encoding="utf-8")
+        self.assertIn("x needs a structure review", self.denied_here(module, self.order("x")))
+        # (h) from a linked worktree the main worktree's project layer file is read, not the worktree's own
+        (project.parent / "handoff-rules.local.md").unlink()
+        project.write_text("## review-rounds\nuser-open: off\n", encoding="utf-8")
+        git = ["git", "-C", str(self.proj), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        tree = self.tmp / "tree"
+        subprocess.run(git + ["worktree", "add", "-q", str(tree)], check=True)
+        (tree / ".claude").mkdir()
+        (tree / ".claude" / "devenv.local.md").write_text("## review-rounds\nrounds: 3\n", encoding="utf-8")
+        data = self.order("x")
+        data["cwd"] = str(tree)
+        self.assertIn("x needs a structure review", self.denied_here(module, data))
+
+
 if __name__ == "__main__":
     unittest.main()

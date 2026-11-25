@@ -1267,5 +1267,113 @@ class CloseTrackedRecordsTests(CloseCase):
         self.closes(self.ready(), "--judged", "C8")
 
 
+def ledger_rows(top, *rows):
+    """Appends (key, round, H) rows to the round ledger of `top` in its eight cells: a fresh sha256 and the time now."""
+    import time
+    spec = importlib.util.spec_from_file_location("review_rounds_for_structure", ROOT / "scripts" / "review_rounds.py")
+    rr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rr)
+    ledger = top / ".improve" / "state" / "review-rounds.tsv"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    lines = [] if ledger.exists() else [rr.HEADER.rstrip("\n")]
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for key, rnd, h in rows:
+        lines.append("\t".join((key, str(rnd), str(h), "0", "0", os.urandom(32).hex(), stamp,
+                                f"review-archive/{key}-r{rnd}.md")))
+    with ledger.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+class StructureGateOrderTests(Case):
+    """`order` (seal, `--reseal`, `--dry-run`) fails for an order whose unit the round ledger counts as needing a
+    structure review, and after the unit's second structure review without the user's decision."""
+
+    def seal_file(self, name):
+        return self.top / ".improve" / "state" / "dispatch-seal" / f"{name}.json"
+
+    def test_a_unit_that_needs_a_structure_review_is_not_sealed_or_resealed(self):
+        demo = self.order()
+        self.passes(demo)
+        ledger_rows(self.top, ("demo-goal", 1, 1), ("demo", 1, 1), ("demo-judge", 1, 1))
+        # (a) the dry run fails
+        self.fails(demo, "order: demo needs a structure review")
+        # (b) so does a reseal, and the seal keeps its one entry
+        proc = self.run_check("order", "--reseal", "why", str(demo))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("order: demo needs a structure review", proc.stdout)
+        self.assertEqual(1, len(json.loads(self.seal_file("demo").read_text(encoding="utf-8"))["entries"]))
+        # (c) an order not sealed yet is not sealed
+        demo2 = self.order("demo2")
+        ledger_rows(self.top, ("demo2-goal", 1, 1), ("demo2", 1, 1), ("demo2-judge", 1, 1))
+        proc = self.run_check("order", str(demo2))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertFalse(self.seal_file("demo2").exists())
+        # (d) another unit is sealed
+        self.passes(self.order("other"))
+        self.assertTrue(self.seal_file("other").exists())
+        # (e) the structure verdict and its chosen option line clear it
+        ledger_rows(self.top, ("demo2-structure", 1, 0))
+        note = self.area / "main-demo2.md"
+        note.write_text("# main\n고른 안: demo2-structure r1 · 구조 안 1 · 까닭\n", encoding="utf-8")
+        self.passes(demo2, "--dry-run")
+        # (f) an order name with the structure ending is reserved
+        self.fails(self.order("x-structure"), "order name x-structure ends with one of", "-structure")
+        # (g) the second structure review clears only with the user's decision (none here: the check reads no
+        # transcript under --home)
+        ledger_rows(self.top, ("demo2-goal", 2, 1), ("demo2", 2, 1), ("demo2-judge", 2, 1), ("demo2-structure", 2, 0))
+        note.write_text("# main\n고른 안: demo2-structure r1 · 구조 안 1 · 까닭\n"
+                        "고른 안: demo2-structure r2 · 구조 안 2 · 까닭\n", encoding="utf-8")
+        self.fails(demo2, "demo2-structure-decision")
+        # (h) in process: a decision check that exits 0 lifts that refusal, and it is review_exempt.py check with the
+        # key, the round and the question rule
+        spec = importlib.util.spec_from_file_location("dispatch_check_for_structure", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        real, seen = subprocess.run, []
+
+        def run(argv, *args, **kwargs):
+            if len(argv) > 1 and str(argv[1]).endswith("review_exempt.py"):
+                seen.append([str(a) for a in argv])
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return real(argv, *args, **kwargs)
+
+        with mock.patch.object(module.subprocess, "run", side_effect=run):
+            failures, _ = module.check_order(demo2, self.home)
+        self.assertEqual([], [f for f in failures if "structure" in f], failures)
+        self.assertTrue(any(a[2] == "check" and a[a.index("--key") + 1] == "demo2-structure-decision"
+                            and a[a.index("--round") + 1] == "2" and "--require-key-in-question" in a
+                            for a in seen if "--key" in a and "--round" in a), seen)
+
+
+class StructureGateCloseTests(CloseCase):
+    """An order whose unit needs a structure review still closes, or is abandoned; its name is not sealed again."""
+
+    def test_a_unit_that_needs_a_structure_review_can_still_be_closed_or_abandoned(self):
+        path = self.ready()
+        other = self.dispatch("other")
+        ledger_rows(self.top, ("demo-goal", 1, 1), ("demo-goal", 2, 1), ("demo-goal", 3, 1))
+        # (a) the order check fails now
+        proc = self.run_check("order", "--dry-run", str(path))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("order: demo needs a structure review", proc.stdout)
+        # (b) the close still runs
+        self.closes(path, "--judged", "C8")
+        self.assertTrue(self.marker().is_file())
+        # (c) so does abandoning another order of a unit that needs one
+        ledger_rows(self.top, ("other-goal", 1, 1), ("other-goal", 2, 1), ("other-goal", 3, 1))
+        proc = self.close(other, "--abandon", "--reason", "why")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIs(True, json.loads(self.marker("other").read_text(encoding="utf-8"))["abandoned"])
+        # (d) the abandoned order's name is not resealed (registry rows first, so only the structure gate refuses)
+        with self.registry.open("a", encoding="utf-8") as fh:
+            fh.write("| demo | Completed | done |\n| other | Superseded | given up |\n")
+        seal = self.top / ".improve" / "state" / "dispatch-seal" / "other.json"
+        entries = len(json.loads(seal.read_text(encoding="utf-8"))["entries"])
+        proc = self.run_check("order", "--reseal", "why", str(other))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("order: other needs a structure review", proc.stdout)
+        self.assertEqual(entries, len(json.loads(seal.read_text(encoding="utf-8"))["entries"]))
+
+
 if __name__ == "__main__":
     unittest.main()

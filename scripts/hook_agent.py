@@ -85,6 +85,15 @@ Denied:
      verdict files of other keys and pass this rule.
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
 
+Structure gate (review_rounds.gate_problem): rule 4 asks it under the ledger's lock after the check of a written,
+unrecorded round and before the cap's exemption and the reservation, so a unit that needs a structure review runs no
+round of its keys, not even an exempted one, and a refused call reserves nothing; a key of a unit with a closed marker
+passes it. Rule 5 asks it first, also where `## dispatch-check` holds no command, for every `Order file:` value (made
+absolute from the cwd after `~`) whose name ends in `-order.md` in any case, from a cwd inside a git repository; one
+refused value refuses the call: the name without that ending is the unit, judged even when the unit has a closed
+marker, and a ledger or paths that cannot be read refuse the call. The user's decision and the user's word that opens
+a unit are read with review_exempt.py check --require-key-in-question.
+
 Off for one repository: when `## project-off` of the user layer (~/.claude/devenv.local.md; a project file's section
 is never read) lists the main worktree of the call's cwd with `agent-gate`, every call there passes unjudged. The first such call of
 a session shows one `systemMessage` saying the gate is off there; a marker <root>/state/agent-gate-off/<session id>
@@ -541,6 +550,10 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -
         return (f"[devenv] Denied: round {written[1]} of review target {key} wrote its verdict file {written[2]} but "
                 f"is not recorded; record it first: `{entry} {cwd} {written[2]}`, then call again. If that verdict is "
                 f"lost, {lost}")
+    # the structure gate: before the exemption and the reservation, so its unit opens no round and reserves none
+    why = rr.gate_problem(rows, state, top, key, path.parent, lambda k, r: exempt_problem(top, k, r), True)
+    if why:
+        return f"[devenv] Denied: {why}"
     last_h = max(own, key=lambda r: r[1])[2] if own else 0
     if done > cap or (done == cap and last_h == 0):
         confirmed = any(r[1] == cap + 1 for r in own) and any(r[1] == cap and r[2] > 0 for r in own)
@@ -587,6 +600,24 @@ def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list 
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
+    # every `Order file:` value, made absolute from the cwd after `~` (os.path.expanduser: an unknown user is kept),
+    # whose name ends in `-order.md` with the case folded
+    named = [p for p in (Path(cwd, os.path.expanduser(v)) for v in orders) if p.name.casefold().endswith("-order.md")]
+    if named and load_sibling("rules_layer").git_layers(cwd)[0] is not None:
+        # the structure gate, also where `## dispatch-check` holds no command: the order's name is its unit, judged
+        # even when that unit has a closed marker; one refused order refuses the call
+        rr = load_sibling("review_rounds")
+        try:
+            state_top, state = rr.state_location(cwd)
+            rows = rr.read_rows(state / rr.LEDGER_NAME, state_top)
+        except rr.Stop as exc:
+            raise Skip(f"review round ledger: {exc.reason}")
+        top = layer_files(claude, cwd)[1]
+        for order in named:
+            why = rr.gate_problem(rows, state, top, order.name[:-len("-order.md")], order.parent,
+                                  lambda k, r: exempt_problem(top, k, r), False)
+            if why:
+                return f"[devenv] Denied: {why}"
     rules, top, layers = layer_files(claude, cwd)
     commands = dispatch_commands(rules, layers)
     if not commands:
