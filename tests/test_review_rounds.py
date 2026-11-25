@@ -244,7 +244,7 @@ class NextStepTests(RoundsCase):
         other = self.file.with_name("code-review-verdict.md")
         self.assertIn("next: fix pass, then review round 2 of 3", self.record(verdict(1), path=other).stdout)
         self.assertIn("next: fix pass, then review round 3 of 3", self.record(verdict(1, body="c"), path=other).stdout)
-        self.assertIn("cap of 3 rounds is reached", self.record(verdict(1, body="d"), path=other).stdout)
+        self.assertIn("next: structure review of code-review", self.record(verdict(1, body="d"), path=other).stdout)  # rcgate-u1: the third verdict with H of one unit asks for a structure review
 
     def test_the_project_layer_only_lowers_the_cap(self):
         self.user("## review-rounds\nrounds: 3\n")

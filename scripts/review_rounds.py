@@ -76,6 +76,22 @@ only lower it (a project file is in the repository the model edits), and a bad v
 warning on stderr. The Agent gate (hook_agent.py) reads
 the same ledger and cap.
 
+Structure review (unit_state): a key's unit is the key without one `-goal`, `-judge` or `-structure` ending
+(UNIT_ENDINGS), so a goal review, a review and a second judgment of one unit count together. The rows of the unit, in
+their recorded order, with H above 0 since the unit's last structure verdict (key `<unit>-structure`) recorded while
+the state stood are counted; at the third (STRUCTURE_AT) the unit needs a structure review, and the next step names
+the structure review and its verdict file (`<unit>-structure-verdict.md`, then `.r<n>`) instead of a fix pass, a
+confirmation round or an exemption, also when the same bytes are recorded again and for any later verdict of the unit.
+A structure verdict is recorded only with --from-file from a saved return under the account's home folder
+(review_exempt.account_home; --home must be that folder or left out, and HOME is not followed), and only when it
+holds its five parts (structure_problem): the first line (a structural cause found or none), a finding line per H of
+each counted verdict, a common cause, two options other than fixing it once more (when found) and a pick. That check
+runs before the verdict file is written, so a refused structure verdict leaves no file and the same lane's next saved
+return can be recorded; an earlier larger saved return of the same agent that fails the check does not refuse it.
+Recorded while the state stands, it starts the count again and the next step asks for the chosen option line in
+main-<unit>.md (and the user's decision from the second structure review of a unit on). The Agent gate does not read
+this state yet.
+
 `status` prints `<key> TAB <rounds> TAB r1 H h · M m · L l, ...` per key, then `cap: <n>`.
 
 Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
@@ -131,6 +147,28 @@ NUMBERED_RE = re.compile(r"(.+)-verdict\.r[1-9][0-9]*\.md")  # the next round of
 SECTION = "review-rounds"
 ROUNDS_DEFAULT = 1  # the engine default of `## review-rounds` (skills/cycle/SKILL.md)
 ROUNDS_RANGE = (1, 10)
+# A key without one of UNIT_ENDINGS is its unit; `<unit>-structure` is the key of the unit's structure verdict; at
+# STRUCTURE_AT verdicts with H of one unit since its last structure verdict the unit needs a structure review.
+UNIT_ENDINGS = ("-goal", "-judge", "-structure")
+STRUCTURE_ENDING = "-structure"
+STRUCTURE_AT = 3
+# The labels of a structure verdict and of the chosen option line, Korean written as named escapes so this file holds
+# no Korean letters (tests/test_docs.py keeps Korean out of the engine): found "a structural cause", none "no
+# structural cause", finding, common cause, option, cost, pick, again "fix it once more", chosen.
+KO_STRUCTURE = {
+    "found": "\N{HANGUL SYLLABLE GU}\N{HANGUL SYLLABLE JO} \N{HANGUL SYLLABLE WEON}\N{HANGUL SYLLABLE IN} "
+             "\N{HANGUL SYLLABLE ISS}\N{HANGUL SYLLABLE EUM}",
+    "none": "\N{HANGUL SYLLABLE GU}\N{HANGUL SYLLABLE JO} \N{HANGUL SYLLABLE WEON}\N{HANGUL SYLLABLE IN} "
+            "\N{HANGUL SYLLABLE EOBS}\N{HANGUL SYLLABLE EUM}",
+    "finding": "\N{HANGUL SYLLABLE JI}\N{HANGUL SYLLABLE JEOG}:",
+    "cause": "\N{HANGUL SYLLABLE GONG}\N{HANGUL SYLLABLE TONG} \N{HANGUL SYLLABLE WEON}\N{HANGUL SYLLABLE IN}:",
+    "option": "\N{HANGUL SYLLABLE GU}\N{HANGUL SYLLABLE JO} \N{HANGUL SYLLABLE AN}",
+    "cost": "\N{HANGUL SYLLABLE DAE}\N{HANGUL SYLLABLE GA}:",
+    "pick": "\N{HANGUL SYLLABLE GWEON}\N{HANGUL SYLLABLE HA}\N{HANGUL SYLLABLE NEUN} \N{HANGUL SYLLABLE AN}:",
+    "again": "\N{HANGUL SYLLABLE HAN} \N{HANGUL SYLLABLE BEON} \N{HANGUL SYLLABLE DEO} "
+             "\N{HANGUL SYLLABLE GO}\N{HANGUL SYLLABLE CIN}\N{HANGUL SYLLABLE DA}",
+    "chosen": "\N{HANGUL SYLLABLE GO}\N{HANGUL SYLLABLE REUN} \N{HANGUL SYLLABLE AN}:",
+}
 OK, USAGE, CONFIG, FILE_ERROR = 0, 2, 3, 5
 
 
@@ -309,6 +347,81 @@ def next_step(h: int, rnd: int, cap: int) -> str:
                 f"against the cap")
     return (f"next: the cap of {cap} round{'s' if cap != 1 else ''} is reached with H {h}; another round needs the "
             f"user's yes, recorded for round {rnd + 1} (exempt-record), else carry the open findings to the user")
+
+
+def unit_state(rows: list, key: str, note: str | None = None) -> dict:
+    """The structure state of `key`'s unit from the ledger rows in their recorded order; reads, never writes. `unit`:
+    the key without the first of UNIT_ENDINGS it ends in. `counted`: the unit's rows (the unit, `-goal` and `-judge`
+    keys) with H above 0 since its last structure verdict recorded while the state stood; such a verdict starts the
+    count again and counts in `structures`, one recorded while it did not stand changes nothing. `standing`: at least
+    STRUCTURE_AT counted. `needs_user`: standing again after a structure verdict. `next_verdict`: the name of the
+    unit's next structure verdict file. `chosen`: no structure verdict counted yet, or `note` (the text of
+    main-<unit>.md, read by the caller) holds the chosen option line of the latest one's round."""
+    unit = key
+    for ending in UNIT_ENDINGS:
+        if key.endswith(ending) and len(key) > len(ending):
+            unit = key[:-len(ending)]
+            break
+    structure = unit + STRUCTURE_ENDING
+    counted, structures, last = [], 0, None
+    for row in rows:
+        if row[0] == structure:
+            if len(counted) >= STRUCTURE_AT:
+                structures += 1
+                last = row[1]
+                counted = []
+        elif row[0] in (unit, unit + "-goal", unit + "-judge") and row[2] >= 1:
+            counted.append(row)
+    standing = len(counted) >= STRUCTURE_AT
+    done = sum(1 for row in rows if row[0] == structure)
+    chosen = structures == 0
+    if not chosen and isinstance(note, str):
+        head = f"{KO_STRUCTURE['chosen']} {unit}{STRUCTURE_ENDING} r{last} · "
+        chosen = any(ln.strip().startswith(head) and ln.strip()[len(head):].strip() for ln in note.splitlines())
+    return {"unit": unit, "counted": counted, "structures": structures, "standing": standing,
+            "needs_user": standing and structures >= 1,
+            "next_verdict": f"{unit}-structure-verdict.md" if done == 0 else f"{unit}-structure-verdict.r{done + 1}.md",
+            "chosen": chosen}
+
+
+def structure_problem(text: str, counted: list) -> str | None:
+    """Why `text` is not a structure verdict with its five parts, else None: the first line, a finding line per H of
+    each counted verdict, a common cause, two options other than fixing it once more (when a structural cause is
+    found) and a pick (one of those options when found). Lines are read stripped."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    first = lines[0] if lines else ""
+
+    def filled(head):
+        return [ln for ln in lines if ln.startswith(head) and ln[len(head):].strip()]
+
+    if first not in (KO_STRUCTURE["found"], KO_STRUCTURE["none"]):
+        return (f"the first line is not `{KO_STRUCTURE['found']}` or `{KO_STRUCTURE['none']}` (whether a structural "
+                f"cause is found)")
+    for r in counted:
+        if len(filled(f"{KO_STRUCTURE['finding']} {r[0]} r{r[1]} · ")) < r[2]:
+            return (f"fewer than {r[2]} finding lines `{KO_STRUCTURE['finding']} {r[0]} r{r[1]} · <finding>` (one per "
+                    f"H of {r[0]} round {r[1]})")
+    if not filled(KO_STRUCTURE["cause"] + " "):
+        return f"no common cause line `{KO_STRUCTURE['cause']} <cause>`"
+    numbers = set()
+    if first == KO_STRUCTURE["found"]:
+        shape = re.compile(re.escape(KO_STRUCTURE["option"]) + r" ([1-9][0-9]?): (.+) · "
+                           + re.escape(KO_STRUCTURE["cost"]) + r" (.+)")
+        for ln in lines:
+            m = shape.fullmatch(ln)
+            if m and KO_STRUCTURE["again"] not in m.group(2):
+                numbers.add(m.group(1))
+        if len(numbers) < 2:
+            return (f"fewer than two structural options `{KO_STRUCTURE['option']} <n>: <option> · "
+                    f"{KO_STRUCTURE['cost']} <cost>` other than `{KO_STRUCTURE['again']}`")
+    picks = [ln[len(KO_STRUCTURE["pick"]) + 1:].strip() for ln in filled(KO_STRUCTURE["pick"] + " ")]
+    if not picks:
+        return f"no pick line `{KO_STRUCTURE['pick']} <option>`"
+    if first == KO_STRUCTURE["found"]:
+        heads = [f"{KO_STRUCTURE['option']} {n}" for n in numbers]
+        if not any(p.startswith(h) and (len(p) == len(h) or not p[len(h)].isdigit()) for p in picks for h in heads):
+            return f"the pick line does not name one of the options {sorted(numbers)}"
+    return None
 
 
 def read_verdict(path: Path) -> tuple:
@@ -500,9 +613,11 @@ def earlier_larger(real: Path, parts, size: int, line2: str):
     return None
 
 
-def copy_saved(args, verdict: Path) -> tuple:
+def copy_saved(args, verdict: Path, check=None) -> tuple:
     """Copies the saved return `args.from_file` into `verdict` (see the docstring) and returns (data, h, m, l).
-    Raises Stop(USAGE) before writing anything when a check fails."""
+    Raises Stop(USAGE) before writing anything when a check fails. `check` (a structure verdict's check: text to a
+    reason or None) runs before the verdict file is written, and an earlier larger saved return that fails it does not
+    refuse this one."""
     ds = load_sibling("devenv_state")
     base = (Path(args.home) / ".claude" / "state" if args.home is not None else ds.default_root()) / RETURNS_PART
     try:
@@ -534,10 +649,22 @@ def copy_saved(args, verdict: Path) -> tuple:
                           f"folder, or record without --from-file when no full text was saved (nothing copied)")
     for parts in named:
         earlier = earlier_larger(real, parts, len(data), args.line2)
+        if earlier is not None and check is not None:
+            try:
+                rejected = check(ds.regular_bytes(earlier).decode("utf-8")) is not None
+            except (OSError, UnicodeDecodeError):
+                rejected = True
+            if rejected:  # an earlier save that can never be recorded does not refuse this one
+                continue
         if earlier is not None:
             raise Stop(USAGE, f"--from-file is smaller than the earlier saved return {earlier} of the same agent with "
                               f"the same second line; pick that file, or record without --from-file (nothing copied)")
     counts = verdict_counts(data, real)
+    if check is not None:
+        problem = check(data.decode("utf-8"))
+        if problem is not None:
+            raise Stop(USAGE, f"--from-file is not a structure verdict with its five parts: {problem}; nothing copied. "
+                              f"When the same lane returns again, record that saved return with --from-file")
     try:
         os.lstat(verdict)
         raise Stop(USAGE, f"the verdict file is already there: {verdict}; --from-file never overwrites it. An earlier "
@@ -591,25 +718,64 @@ def record(args, state: Path, top: Path) -> str:
     if not KEY_RE.fullmatch(key):
         raise Stop(USAGE, f"not a key {key!r} (letters, digits and ._:/@+-, at most 200 characters); give one with "
                           f"--key")
+    structure = key.endswith(STRUCTURE_ENDING)
+    real = None
+    if structure:
+        if args.from_file is None:
+            raise Stop(USAGE, f"{key} is a structure verdict: it is recorded only from the review lane's saved return, "
+                              f"with --from-file and --line2 (nothing recorded)")
+        real = load_sibling("review_exempt").account_home()
+        if real is None or (args.home is not None and Path(args.home).resolve() != Path(real).resolve()):
+            raise Stop(USAGE, f"{key} is a structure verdict: its saved return is read only under the account's home "
+                              f"folder, so --home must be that folder or left out (nothing recorded)")
     unreserved = judge_round_problem(args, key, state, top)
     if unreserved:
         raise Stop(USAGE, unreserved)
-    if args.from_file is not None:
-        data, h, m, l = copy_saved(args, Path(args.verdict))
-    else:
+    if args.from_file is None:
         data, h, m, l = read_verdict(Path(args.verdict))
+    elif structure:
+        counted = unit_state(read_rows(state / LEDGER_NAME, top), key)["counted"]
+        saved_args = argparse.Namespace(**{**vars(args), "home": Path(real)})  # the account's home, never HOME
+        data, h, m, l = copy_saved(saved_args, Path(args.verdict), lambda text: structure_problem(text, counted))
+    else:
+        data, h, m, l = copy_saved(args, Path(args.verdict))
     digest = hashlib.sha256(data).hexdigest()
     ledger = state / LEDGER_NAME
     user, project = layer_files(Path(args.dir), args.home)
     cap, warns = rounds_cap(user, project)
     for w in warns:
         print(w, file=sys.stderr)
+
+    def step(st: dict, otherwise: str) -> str:
+        """The structure review line while the unit's state stands, else `otherwise`."""
+        if not st["standing"]:
+            return otherwise
+        line = (f"next: structure review of {st['unit']}: {len(st['counted'])} verdicts with H above 0 since the last "
+                f"structure review; no fix pass and no further review round of {st['unit']}. Dispatch a review lane "
+                f"with the line `Verdict file: {st['next_verdict']}` beside the recorded verdict; the lane returns the "
+                f"structure verdict without writing it, and it is recorded from its saved return with --from-file")
+        if st["needs_user"]:
+            line += (f". This is structure review {st['structures'] + 1} of {st['unit']}: it clears only with the "
+                     f"user's decision recorded as well")
+        return line
+
     with locked_ledger(state, top) as (fh, rows):
         same = next((r for r in rows if r[0] == key and r[5] == digest), None)
         if same is not None:
             latest = max((r for r in rows if r[0] == key), key=lambda r: r[1])  # a later round decides the next step
             return (f"already recorded: {same[0]} round {same[1]}: H {same[2]} · M {same[3]} · L {same[4]}\n"
-                    + next_step(latest[2], latest[1], cap) + "\na new round needs a verdict with different bytes")
+                    + step(unit_state(rows, key), next_step(latest[2], latest[1], cap))
+                    + "\na new round needs a verdict with different bytes")
+        if structure and unit_state(rows, key)["counted"] != counted:  # a verdict with H landed after the check
+            try:
+                os.unlink(args.verdict)
+                left = "the verdict file was removed"
+            except OSError as exc:
+                left = f"the verdict file {args.verdict} is left ({type(exc).__name__}): remove it first"
+            raise Stop(USAGE, f"the verdicts with H of {unit_state(rows, key)['unit']} changed while this structure "
+                              f"verdict was checked, so it may lack their finding lines; nothing recorded and {left}. "
+                              f"When the same lane returns again with a finding line per H of the verdicts counted "
+                              f"now, record that saved return with --from-file")
         rnd = sum(1 for r in rows if r[0] == key) + 1
         copy = copy_name(key, rnd)
         keep_copy(state / copy, data, top)
@@ -618,8 +784,18 @@ def record(args, state: Path, top: Path) -> str:
         current = fh.read()  # text, not a byte offset: a last line that ends in a wide character stays whole
         lead = HEADER if not current else ("" if current.endswith("\n") else "\n")
         fh.seek(0, 2)
-        fh.write(lead + "\t".join((key, str(rnd), str(h), str(m), str(l), digest, stamp, copy)) + "\n")
-    return f"recorded: {key} round {rnd}: H {h} · M {m} · L {l} in {ledger}\n" + next_step(h, rnd, cap)
+        row = (key, rnd, h, m, l, digest, stamp, copy)
+        fh.write(lead + "\t".join(str(c) for c in row) + "\n")
+        st = unit_state(rows + [row], key)
+        if structure and unit_state(rows, key)["standing"]:
+            nxt = (f"next: structure verdict r{rnd} of {st['unit']} recorded; before the next order or review of "
+                   f"{st['unit']}, write the chosen option in main-{st['unit']}.md as the line "
+                   f"`{KO_STRUCTURE['chosen']} {st['unit']}{STRUCTURE_ENDING} r{rnd} · <option> · <reason>`")
+            if st["structures"] >= 2:
+                nxt += " and record the user's decision"
+        else:
+            nxt = step(st, next_step(h, rnd, cap))
+    return f"recorded: {key} round {rnd}: H {h} · M {m} · L {l} in {ledger}\n" + nxt
 
 
 def status(args, state: Path, top: Path) -> str:
