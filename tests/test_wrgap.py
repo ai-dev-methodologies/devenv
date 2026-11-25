@@ -1770,8 +1770,9 @@ class GuardWiringTests(unittest.TestCase):
 
     def klass(self, command):
         """The class shell_write_hit names for a command, with a test rule that accepts a word holding <P>."""
-        p = self.P.lower()
-        return hook_read.shell_write_hit(hook_read.shell_commands(self.fill(command)), lambda token: p in token,
+        # wrgap-u2b: the reading carries the text the spelling is checked on (`cut`), here the command as written
+        p, text = self.P.lower(), self.fill(command)
+        return hook_read.shell_write_hit(dict(hook_read.shell_commands(text), cut=text), lambda token: p in token,
                                          None, frozenset())
 
     def test_redirection_forms_that_write_are_refused(self):
@@ -1830,14 +1831,6 @@ class GuardWiringTests(unittest.TestCase):
                         'x="a b" rm -rf /tmp/x', 'git commit -m "a b"'):
             self.passes(command)
 
-    def test_what_the_reader_does_not_know_adds_no_refusal(self):
-        # wrgap-u2a: the reader does not know these, so this unit adds no class for them; the name rule in the next unit decides
-        for command in ('X="a b" rm <P>', 'X="a b" cat <P>', 'timeout 5 cp "$V" <P>', 'cat <P> > "$(mktemp)"',
-                        "find " + str(Path(self.P).parent) + " -name '*.jsonl' -exec grep -l a {} +",
-                        "alias ls=rm; ls <P>", "[ -f x ]; (rm <P>)"):
-            with self.subTest(command=command):
-                self.assertNotIn(self.klass(command), hook_read.WRITE_CLASSES)
-
     def test_reads_data_and_old_refusals_hold_and_an_error_never_skips_a_guard(self):
         nl = chr(10)
         for command in ("echo 'x > <P>'", "grep 'x > <P>' notes.md", "cat > /tmp/n.md <<'X'" + nl + "rm <P>" + nl + "X",
@@ -1849,7 +1842,7 @@ class GuardWiringTests(unittest.TestCase):
         self.assertEqual(hook_read.evidence_hit("Bash", {"command": carry}, str(self.root), str(self.proj)), 0)
         self.assertEqual(self.klass("echo x -><P>"), "known-target")
         self.assertEqual(self.klass("(rm <P>)"), "known-inner")
-        self.assertEqual(self.klass('X="a b" rm <P>'), "")
+        self.assertEqual(self.klass('X="a b" rm <P>'), "uncertain-name")  # wrgap-u2b: the name rule now decides
 
         def later_guards_answer():
             for command, guard in (("echo x > " + self.BASE, 5), ("echo x > " + self.RR, 10),
@@ -1869,6 +1862,190 @@ class GuardWiringTests(unittest.TestCase):
                 self.assertNotIn("no decision within", got[2])
                 if decision == "allow":
                     self.assertNotEqual(got[1], 17)
+
+    # The name rule: what the shared reading does not know is a write when the text without its data spells a
+    # guarded path. `<E>` below is the engine entry script under the root (guard 12).
+    E = "<root>/scripts/devenv_engine.py"
+
+    def test_uncertain_commands_that_name_a_guarded_path_are_refused(self):
+        folder, cmd = str(Path(self.P).parent), chr(36) + "CMD"
+        for command, guard in (('X="a b" cat <P>', 3), ("X=1 ls <P>", 3), ('X="a b" rm <P>', 3),
+                               ("[ -f x ]; (rm <P>)", 3), ("echo a; (X=1 cat <P>)", 3),  # only an inner one unsure
+                               (cmd + " <P>", 3), ("D=" + folder + "; rm $D/s1.jsonl", 3),
+                               ("C=x; python3 " + self.E + " lanes table", 12),
+                               ("D=x python3 " + self.E + " lanes table", 12),
+                               # refused before this unit too (the old reading)
+                               ("find " + folder + " -name '*.jsonl' -exec rm {} +", 3), ("alias x=y; rm <P>", 3),
+                               ('X="a b" rm -rf <root>/state', 6), ("alias ls=rm; ls <P>", 3),
+                               # the whole text is not known (an open quote)
+                               ('X="a b rm -rf <root>/state/lanes', 6)):
+            self.refused(command, guard)
+        for command in ('X="a b" rm -rf /tmp/x', "[ -f x ]; cat /tmp/x", cmd + " /tmp/x", "find build -exec rm {} +",
+                        'GIT_PAGER="less -R" git log', 'X="a b rm -rf /tmp/x'):
+            self.passes(command)
+
+    def test_unknown_targets_and_unknown_words_of_write_commands_are_judged_by_name(self):
+        for command, guard in (('cat <P> > "$(mktemp)"', 3), ("cat <P>; echo x > $V", 3), ('cat <P>; rm "$V"', 3),
+                               ('timeout 5 cp "$V" <P>', 3), ("cp <proj>/.improve/state/review-* /tmp/copy/", 14),
+                               ("rm --opt=~/.claude/projects/-p/s1.jsonl", 3),  # a zsh option word
+                               ("rm $(ls <P>*)", 3)):  # refused before this unit too
+            self.refused(command, guard)
+        # after a change into the seal folder (main session): a text not known, and a write refused before too
+        # the improve root is a guarded folder the text does not spell: a write with an unknown target, a redirection
+        # of an unknown form and a text not known (simple forms the old reading passes) each refuse alone
+        for command in ("cd <PS> && cat x 'open", 'cd <PS> && echo x > "$V"', 'cd <proj>/.improve && cat x <>"$V"',
+                        "cd <proj>/.improve && cat x <&cat", "cd <proj>/.improve && echo x ;;"):
+            self.refused(command, 14, both=False)
+        for command in ("echo x > $V", 'cat <P> "$X"', 'rm "$V"', 'echo x > "$(mktemp)"', 'cp /tmp/a "$V"',
+                        'cd <PS> && cat "$V"', "find ${HOME}/.claude/projects -name x",
+                        "git log @{u}.. -- <proj>/.improve/state/review-rounds.tsv"):  # no zsh option word
+            self.passes(command)
+
+    def test_commands_behind_a_runner_are_read_again_or_judged_by_name(self):
+        for command in ("uv run nice -n 5 rm <P>", "timeout 5 uv run timeout 5 rm <P>", "uv run --directory /x rm <P>",
+                        "uv run uv run rm <P>", "uv run --no-project python3 x.py <P>"):
+            self.refused(command, 3)
+        for command in ("uv run nice -n 5 cat <P>", "uv run cat <P>", "uv run --directory /x pytest",
+                        "uv run --no-project python3 -c \"print('a > <P>')\""):
+            self.passes(command)
+
+    def test_name_classes_are_named_and_quoted_data_is_not_spelled(self):
+        for command, name in (("echo x -><P>", "known-target"), ("(rm <P>)", "known-inner"),
+                              (chr(36) + "CMD <P>", "uncertain-name"), ('X="a b rm <P>', "text-unknown")):
+            with self.subTest(command=command):
+                self.assertEqual(self.klass(command), name)
+        zsh = "rm --opt=~/.claude/projects/-p/s1.jsonl"
+        self.assertEqual(hook_read.shell_write_hit(dict(hook_read.shell_commands(zsh), cut=zsh),
+                                                   lambda token: token.startswith("~/.claude/projects/"), None,
+                                                   frozenset()), "zsh-option")
+        # a guarded spelling only in data (a known quoted argument with a blank, a quoted heredoc body) is not spelled,
+        # in a text the old reading follows or not; `pt` is the real projects folder as a command spells it
+        nl, pt = chr(10), "~/.claude/projects/-p/s1.jsonl"
+        for command in ("git commit -m \"$(cat <<'EOF'" + nl + "fix: note review-rounds.tsv and the seal folder" + nl +
+                        "EOF" + nl + ")\"", "printf '%s\\n' 'see review-rounds.tsv here'",
+                        'echo "see ' + pt + '" > "$LOG"', "X=1 grep 'a b " + pt + "' notes.md",
+                        "echo 'x > " + pt + "' > \"$V\"", "cat > \"$V\" <<'Q'" + nl + "rm <P>" + nl + "Q"):
+            for subagent in (False, True):
+                with self.subTest(allowed=command, subagent=subagent):
+                    self.assertEqual(self.judge(command, subagent)[0], "allow")
+        # main session only: a subagent's glob in a write-capable command was refused before this unit (guard 14)
+        self.passes('git add tests/*.py && git commit -m "fix: review-rounds.tsv note"')
+        # refused before this unit too: the old reading keeps a heredoc body that spells the real projects folder
+        self.refused("cat > \"$V\" <<'Q'" + nl + "rm " + pt + nl + "Q", 3)
+        # the same spelling where a shell or another program runs it, or not known as data, is spelled
+        for command in ("X=1 sh -c 'cat " + pt + "'", "X=1 cat <<EOF" + nl + pt + nl + "EOF",
+                        'X=1 grep "$(echo ' + pt + ')" f', "printf 'cat " + pt + "\\n' | sh",
+                        'alias ls=rm; ls "' + pt + '"'):
+            self.refused(command, 3)
+        # inside a place that runs text, read again from a shell text (its words placed in that text), or after a
+        # renaming cause or a function: never taken out; `q` is long enough to cover <PT> in the outer text
+        q, cmd = '"' + " ".join(["x"] * 20) + '"', chr(36) + "CMD " + pt + "; sh -c "
+        for command in ("$(echo 'rm " + pt + "')", "C=rm; trap '$C " + pt + "' EXIT", cmd + "'(: " + q + ")'",
+                        cmd + "'echo \"$(echo " + q + ")\"'", cmd + "'{ : " + q + "; }'",
+                        cmd + "'(cat <<\"Q\"" + nl + q + nl + "Q" + nl + ")'", "alias x=eval; x 'rm " + pt + "'",
+                        "f() { eval \"$1\"; }; f 'rm " + pt + "'"):
+            self.refused(command, 3)
+        # a text with a place that runs text anywhere in it (beside, below or after the data) loses no data: a pipe
+        # into a shell, an output process substitution or descriptor, a value kept and run later, a shell behind an
+        # unknown program, a file written and run in the same call
+        run, progs = "'c=rm; $c " + pt + "'", ("stdbuf -o0", "setsid", "chroot /", "caffeinate", "arch -arm64",
+                                              "sandbox-exec -n x", "strace -o /tmp/o", "ionice -c3", "taskset 1",
+                                              "runuser -u x --", "nsenter -t 1", "firejail", "unbuffer")
+        for command in (("{ echo " + run + "; } | sh", "(echo " + run + ") | sh", "if true; then echo " + run + "; fi | sh",
+                         "{ cat <<'Q'" + nl + "c=rm; $c " + pt + nl + "Q" + nl + "} | sh",
+                         "echo 'rm " + pt + "' > >(sh)", "X=1 echo 'rm " + pt + " x' 1> >(sh)",
+                         "X=1 echo 'rm " + pt + " x' >> >(sh)", "X=1 echo 'rm " + pt + " x' &> >(sh)",
+                         "X=1 echo 'rm " + pt + " x' 2>&1 > >(bash -s)", "printf 'rm " + pt + "\\n' > >(bash)",
+                         "{ X=1 echo 'rm " + pt + " x'; } > >(sh)", "X=1 echo 'rm " + pt + " x' > /dev/fd/3 3> >(sh)",
+                         "X=1 exec 3> >(sh); echo 'rm " + pt + " y' >&3",
+                         "tee >(sh) <<'Q'" + nl + "c=rm; $c " + pt + nl + "Q",
+                         "cat <<'Q' > >(sh)" + nl + "c=rm; $c " + pt + nl + "Q", ". <(echo " + run + "; echo)",
+                         "set -- 'rm " + pt + " y'; $1", "set -- 'rm " + pt + " y'; \"$@\"",
+                         "set -- 'rm " + pt + " y'; eval \"$1\"", "set -- " + run + "; eval \"$1\"",
+                         "export C='rm " + pt + " y'; $C", "export V=" + run + "; eval \"$V\"",
+                         "readonly C='rm " + pt + " y'; $C", "readonly V=" + run + "; eval \"$V\"",
+                         "printf -v C '%s' 'rm " + pt + " y'; $C", "printf -v V '%s' " + run + "; eval \"$V\"",
+                         "true " + run + "; eval \"$_\"", "export V=\"$(echo " + run + ")\"; eval \"$V\"")
+                        + tuple("X=1 " + p + " bash -c 'rm " + pt + " x'" for p in progs)
+                        + ("X=1 echo 'rm " + pt + " x' > /tmp/x.sh; sh /tmp/x.sh",
+                           # a word after a wrapper whose value is not known: the reader marks it and names no command
+                           "export V=" + run + "; nohup $SHELL -c \"$V\"", "export C='rm " + pt + " y'; command $C",
+                           "export C='rm " + pt + " y'; env $C", "export C='rm " + pt + " y'; timeout $T $C",
+                           # the dot builtin reads a file as source does
+                           "X=1 echo 'rm " + pt + " y' > /tmp/q; . /tmp/q",
+                           # marks the reader leaves (a backtick escape, arithmetic): refused before too
+                           "set -- " + run + "; : " + chr(96) + "eval \"\\$1\"" + chr(96),
+                           "set -- 'a[$(rm " + pt + ")]'; (( $1 ))",
+                           # refused before too: a text the reader reads
+                           "echo " + run + " | { sh; }", "for c in " + run + "; do eval \"$c\"; done",
+                           "C='rm " + pt + " y'; $C",
+                           # a builtin that keeps its arguments (the shell may run them itself), a word after a
+                           # wrapper whose value is not known, a program this reader does not know running a variable
+                           "export PS4='$(c=rm; $c " + pt + ") '; set -x; :",
+                           "export PS4='$(c=rm; $c " + pt + ") '; setopt promptsubst xtrace; :",
+                           "readonly PS4='$(c=rm; $c " + pt + ") '; set -x; :", "export PROMPT_COMMAND='rm " + pt + " y'; :",
+                           "print -v PS4 '$(c=rm; $c " + pt + ") '; set -x; :",
+                           "printf -v PS4 '%s' '$(c=rm; $c " + pt + ") '; set -x; :")
+                        + tuple("set -- 'rm " + pt + " y'; " + w for w in ("command $1", "env \"$@\"", "nice $1", "sudo $1"))
+                        + tuple("echo 'rm " + pt + " y' | " + w for w in ("command $SHELL", "env $SHELL", "nohup $SHELL"))
+                        + tuple("export C='rm " + pt + " y'; " + p + " $C"
+                                for p in ("caffeinate", "setsid", "stdbuf -o0", "strace -o /dev/null", "arch -arm64", "watch"))
+                        + ("printf -v C '%s' 'rm " + pt + " y'; setsid $C", "export C='rm " + pt + " y'; (( 1 )); caffeinate $C",
+                           "export C='rm " + pt + " y'; PATH=/tmp/bin caffeinate $C",
+                           # a zsh module loaded in the call adds builtins the reader does not know: nothing is taken out
+                           "zmodload zsh/datetime; strftime -s PS4 '$(c=rm; $c " + pt + ") ' 0; set -x; :",
+                           "zmodload zsh/zpty; zpty w 'rm " + pt + " y'",
+                           # a mark the reader leaves (the shells read `|&` apart): the old cut keeps the data too
+                           "echo 'x > " + pt + " y' |& cat",
+                           # refused before too
+                           "export V='a[$(rm " + pt + ")]'; [[ $V -eq 1 ]]", "PS4='$(rm " + pt + ") '; set -x; :",
+                           "export ENV_VAR='rm " + pt + " y'; trap \"$ENV_VAR\" EXIT",
+                           "printf -v V '%s' 'rm " + pt + " y'; ${V}")):
+            self.refused(command, 3)
+        # an assignment alone runs nothing: the data of the command after it is still taken out; so for an outside
+        # program, echo and printf without -v
+        for command in ('X=1; git commit -m "fix: note ' + pt + ' here"',
+                        'git commit -m "docs: mention review-rounds.tsv in notes"',
+                        'X=1 git commit -m "docs: mention review-rounds.tsv here"', 'grep -n "see review-rounds.tsv here" "$F"',
+                        'for f in *.md; do grep -l "see review-rounds.tsv here" "$f"; done',
+                        'echo "see review-rounds.tsv here" >> "$LOG"', "printf '%s\\n' \"see review-rounds.tsv here\" \"$X\"",
+                        '[ -f "$F" ] && echo "see review-rounds.tsv here"',
+                        'git commit -m "fix: note review-rounds.tsv here" -- "$FILE"',
+                        'cat "$F" | grep "see review-rounds.tsv here"', 'set -e; grep -n "see review-rounds.tsv here" notes.md',
+                        'git log --grep "see review-rounds.tsv here" -- "$@"'):
+            for subagent in (False, True):
+                with self.subTest(allowed=command, subagent=subagent):
+                    self.assertEqual(self.judge(command, subagent)[0], "allow")
+        self.refused("X=\"$Y\" printf '%s' 'x > <P>'", 3)  # refused before this unit too
+
+    def test_the_name_rule_never_skips_a_guard_and_reads_the_text_once(self):
+        for command in ("rm <P>", "echo x > <P>"):
+            self.refused(command, 3)
+        with mock.patch.object(hook_read, "shell_commands", side_effect=RuntimeError("reader down")):
+            for command, guard in (("echo x > " + self.BASE, 5), ("echo x > " + self.RR, 10),
+                                   ('timeout 5 cp "$V" <P>', 3)):  # only the whole text rule reads the last one
+                self.refused(command, guard)
+            for subagent in (False, True):
+                with self.subTest(allowed="echo x", subagent=subagent):
+                    self.assertEqual(self.judge("echo x", subagent)[0], "allow")
+        # an error in the name rule: the write-capable check fails on a text the known words do not refuse
+        with mock.patch.object(hook_read, "WRITE_CAPABLE", RefusingKinds(), create=True):
+            self.refused('cat <P>; rm "$V"', 3)
+
+        def broken(token):
+            raise RuntimeError("rule unreadable")
+        text = self.fill('cat <P>; rm "$V"')
+        self.assertEqual(hook_read.shell_write_hit(dict(hook_read.shell_commands(text), cut=text), broken, None,
+                                                   frozenset()), "text-unknown")
+        text = "; ".join(['rm "$V"'] * 1600)  # about 14 KB of commands with an unknown word and no guarded spelling
+        for command, decision in ((text, "allow"), (text + "; rm <P>", "deny")):
+            with self.subTest(size=len(command), decision=decision):
+                got = self.judge(command, subagent=True)
+                self.assertEqual(got[0], decision)
+                self.assertNotIn("no decision within", got[2])
+                if decision == "allow":
+                    self.assertNotEqual(got[1], 17)
+        self.assertIn("cannot read exactly", self.judge("C=x; python3 " + self.E + " lanes table", subagent=True)[2])
 
 
 if __name__ == "__main__":
