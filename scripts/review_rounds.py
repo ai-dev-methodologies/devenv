@@ -92,6 +92,21 @@ Recorded while the state stands, it starts the count again and the next step ask
 main-<unit>.md (and the user's decision from the second structure review of a unit on). The Agent gate does not read
 this state yet.
 
+Structure gate (gate_problem; the Agent gate calls it for an `Order file:` order and a `Verdict file:` round, and
+`dispatch_check.py order` for a seal, a reseal and `--dry-run`), in order: a key that ends in `-structure` passes; a
+review key whose unit has a closed marker `<improve_root>/state/dispatch-seal/<unit>.closed` passes (an order name is
+judged even then); a unit that needs a structure review is refused unless the user's word opens it; after a structure
+verdict the chosen option line of its round in main-<unit>.md is needed, and from the unit's second structure review on
+also the user's decision: an exemption row of key `<unit>-structure-decision` (DECISION_ENDING) for the number of its
+structure reviews that review_exempt.py check --require-key-in-question takes. The user's word is such a row of key
+`<unit>-structure-open` (OPEN_ENDING) for round n, n - 1 or n - 2, n being the number of the unit's rows with H above 0
+in the whole ledger: it keeps the unit open for two more verdicts with H and it stands again at the third, and an
+answer from an earlier time the unit stood does not open it again. `user-open:` in `## review-rounds` of the project
+layer turns that way off, read from the main worktree's project layer file whoever calls: no file or no line naming
+user-open keeps it on (the engine default), one `user-open: on` line in `## review-rounds` of a devenv.local.md too,
+and `off`, any other value or spelling, two lines, the older file name or an unreadable file turn it off. A
+`user-open:` line in `## review-rounds` of the user layer is not read.
+
 `status` prints `<key> TAB <rounds> TAB r1 H h · M m · L l, ...` per key, then `cap: <n>`.
 
 Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
@@ -114,6 +129,7 @@ import hashlib
 import importlib.util
 import os
 import re
+import shlex
 import stat
 import sys
 import time
@@ -169,6 +185,10 @@ KO_STRUCTURE = {
              "\N{HANGUL SYLLABLE GO}\N{HANGUL SYLLABLE CIN}\N{HANGUL SYLLABLE DA}",
     "chosen": "\N{HANGUL SYLLABLE GO}\N{HANGUL SYLLABLE REUN} \N{HANGUL SYLLABLE AN}:",
 }
+# The exemption keys of the structure gate (gate_problem): the user's decision after a unit's second structure review
+# on, and the user's word that opens a unit that needs a structure review.
+DECISION_ENDING = "-structure-decision"
+OPEN_ENDING = "-structure-open"
 OK, USAGE, CONFIG, FILE_ERROR = 0, 2, 3, 5
 
 
@@ -421,6 +441,90 @@ def structure_problem(text: str, counted: list) -> str | None:
         heads = [f"{KO_STRUCTURE['option']} {n}" for n in numbers]
         if not any(p.startswith(h) and (len(p) == len(h) or not p[len(h)].isdigit()) for p in picks for h in heads):
             return f"the pick line does not name one of the options {sorted(numbers)}"
+    return None
+
+
+def gate_problem(rows: list, state: Path, top: Path, key: str, area: Path, decided, closed_passes: bool) -> str | None:
+    """Why a call for `key` (a review key, or an order name) does not go ahead under the structure state of its unit,
+    else None; reads, never writes. `rows` are the ledger rows, `state` the `<improve_root>/state` folder, `top` the
+    project toplevel, `area` the folder of `main-<unit>.md`, and `decided(key, round)` the exemption check (None when
+    it passes, else its reason). `closed_passes`: a unit with a closed marker passes (review keys only; an order name
+    is judged even then). In order: a structure verdict key passes; a closed unit passes when `closed_passes`; a unit
+    that needs a structure review is refused, unless the user's word opens it; after a structure verdict the chosen
+    option line is asked for, and from the second structure review on the user's decision too."""
+    if key.endswith(STRUCTURE_ENDING):
+        return None
+    unit = unit_state(rows, key)["unit"]
+    if closed_passes and (state / "dispatch-seal" / f"{unit}.closed").exists():
+        return None
+    try:
+        note = (area / f"main-{unit}.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        note = None
+    st = unit_state(rows, key, note)
+    if st["standing"]:
+        # The user's word opens it (`user-open:` in `## review-rounds` of the project layer only, on by default). The
+        # project layer file is the main worktree's, whoever calls: on when it is missing or no line of it names
+        # user-open (any case, `-` or `_`), else only when that is one line read as `user-open: on` in
+        # `## review-rounds` of a devenv.local.md; any other spelling, a second line, the older file name or an
+        # unreadable file turns it off.
+        rl = load_sibling("rules_layer")
+        here, main_tree = rl.git_layers(Path(top).resolve())
+        project = rl.project_file(main_tree or here)[0] if here is not None else None
+        opens = True
+        if project is not None:
+            try:
+                named = [ln for ln in rl.devenv_state().regular_text(project).splitlines()
+                         if re.search(r"user[-_]open", ln, re.IGNORECASE)]
+                opens = not named or (len(named) == 1 and Path(project).name == rl.NEW_NAME and [
+                    raw for name, raw, _ in rl.section_lines(project, SECTION) if name == "user-open"] == ["on"])
+            except (OSError, UnicodeDecodeError):
+                opens = False
+        n = sum(1 for r in rows if r[0] in (unit, unit + "-goal", unit + "-judge") and r[2] >= 1)
+        if opens and any(decided(f"{unit}{OPEN_ENDING}", t) is None for t in (n, n - 1, n - 2)):
+            return None
+        why = (f"{unit} needs a structure review: {len(st['counted'])} verdicts with H above 0 since its last "
+               f"structure review, so no order, fix, review round or exemption of {unit} goes ahead. Dispatch one "
+               f"review lane with the line `Verdict file: {area / st['next_verdict']}` and no `Order file:` line of "
+               f"{unit}; the lane returns the structure verdict without writing it, and it is recorded from its saved "
+               f"return with `review record --from-file`; the prompt also says: the first line is exactly "
+               f"{KO_STRUCTURE['found']} or {KO_STRUCTURE['none']} instead of Additional instructions received, write "
+               f"no verdict file, and return the whole structure verdict")
+        if st["needs_user"]:
+            why += (f". This is structure review {st['structures'] + 1} of {unit}: it clears only with the user's "
+                    f"decision recorded as well")
+        if opens:
+            why += (f". Only when the user has said to go on with {unit} without a structure review: confirm it in a "
+                    f"question dialog (AskUserQuestion) whose question names `{unit}{OPEN_ENDING}` and `round {n}`, "
+                    f"first option labeled exactly `Run round {n} once`; only on that answer run `<python> "
+                    f"~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
+                    f"{unit}{OPEN_ENDING} --round {n} --quote \"Run round {n} once\" --session <session id> "
+                    f"--require-key-in-question`, then call again; never offer it on your own")
+        return why
+    if not st["chosen"]:
+        # the round `chosen` is matched against (unit_state's count again, unchanged): the ledger round of the latest
+        # structure verdict recorded while the state stood, not the number of such verdicts
+        last, run = None, 0
+        for row in rows:
+            if row[0] == unit + STRUCTURE_ENDING:
+                if run >= STRUCTURE_AT:
+                    last, run = row[1], 0
+            elif row[0] in (unit, unit + "-goal", unit + "-judge") and row[2] >= 1:
+                run += 1
+        return (f"{unit} has structure verdict r{last} recorded, and {area / ('main-' + unit + '.md')} "
+                f"holds no line `{KO_STRUCTURE['chosen']} {unit}{STRUCTURE_ENDING} r{last} · <option> · "
+                f"<reason>`; write the chosen option and its reason there, then call again")
+    s = st["structures"]
+    if s >= 2:
+        why = decided(f"{unit}{DECISION_ENDING}", s)
+        if why is not None:
+            return (f"{unit} has stood for a structure review {s} times, so it goes on only with the user's "
+                    f"decision: ask the user in a question dialog (AskUserQuestion) whose question names "
+                    f"`{unit}{DECISION_ENDING}` and `round {s}`, first option labeled exactly `Run round {s} once`; "
+                    f"only on that answer run `<python> ~/.claude/scripts/devenv_engine.py exempt-record "
+                    f"{shlex.quote(str(top))} --key {unit}{DECISION_ENDING} --round {s} --quote \"Run round {s} "
+                    f"once\" --session <session id> --require-key-in-question`, then call again (the exempt check "
+                    f"says: {why})")
     return None
 
 

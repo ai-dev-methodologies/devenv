@@ -70,6 +70,13 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        read, while its seal is not written yet or its first entry holds premise; any other order is only read. A
        reseal keeps the line its baseline entry holds for a cite.
 
+  Structure gate (`order` only: the seal, `--reseal` and `--dry-run`, never `close` or `close --abandon`): the order
+       name is a unit of the round ledger (review_rounds.gate_problem), judged even when the order has a closed
+       marker. A unit that needs a structure review fails unless the user's word opens it; after a structure verdict
+       the chosen option line in main-<name>.md is needed, and from the second structure review on the user's
+       decision too, both read by running review_exempt.py check --require-key-in-question (with `--home` that check
+       always refuses: it reads no transcript then). A ledger that cannot be read is a failure.
+
 Warnings (grade_warnings, the one place that judges them): `order` prints `WARNING: ...` lines after its other
 output, once for each of W1 to W4, and never changes the exit code: an error while judging them (warnings_of)
 is one `WARNING: grade warnings skipped (<error class>)` line. They are read only where the stage is
@@ -243,7 +250,7 @@ from pathlib import Path, PurePosixPath
 SCRIPTS = Path(__file__).resolve().parent
 EXIT_USAGE, EXIT_CONFIG, EXIT_FAIL = 2, 3, 6
 ORDER_SUFFIX, RETURN_SUFFIX = "-order.md", "-return.md"
-RESERVED_ENDINGS = ("-judge", "-goal", "-main")  # verdict and main-note names, never an order name
+RESERVED_ENDINGS = ("-judge", "-goal", "-main", "-structure")  # verdict and main-note names, never an order name
 MAIN_NOTE_PREFIX = "main-"  # `main-<order>.md`: the main session's notes, never a verdict nor an order
 GOAL_VERDICT = re.compile(r"(.+)-goal-verdict(?:\.r[1-9][0-9]*)?\.md")  # a goal review verdict, group 1 its order
 SEAL_PARTS = ("state", "dispatch-seal")  # under improve_root: `<name>.json` seals, `<name>.closed` markers
@@ -1168,6 +1175,32 @@ def check_order(path: Path, home, closing=False) -> list:
         check_registry(o, out)
     if not closing:  # a citation is read once, at order time; close judges from the seal and reads the lines again only to list a changed one (premise_changes)
         check_premise(o, out)
+        if o.name is not None:  # the structure gate (review_rounds.gate_problem), judged even for a closed order
+
+            def decided(k, r):
+                """None when review_exempt.py check (with the question rule) passes for key `k`, round `r`; else why."""
+                argv = [sys.executable, str(SCRIPTS / "review_exempt.py"), "check", str(o.top), "--key", k, "--round",
+                        str(r), "--require-key-in-question"] + (["--home", str(o.home)] if o.home else [])
+                try:
+                    proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                          encoding="utf-8", errors="replace", timeout=60)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    return f"the exempt check could not run ({type(exc).__name__})"
+                if proc.returncode == 0:
+                    return None
+                return next((ln.strip() for ln in reversed(proc.stderr.splitlines()) if ln.strip()),
+                            f"exit {proc.returncode}")
+
+            rr = load_sibling("review_rounds")
+            state = o.improve / rr.STATE_PART
+            try:
+                rows = rr.read_rows(state / rr.LEDGER_NAME, o.top)
+            except rr.Stop as exc:
+                out.append(f"order: the round ledger cannot be read for the structure gate ({exc.reason})")
+            else:
+                why = rr.gate_problem(rows, state, o.top, o.name, o.path.parent, decided, False)
+                if why:
+                    out.append(f"order: {why}")
     return list(dict.fromkeys(out)), o
 
 
