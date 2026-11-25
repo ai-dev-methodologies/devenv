@@ -311,8 +311,7 @@ class ClosedListTests(HookCase):
             "git -c alias.x='!rm f' x dispatch_check.py", "git diff --output=x-verdict.md", "find . -name x -delete -path '*dispatch-seal*'",
             "rg --pre cat dispatch_check scripts", "sed -i '' s/a/b/ scripts/dispatch_check.py",
             f"cat /tmp/x > {SEAL}/x.json", "python3 scripts/test_runner.py --log .improve/state/run.log")
-    ALLOW = ("uv run --no-project python -m unittest discover -s tests -p test_x.py -k dispatch-seal",
-             f"nice -n 10 uv run --no-project python -m unittest discover -s tests -p test_dispatch_check.py",
+    ALLOW = (f"nice -n 10 uv run --no-project python -m unittest discover -s tests -p test_dispatch_check.py",
              f"jq . {SEAL}/x.json", "grep -n dispatch_check scripts/*.py", f"ls {SEAL} | wc -l",
              "git log --oneline -- .improve/state/", "python3 scripts/dispatch_check.py order x.md --dry-run",
              "python3 scripts/lane_ledger.py table", f"cat {SEAL}/x.json | python3 -m json.tool",
@@ -340,6 +339,8 @@ class ClosedListTests(HookCase):
         for cmd in self.ALLOW:
             with self.subTest(cmd):
                 self.assertEqual("allow", self.bash(cmd)[0])
+        # wrgap-u2b: a runner option before the command word, and the text spells the seal folder (the name rule)
+        self.assertEqual("deny", self.bash("uv run --no-project python -m unittest discover -s tests -p test_x.py -k dispatch-seal")[0])
 
     def test_a_review_lane_verdict_may_quote_engine_paths_and_the_seal_folder(self):
         body = ("H 1 · M 0 · L 0\n`python3 ~/.claude/scripts/devenv_engine.py dispatch close x` 를 "

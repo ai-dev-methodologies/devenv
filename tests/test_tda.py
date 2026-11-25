@@ -136,7 +136,8 @@ class TestGlobFindClean(HookCase):
     def test_a_target_glob_of_a_copy_command_is_judged_as_a_glob(self):
         self.deny_both(("cp /dev/null .improve/state/review-run*", "install /tmp/x .improve/state/review-*"))
         self.allow_both(("cp /dev/null build/out-*",))
-        self.allow_main(("cp .improve/state/review-* /tmp/copy/",))
+        # wrgap-u2b: a glob word of a write-capable command is not known, and the text spells a guarded name glob
+        self.deny_both(("cp .improve/state/review-* /tmp/copy/",))
 
     def test_relative_names_and_globs_from_a_working_folder_inside_the_guarded_folders(self):
         self.deny_both(("rm review-*", "rm -f *"), cwd=self.state)
