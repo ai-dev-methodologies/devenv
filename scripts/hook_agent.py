@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook for Agent (and its older name Task): the subagent call gate.
+"""PreToolUse hook for Agent (and its older name Task) and SendMessage: the subagent call gate.
 
 Reads one PreToolUse input (JSON) on stdin. It acts only on an install where the user chose, in /devenv:setup,
 the baseline group that installs the tier agent definitions: the group of the `agents/*.md` targets of
@@ -83,7 +83,29 @@ Denied:
      type also carries exactly one such `Verdict file:` line, so the round it reserves is the one review_rounds.py
      records (round 1 of a `-judge` key is recorded only with that reservation). The final judge's calls name
      verdict files of other keys and pass this rule.
+  7. Messages (SendMessage): a message of the main session to a lane whose newest line in the lane record (below)
+     names a unit the structure gate refuses: an `order=` target's name without `-order.md` is the unit, judged even
+     when it has a closed marker; a `verdict=` target's review key is judged as rule 4 judges it (a closed unit
+     passes). One refused target refuses the message. The recipient is `to` without a trailing ` [ref]` and the
+     spaces around it, case kept; an agent id `a<name>-<16 hex digits>` is read as that name. A subagent's message
+     (judged before any file is read), a shutdown request (an object or its JSON text), an empty message, a recipient
+     with no line, a newest line that is not a record line or names no target, a cwd outside a git repository and a
+     message the gate cannot judge (its state, the paths, the ledger or the record unreadable) pass with no output:
+     only rule 7 judges a message, and what it cannot judge goes ahead. A line that does not decode is left out.
+  8. A call whose prompt has a `Verdict file:` line naming a structure verdict (its review key ends in
+     review_rounds.STRUCTURE_ENDING) and whose type is not a review type (review_type: its definition's `## Return`
+     holds hook_return.VERDICT_RULE; a placed name is read from the placed file; `general-purpose` and `fork` have
+     none), judged after rule 6 and before every other rule, so a refused call reserves no round and records no lane.
 The reason names the missing argument, the pinned and the given values, or the name and the values it should carry.
+
+Lane record (record_lane): each Agent call the gate lets through with a `name` (blank, a tab or a line break: none),
+from a cwd inside a git repository and from the main session or a subagent alike, appends one line to
+`<improve_root>/state/lane-units.tsv` (LANES_NAME): the name, the UTC time and a cell per target, `order=<absolute
+path>` for each `Order file:` value ending in `-order.md` and `verdict=<absolute path>` for a single `Verdict file:`
+value naming a review key, tab-separated, appended only, with no header. A line with no target means the lane of that
+name has no known unit; it is added only to a record that is already there, so a repository that names no order and
+no verdict gets no record. A refused call writes no line, and a line that cannot be written never refuses a call. The
+write guard (hook_read.py) keeps tool calls from writing it, as it does the round ledger.
 
 Structure gate (review_rounds.gate_problem): rule 4 asks it under the ledger's lock after the check of a written,
 unrecorded round and before the cap's exemption and the reservation, so a unit that needs a structure review runs no
@@ -126,7 +148,9 @@ import unicodedata
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
-TOOLS = ("Agent", "Task")
+MESSAGE_TOOL = "SendMessage"
+TOOLS = ("Agent", "Task", MESSAGE_TOOL)
+LANES_NAME = "lane-units.tsv"  # one line per named Agent call the gate let through
 FORK = "fork"
 EXEMPT = ("statusline-setup",)
 FORK_LINE = "FORK_REASON: conversation-context"  # the one prompt line a fork is called with
@@ -221,6 +245,24 @@ def placed_reference(kind: str, claude: Path, ad):
             continue
         return path, ad.describe(fields), fields
     return None
+
+
+def review_type(kind: str, claude: Path, cwd: Path) -> bool:
+    """True when the type's definition is a review type: its `## Return` section holds the verdict file rule
+    (hook_return.VERDICT_RULE). A placed name is read from the placed file (as rule 3b), any other from the definition
+    agent_def resolves; a type with no definition (`general-purpose`, `fork`) is not. A placed file or a `## Return`
+    that cannot be read gives False; only a definition agent_def reports BROKEN or RECORD for raises Skip."""
+    ad = load_sibling("agent_def")
+    reference = placed_reference(kind, claude, ad)
+    if reference is not None:
+        found = {"found": True, "path": str(reference[0])}
+    else:
+        found, code = ad.resolve(kind, ad.local_definitions(cwd, claude), claude, {})
+        if code in (ad.BROKEN, ad.RECORD):
+            raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
+    hr = load_sibling("hook_return")
+    section = hr.return_section(found)
+    return section is not None and hr.VERDICT_RULE in section
 
 
 def project_off(data: dict, claude: Path) -> str | None:
@@ -326,6 +368,47 @@ def field_values(prompt, field: str) -> list:
         return []
     pattern = re.compile(rf"^\s*(?:[-*]\s+)?{re.escape(field)}:(.*)$")
     return [m.group(1).strip().strip("`").strip() for m in map(pattern.match, prompt.splitlines()) if m]
+
+
+def record_lane(name, prompt, cwd: Path) -> None:
+    """Appends one line to `<improve_root>/state/lane-units.tsv` (LANES_NAME) for a named Agent call the gate let
+    through: the name, the UTC time, then one cell per target: `order=<absolute path>` for each `Order file:` value
+    whose name ends in `-order.md` (made as order_problem makes it), and `verdict=<absolute path>` when the prompt has
+    one `Verdict file:` value that names a review key (made as review_problem makes it); a path with a tab or a line
+    break is left out. A name that is not a non-blank text, or that holds a tab or a line break, and a cwd outside a
+    git repository write nothing; the name is written without the spaces around it. A line with no target is added
+    only to a record that is already there. The line is written with one os.write and no lock (if lines are ever found mixed,
+    append under review_rounds.locked_ledger). Any error is swallowed: a record that cannot be written never refuses
+    the call."""
+    try:
+        if not isinstance(name, str) or not name.strip() or any(c in name for c in "\t\r\n"):
+            return
+        if load_sibling("rules_layer").git_layers(cwd)[0] is None:
+            return
+        rr = load_sibling("review_rounds")
+        targets = [f"order={p}" for p in (Path(cwd, os.path.expanduser(v)) for v in field_values(prompt, ORDER_FIELD))
+                   if p.name.casefold().endswith("-order.md")]
+        verdicts = field_values(prompt, VERDICT_FIELD)
+        if len(verdicts) == 1 and verdicts[0]:
+            path = Path(verdicts[0]).expanduser()
+            path = path if path.is_absolute() else cwd / path
+            if rr.KEY_RE.fullmatch(rr.key_of(path)):
+                targets.append(f"verdict={path}")
+        targets = [t for t in targets if not any(c in t for c in "\t\r\n")]
+        state_top, state = rr.state_location(cwd)
+        line = ("\t".join([name.strip(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), *targets]) + "\n").encode("utf-8")
+        # a line with no target is only added to a record that is there (FileNotFoundError, swallowed below), so a
+        # repository that never names an order or a verdict gets no state folder
+        fd = rr.open_nofollow(state / LANES_NAME, os.O_WRONLY | os.O_APPEND | (os.O_CREAT if targets else 0), state_top,
+                              make_dirs=bool(targets))
+        try:
+            # one write call; if the system writes only part of the line, the next line is joined to it, and a lane
+            # whose newest line is so broken has no known unit (its messages pass)
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except Exception:  # the call was let through: a record that cannot be written does not change that
+        return
 
 
 def layer_files(claude: Path, cwd: Path):
@@ -636,6 +719,82 @@ def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list 
     return run_checks(commands, order, top, advice)
 
 
+def message_problem(data: dict, claude: Path) -> str | None:
+    """Rule 7: the refusal reason for the main session's SendMessage to a lane whose newest line in the lane record
+    (LANES_NAME, written by record_lane) names a unit the structure gate (review_rounds.gate_problem) refuses, else
+    None. Everything it cannot judge passes: a subagent's message (before any file is read), a gate that is off or
+    cannot be read, `## project-off`, a shutdown request (an object, or JSON text of one), an empty message, a
+    recipient with no line, a newest line that is not a record line or names no target, a cwd outside a git
+    repository, and any error. The recipient is `to` without a trailing ` [ref]` and spaces, case kept; an agent id
+    `a<name>-<16 hex digits>` is read as that name."""
+    try:
+        if data.get("agent_id"):
+            return None
+        tool_input = data.get("tool_input")
+        if not gate_on(claude) or not isinstance(tool_input, dict) or project_off(data, claude) is not None:
+            return None
+        message, to = tool_input.get("message"), tool_input.get("to")
+        if message is None or (isinstance(message, str) and not message.strip()):
+            return None
+        shaped = message
+        if isinstance(message, str):
+            try:
+                shaped = json.loads(message)
+            except (ValueError, RecursionError):
+                shaped = None  # plain text
+        if isinstance(shaped, dict) and shaped.get("type") == "shutdown_request":
+            return None
+        if not isinstance(to, str) or not to.strip():
+            return None
+        to = re.sub(r"\s+\[[^\[\]]*\]\Z", "", to.strip()).strip()
+        ident = re.fullmatch(r"a(.+)-[0-9a-f]{16}", to)
+        to = ident.group(1) if ident else to
+        cwd = data.get("cwd")
+        cwd = (Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()).resolve()
+        if load_sibling("rules_layer").git_layers(cwd)[0] is None:
+            return None
+        rr = load_sibling("review_rounds")
+        state_top, state = rr.state_location(cwd)
+        try:
+            fd = rr.open_nofollow(state / LANES_NAME, os.O_RDONLY, state_top)
+        except FileNotFoundError:
+            return None
+        # Deliberate shortcut: the whole record is read on each message; past 1 MiB, read only its end instead.
+        with os.fdopen(fd, "rb") as fh:
+            data_lines = fh.read().split(b"\n")
+        newest = None
+        for raw in data_lines:
+            try:
+                cells = raw.decode("utf-8").split("\t")
+            except UnicodeDecodeError:
+                continue  # a broken line: left out, the others still count
+            if cells[0] == to:
+                newest = cells
+        if newest is None or len(newest) < 2 or not rr.UTC_RE.fullmatch(newest[1]):
+            return None
+        targets = []
+        for cell in newest[2:]:
+            kind, sep, value = cell.partition("=")
+            if not sep or kind not in ("order", "verdict") or not Path(value).is_absolute():
+                return None  # not a record line; the lines before it are not read
+            path = Path(value)
+            if kind == "order":
+                targets.append((path.name[:-len("-order.md")], path.parent, False))
+            elif rr.KEY_RE.fullmatch(rr.key_of(path)):
+                targets.append((rr.key_of(path), path.parent, True))
+        if not targets:
+            return None
+        rows = rr.read_rows(state / rr.LEDGER_NAME, state_top)
+        top = layer_files(claude, cwd)[1]
+        for key, area, closed_passes in targets:
+            why = rr.gate_problem(rows, state, top, key, area, lambda k, r: exempt_problem(top, k, r), closed_passes)
+            if why:
+                return f"[devenv] Denied: this message goes to the lane `{to}`, started for {key}: {why}"
+        return None
+    except Exception:  # a message the gate cannot judge goes ahead
+        return None
+
+
 def subagent_refusal(why: str) -> str:
     return (f"[devenv] Denied: a subagent does not dispatch orders: this call comes from a subagent (its input "
             f"carries agent_id) and {why} while `## {DISPATCH_SECTION}` holds a command here. Only the main session "
@@ -693,6 +852,9 @@ def decide(data: dict, claude: Path):
     tool = data.get("tool_name")
     if isinstance(tool, str) and tool not in TOOLS:
         return None
+    if tool == MESSAGE_TOOL:  # rule 7 only; what it cannot judge passes
+        problem = message_problem(data, claude)
+        return deny(problem) if problem else None
     if not gate_on(claude):
         return None
     if tool not in TOOLS:
@@ -710,6 +872,13 @@ def decide(data: dict, claude: Path):
     lane_problem = second_judgment_problem(kind, tool_input.get("prompt"), claude, cwd.resolve())
     if lane_problem:
         return deny(lane_problem)
+    verdicts = field_values(tool_input.get("prompt"), VERDICT_FIELD)
+    rr = load_sibling("review_rounds") if verdicts else None
+    structure = [v for v in verdicts if v and rr.key_of(Path(v)).endswith(rr.STRUCTURE_ENDING)]
+    if structure and not review_type(kind, claude, cwd.resolve()):
+        return deny(f"[devenv] Denied: `{VERDICT_FIELD}: {structure[0]}` names a structure verdict, and subagent_type "
+                    f"{kind} is not a review type: a structure review goes to a type whose definition's `## Return` "
+                    f"asks for a `{VERDICT_FIELD}: <path>` line (a review or judge type). Dispatch it to such a type.")
     if kind.casefold() == FORK:  # Claude Code ignores the case of a type name
         lines = tool_input.get("prompt").splitlines() if isinstance(tool_input.get("prompt"), str) else []
         if not any(ln.strip() == FORK_LINE for ln in lines):
@@ -723,6 +892,8 @@ def decide(data: dict, claude: Path):
                                  bool(data.get("agent_id")), advice)
         out = deny(problem) if problem else None
         out = dict(out or {}, systemMessage="\n".join(notices)) if notices else out
+        if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+            record_lane(tool_input.get("name"), tool_input.get("prompt"), cwd.resolve())
         return advise(out, advice)
     forced = forced_model()
     given = {k: tool_input.get(k) for k in ("model", "effort")}
@@ -784,6 +955,8 @@ def decide(data: dict, claude: Path):
     shown = [warn] if warn else []
     if shown or notices:
         out = dict(out or {}, systemMessage="\n".join(shown + notices))
+    if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+        record_lane(tool_input.get("name"), tool_input.get("prompt"), cwd.resolve())
     return advise(out, advice)
 
 

@@ -41,7 +41,7 @@ HANDBACK_TOOL = load_module("hook_return").HANDBACK_TOOL
 EXPECTED = sorted([
     ("SessionStart", None, [f"{PLUGIN_ROOT}/scripts/hook_session_start.py"]),
     ("PreToolUse", "Read|Write|Edit|Bash", [f"{PLUGIN_ROOT}/scripts/hook_read.py"]),
-    ("PreToolUse", "Agent|Task", [f"{PLUGIN_ROOT}/scripts/hook_agent.py"]),
+    ("PreToolUse", "Agent|Task|SendMessage", [f"{PLUGIN_ROOT}/scripts/hook_agent.py"]),
     ("PreToolUse", HANDBACK_TOOL, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "handback", "--data", PLUGIN_DATA]),
     ("PostToolUse", "Bash", [f"{PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", f"{PLUGIN_DATA}/bash-out"]),
     ("SubagentStop", None, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "stop"]),
@@ -132,7 +132,7 @@ class RegistrationRunTests(unittest.TestCase):
                 "input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 100000}}}
             transcript.write_text(json.dumps(record) + "\n", encoding="utf-8")
             return dict(self.fixture("context_stop.json"), transcript_path=str(transcript))
-        if matcher == "Agent|Task":  # no baseline state in the temporary home: the gate is off and silent
+        if matcher == "Agent|Task|SendMessage":  # no baseline state in the temporary home: the gate is off and silent
             return {"session_id": "registration-test", "cwd": str(self.proj), "hook_event_name": event,
                     "tool_name": "Agent", "tool_input": {"description": "d", "prompt": "p",
                                                          "subagent_type": "general-purpose"}}

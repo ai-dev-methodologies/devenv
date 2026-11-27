@@ -1658,6 +1658,18 @@ class ReviewRoundsGuardTests(HookReadCase):
         self.assertDenied(self.sub(self.bash(f"{self.ENTRY} record . v.md")))
         self.assertEqual([10, 11], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
 
+    def test_the_lane_unit_record_is_guarded_like_the_ledger(self):
+        lanes = self.state / "lane-units.tsv"
+        for data in (self.write(lanes), self.edit(lanes), self.bash("rm .improve/state/lane-units.tsv"),
+                     self.bash(f"printf '' > {lanes}"), self.sub(self.write(lanes))):
+            with self.subTest(data["tool_input"]):
+                self.assertIn("review record", self.assertDenied(data))
+        self.assertAllowed(self.bash(f"cat {lanes}"))
+        (self.state / "dispatch-seal").mkdir(parents=True, exist_ok=True)
+        for cmd in (f"rm {self.state}/lane-unit*", f"echo x > {self.state}/lane-unit*"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd))
+
 
 class CrossVerifySettingsGuardTests(HookReadCase):
     """`## cross-verify` of the user layer (the reviewers and the allow list of reads outside the work folder) belongs

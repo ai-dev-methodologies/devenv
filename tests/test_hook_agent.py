@@ -649,7 +649,7 @@ class DispatchCheckTests(Case):
 
     def test_the_check_time_limit_is_shorter_than_the_hook_timeout(self):
         hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
-        handler = next(h for g in hooks if g.get("matcher") == "Agent|Task" for h in g["hooks"])
+        handler = next(h for g in hooks if g.get("matcher") == "Agent|Task|SendMessage" for h in g["hooks"])
         module = load_hook()
         self.assertIsInstance(handler.get("timeout"), int)
         self.assertLessEqual(module.CHECK_SECONDS + 30, handler["timeout"])
@@ -1573,7 +1573,8 @@ class StructureGateTests(Case):
         self.assertIn("wrgap-f2 needs a structure review", reason)
         self.assertNotIn("has used its", reason)
         # (c) the structure review itself
-        self.assertIsNone(self.passed(self.review("wrgap-f2-structure-verdict.md")))
+        self.assertIsNone(self.passed(self.call("reviewer" + "-high", model="opus", effort="high",
+                                                prompt="Review it.\nVerdict file: .improve/engine/wrgap-f2-structure-verdict.md\n")))
         # (d) another unit
         self.assertIsNone(self.passed(self.order("other")))
         self.assertIsNone(self.passed(self.review("other-verdict.md")))
@@ -1710,6 +1711,333 @@ class StructureGateTests(Case):
         data = self.order("x")
         data["cwd"] = str(tree)
         self.assertIn("x needs a structure review", self.denied_here(module, data))
+
+
+class LaneRecordTests(Case):
+    """The gate appends one line (name, UTC time, the `Order file:` and `Verdict file:` targets) to
+    `<improve_root>/state/lane-units.tsv` for each named Agent call it lets through; the main session's SendMessage to
+    a name is judged by the structure gate of the unit on that name's newest line, and a structure verdict key's
+    `Verdict file:` call goes only to a review type."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        (self.root / "devenv.local.md").write_text("## review-rounds\nrounds: 3\n", encoding="utf-8")
+        self.area = self.proj / ".improve" / "engine"
+        self.area.mkdir(parents=True)
+        self.state = self.proj / ".improve" / "state"
+        self.ledger = self.state / "review-rounds.tsv"
+        self.lanes = self.state / "lane-units.tsv"
+        self.answers = 0
+
+    def rows(self, *rows):
+        """Appends ledger rows (key, round, H) with a fresh sha256 and the time now."""
+        import time
+        self.state.mkdir(parents=True, exist_ok=True)
+        lines = [] if self.ledger.exists() else [load_hook().load_sibling("review_rounds").HEADER.rstrip("\n")]
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        for key, rnd, h in rows:
+            lines.append("\t".join((key, str(rnd), str(h), "0", "0", os.urandom(32).hex(), stamp,
+                                    f"review-archive/{key}-r{rnd}.md")))
+        with self.ledger.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def order_path(self, unit):
+        path = self.area / f"{unit}-order.md"
+        path.write_text("order\n", encoding="utf-8")
+        return path
+
+    def message(self, to, message="Fix the two findings, then return.", agent_id=None, cwd=None):
+        data = {"session_id": SESSION, "transcript_path": str(self.tmp / "session.jsonl"),
+                "cwd": str(cwd or self.proj), "hook_event_name": "PreToolUse", "tool_name": "SendMessage",
+                "tool_input": {"to": to, "message": message, "summary": "fix"}, "tool_use_id": "toolu_m"}
+        if agent_id:
+            data.update(agent_id=agent_id, agent_type="general-purpose")
+        return data
+
+    def placed(self, kind):
+        """The bundle's own definition of `kind`, copied as it is into the temporary home's agents folder."""
+        (self.root / "agents" / f"{kind}.md").write_bytes((ROOT / "baseline" / "files" / "agents" /
+                                                           f"{kind}.md").read_bytes())
+
+    def dispatch(self, name, kind="pinned-agent", model="opus", effort="xhigh", lines="", cwd=None):
+        """The gate's output for one Agent call of `kind` named `name` (None: no name) whose prompt holds `lines`."""
+        fields = {"model": model, "effort": effort, "prompt": "Do the work.\n" + lines}
+        if name is not None:
+            fields["name"] = name
+        data = self.call(kind, **fields)
+        if cwd is not None:
+            data["cwd"] = str(cwd)
+        return self.run_hook(data)
+
+    def records(self):
+        """The lines of the lane record split at tabs; [] when there is none."""
+        if not self.lanes.exists():
+            return []
+        return [ln.split("\t") for ln in self.lanes.read_text(encoding="utf-8").splitlines()]
+
+    def is_deny(self, out):
+        self.assertEqual("deny", ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), out)
+        return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def x_lanes(self):
+        """Lanes started while the ledger is empty (one with x's order, one with a round of x, one with another unit's
+        order, one with no target line), then x needs a structure review."""
+        for name, lines in (("xfix-opus-xhigh", f"Order file: {self.order_path('x')}\n"),
+                            ("xrev-opus-xhigh", "Verdict file: .improve/engine/x-verdict.md\n"),
+                            ("otherfix-opus-xhigh", f"Order file: {self.order_path('other')}\n"),
+                            ("plain-opus-xhigh", "")):
+            self.assertIsNone(self.dispatch(name, lines=lines))
+        self.rows(("x-goal", 1, 1), ("x", 1, 1), ("x-judge", 1, 1))
+
+    def y_closed(self):
+        """Lanes of y's order and of a round of y, then y needs a structure review and has a closed marker."""
+        for name, lines in (("yfix-opus-xhigh", f"Order file: {self.order_path('y')}\n"),
+                            ("yrev-opus-xhigh", "Verdict file: .improve/engine/y-verdict.md\n")):
+            self.assertIsNone(self.dispatch(name, lines=lines))
+        self.rows(("y-goal", 1, 1), ("y", 1, 1), ("y-judge", 1, 1))
+        (self.state / "dispatch-seal").mkdir(parents=True, exist_ok=True)
+        (self.state / "dispatch-seal" / "y.closed").write_text("{}\n", encoding="utf-8")
+
+    def running_keys(self):
+        running = self.state / "review-running.tsv"
+        if not running.exists():
+            return []
+        return [ln.split("\t")[0] for ln in running.read_text(encoding="utf-8").splitlines()[1:]]
+
+    def in_process(self):
+        """The hook module with the account's home pointed at the temporary home (as in StructureGateTests)."""
+        module = load_hook()
+        module.ACCOUNT_HOME = self.home
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return module
+
+    def denied_here(self, module, data):
+        out = module.decide(data, self.root)
+        spec = (out or {}).get("hookSpecificOutput") or {}
+        self.assertEqual("deny", spec.get("permissionDecision"), out)
+        return spec["permissionDecisionReason"]
+
+    def answer(self, module, key, rnd):
+        """The user's answer `Run round <rnd> once` to a question dialog naming `key` and `round <rnd>`, in the session
+        transcript, then the exemption row of `key` and that round recorded with the transcript check."""
+        self.answers += 1
+        label = f"Run round {rnd} once"
+        question = f"Go on with {key} for round {rnd}?"
+        folder = self.home / ".claude" / "projects" / "-proj"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / f"{SESSION}.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(
+                {"type": "user", "uuid": f"u-message-{self.answers}", "sourceToolAssistantUUID": f"a{self.answers}",
+                 "message": {"role": "user", "content": [
+                     {"type": "tool_result", "tool_use_id": f"toolu_m{self.answers}",
+                      "content": f'The user answered: "{question}"="{label}".'}]},
+                 "toolUseResult": {"questions": [{"question": question, "header": "Structure", "multiSelect": False,
+                                                  "options": [{"label": label, "description": ""}]}],
+                                   "answers": {question: label}, "annotations": {}}}) + "\n")
+        ex = module.load_sibling("review_exempt")
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            code = ex.main(["record", str(self.proj), "--key", key, "--round", str(rnd), "--quote", label,
+                            "--session", SESSION, "--require-key-in-question"], account_home=self.home)
+        self.assertEqual(0, code, err.getvalue())
+
+    def test_a_named_dispatch_the_gate_lets_through_records_its_name_and_unit_lines(self):
+        utc = load_hook().load_sibling("review_rounds").UTC_RE
+        order = self.order_path("x")
+        # (a) a named call with an order: one line, name, time, the order's absolute path
+        self.assertIsNone(self.dispatch("xfix-opus-xhigh", lines=f"Order file: {order}\n"))
+        lines = self.records()
+        self.assertEqual(1, len(lines), lines)
+        name, when, *targets = lines[-1]
+        self.assertEqual(("xfix-opus-xhigh", [f"order={order}"]), (name, targets))
+        self.assertTrue(utc.fullmatch(when), when)
+        self.assertTrue(self.lanes.read_bytes().endswith(b"\n"))
+        # (b) a relative `Verdict file:` is recorded as the absolute path the round reads
+        self.assertIsNone(self.dispatch("xrev-opus-xhigh", lines="Verdict file: .improve/engine/x-verdict.md\n"))
+        self.assertEqual(["xrev-opus-xhigh", f"verdict={self.area / 'x-verdict.md'}"],
+                         [self.records()[-1][0], *self.records()[-1][2:]])
+        # (c) a named call with no target line: name and time only
+        self.assertIsNone(self.dispatch("plain-opus-xhigh"))
+        self.assertEqual(3, len(self.records()))
+        self.assertEqual(["plain-opus-xhigh"], [self.records()[-1][0]])
+        self.assertEqual(2, len(self.records()[-1]))
+        # (d) a refused call (an effort other than the pin) and (e) a call with no name add no line
+        self.is_deny(self.dispatch("xfix-opus-high", effort="high", lines=f"Order file: {order}\n"))
+        self.assertEqual(3, len(self.records()))
+        self.assertIsNone(self.dispatch(None, lines=f"Order file: {order}\n"))
+        self.assertEqual(3, len(self.records()))
+        # (f) outside a git repository the call passes and nothing is written there
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        self.assertIsNone(self.dispatch("xfix-opus-xhigh", lines=f"Order file: {order}\n", cwd=outside))
+        self.assertFalse((outside / ".improve").exists())
+        self.assertEqual(3, len(self.records()))
+        # (g) a record that cannot be written (a name that does not encode) does not refuse the call
+        out = self.run_hook(self.call("statusline-setup", name="x\udcffy"))
+        self.assertNotEqual("deny", ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), out)
+        self.assertEqual(3, len(self.records()))
+        # (h) a subagent's named call is recorded as well
+        self.assertIsNone(self.run_hook(self.call("pinned-agent", agent_id="a1", model="opus", effort="xhigh",
+                                                  name="subfix-opus-xhigh", prompt=f"Do the work.\nOrder file: {order}\n")))
+        self.assertEqual(["subfix-opus-xhigh", f"order={order}"], [self.records()[-1][0], *self.records()[-1][2:]])
+        # (i) the name is written without the spaces around it
+        self.passed(self.call("statusline-setup", name="  sl  "))
+        self.assertEqual("sl", self.records()[-1][0])
+        # (j) in a repository with no record, a named call with no target line writes nothing; (k) a call with a
+        # target line starts the record there; (l) once it is there, a call with no target line is added too
+        fresh = self.tmp / "fresh"
+        subprocess.run(["git", "init", "-q", str(fresh)], check=True)
+        lanes = fresh / ".improve" / "state" / "lane-units.tsv"
+        self.assertIsNone(self.dispatch("plain-opus-xhigh", cwd=fresh))
+        self.assertFalse((fresh / ".improve" / "state").exists())
+        self.assertFalse(lanes.exists())
+        self.assertIsNone(self.dispatch("ffix-opus-xhigh", lines=f"Order file: {fresh / 'f-order.md'}\n", cwd=fresh))
+        self.assertEqual(["ffix-opus-xhigh"], [ln.split("\t")[0] for ln in lanes.read_text(encoding="utf-8").splitlines()])
+        self.assertIsNone(self.dispatch("plain-opus-xhigh", cwd=fresh))
+        self.assertEqual(["ffix-opus-xhigh", "plain-opus-xhigh"],
+                         [ln.split("\t")[0] for ln in lanes.read_text(encoding="utf-8").splitlines()])
+
+    def test_a_message_from_the_main_session_to_a_recorded_lane_of_a_unit_that_needs_a_structure_review_is_denied(self):
+        self.x_lanes()
+        # (a) to the lane of x's order by its name
+        reason = self.denied(self.message("xfix-opus-xhigh"))
+        for needle in ("x needs a structure review", "xfix-opus-xhigh"):
+            self.assertIn(needle, reason)
+        # (b) the name with a ref, the name with spaces around it
+        for to in ("xfix-opus-xhigh [3fa9c1]", "  xfix-opus-xhigh  "):
+            with self.subTest(to=to):
+                self.denied(self.message(to))
+        # (c) the same message from a subagent is not judged
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh", agent_id="a1")))
+        # (d) the lane of a round of x
+        self.assertIn("x needs a structure review", self.denied(self.message("xrev-opus-xhigh")))
+        # (e) a structured message other than a shutdown request
+        reason = self.denied(self.message("xfix-opus-xhigh",
+                                          {"type": "plan_approval_response", "request_id": "r", "approve": True}))
+        self.assertIn("x needs a structure review", reason)
+        # (f) the lane of a closed unit's order is judged even so
+        self.y_closed()
+        self.assertIn("y needs a structure review", self.denied(self.message("yfix-opus-xhigh")))
+        # (g) the lane's id `a<name>-<16 hex digits>` is read as its name
+        self.assertIn("x needs a structure review", self.denied(self.message("axfix-opus-xhigh-320940a1b3a8aba8")))
+
+    def test_a_message_to_a_lane_of_another_unit_no_known_unit_or_a_newer_lane_of_that_name_passes(self):
+        self.x_lanes()
+        # (a) another unit, no target line, names with no line, an id of no recorded name, an id not of that form, a
+        # name in other capitals
+        for to in ("otherfix-opus-xhigh", "plain-opus-xhigh", "main", "nobody", "anobody-opus-xhigh-320940a1b3a8aba8",
+                   "axfix-opus-xhigh-320940a1b3a8", "XFIX-opus-xhigh"):
+            with self.subTest(to=to):
+                self.assertIsNone(self.run_hook(self.message(to)))
+        # (b) a shutdown request (an object or its JSON text) and an empty message
+        for message in ({"type": "shutdown_request"}, '{"type": "shutdown_request"}', ""):
+            with self.subTest(message=message):
+                self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh", message)))
+        # (c) the newest line of a name decides: the name started again with no target line passes
+        self.denied(self.message("xfix-opus-xhigh"))
+        self.assertIsNone(self.dispatch("xfix-opus-xhigh"))
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh")))
+        # (d) the structure review lane of x, while x stands
+        self.placed("reviewer" + "-high")
+        self.assertIsNone(self.dispatch("xstruct-opus-high", "reviewer" + "-high", effort="high",
+                                        lines="Verdict file: .improve/engine/x-structure-verdict.md\n"))
+        self.assertIsNone(self.run_hook(self.message("xstruct-opus-high")))
+        # (e) outside a git repository
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        self.assertIsNone(self.run_hook(self.message("xrev-opus-xhigh", cwd=outside)))
+        # (f) the lane of a closed unit's round
+        self.y_closed()
+        self.assertIsNone(self.run_hook(self.message("yrev-opus-xhigh")))
+        # (g) the user's word opens the unit for its lanes too (in process, the account's home is the temporary one)
+        module = self.in_process()
+        self.assertIsNone(self.dispatch("zfix-opus-xhigh", lines=f"Order file: {self.order_path('z')}\n"))
+        self.rows(("z-goal", 1, 1), ("z", 1, 1), ("z-judge", 1, 1))
+        reason = self.denied_here(module, self.message("zfix-opus-xhigh"))
+        for needle in ("z-structure-open", "round 3"):
+            self.assertIn(needle, reason)
+        self.answer(module, "z-structure-open", 3)
+        self.assertIsNone(module.decide(self.message("zfix-opus-xhigh"), self.root))
+
+    def test_a_message_the_gate_cannot_judge_passes_and_agent_calls_stay_fail_closed(self):
+        self.x_lanes()
+        self.denied(self.message("xfix-opus-xhigh"))
+        kept, ledger, order = self.lanes.read_bytes(), self.ledger.read_bytes(), self.area / "x-order.md"
+
+        def back():
+            self.lanes.write_bytes(kept)
+            self.ledger.write_bytes(ledger)
+
+        # (a) the record removed
+        self.lanes.unlink()
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh")))
+        back()
+        # (b) the name's newest line is not a record line: the lines before it are not read
+        with self.lanes.open("ab") as fh:
+            fh.write(f"xfix-opus-xhigh\tnot-a-time\torder={order}\n".encode("utf-8"))
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh")))
+        back()
+        # (c) a line that does not decode is left out, the other lines still judge
+        with self.lanes.open("ab") as fh:
+            fh.write(b"\xff\n")
+        self.denied(self.message("xfix-opus-xhigh"))
+        back()
+        # (d) paths the ledger cannot be found from (an absolute improve_root)
+        project = self.proj / ".claude" / "devenv.local.md"
+        project.parent.mkdir(exist_ok=True)
+        project.write_text("## paths\nimprove_root: /abs\n", encoding="utf-8")
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh")))
+        project.unlink()
+        # (e) a ledger that does not parse
+        with self.ledger.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write("bad\n")
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh")))
+        back()
+        # (f) the gate's own state cannot be read: the message passes, an Agent call is still refused
+        (self.root / "state" / "devenv-baseline.json").write_text("{", encoding="utf-8")
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh")))
+        self.assertIn("cannot judge", self.is_deny(self.dispatch("xfix-opus-xhigh")))
+        # (g) `## project-off` for this repository: the message to the lane of a unit that stands passes
+        self.chosen()
+        self.denied(self.message("xfix-opus-xhigh"))
+        (self.root / "devenv.local.md").write_text(f"## review-rounds\nrounds: 3\n\n## project-off\n{self.proj}: "
+                                                   f"agent-gate\n", encoding="utf-8")
+        self.assertIsNone(self.run_hook(self.message("xfix-opus-xhigh")))
+
+    def test_a_structure_review_is_dispatched_only_to_a_review_type(self):
+        line = "Verdict file: .improve/engine/x-structure-verdict.md\n"
+        # (a) a type whose definition has no verdict file rule: refused, no round reserved, no lane recorded
+        reason = self.is_deny(self.dispatch("xstructbad-opus-xhigh", lines=line))
+        for needle in ("x-structure-verdict.md", "is not a review type"):
+            self.assertIn(needle, reason)
+        self.assertNotIn("x-structure", self.running_keys())
+        self.assertNotIn("xstructbad-opus-xhigh", [r[0] for r in self.records()])
+        # (b) a fork
+        self.assertIn("is not a review type", self.denied(self.call("fork", prompt=f"{FORK_PROMPT}\n{line}")))
+        self.assertNotIn("x-structure", self.running_keys())
+        # (c) the placed review type (the bundle's copy)
+        self.assertIsNone(self.passed(self.call("reviewer" + "-high", model="opus", effort="high",
+                                                prompt=f"Review it.\n{line}")))
+        self.assertIn("x-structure", self.running_keys())
+        # (d) another key goes to any type as before
+        self.assertIsNone(self.passed(self.call("pinned-agent", model="opus", effort="xhigh",
+                                                prompt="Review it.\nVerdict file: .improve/engine/x-verdict.md\n")))
+        # (e) a placed implementation type
+        self.placed("executor" + "-high")
+        reason = self.denied(self.call("executor" + "-high", model="sonnet", effort="high",
+                                       prompt="Do it.\nVerdict file: .improve/engine/v-structure-verdict.md\n"))
+        self.assertIn("is not a review type", reason)
+        # (f) a project definition whose `## Return` has the verdict file rule
+        local = self.proj / ".claude" / "agents" / "local-review.md"
+        local.parent.mkdir(parents=True)
+        local.write_text("---\nname: local-review\ndescription: test\nmodel: opus\neffort: high\n---\n\nReview.\n\n"
+                         "## Return\n\n- With a line `Verdict file: <path>`, write the verdict to that file.\n",
+                         encoding="utf-8")
+        self.assertIsNone(self.passed(self.call("local-review", model="opus", effort="high",
+                                                prompt="Review it.\nVerdict file: .improve/engine/w-structure-verdict.md\n")))
 
 
 if __name__ == "__main__":
