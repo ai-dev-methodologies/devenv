@@ -6,10 +6,14 @@ Every run uses a temporary git project and a temporary home (`--home`, with the 
 match); nothing here reads the real home folder or the real ledger: the real ledger rows of two units are kept in this
 file.
 """
+import calendar
 import contextlib
+import datetime
+import hashlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -21,8 +25,19 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "review_rounds.py"
 STATE = Path(".improve") / "state"
-OK, USAGE = 0, 2
-SESSION = "s1"
+OK, USAGE, FILE_ERROR = 0, 2, 5
+SESSION = "0e0e0e0e-1111-4222-8333-444444444444"  # a session id lane_ledger.record_start takes
+SESSION2 = "00000000-1111-4222-8333-444444444444"  # a second session, listed before SESSION
+LEDGER_AGO = 1200  # run_tool stamps a ledger row this many seconds before now
+# a saved return of a named lane: its agent id and its name
+LANE_FILE = re.compile(r"(a(.+)-[0-9a-f]{16})-[0-9]+(?:-rewrite)?\.md")
+
+
+def ledger_module():
+    spec = importlib.util.spec_from_file_location("lane_ledger_rcgate_under_test", ROOT / "scripts" / "lane_ledger.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 LINE2 = "H 0 · M 0 · L 0"
 FOUND, NONE = "구조 원인 있음", "구조 원인 없음"
 NOT_IN_A_STRUCTURE_STEP = ("fix pass, then", "confirmation round", "exempt-record", "user's yes")
@@ -80,6 +95,11 @@ def load():
     return module
 
 
+def agent_id(name, run=0):
+    """The agent id `a<name>-<16 hex digits>` of a lane named `name`; `run` tells apart lanes started under one name."""
+    return f"a{name}-{hashlib.sha256(f'{name}:{run}'.encode('utf-8')).hexdigest()[:16]}"
+
+
 def verdict(h=0, m=0, l=0, body="finding one"):
     return f"Received follow-up instructions: 0\nH {h} · M {m} · L {l}\n{body}\n"
 
@@ -128,12 +148,21 @@ class GateCase(unittest.TestCase):
     def run_tool(self, *args, home=True, account=None, env_home=None, between=None):
         """review_rounds.main in this process; the account's home folder (pwd) is the temporary home unless
         `account` names another folder, and HOME is `env_home` when given. `between` runs right before the ledger
-        lock is taken, as another record that lands after the checks."""
+        lock is taken, as another record that lands after the checks. A row's UTC time is LEDGER_AGO seconds before
+        now, so a lane line of lane_line (ten minutes ago) is later than the rows and earlier than a return saved now,
+        as a lane started after the unit's last verdict and returning later is."""
         module = load()
         argv = ["record", str(self.repo), *map(str, args)] + (["--home", str(self.home)] if home else [])
         owner = types.SimpleNamespace(pw_dir=str(self.home if account is None else account))
         out, err = io.StringIO(), io.StringIO()
+
+        class Earlier(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.datetime.now(tz) - datetime.timedelta(seconds=LEDGER_AGO)
+
         with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(module, "datetime", Earlier))
             stack.enter_context(mock.patch("pwd.getpwuid", return_value=owner))
             if env_home is not None:
                 stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(env_home)}))
@@ -186,15 +215,43 @@ class GateCase(unittest.TestCase):
             self.assertEqual(OK, proc.returncode, proc.stderr)
         return [(f"{unit}-goal", 1, 2), (unit, 1, 1), (f"{unit}-judge", 1, 1)]
 
-    def saved(self, agent, n, text, base=None):
-        """A saved return `<agent>-<n>.md` under `<base>/.claude/state/returns/s1/` (base: the temporary home)."""
-        path = (self.home if base is None else base) / ".claude" / "state" / "returns" / SESSION / f"{agent}-{n}.md"
+    def saved(self, agent, n, text, base=None, session=SESSION, run=0, rewrite=False):
+        """A saved return `<agent id>-<n>.md` (`-<n>-rewrite.md` with `rewrite`) of the lane named `agent` (agent_id)
+        under `<base>/.claude/state/returns/<session>/` (base: the temporary home)."""
+        folder = (self.home if base is None else base) / ".claude" / "state" / "returns" / session
+        path = folder / f"{agent_id(agent, run)}-{n}{'-rewrite' if rewrite else ''}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode("utf-8"))
         return path
 
-    def record_structure(self, saved, unit="x", name=None, **kw):
+    def start(self, ident, when=None, session=SESSION):
+        """The SubagentStart marker line of agent id `ident` (lane_ledger.record_start, as the hook writes it) at
+        `when` (default five minutes ago: after a lane_line and after the rows of run_tool)."""
+        ledger_module().record_start(self.home / ".claude" / "state", session, ident,
+                                     now=time.time() - 300 if when is None else when)
+
+    def lane_line(self, name, target, when=None):
+        """The Agent gate's lane record line of lane `name` (hook_agent.record_lane): the name, the UTC time `when`
+        (default ten minutes ago: after the rows of run_tool, before a start) and `verdict=<target>`."""
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600 if when is None else when))
+        self.lane_raw(f"{name}\t{stamp}\tverdict={target}")
+
+    def lane_raw(self, line):
+        """Appends `line` (text, or bytes as they are) and a line break to the lane record."""
+        path = self.repo / STATE / "lane-units.tsv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "ab") as fh:
+            fh.write((line if isinstance(line, bytes) else line.encode("utf-8")) + b"\n")
+
+    def record_structure(self, saved, unit="x", name=None, lane=True, **kw):
+        """Records a structure verdict from `saved`; with `lane`, the lane its name holds is first recorded as
+        dispatched for that verdict file (lane_line) and then as started (start), as the Agent gate and the
+        SubagentStart hook record a lane."""
         target = self.work / (name or f"{unit}-structure-verdict.md")
+        found = LANE_FILE.fullmatch(Path(saved).name)
+        if lane and found:
+            self.lane_line(found.group(2), target)
+            self.start(found.group(1))
         return self.run_tool(target, "--from-file", saved, "--line2", LINE2, **kw)
 
 
@@ -428,6 +485,297 @@ class StructureGateTests(GateCase):
         self.assertEqual(OK, proc.returncode, proc.stderr)
         self.assertIn("고른 안: x-structure r2 · ", proc.stdout)
         self.assertIn("and record the user's decision", proc.stdout)
+
+
+class NewLaneTests(GateCase):
+    """Order rcgate-new (memo revision 3): a structure verdict is recorded only under its verdict file's own key (K),
+    from the saved return of an agent id first started after the unit's last verdict row (N), whose name's newest lane
+    record line at or before that start names this verdict file (D)."""
+
+    def setUp(self):
+        super().setUp()
+        self.counted = self.stand("x")
+        self.text = text_of(structure_lines(self.counted))
+        self.target = self.work / "x-structure-verdict.md"
+        self.returns = self.home / ".claude" / "state" / "returns"
+        self.marker = self.home / ".claude" / "state" / "lanes" / "started" / SESSION
+        self.last = self.newest_row()
+
+    def newest_row(self):
+        """The UTC epoch of the newest row of x, x-goal and x-judge (T)."""
+        return max(calendar.timegm(time.strptime(r[6], "%Y-%m-%dT%H:%M:%SZ")) for r in self.rows_of()
+                   if r[0] in ("x", "x-goal", "x-judge"))
+
+    def kept(self):
+        """The bytes of every file in the state folder but the lane record: ledger, running rounds, kept copies."""
+        state = self.repo / STATE
+        return {p.relative_to(state).as_posix(): p.read_bytes() for p in sorted(state.rglob("*"))
+                if p.is_file() and p.name != "lane-units.tsv"}
+
+    def refused(self, proc, check, before):
+        self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(f"not a new lane ({check} check)", proc.stderr)
+        self.assertIn("new review lane under a new name", proc.stderr)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, self.kept())
+
+    def lane_at(self, name, line, start, n=1, run=0, target=None, text=None, session=SESSION):
+        """Lane `name` (agent id run `run`) dispatched for `target` at `line` and started at `start`, both in seconds
+        after the unit's last verdict row (None: no line, no start); records its saved return `n`. The start and the
+        saved return are in `session`."""
+        target = self.target if target is None else target
+        if line is not None:
+            self.lane_line(name, target, when=self.last + line)
+        if start is not None:
+            self.start(agent_id(name, run), when=self.last + start, session=session)
+        saved = self.saved(name, n, self.text if text is None else text, run=run, session=session)
+        return self.record_structure(saved, name=target.name, lane=False)
+
+    def test_the_first_start_is_read_across_every_session(self):
+        before = self.kept()
+        # (a) an old id started in session 1 before the unit stood, woken in session 2 after a new line of its name;
+        # its return is in session 2's folder
+        self.start(agent_id("g1"), when=self.last - 60)
+        self.refused(self.lane_at("g1", 10, 20, session=SESSION2), "N", before)
+        # (b) an id started in session 1 while the gate was off (no line), woken in session 2
+        self.start(agent_id("g2"), when=self.last - 600)
+        self.refused(self.lane_at("g2", 10, 20, session=SESSION2), "N", before)
+        # (c) a new id started in session 2 only: it records
+        proc = self.lane_at("g3", 10, 20, session=SESSION2)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(1, len(self.rows_of("x-structure")))
+
+    def test_a_lane_first_started_after_the_last_verdict_for_this_file_records(self):
+        # (a) a new name dispatched and started after the unit stood: its first return records
+        proc = self.lane_at("p1", 10, 20)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(1, len(self.rows_of("x-structure")))
+        # (b) its reply rewritten for length passes N and D; only the rewrite-name rule of the saved returns refuses it
+        rewrite = self.returns / SESSION / f"{agent_id('p1')}-1-rewrite.md"
+        rewrite.write_bytes(self.text.encode("utf-8"))
+        proc = self.record_structure(rewrite, lane=False)
+        self.assertEqual(USAGE, proc.returncode, proc.stdout)
+        self.assertIn("rewrite name", proc.stderr)
+        self.assertNotIn("not a new lane", proc.stderr)
+        # (c) woken again (a second start line) it returns the same verdict: its first start still decides
+        self.target.unlink()
+        self.start(agent_id("p1"), when=self.last + 90)
+        proc = self.record_structure(self.saved("p1", 2, self.text), lane=False)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("already recorded: x-structure round 1", proc.stdout)
+        # (d) the name p2 started again after the unit stood has a new id; its earlier id started long before
+        self.new_repo()
+        self.stand("x")
+        self.target, self.last = self.work / "x-structure-verdict.md", self.newest_row()
+        self.start(agent_id("p2", 0), when=self.last - 3600)
+        proc = self.lane_at("p2", 10, 20, run=1)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(1, len(self.rows_of("x-structure")))
+
+    def test_a_lane_not_first_started_after_the_last_verdict_is_refused(self):
+        before = self.kept()
+        # (a) dispatched with the structure file's line and started before the unit stood
+        self.refused(self.lane_at("n1", -120, -60), "N", before)
+        # (b) started in the second of the unit's last verdict row
+        self.refused(self.lane_at("n2", 0, 0.5), "N", before)
+        # (c) an old id woken by a message after a new line of its name names this file
+        self.lane_line("n3", self.work / "y-verdict.md", when=self.last - 700)
+        self.refused(self.lane_at("n3", 10, -600), "N", before)
+        # (d) an old id started while the gate was off (no line), then a new structure line of its name
+        self.refused(self.lane_at("n4", 10, -600), "N", before)
+        # (e) a woken lane: its second start line after the unit stood is not its first start
+        self.start(agent_id("n5"), when=self.last - 60)
+        self.refused(self.lane_at("n5", -120, 30), "N", before)
+        # (f) a row of the unit whose UTC time cannot be read
+        with open(self.ledger, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write("x-goal\t9\t0\t0\t0\t" + "0" * 64 + "\t2026-13-01T00:00:00Z\treview-archive/none-r9.md\n")
+        proc = self.lane_at("n6", 10, 20)
+        self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("not a new lane (N check)", proc.stderr)
+        self.assertFalse(self.target.exists())
+
+    def test_the_start_marker_decides_and_one_that_cannot_be_read_refuses(self):
+        before = self.kept()
+        # (a) no marker file at all
+        self.assertFalse(self.marker.exists())
+        self.refused(self.lane_at("s1", 10, None), "N", before)
+        # (b) the marker has no line of the id
+        self.start(agent_id("other"), when=self.last + 5)
+        self.refused(self.lane_at("s2", 10, None), "N", before)
+        held = self.marker.read_bytes()
+        # (c) a line whose time cannot be read
+        self.marker.write_bytes(held + b'{"agent_id":"' + agent_id("s3").encode("utf-8") + b'","ts":"soon"}\n')
+        self.refused(self.lane_at("s3", 10, 20), "N", before)
+        self.marker.write_bytes(held)
+        # (c2) another session's marker holds a broken line of another id, this id's own line is whole
+        other = self.marker.parent / SESSION2
+        other.write_bytes(b'{"agent_id":"' + agent_id("other").encode("utf-8") + b'","ts":"soon"}\n')
+        self.refused(self.lane_at("s5", 10, 20), "N", before)
+        other.unlink()
+        # (c3) a start time too large to read as a time
+        self.start(agent_id("s6"), when=1e20)
+        proc = self.lane_at("s6", 10, None)
+        self.refused(proc, "N", before)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.marker.write_bytes(held)
+        # (d) the marker is a link, or a folder: exit 5, nothing recorded
+        self.start(agent_id("s4"), when=self.last + 20)
+        held = self.marker.read_bytes()
+        elsewhere = self.tmp / "marker-elsewhere"
+        elsewhere.write_bytes(held)
+        self.marker.unlink()
+        self.marker.symlink_to(elsewhere)
+        for case in ("link", "folder"):
+            with self.subTest(case=case):
+                if case == "folder":
+                    self.marker.unlink()
+                    self.marker.mkdir()
+                proc = self.lane_at("s4", 10, None)
+                self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn("start marker", proc.stderr)
+                self.assertFalse(self.target.exists())
+                self.assertEqual(before, self.kept())
+        self.marker.rmdir()
+        self.marker.write_bytes(held)
+        # (d2) the marker folder `started` or `lanes` is a link: exit 5, nothing recorded
+        started = self.marker.parent
+        for folder in (started, started.parent):
+            with self.subTest(folder=folder.name):
+                moved = self.tmp / f"moved-{folder.name}"
+                folder.rename(moved)
+                folder.symlink_to(moved)
+                proc = self.lane_at("s4", None, None)
+                self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn("start marker", proc.stderr)
+                self.assertFalse(self.target.exists())
+                folder.unlink()
+                moved.rename(folder)
+        # (e) the marker as the hook writes it: the lane records
+        proc = self.lane_at("s4", None, None)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+
+    def test_the_newest_lane_line_at_or_before_the_start_names_this_file(self):
+        before = self.kept()
+        # (a) no lane record at all (the Agent gate off or never passed a named lane)
+        self.refused(self.lane_at("d1", None, 20), "D", before)
+        # (b) the lane record has lines of other names only, or of the name only after its start
+        self.lane_line("other", self.target, when=self.last + 5)
+        self.refused(self.lane_at("d2", None, 20), "D", before)
+        self.refused(self.lane_at("d3", 30, 20), "D", before)
+        # (c) the newest line at or before the start names another file; a later one names this file
+        self.lane_line("d4", self.target, when=self.last + 5)
+        self.lane_line("d4", self.work / "y-verdict.md", when=self.last + 10)
+        self.refused(self.lane_at("d4", 30, 20), "D", before)
+        # (d) the newest line at or before the start is not a record line, or one of the name has no time
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.last + 10))
+        shapes = ("{n}\t{s}\tverdict=work/x-structure-verdict.md", "{n}\t{s}\tnote", "{n}\t{s}\tseal={t}",
+                  "{n}\t{s}", "{n}\t{s}\tverdict={t}\tnote", "{n}\t{s}\tverdict={t}\torder=work/x-order.md",
+                  "{n}\tyesterday\tverdict={t}", "{n}", "{n}\t2026-13-01T00:00:00Z\tverdict={t}")
+        for i, shape in enumerate(shapes, 5):
+            with self.subTest(shape=shape):
+                self.lane_line(f"d{i}", self.target, when=self.last + 5)
+                self.lane_raw(shape.format(n=f"d{i}", s=stamp, t=self.target))
+                self.refused(self.lane_at(f"d{i}", None, 20), "D", before)
+        # (e) the line names a link that resolves to this file: the line's own key is not the file's key
+        (self.work / "alias-verdict.md").symlink_to(self.target)
+        self.lane_line("e1", self.work / "alias-verdict.md", when=self.last + 10)
+        self.refused(self.lane_at("e1", None, 20), "D", before)
+        (self.work / "alias-verdict.md").unlink()
+        # (f) a saved return whose name holds no agent id, or two agent ids
+        plain = self.returns / SESSION / "e2-1.md"
+        plain.write_bytes(self.text.encode("utf-8"))
+        self.lane_line("e2", self.target, when=self.last + 10)
+        self.refused(self.record_structure(plain, lane=False), "N", before)
+        self.lane_line("e3", self.target, when=self.last + 10)
+        self.lane_line("e4", self.target, when=self.last + 10)
+        self.start(agent_id("e3"), when=self.last + 20)
+        self.start(agent_id("e4"), when=self.last + 20)
+        two = self.saved("e3", 1, self.text)
+        os.link(two, two.parent / f"{agent_id('e4')}-1.md")
+        self.refused(self.record_structure(two, lane=False), "N", before)
+        # (g) the lane record is a link, a folder or a FIFO: exit 5 and nothing recorded
+        sub = self.work / "sub"
+        sub.mkdir()
+        self.lane_line("fresh", sub / ".." / self.target.name, when=self.last + 10)  # compared once resolved
+        self.start(agent_id("fresh"), when=self.last + 20)
+        lanes = self.repo / STATE / "lane-units.tsv"
+        held = lanes.read_bytes()
+        elsewhere = self.tmp / "lanes-elsewhere.tsv"
+        elsewhere.write_bytes(held)
+        lanes.unlink()
+        lanes.symlink_to(elsewhere)
+        fresh = self.saved("fresh", 1, self.text)
+        for case in ("link", "folder", "fifo"):
+            with self.subTest(case=case):
+                if case == "folder":
+                    lanes.unlink()
+                    lanes.mkdir()
+                if case == "fifo":
+                    lanes.rmdir()
+                    os.mkfifo(lanes)
+                proc = self.record_structure(fresh, lane=False)
+                self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn("lane-units.tsv", proc.stderr)
+                self.assertFalse(self.target.exists())
+                self.assertEqual(before, self.kept())
+        lanes.unlink()
+        # (h) a line of the name that is not UTF-8 is skipped, so the line before it decides: the lane records
+        late = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.last + 15))
+        lanes.write_bytes(held + f"fresh\t{late}\tverdict=/elsewhere/".encode("utf-8") + b"\xff.md\n")
+        proc = self.record_structure(fresh, lane=False)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(fresh.read_bytes(), self.target.read_bytes())
+
+    def test_a_refusal_leaves_nothing_and_a_new_lane_records(self):
+        # (a) the next step names the structure verdict file by its absolute path, for the prompt's line as it is
+        proc = self.run_tool(self.work / "x-judge-verdict.md", "--key", "x-judge")
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn(f"`Verdict file: {self.target}`", proc.stdout)
+        self.assertIn("new review lane", proc.stdout)
+        # (b) K: a structure key given with --key that is not the verdict file's own key is refused first
+        before = self.kept()
+        self.assertIn("review-running.tsv", before)
+        for given, file in (("x-structure", "notes.md"), ("y-structure", "x-structure-verdict.md")):
+            with self.subTest(given=given, file=file):
+                self.lane_line("k1", self.work / file, when=self.last + 10)
+                self.start(agent_id("k1"), when=self.last + 20)
+                proc = self.run_tool(self.work / file, "--key", given, "--from-file", self.saved("k1", 1, self.text),
+                                     "--line2", LINE2)
+                self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn(f"(K check) {given} is a structure verdict", proc.stderr)
+                self.assertIn(f"--key {given} is refused", proc.stderr)
+                self.assertFalse((self.work / file).exists())
+                self.assertEqual(before, self.kept())
+        # (c) a refused record leaves no verdict file, ledger row, reservation or kept copy
+        self.refused(self.lane_at("old", 10, -60), "N", before)
+        # (d) the unit still stands: with user-open on the user's word opens it, with it off only a new lane does
+        module = load()
+        rows, state = self.ledger_rows(), self.repo / STATE
+        why = module.gate_problem(rows, state, self.repo, "x", self.work, lambda k, r: "no row", True)
+        self.assertIn("x needs a structure review", why)
+        self.assertIn("exempt-record", why)
+        self.assertIsNone(module.gate_problem(rows, state, self.repo, "x", self.work, lambda k, r: None, True))
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "devenv.local.md").write_text("## review-rounds\nuser-open: off\n", encoding="utf-8")
+        why = module.gate_problem(rows, state, self.repo, "x", self.work, lambda k, r: None, True)
+        self.assertIsNotNone(why, "with user-open off the user's word does not open the unit")
+        self.assertIn("x needs a structure review", why)
+        self.assertNotIn("exempt-record", why)
+        # (e) a --from-file that does not resolve is refused by the saved-return check, as before
+        proc = self.record_structure(self.returns / SESSION / f"{agent_id('gone')}-1.md")
+        self.assertEqual(USAGE, proc.returncode, proc.stdout)
+        self.assertIn("is not a saved return under", proc.stderr)
+        self.assertNotIn("not a new lane", proc.stderr)
+        # (f) a review verdict (no structure key) from a saved return with no agent id, no line, no start records
+        plain = self.returns / SESSION / "plain-1.md"
+        plain.write_bytes(verdict(1).encode("utf-8"))
+        proc = self.run_tool(self.work / "y-verdict.md", "--from-file", plain, "--line2", "H 1 · M 0 · L 0")
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(1, len(self.rows_of("y")))
+        # (g) a new lane records (record_structure: its line, then its start, then its return)
+        proc = self.record_structure(self.saved("fresh", 1, self.text))
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual([("x-structure", "1")], [(r[0], r[1]) for r in self.rows_of("x-structure")])
 
 
 if __name__ == "__main__":

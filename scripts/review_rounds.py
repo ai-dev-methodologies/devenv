@@ -88,6 +88,13 @@ holds its five parts (structure_problem): the first line (a structural cause fou
 each counted verdict, a common cause, two options other than fixing it once more (when found) and a pick. That check
 runs before the verdict file is written, so a refused structure verdict leaves no file and the same lane's next saved
 return can be recorded; an earlier larger saved return of the same agent that fails the check does not refuse it.
+Before that, the lane must be new (new_lane_problem), judged by its agent id's first start: K, a structure key is
+recorded only under its verdict file's own key (`--key` naming another key for it is refused); N, the id (read from
+the saved return's name, `a<name>-<16 hex digits>`) first started, by the SubagentStart markers of every session in
+`lanes/started/` of the account's state folder, after the second of the newest recorded verdict of the
+unit's own, `-goal` and `-judge` keys; D, the newest line of that name at or before that start in the Agent gate's
+lane record `<improve_root>/state/lane-units.tsv` names this verdict file. A lane that fails is refused with nothing
+written, and a new lane under a new name is dispatched instead.
 Recorded while the state stands, it starts the count again and the next step asks for the chosen option line in
 main-<unit>.md (and the user's decision from the second structure review of a unit on). The Agent gate does not read
 this state yet.
@@ -115,18 +122,22 @@ Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
      has no `H <n> · M <n> · L <n>` second line, or a key that is not a key; with --from-file also a saved return
      outside the returns folder or not a regular file, a --line2 that is missing or differs, a rewrite name, an earlier
      larger saved return with the same second line, or a verdict file that is already there; round 1 of a `-judge` key
-     with no reservation, or a `-judge` verdict file recorded under another key
+     with no reservation, or a `-judge` verdict file recorded under another key; a structure verdict whose lane is not
+     new (new_lane_problem), or a structure key that is not its verdict file's own key
   3  configuration: the paths do not resolve (rules_layer.py paths --strict --main-worktree), or not in git
-  5  ledger: unreadable, a line that does not parse, or a kept copy with other bytes
+  5  ledger: unreadable, a line that does not parse, or a kept copy with other bytes; the lane record or the start
+     marker a link or unreadable
 Exit 4 is left out: the fixed entry script ~/.claude/scripts/devenv_engine.py uses it for "engine not found".
 """
 from __future__ import annotations
 
 import argparse
+import calendar
 import contextlib
 import errno
 import hashlib
 import importlib.util
+import math
 import os
 import re
 import shlex
@@ -146,6 +157,7 @@ RETURNS_PART = "returns"  # <state folder>/returns/: the return gate's saved ret
 # reply saved right after a send-back
 SAVED_PARTS = re.compile(r"(?P<agent>[A-Za-z0-9_-]{1,128})-(?P<n>[0-9]+)(?P<rewrite>-rewrite)?\.md")
 READ_MAX = 1024 * 1024  # an earlier saved return over this many bytes is not read (hook_return.SAVE_MAX)
+AGENT_ID_RE = re.compile(r"a(.+)-[0-9a-f]{16}")  # a named lane's agent id, as hook_agent.message_problem reads it
 RUNNING_HEADER = "# devenv running review rounds: key, round, verdict path, sha256 of the verdict then or -, session, epoch\n"
 RESERVE_SECONDS = 3600  # a reserved round lapses after this; provisional value, listed for the user to confirm
 COUNT_MAX = 999999  # NUMBER_RE holds six digits
@@ -786,6 +798,133 @@ def copy_saved(args, verdict: Path, check=None) -> tuple:
     return counts
 
 
+def new_lane_problem(args, key: str, state: Path, top: Path, home: Path) -> str | None:
+    """The refusal reason when the saved return `args.from_file` of structure key `key` is not from a lane first started
+    for this verdict file after the unit's last verdict, else None; reads, never writes. The record (record) has
+    checked K, that `key` is the verdict file's own key. The agent id `a<name>-<16 hex digits>` (AGENT_ID_RE) is read
+    from the saved return's entry names (entry_names); none, or more than one, refuses. S is the id's first start: the
+    earliest of its lines in the SubagentStart markers of every session, `<home>/.claude/state/lanes/started/*`
+    (lane_ledger.marker_file, each read with lane_ledger.read_markers); a folder that cannot be listed, no line of the
+    id, a line of any session that does not parse, or a time that cannot be read refuses.
+    N: S is later than the second of the newest ledger row of the unit's keys `<unit>`, `<unit>-goal` and
+    `<unit>-judge` (no row: passes; a row time that cannot be read refuses). D: of the lines of the id's name in the
+    lane record `<state>/lane-units.tsv` (hook_agent.LANES_NAME; a line that is not UTF-8 is skipped, one of the name
+    whose time cannot be read refuses), the newest at or before S is a record line with a `verdict=` cell that names
+    the verdict file once both paths are resolved, and that cell's key is the verdict file's own structure key. A
+    --from-file that does not resolve gives None (copy_saved refuses it). Raises Stop(USAGE) when its folder cannot be
+    listed, and Stop(FILE_ERROR) when a marker, the marker folders `lanes` and `started`, or the lane record is a link,
+    or a marker or the lane record is not a regular file or unreadable."""
+    try:
+        real = Path(args.from_file).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    mine = Path(args.verdict).resolve(strict=False)
+    redo = (f"; dispatch a new review lane under a new name with the line `Verdict file: {mine}` and record its saved "
+            f"return (nothing recorded)")
+    agents = sorted({p.group("agent") for p in map(SAVED_PARTS.fullmatch, entry_names(real)) if p is not None})
+    ident = AGENT_ID_RE.fullmatch(agents[0]) if len(agents) == 1 else None
+    if ident is None:
+        return (f"not a new lane (N check): the saved return's name holds no single agent id `a<name>-<16 hex "
+                f"digits>` ({', '.join(agents) or real.name}), so its first start is not known" + redo)
+    agent, name = agents[0], ident.group(1)
+    utc = "%Y-%m-%dT%H:%M:%SZ"
+    # S: the id's earliest start in the SubagentStart markers of every session (a lane woken in a later session has
+    # a later first line there)
+    ll = load_sibling("lane_ledger")
+    root = Path(home) / ".claude" / "state"
+    folder = ll.marker_file(root, "x").parent
+    unknown = f"not a new lane (N check): the first start of {agent} cannot be read from {folder}"
+    for part in (folder.parent, folder):
+        try:
+            if stat.S_ISLNK(os.lstat(part).st_mode):
+                raise Stop(FILE_ERROR, f"start marker folder is a link: {part}; it is never read through a link")
+        except FileNotFoundError:
+            return f"{unknown} (no marker)" + redo
+        except OSError as exc:
+            return f"{unknown} ({type(exc).__name__})" + redo
+    try:
+        sessions = sorted(e.name for e in os.scandir(folder))
+    except OSError as exc:
+        return f"{unknown} (the folder cannot be listed: {type(exc).__name__})" + redo
+    starts, broken = [], False
+    for sid in sessions:
+        marker = ll.marker_file(root, sid)
+        try:
+            linked = stat.S_ISLNK(os.lstat(marker).st_mode)
+        except OSError as exc:
+            raise Stop(FILE_ERROR, f"start marker unreadable: {marker} ({type(exc).__name__})")
+        if linked:
+            raise Stop(FILE_ERROR, f"start marker is a link: {marker}; it is never read through a link")
+        errors = []
+        found = ll.read_markers(root, sid, errors).get(agent)
+        unread = [e for e in errors if not e.startswith("line ")]
+        if unread:
+            raise Stop(FILE_ERROR, f"start marker unreadable: {marker} ({unread[0]})")
+        broken = broken or bool(errors)  # a line that does not parse may be the id's earliest
+        if found is not None:
+            starts.append(found)
+    s = min(starts) if starts else None
+    try:
+        if broken or s is None or not math.isfinite(s):
+            raise ValueError
+        started = time.strftime(utc, time.gmtime(s))
+    except (OverflowError, ValueError, OSError):
+        return f"{unknown} (none of it, or a line that does not parse)" + redo
+    # N: first started after the second of the unit's newest verdict row (the row time holds whole seconds)
+    unit = unit_state([], key)["unit"]
+    for r in read_rows(state / LEDGER_NAME, top):
+        if r[0] in (unit, unit + "-goal", unit + "-judge"):
+            try:
+                at = calendar.timegm(time.strptime(r[6], utc))
+            except ValueError:
+                at = None
+            if at is None or math.floor(s) <= at:
+                return (f"not a new lane (N check): {agent} first started at {started}, not after {r[0]} round {r[1]} "
+                        f"of {unit} recorded at {r[6]}" + redo)
+    # D: the newest line of the name at or before S names this verdict file
+    lanes = state / load_sibling("hook_agent").LANES_NAME
+    chosen = None
+    try:
+        fd = open_nofollow(lanes, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0), top)
+    except FileNotFoundError:
+        fd = None
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"lane record unreadable: {lanes} ({type(exc).__name__})")
+    if fd is not None:
+        try:
+            with os.fdopen(fd, "rb") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    raise Stop(FILE_ERROR, f"lane record unreadable: {lanes} (not a regular file)")
+                raw_lines = fh.read().split(b"\n")
+        except OSError as exc:
+            raise Stop(FILE_ERROR, f"lane record unreadable: {lanes} ({type(exc).__name__})")
+        for raw in raw_lines:
+            try:
+                cells = raw.decode("utf-8").split("\t")
+            except UnicodeDecodeError:
+                continue  # that line only
+            if cells[0] != name:
+                continue
+            try:
+                at = calendar.timegm(time.strptime(cells[1], utc)) if len(cells) >= 2 and UTC_RE.fullmatch(cells[1]) \
+                    else None
+            except ValueError:
+                at = None
+            if at is None:  # whether it is at or before S is not known
+                return (f"not a new lane (D check): a line of lane {name} in {lanes} has no time that can be read"
+                        + redo)
+            if at <= s:
+                chosen = cells
+    parts = [c.partition("=") for c in chosen[2:]] if chosen is not None else []
+    own = key_of(Path(args.verdict))
+    shaped = all(sep and kind in ("order", "verdict") and Path(value).is_absolute() for kind, sep, value in parts)
+    if chosen is None or not shaped or not any(kind == "verdict" and Path(value).resolve(strict=False) == mine
+                                               and key_of(Path(value)) == own for kind, _, value in parts):
+        return (f"not a new lane (D check): the newest line of lane {name} in {lanes} at or before its first start "
+                f"{started} does not name {mine} as the structure verdict it was started for" + redo)
+    return None
+
+
 def judge_round_problem(args, key: str, state: Path, top: Path) -> str | None:
     """The refusal reason when round 1 of a second-judgment key (JUDGE_SUFFIX, case ignored; the key recorded or the
     verdict file's own key) has no reservation of the Agent gate where that gate is on, else None. Reads, never
@@ -825,6 +964,10 @@ def record(args, state: Path, top: Path) -> str:
     structure = key.endswith(STRUCTURE_ENDING)
     real = None
     if structure:
+        if key != key_of(Path(args.verdict)):
+            raise Stop(USAGE, f"(K check) {key} is a structure verdict and is recorded under its verdict file's own "
+                              f"key only ({key_of(Path(args.verdict))}): --key {key} is refused (nothing recorded). "
+                              f"Record it without --key.")
         if args.from_file is None:
             raise Stop(USAGE, f"{key} is a structure verdict: it is recorded only from the review lane's saved return, "
                               f"with --from-file and --line2 (nothing recorded)")
@@ -838,6 +981,9 @@ def record(args, state: Path, top: Path) -> str:
     if args.from_file is None:
         data, h, m, l = read_verdict(Path(args.verdict))
     elif structure:
+        stale = new_lane_problem(args, key, state, top, Path(real))
+        if stale:
+            raise Stop(USAGE, stale)
         counted = unit_state(read_rows(state / LEDGER_NAME, top), key)["counted"]
         saved_args = argparse.Namespace(**{**vars(args), "home": Path(real)})  # the account's home, never HOME
         data, h, m, l = copy_saved(saved_args, Path(args.verdict), lambda text: structure_problem(text, counted))
@@ -855,8 +1001,9 @@ def record(args, state: Path, top: Path) -> str:
         if not st["standing"]:
             return otherwise
         line = (f"next: structure review of {st['unit']}: {len(st['counted'])} verdicts with H above 0 since the last "
-                f"structure review; no fix pass and no further review round of {st['unit']}. Dispatch a review lane "
-                f"with the line `Verdict file: {st['next_verdict']}` beside the recorded verdict; the lane returns the "
+                f"structure review; no fix pass and no further review round of {st['unit']}. Dispatch a new review "
+                f"lane under a name that has returned no verdict of {st['unit']}, with the line `Verdict file: "
+                f"{Path(args.verdict).resolve(strict=False).parent / st['next_verdict']}`; the lane returns the "
                 f"structure verdict without writing it, and it is recorded from its saved return with --from-file")
         if st["needs_user"]:
             line += (f". This is structure review {st['structures'] + 1} of {st['unit']}: it clears only with the "
