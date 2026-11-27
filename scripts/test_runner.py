@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Runs every tests/test_*.py of a root as its own process, in parallel, and checks that none was left out.
 
-  test_runner.py [--root DIR] [--jobs N | --serial] [--timeout SECONDS] [--log FILE]
+  test_runner.py [--root DIR] [--only NAME [NAME ...]] [--jobs N | --serial] [--timeout SECONDS] [--log FILE]
 
 --root     the folder whose tests/ is run (default: the folder this script's scripts/ sits in).
+--only     run just these files of tests/ (names such as `test_x.py`, not paths; a name given twice runs once) and not
+           the whole folder. A name that is not a tests/test_*.py file stops the run before anything starts: the
+           names are listed on stderr and the exit code is 2. The line `only <k> of <n> files` is printed before the
+           summary, and the check that no file was left out is made against the chosen files. Without `--only`
+           every file runs, as before.
 --jobs     files run at the same time (default 2, so other work on the machine keeps its CPU; never above the number
            of files, whatever the value).
 --serial   one file at a time (same as --jobs 1).
@@ -24,8 +29,8 @@ file, written when the file ends:
 
 and the full output of each file is `<log>.d/<file>.txt`. A file is `ok` only when it exits 0 and prints a `Ran N
 tests` line with N above 0; it is `skipped` when it is `ok` and every one of its N tests was skipped (not a failure,
-but counted apart). The only line on standard output is the summary, counted from the log read back and from a fresh
-look at tests/ after the run:
+but counted apart). The only line on standard output is the summary (an `--only` run adds its `only` line before it),
+counted from the log read back and from a fresh look at tests/ after the run:
 
   files <log lines>/<files found> rc0 <files with exit 0> ran <tests run> failed <n> timeout <n> skipped <n> log <path>
 
@@ -34,9 +39,9 @@ named test_*.py in sub-folders of tests/ are not run; when there are any, one st
 
 Exit codes: 0 every file ok or skipped and the names in the log equal the names found; 1 any file failed or timed out,
 or the names differ (a file added, removed or swapped during the run, or a log line lost); 2 usage, a root that is not
-a folder, no tests/test_*.py, or a `--log` path that is not a log of this runner; 130 stopped by SIGINT, SIGTERM or
-SIGHUP (running files are stopped, the log keeps what it has). Limit: SIGKILL of the runner cannot be handled; the
-files it started then run on without a time limit.
+a folder, no tests/test_*.py, an `--only` name that is not one of them, or a `--log` path that is not a log of this
+runner; 130 stopped by SIGINT, SIGTERM or SIGHUP (running files are stopped, the log keeps what it has). Limit: SIGKILL
+of the runner cannot be handled; the files it started then run on without a time limit.
 """
 import argparse
 import os
@@ -198,6 +203,7 @@ class Runner:
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog="test_runner.py", description="Run every tests/test_*.py as its own process.")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--only", nargs="+", action="extend", metavar="NAME")
     parser.add_argument("--jobs", type=positive(int))
     parser.add_argument("--serial", action="store_true")
     parser.add_argument("--timeout", type=positive(float), default=DEFAULT_TIMEOUT)
@@ -218,6 +224,15 @@ def main(argv=None):
     if not names:
         print(f"test_runner: no tests/test_*.py under {root}", file=sys.stderr)
         return 2
+    chosen = None
+    if args.only is not None:
+        chosen = list(dict.fromkeys(args.only))  # a name given twice runs once
+        unknown = [n for n in chosen if n not in names]
+        if unknown:
+            print(f"test_runner: --only names not in tests/ as test_*.py: {', '.join(unknown)}; nothing was run.",
+                  file=sys.stderr)
+            return 2
+        total, names = len(names), sorted(chosen)
     log_path = args.log or Path(tempfile.gettempdir()) / f"devenv-test-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.log"
     log_path = log_path.resolve()
     problem = log_problem(log_path)
@@ -255,6 +270,9 @@ def main(argv=None):
     timeouts = sum(1 for r in rows if r[3] == "timeout")
     skipped = sum(1 for r in rows if r[3] == "skipped")
     logged, found = sorted(r[0] for r in rows), find_tests(root)
+    if chosen is not None:
+        found = [n for n in found if n in chosen]  # a chosen file deleted during the run stays a name on one side
+        print(f"only {len(names)} of {total} files")
     print(f"files {len(rows)}/{len(found)} rc0 {rc0} ran {ran} failed {failed} timeout {timeouts} "
           f"skipped {skipped} log {log_path}")
     if logged != found:
