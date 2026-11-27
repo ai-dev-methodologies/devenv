@@ -80,7 +80,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     permissions of) `<improve_root>/state` or `<improve_root>` of that repository (ledger_ancestors). The engine's
     `exempt-record` command names no such path, so it passes.
   - Review round ledger: a Write or Edit of `<improve_root>/state/review-rounds.tsv`, of the running rounds file
-    `review-running.tsv` beside it, or of anything under `<improve_root>/state/review-archive/` (the kept verdict
+    `review-running.tsv` beside it (and the Agent gate's lane record `lane-units.tsv`, guarded the same way), or of
+    anything under `<improve_root>/state/review-archive/` (the kept verdict
     copies), found as for the exemption file, and a Bash command that writes to a path named `review-rounds.tsv` or
     `review-running.tsv` or with a `review-archive` folder in it in the ways
     above, or copies or moves a file of that name into `<improve_root>/state/`, or removes or moves the folders above
@@ -648,7 +649,8 @@ LEDGER_REASON = ("[devenv] Denied: the review round exemption file is written on
                  "after the user's yes.")
 ROUNDS_NAME = "review-rounds.tsv"  # review_rounds.LEDGER_NAME
 RUNNING_NAME = "review-running.tsv"  # review_rounds.RUNNING_NAME: the rounds the Agent gate let through
-ROUNDS_FILES = (ROUNDS_NAME, RUNNING_NAME)
+LANES_NAME = "lane-units.tsv"  # hook_agent.LANES_NAME
+ROUNDS_FILES = (ROUNDS_NAME, RUNNING_NAME, LANES_NAME)
 ARCHIVE_NAME = "review-archive"  # review_rounds.ARCHIVE_NAME
 ARCHIVE_SEGMENT = re.compile(r"(?:^|/)review-archive(?:/|$)")
 SEAL_NAME = "dispatch-seal"  # dispatch_check.SEAL_PARTS: `<improve_root>/state/dispatch-seal/`, the order seals
@@ -891,7 +893,7 @@ JUDGEMENT_REASON = ("[devenv] Denied: this call names a guarded path (a session 
                     "Report the command to the user; a defect of the guard is not a reason to work around it.")
 # The user's ~/.claude spelled as a command may spell it, and the names of the guarded files that live elsewhere.
 GUARDED_NEEDLES = ("~/.claude", "$home/.claude", "${home}/.claude", "review-exemptions", "devenv-baseline",
-                   ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME, SEAL_NAME)
+                   ROUNDS_NAME, RUNNING_NAME, LANES_NAME, ARCHIVE_NAME, SEAL_NAME)
 
 
 SEAL_GLOB = re.compile(r"(?:^|/)state/([^/]*[*?\[][^/]*)(?=/|$)")  # `state/*/x`, `state/dispatch-sea?/x`
@@ -956,7 +958,8 @@ def cd_seal_write(command, cwd, reading=None):
 WIPE_GLOB = re.compile(r"[*?\[]")
 WIPE_PIECES = re.compile(r"(\|\||&&|\|&|[;|&\n])")
 # A guarded name in `<improve_root>/state` and the guard that refuses its removal (judged in this order).
-WIPE_NAMES = ((LEDGER_NAME, 4), (ROUNDS_NAME, 10), (RUNNING_NAME, 10), (ARCHIVE_NAME, 10), (SEAL_NAME, 14))
+WIPE_NAMES = ((LEDGER_NAME, 4), (ROUNDS_NAME, 10), (RUNNING_NAME, 10), (LANES_NAME, 10), (ARCHIVE_NAME, 10),
+              (SEAL_NAME, 14))
 WIPE_WRITERS = FIND_WRITERS | ATTR_COMMANDS  # what `xargs` may run with names fed from a guarded folder
 
 
@@ -4358,7 +4361,7 @@ MAX_BASES = 32  # folders a command may change into before its relative words co
 MAX_LOOKUPS = 8  # repositories other than the call's that a command's verdict words may reach
 LINK_WORDS, LINK_LENGTH = 64, 4096  # path words the link check resolves, and the longest one (order decision 4)
 FOLD_STRINGS, FOLD_LENGTH = 5000, 10000  # folded strings kept per command, and the longest one
-GUARDED_STRINGS = tuple(n for n in CLOSED_NAMES) + (LEDGER_NAME, ROUNDS_NAME, RUNNING_NAME, ARCHIVE_NAME)
+GUARDED_STRINGS = tuple(n for n in CLOSED_NAMES) + (LEDGER_NAME, ROUNDS_NAME, RUNNING_NAME, LANES_NAME, ARCHIVE_NAME)
 
 
 def unquote(word):
