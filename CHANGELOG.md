@@ -8,6 +8,13 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `test_runner.py --only <test_x.py> [...]` runs just the named files of `tests/` (a name that is not a
+  `tests/test_*.py` file stops the run with exit 2 before anything runs, a repeated name runs once, an `only <k> of
+  <n> files` line comes before the summary, and the missing-file check is made against the chosen files); without
+  `--only` the run, its output and its exit codes are unchanged.
+- Routing rule: an order that commits keeps one closing row that runs, with `--only`, the test files its unit's
+  changes touch; the whole suite runs once on the merged tree in the main session, ends before the next order, and a
+  failure there reverts the merge.
 - Second judgment lane: the second judgment of one unit after implementation now runs by default on a new
   extra-high-effort judge definition instead of the medium-effort one, and a project picks one of the other two
   judge definitions for it in the new `## second-judgment` section of its project rules file (one `lane:` line),

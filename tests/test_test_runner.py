@@ -449,5 +449,106 @@ class InterruptTests(RunnerCase):
         self.interrupted_by(signal.SIGHUP)
 
 
+class OnlyTests(RunnerCase):
+    def marking(self, name):
+        """Body of a test file that leaves a marker file named `name` in the shared folder when it runs."""
+        return (f"import unittest\nfrom pathlib import Path\nclass T(unittest.TestCase):\n"
+                f"    def test_marks(self): Path({str(self.marks)!r}, {name!r}).write_text('ran')\n")
+
+    def ran_marks(self):
+        return sorted(p.name for p in self.marks.iterdir())
+
+    def three_files(self):
+        for name in ("test_a.py", "test_b.py", "test_c.py"):
+            self.add(name, self.marking(name))
+
+    def test_only_runs_just_the_named_files(self):
+        self.three_files()
+        proc = self.run_runner("--serial", "--only", "test_a.py", "test_c.py")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(["test_a.py", "test_c.py"], self.ran_marks())
+        self.assertEqual(["test_a.py", "test_c.py"], sorted(line.split()[0] for line in self.log_lines()))
+
+    def test_only_keeps_the_summary_line_and_says_it_is_a_chosen_run(self):
+        self.three_files()
+        proc = self.run_runner("--only", "test_b.py")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(["only 1 of 3 files"], lines[:-1])
+        found = SUMMARY.match(lines[-1])
+        self.assertIsNotNone(found, lines[-1])
+        # the check for a missing file is made against the chosen set: 1 log line of 1 file
+        self.assertEqual(("1", "1", "1", "1", "0", "0", "0"), found.groups()[:7])
+
+    def test_a_name_that_is_not_in_tests_is_exit_2_and_nothing_runs(self):
+        self.three_files()
+        proc = self.run_runner("--only", "test_a.py", "test_nope.py", "test_gone.py")
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual("", proc.stdout)
+        self.assertIn("test_nope.py", proc.stderr)
+        self.assertIn("test_gone.py", proc.stderr)
+        self.assertEqual([], self.ran_marks())
+        self.assertFalse(self.log.exists())
+
+    def test_a_path_or_a_sub_folder_name_is_not_a_name_in_tests(self):
+        self.three_files()
+        (self.repo / "tests" / "sub").mkdir()
+        (self.repo / "tests" / "sub" / "test_deep.py").write_text(self.marking("test_deep.py"), encoding="utf-8")
+        for bad in ("tests/test_a.py", "../tests/test_a.py", "sub/test_deep.py", "test_a"):
+            with self.subTest(name=bad):
+                proc = self.run_runner("--only", bad)
+                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn(bad, proc.stderr)
+                self.assertEqual([], self.ran_marks())
+
+    def test_without_only_every_file_runs_and_the_output_is_unchanged(self):
+        self.three_files()
+        proc = self.run_runner("--serial")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(["test_a.py", "test_b.py", "test_c.py"], self.ran_marks())
+        found = self.summary(proc)  # exactly one stdout line, in the old format
+        self.assertEqual(("3", "3", "3", "3", "0", "0", "0"), found.groups()[:7])
+        self.assertNotIn("only", proc.stdout)
+
+    def test_only_given_twice_runs_the_files_of_both(self):
+        self.three_files()
+        proc = self.run_runner("--serial", "--only", "test_a.py", "--only", "test_b.py")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(["test_a.py", "test_b.py"], self.ran_marks())
+        self.assertEqual("only 2 of 3 files", proc.stdout.splitlines()[0])
+
+    def test_a_name_given_twice_runs_once(self):
+        self.three_files()
+        proc = self.run_runner("--only", "test_a.py", "test_a.py", "test_b.py", "test_a.py")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(["test_a.py", "test_b.py"], sorted(line.split()[0] for line in self.log_lines()))
+        self.assertEqual("only 2 of 3 files", proc.stdout.splitlines()[0])
+        found = SUMMARY.match(proc.stdout.splitlines()[-1])
+        self.assertEqual(("2", "2", "2"), found.groups()[:3])
+
+    def test_a_failing_chosen_file_is_exit_1_and_an_unchosen_failing_file_is_not_run(self):
+        self.add("test_ok.py")
+        self.add("test_bad.py", FAILING)
+        self.add("test_other_bad.py", FAILING)
+        proc = self.run_runner("--only", "test_ok.py", "test_bad.py")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        found = SUMMARY.match(proc.stdout.splitlines()[-1])
+        self.assertEqual(("2", "2", "1", "3", "1", "0", "0"), found.groups()[:7])
+        self.assertEqual(["test_bad.py", "test_ok.py"], sorted(line.split()[0] for line in self.log_lines()))
+
+    def test_a_chosen_file_removed_while_the_run_is_going_is_a_count_mismatch(self):
+        self.add("test_a.py", textwrap.dedent(f"""
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_removes(self):
+                    Path({str(self.repo / "tests" / "test_a.py")!r}).unlink()
+        """))
+        self.add("test_b.py")
+        proc = self.run_runner("--only", "test_a.py")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("names differ", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

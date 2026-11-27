@@ -123,7 +123,7 @@ flowchart TD
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
 | `scripts/baseline_sync.py` | 기본 묶음 파일과 `CLAUDE.md` 블록을 분류하고 쓴다. 잠금·백업·되돌리기를 갖춘다 |
 | `scripts/cross_critic.py` | 교차 비판 선택을 읽고 저장한다. 묶음의 한도 확인 스크립트도 실행한다(「교차 비판」 참고) |
-| `scripts/test_runner.py` | 루트의 `tests/test_*.py`를 파일마다 별도 프로세스로 실행한다(`<python> <엔진>/scripts/test_runner.py --root <worktree> [--jobs N \| --serial] [--timeout 초] [--log 파일]`. 기본은 `nice` 10으로 동시에 2개, 파일마다 600초). 파일마다 로그 한 줄을 쓰고 요약 한 줄 `files <로그 줄>/<발견 파일> rc0 <n> ran <n> failed <n> timeout <n> skipped <n> log <경로>`만 출력한다(`skipped`는 모든 시험이 건너뛰어진 파일 수이고 실패가 아니다). 파일이 끝나면 그 파일의 프로세스 그룹을 멈춘다. 파일 실패·timeout이나 로그의 파일 이름이 실행 뒤 찾은 이름과 다르면 종료 코드 1이다. 사용법 오류, 시험 파일 없음, 이 실행기의 로그가 아닌 `--log` 경로는 2다. 그런 경로(다른 파일·폴더·파이프)는 그대로 두고, `<log>.d/`는 실행기 자신의 로그 옆에서만 비운다. `tests/` 하위 폴더의 `test_*.py`는 실행하지 않고 표준 오류에 나열한다 |
+| `scripts/test_runner.py` | 루트의 `tests/test_*.py`를 파일마다 별도 프로세스로 실행한다(`<python> <엔진>/scripts/test_runner.py --root <worktree> [--only <test_x.py> ...] [--jobs N \| --serial] [--timeout 초] [--log 파일]`. 기본은 `nice` 10으로 동시에 2개, 파일마다 600초. `--only`는 `tests/`에서 이름을 준 파일만 실행하고, 맨 앞에 `only <k> of <n> files` 줄을 출력하며, 빠진 파일 확인을 고른 파일 기준으로 하고, 이름 하나라도 `tests/test_*.py` 파일이 아니면 아무것도 실행하기 전에 종료 코드 2로 멈춘다). 파일마다 로그 한 줄을 쓰고 요약 한 줄 `files <로그 줄>/<발견 파일> rc0 <n> ran <n> failed <n> timeout <n> skipped <n> log <경로>`만 출력한다(`skipped`는 모든 시험이 건너뛰어진 파일 수이고 실패가 아니다). 파일이 끝나면 그 파일의 프로세스 그룹을 멈춘다. 파일 실패·timeout이나 로그의 파일 이름이 실행 뒤 찾은 이름과 다르면 종료 코드 1이다. 사용법 오류, 시험 파일 없음, 이 실행기의 로그가 아닌 `--log` 경로는 2다. 그런 경로(다른 파일·폴더·파이프)는 그대로 두고, `<log>.d/`는 실행기 자신의 로그 옆에서만 비운다. `tests/` 하위 폴더의 `test_*.py`는 실행하지 않고 표준 오류에 나열한다 |
 | `baseline/` · `baseline-candidates/` | 기본 묶음(`manifest`·`files/`·`CLAUDE.md` 블록 항목)과 검토용 후보다. 후보는 어느 도구도 읽지 않는다 |
 | `tests/` · `docs/field-map.md` | 위 동작을 고정하는 시험과, 옛 핸드오프 양식의 필드가 어디로 갔는지 남긴 기록이다 |
 
@@ -1344,7 +1344,7 @@ worktree 브랜치를 통합 브랜치에 합칠 때는 아래 순서를 따른�
 2. `records_move.py check <worktree>`를 돌린다. exit 0일 때만 다음으로 간다. 5(충돌)나 3(설정)이면 합치지 않고 멈춘다.
 3. `git merge --no-ff --no-edit <branch>`를 돌린다. 충돌이면 `git merge --abort`를 돌리고 멈춘다. 기록은 worktree에 그대로 남는다.
 4. `records_move.py apply <worktree>`를 돌린다. exit 1이면 원인을 고치고 같은 명령을 다시 돌린다. exit 6이면 멈추고 이유 줄을 보고한다.
-5. 전체 시험을 돌린다.
+5. 전체 시험을 돌린다. 실패하면 다음 발주 전에 병합을 되돌린다.
 6. worktree 삭제는 사용자가 확인하는 별도 단계다.
 
 - `check`는 계획을 항목마다 한 줄로 찍고 아무것도 쓰지 않는다. 줄은 `copy`·`skip`·`append <area>/_registry.md <n> rows`·`number <area>/_tech-debt.md TD-NEW -> TD-031`·`add`·`conflict`·`stale`로 시작한다.
