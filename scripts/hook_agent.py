@@ -65,7 +65,9 @@ Denied:
      ask for the line carry it). Where a command is set, a call from a subagent (the input carries agent_id) whose
      prompt has the line is denied before any command runs: only the main session dispatches an order.
      Warnings: a check that exits 0 may print the engine's grade lines (GRADE_WARNINGS, exactly as the engine's order
-     check prints them, and SKIPPED_WARNING); any other output line is not handed on. The call goes ahead and those
+     check prints them, and SKIPPED_WARNING) and its tree branch warning and seal note (dispatch_check BRANCH_WARNING
+     and SEALED_NOTE: fixed words with a branch name of [A-Za-z0-9._/-] or a number); any other output line is not
+     handed on. The call goes ahead and those
      lines (at most ADVICE_LINES, each cut to ADVICE_CHARS) are returned as `hookSpecificOutput.additionalContext`,
      the string Claude Code adds to the model's context next to the tool result; no `permissionDecision` is set, so
      the permission flow stays as it was. `systemMessage` and
@@ -73,6 +75,12 @@ Denied:
      this. A refused call carries no warning context: its reason, which the model sees, holds the first CHECK_LINES
      output lines (each cut to 200 characters), failure lines first, leaving out any line with a control or format
      character (Unicode Cc, Cf).
+  5b. Seal (seal_problem), judged after rule 5's commands and before rule 4, with or without a command: from a cwd
+     inside a git repository, an `Order file:` value whose name ends in `-order.md` (as the structure gate reads it)
+     that sits directly in an area folder of its repository's records_root (`<records_root>/<area>/<name>-order.md`,
+     the default records_root included) and has no seal `<improve_root>/state/dispatch-seal/<name>.json`: its close
+     would fail, so the call is denied and told to run `dispatch order` first. Only the file's presence is read. An
+     order elsewhere, or one whose records_root does not resolve, is not judged.
   6. Second judgment lane, judged before every other rule (so for the exempt types and in subagents too, and a
      refused call runs no order check and reserves no round): a call that is the second judgment of a unit, of a
      type in rules_layer SECOND_JUDGMENT_LANES (case ignored) or of any type with a `Verdict file:` whose review key
@@ -188,13 +196,16 @@ def load_sibling(name):
 
 # The only warning lines handed to the model (main decision 3): the engine's grade lines W1 to W4 and its one
 # variable line with an error class name, taken from dispatch_check (GRADE_WARNINGS, SKIPPED_WARNING), the one place
-# that prints them. Any other line, text a project layer command or an order's own words could put there included,
-# is not handed on; when the order check cannot be loaded, no line is.
+# that prints them, and its tree branch warning and seal note (closepre D3, D4: BRANCH_WARNING with a branch name of
+# a fixed character set, SEALED_NOTE with a number). Any other line, text a project layer command or an order's own
+# words could put there included, is not handed on; when the order check cannot be loaded, no line is.
 try:
     _ORDER_CHECK = load_sibling("dispatch_check")
     GRADE_WARNINGS, SKIPPED_WARNING = tuple(_ORDER_CHECK.GRADE_WARNINGS), _ORDER_CHECK.SKIPPED_WARNING
+    PATTERN_LINES = (SKIPPED_WARNING, _ORDER_CHECK.BRANCH_WARNING, _ORDER_CHECK.SEALED_NOTE)
 except Exception:  # a broken sibling must not stop the gate: no warning line is handed on then
     GRADE_WARNINGS, SKIPPED_WARNING = (), re.compile(r"(?!)")
+    PATTERN_LINES = (SKIPPED_WARNING,)
 
 
 def deny(reason):
@@ -500,7 +511,8 @@ def run_checks(commands, order: Path, top: Path, advice: list | None = None) -> 
             text = proc.stdout.decode("utf-8", errors="replace")
             for ln in text.split("\n"):
                 ln = ln[:-1] if ln.endswith("\r") else ln
-                if (ln in GRADE_WARNINGS or SKIPPED_WARNING.fullmatch(ln)) and ln[:ADVICE_CHARS] not in advice:
+                if (ln in GRADE_WARNINGS or any(p.fullmatch(ln) for p in PATTERN_LINES)) \
+                        and ln[:ADVICE_CHARS] not in advice:
                     advice.append(ln[:ADVICE_CHARS])
     return None
 
@@ -676,16 +688,47 @@ def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None,
     of the order checks."""
     session = session if isinstance(session, str) and SESSION_KEY.fullmatch(session) else "-"
     return (order_problem(prompt, claude, cwd, subagent, advice)
+            or seal_problem(prompt, claude, cwd)
             or review_problem(prompt, claude, cwd, notices, session))
+
+
+def named_orders(orders, cwd: Path) -> list:
+    """Every `Order file:` value, made absolute from the cwd after `~` (os.path.expanduser: an unknown user is kept),
+    whose name ends in `-order.md` with the case folded."""
+    return [p for p in (Path(cwd, os.path.expanduser(v)) for v in orders) if p.name.casefold().endswith("-order.md")]
+
+
+def seal_problem(prompt, claude: Path, cwd: Path) -> str | None:
+    """closepre D1, judged after the order checks (order_problem), so a `dispatch order` command there seals first:
+    the refusal reason for an order of named_orders, from a cwd inside a git repository, that sits directly in an area
+    folder of its repository's records_root (`<records_root>/<area>/<name>-order.md`, read by dispatch_check.Order
+    with the home the other engine calls get) and has no seal file (dispatch_check.seal_dir / `<name>.json`), else
+    None. Only the file's presence counts; the order check and the close judge the seal itself. An order elsewhere, or
+    one Order cannot read (records_root does not resolve, the file cannot be read), is not judged. An order check
+    module that cannot be loaded raises (the call is refused as one the gate cannot judge)."""
+    named = named_orders(field_values(prompt, ORDER_FIELD), cwd)
+    if not named or load_sibling("rules_layer").git_layers(cwd)[0] is None:
+        return None
+    dc = load_sibling("dispatch_check")
+    for order in named:
+        try:
+            o = dc.Order(order, claude.parent)
+        except dc.Stop:
+            continue
+        if order.resolve().parent.parent != o.records.resolve():
+            continue
+        seal = dc.seal_dir(o) / f"{order.name[:-len(dc.ORDER_SUFFIX)]}.json"
+        if not seal.is_file():
+            return (f"[devenv] Denied: the order {order} has no seal ({seal}), and its close fails without one. Run "
+                    f"`{dc.ENTRY} dispatch order {order}` first (`--dry-run` writes no seal), then call again.")
+    return None
 
 
 def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list | None = None) -> str | None:
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
-    # every `Order file:` value, made absolute from the cwd after `~` (os.path.expanduser: an unknown user is kept),
-    # whose name ends in `-order.md` with the case folded
-    named = [p for p in (Path(cwd, os.path.expanduser(v)) for v in orders) if p.name.casefold().endswith("-order.md")]
+    named = named_orders(orders, cwd)
     if named and load_sibling("rules_layer").git_layers(cwd)[0] is not None:
         # the structure gate, also where `## dispatch-check` holds no command: the order's name is its unit, judged
         # even when that unit has a closed marker; one refused order refuses the call

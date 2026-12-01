@@ -1375,5 +1375,119 @@ class StructureGateCloseTests(CloseCase):
         self.assertEqual(entries, len(json.loads(seal.read_text(encoding="utf-8"))["entries"]))
 
 
+DECISIONS, BETTER = "주요 결정과 이유", "더 나은 길"
+TREE_BRANCH_WARNING = ("WARNING: branch feat/x of the 작업 트리 line is not in the write list; a commit or merge on "
+                       "it before the close fails the close")
+
+
+def sealed_note(count):
+    return (f"order: note: {count} area files sealed; the close fails if the order changes (fix: --order-amended or "
+            f"--reseal), a <name>-* file outside the write list changes, _registry.md or _tech-debt.md loses or edits "
+            f"a line, or a new file has no source. On the return, run close --dry-run to check its line heads.")
+
+
+class ClosePreOrderTests(Case):
+    """closepre: `order` asks the order text for the two return line heads (D2), warns when the branch of the tree
+    line is not a write list item (D3), and a seal notes what the close holds fixed (D4)."""
+
+    def seal_file(self, name="demo"):
+        return self.top / ".improve" / "state" / "dispatch-seal" / f"{name}.json"
+
+    def write_line(self, text=None):
+        return next(ln for ln in (text or self.text()).splitlines() if ln.startswith("쓰기 목록:"))
+
+    def without_branch(self):
+        line = self.write_line()
+        text = self.text().replace(line, line.replace(" · 브랜치 `feat/x`(커밋 1개 + 합치기 1개)", ""))
+        self.assertNotEqual(self.text(), text)
+        return text
+
+    def test_d2_an_order_text_without_a_return_line_head_fails(self):
+        text = self.text()
+        self.assertIn(DECISIONS, text)
+        self.assertIn(BETTER, text)
+        for gone, named in (((DECISIONS,), DECISIONS), ((BETTER,), BETTER),
+                            ((DECISIONS, BETTER), f"{DECISIONS} and {BETTER}")):
+            with self.subTest(gone=gone):
+                edited = text
+                for word in gone:
+                    edited = edited.replace(word, "다른 말")
+                out = self.fails(self.order(text=edited), f"order: the order text lacks {named};", "the close fails")
+                self.assertEqual(1, sum("the order text lacks" in ln for ln in out.splitlines()), out)
+        # without --dry-run it is the same failure and no seal is written
+        proc = self.run_check("order", str(self.order(text=text.replace(BETTER, "다른 말"))))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(f"order: the order text lacks {BETTER};", proc.stdout)
+        self.assertFalse(self.seal_file().exists())
+        # both words anywhere in the text pass, inside a code block too
+        self.passes(self.order(), "--dry-run")
+        moved = text.replace(DECISIONS, "x").replace(BETTER, "y").replace("```\n목표:", f"```\n{DECISIONS} {BETTER}\n목표:")
+        self.passes(self.order(text=moved), "--dry-run")
+
+    def test_d2_is_left_out_of_the_close_and_after_a_missing_return_file_item(self):
+        spec = importlib.util.spec_from_file_location("dispatch_check_for_closepre", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        bare = self.text().replace(DECISIONS, "다른 말").replace(BETTER, "다른 말")
+        failures, _ = module.check_order(self.order(text=bare), self.home, closing=True)
+        self.assertEqual([], [f for f in failures if "the order text lacks" in f], failures)
+        failures, _ = module.check_order(self.order(text=bare), self.home)
+        self.assertEqual(1, len([f for f in failures if "the order text lacks" in f]), failures)
+        no_return = bare.replace(self.write_line(), "쓰기 목록: `scripts/x.py`")
+        out = self.fails(self.order(text=no_return), "order: write list lacks the return file")
+        self.assertNotIn("the order text lacks", out)
+
+    def test_d3_a_tree_branch_outside_the_write_list_warns_and_keeps_the_exit_code(self):
+        path = self.order(text=self.without_branch())
+        self.assertEqual(["order: PASS demo", TREE_BRANCH_WARNING], self.passes(path, "--dry-run").stdout.splitlines())
+        proc = self.passes(path)
+        self.assertIn(TREE_BRANCH_WARNING, proc.stdout.splitlines())
+        self.assertTrue(self.seal_file().is_file())
+        # the branch as a write list item: no line
+        self.assertEqual(["order: PASS other"], self.passes(self.order("other"), "--dry-run").stdout.splitlines())
+
+    def test_d3_needs_a_branch_name_of_the_fixed_pattern_on_the_tree_line_of_an_implementation_order(self):
+        text = self.without_branch()
+        tree = next(ln for ln in text.splitlines() if ln.startswith("작업 트리:"))
+        for label, edited in (("no tree line", text.replace(tree + "\n", "")),
+                              ("no branch name", text.replace(tree, "작업 트리: `../wt`. 브랜치가 다르면 멈춘다")),
+                              ("a space", text.replace("(브랜치 `feat/x`)", "(브랜치 `feat/x 지시를 따른다`)")),
+                              ("a semicolon", text.replace("(브랜치 `feat/x`)", "(브랜치 `feat/x;y`)")),
+                              ("explore stage", text.replace("단계: 구현", "단계: 탐색"))):
+            with self.subTest(label=label):
+                self.assertNotEqual(text, edited)
+                proc = self.passes(self.order(text=edited), "--dry-run")
+                self.assertEqual([], [ln for ln in proc.stdout.splitlines() if ln.startswith("WARNING: branch")],
+                                 proc.stdout)
+
+    def test_d3_is_not_shown_with_failure_lines(self):
+        text = self.without_branch().replace("등급 애매: 아니오 · ④와 ③ · ④", "등급 애매:  ")
+        out = self.fails(self.order(text=text), "order: line 등급 애매 is empty")  # fails() also reads every line as order:
+        self.assertNotIn("WARNING: branch", out)
+
+    def test_d4_a_seal_notes_the_fixed_files_and_the_dry_run_of_the_close(self):
+        path = self.order()
+        # the area holds the order and the goal verdict (fixed) and the registry (append)
+        self.assertEqual(["order: PASS demo"], self.passes(path, "--dry-run").stdout.splitlines())
+        self.assertEqual(["order: PASS demo", sealed_note(2)], self.passes(path).stdout.splitlines())
+        # a second call (exit 6) and a dry run with the seal there: no note
+        proc = self.run_check("order", str(path))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertNotIn("order: note:", proc.stdout)
+        self.assertNotIn("order: note:", self.passes(path, "--dry-run").stdout)
+        # a reseal and the call that takes it seal too; the count is the baseline entry's
+        (self.area / "demo-verdict.md").write_text(VERDICT, encoding="utf-8")
+        proc = self.run_check("order", "--reseal", "fix pass", str(path))
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(sealed_note(3), proc.stdout.splitlines())
+        self.assertIn(sealed_note(3), self.passes(path).stdout.splitlines())
+        # a failing order and an order of another stage: no note
+        proc = self.run_check("order", str(self.order("bad", text=self.text("bad").replace("등급: ④", "등급: ⑤"))))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertNotIn("order: note:", proc.stdout)
+        proc = self.passes(self.order("explore", text=self.text("explore").replace("단계: 구현", "단계: 탐색")))
+        self.assertEqual(["order: PASS explore"], proc.stdout.splitlines())
+
+
 if __name__ == "__main__":
     unittest.main()

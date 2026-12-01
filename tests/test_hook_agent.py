@@ -2040,5 +2040,114 @@ class LaneRecordTests(Case):
                                                 prompt="Review it.\nVerdict file: .improve/engine/w-structure-verdict.md\n")))
 
 
+class SealGateTests(Case):
+    """closepre D1: an `Order file:` order in an area folder of records_root (`<records_root>/<area>/<name>-order.md`)
+    goes ahead only with its seal (`<improve_root>/state/dispatch-seal/<name>.json`), looked for after the
+    `## dispatch-check` commands where they are set; an order elsewhere, or one whose records_root does not resolve,
+    is not judged."""
+
+    def setUp(self):
+        super().setUp()
+        (self.proj / ".claude").mkdir()
+        self.layer = self.proj / ".claude" / "devenv.local.md"
+        self.layer.write_text("## paths\nrecords_root: .improve\n", encoding="utf-8")
+        self.area = self.proj / ".improve" / "engine"
+        self.area.mkdir(parents=True)
+        self.seals = self.proj / ".improve" / "state" / "dispatch-seal"
+
+    @staticmethod
+    def write(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("order\n", encoding="utf-8")
+        return path
+
+    def with_order(self, *paths):
+        prompt = "Do the work.\n" + "".join(f"Order file: {p}\n" for p in paths)
+        return self.call("pinned-agent", model="opus", effort="xhigh", prompt=prompt)
+
+    def sealed(self, name):
+        self.seals.mkdir(parents=True, exist_ok=True)
+        (self.seals / f"{name}.json").write_text("{}\n", encoding="utf-8")
+
+    def test_an_area_order_without_its_seal_is_denied_and_passes_once_sealed(self):
+        order = self.write(self.area / "x-order.md")
+        reason = self.denied(self.with_order(order))
+        for needle in (f"{order} has no seal", str(self.seals / "x.json"), f"dispatch order {order}",
+                       "`--dry-run` writes no seal"):
+            self.assertIn(needle, reason)
+        # a fork and a relative path are judged the same
+        self.assertIn("has no seal", self.denied(self.call("fork", prompt=f"{FORK_PROMPT}\nOrder file: {order}\n")))
+        self.assertIn("has no seal", self.denied(self.with_order(".improve/engine/x-order.md")))
+        self.sealed("x")
+        self.assertIsNone(self.passed(self.with_order(order)))
+        # of two orders, one without its seal refuses the call
+        other = self.write(self.area / "y-order.md")
+        self.assertIn(f"{other} has no seal", self.denied(self.with_order(order, other)))
+
+    def test_a_call_without_an_order_in_an_area_folder_is_not_judged(self):
+        self.assertIsNone(self.passed(self.call("pinned-agent", model="opus", effort="xhigh", prompt="Do the work.\n")))
+        for path in (self.proj / ".improve" / "x-order.md", self.area / "sub" / "x-order.md",
+                     self.tmp / "orders" / "x-order.md", self.area / "x.md"):
+            with self.subTest(path=path):
+                self.assertIsNone(self.passed(self.with_order(self.write(path))))
+        # outside a git repository nothing is judged
+        outside = self.tmp / "outside"
+        data = self.with_order(self.write(outside / ".improve" / "engine" / "x-order.md"))
+        data["cwd"] = str(outside)
+        self.assertIsNone(self.passed(data))
+
+    def test_the_default_records_root_and_a_records_root_that_does_not_resolve(self):
+        # without `## paths` records_root is .claude/reports: an order there is judged, one under .improve is not
+        self.layer.unlink()
+        self.assertIsNone(self.passed(self.with_order(self.write(self.area / "x-order.md"))))
+        reports = self.write(self.proj / ".claude" / "reports" / "engine" / "x-order.md")
+        self.assertIn(f"{reports} has no seal", self.denied(self.with_order(reports)))
+        # a records_root that does not resolve: not judged
+        self.layer.write_text("## paths\nrecords_root: /abs\n", encoding="utf-8")
+        dc = load_hook().load_sibling("dispatch_check")
+        with self.assertRaisesRegex(dc.Stop, "records_root does not resolve"):
+            dc.Order(reports, self.tmp)
+        self.assertIsNone(self.passed(self.with_order(reports)))
+        self.assertIsNone(self.passed(self.with_order(self.area / "x-order.md")))
+
+    def test_the_seal_is_looked_for_after_the_dispatch_check_commands(self):
+        order = self.write(self.area / "x-order.md")
+        programs = {"fail": "import sys\nprint('order: check says no'); sys.exit(6)\n",
+                    "pass": "print('order: PASS x')\n",
+                    "seal": f"import pathlib\nfolder = pathlib.Path({str(self.seals)!r})\n"
+                            f"folder.mkdir(parents=True, exist_ok=True)\n(folder / 'x.json').write_text('{{}}')\n"}
+        for name, body in programs.items():
+            (self.tmp / f"{name}.py").write_text(body, encoding="utf-8")
+
+        def configure(name):
+            self.layer.write_text(f"## paths\nrecords_root: .improve\n\n## dispatch-check\n"
+                                  f"command: {sys.executable} {self.tmp / (name + '.py')}\n", encoding="utf-8")
+
+        configure("fail")
+        reason = self.denied(self.with_order(order))
+        self.assertIn("check says no", reason)
+        self.assertNotIn("has no seal", reason)
+        configure("pass")
+        self.assertIn("has no seal", self.denied(self.with_order(order)))
+        configure("seal")  # a check that seals, as `dispatch order` does
+        self.assertIsNone(self.passed(self.with_order(order)))
+        self.assertTrue((self.seals / "x.json").is_file())
+
+    def test_an_order_check_module_that_cannot_be_loaded_is_not_passed_over(self):
+        module = load_hook()
+        real = module.load_sibling
+
+        def load(name):
+            if name == "dispatch_check":
+                raise ImportError("dispatch_check cannot load")
+            return real(name)
+
+        module.load_sibling = load
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"), "USERPROFILE": str(self.tmp / "home")}):
+            with self.assertRaisesRegex(ImportError, "dispatch_check cannot load"):  # main() refuses what raises
+                module.decide(self.with_order(self.write(self.area / "x-order.md")), self.root)
+            self.assertIsNone(module.decide(self.with_order(), self.root))  # no `Order file:` line: not loaded
+
+
 if __name__ == "__main__":
     unittest.main()

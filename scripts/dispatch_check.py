@@ -46,7 +46,9 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        under its key with at least as many rounds as the cap.
   O10  the write list follows the grammar (fragments split by `;`, an optional tree head, items split by ` · `:
        a backticked path with an optional memo, a branch with its action, a new worktree) and lists the return
-       file `<area>/<name>-return.md` in an engine repository fragment (or as an absolute path).
+       file `<area>/<name>-return.md` in an engine repository fragment (or as an absolute path). For `order` only,
+       not for the close: when it lists the return file, the order text (anywhere in it) holds both closing labels
+       X4 asks the return for, KO_LABELS "decisions" and "better" (check_return_heads).
   O11  an order under improve_root needs the project layer file, and git ignoring both it and the order
        (improve_layer_ok). A records_root outside improve_root (tracked records) skips this.
   O12  a closed marker `<improve_root>/state/dispatch-seal/<name>.closed` of an order in this area needs a
@@ -91,8 +93,13 @@ the base commit lacks is new; a test is a path under a tests folder, TEST_DIRS):
   W4  grade ① to ③ and a line above the first `## ` heading, `<upgrade label> <values>` or `Upgrade basis: <values>`
       (label variants as in O14), has a value ① or 1: values split at `·`, `,` and `/`, text in parentheses left
       out, and only the first token of a value counts (① to ④, or one digit 1 to 4 alone, not the 1 of 1st).
-Failure lines come before warning lines in one output. The Agent gate (hook_agent.py) hands the warning lines of a
-passing check to the model.
+Failure lines come before warning lines in one output. After a pass only (no failure line), an implementation
+order whose tree line names a branch (`<branch word> `<name>``, a name of BRANCH_NAME; text only, no git) that no
+branch item of the write list names gets one BRANCH_WARNING_TEXT line (tree_branch_warnings), and for an
+implementation order a seal step that passes (a first seal, a reseal entry, the call that takes it) prints one
+SEALED_NOTE_TEXT line with the number of
+fixed files of the baseline entry (sealed_note). The Agent gate (hook_agent.py) hands the warning lines of a passing
+check, these two included, to the model.
 
 Repository: the Agent gate runs the check in the calling repository's toplevel, so the order's main worktree
 (`git rev-parse --git-common-dir`) must be the current folder's. An order of another repository, or a current
@@ -298,6 +305,17 @@ GRADE_WARNINGS = ("WARNING: grade ① with non-test code or no write list (C-46)
                   f"WARNING: heavy grade on docs only (C-45 「{KO_WORDS['no']}」)",
                   "WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)")
 SKIPPED_WARNING = re.compile(r"WARNING: grade warnings skipped \((?a:\w+)\)")
+# closepre D3 and D4: the two lines the Agent gate also hands on, fixed words with only a branch name of BRANCH_NAME
+# or a number in them (BRANCH_WARNING, SEALED_NOTE: the patterns it matches them with)
+BRANCH_NAME = r"[A-Za-z0-9._/-]+"
+BRANCH_WARNING_TEXT = (f"WARNING: branch {{name}} of the {KO_LABELS['tree'].rstrip(':')} line is not in the write "
+                       f"list; a commit or merge on it before the close fails the close")
+BRANCH_WARNING = re.compile(re.escape(BRANCH_WARNING_TEXT).replace(re.escape("{name}"), BRANCH_NAME))
+SEALED_NOTE_TEXT = (f"order: note: {{count}} area files sealed; the close fails if the order changes (fix: "
+                    f"--order-amended or --reseal), a <name>-* file outside the write list changes, {PAIR[0]} or "
+                    f"{PAIR[1]} loses or edits a line, or a new file has no source. On the return, run close "
+                    f"--dry-run to check its line heads.")
+SEALED_NOTE = re.compile(re.escape(SEALED_NOTE_TEXT).replace(re.escape("{count}"), r"(?a:\d+)"))
 REQUIRED = ("title", "header", "goal", "grade_reason", "ambiguity", "role", "write_list", "closure")
 KINDS = ("run", "files0", "grep0", "verdict", "registry", KO_WORDS["judged"])
 ROW = re.compile(r"^- C(\d+) · (" + "|".join(map(re.escape, KINDS)) + r"): (.+) → (.+)$")
@@ -740,10 +758,11 @@ def check_prior(o: Order, out: list):
         out.append(f"order: {why}")
 
 
-def check_write_list(o: Order, out: list):
+def check_write_list(o: Order, out: list) -> bool:
+    """O10; True when the write list holds the return file."""
     line = o.value("write_list")
     if line is None:
-        return
+        return False
     found = False
     ret = (o.area / f"{o.name}{RETURN_SUFFIX}") if o.area is not None and o.name else None
     for fragment in split_outside(line, ";"):
@@ -764,6 +783,17 @@ def check_write_list(o: Order, out: list):
                     found = True
     if ret is not None and not found:
         out.append(f"order: write list lacks the return file {ret.relative_to(o.top) if o.top in ret.parents else ret}")
+    return ret is not None and found
+
+
+def check_return_heads(o: Order, out: list):
+    """closepre D2 (`order` only): the order text, anywhere in it, holds both closing labels the close asks the return
+    for (X4), so the lane is told to write them."""
+    missing = [KO_LABELS[k] for k in ("decisions", "better") if KO_LABELS[k] not in o.text]
+    if missing:
+        out.append(f"order: the order text lacks {' and '.join(missing)}; the return needs lines that start with "
+                   f"{KO_LABELS['decisions']} and {KO_LABELS['better']}, and the close fails without them (ask for "
+                   f"them in the return format)")
 
 
 def check_layer(o: Order, out: list):
@@ -1082,6 +1112,34 @@ def grade_warnings(o: Order) -> list:
     return out
 
 
+def tree_branch_warnings(o: Order) -> list:
+    """closepre D3: [BRANCH_WARNING_TEXT] for an implementation order whose tree line names a branch
+    (`<branch word> `<name>``, the name of BRANCH_NAME) that no branch item of the write list names, else []. Text only:
+    no git command runs, so an order without that line or name, or with another name, gets no line."""
+    if o.stage != KO_WORDS["implementation"] or o.grade is None:
+        return []
+    found = re.search(re.escape(KO_WORDS["branch"]) + r" `([^`]+)`", o.value("tree") or "")
+    if not found or not re.fullmatch(BRANCH_NAME, found.group(1)):
+        return []
+    item = re.compile("^" + re.escape(KO_WORDS["branch"]) + r" `([^`]+)`\(")
+    listed = {m.group(1) for _, items in fragments(o) for m in map(item.match, items) if m}
+    return [] if found.group(1) in listed else [BRANCH_WARNING_TEXT.format(name=found.group(1))]
+
+
+def sealed_note(o: Order) -> list:
+    """closepre D4: [SEALED_NOTE_TEXT] with the number of fixed files of the seal's baseline entry, after a seal step
+    that passed for an implementation order, else [] (a seal that cannot be read gives no line)."""
+    if o.stage != KO_WORDS["implementation"] or o.grade is None:
+        return []
+    data = read_seal(seal_dir(o) / f"{o.name}.json")
+    try:
+        files = baseline(data)[0]["files"]
+        count = sum(1 for e in files.values() if isinstance(e, dict) and e.get("kind") == "fixed")
+    except (TypeError, KeyError, IndexError, AttributeError):
+        return []
+    return [SEALED_NOTE_TEXT.format(count=count)]
+
+
 def warnings_of(o: Order) -> list:
     """grade_warnings, which never changes an exit code: an error while judging them is one warning line."""
     try:
@@ -1167,7 +1225,9 @@ def check_order(path: Path, home, closing=False) -> list:
     check_header(o, out)
     check_rows(o, out)
     check_prior(o, out)
-    check_write_list(o, out)
+    returns = check_write_list(o, out)
+    if returns and not closing:  # D2 asks the order, not the close (X4 judges the return itself)
+        check_return_heads(o, out)
     check_ambiguity(o, out)
     check_raised_by(o, out)
     check_layer(o, out)
@@ -2545,6 +2605,7 @@ def main(argv=None) -> int:
         if failures:
             print("\n".join(failures + warnings))
             return EXIT_FAIL
+        warnings = warnings + tree_branch_warnings(o)  # D3 only beside a pass: a refused order is fixed first
         if dry:
             note = [] if git_quiet(o.top, "check-ignore", "-q", "--", str(seal_dir(o) / f"{o.name}.json")) == 0 else [
                 f"order: note: improve_root must be git-ignored ({shown(o, o.improve)}); without --dry-run this "
@@ -2552,7 +2613,7 @@ def main(argv=None) -> int:
             print("\n".join(note + [f"order: PASS {o.name}"] + warnings))
             return 0
         code, lines = seal_order(o, reseal)
-        lines = lines + warnings
+        lines = lines + (sealed_note(o) if code == 0 else []) + warnings
     except Stop as exc:
         print(str(exc))
         return EXIT_CONFIG
