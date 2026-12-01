@@ -8,6 +8,17 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- Agent gate: a call whose `Order file:` names an order directly in an area folder of records_root that has no
+  seal is refused (after the `## dispatch-check` commands, with or without one), so a dispatch whose close would
+  fail with `no seal` stops at the dispatch.
+- `dispatch order` refuses an order that lists its return file but whose text lacks one of the two closing labels
+  the close asks the return for (`KO_LABELS` "decisions" and "better"); the close itself is unchanged.
+- `dispatch order` warns (exit code unchanged, after a pass only) when the branch the tree line (`KO_LABELS`
+  "tree") names is not a branch item of the write list, since a commit or merge on it before the close fails the
+  close; the gate hands this line to the model.
+- A seal of an implementation order prints one `order: note:` line with the number of area files sealed as fixed,
+  what fails the close after it, and that `close --dry-run` checks the return line heads as soon as the return
+  arrives; the gate hands this line to the model.
 - `test_runner.py --only <test_x.py> [...]` runs just the named files of `tests/` (a name that is not a
   `tests/test_*.py` file stops the run with exit 2 before anything runs, a repeated name runs once, an `only <k> of
   <n> files` line comes before the summary, and the missing-file check is made against the chosen files); without
