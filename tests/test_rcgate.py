@@ -525,6 +525,7 @@ class StructureGateTests(GateCase):
                 self.assertNotIn("exempt-record", reason)
                 self.assertIn(f"has {count} lines naming user-open", reason)
                 self.assertIn("one line `user-open: on`", reason)
+                self.assertIn("of a devenv.local.md (or none)", reason)  # ordfile: the file it must be
         project.write_text("## review-rounds\nuser-open: off\n", encoding="utf-8")
         reason = why()
         self.assertIn("x needs a structure review", reason)

@@ -16,6 +16,7 @@ from unittest import mock
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -1594,18 +1595,25 @@ class StructureGateTests(Case):
             return data
 
         for unit in ("wrgap-f2", "other"):
+            # ordfile: each way names a file that is there, the capitals one named so on disk while it is asked
+            for path in (self.home / f"{unit}-order.md", self.area / "another-order.md"):
+                path.write_text("order\n", encoding="utf-8")
             ways = (ask(f".improve/engine/{unit}-order.md"), ask(f"~/{unit}-order.md"),
                     ask(self.area / "another-order.md", self.area / f"{unit}-order.md"),
                     ask(self.area / f"{unit}-ORDER.md"))
             for data in ways:
+                if data is ways[-1]:
+                    (self.area / f"{unit}-order.md").replace(self.area / f"{unit}-ORDER.md")
                 if unit == "other":
                     self.assertIsNone(self.passed(data))
                 else:
                     self.assertIn("wrgap-f2 needs a structure review", self.denied(data))
+            (self.area / f"{unit}-ORDER.md").replace(self.area / f"{unit}-order.md")
         # (g) outside git the gate is skipped; paths the ledger cannot be found from refuse the call (2-a)
         outside = self.tmp / "outside"
         (outside / ".improve" / "state").mkdir(parents=True)
         (outside / ".improve" / "state" / "review-rounds.tsv").write_bytes(self.ledger.read_bytes())
+        (outside / "wrgap-f2-order.md").write_text("order\n", encoding="utf-8")  # ordfile: a file that is there
         self.assertIsNone(self.passed(ask(outside / "wrgap-f2-order.md", cwd=outside)))
         (self.proj / ".claude").mkdir(exist_ok=True)
         (self.proj / ".claude" / "devenv.local.md").write_text("## paths\nimprove_root: /abs\n", encoding="utf-8")
@@ -1894,6 +1902,7 @@ class LaneRecordTests(Case):
         self.assertIsNone(self.dispatch("plain-opus-xhigh", cwd=fresh))
         self.assertFalse((fresh / ".improve" / "state").exists())
         self.assertFalse(lanes.exists())
+        (fresh / "f-order.md").write_text("order\n", encoding="utf-8")  # ordfile: a file that is there
         self.assertIsNone(self.dispatch("ffix-opus-xhigh", lines=f"Order file: {fresh / 'f-order.md'}\n", cwd=fresh))
         self.assertEqual(["ffix-opus-xhigh"], [ln.split("\t")[0] for ln in lanes.read_text(encoding="utf-8").splitlines()])
         self.assertIsNone(self.dispatch("plain-opus-xhigh", cwd=fresh))
@@ -2163,9 +2172,9 @@ class SealGateTests(Case):
 
 
 class OrderValueTests(Case):
-    """u2b G1: an `Order file:` value that holds `-order.md` (any case) is one token with no space, quote or backtick
-    that ends in `-order.md` (any case), or the call is refused before any other check of the order line; a value
-    without `-order.md` is left to the other rules."""
+    """u2b G1, judged since ordfile by the file the value names (OrderFileTests): an `Order file:` value that holds
+    `-order.md` (any case) with quotes or text around the path names no order file and is refused before any other
+    check of the order line; a value without `-order.md` is left to the other rules."""
 
     def setUp(self):
         super().setUp()
@@ -2190,7 +2199,7 @@ class OrderValueTests(Case):
                 self.assertIn("[devenv] Denied: ", reason)
                 self.assertIn(f"`Order file: {value.strip('`')}`", reason)
                 self.assertIn("one path that ends in `-order.md`", reason)
-                self.assertIn("no quotes, spaces or text", reason)
+                self.assertIn("of an order file on disk", reason)  # ordfile M4: was "no quotes, spaces or text"
                 self.assertNotIn("absolute path only", reason)
         # every line is judged: a good line does not carry a bad one, and a fork is judged the same
         self.assertIn("one path that ends in", self.denied(self.with_lines(p, f'"{p}"')))
@@ -2198,10 +2207,21 @@ class OrderValueTests(Case):
 
     def test_a_value_that_is_one_path_or_names_no_order_is_left_as_it_was(self):
         p = self.path
+        # ordfile: each value names a file that is there, the capitals one named so on disk while it is asked
+        caps = Path(str(p)[:-len("order.md")] + "ORDER.md")
+        for path in (self.tmp / "home" / "x-order.md", self.proj / "orders" / "x-order.md"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("order\n", encoding="utf-8")
         for value in (str(p), f"`{p}`", f"  {p}  ", str(p)[:-len("order.md")] + "ORDER.md", "~/x-order.md",
                       "orders/x-order.md", '"orders/good.md"', "good.md (draft)"):
             with self.subTest(value=value):
-                self.assertIsNone(self.passed(self.with_lines(value)))
+                if value == str(caps):
+                    p.replace(caps)
+                try:
+                    self.assertIsNone(self.passed(self.with_lines(value)))
+                finally:
+                    if value == str(caps):
+                        caps.replace(p)
         self.assertIsNone(self.passed(self.call("pinned-agent", model="opus", effort="xhigh",
                                                 prompt=f"Do the work.\n- Order file: `{p}`\n")))
 
@@ -2220,6 +2240,161 @@ class OrderValueTests(Case):
         self.assertIn("one path that ends in", reason)
         self.assertNotIn("subagent", reason)
         self.assertIn("check says no", self.denied(self.with_lines(self.path)))
+
+
+class OrderFileTests(Case):
+    """ordfile (user decision a, 2026-12-02): an `Order file:` value that holds `-order.md` is judged by the file it
+    names: a regular file that is there and can be read (a link followed), whose every name on its resolved path is an
+    entry of its folder's listing written the same way, or the one entry equal to it once both are NFC. A folder that
+    cannot be listed for lack of permission is not compared; any other listing error refuses. Every such line is
+    judged, before the structure gate, the seal check and the `## dispatch-check` commands."""
+
+    def setUp(self):
+        super().setUp()
+        (self.proj / ".claude").mkdir()
+        self.layer = self.proj / ".claude" / "devenv.local.md"
+        self.layer.write_text("## paths\nrecords_root: .improve\n", encoding="utf-8")
+        self.area = self.proj / ".improve" / "engine"
+        self.area.mkdir(parents=True)
+        self.order = self.write(self.area / "x-order.md")  # an area order without its seal
+        self.outside = self.write(self.tmp / "orders" / "y-order.md")  # an order no seal is looked for
+
+    @staticmethod
+    def write(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("order\n", encoding="utf-8")
+        return path
+
+    def with_lines(self, *values, cwd=None):
+        data = self.call("pinned-agent", model="opus", effort="xhigh",
+                         prompt="Do the work.\n" + "".join(f"Order file: {v}\n" for v in values))
+        if cwd is not None:
+            data["cwd"] = str(cwd)
+        return data
+
+    def refused(self, data):
+        reason = self.denied(data)
+        self.assertIn("one path that ends in `-order.md`", reason)
+        self.assertNotIn("has no seal", reason)
+        return reason
+
+    def decide_listing(self, listing, data):
+        """decide in this process with os.listdir answering `listing` (folder: names, or an error to raise) for the
+        folders it names: the permissionDecision, or None."""
+        module = load_hook()
+        real = os.listdir
+
+        def fake(folder="."):
+            got = listing.get(Path(folder))
+            if isinstance(got, Exception):
+                raise got
+            return list(got) if got is not None else real(folder)
+
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"), "USERPROFILE": str(self.tmp / "home")}), \
+                mock.patch.object(module.os, "listdir", fake):
+            out = module.decide(data, self.root)
+        return ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
+
+    def test_text_stuck_to_the_front_of_the_path_is_refused_and_does_not_pass_the_seal_check_over(self):
+        self.assertIn("has no seal", self.denied(self.with_lines(self.order)))
+        for value in (f"see:{self.order}", f"“{self.order}", f"＂{self.order}", f"​{self.order}"):
+            with self.subTest(value=value):
+                reason = self.refused(self.with_lines(value))
+                self.assertIn(f"`Order file: {value}`", reason)
+
+    def test_a_value_that_names_no_order_file_is_refused(self):
+        folder = self.write(self.tmp / "d-order.md" / "inside.md").parent
+        unreadable = self.write(self.tmp / "orders" / "u-order.md")
+        for value in (self.area / "gone-order.md", self.tmp / "nowhere" / "x-order.md", "gone-order.md", folder,
+                      f"{self.outside}.bak"):
+            with self.subTest(value=value):
+                self.assertIn("no order file is there", self.refused(self.with_lines(value)))
+        self.write(Path(f"{self.outside}.bak"))
+        self.refused(self.with_lines(f"{self.outside}.bak"))
+        # a link is followed to a regular file
+        link = self.tmp / "l-order.md"
+        link.symlink_to(self.write(self.tmp / "notes.md"))
+        self.assertIsNone(self.passed(self.with_lines(link)))
+        unreadable.chmod(0)
+        self.addCleanup(unreadable.chmod, 0o644)
+        if os.access(unreadable, os.R_OK):
+            self.skipTest("this user reads a file without read permission")
+        self.refused(self.with_lines(unreadable))
+
+    def test_a_name_in_another_case_than_on_disk_is_refused(self):
+        # any file system: the listing (os.listdir) is what the name is compared with
+        name = self.outside.name
+        for entries, decision in (([name], None), ([name.upper()], "deny"), ([name.replace("y", "Y")], "deny"),
+                                  ([], "deny")):
+            with self.subTest(entries=entries):
+                self.assertEqual(decision, self.decide_listing({self.outside.parent: entries},
+                                                               self.with_lines(self.outside)))
+        self.assertEqual("deny", self.decide_listing({self.tmp: ["ORDERS"]}, self.with_lines(self.outside)))
+        if not (self.area / "X-ORDER.MD").exists():
+            self.skipTest("a case-sensitive file system: no other case names the same file")
+        for value in (self.area / "x-ORDER.md", self.area / "X-order.md", self.proj / ".IMPROVE" / "engine" /
+                      "x-order.md", ".improve/Engine/x-order.md"):
+            with self.subTest(value=value):
+                self.refused(self.with_lines(value))
+
+    def test_a_name_stored_in_another_unicode_form_is_compared_after_nfc(self):
+        composed = self.write(self.tmp / "orders" / "ệ-order.md")
+        one, other = "ệ-order.md", "ệ-order.md"  # both are ệ-order.md once NFC
+        for entries, decision in (([composed.name], None), ([one], None), ([one, other], "deny"),
+                                  ([one, composed.name.upper()], None)):
+            with self.subTest(entries=entries):
+                self.assertEqual(decision, self.decide_listing({composed.parent: entries},
+                                                               self.with_lines(composed)))
+        # on a file system that keeps the decomposed name and finds it by the composed one
+        stored = self.write(self.tmp / unicodedata.normalize("NFD", "café") / "z-order.md")
+        typed = self.tmp / "café" / "z-order.md"
+        if not typed.is_file() or unicodedata.normalize("NFD", "café") not in os.listdir(self.tmp):
+            self.skipTest("this file system does not keep a decomposed name apart from its composed form")
+        self.assertNotEqual(str(stored), str(typed))
+        self.assertIsNone(self.passed(self.with_lines(typed)))
+
+    def test_a_folder_that_cannot_be_listed(self):
+        data = self.with_lines(self.outside)
+        # no permission to list: that name is not compared (its file is there); another error refuses
+        self.assertIsNone(self.decide_listing({self.outside.parent: PermissionError(13, "Permission denied")}, data))
+        self.assertIsNone(self.decide_listing({self.tmp: PermissionError(13, "Permission denied")}, data))
+        self.assertEqual("deny", self.decide_listing({self.outside.parent: OSError(5, "Input/output error")}, data))
+        locked = self.write(self.tmp / "locked" / "k-order.md").parent
+        locked.chmod(0o100)
+        self.addCleanup(locked.chmod, 0o755)
+        try:
+            os.listdir(locked)
+        except PermissionError:
+            pass
+        else:
+            self.skipTest("this user lists a folder without read permission")
+        self.assertIsNone(self.passed(self.with_lines(locked / "k-order.md")))
+
+    def test_a_path_with_a_space_goes_on_to_the_seal_check(self):
+        repo = self.tmp / "my repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "devenv.local.md").write_text("## paths\nrecords_root: .improve\n", encoding="utf-8")
+        order = self.write(repo / ".improve" / "engine" / "x-order.md")
+        self.assertIn(f"{order} has no seal", self.denied(self.with_lines(order, cwd=repo)))
+        self.assertIn(f"{order} has no seal", self.denied(self.with_lines(f"`{order}`", cwd=repo)))
+        seals = repo / ".improve" / "state" / "dispatch-seal"
+        seals.mkdir(parents=True)
+        (seals / "x.json").write_text("{}\n", encoding="utf-8")
+        self.assertIsNone(self.passed(self.with_lines(order, cwd=repo)))
+        self.assertIsNone(self.passed(self.with_lines(self.write(self.tmp / "a dir" / "w-order.md"))))
+
+    def test_every_line_is_judged_and_before_the_dispatch_check_commands(self):
+        gone = self.tmp / "orders" / "gone-order.md"
+        for values in ((self.outside, gone), (gone, self.outside)):
+            with self.subTest(values=values):
+                self.refused(self.with_lines(*values))
+        (self.tmp / "no.py").write_text("import sys\nprint('order: check says no'); sys.exit(6)\n", encoding="utf-8")
+        self.layer.write_text(f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'no.py'}\n", encoding="utf-8")
+        self.assertNotIn("check says no", self.refused(self.with_lines(gone)))
+        (self.tmp / "yes.py").write_text("print('order: PASS x')\n", encoding="utf-8")
+        self.layer.write_text(f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'yes.py'}\n", encoding="utf-8")
+        self.assertIsNone(self.passed(self.with_lines(self.write(self.tmp / "a dir" / "w-order.md"))))
 
 
 if __name__ == "__main__":
