@@ -18,7 +18,8 @@ same agent in SAVED's own folder (a lower number, either name, a regular file by
 a link, FIFO or folder is never opened; one over READ_MAX bytes, or one that cannot be read or decoded as UTF-8 with
 surrogatepass, is skipped) may have the same second line and more bytes (the refusal names that file); the verdict
 file must not exist (the refusal says to record it without --from-file when an earlier call copied it and then
-failed). Otherwise nothing is copied or recorded (exit 2). SAVED stays where it is. The caller picks SAVED: the path a
+failed; for a structure key, which is never recorded without --from-file, it says to remove the file and run the same
+record command again). Otherwise nothing is copied or recorded (exit 2). SAVED stays where it is. The caller picks SAVED: the path a
 send-back or a `full text:` line names, else the `returns/<session_id>/<agent_id>-<n>.md` whose first lines are the
 return's.
 
@@ -788,6 +789,14 @@ def copy_saved(args, verdict: Path, check=None) -> tuple:
                               f"When the same lane returns again, record that saved return with --from-file")
     try:
         os.lstat(verdict)
+        if check is not None:  # a structure verdict: it is never recorded without --from-file, so the file must go
+            raise Stop(USAGE, f"the verdict file is already there: {verdict}; --from-file never overwrites it. An "
+                              f"earlier call may have copied it and then failed before its ledger row was written. "
+                              f"Only when `review status` shows no row of its key with this file's bytes (then it is "
+                              f"only a copy of the saved return with no ledger row): fix what that call reported, "
+                              f"remove {verdict}, then run the same record command again with the same "
+                              f"--from-file and --line2. When such a row exists the verdict is already recorded: do "
+                              f"not remove the file")
         raise Stop(USAGE, f"the verdict file is already there: {verdict}; --from-file never overwrites it. An earlier "
                           f"call may have copied it and then failed; record it without --from-file")
     except FileNotFoundError:
@@ -962,6 +971,21 @@ def judge_round_problem(args, key: str, state: Path, top: Path) -> str | None:
 
 
 def record(args, state: Path, top: Path) -> str:
+    """record_steps; a file error (exit 5) of a structure verdict's record that leaves its verdict file behind says
+    what that file takes: it is no ledger row, and --from-file refuses it while it is there."""
+    try:
+        return record_steps(args, state, top)
+    except Stop as exc:
+        key = args.key if args.key is not None else key_of(Path(args.verdict))
+        if (exc.code != FILE_ERROR or args.from_file is None or not key.endswith(STRUCTURE_ENDING)
+                or not os.path.lexists(args.verdict)):
+            raise
+        raise Stop(exc.code, f"{exc.reason}; if the verdict file {args.verdict} is there with no ledger row, it is "
+                             f"only a copy of the saved return: fix the cause above, remove that file, then run the "
+                             f"same record command again with the same --from-file and --line2")
+
+
+def record_steps(args, state: Path, top: Path) -> str:
     key = args.key if args.key is not None else key_of(Path(args.verdict))
     if not KEY_RE.fullmatch(key):
         raise Stop(USAGE, f"not a key {key!r} (letters, digits and ._:/@+-, at most 200 characters); give one with "

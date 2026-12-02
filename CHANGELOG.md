@@ -8,6 +8,10 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `review record` of a structure verdict: when the ledger step fails after the verdict file was copied, and when the
+  file left behind refuses the next `--from-file`, the message gives the way that records (checked by a test that
+  follows it): fix the cause, remove the file with no ledger row, run the same record command again with the same
+  `--from-file` and `--line2`. A new lane is refused by the Agent gate meanwhile, and no check was loosened.
 - Agent gate: an `Order file:` value that holds `-order.md` but is not one path ending in `-order.md` with no space,
   quote or backtick (a quoted path, or a path with text before or after it) is refused before the structure gate,
   the seal and the `## dispatch-check` commands, so such a value no longer skips them; a path with a space is refused
