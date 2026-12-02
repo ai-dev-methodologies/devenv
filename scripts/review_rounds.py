@@ -735,11 +735,27 @@ def earlier_larger(real: Path, parts, size: int, line2: str):
     return None
 
 
-def copy_saved(args, verdict: Path, check=None) -> tuple:
+def take_back(verdict: str, ident: tuple) -> str | None:
+    """Removes the verdict file `verdict` when it is still the file this call made (its (st_dev, st_ino) is `ident`);
+    None when it is gone, else why not (the error's type name, or ChangedFile). Never removes another file. The
+    lstat and the unlink are two steps: a writer that replaces the file between them is not stopped (ceiling; a
+    lock every writer of a verdict file takes is the way past it)."""
+    try:
+        now = os.lstat(verdict)
+        if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != ident:
+            return "ChangedFile"
+        os.unlink(verdict)
+        return None
+    except OSError as exc:
+        return type(exc).__name__
+
+
+def copy_saved(args, verdict: Path, check=None, made: list | None = None) -> tuple:
     """Copies the saved return `args.from_file` into `verdict` (see the docstring) and returns (data, h, m, l).
     Raises Stop(USAGE) before writing anything when a check fails. `check` (a structure verdict's check: text to a
     reason or None) runs before the verdict file is written, and an earlier larger saved return that fails it does not
-    refuse this one."""
+    refuse this one. `made` (a structure verdict's record) gets the new file's (st_dev, st_ino); a copy that cannot be
+    written whole is then removed here."""
     ds = load_sibling("devenv_state")
     base = (Path(args.home) / ".claude" / "state" if args.home is not None else ds.default_root()) / RETURNS_PART
     try:
@@ -792,8 +808,10 @@ def copy_saved(args, verdict: Path, check=None) -> tuple:
         if check is not None:  # a structure verdict: it is never recorded without --from-file, so the file must go
             raise Stop(USAGE, f"the verdict file is already there: {verdict}; --from-file never overwrites it. An "
                               f"earlier call may have copied it and then failed before its ledger row was written. "
-                              f"Only when `review status` shows no row of its key with this file's bytes (then it is "
-                              f"only a copy of the saved return with no ledger row): fix what that call reported, "
+                              f"Only when `review status` shows no row of its key with this file's bytes (compare the "
+                              f"row's `sha256` in that output with the first 12 hex digits of `shasum -a 256 "
+                              f"{verdict}`; then it is only a copy of the saved return with no ledger row): fix what "
+                              f"that call reported, "
                               f"remove {verdict}, then run the same record command again with the same "
                               f"--from-file and --line2. When such a row exists the verdict is already recorded: do "
                               f"not remove the file")
@@ -807,8 +825,18 @@ def copy_saved(args, verdict: Path, check=None) -> tuple:
         fd = ds.regular_fd(str(verdict), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0))
     except OSError as exc:
         raise Stop(USAGE, f"verdict not written: {verdict} ({type(exc).__name__})")
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
+    made_at = os.fstat(fd)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except OSError as exc:
+        if made is None:  # not a structure verdict: as it was
+            raise
+        taken = ("the half-written copy was removed" if take_back(str(verdict), (made_at.st_dev, made_at.st_ino)) is None
+                 else f"the half-written copy {verdict} is left: remove it first")
+        raise Stop(USAGE, f"verdict not written: {verdict} ({type(exc).__name__}); {taken}")
+    if made is not None:
+        made.append((made_at.st_dev, made_at.st_ino))
     return counts
 
 
@@ -970,22 +998,48 @@ def judge_round_problem(args, key: str, state: Path, top: Path) -> str | None:
             f"call; this session does not write the running rounds file.")
 
 
+def remove_copy(copied: list, state: Path | None = None, top: Path | None = None) -> str | None:
+    """Removes the verdict file a structure record copied, `copied` being [(path, (st_dev, st_ino), key, sha256)];
+    None when it is gone, else why not. It stays when it is no longer the file this call made (take_back), and, with
+    `state`, when the ledger has a row of that key with those bytes (the file is then a recorded verdict's) or cannot
+    be read."""
+    path, ident, key, digest = copied[0]
+    if state is not None:
+        try:
+            if any(r[0] == key and r[5] == digest for r in read_rows(state / LEDGER_NAME, top)):
+                return "RecordedVerdict"
+        except Stop:
+            return "LedgerUnreadable"
+    return take_back(path, ident)
+
+
 def record(args, state: Path, top: Path) -> str:
-    """record_steps; a file error (exit 5) of a structure verdict's record that leaves its verdict file behind says
-    what that file takes: it is no ledger row, and --from-file refuses it while it is there."""
+    """record_steps; a structure verdict's record that fails after it copied the verdict file and before its ledger
+    row was written removes that file (the one this call made, and only when the ledger has no row of its bytes), so
+    the same record command can run again. When the file cannot be removed, a file error (exit 5) that leaves it
+    behind says what it takes: it is no ledger row, and --from-file refuses it while it is there. The verdict path is
+    the normalized one everywhere (a `/` at its end is not part of it)."""
+    copied = []
     try:
-        return record_steps(args, state, top)
+        return record_steps(args, state, top, copied)
     except Stop as exc:
+        if copied and remove_copy(copied, state, top) is None:
+            raise Stop(exc.code, f"{exc.reason}; the verdict file this call copied was removed, so nothing of it is "
+                                 f"left: fix the cause above, then run the same record command again with the same "
+                                 f"--from-file and --line2")
+        shown = str(Path(args.verdict))
         key = args.key if args.key is not None else key_of(Path(args.verdict))
         if (exc.code != FILE_ERROR or args.from_file is None or not key.endswith(STRUCTURE_ENDING)
-                or not os.path.lexists(args.verdict)):
+                or not os.path.lexists(shown)):
             raise
-        raise Stop(exc.code, f"{exc.reason}; if the verdict file {args.verdict} is there with no ledger row, it is "
+        raise Stop(exc.code, f"{exc.reason}; if the verdict file {shown} is there with no ledger row, it is "
                              f"only a copy of the saved return: fix the cause above, remove that file, then run the "
                              f"same record command again with the same --from-file and --line2")
 
 
-def record_steps(args, state: Path, top: Path) -> str:
+def record_steps(args, state: Path, top: Path, copied: list) -> str:
+    """The record. `copied` gets the verdict file's path once this call made it (a structure verdict's copy) and is
+    emptied again when the ledger row is about to be written or the file was taken back."""
     key = args.key if args.key is not None else key_of(Path(args.verdict))
     if not KEY_RE.fullmatch(key):
         raise Stop(USAGE, f"not a key {key!r} (letters, digits and ._:/@+-, at most 200 characters); give one with "
@@ -1015,7 +1069,9 @@ def record_steps(args, state: Path, top: Path) -> str:
             raise Stop(USAGE, stale)
         counted = unit_state(read_rows(state / LEDGER_NAME, top), key)["counted"]
         saved_args = argparse.Namespace(**{**vars(args), "home": Path(real)})  # the account's home, never HOME
-        data, h, m, l = copy_saved(saved_args, Path(args.verdict), lambda text: structure_problem(text, counted))
+        made = []
+        data, h, m, l = copy_saved(saved_args, Path(args.verdict), lambda text: structure_problem(text, counted), made)
+        copied.append((str(Path(args.verdict)), made[0], key, hashlib.sha256(data).hexdigest()))
     else:
         data, h, m, l = copy_saved(args, Path(args.verdict))
     digest = hashlib.sha256(data).hexdigest()
@@ -1047,15 +1103,17 @@ def record_steps(args, state: Path, top: Path) -> str:
                     + step(unit_state(rows, key), next_step(latest[2], latest[1], cap))
                     + "\na new round needs a verdict with different bytes")
         if structure and unit_state(rows, key)["counted"] != counted:  # a verdict with H landed after the check
-            try:
-                os.unlink(args.verdict)
-                left = "the verdict file was removed"
-            except OSError as exc:
-                left = f"the verdict file {args.verdict} is left ({type(exc).__name__}): remove it first"
+            gone = remove_copy(copied)
+            left = ("the verdict file was removed" if gone is None
+                    else f"the verdict file {Path(args.verdict)} is left ({gone}): remove it first")
+            copied.clear()  # taken back (or not) here with its own message; record tries nothing more
             raise Stop(USAGE, f"the verdicts with H of {unit_state(rows, key)['unit']} changed while this structure "
                               f"verdict was checked, so it may lack their finding lines; nothing recorded and {left}. "
                               f"When the same lane returns again with a finding line per H of the verdicts counted "
-                              f"now, record that saved return with --from-file")
+                              f"now, record that saved return with --from-file; a verdict with H recorded after that "
+                              f"lane started makes it no longer a new lane (its next return is refused by the "
+                              f"new-lane check), so then dispatch a new review lane under a new name and record its "
+                              f"saved return")
         rnd = sum(1 for r in rows if r[0] == key) + 1
         copy = copy_name(key, rnd)
         keep_copy(state / copy, data, top)
@@ -1064,6 +1122,7 @@ def record_steps(args, state: Path, top: Path) -> str:
         current = fh.read()  # text, not a byte offset: a last line that ends in a wide character stays whole
         lead = HEADER if not current else ("" if current.endswith("\n") else "\n")
         fh.seek(0, 2)
+        copied.clear()  # the row is written from here: the verdict file stays whatever follows
         row = (key, rnd, h, m, l, digest, stamp, copy)
         fh.write(lead + "\t".join(str(c) for c in row) + "\n")
         st = unit_state(rows + [row], key)
@@ -1087,7 +1146,7 @@ def status(args, state: Path, top: Path) -> str:
     out = []
     for key in dict.fromkeys(r[0] for r in rows):
         own = [r for r in rows if r[0] == key]
-        out.append(f"{key}\t{len(own)}\t" + ", ".join(f"r{r[1]} H {r[2]} · M {r[3]} · L {r[4]}" for r in own))
+        out.append(f"{key}\t{len(own)}\t" + ", ".join(f"r{r[1]} H {r[2]} · M {r[3]} · L {r[4]} · sha256 {r[5][:12]}" for r in own))
     return "\n".join(out + [f"cap: {cap}"])
 
 

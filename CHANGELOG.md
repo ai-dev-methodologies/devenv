@@ -8,6 +8,17 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `review record` of a structure verdict: a call that stops with an error after it copied the verdict file and
+  before its ledger row was written (a ledger or kept copy that cannot be opened, read or written, or a verdict with
+  H that landed meanwhile) removes that file itself, so the same record command, run again after the cause is
+  fixed, records without a hand. It removes only the file it made (checked by device and inode, so a file another
+  writer put there stays), never a file that was there before the call, and never one whose bytes already have a
+  ledger row under the key; then, or when the ledger cannot be read or the removal fails, the message that tells the
+  user to remove the file stays. A copy that cannot be written whole is removed where it was made. Not covered:
+  errors that are not stops (an unexpected exception) and a failure while the row is being appended, which leave the
+  file as before. `review status` shows the first 12 digits of each row's sha256, so a file left behind can be
+  compared with the rows (`shasum -a 256 <file>`); the refusal of a changed verdict count also names a new review
+  lane.
 - Documents: the goal sentence opens `CLAUDE.md`, both READMEs and the blueprint; a goal-to-device table with the
   state of each job, a blueprint section 6.9 from order to close, and a list of what is not built yet were added.
 - `review record` of a structure verdict: when the ledger step fails after the verdict file was copied, and when the
