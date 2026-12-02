@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock  # judgedef-u2:
@@ -27,6 +28,7 @@ CLOSE_FIXTURE = ROOT / "tests" / "fixtures" / "dispatch" / "close.md"
 RETURN = "수신한 추가 지시 0건\nC1 PASS\nC2 PASS\nC3 PASS\nC4 PASS\n- 주요 결정과 이유: 견본\n- 더 나은 길: 없음\n"
 VERDICT = "# verdict\nH 0 · M 0 · L 0\n"
 GOAL = "# goal review\nH 0 · M 1 · L 0\n"
+FFFD = chr(0xFFFD)  # U+FFFD, the replacement character
 
 
 def git(cwd, *args):
@@ -34,10 +36,14 @@ def git(cwd, *args):
 
 
 class Case(unittest.TestCase):
-    def setUp(self):
+    def sandbox(self) -> Path:
+        """The empty folder the case builds in, removed after the test."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name).resolve()
+        return Path(tmp.name).resolve()
+
+    def setUp(self):
+        self.tmp = self.sandbox()
         self.home = self.tmp / "home"
         self.home.mkdir()
         self.top = self.tmp / "proj"
@@ -1232,6 +1238,27 @@ class CloseJudgeTests(CloseCase):
         self.dispatch("other")
         (self.top / ".improve" / "state" / "dispatch-seal" / "other.closed").write_text("{}\n", encoding="utf-8")
         self.closes(path, "--judged", "C8")
+
+    def test_a_tree_head_that_cannot_be_read_cannot_be_checked(self):  # mergerec T3: no HEAD read is no pass
+        path = self.ready()
+        spec = importlib.util.spec_from_file_location("dispatch_check_head", SCRIPT)
+        dc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dc)
+        real, first = dc.git_out, []
+
+        def unread(where, *args):  # the first read of the tree's HEAD fails, as on a time-out; later ones work
+            if args == ("rev-parse", "--verify", "-q", "HEAD") and Path(where) == self.wt and not first:
+                first.append(1)
+                return None
+            return real(where, *args)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.top)
+        with mock.patch.object(dc, "git_out", unread):
+            code, lines = dc.close(path, self.home, {"C8"}, False, 60, dry=True)
+        self.assertTrue(first)
+        self.assertEqual(6, code, lines)
+        self.assertIn("close: ../wt: cannot be checked (HEAD cannot be read)", lines)
 
 
 class CloseTrackedRecordsTests(CloseCase):

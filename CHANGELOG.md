@@ -8,6 +8,20 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `dispatch merge <order>`: the engine merges the one branch of a closed order with a merge commit it makes itself
+  (`git commit-tree`) and moves the branch to only from the previewed tip (`git update-ref` compare and swap, the
+  working tree following), checked against the tip, worktree root and paths its closed marker now records
+  (`common`, `branches`, `list`, `auto`), and puts a merge record and its done line in place beside the seals in one
+  replace; the close of an order open since before that merge confirms on its own the branch and path lines and the
+  lane worktree line the recorded merge brought (`close: CONFIRMED (auto: engine merge ...)`), reads the tree's
+  status, branch and tip again after its rows, and a closed order masks with the write list its close checked. The
+  engine's git calls do not read replacement objects, and blueprint section 7 states what the closing check and the
+  lane check guard against. A close made again keeps its first close time (`first_closed`), a tip with changes not
+  committed in its tree is no merge basis, and a tree HEAD that cannot be read cannot be checked. The merge basis is
+  read after the close's rows, and a tree with a file git neither tracks nor ignores gives none either (`untracked`);
+  a tree HEAD that moved during a close fails it, with or without merge records; a merge that loses the branch move
+  to the same commit is never set back. A merge by hand, with a conflict or of several branches fails as before until
+  `--sorted`; `.gitattributes` merges `CHANGELOG.md` lines with the union driver.
 - `review record` of a structure verdict: a call that stops with an error after it copied the verdict file and
   before its ledger row was written (a ledger or kept copy that cannot be opened, read or written, or a verdict with
   H that landed meanwhile) removes that file itself, so the same record command, run again after the cause is

@@ -563,8 +563,11 @@ One unit of delegated work flows through the steps below in this order, and a di
 5. `review record <dir> <verdict file>` writes the verdict into the round ledger. The close check does not accept a verdict the ledger does not hold. When verdicts with H pile up, the unit needs a structure review, and only a new lane that never wrote a verdict of that unit can record the structure verdict. See [Review Rounds](../README.md#review-rounds).
 6. `dispatch close <order>` checks the closure rows (`run`, `verdict` and the other kinds) and what changed after the seal: files and branches outside the write list. `close --dry-run` shows the return, seal and verdict checks before the long rows run. After `close: PASS` the closed marker exists. See [Closing an Order](../README.md#closing-an-order).
 7. `records add <dir> <area> <report> <status> <summary>` writes the result into the registry. A Completed row of a sealed order is refused until the closed marker exists. See [Records](../README.md#records).
+8. `dispatch merge <order>` merges the closed order's one branch with a merge commit the engine makes itself and moves the branch to only from the tip it previewed, checked against the tip and the paths its closed marker recorded, and writes a merge record. The close of an order open since before that merge confirms on its own the branch and path lines the merge brought, and the line of the merged order's lane worktree; a merge with a conflict, an order with several branches and a merge by hand still go through `--sorted`. See [Merging a Closed Order](../README.md#merging-a-closed-order).
 
 ## 7. Guards: When Each Acts, What It Blocks, and What It Misses
+
+What the closing check and the lane check guard against: mistakes, work another lane or session does at the same time, and states the engine cannot judge. A deliberate rearrangement by the session that can already confirm a failure by hand (`--sorted`, a hand mark) is outside what they guard: files, refs, links or names made on purpose to pass for another. Such a path is written down as a limit and is not closed one by one.
 
 | Device | Acts when | Blocks | When it cannot judge | Turned off by | Known limits |
 |---|---|---|---|---|---|
