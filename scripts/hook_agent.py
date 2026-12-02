@@ -75,11 +75,16 @@ Denied:
      this. A refused call carries no warning context: its reason, which the model sees, holds the first CHECK_LINES
      output lines (each cut to 200 characters), failure lines first, leaving out any line with a control or format
      character (Unicode Cc, Cf).
-  5a. Order line value (value_problem, u2b G1), judged first in rule 5, before the structure gate, the commands
-     and the subagent refusal, with or without a command, inside git or not: each `Order file:` value (backticks
-     around it dropped as field_values drops them) that holds `-order.md` in any case and is not one token without a
-     space, a quote or a backtick that ends in `-order.md` (ORDER_VALUE) refuses the call. A value without `-order.md`
-     is left to the other rules, and `~` or a relative path is not judged here.
+  5a. Order line value (value_problem, u2b G1, ordfile), judged first in rule 5, before the structure gate, the
+     commands and the subagent refusal, with or without a command, inside git or not: each `Order file:` value
+     (backticks around it dropped as field_values drops them) that holds `-order.md` in any case is made into a path
+     as named_orders makes it (`~` expanded, a relative path from the cwd), and refuses the call unless that path
+     ends in `-order.md` (case folded) and is a regular file (a link followed) that can be read, whose every name,
+     after resolve, is an entry of its folder's listing written the same way or the one entry equal to it once both
+     are NFC (listed_as_on_disk; a folder that cannot be listed for lack of permission is not compared, any other
+     listing error refuses). A path with a space passes; text stuck to the path, a missing file and a name in another
+     case than on disk do not. A value without `-order.md` is left to the other rules. The value as written, not its
+     resolved path, goes on to the later checks.
   5b. Seal (seal_problem), judged after rule 5's commands and before rule 4, with or without a command: from a cwd
      inside a git repository, an `Order file:` value whose name ends in `-order.md` (as the structure gate reads it)
      that sits directly in an area folder of its repository's records_root (`<records_root>/<area>/<name>-order.md`,
@@ -176,9 +181,6 @@ NAME_MAX = 64
 ORDER_FIELD = "Order file"  # the prompt line naming the order a `## dispatch-check` command checks
 ORDER_KEY = "devenv-requires-order-line"  # a definition key whose value `Order file` asks for that prompt line
 ORDER_ENDING = "-order.md"
-# u2b G1: an `Order file:` value that holds ORDER_ENDING is one token without a space, a quote or a backtick that ends
-# in it (any case). Deliberate shortcut: a path with a space in it is refused too; allow it if an order ever needs one.
-ORDER_VALUE = re.compile(r"[^\s'\"`]+" + re.escape(ORDER_ENDING), re.IGNORECASE)
 DISPATCH_SECTION = "dispatch-check"
 CHECK_SECONDS = 300  # from the hook's start, for all the commands of one call; below the hook's `timeout` in hooks.json
 STARTED = time.monotonic()
@@ -733,22 +735,56 @@ def seal_problem(prompt, claude: Path, cwd: Path) -> str | None:
     return None
 
 
-def value_problem(orders) -> str | None:
-    """u2b G1: the refusal reason for the first `Order file:` value (as field_values gives it) that holds `-order.md`
-    in any case and is not ORDER_VALUE, else None. A value without `-order.md` is not judged here."""
-    bad = next((v for v in orders if ORDER_ENDING in v.casefold() and not ORDER_VALUE.fullmatch(v)), None)
-    if bad is None:
-        return None
-    return (f"[devenv] Denied: `{ORDER_FIELD}: {bad}` is not one path that ends in `{ORDER_ENDING}`. The gate reads "
-            f"the order from that line, so write on it only the order's path, with no quotes, spaces or text before "
-            f"or after it, then call again.")
+def listed_as_on_disk(real: Path) -> bool:
+    """ordfile V3: True when every name of the resolved path `real` below its root is an entry of its folder's
+    listing (os.listdir) written the same way or, failing that, the one entry equal to it once both are NFC (a name
+    the disk keeps decomposed). A folder that cannot be listed for lack of permission is not compared (its name cannot
+    be told from an alias); any other listing error raises OSError."""
+    for part in [real, *real.parents][:-1]:
+        try:
+            entries = os.listdir(part.parent)
+        except PermissionError:
+            continue
+        if part.name in entries:
+            continue
+        name = unicodedata.normalize("NFC", part.name)
+        if sum(unicodedata.normalize("NFC", e) == name for e in entries) != 1:
+            return False
+    return True
+
+
+def value_problem(orders, cwd: Path) -> str | None:
+    """u2b G1, ordfile (user decision a): the refusal reason for the first `Order file:` value (as field_values gives
+    it) that holds `-order.md` in any case and does not name, made into a path as named_orders makes it, an order file
+    on disk: a name that ends in `-order.md` (case folded), a regular file (a link followed) that can be read, every
+    name of its resolved path as listed_as_on_disk reads it. Else None. A value without `-order.md` is not judged
+    here. The value itself, not its resolved path, is what the later checks get."""
+    for value in orders:
+        if ORDER_ENDING not in value.casefold():
+            continue
+        path = Path(cwd, os.path.expanduser(value))
+        try:
+            if not path.name.casefold().endswith(ORDER_ENDING) or not path.is_file():
+                why = "no order file is there"
+            elif not listed_as_on_disk(path.resolve(strict=True)):
+                why = "a name on it is not written as the disk lists it (another case or spelling)"
+            else:
+                with path.open("rb"):
+                    continue
+        except OSError:
+            why = "the file or a folder on its path cannot be read"
+        return (f"[devenv] Denied: `{ORDER_FIELD}: {value}` is not one path that ends in `{ORDER_ENDING}` of an "
+                f"order file on disk: {why}. The gate reads the order from that line, so write on it only the path "
+                f"of the order file, each name as the disk lists it, with nothing before or after it, then call "
+                f"again.")
+    return None
 
 
 def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list | None = None) -> str | None:
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
-    bad = value_problem(orders)  # first: a value that cannot be trusted runs no structure, seal or command check
+    bad = value_problem(orders, cwd)  # first: a value that cannot be trusted runs no structure, seal or command check
     if bad:
         return bad
     named = named_orders(orders, cwd)

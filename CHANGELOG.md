@@ -10,14 +10,20 @@ same value that every run writes to the run log as `version`.
 
 - Documents: the goal sentence opens `CLAUDE.md`, both READMEs and the blueprint; a goal-to-device table with the
   state of each job, a blueprint section 6.9 from order to close, and a list of what is not built yet were added.
+- Agent gate: an `Order file:` value that holds `-order.md` is judged by the file it names: it must be a readable
+  regular file ending in `-order.md` whose every name is written as its folder lists it, so text stuck to the path,
+  a missing file and a name in another case than on disk are refused, and a path with a space passes.
+- The structure gate's refusal for two or more user-open lines names the file the one line belongs in (a
+  devenv.local.md).
+- README: the seal note's last words (run `close --dry-run` on the return) and the limits of the `Order file:` value
+  check.
 - `review record` of a structure verdict: when the ledger step fails after the verdict file was copied, and when the
   file left behind refuses the next `--from-file`, the message gives the way that records (checked by a test that
   follows it): fix the cause, remove the file with no ledger row, run the same record command again with the same
   `--from-file` and `--line2`. A new lane is refused by the Agent gate meanwhile, and no check was loosened.
-- Agent gate: an `Order file:` value that holds `-order.md` but is not one path ending in `-order.md` with no space,
-  quote or backtick (a quoted path, or a path with text before or after it) is refused before the structure gate,
-  the seal and the `## dispatch-check` commands, so such a value no longer skips them; a path with a space is refused
-  too.
+- Agent gate: an `Order file:` value that holds `-order.md` is judged before the structure gate, the seal and the
+  `## dispatch-check` commands (what it must name: the first entry above), so a value that names no order file no
+  longer skips them.
 - The structure gate's refusal says why the user's way is off when two or more lines of the project layer file name
   user-open; it stays off.
 - The seal note counts the files sealed as fixed and says that `--order-amended` takes only text appended under the

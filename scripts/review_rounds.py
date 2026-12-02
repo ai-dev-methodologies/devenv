@@ -517,7 +517,8 @@ def gate_problem(rows: list, state: Path, top: Path, key: str, area: Path, decid
                     f"--require-key-in-question`, then call again; never offer it on your own")
         elif many:
             why += (f". The user's word does not open {unit} here: {project} has {many} lines naming user-open, and "
-                    f"that way is on only with one line `user-open: on` in `## {SECTION}` (or none)")
+                    f"that way is on only with one line `user-open: on` in `## {SECTION}` of a devenv.local.md "
+                    f"(or none)")
         return why
     if not st["chosen"]:
         # the round `chosen` is matched against (unit_state's count again, unchanged): the ledger round of the latest
