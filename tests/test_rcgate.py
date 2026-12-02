@@ -821,6 +821,83 @@ class NewLaneTests(GateCase):
         self.assertEqual(OK, proc.returncode, proc.stderr)
         self.assertEqual([("x-structure", "1")], [(r[0], r[1]) for r in self.rows_of("x-structure")])
 
+    def stranded(self, name="g1"):
+        """The state a structure record leaves when its ledger step fails after the verdict file is copied (exit 5):
+        lane `name` was dispatched for the verdict file (the Agent gate reserved its round), started, and its saved
+        return is recorded while the place of the round's kept copy is a folder. Returns the saved return and the
+        refused record's result; the folder is removed again, so the cause is gone as the guidance asks."""
+        self.assertIsNone(self.dispatch(self.target))
+        saved = self.saved(name, 1, self.text)
+        self.lane_line(name, self.target, when=self.last + 10)
+        self.start(agent_id(name), when=self.last + 20)
+        block = self.repo / STATE / load().copy_name("x-structure", 1)
+        block.mkdir()
+        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        block.rmdir()
+        self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(self.target.exists())
+        self.assertEqual([], self.rows_of("x-structure"))
+        return saved, proc
+
+    def dispatch(self, path):
+        """The refusal of the Agent gate's rule 4 for a review lane with the line `Verdict file: <path>`, or None (a
+        call that passes reserves its round, as the gate does)."""
+        spec = importlib.util.spec_from_file_location("hook_agent_g3guide_under_test", ROOT / "scripts" / "hook_agent.py")
+        ha = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ha)
+        ha.ACCOUNT_HOME = self.home
+        return ha.review_problem(f"review x\nVerdict file: {path}\n", self.home / ".claude", self.repo, [])
+
+    def test_a_structure_record_that_failed_after_the_copy_is_recorded_by_the_way_the_guidance_names(self):
+        # g3guide: the probe of the open ways. The way that records (A) is the one the guidance gives.
+        saved, failed = self.stranded()
+        # (a) the failure says what a verdict file left without a ledger row takes
+        for word in ("remove", "same record command", "--from-file and --line2", "no ledger row"):
+            self.assertIn(word, failed.stderr)
+        # (b) candidate B, the same command with the file left in place: refused, and the refusal gives the same way
+        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("the verdict file is already there", proc.stderr)
+        for word in ("remove", "same record command", "--from-file and --line2"):
+            self.assertIn(word, proc.stderr)
+        self.assertNotIn("record it without --from-file", proc.stderr)  # that way is closed for a structure key
+        # g3guide pass 1 (M1): the file goes only when no row has its bytes; a recorded verdict's file is kept
+        self.assertIn("Only when `review status` shows no row", proc.stderr)
+        self.assertIn("do not remove the file", proc.stderr)
+        self.assertTrue(self.target.exists())
+        self.assertEqual([], self.rows_of("x-structure"))
+        # (c) the steps as the guidance says them: remove the file, run the same command again
+        self.target.unlink()
+        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([("x-structure", "1")], [(r[0], r[1]) for r in self.rows_of("x-structure")])
+        self.assertEqual(self.text, self.target.read_text(encoding="utf-8"))
+
+    def test_a_file_error_of_a_key_that_is_not_a_structure_key_gets_no_note(self):
+        # g3guide pass 1 (L2): the note after a structure record's file error is for structure keys only
+        plain = self.returns / SESSION / "plain-1.md"
+        plain.parent.mkdir(parents=True, exist_ok=True)
+        plain.write_bytes(verdict(1).encode("utf-8"))
+        block = self.repo / STATE / load().copy_name("y", 1)
+        block.mkdir()
+        proc = self.run_tool(self.work / "y-verdict.md", "--from-file", plain, "--line2", "H 1 · M 0 · L 0")
+        block.rmdir()
+        self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue((self.work / "y-verdict.md").exists())
+        self.assertNotIn("same record command", proc.stderr)
+
+    def test_a_new_lane_cannot_be_dispatched_while_the_verdict_file_waits_unrecorded(self):
+        # g3guide: candidate C, a new lane, is closed by the gate in both forms; the guidance does not point there
+        self.stranded()
+        # (a) the file the unit's next verdict names: rule 4 asks for the record first
+        why = self.dispatch(self.target)
+        self.assertIn("is not recorded in the review round ledger", why)
+        # (b) another file of the same key: the reserved round wrote its verdict file and is not recorded
+        why = self.dispatch(self.work / "x-structure-verdict.r2.md")
+        self.assertIn("wrote its verdict file", why)
+        self.assertIn("is not recorded", why)
+        self.assertEqual([], self.rows_of("x-structure"))
+
 
 if __name__ == "__main__":
     unittest.main()
