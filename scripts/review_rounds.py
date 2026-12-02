@@ -111,8 +111,9 @@ in the whole ledger: it keeps the unit open for two more verdicts with H and it 
 answer from an earlier time the unit stood does not open it again. `user-open:` in `## review-rounds` of the project
 layer turns that way off, read from the main worktree's project layer file whoever calls: no file or no line naming
 user-open keeps it on (the engine default), one `user-open: on` line in `## review-rounds` of a devenv.local.md too,
-and `off`, any other value or spelling, two lines, the older file name or an unreadable file turn it off. A
-`user-open:` line in `## review-rounds` of the user layer is not read.
+and `off`, any other value or spelling, two lines, the older file name or an unreadable file turn it off; when two or
+more lines name user-open, the refusal says so. A `user-open:` line in `## review-rounds` of the user layer is not
+read.
 
 `status` prints `<key> TAB <rounds> TAB r1 H h · M m · L l, ...` per key, then `cap: <n>`.
 
@@ -483,11 +484,12 @@ def gate_problem(rows: list, state: Path, top: Path, key: str, area: Path, decid
         rl = load_sibling("rules_layer")
         here, main_tree = rl.git_layers(Path(top).resolve())
         project = rl.project_file(main_tree or here)[0] if here is not None else None
-        opens = True
+        opens, many = True, 0
         if project is not None:
             try:
                 named = [ln for ln in rl.devenv_state().regular_text(project).splitlines()
                          if re.search(r"user[-_]open", ln, re.IGNORECASE)]
+                many = len(named) if len(named) > 1 else 0  # u2b G2: the refusal says this is why it is off
                 opens = not named or (len(named) == 1 and Path(project).name == rl.NEW_NAME and [
                     raw for name, raw, _ in rl.section_lines(project, SECTION) if name == "user-open"] == ["on"])
             except (OSError, UnicodeDecodeError):
@@ -512,6 +514,9 @@ def gate_problem(rows: list, state: Path, top: Path, key: str, area: Path, decid
                     f"~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
                     f"{unit}{OPEN_ENDING} --round {n} --quote \"Run round {n} once\" --session <session id> "
                     f"--require-key-in-question`, then call again; never offer it on your own")
+        elif many:
+            why += (f". The user's word does not open {unit} here: {project} has {many} lines naming user-open, and "
+                    f"that way is on only with one line `user-open: on` in `## {SECTION}` (or none)")
         return why
     if not st["chosen"]:
         # the round `chosen` is matched against (unit_state's count again, unchanged): the ledger round of the latest

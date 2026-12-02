@@ -8,6 +8,19 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- Agent gate: an `Order file:` value that holds `-order.md` but is not one path ending in `-order.md` with no space,
+  quote or backtick (a quoted path, or a path with text before or after it) is refused before the structure gate,
+  the seal and the `## dispatch-check` commands, so such a value no longer skips them; a path with a space is refused
+  too.
+- The structure gate's refusal says why the user's way is off when two or more lines of the project layer file name
+  user-open; it stays off.
+- The seal note counts the files sealed as fixed and says that `--order-amended` takes only text appended under the
+  after-dispatch heading and any other change of the order is a `--reseal`; it stays within the 300 characters the
+  gate hands on.
+- README: a `--reseal` is checked for the two return line heads too; the branch name of the tree branch warning is
+  the one order word that reaches the model; limits of the gate's seal check (an order of the same name sealed in
+  another area), of the structure review (the reserved `-structure` ending, `rounds:` and `user-open:` read from
+  different files in a linked worktree) and of the lane record and its message check.
 - Agent gate: a call whose `Order file:` names an order directly in an area folder of records_root that has no
   seal is refused (after the `## dispatch-check` commands, with or without one), so a dispatch whose close would
   fail with `no seal` stops at the dispatch.

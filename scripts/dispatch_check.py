@@ -311,10 +311,12 @@ BRANCH_NAME = r"[A-Za-z0-9._/-]+"
 BRANCH_WARNING_TEXT = (f"WARNING: branch {{name}} of the {KO_LABELS['tree'].rstrip(':')} line is not in the write "
                        f"list; a commit or merge on it before the close fails the close")
 BRANCH_WARNING = re.compile(re.escape(BRANCH_WARNING_TEXT).replace(re.escape("{name}"), BRANCH_NAME))
-SEALED_NOTE_TEXT = (f"order: note: {{count}} area files sealed; the close fails if the order changes (fix: "
-                    f"--order-amended or --reseal), a <name>-* file outside the write list changes, {PAIR[0]} or "
-                    f"{PAIR[1]} loses or edits a line, or a new file has no source. On the return, run close "
-                    f"--dry-run to check its line heads.")
+# u2b G4: --order-amended takes only text appended under the after-dispatch heading (amended_only); every other change
+# of the order is a reseal. The line stays within the gate's cut (hook_agent ADVICE_CHARS) with a five-digit count.
+SEALED_NOTE_TEXT = (f"order: note: {{count}} area files sealed as fixed. Close fails on: order change (fix: --reseal; "
+                    f"text appended under {KO_LABELS['after']}: --order-amended); changed <name>-* file off the write "
+                    f"list; lost or edited {PAIR[0]} or {PAIR[1]} line; new file with no source. Run close --dry-run "
+                    f"on the return.")
 SEALED_NOTE = re.compile(re.escape(SEALED_NOTE_TEXT).replace(re.escape("{count}"), r"(?a:\d+)"))
 REQUIRED = ("title", "header", "goal", "grade_reason", "ambiguity", "role", "write_list", "closure")
 KINDS = ("run", "files0", "grep0", "verdict", "registry", KO_WORDS["judged"])
