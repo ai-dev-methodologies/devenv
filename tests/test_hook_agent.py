@@ -2148,6 +2148,79 @@ class SealGateTests(Case):
                 module.decide(self.with_order(self.write(self.area / "x-order.md")), self.root)
             self.assertIsNone(module.decide(self.with_order(), self.root))  # no `Order file:` line: not loaded
 
+    def test_an_area_order_named_through_a_link_is_judged_at_its_real_place(self):
+        # u2b T1 (closepre L2): the `Order file:` value itself passes through a link to the repository folder, while
+        # the order sits in an area folder; the area folder is compared after the link is followed
+        self.write(self.area / "x-order.md")
+        link = self.tmp / "link"
+        link.symlink_to(self.proj, target_is_directory=True)
+        through = link / ".improve" / "engine" / "x-order.md"
+        self.assertNotEqual(through, through.resolve())
+        reason = self.denied(self.with_order(through))
+        self.assertIn(f"{through} has no seal", reason)
+        self.sealed("x")
+        self.assertIsNone(self.passed(self.with_order(through)))
+
+
+class OrderValueTests(Case):
+    """u2b G1: an `Order file:` value that holds `-order.md` (any case) is one token with no space, quote or backtick
+    that ends in `-order.md` (any case), or the call is refused before any other check of the order line; a value
+    without `-order.md` is left to the other rules."""
+
+    def setUp(self):
+        super().setUp()
+        self.orders = self.tmp / "orders"
+        self.orders.mkdir()
+        self.path = self.orders / "x-order.md"
+        self.path.write_text("order\n", encoding="utf-8")
+
+    def with_lines(self, *values, kind="pinned-agent"):
+        prompt = "Do the work.\n" + "".join(f"Order file: {v}\n" for v in values)
+        if kind == "fork":
+            return self.call("fork", prompt=f"{FORK_PROMPT}\n{prompt}")
+        return self.call(kind, model="opus", effort="xhigh", prompt=prompt)
+
+    def test_a_value_with_quotes_or_text_around_the_path_is_refused(self):
+        p = self.path
+        for value in (f'"{p}"', f"'{p}'", f"{p} (sealed)", f"{p}.", f"`{p}` and the memo", f"see {p}",
+                      f"{p} {self.orders / 'y-order.md'}", f'"{str(p)[:-len("order.md")]}ORDER.md"', f'"{p}',
+                      f"{self.orders}/'x'-order.md"):
+            with self.subTest(value=value):
+                reason = self.denied(self.with_lines(value))
+                self.assertIn("[devenv] Denied: ", reason)
+                self.assertIn(f"`Order file: {value.strip('`')}`", reason)
+                self.assertIn("one path that ends in `-order.md`", reason)
+                self.assertIn("no quotes, spaces or text", reason)
+                self.assertNotIn("absolute path only", reason)
+        # every line is judged: a good line does not carry a bad one, and a fork is judged the same
+        self.assertIn("one path that ends in", self.denied(self.with_lines(p, f'"{p}"')))
+        self.assertIn("one path that ends in", self.denied(self.with_lines(f"{p} (sealed)", kind="fork")))
+
+    def test_a_value_that_is_one_path_or_names_no_order_is_left_as_it_was(self):
+        p = self.path
+        for value in (str(p), f"`{p}`", f"  {p}  ", str(p)[:-len("order.md")] + "ORDER.md", "~/x-order.md",
+                      "orders/x-order.md", '"orders/good.md"', "good.md (draft)"):
+            with self.subTest(value=value):
+                self.assertIsNone(self.passed(self.with_lines(value)))
+        self.assertIsNone(self.passed(self.call("pinned-agent", model="opus", effort="xhigh",
+                                                prompt=f"Do the work.\n- Order file: `{p}`\n")))
+
+    def test_the_value_is_judged_before_the_order_checks(self):
+        # a `## dispatch-check` command that refuses everything, and a subagent's call: the value is judged first
+        (self.tmp / "no.py").write_text("import sys\nprint('order: check says no'); sys.exit(6)\n", encoding="utf-8")
+        (self.proj / ".claude").mkdir()
+        (self.proj / ".claude" / "devenv.local.md").write_text(
+            f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'no.py'}\n", encoding="utf-8")
+        reason = self.denied(self.with_lines(f'"{self.path}"'))
+        self.assertIn("one path that ends in", reason)
+        self.assertNotIn("check says no", reason)
+        data = self.with_lines(f"{self.path} (sealed)")
+        data.update(agent_id="a1", agent_type="general-purpose")
+        reason = self.denied(data)
+        self.assertIn("one path that ends in", reason)
+        self.assertNotIn("subagent", reason)
+        self.assertIn("check says no", self.denied(self.with_lines(self.path)))
+
 
 if __name__ == "__main__":
     unittest.main()

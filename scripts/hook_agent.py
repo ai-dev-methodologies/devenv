@@ -75,6 +75,11 @@ Denied:
      this. A refused call carries no warning context: its reason, which the model sees, holds the first CHECK_LINES
      output lines (each cut to 200 characters), failure lines first, leaving out any line with a control or format
      character (Unicode Cc, Cf).
+  5a. Order line value (value_problem, u2b G1), judged first in rule 5, before the structure gate, the commands
+     and the subagent refusal, with or without a command, inside git or not: each `Order file:` value (backticks
+     around it dropped as field_values drops them) that holds `-order.md` in any case and is not one token without a
+     space, a quote or a backtick that ends in `-order.md` (ORDER_VALUE) refuses the call. A value without `-order.md`
+     is left to the other rules, and `~` or a relative path is not judged here.
   5b. Seal (seal_problem), judged after rule 5's commands and before rule 4, with or without a command: from a cwd
      inside a git repository, an `Order file:` value whose name ends in `-order.md` (as the structure gate reads it)
      that sits directly in an area folder of its repository's records_root (`<records_root>/<area>/<name>-order.md`,
@@ -170,6 +175,10 @@ CRITERION = re.compile(r"[\u2460-\u2473]|[0-9]")  # the line's value starts with
 NAME_MAX = 64
 ORDER_FIELD = "Order file"  # the prompt line naming the order a `## dispatch-check` command checks
 ORDER_KEY = "devenv-requires-order-line"  # a definition key whose value `Order file` asks for that prompt line
+ORDER_ENDING = "-order.md"
+# u2b G1: an `Order file:` value that holds ORDER_ENDING is one token without a space, a quote or a backtick that ends
+# in it (any case). Deliberate shortcut: a path with a space in it is refused too; allow it if an order ever needs one.
+ORDER_VALUE = re.compile(r"[^\s'\"`]+" + re.escape(ORDER_ENDING), re.IGNORECASE)
 DISPATCH_SECTION = "dispatch-check"
 CHECK_SECONDS = 300  # from the hook's start, for all the commands of one call; below the hook's `timeout` in hooks.json
 STARTED = time.monotonic()
@@ -724,10 +733,24 @@ def seal_problem(prompt, claude: Path, cwd: Path) -> str | None:
     return None
 
 
+def value_problem(orders) -> str | None:
+    """u2b G1: the refusal reason for the first `Order file:` value (as field_values gives it) that holds `-order.md`
+    in any case and is not ORDER_VALUE, else None. A value without `-order.md` is not judged here."""
+    bad = next((v for v in orders if ORDER_ENDING in v.casefold() and not ORDER_VALUE.fullmatch(v)), None)
+    if bad is None:
+        return None
+    return (f"[devenv] Denied: `{ORDER_FIELD}: {bad}` is not one path that ends in `{ORDER_ENDING}`. The gate reads "
+            f"the order from that line, so write on it only the order's path, with no quotes, spaces or text before "
+            f"or after it, then call again.")
+
+
 def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list | None = None) -> str | None:
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
+    bad = value_problem(orders)  # first: a value that cannot be trusted runs no structure, seal or command check
+    if bad:
+        return bad
     named = named_orders(orders, cwd)
     if named and load_sibling("rules_layer").git_layers(cwd)[0] is not None:
         # the structure gate, also where `## dispatch-check` holds no command: the order's name is its unit, judged

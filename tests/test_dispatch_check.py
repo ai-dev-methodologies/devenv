@@ -1381,9 +1381,9 @@ TREE_BRANCH_WARNING = ("WARNING: branch feat/x of the 작업 트리 line is not 
 
 
 def sealed_note(count):
-    return (f"order: note: {count} area files sealed; the close fails if the order changes (fix: --order-amended or "
-            f"--reseal), a <name>-* file outside the write list changes, _registry.md or _tech-debt.md loses or edits "
-            f"a line, or a new file has no source. On the return, run close --dry-run to check its line heads.")
+    return (f"order: note: {count} area files sealed as fixed. Close fails on: order change (fix: --reseal; text "
+            f"appended under ## 발주 뒤 변경: --order-amended); changed <name>-* file off the write list; lost or "
+            f"edited _registry.md or _tech-debt.md line; new file with no source. Run close --dry-run on the return.")
 
 
 class ClosePreOrderTests(Case):
@@ -1487,6 +1487,26 @@ class ClosePreOrderTests(Case):
         self.assertNotIn("order: note:", proc.stdout)
         proc = self.passes(self.order("explore", text=self.text("explore").replace("단계: 구현", "단계: 탐색")))
         self.assertEqual(["order: PASS explore"], proc.stdout.splitlines())
+
+    def test_d4_the_seal_note_says_what_each_fix_takes_and_fits_the_gate_cut(self):
+        # u2b G4 (closepre L4): the count is of files sealed as fixed; --order-amended takes only text appended under
+        # the after-dispatch heading and any other change of the order is a --reseal; with a five-digit count the line
+        # still fits the Agent gate's cut, so the model gets it whole, and the gate's pattern still matches it
+        spec = importlib.util.spec_from_file_location("dispatch_check_u2b_g4", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        spec = importlib.util.spec_from_file_location("hook_agent_u2b_g4", ROOT / "scripts" / "hook_agent.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        note = module.SEALED_NOTE_TEXT.format(count=99999)
+        self.assertLessEqual(len(note), hook.ADVICE_CHARS)
+        self.assertEqual(300, hook.ADVICE_CHARS)
+        self.assertIn("order: note: 99999 area files sealed as fixed", note)
+        self.assertIn(f"(fix: --reseal; text appended under {module.KO_LABELS['after']}: --order-amended)", note)
+        self.assertNotIn("--order-amended or --reseal", note)
+        self.assertTrue(module.SEALED_NOTE.fullmatch(note))
+        self.assertTrue(hook.PATTERN_LINES[-1].fullmatch(note))
+        self.assertEqual(sealed_note(2), module.SEALED_NOTE_TEXT.format(count=2))
 
 
 if __name__ == "__main__":

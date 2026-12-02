@@ -486,6 +486,50 @@ class StructureGateTests(GateCase):
         self.assertIn("고른 안: x-structure r2 · ", proc.stdout)
         self.assertIn("and record the user's decision", proc.stdout)
 
+    def test_a_recorded_structure_verdict_given_again_without_from_file_is_refused(self):
+        # u2b T2: the structure verdict file already holds recorded bytes, so a record without --from-file that got
+        # past the structure key's check would end as `already recorded` (exit 0); it is refused and writes nothing
+        counted = self.stand("x")
+        target = self.work / "x-structure-verdict.md"
+        proc = self.record_structure(self.saved("t2", 1, text_of(structure_lines(counted))))
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        before = self.ledger.read_bytes()
+        proc = self.run_tool(target)
+        self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("recorded only from the review lane's saved return", proc.stderr)
+        self.assertNotIn("already recorded", proc.stdout)
+        self.assertEqual(before, self.ledger.read_bytes())
+        self.assertTrue(target.exists())
+
+    def test_two_lines_naming_user_open_say_why_the_users_way_is_off(self):
+        # u2b G2: two or more lines of the project layer file naming user-open still turn the user's way off; the
+        # refusal now says so. Off for another reason (one line that reads off) keeps the reason as it was.
+        self.stand("x")
+        module = load()
+        rows, state = self.ledger_rows(), self.repo / STATE
+
+        def why():
+            return module.gate_problem(rows, state, self.repo, "x", self.work, lambda k, r: None, True)
+
+        project = self.repo / ".claude" / "devenv.local.md"
+        project.parent.mkdir()
+        project.write_text("## review-rounds\nuser-open: on\n", encoding="utf-8")
+        self.assertIsNone(why())
+        for text, count in (("## review-rounds\nuser-open: on\n\nThe user-open line above stays on.\n", 2),
+                            ("# user_open notes\n## review-rounds\nuser-open: on\nUser-Open: on\n", 3)):
+            with self.subTest(count=count):
+                project.write_text(text, encoding="utf-8")
+                reason = why()
+                self.assertIsNotNone(reason)
+                self.assertIn("x needs a structure review", reason)
+                self.assertNotIn("exempt-record", reason)
+                self.assertIn(f"has {count} lines naming user-open", reason)
+                self.assertIn("one line `user-open: on`", reason)
+        project.write_text("## review-rounds\nuser-open: off\n", encoding="utf-8")
+        reason = why()
+        self.assertIn("x needs a structure review", reason)
+        self.assertNotIn("lines naming user-open", reason)
+
 
 class NewLaneTests(GateCase):
     """Order rcgate-new (memo revision 3): a structure verdict is recorded only under its verdict file's own key (K),
