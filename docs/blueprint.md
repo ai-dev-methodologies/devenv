@@ -2,15 +2,33 @@
 
 English | [Korean](blueprint.ko.md)
 
-This document owns the overall design of devenv: what it is for, how its parts fit together, and the order in which you use them. Arguments, exit codes and settings ranges stay in the [README](../README.md); this document links to them instead of repeating them. Why devenv works this way is told in [docs/article.md](article.md).
+This document owns the overall design of devenv: what it is for, how its parts fit together, and the order in which you use them. Arguments, exit codes and settings ranges stay in the [README](../README.md); this document links to them instead of repeating them. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table of section 1, and the one-line principles of section 3. This document owns them, and the README and `CLAUDE.md` carry the same text; `CLAUDE.md` carries the states only as a summary of what is not built yet. Why devenv works this way is told in [docs/article.md](article.md).
 
 ## 1. Summary: One Plugin Sets Up Claude Code the Same Way Everywhere and Enforces Its Rules with Devices
 
-devenv is a Claude Code plugin with 8 skills and 9 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It does three things:
+**devenv builds the foundation for a main session that dispatches work and keeps subagents running without stalls. A large project builds its own harness and multi-agent rules on this foundation and does not carve them out from scratch.**
 
-- It places one shared baseline (rules files, agent definitions, a link command, an entry script, a marked block of `CLAUDE.md`) under `~/.claude`, only after your consent, and keeps it current with each plugin version.
-- It turns working rules into devices: hooks that refuse or block, and scripts that check. A rule that exists only as a sentence in an instruction file is not counted on.
-- It carries what a session knew into the next session through a handoff file, so a session can end without losing its decisions.
+The foundation does four jobs:
+
+1. **Dispatch**: a request gets a grade, and the procedure of that grade produces the order that delegates it.
+2. **Keep running**: subagents run in parallel, meet no dead end, and do not need the main session to hold them. Returns, reviews and closes are settled by machine checks.
+3. **Carry the session**: when the context fills, a handoff passes the same work to the next session.
+4. **A place for projects to stand**: what is common is an engine default, and a project overrides only the values that differ.
+
+This section owns the goal sentence and the states in the table below. `README.md` and `CLAUDE.md` carry the same text.
+
+| Job | Devices | State | Read |
+|---|---|---|---|
+| 1. Dispatch | The order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the registry (`records`) | Partly. The review structure a grade needs is checked. Nothing chooses a grade from a request, and nothing places the lanes or writes the order for a grade | Section 6.9, and section 8 ("What is not built yet"); [Order Check](../README.md#order-check) |
+| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Works. The return length gate acts only while lean mode is on | Sections 4.5 and 4.7; [Lane Ledger](../README.md#lane-ledger), [Review Rounds](../README.md#review-rounds) |
+| 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | Sections 4.4 and 6.4; [Handoff and Resume](../README.md#handoff-and-resume) |
+| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Works | Sections 3, 6.5 and 6.6; [Rule Layers](../README.md#rule-layers), [Baseline](../README.md#baseline) |
+
+devenv is a Claude Code plugin with 8 skills and 9 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It reaches the four jobs by three means:
+
+- It places one shared baseline (rules files, agent definitions, a link command, an entry script, a marked block of `CLAUDE.md`) under `~/.claude`, only after your consent, and keeps it current with each plugin version. This is the means of the fourth job.
+- It turns working rules into devices: hooks that refuse or block, and scripts that check. A rule that exists only as a sentence in an instruction file is not counted on. These devices are the means of the first and second jobs.
+- It carries what a session knew into the next session through a handoff file, so a session can end without losing its decisions. This is the means of the third job.
 
 Each project changes values, not the engine: a user layer and a project layer override named points of the engine defaults.
 
@@ -32,9 +50,11 @@ Each project changes values, not the engine: a user layer and a project layer ov
 
 ## 3. Design Principles: The Engine Owns the Rules, the Layers Own the Values
 
+**The frame and direction of the harness are controlled, and inside them the model works on its own judgment.** Do not control and tighten everything: a control device must not grow larger than the work it guards. What is controlled is set by checklists and scripts that verify mechanically, not by sentences.
+
 Each principle below is kept by code in this repository.
 
-- **Common behavior lives in the engine; a project overrides values only.** The project layer may hold only the listed override points (`scripts/rules_layer.py`: the four handoff points, the 14 cycle points, `lean-limits`, `paths`, `worker-rules`, `priority`). Any other `## ` section prints `WARNING: rules file section outside override points` and is not applied.
+- **Common behavior lives in the engine; a project overrides values only.** The project layer may hold only the listed override points (`scripts/rules_layer.py`: the four handoff points, the 14 cycle points, `lean-limits`, `paths`, `worker-rules`, `priority`, `premise`, `second-judgment`). Any other `## ` section prints `WARNING: rules file section outside override points` and is not applied.
 - **Three layers, and the later layer wins.** Engine defaults, then the user layer `~/.claude/devenv.local.md`, then the project layer `<toplevel>/.claude/devenv.local.md`. What a later layer does not write follows the earlier one. Some points combine differently, and each says so:
 
 | Point | How the layers combine |
@@ -45,6 +65,8 @@ Each principle below is kept by code in this repository.
 | `review-rounds` | The user layer sets the round cap (`rounds:`); the project layer may only lower it |
 | `dispatch-check` | Every layer's `command:` lines run: the project layer adds a check and cannot drop the user's |
 | `lean-limits` | A value can be raised to at most 4 times its default |
+| `premise` | The project layer can only add `rule-files:` lines |
+| `second-judgment` | Read from the project layer only; the user layer's section is not read and warns |
 
 - **A setting that turns a guard off or loosens it is read from the user layer only.** `## context-guard`, `## project-off`, `## lean-full-keywords`, `## doctor-settings`, `## cross-critic`, `off: true` of `## lane-ledger`, and `project: off` of `## worker-rules` are never taken from a project file. The project file sits in the repository the model edits every day.
 - **The user layer's guard settings are edited by hand only.** Five of its sections (`context-guard`, `lane-ledger`, `project-off`, `dispatch-check`, `review-rounds`) are refused to the model's Write and Edit calls, and to a Bash command that names the user layer file with a word of the section, in subagents too. A project's own `.claude/devenv.local.md` stays writable.
@@ -458,7 +480,7 @@ Call the skills by their plugin names, `/devenv:handoff` and `/devenv:resume-han
 | The four handoff points (`runner-completion`, `state-files`, `forbidden-writes`, `values`) | `## context-guard`, `## project-off`, `## lean-full-keywords`, `## doctor-settings`, `## cross-critic` |
 | The 14 cycle points, `lane-ledger` stricter only | `off: true` of `## lane-ledger`, or a value that loosens it |
 | `lean-limits`, up to 4 times each default | Any section outside the listed points |
-| `paths`, `worker-rules`, `priority` | The rule that every Agent call names a model and an effort |
+| `paths`, `worker-rules`, `priority`, `premise`, `second-judgment` | The rule that every Agent call names a model and an effort |
 | `rounds:` of `review-rounds` (lower only) and `dispatch-check` (commands added) | A higher round cap, or dropping a user-layer `dispatch-check` command |
 
 Details: [Which Points the Project Layer Overrides](../README.md#which-points-the-project-layer-overrides).
@@ -530,6 +552,18 @@ claude plugin marketplace remove devenv
 
 The files under `~/.claude/state/` and `~/.claude/handoffs/`, and the baseline files and block placed under `~/.claude/`, stay. Remove them by hand; the backup folder holds earlier contents. Details: [Update and Remove](../README.md#update-and-remove).
 
+### 6.9 From Order to Close
+
+One unit of delegated work flows through the steps below in this order, and a different script judges each step. This section gives the order of the steps; arguments, exit codes and every check are in the README sections it links.
+
+1. The main session writes the order file `<records_root>/<area>/<name>-order.md`. Its header line names the area, the grade (① to ④) and the stage. No device chooses the grade: the main session writes it. The names of the header lines are Korean words held in `KO_LABELS` of `scripts/dispatch_check.py`.
+2. `dispatch order <order>` checks the format and the review structure the grade needs, and seals the order. The seal records the state of the area folder's files, the trees of the write list, the local branches and the worktrees. `--dry-run` gives the same verdict and writes no seal. See [Order Check](../README.md#order-check).
+3. The main session dispatches the lane with one prompt line `Order file: <absolute path>`. At each call the Agent gate reads `model`, `effort` and the name, the order line, whether the seal exists, and whether the unit needs a structure review. See [Agent Gate](../README.md#agent-gate).
+4. The lane writes its return file `<name>-return.md`, and a review lane writes a verdict `<name>-verdict.md`. An implementation order lists the verdict paths its grade needs: one at ② and ③, two at ④. An implementation at ③ or ④ starts only after the goal review of its order says H 0 (or the round cap closed that review's verdict).
+5. `review record <dir> <verdict file>` writes the verdict into the round ledger. The close check does not accept a verdict the ledger does not hold. When verdicts with H pile up, the unit needs a structure review, and only a new lane that never wrote a verdict of that unit can record the structure verdict. See [Review Rounds](../README.md#review-rounds).
+6. `dispatch close <order>` checks the closure rows (`run`, `verdict` and the other kinds) and what changed after the seal: files and branches outside the write list. `close --dry-run` shows the return, seal and verdict checks before the long rows run. After `close: PASS` the closed marker exists. See [Closing an Order](../README.md#closing-an-order).
+7. `records add <dir> <area> <report> <status> <summary>` writes the result into the registry. A Completed row of a sealed order is refused until the closed marker exists. See [Records](../README.md#records).
+
 ## 7. Guards: When Each Acts, What It Blocks, and What It Misses
 
 | Device | Acts when | Blocks | When it cannot judge | Turned off by | Known limits |
@@ -564,6 +598,11 @@ What devenv does not do:
 - It does not read what a verdict or an answer means. A verdict counts by its `H n · M n · L n` line, and a yes for one more review round is only the fixed label `Run round <N> once`.
 - It does not carry an earlier session's waiting rows into a new session. The new table shows `other sessions: N open rows`; add the rows again with `lanes add` to carry them.
 
+What is not built yet (the goal in section 1 includes both; the table there shows the first job as partly done):
+
+- Choosing a grade from a request. The main session writes the grade on the order's header line, and the warning lines of `dispatch order` and its rule for an ambiguous grade give it material to judge. The `grading` point of `/devenv:cycle` is another scale: it holds a project's risk grades and verifier lanes, and an order's grades ① to ④ are not those.
+- Building the procedure of a grade automatically. `dispatch order` checks the review structure a grade needs (the verdict paths, and the goal review before an implementation at ③ or ④), and a project can add checks of its own through `## dispatch-check`. Nothing places the lanes of that procedure or writes the order for it.
+
 What has not been checked (from the README):
 
 - Whether a skill's script line opens an approval prompt in an interactive session; headless runs were checked.
@@ -577,5 +616,3 @@ Relation to other plugins:
 - Another plugin's Stop hook that blocks for context usage can run next to devenv's. In a turn where the other hook blocked first, the next Stop arrives with `stop_hook_active` and devenv's context check passes it.
 - Agent types defined by other plugins keep loading the instruction files, and the SubagentStart hook adds no worker rules to them. `agent-def` looks them up in the plugin's install path.
 - The Agent gate checks calls to any type, a plugin's included: a type whose definition pins a model or an effort must be called with those values.
-</content>
-</invoke>

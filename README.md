@@ -2,6 +2,8 @@
 
 English | [Korean](README.ko.md)
 
+**devenv builds the foundation for a main session that dispatches work and keeps subagents running without stalls. A large project builds its own harness and multi-agent rules on this foundation and does not carve them out from scratch.**
+
 devenv is a Claude Code plugin that passes what one session knew to the next session and keeps the main session's context small with lean mode. This README owns the human-facing order of steps for devenv.
 
 ```sh
@@ -21,16 +23,45 @@ The README covers what devenv is, how to install it, how to use it, and how to c
 - developer mode, the run log, and how to read the doctor output
 - how to move from the older standalone handoff install
 
-The format of the handoff file and the step-by-step procedures are owned by `skills/handoff/SKILL.md` and `skills/resume-handoff/SKILL.md`.
+The format of the handoff file and the step-by-step procedures are owned by `skills/handoff/SKILL.md` and `skills/resume-handoff/SKILL.md`. The goal sentence, the four jobs, the states in the goal-to-device table and the one-line principles are owned by the blueprint; this README and `CLAUDE.md` carry the same text, and `CLAUDE.md` carries the states only as a summary of what is not built yet.
 
 Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [Subagents and Instructions](#subagents-and-instructions) · [Work Order](#work-order) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
-The blueprint [docs/blueprint.md](docs/blueprint.md) shows the whole design in one place: the problems, the principles, six diagrams, the procedures, and every guard with its limits.
+The blueprint [docs/blueprint.md](docs/blueprint.md) shows the whole design in one place: the problems, the principles, seven diagrams, the procedures, and every guard with its limits.
 
 ## What devenv Is
-devenv is a Claude Code plugin with eight skills and nine hook registrations. It passes what one session knew to the next session (`handoff` and `resume-handoff`), keeps the main session's context small with lean mode, which hooks enforce, runs a default plan-review-execute-verify cycle, checks its own install (`doctor`), and keeps a baseline of shared rules files, agent definitions, and a link command current in `~/.claude` after your consent (`setup`). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+devenv is a Claude Code plugin with eight skills and nine hook registrations. Its means are these. It passes what one session knew to the next session (`handoff` and `resume-handoff`; the job "carry the session"). It keeps the main session's context small with lean mode, which hooks enforce (the job "keep running"). It runs a default plan-review-execute-verify cycle (the jobs "dispatch" and "keep running"). It checks its own install (`doctor`). It keeps a baseline of shared rules files, agent definitions, and a link command current in `~/.claude` after your consent (`setup`; the job "a place for projects to stand"). Every hook, and every script a skill calls, runs with the Python interpreter you name at install time.
+
+### Goal and Blueprint in Brief
+The goal is the first paragraph of this README. The foundation does four jobs, and the table says which devices do each job and how far it has come. The [blueprint](docs/blueprint.md#1-summary-one-plugin-sets-up-claude-code-the-same-way-everywhere-and-enforces-its-rules-with-devices) owns the table; this section carries a short form of it and of the parts of the blueprint below.
+
+| Job | Devices | State | Read |
+|---|---|---|---|
+| 1. Dispatch | The order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the registry (`records`) | Partly. The review structure a grade needs is checked. Nothing chooses a grade from a request, and nothing places the lanes or writes the order for a grade | [Blueprint 6.9](docs/blueprint.md#69-from-order-to-close); [Order Check](#order-check) |
+| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Works. The return length gate acts only while lean mode is on | [Lane Ledger](#lane-ledger), [Review Rounds](#review-rounds) |
+| 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | [Handoff and Resume](#handoff-and-resume), [Context Stop Hook](#context-stop-hook) |
+| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Works | [Rule Layers](#rule-layers), [Baseline](#baseline) |
+
+Principles ([Design Principles](docs/blueprint.md#3-design-principles-the-engine-owns-the-rules-the-layers-own-the-values) keeps the reasons and the code that holds each):
+
+- The frame and direction of the harness are controlled, and inside them the model works on its own judgment.
+- Common behavior lives in the engine; a project overrides values only.
+- Three layers, and the later layer wins.
+- A setting that turns a guard off or loosens it is read from the user layer only.
+- The user layer's guard settings are edited by hand only.
+- Evidence is written by engine commands only.
+- When a device cannot judge, it says so; it never goes silent.
+- The engine carries no project's own names.
+
+Order of use ([Procedures](docs/blueprint.md#6-procedures-commands-in-the-order-you-run-them)): install and check with `/devenv:doctor`, choose the baseline with `/devenv:setup`, then work day to day (turn lean mode on, dispatch through the gates, hand over before the context fills), fit a project, and update. The steps of one unit of work, from its order to its close, are section 6.9 there.
+
+What devenv does not do ([Out of Scope and Next](docs/blueprint.md#8-out-of-scope-and-next-what-devenv-does-not-do-and-what-is-not-checked) lists the rest, and what is not built yet):
+
+- It installs no settings (permissions, environment variables) and removes none of the files it placed.
+- It does not read what a verdict or an answer means; a verdict counts by its `H n · M n · L n` line.
+- It does not run on Windows.
 
 ### At a Glance
 #### Install

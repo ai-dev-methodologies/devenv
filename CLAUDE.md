@@ -1,0 +1,104 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+# Goal
+
+**devenv builds the foundation for a main session that dispatches work and keeps subagents running without stalls. A large project builds its own harness and multi-agent rules on this foundation and does not carve them out from scratch.**
+
+This section is the standard by which every piece of work in this repository is chosen and judged.
+
+The foundation does four things:
+
+1. **Dispatch**: a request gets a grade, and the procedure of that grade produces the order that delegates it.
+2. **Keep running**: subagents run in parallel, meet no dead end, and do not need the main session to hold them. Returns, reviews and closes are settled by machine checks.
+3. **Carry the session**: when the context fills, a handoff passes the same work to the next session.
+4. **A place for projects to stand**: what is common is an engine default, and a project overrides only the values that differ.
+
+Principle: the frame and direction of the harness are controlled, and inside them the model works on its own judgment. Do not control and tighten everything. Control is set by checklists and scripts that verify mechanically, not by sentences.
+
+Questions to answer before opening a work unit:
+
+- Which of 1 to 4 does this work make more possible? With no answer, do not open it.
+- Does it remove a place where the main session or a subagent stops (a dead-end message, a false refusal, a close that reruns over a format, a state a person has to untangle by hand)? This comes first.
+- Is it one more tightening against a rare path a model takes on purpose? Then first check that the work is not larger than what it buys. A control device must not grow larger than the work it guards.
+- Is it a common structure another project can use as it is, or something only this repository uses?
+
+# Blueprint in brief
+
+`docs/blueprint.md` owns the design. Its principles, one line each (section 3 keeps the reasons and the code that holds each):
+
+- Common behavior lives in the engine; a project overrides values only.
+- Three layers, and the later layer wins.
+- A setting that turns a guard off or loosens it is read from the user layer only.
+- The user layer's guard settings are edited by hand only.
+- Evidence is written by engine commands only.
+- When a device cannot judge, it says so; it never goes silent.
+- The engine carries no project's own names.
+
+Not built yet (section 1 holds the goal-to-device table, section 8 the list):
+
+- Choosing a grade from a request. The main session writes the grade on the order's header line.
+- Building the procedure of a grade automatically. `dispatch order` checks the review structure a grade needs; nothing places the lanes or writes the order.
+
+Where to read: the order-to-close flow is section 6.9, every guard with its limits is section 7, and what devenv does not do is section 8.
+
+# Commands
+
+Python 3.10 or later, no outside dependencies. Run every command through `uv run --no-project`.
+
+```bash
+# one test file
+uv run --no-project python -m unittest discover -s tests -p test_hook_agent.py
+
+# one test class, one test
+uv run --no-project python -m unittest tests.test_hook_agent.SealGateTests
+uv run --no-project python -m unittest tests.test_hook_agent.SealGateTests.<test_name>
+
+# chosen test files only (the files a work unit touches)
+uv run --no-project python scripts/test_runner.py --root . --only test_hook_agent.py test_docs.py
+
+# the whole suite (one process per file, about 20 minutes)
+uv run --no-project python scripts/test_runner.py --root .
+```
+
+- The whole suite does not run per work unit. A unit runs the files it touches with `--only`; the whole suite runs once on the merged tree.
+- The runner stops a file at 600 seconds. `test_hook_read.py` and `test_handoff_state.py` take 5 to 7 minutes on a quiet machine, so under heavy load they end as `timeout N` with exit 1. Check the load (`uptime`) before reading that as a failure.
+- There is no lint or build step. `tests/test_docs.py` checks the documents (forbidden strings, Hangul only where it is allowed), and `tests/test_baseline.py` pins the baseline files.
+
+# Architecture
+
+devenv is a Claude Code plugin (`.claude-plugin/`, eight skills, nine hook registrations). `docs/blueprint.md` owns the overall design, `README.md` owns arguments, exit codes and setting scopes, and `docs/article.md` explains why it behaves this way. The three link to each other and do not repeat each other. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table, and the one-line principles. The blueprint is their source, and this file and `README.md` carry the same text; this file carries the states only as a summary of what is not built yet.
+
+## Three kinds of code
+
+- **Skills** (`skills/<name>/SKILL.md`): `handoff`, `resume-handoff`, `lean`, `lean-off`, `cycle`, `cross-verify`, `doctor`, `setup`. A skill document is a procedure; the judging is done by the scripts in `scripts/` that it calls.
+- **Hooks** (`hooks/hooks.json` → `scripts/hook_*.py`): the devices that keep a rule by refusing, not by a sentence. Under `PreToolUse`, Read, Write, Edit and Bash go to `hook_read.py` and `hook_bash.py`, and Agent and SendMessage go to `hook_agent.py` (the Agent gate). The end of a turn goes to `hook_context.py` (context stop, lane check), and a subagent's return to `hook_return.py`.
+- **Baseline** (`baseline/`): the source of the rules files, agent definitions, entry script and `CLAUDE.md` block that `/devenv:setup` places under `~/.claude`. `scripts/baseline_sync.py` places them by `baseline/manifest` and refreshes them at each plugin version.
+
+## From order to close (a flow across several files)
+
+One work unit flows in this order, and a different script judges each step.
+
+1. The main session writes an order (`<records_root>/<area>/<name>-order.md`). The names of its header lines are Korean words held in `KO_LABELS` of `scripts/dispatch_check.py`.
+2. `dispatch order <order>` (`dispatch_check.py`) checks the format and seals it (`--dry-run` does not seal). The seal records the state of the files in that folder.
+3. The Agent gate (`hook_agent.py`) looks, at each call, at `model`, `effort` and the name tokens, at the value of the `Order file:` line, at whether the seal exists, and at whether the unit needs a structure review. `agent_def.py` reads the values an agent definition pins.
+4. The lane writes its return file and a review lane writes a verdict (`<name>-verdict.md`). `review record` (`review_rounds.py`) writes the verdict into the round ledger; the close check does not accept a verdict the ledger does not hold. When verdicts with H pile up, the unit needs a structure review, and only a new lane that never wrote a verdict of that unit can record the structure verdict.
+5. `dispatch close <order>` checks the closing condition rows (`run`, `verdict`) and what changed after the seal (files and branches outside the write list). After `close: PASS`, `records add` (`records.py`) writes the result into the registry.
+
+Beside this flow, `lane_ledger.py` holds the remaining-work table (the lane ledger), and the end-of-turn hook blocks an end that does not match it. `handoff_state.py` and `check_handoff.py` write and check the file that passes a session on.
+
+## Rule layers
+
+Engine defaults (`scripts/rules_layer.py` and the skill documents), then the user layer (`~/.claude/devenv.local.md`), then the project layer (`<toplevel>/.claude/devenv.local.md`); a later layer wins. The project layer can change only the named override points. Behavior common to several projects goes into the engine defaults, and a project gets only a value to set.
+
+# Rules of this repository
+
+- **Never edit a file placed under `~/.claude` directly.** Change rules files, agent definitions and the entry script in `baseline/files/` and place them with `/devenv:setup`. A hook refuses the direct edit.
+- **Documents change in pairs.** `README.md` and `README.ko.md`, and `docs/*.md` and `docs/*.ko.md`, keep the same meaning. A change in behavior adds one line to the top entry of `CHANGELOG.md`.
+- **Engine files are English.** Text shown to the user (refusals, warnings, notes) is English and follows the form of the text already in that file. Hangul is allowed only where `tests/test_docs.py` allows it (the `.ko.md` documents, the order labels). A line the gate passes into the model's context carries only fixed words the engine made, never the text of an order.
+- **A call that cannot be judged is refused with its reason, not let through.** Check at the same time that this does not block a project that uses its own check and not the engine's.
+- **Tests come first.** See the new test fail before implementing, and do not change the expected value of an existing assertion. A unit that changes what a gate decides also confirms by mutation that breaking one line of the implementation dies on an assertion.
+- **This is a public repository.** Put no company or personal trace and no token string in it. Do not use `git add -f` or `git clean -x` (ignored folders hold local material). A commit message is one English line with no AI attribution line.
+- **Records are not tracked.** Orders, verdicts and the registry live under `.improve/` (the `records_root` of this repository) and handoffs under `.devenv-handoff/`; git ignores both. `scratch/` is local material too.
+- **Branches**: the integration branch is `feat/baseline-v1`. A work unit runs in a worktree made from it (`../devenv-wt-<name>`, branch `fix/<name>`) and merges with `--no-ff`. The version bump and the tree to install come from a `deploy/local-<date>` branch. Merging to `main`, push, tag and release happen only on the user's instruction.
