@@ -2,7 +2,7 @@
 
 # When a written rule is not enough: enforcing context discipline in Claude Code with hooks
 
-This article covers devenv, a Claude Code plugin that enforces context-saving rules with hooks and replays those hooks so the enforcement cannot switch itself off unnoticed.
+This article covers devenv, the foundation for a main session that dispatches work and keeps subagents running without stalls, and one part of it in detail: context-saving rules enforced by hooks that are replayed, so the enforcement cannot switch itself off unnoticed.
 
 ## The problem: one large output undoes a rule
 

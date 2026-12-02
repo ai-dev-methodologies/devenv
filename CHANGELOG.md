@@ -8,6 +8,8 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- Documents: the goal sentence opens `CLAUDE.md`, both READMEs and the blueprint; a goal-to-device table with the
+  state of each job, a blueprint section 6.9 from order to close, and a list of what is not built yet were added.
 - `review record` of a structure verdict: when the ledger step fails after the verdict file was copied, and when the
   file left behind refuses the next `--from-file`, the message gives the way that records (checked by a test that
   follows it): fix the cause, remove the file with no ledger row, run the same record command again with the same
