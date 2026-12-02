@@ -822,19 +822,41 @@ class NewLaneTests(GateCase):
         self.assertEqual(OK, proc.returncode, proc.stderr)
         self.assertEqual([("x-structure", "1")], [(r[0], r[1]) for r in self.rows_of("x-structure")])
 
-    def stranded(self, name="g1"):
-        """The state a structure record leaves when its ledger step fails after the verdict file is copied (exit 5):
-        lane `name` was dispatched for the verdict file (the Agent gate reserved its round), started, and its saved
-        return is recorded while the place of the round's kept copy is a folder. Returns the saved return and the
-        refused record's result; the folder is removed again, so the cause is gone as the guidance asks."""
+    def failing(self, name="g1", unlink_fails=False, between=None, slash=False):
+        """A structure record whose ledger step fails after the verdict file is copied (exit 5): lane `name` was
+        dispatched for the verdict file (the Agent gate reserved its round), started, and its saved return is recorded
+        while the place of the round's kept copy is a folder; the folder is removed again, so the cause is gone as the
+        guidance asks. With `unlink_fails` the removal of the verdict file is refused (a permission error), as the
+        file left by a version that did not take its own copy back is. Returns the saved return and the result."""
         self.assertIsNone(self.dispatch(self.target))
         saved = self.saved(name, 1, self.text)
         self.lane_line(name, self.target, when=self.last + 10)
         self.start(agent_id(name), when=self.last + 20)
         block = self.repo / STATE / load().copy_name("x-structure", 1)
         block.mkdir()
-        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.before_call = self.kept()  # the state right before the record call (the reservation is made)
+        real = os.unlink
+
+        def refuse(at, *a, **kw):
+            if str(at) == str(self.target):
+                raise PermissionError(13, "denied")
+            return real(at, *a, **kw)
+
+        with contextlib.ExitStack() as stack:
+            if unlink_fails:
+                stack.enter_context(mock.patch("os.unlink", side_effect=refuse))
+            if slash:  # the verdict argument as the user typed it, with a `/` at its end
+                proc = self.run_tool(f"{self.target}/", "--from-file", saved, "--line2", LINE2, between=between)
+            else:
+                proc = self.record_structure(saved, name=self.target.name, lane=False, between=between)
         block.rmdir()
+        return saved, proc
+
+    def stranded(self, name="g1"):
+        """The state a structure record leaves when its ledger step fails after the verdict file is copied and the
+        file cannot be removed (failing): the verdict file is there with no ledger row. Returns the saved return and
+        the refused record's result."""
+        saved, proc = self.failing(name, unlink_fails=True)
         self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
         self.assertTrue(self.target.exists())
         self.assertEqual([], self.rows_of("x-structure"))
@@ -873,6 +895,155 @@ class NewLaneTests(GateCase):
         self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
         self.assertEqual([("x-structure", "1")], [(r[0], r[1]) for r in self.rows_of("x-structure")])
         self.assertEqual(self.text, self.target.read_text(encoding="utf-8"))
+
+    def test_a_structure_record_that_fails_after_the_copy_takes_its_own_copy_back(self):
+        # recclean: the failed call removes the verdict file it copied; the state is the one before the call
+        saved, proc = self.failing()
+        self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+        self.assertFalse(self.target.exists())
+        self.assertEqual([], self.rows_of("x-structure"))
+        self.assertEqual(self.before_call, self.kept())  # ledger, reservation and kept copies as before the call
+        # the message gives the way that records: the cause, then the same command; no file to remove by hand
+        for word in ("was removed", "same record command", "--from-file and --line2"):
+            self.assertIn(word, proc.stderr)
+        self.assertNotIn("remove that file", proc.stderr)
+        self.assertNotIn("no ledger row", proc.stderr)
+        # the same command again, as it was, records without a hand
+        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([("x-structure", "1")], [(r[0], r[1]) for r in self.rows_of("x-structure")])
+        self.assertEqual(self.text, self.target.read_text(encoding="utf-8"))
+
+    def test_a_verdict_file_that_was_there_before_the_call_is_never_removed(self):
+        saved = self.saved("g1", 1, self.text)
+        self.lane_line("g1", self.target, when=self.last + 10)
+        self.start(agent_id("g1"), when=self.last + 20)
+        before = self.kept()
+        for label, there in (("same bytes", self.text.encode("utf-8")), ("other bytes", b"an earlier copy\n")):
+            with self.subTest(label):
+                self.target.write_bytes(there)
+                proc = self.record_structure(saved, name=self.target.name, lane=False)
+                self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn("the verdict file is already there", proc.stderr)
+                self.assertTrue(self.target.exists(), "a file that was there before the call is not removed")
+                self.assertEqual(there, self.target.read_bytes())
+                self.assertEqual(before, self.kept())
+                self.assertEqual([], self.rows_of("x-structure"))
+                self.target.unlink()
+
+    def test_a_record_that_is_not_a_structure_record_keeps_its_file_after_a_file_error(self):
+        plain = self.returns / SESSION / "plain-1.md"
+        plain.parent.mkdir(parents=True, exist_ok=True)
+        plain.write_bytes(verdict(1).encode("utf-8"))
+        block = self.repo / STATE / load().copy_name("y", 1)
+        block.mkdir()
+        proc = self.run_tool(self.work / "y-verdict.md", "--from-file", plain, "--line2", "H 1 · M 0 · L 0")
+        block.rmdir()
+        self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(plain.read_bytes(), (self.work / "y-verdict.md").read_bytes())
+        self.assertNotIn("was removed", proc.stderr)
+
+    def test_the_file_taken_back_is_the_one_this_call_made(self):
+        # recclean pass 1 (H1): another writer replaced the verdict file after the copy; its bytes are not this call's
+        other = self.tmp / "replacement.md"
+        other.write_bytes(b"another writer's verdict\n")
+
+        def replace():
+            os.replace(other, self.target)
+
+        saved, proc = self.failing(between=replace)
+        self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(self.target.exists(), "a file this call did not make is not removed")
+        self.assertEqual(b"another writer's verdict\n", self.target.read_bytes())
+        self.assertNotIn("was removed", proc.stderr)
+        self.assertIn("remove that file", proc.stderr)  # the guidance of a file that stays
+        self.assertEqual([], self.rows_of("x-structure"))
+
+    def test_a_recorded_verdict_whose_file_came_back_is_never_removed(self):
+        # recclean pass 1 (H2): the key has a row with these bytes (the file alone was lost); the copy is made again
+        # and the ledger step fails (a ledger that opens for reading only): the file is the recorded verdict's
+        if os.geteuid() == 0:
+            self.skipTest("a ledger file mode does not stop the owner root")
+        saved = self.saved("g1", 1, self.text)
+        proc = self.record_structure(saved, name=self.target.name)
+        self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+        self.target.unlink()
+        self.ledger.chmod(0o444)
+        self.addCleanup(self.ledger.chmod, 0o644)
+        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+        self.assertTrue(self.target.exists(), "the file of a recorded verdict is not removed")
+        self.assertEqual(self.text, self.target.read_text(encoding="utf-8"))
+        self.assertEqual(1, len(self.rows_of("x-structure")))
+        self.assertNotIn("was removed", proc.stderr)
+
+    def test_a_verdict_argument_with_a_slash_at_its_end_is_taken_back_too(self):
+        # recclean pass 1 (M1): the path made, removed and named is the same one
+        saved, proc = self.failing(slash=True)
+        self.assertEqual(FILE_ERROR, proc.returncode, proc.stdout + proc.stderr)
+        self.assertFalse(self.target.exists())
+        self.assertIn("was removed", proc.stderr)
+        self.assertNotIn(f"{self.target}/", proc.stderr)
+        proc = self.run_tool(f"{self.target}/", "--from-file", saved, "--line2", LINE2)
+        self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(1, len(self.rows_of("x-structure")))
+
+    def test_a_copy_that_could_not_be_written_whole_is_removed_where_it_was_made(self):
+        # recclean pass 1 (M4): the write fails after three bytes; the half file would refuse the next try
+        saved = self.saved("g1", 1, self.text)
+        self.lane_line("g1", self.target, when=self.last + 10)
+        self.start(agent_id("g1"), when=self.last + 20)
+        real, tries = os.fdopen, []
+
+        def flaky(fd, mode="r", *a, **kw):
+            handle = real(fd, mode, *a, **kw)
+            if mode != "wb" or tries:
+                return handle
+            tries.append(1)
+
+            class Half:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    handle.close()
+                    return False
+
+                def write(self, data):
+                    handle.write(data[:3])
+                    handle.flush()
+                    raise OSError(28, "No space left on device")
+
+            return Half()
+
+        with mock.patch("os.fdopen", side_effect=flaky):
+            proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.assertNotEqual(OK, proc.returncode, proc.stdout)
+        self.assertFalse(self.target.exists(), "a half-written copy is removed")
+        self.assertIn("verdict not written", proc.stderr)
+        self.assertEqual([], self.rows_of("x-structure"))
+        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(self.text, self.target.read_text(encoding="utf-8"))
+
+    def test_the_changed_verdicts_refusal_names_a_new_lane_as_well_as_the_same_one(self):
+        # recclean pass 1 (M5): a verdict with H recorded after the lane started fails that lane's next return
+        counted = self.counted
+        proc = self.record_structure(self.saved("e1", 1, text_of(structure_lines(counted))),
+                                     between=lambda: self.assertEqual(OK, self.verdict_of("x", 1).returncode))
+        self.assertEqual(USAGE, proc.returncode, proc.stdout)
+        self.assertIn("changed while", proc.stderr)
+        self.assertIn("the verdict file was removed", proc.stderr)
+        self.assertIn("same lane returns again", proc.stderr)
+        self.assertIn("dispatch a new review lane under a new name", proc.stderr)
+
+    def test_the_refusal_of_a_file_left_behind_says_how_to_compare_it_with_the_row(self):
+        # recclean pass 1 (M6): `review status` shows the row's sha256 (first 12 digits) to compare with the file's
+        saved, failed = self.stranded()
+        proc = self.record_structure(saved, name=self.target.name, lane=False)
+        self.assertIn("shasum -a 256", proc.stderr)
+        self.assertIn("first 12", proc.stderr)
+        self.assertIn("Only when `review status` shows no row", proc.stderr)  # the condition stays
 
     def test_a_file_error_of_a_key_that_is_not_a_structure_key_gets_no_note(self):
         # g3guide pass 1 (L2): the note after a structure record's file error is for structure keys only

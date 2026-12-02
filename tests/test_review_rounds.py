@@ -277,7 +277,9 @@ class StatusTests(RoundsCase):
         self.record(verdict(0, 0, 2, body="b"))
         proc = self.run_tool("status", self.repo)
         self.assertEqual(OK, proc.returncode, proc.stderr)
-        self.assertIn("plan-review\t2\tr1 H 1 · M 1 · L 0, r2 H 0 · M 0 · L 2", proc.stdout)
+        first, second = (r[5][:12] for r in self.rows())  # each row shows the first 12 digits of its sha256
+        self.assertIn(f"plan-review\t2\tr1 H 1 · M 1 · L 0 · sha256 {first}, r2 H 0 · M 0 · L 2 · sha256 {second}",
+                      proc.stdout)
         self.assertIn("cap: 1", proc.stdout)
 
 
