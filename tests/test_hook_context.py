@@ -2197,5 +2197,106 @@ class LaneCiteStopTests(LaneCase):
             self.assertIn(self.NOTICE, out["systemMessage"].split("\n"))
 
 
+class LaneSeenStopTests(LaneCase):
+    """laneseen: the return gate (hook_return.py stop, as the harness calls it) writes a return record; the first stop
+    blocks with its head and writes a shown record right before the block goes out; the next stop passes without a
+    hand mark. A stop that passes for the cap or a count it cannot write writes nothing."""
+
+    AID = "a1111111111111111"
+
+    def returned(self, text="all green\nnext: merge", aid=AID):
+        payload = {"session_id": SESSION, "transcript_path": str(self.transcript), "cwd": str(self.proj),
+                   "hook_event_name": "SubagentStop", "stop_hook_active": False, "agent_id": aid,
+                   "agent_type": "worker", "last_assistant_message": text}
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "hook_return.py"), "stop", "--root", str(self.root)],
+                              input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", env=env,
+                              cwd=str(self.tmp), timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("", proc.stdout.strip(), "the return gate's output is unchanged")
+        records = self.ops("returned")
+        self.assertTrue(records, proc.stderr)
+        return records[-1]["id"]
+
+    def ops(self, op):
+        return [ev for ev, _ in lane_ledger.read_events(self.ledger()) if ev["op"] == op]
+
+    def test_a_return_blocks_once_with_its_head_and_the_next_stop_passes_without_a_hand_mark(self):
+        self.user_input()
+        self.lane(self.AID, "bg", finished=True)
+        rid = self.returned()
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn(f"returned lane bg ({self.AID}): 1 return(s) not shown yet; a return shown here does not "
+                      "block the next stop", reason)
+        self.assertIn(f"  return {rid}\n  | all green\n  | next: merge", reason)
+        self.assertEqual([rid], [ev["id"] for ev in self.ops("shown")])
+        self.feedback()
+        self.assert_silent(*self.stop(stop_hook_active=True))
+        self.assertEqual([], self.ops("done"), "no hand mark was needed")
+        self.assertEqual(1, len(self.ops("shown")), "a pass writes no shown record")
+
+    def test_v2_a_stop_past_the_cap_writes_no_shown_record_and_the_next_turn_shows_it(self):
+        self.user_input()
+        self.row("wu-3")
+        for _ in range(3):
+            self.assert_blocked(*self.stop())
+            self.feedback()
+        self.lane(self.AID, "bg", finished=True)
+        rid = self.returned()
+        proc, out = self.stop(stop_hook_active=True)
+        self.assertNotIn("decision", out)
+        self.assertIn("blocked 3 times", out["systemMessage"])
+        self.assertEqual([], self.ops("shown"))
+        self.user_input("next")
+        reason = self.assert_blocked(*self.stop())
+        self.assertIn(f"return {rid}", reason)
+        self.assertEqual([rid], [ev["id"] for ev in self.ops("shown")])
+
+    def test_v2_a_count_that_cannot_be_written_writes_no_shown_record(self):
+        self.lane(self.AID, "bg", finished=True)
+        self.returned()
+        (self.root / "lanes" / "stop").write_text("not a folder", encoding="utf-8")
+        proc, out = self.stop()
+        self.assertNotIn("decision", out or {})
+        self.assertIn("could not record its block count", out["systemMessage"])
+        self.assertEqual([], self.ops("shown"))
+
+    def test_v5_an_unreadable_record_passes_with_a_notice_and_is_shown_once(self):
+        self.lane(self.AID, "bg", finished=True)
+        lane_ledger.append_event(self.ledger(), {"op": "returned", "session": SESSION, "ts": time.time(),
+                                                 "id": "r-broken", "agent_id": self.AID, "head": None, "saved": None})
+        proc, out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("lane check: lane bg: return r-broken has no readable text, so it was not shown",
+                      out["systemMessage"])
+        self.assertEqual(["r-broken"], [ev["id"] for ev in self.ops("shown")])
+        self.assert_silent(*self.stop())
+
+    def test_f2_an_empty_or_control_only_reply_blocks_once_with_an_empty_quote_then_passes(self):  # fix pass 2
+        for text in ("", "\x07\x1b", "\n" * 10 + "FAIL"):
+            with self.subTest(text=text):
+                if self.ledger().exists():
+                    self.ledger().unlink()
+                self.lane(self.AID, "bg", finished=True)
+                rid = self.returned(text)
+                reason = self.assert_blocked(*self.stop())
+                self.assertIn(f"  return {rid}\n  | ", reason)
+                self.assertNotIn("no readable text", reason)
+                self.assertEqual([rid], [ev["id"] for ev in self.ops("shown")])
+                self.feedback()
+                self.assert_silent(*self.stop(stop_hook_active=True))
+
+    def test_v3_the_stop_reads_its_start_time_before_the_shown_records(self):
+        self.lane(self.AID, "bg", finished=True)
+        rid = self.returned()
+        started = time.time()
+        lane_ledger.append_event(self.ledger(), {"op": "shown", "session": SESSION, "ts": started + 5, "id": rid,
+                                                 "stop": started})
+        with redirect_stderr(io.StringIO()):
+            out = hook_context.lane_part(self.payload(), self.root, self.home, started=started)
+        self.assertEqual("block", (out or {}).get("decision"), out)
+        self.assertIn(f"return {rid}", out["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -412,5 +412,80 @@ class ReturnOutputWriteTests(HookCase):
                 self.assertIn(str(self.root / "returns"), out["reason"])
 
 
+class ReturnRecordTests(HookCase):
+    """laneseen R1: every reply the gate takes adds one return record to the lane ledger of the input `cwd` (an id
+    the engine makes, the lane, the head of the reply, the saved path or null); a reply sent back adds none, and the
+    gate's own decision and output stay as they were."""
+
+    SID = "00000000-0000-4000-8000-0000000000d1"
+    AID = "a0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.ll = load("lane_ledger")
+
+    def returned(self):
+        ledger = self.ll.ledger_file(self.root, self.ll.project_key(str(self.proj)))
+        return [ev for ev, _ in self.ll.read_events(ledger) if ev["op"] == "returned"]
+
+    def test_r1_an_accepted_reply_writes_one_record_with_the_saved_path(self):
+        self.lean_on()
+        proc, out = self.run_hook("stop", self.stop_input("all green\r\nnext: merge", session_id=self.SID))
+        self.assert_passed(proc, out)
+        self.assertIsNone(out, "the gate's output is unchanged")
+        records = self.returned()
+        self.assertEqual(1, len(records), records)
+        rec = records[0]
+        self.assertEqual((self.SID, self.AID, "| all green\n| next: merge"),
+                         (rec["session"], rec["agent_id"], rec["head"]))
+        saved = self.root / "returns" / self.SID / f"{self.AID}-1.md"
+        self.assertEqual(str(saved), rec["saved"])
+        self.assertTrue(saved.is_file())
+        self.assertTrue(rec["id"].startswith(f"{self.AID}-"), rec["id"])
+
+    def test_r1_lean_off_still_writes_the_record_without_a_path(self):
+        proc, out = self.run_hook("stop", self.stop_input(body(40), session_id=self.SID))
+        self.assert_passed(proc, out)
+        records = self.returned()
+        self.assertEqual(1, len(records), records)
+        self.assertIsNone(records[0]["saved"])
+        self.assertEqual([f"| line {i}" for i in range(1, 11)] + ["| …"], records[0]["head"].split("\n"))
+
+    def test_r1_a_reply_sent_back_writes_none_and_its_rewrite_writes_one(self):
+        self.lean_on()
+        self.assert_blocked(*self.run_hook("stop", self.stop_input(body(31), session_id=self.SID)))
+        self.assertEqual([], self.returned())
+        self.assert_passed(*self.run_hook("stop", self.stop_input("short", session_id=self.SID,
+                                                                  stop_hook_active=True)))
+        records = self.returned()
+        self.assertEqual(1, len(records), records)
+        rewrite = self.root / "returns" / self.SID / f"{self.AID}-2-rewrite.md"  # the accepted reply, not the draft
+        self.assertEqual(str(rewrite), records[0]["saved"])
+        self.assertEqual("short", rewrite.read_text(encoding="utf-8"))
+
+    def test_r1_handback_denied_writes_none_and_the_retry_writes_one(self):
+        self.lean_on()
+        self.assert_denied(*self.run_hook("handback", self.handback_input(body(31), session_id=self.SID)))
+        self.assertEqual([], self.returned())
+        self.assert_passed(*self.run_hook("handback", self.handback_input(body(31), session_id=self.SID)))
+        self.assertEqual(1, len(self.returned()))
+
+    def test_r1_two_returns_are_two_records_with_their_own_ids(self):
+        for text in ("first", "second"):
+            self.assert_passed(*self.run_hook("stop", self.stop_input(text, session_id=self.SID)))
+        records = self.returned()
+        self.assertEqual(["| first", "| second"], [r["head"] for r in records])
+        self.assertNotEqual(records[0]["id"], records[1]["id"])
+
+    def test_r1_a_ledger_that_cannot_be_written_still_takes_the_reply(self):
+        (self.root / "lanes").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / "lanes").write_text("not a folder", encoding="utf-8")
+        proc, out = self.run_hook("stop", self.stop_input("short", session_id=self.SID))
+        self.assert_passed(proc, out)
+        self.assertIsNone(out)
+        self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+        self.assertIn("hook_return: return record not written", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,11 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- A returned lane no longer needs `lanes done`: the return length hook writes a return record (an engine id, the
+  head of the reply, the saved path) for every reply it takes, a Stop that blocks shows the heads of up to three
+  recorded returns and writes a shown record for each right before the block goes out, and from the next stop on
+  those returns count as handled; a return without a record still needs a hand mark, and a record without a
+  readable head gives one notice instead of a block.
 - `dispatch plan <area folder> <name> --tree <worktree | .> --paths <paths> [--raise <grade>] [--dry-run]` reads the
   proposed grade of the write list it builds with the function `dispatch order` uses, prints the procedure of that
   grade as `procedure:` lines (role words; the one lane named is the second-judgment lane the rules layer resolves),

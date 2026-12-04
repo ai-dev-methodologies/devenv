@@ -60,7 +60,10 @@ every turn.
 
 Lane check (lane_ledger.stop_verdict), after the context part and only when usage is under the block level: the
 waiting rows of this session without a holding blocker, the background lanes that returned and were not marked
-done, and a table end line in this turn's main text without the ledger's current hash block the stop. It is on
+done (a return the return gate recorded counts until a stop showed its head: such a block carries the heads of up
+to three returns and, right before it goes out, writes a shown record for each, lane_ledger.record_shown; a stop past
+the cap or without a count file writes none), and a table end line in this turn's main text without the ledger's
+current hash block the stop. It is on
 only when the session has a SubagentStart marker, a main-thread lane meta, a ledger event, or a table end line in
 the last message; `## lane-ledger` `off: true` in the user layer turns it off (`## context-guard` `off` does
 not). A block is `{"decision": "block", "reason": ...}` ending in `(lane block N of 3 this turn)`; a context notice
@@ -590,8 +593,22 @@ def load_lane_state(folder, key):
             "last_stop": last if good_last else None, "damaged": damaged}
 
 
-def lane_part(data, root, home=None):
-    """The lane check's output (a block and/or notices) or None. See the docstring's `Lane check` part."""
+def shown(lanes, verdict, session, ids, started):
+    """Writes a shown record for each return record id in `ids` (lane_ledger.record_shown) right before the output
+    that holds them goes out; a failure gives one stderr line, and those returns stay not shown."""
+    if not ids:
+        return
+    try:
+        lanes.record_shown(verdict["ledger"], session, ids, started)
+    except Exception as exc:  # the stop's output stays as decided; the next stop shows them again
+        warn(f"lane check could not record a shown return ({type(exc).__name__}: {exc})")
+
+
+def lane_part(data, root, home=None, started=None):
+    """The lane check's output (a block and/or notices) or None. See the docstring's `Lane check` part. `started` is
+    the time the lane check of this stop started, read once before the ledger (now when not given): a shown record
+    written after it does not count here."""
+    started = time.time() if started is None else started
     state_root = Path(root) if root is not None else Path.home() / ".claude" / "state"
     lanes = load_sibling("lane_ledger")
     session = data.get("session_id")
@@ -600,7 +617,7 @@ def lane_part(data, root, home=None):
     folder = state_root / "lanes" / "stop"
     state = load_lane_state(folder, session)
     verdict = lanes.stop_verdict(data, root=state_root, home=Path(home) if home is not None else Path.home(),
-                                 since=state["last_stop"] or 0.0)
+                                 since=state["last_stop"] or 0.0, now=started)
     if not verdict["active"]:
         return {"systemMessage": "\n".join(verdict["notices"])} if verdict["notices"] else None
     now, notices, out = time.time(), list(verdict["notices"]), None
@@ -626,11 +643,14 @@ def lane_part(data, root, home=None):
         if count <= LANE_BLOCKS:
             out = {"decision": "block",
                    "reason": f"{verdict['reason']}\n(lane block {count} of {LANE_BLOCKS} this turn)"}
-        else:
+            shown(lanes, verdict, session, verdict["shown"] + verdict["unread"], started)  # the block goes out next
+        else:  # past the cap nothing is shown, so nothing is recorded as shown
             notices.append(f"[devenv] lane check blocked {LANE_BLOCKS} times this turn; unresolved: "
                            f"{', '.join(verdict['unresolved'])}. It blocks again next turn.")
-    elif not save_state(folder, session, {"turn": verdict["turn"], "count": 0, "last_stop": now}):
-        pass  # a failed write only repeats a drop notice next time
+    else:
+        shown(lanes, verdict, session, verdict["unread"], started)  # their notice lines go out with this pass
+        # a failed write only repeats a drop notice next time
+        save_state(folder, session, {"turn": verdict["turn"], "count": 0, "last_stop": now})
     if notices:
         out = dict(out or {}, systemMessage="\n".join(notices))
     return out

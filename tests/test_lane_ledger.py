@@ -4694,5 +4694,364 @@ class StoppedLaneTests(CliCase):  # lanestop U1: `done <lane> --stopped --note <
             self.assertEqual([], events())
 
 
+class LaneSeenTests(CliCase):  # laneseen: a return the stop showed once is handled without `done`
+    A, B, C, D = "a1111111111111111", "a2222222222222222", "a3333333333333333", "a4444444444444444"
+    FIXED = "a return shown here does not block the next stop"
+
+    def stop(self, last="", now=None, **data):
+        payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                   "last_assistant_message": last, "background_tasks": []}
+        payload.update(data)
+        return self.ll.stop_verdict(payload, root=self.root, home=self.home, settings=self.settings,
+                                    now=self.now if now is None else now)
+
+    def ret(self, aid, ago=5, head="| done", saved=None, rid=None, session=SID):
+        rid = rid or f"{aid}-{ago}-r"
+        self.event("returned", session=session, ago=ago, id=rid, agent_id=aid, head=head, saved=saved)
+        return rid
+
+    def shown(self, rid, at):
+        self.ll.append_event(self.ledger(), {"op": "shown", "session": SID, "ts": at, "id": rid, "stop": at - 1})
+
+    def ops(self, op):
+        return [ev for ev, _ in self.ll.read_events(self.ledger()) if ev["op"] == op]
+
+    def user_rules(self, text):
+        (self.home / ".claude").mkdir(parents=True, exist_ok=True)
+        (self.home / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    # --- V4: the head a return record carries ---------------------------------------------------------------
+    def test_v4_line_ends_become_one_and_control_and_format_characters_go(self):
+        self.assertEqual("| a\n| b\n| c\n| d\n| e", self.ll.return_head("a\r\nb\rc d\ne\n"))
+        self.assertEqual("| x\ty", self.ll.return_head("x\ty"), "a tab stays")
+        self.assertEqual("| bell esc", self.ll.return_head("be\x07ll \x1besc"))
+        self.assertEqual("| left right", self.ll.return_head("left‮ ​right"))
+        self.assertEqual("| lone", self.ll.return_head("lo\ud800ne"), "a lone surrogate cannot be written as UTF-8")
+
+    def test_v4_ten_lines_and_800_characters_then_one_cut_line(self):
+        twelve = self.ll.return_head("\n".join(f"line {i}" for i in range(1, 13)))
+        self.assertEqual([f"| line {i}" for i in range(1, 11)] + ["| …"], twelve.split("\n"))
+        ten = self.ll.return_head("\n".join(f"line {i}" for i in range(1, 11)))
+        self.assertEqual([f"| line {i}" for i in range(1, 11)], ten.split("\n"), "ten lines are not cut")
+        long = self.ll.return_head("x" * 900)
+        self.assertEqual(["| " + "x" * 800, "| …"], long.split("\n"))
+        self.assertEqual("| " + "y" * 800, self.ll.return_head("y" * 800), "800 characters are not cut")
+
+    # --- R4: the records stay out of the hash and the rows --------------------------------------------------
+    def test_r4_records_move_neither_the_hash_nor_the_rows(self):
+        self.add("row", {"kind": "declared", "evidence": DeclaredTests.REASON}, ago=50)
+        before = self.ll.read_events(self.ledger())
+        rid = self.ret(self.A)
+        self.shown(rid, self.now - 1)
+        after = self.ll.read_events(self.ledger())
+        self.assertEqual(len(before) + 2, len(after), "a record is an event any reader takes")
+        self.assertEqual(self.ll.ledger_hash(before, SID), self.ll.ledger_hash(after, SID))
+        self.assertEqual(self.ll.fold(before, SID), self.ll.fold(after, SID))
+
+    # --- V1, V2 and V3: block once with the head, then handled ----------------------------------------------
+    def test_v1_a_return_with_a_record_blocks_with_its_head_and_the_fixed_sentence(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        rid = self.ret(self.A, head="| all green\n| next: merge", saved="/state/returns/s/x-1.md")
+        out = self.stop()
+        self.assertEqual(1, len(out["block"]), out["block"])
+        item = out["block"][0]
+        self.assertTrue(item.startswith(f"returned lane bg ({self.A}): 1 return(s) not shown yet; {self.FIXED}"),
+                        item)
+        self.assertIn(f"\n  return {rid} · full text: /state/returns/s/x-1.md\n  | all green\n  | next: merge", item)
+        self.assertNotIn(f"done {self.A}", item, "the hand mark line is replaced for a return with a record")
+        self.assertEqual([rid], out["shown"])
+        self.assertEqual(["bg"], out["unresolved"])
+
+    def test_v3_a_shown_record_handles_the_return_from_the_next_stop_on(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        rid = self.ret(self.A)
+        self.shown(rid, self.now + 10)
+        self.assertEqual([rid], self.stop()["shown"], "written after this stop started: not seen yet")
+        out = self.stop(now=self.now + 20)
+        self.assertEqual([], out["block"], out["block"])
+        self.assertEqual([], out["shown"])
+        self.assertEqual([], self.ll.unhandled(self.ctx(now=self.now + 20)))
+
+    def test_v1_lanes_the_check_does_not_count_are_left_out(self):
+        self.lane(self.A, name="fg", finished=True, age=30, shape="foreground")
+        self.lane(self.B, name="nested", finished=True, age=30, parent=self.C)
+        self.lane(self.C, name="run")
+        for aid in (self.A, self.B, self.C):
+            self.ret(aid)
+        out = self.stop()
+        self.assertEqual([], out["block"], out["block"])
+        self.assertEqual([], out["shown"])
+
+    def test_v1_three_oldest_records_a_block_and_one_line_for_the_rest(self):
+        for n, aid in enumerate((self.A, self.B, self.C, self.D)):
+            self.lane(aid, name=f"bg{n}", finished=True, age=30)
+        rids = [self.ret(aid, ago=ago) for aid, ago in ((self.A, 9), (self.B, 20), (self.C, 30), (self.D, 40))]
+        out = self.stop()
+        self.assertEqual([rids[3], rids[2], rids[1]], out["shown"], "the oldest three, oldest first")
+        self.assertEqual(4, len(out["block"]), out["block"])
+        self.assertIn("the other 1 return(s) are shown at the next stop", out["reason"])
+        self.assertNotIn(f"return {rids[0]}", out["reason"])
+        for rid in out["shown"]:
+            self.shown(rid, self.now + 1)
+        out = self.stop(now=self.now + 2)
+        self.assertEqual([rids[0]], out["shown"])
+        self.assertNotIn("the other", out["reason"])
+
+    def test_v4_a_head_out_of_its_form_is_formed_again_before_it_is_shown(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        self.ret(self.A, head="| fine\nunquoted line\x1b")
+        out = self.stop()
+        self.assertIn("\n  | | fine\n  | unquoted\n  | line\n", out["reason"])
+        self.assertNotIn("\n  unquoted", out["reason"])
+
+    def test_v4_a_long_head_is_shown_whole_and_never_deferred(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        head = self.ll.return_head("\n".join("w" * 79 for _ in range(12)))
+        self.ret(self.A, head=head)
+        out = self.stop()
+        self.assertIn("\n  ".join(head.split("\n")), out["reason"])
+        self.assertNotIn("the other", out["reason"])
+
+    # --- R2 and R3: per record, and the returns without one --------------------------------------------------
+    def test_r2_two_returns_of_one_lane_are_two_records(self):
+        self.lane(self.A, name="bg", records=[self.end_turn(self.now - 50), self.wake(self.now - 40),
+                                              self.end_turn(self.now - 30)])
+        first = self.ret(self.A, ago=49, head="| first")
+        second = self.ret(self.A, ago=29, head="| second")
+        out = self.stop()
+        self.assertEqual([first, second], out["shown"])
+        self.assertIn("2 return(s) not shown yet", out["reason"])
+        self.shown(first, self.now + 1)
+        out = self.stop(now=self.now + 2)
+        self.assertEqual([second], out["shown"], "the second return is still to show")
+        self.assertIn("1 return(s) not shown yet", out["reason"])
+
+    def test_r3_a_return_without_a_record_after_the_last_prompt_needs_the_hand_mark(self):
+        self.lane(self.A, name="bg", records=[self.end_turn(self.now - 50), self.wake(self.now - 40),
+                                              self.end_turn(self.now - 30)])
+        rid = self.ret(self.A, ago=49)  # the earlier return's record; the return after the wake has none
+        out = self.stop()
+        self.assertEqual([], out["shown"])
+        self.assertEqual(1, len(out["block"]), out["block"])
+        self.assertIn(f"`{self.ll.lanes_command(self.home)} done {self.A}` after handling it", out["block"][0])
+        self.shown(rid, self.now - 1)
+        self.assertEqual(1, len(self.stop()["block"]), "a shown earlier return does not handle this one")
+
+    def test_r3_a_lane_without_a_readable_prompt_time_needs_the_hand_mark(self):
+        path = self.lane(self.A, name="bg", finished=True, age=30)
+        path.write_text(json.dumps({"type": "user", "isSidechain": True, "timestamp": "not a time",
+                                    "message": {"content": "work"}}) + "\n", encoding="utf-8")
+        self.ret(self.A)
+        out = self.stop()
+        self.assertEqual([], out["shown"])
+        self.assertIn(f"done {self.A}` after handling it", out["block"][0])
+
+    def test_hand_marks_still_handle_records(self):
+        for op in ("done", "pending", "baseline"):
+            with self.subTest(op=op):
+                self.ledger().unlink(missing_ok=True)
+                self.lane(self.A, name="bg", finished=True, age=30)
+                self.ret(self.A, ago=5)
+                self.event(op, "bg", agent_id=self.A, ago=1, returned_at=self.now - 30, note="n")
+                out = self.stop()
+                self.assertEqual([], out["shown"], op)
+                self.assertFalse(any(self.A in line for line in out["block"]), out["block"])
+
+    def test_hand_marks_cover_the_earlier_record_of_a_lane_that_returned_again(self):
+        for op in ("done", "pending", "baseline"):
+            with self.subTest(op=op):
+                self.ledger().unlink(missing_ok=True)
+                self.lane(self.A, name="bg", records=[self.end_turn(self.now - 50), self.wake(self.now - 40),
+                                                      self.end_turn(self.now - 30)])
+                self.ret(self.A, ago=49, head="| first")
+                self.event(op, "bg", agent_id=self.A, ago=45, returned_at=self.now - 50, note="n")
+                second = self.ret(self.A, ago=29, head="| second")
+                out = self.stop()
+                self.assertEqual([second], out["shown"], op)
+                self.assertIn("1 return(s) not shown yet", out["reason"])
+
+    # --- V5: a record whose head cannot be read ---------------------------------------------------------------
+    def test_v5_a_record_without_a_head_does_not_block_and_gives_one_notice(self):
+        for head in (None, 5):
+            with self.subTest(head=head):
+                self.ledger().unlink(missing_ok=True)
+                self.lane(self.A, name="bg", finished=True, age=30)
+                rid = self.ret(self.A, head=head)
+                out = self.stop()
+                self.assertEqual([], out["block"], out["block"])
+                self.assertEqual([rid], out["unread"])
+                self.assertIn(f"lane check: lane bg: return {rid} has no readable text, so it was not shown",
+                              out["notices"])
+
+    def test_v5_the_notice_rides_in_a_block_for_another_return(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        self.lane(self.B, name="other", finished=True, age=30)
+        rid = self.ret(self.A, head=None)
+        good = self.ret(self.B, ago=4)
+        out = self.stop()
+        self.assertEqual([good], out["shown"])
+        self.assertEqual([rid], out["unread"])
+        self.assertEqual(1, len(out["block"]), out["block"])
+        self.assertIn(f"lane check: lane bg: return {rid} has no readable text, so it was not shown", out["reason"])
+        self.assertFalse(any("no readable text" in n for n in out["notices"]), out["notices"])
+
+    # --- V7 and V8: the commands and the scope -----------------------------------------------------------------
+    def test_v7_check_table_watch_and_baseline(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        rid = self.ret(self.A)
+        proc = self.cli("check")
+        self.assertEqual(6, proc.returncode, proc.stdout)
+        self.assertIn("returned lane bg: not handled", proc.stdout)
+        self.assertIn("1 return(s) not shown yet", proc.stdout)
+        self.assertIn("| returned (1 not shown) |", self.cli("table").stdout)
+        self.assertIn(f"bg ({self.A})", self.cli("watch", "--timeout-min", "0").stdout)
+        self.shown(rid, time.time() - 1)
+        proc = self.cli("check")
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertIn(f"lanes: returned lane bg ({self.A}): shown", proc.stdout)
+        self.assertNotIn(self.A, self.cli("table").stdout)
+        self.assertEqual(7, self.cli("watch", "--timeout-min", "0").returncode)
+
+    def test_v7_baseline_handles_every_record_so_far(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        self.ret(self.A, ago=30)
+        self.assertEqual(0, self.cli("baseline").returncode)
+        self.assertEqual(0, self.cli("check").returncode)
+
+    def test_v8_with_the_check_off_the_commands_see_the_hand_marks_only(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        rid = self.ret(self.A)
+        self.shown(rid, time.time() - 1)
+        self.assertEqual(0, self.cli("check").returncode)
+        for rules in ("## lane-ledger\noff: true\n", f"## project-off\n{self.repo}: lane-check\n"):
+            with self.subTest(rules=rules):
+                self.user_rules(rules)
+                proc = self.cli("check")
+                self.assertEqual(6, proc.returncode, proc.stdout)
+                self.assertNotIn("not shown", proc.stdout)
+
+    def test_v8_records_alone_do_not_turn_the_check_on_and_off_writes_nothing(self):
+        self.ret(self.A)
+        self.assertFalse(self.stop()["active"])
+        self.lane(self.A, name="bg", finished=True, age=30)
+        self.settings = dict(self.settings, off=True)
+        out = self.stop()
+        self.assertFalse(out["active"])
+        self.assertEqual([], out.get("shown", []))
+
+    # --- fix pass 1 ---------------------------------------------------------------------------------------------
+    TABLE_3 = (  # the 1b0f81f output for three returned background lanes with no start time and no ledger line;
+        # {} is the local clock of the context's now (the end line's done-by time)
+        "| # | lane | state | blocker | evidence | verdict | started | eta | done by |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        "| 1 | one | returned | - | a1111111111111111 | NOT DONE: lanes done a1111111111111111 or pending | - | - | - |\n"
+        "| 2 | two | returned | - | a2222222222222222 | NOT DONE: lanes done a2222222222222222 or pending | - | - | - |\n"
+        "| 3 | three | returned | - | a3333333333333333 | NOT DONE: lanes done a3333333333333333 or pending | - | - | - |\n"
+        "remaining 0 min · done by {} · rows 3 · ledger c887f4703a3c")
+
+    def timeless_lanes(self, *pairs):
+        """Returned background lanes whose transcripts carry no time, so the table has no clock in it."""
+        for aid, name in pairs:
+            path = self.lane(aid, name=name, finished=True, age=30)
+            path.write_text(json.dumps({"type": "user", "isSidechain": True, "message": {"content": "work"}}) + "\n",
+                            encoding="utf-8")
+
+    def test_f1_the_table_lists_every_returned_lane_as_1b0f81f_did(self):
+        self.timeless_lanes((self.A, "one"), (self.B, "two"), (self.C, "three"))
+        self.assertEqual(self.TABLE_3.format(self.ll.clock(self.now)), self.ll.render_table(self.ctx()))
+
+    def test_f1_the_table_lists_every_returned_lane_with_records(self):
+        self.lane(self.A, name="one", finished=True, age=30)
+        self.lane(self.B, name="two", finished=True, age=30)
+        self.ret(self.A)
+        self.ret(self.B)
+        table = self.ll.render_table(self.ctx())
+        self.assertEqual(2, sum("| returned (1 not shown) |" in line for line in table.split("\n")), table)
+        self.assertRegex(table.split("\n")[-1], r" · rows 2 · ledger [0-9a-f]{12}$")
+
+    def test_f1_table_if_changed_compares_every_returned_lane(self):
+        self.timeless_lanes((self.A, "one"), (self.B, "two"), (self.C, "three"))
+        self.main_records(self.assistant(self.now - 300, text=self.TABLE_3.format(self.ll.clock(self.now - 300))),
+                          self.user_input(self.now - 100))
+        out = self.ll.table_if_changed(self.ctx()).split("\n")
+        self.assertEqual(1, len(out), out)
+        self.assertIn(" · unchanged since ", out[0])
+        self.assertIn(" · rows 3 · ", out[0])
+
+    EMPTY_HEADS = ("", "\x07\x1b​", "  \n\t\n", "  ")
+
+    TEXT_HEADS = ("\n" * 10 + "FAIL", "…")  # a text past ten blank lines, a literal ellipsis
+
+    def test_f2_any_text_head_blocks_once_and_is_shown_whatever_it_holds(self):  # fix pass 2: V5 alone passes
+        for text in self.EMPTY_HEADS + self.TEXT_HEADS:
+            with self.subTest(text=text):
+                self.ledger().unlink(missing_ok=True)
+                self.lane(self.A, name="bg", finished=True, age=30)
+                rid = self.ret(self.A, head=self.ll.return_head(text))
+                out = self.stop()
+                self.assertEqual(1, len(out["block"]), out["block"])
+                self.assertEqual([rid], out["shown"])
+                self.assertEqual([], out["unread"])
+                self.assertIn(f"\n  return {rid}\n  | ", out["reason"])
+                self.assertFalse(any("no readable text" in n for n in out["notices"]), out["notices"])
+                self.shown(rid, self.now + 1)
+                self.assertEqual([], self.stop(now=self.now + 2)["block"], "shown: the next stop passes")
+
+    def test_f2_check_classifies_a_text_head_as_the_stop_does(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        self.ret(self.A, head=self.ll.return_head(""))
+        proc = self.cli("check")
+        self.assertEqual(6, proc.returncode, proc.stdout)
+        self.assertIn("1 return(s) not shown yet", proc.stdout)
+        self.assertNotIn("no readable text", proc.stdout)
+        self.ret(self.A, ago=4, head=None)
+        proc = self.cli("check")
+        self.assertEqual(6, proc.returncode, proc.stdout)
+        self.assertIn("1 return(s) not shown yet", proc.stdout, "the V5 record is not counted as one to show")
+        self.assertIn("has no readable text, so it was not shown", proc.stdout)
+
+    def test_f2_the_table_counts_what_the_stop_shows(self):  # V5 records alone leave the lane out of the table
+        self.lane(self.A, name="bg", finished=True, age=30)
+        self.lane(self.B, name="other", finished=True, age=30)
+        self.ret(self.A, head=None)
+        self.ret(self.B, head=None)
+        self.ret(self.B, ago=4, head="| text")
+        table = self.ll.render_table(self.ctx())
+        self.assertNotIn(self.A, table)
+        self.assertIn("| other | returned (1 not shown) |", table)
+        self.assertRegex(table.split("\n")[-1], r" · rows 1 · ledger [0-9a-f]{12}$")
+
+    def test_f4_ways_out_say_a_recorded_return_needs_no_mark(self):
+        self.lane(self.A, name="bg", finished=True, age=30)
+        self.ret(self.A)
+        self.assertIn(self.ll.RECORD_WAY, self.stop()["reason"])
+        self.assertIn("a return a block has shown does not block the next stop", self.ll.RECORD_WAY)
+        self.assertNotIn("the next stop passes", self.ll.RECORD_WAY, "a fourth return still blocks the next stop")
+        self.ledger().unlink()
+        self.assertNotIn(self.ll.RECORD_WAY, self.stop()["reason"], "a return without a record: as before")
+
+    def test_record_return_writes_one_event_with_a_fresh_id(self):
+        payload = {"session_id": SID, "agent_id": self.A, "cwd": str(self.repo)}
+        first = self.ll.record_return(self.root, payload, "a\nb", Path("/x/a-1.md"))
+        second = self.ll.record_return(self.root, payload, "a\nb", None)
+        evs = self.ops("returned")
+        self.assertEqual(2, len(evs))
+        self.assertNotEqual(evs[0]["id"], evs[1]["id"])
+        self.assertTrue(evs[0]["id"].startswith(f"{self.A}-"), evs[0]["id"])
+        self.assertEqual(("| a\n| b", "/x/a-1.md", self.A), (evs[0]["head"], evs[0]["saved"], evs[0]["agent_id"]))
+        self.assertIsNone(evs[1]["saved"])
+        self.assertEqual([first["id"], second["id"]], [e["id"] for e in evs])
+        for bad in ({"session_id": "not-a-uuid"}, {"agent_id": "../x"}, {"cwd": None}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(self.ll.record_return(self.root, dict(payload, **bad), "t", None))
+        self.assertEqual(2, len(self.ops("returned")))
+
+    def test_record_shown_writes_one_event_per_id(self):
+        self.ll.record_shown(self.ledger(), SID, ["r1", "r2"], self.now)
+        evs = self.ops("shown")
+        self.assertEqual(["r1", "r2"], [e["id"] for e in evs])
+        self.assertTrue(all(e["stop"] == self.now and e["ts"] >= self.now for e in evs), evs)
+
+
 if __name__ == "__main__":
     unittest.main()
