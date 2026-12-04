@@ -39,10 +39,10 @@ The goal is the first paragraph of this README. The foundation does four jobs, a
 
 | Job | Devices | State | Read |
 |---|---|---|---|
-| 1. Dispatch | The order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the registry (`records`) | Partly. The review structure a grade needs is checked. Nothing chooses a grade from a request, and nothing places the lanes or writes the order for a grade | [Blueprint 6.9](docs/blueprint.md#69-from-order-to-close); [Order Check](#order-check) |
+| 1. Dispatch | The order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the merge (`dispatch merge`), the registry (`records`) | Partly. A grade is proposed from the write list, the review structure it needs is checked, and a closed order is merged and recorded. Not built: a grade chosen from a request, the lanes of a grade's procedure, and the order frame (`dispatch plan`) | [Blueprint 6.9](docs/blueprint.md#69-from-order-to-close); [Order Check](#order-check) |
 | 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Works. The return length gate acts only while lean mode is on | [Lane Ledger](#lane-ledger), [Review Rounds](#review-rounds) |
 | 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | [Handoff and Resume](#handoff-and-resume), [Context Stop Hook](#context-stop-hook) |
-| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Works | [Rule Layers](#rule-layers), [Baseline](#baseline) |
+| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle and the machine setup work. Not built: a project setup that shows every choice point and what happens when it is left alone | [Rule Layers](#rule-layers), [Baseline](#baseline) |
 
 Principles ([Design Principles](docs/blueprint.md#3-design-principles-the-engine-owns-the-rules-the-layers-own-the-values) keeps the reasons and the code that holds each):
 
@@ -54,6 +54,7 @@ Principles ([Design Principles](docs/blueprint.md#3-design-principles-the-engine
 - Evidence is written by engine commands only.
 - When a device cannot judge, it says so; it never goes silent.
 - The engine carries no project's own names.
+- The engine default is complete without outside tools; an outside tool has a place in it, the user or the project turns it on, and the default is none.
 
 Order of use ([Procedures](docs/blueprint.md#6-procedures-commands-in-the-order-you-run-them)): install and check with `/devenv:doctor`, choose the baseline with `/devenv:setup`, then work day to day (turn lean mode on, dispatch through the gates, hand over before the context fills), fit a project, and update. The steps of one unit of work, from its order to its close, are section 6.9 there.
 
