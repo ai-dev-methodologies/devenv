@@ -193,8 +193,8 @@ class SectionTests(Case):
                                                       "values"))
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
                          set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "paths", "worker-rules", "priority",
-                                                                  "premise", "second-judgment"})  # judgedef-u1:
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 24)  # judgedef-u1:
+                                                                  "premise", "second-judgment", "grade-gates"})
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 25)  # gradeplan G2: grade-gates
         # doctor-settings is read from the user layer only, so a project file gets the warning
         project = self.put(self.repo / NEW, "## doctor-settings\n- env.X\n")
         self.assertEqual(self.rl.section_warnings(project), [f"{OUTSIDE} doctor-settings"])
@@ -205,7 +205,7 @@ class SectionTests(Case):
         self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} {sid}" for sid in CYCLE]
                          + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} paths",
                             f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority", f"{OUTSIDE} premise",
-                            f"{OUTSIDE} second-judgment"])  # judgedef-u1:
+                            f"{OUTSIDE} second-judgment", f"{OUTSIDE} grade-gates"])  # gradeplan G2
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)
@@ -970,6 +970,68 @@ class ProjectOffTests(Case):
         off, warns = self.rl.project_off(self.user("## project-off\n/work/b: lane-idle\n/work/c: lane-check, lane-idle\n"))
         self.assertEqual([], warns)
         self.assertEqual({"/work/b": {"lane-idle"}, "/work/c": {"lane-check", "lane-idle"}}, off)
+
+
+class GradeGatesTests(Case):
+    """gradeplan G2: `## grade-gates` holds one `gate: <glob>` line per gate path, read from the project layer only;
+    a wrong line is a problem that names its line number."""
+
+    def project(self, text):
+        return self.put(self.repo / NEW, text)
+
+    def user(self, text):
+        return self.put(self.home / ".claude" / "devenv.local.md", text)
+
+    def test_the_section_is_a_project_override_point(self):
+        self.assertIn("grade-gates", self.rl.KNOWN_SECTIONS)
+        self.assertIn("## grade-gates", self.rl.SAMPLE.splitlines())
+        self.assertEqual([], self.rl.section_warnings(self.project("## grade-gates\ngate: scripts/*.py\n")))
+
+    def test_gate_lines_are_read_in_order_and_blank_lines_are_left_out(self):
+        path = self.project("# rules\n\n## grade-gates\ngate: scripts/check_*.py\n\n  gate: ./src/**/gate.py  \n"
+                            "## paths\nrecords_root: .improve\n")
+        self.assertEqual((["scripts/check_*.py", "src/**/gate.py"], [], []), self.rl.grade_gates(None, path))
+
+    def test_a_glob_ending_in_a_slash_reads_as_everything_under_it(self):
+        # v4 G2 (F6): the `/` at the end is not dropped silently
+        path = self.project("## grade-gates\ngate: scripts/\ngate: ./src/gate/\n")
+        self.assertEqual((["scripts/**", "src/gate/**"], [], []), self.rl.grade_gates(None, path))
+
+    def test_no_section_or_no_file_is_no_gate(self):
+        self.assertEqual(([], [], []), self.rl.grade_gates(None, None))
+        self.assertEqual(([], [], []), self.rl.grade_gates(None, self.project("## paths\nrecords_root: .improve\n")))
+
+    def test_a_wrong_line_is_a_problem_with_its_line_number(self):
+        for line, why in (("path: scripts/x.py", "not a `gate: <glob>` line"), ("- gate: scripts/x.py", "not a"),
+                          ("gate:", "empty"), ("gate:   ", "empty"), ("gate: /etc/x.py", "absolute"),
+                          ("gate: ~/x.py", "absolute"), ("gate: scripts/../x.py", ".."), ("gate: ..", ".."),
+                          ("some words", "not a"), ("gate: scripts/x.py # memo", "space"),
+                          ("gate: my scripts/*.py", "space")):
+            with self.subTest(line=line):
+                globs, _, problems = self.rl.grade_gates(None, self.project(
+                    f"# rules\n## grade-gates\ngate: scripts/a.py\n{line}\n"))
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn("line 4", problems[0])
+                self.assertIn(why, problems[0])
+
+    def test_the_user_layer_section_is_not_read_and_gives_a_note(self):
+        user = self.user("## grade-gates\ngate: scripts/x.py\n")
+        globs, notes, problems = self.rl.grade_gates(user, None)
+        self.assertEqual(([], []), (globs, problems))
+        self.assertEqual(1, len(notes), notes)
+        self.assertIn("only the project layer", notes[0])
+        globs, notes, _ = self.rl.grade_gates(user, self.project("## grade-gates\ngate: src/a.py\n"))
+        self.assertEqual(["src/a.py"], globs)
+        self.assertEqual(1, len(notes))
+
+    def test_an_unreadable_project_file_or_the_older_name_is_a_problem(self):
+        bad = self.put(self.repo / NEW, "")
+        bad.write_bytes(b"## grade-gates\ngate: \xff\n")
+        self.assertTrue(self.rl.grade_gates(None, bad)[2])
+        legacy = self.put(self.repo / LEGACY, "## grade-gates\ngate: scripts/x.py\n")
+        globs, _, problems = self.rl.grade_gates(None, legacy)
+        self.assertEqual([], globs)
+        self.assertTrue(problems)
 
 
 if __name__ == "__main__":

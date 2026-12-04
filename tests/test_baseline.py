@@ -1710,7 +1710,7 @@ class ShippedBundleTests(unittest.TestCase):
                        "`~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`",
                        "never appended to the verdict file",
                        "`main-<order>.md`",
-                       "keeps the grade reason line and the ambiguity line in its header block",
+                       "keeps the grade reason line in its header block",  # gradeplan G3: the ambiguity line is not read
                        "the raised-by line `<T1|T2|T3> · <evidence path> · <added label> <value>`",
                        "relative to the repository root",
                        "`KO_LABELS`, `KO_WORDS`",

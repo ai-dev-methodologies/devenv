@@ -13,17 +13,26 @@ An order is `<records_root>/<area>/<name>-order.md` in the main worktree (record
 of the main worktree, `--strict` for records_root). Its labels are the Korean line heads in KO_LABELS and KO_WORDS;
 lines inside ``` fences are not read. `order` runs these checks and prints one `order: <reason>` line per failure:
 
-  O1   line 1 is the title; the header, goal, grade reason, ambiguity, role and write list lines appear once each;
+  O1   line 1 is the title; the header, goal, grade reason, role and write list lines appear once each (an ambiguity
+       line, KO_LABELS "ambiguity", may be there or not and is not read);
        the closure section has at least one `- ` row; the goal line holds the clause mark (`C-`). The name does
        not end with a reserved ending (RESERVED_ENDINGS: those files are verdicts and main notes) and does not
        start with `main-` (MAIN_NOTE_PREFIX: `main-<order>.md` is a main note).
   O2   the area folder `<records_root>/<area>/` is a folder and holds the order directly.
-  O3   the ambiguity line has a value. The value is read as NFC without format characters (zero-width spaces, a
-       byte order mark). A value that starts with a yes word (KO_WORDS "yes" and "yes_more", or `yes` in any case,
-       not part of a longer word) is `<yes> · <grade><sep> <grade> · <chosen>` (sep `/` or one of the words in
-       KO_WORDS "and"; a space may follow it), optionally followed by a space and one parenthesis; the two grades
-       differ, and the chosen grade is the lower of them and the header grade (the lower grade stands when in
-       doubt). The yes word alone fails. A value that starts with the no word is not read further.
+  O3   implementation stage only (check_grade): the proposed grade of the write list and its widening lines
+       (grade_paths, propose: each item read as the close reads it, item_places, each full path once, a folder
+       when one spelling ends in `/`; records paths and the return file not counted; a path with a placeholder such
+       as `<ROOT>` in it or its tree head, or an item whose reading raises, gives no proposal and fails, whatever
+       else the order says; a path under a tree the order names is read against the deepest one, any other absolute
+       or `~` path by its text and never as a gate path; a folder item is a test or a document as path_class
+       tells, else two code paths; a test is a path under a TEST_DIRS folder or a TEST_NAME file; a document is a
+       document or rule document that is not code by its suffix; anything else is code. A path a `gate: <glob>` line
+       of the project layer's `## grade-gates` matches (rules_layer.grade_gates; `*` and `?` stay in one path part,
+       `**` crosses them; a folder item above or below a glob's fixed head) is a gate path: ④; else two code paths
+       or more ③, one code path or tests only ②, else ①. A wrong gate line fails with its line number; the user
+       layer's section is not read and gives an `order: note:` line). A header grade below the proposal fails unless
+       one line KO_LABELS "lowered" with a reason stands above the first `## ` heading; a header above it passes;
+       that line empty or twice fails.
   O4   the header is `<area label> <area> · <grade label> <①..④> · <stage label> <stage>`, nothing else.
   O5   the role line is `<id> · <model> · <effort>`.
   O6   each closure row is `- C<n> · <kind>: <body> → <expectation>` with a kind of KINDS, numbers unique; run and
@@ -42,12 +51,15 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
   O9   implementation at grade ③ or ④: an inherits line names, by its name alone, an order of the same area that
        passes O9 (no loop), or the prior line names goal verdicts of the area folder itself (a name ending in
        `-goal-verdict.md` or `-goal-verdict.r<N>.md`), each of whose latest file (the largest `.r<N>`, the plain
-       file being 1) has line 2 `H 0 · M <n> · L <n>`. A latest file with H above 0 passes only when the round cap
-       closed it (policy 4b: the main session closes what is left at the cap): the area holds the main note
-       `main-<order>.md` of that verdict's order, and the round ledger (review_rounds.py) holds that file's bytes
-       under its key with at least as many rounds as the cap.
+       file being 1) has line 2 `H 0 · M <n> · L <n>`. A latest file with H above 0 (held_problem; the grade is the
+       header grade of the order checked, along the inherits chain too): at grade ③ it passes when the area holds
+       the main note `main-<order>.md` of that verdict's order (its content is not read) and the round ledger
+       (review_rounds.py) holds that file's bytes under its key, at the seal and the close alike; at grade ④ it never
+       passes the seal, a reseal or a dry run, and the closing check keeps the rule of the round cap (policy 4b:
+       that note, that ledger row and at least as many rounds as the cap).
   O10  the write list follows the grammar (fragments split by `;`, an optional tree head, items split by ` · `:
-       a backticked path with an optional memo, a branch with its action, a new worktree) and lists the return
+       a backticked path with an optional memo, a branch with its action, a new worktree; a tree head or path item
+       that cannot be resolved, such as `~` of no user, fails naming it) and lists the return
        file `<area>/<name>-return.md` in an engine repository fragment (or as an absolute path). For `order` only,
        not for the close: when it lists the return file, the order text (anywhere in it) holds both closing labels
        X4 asks the return for, KO_LABELS "decisions" and "better" (check_return_heads).
@@ -81,27 +93,22 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        decision too, both read by running review_exempt.py check --require-key-in-question (with `--home` that check
        always refuses: it reads no transcript then). A ledger that cannot be read is a failure.
 
-Warnings (grade_warnings, the one place that judges them): `order` prints `WARNING: ...` lines after its other
-output, once for each of W1 to W4, and never changes the exit code: an error while judging them (warnings_of)
-is one `WARNING: grade warnings skipped (<error class>)` line. They are read only where the stage is
-implementation, from the grade and the write list (paths of the records folder and placeholder paths such as
-`<ROOT>/...` are left out; an absolute path outside its tree is judged against the repository that holds it; a path
-the base commit lacks is new; a test is a path under a tests folder, TEST_DIRS):
-  W1  grade ① and the write list holds code that is not a test, or holds nothing but records paths (no path
-      outside the records folder, no branch and no worktree item).
-  W2  grade ① to ③ and the write list holds two or more paths of gate code (GATE_MODULES and the settings files),
-      or a new code path (CODE_SUFFIXES) that is a settings file or whose name names a gate (GATE_TOKENS).
-  W3  grade ③ or ④ and every path of the write list is a document and none of them is a rule document.
+Grade line (grade_line, G5): for an implementation order `order` prints GRADE_LINE_TEXT, `grade: proposed <grade>
+(<reason>) · header <grade>` (`unavailable` for a proposal or a header grade it could not read; the reason is fixed
+words and numbers only, GRADE_LINE), right after the PASS line or the last failure line; an exit 3 prints none.
+Warning (grade_warnings, the one place that judges it): `order` prints the `WARNING:` line W4 after its other
+output and never changes the exit code: an error while judging it (warnings_of) is one `WARNING: grade warnings
+skipped (<error class>)` line. It is read only where the stage is implementation:
   W4  grade ① to ③ and a line above the first `## ` heading, `<upgrade label> <values>` or `Upgrade basis: <values>`
       (label variants as in O14), has a value ① or 1: values split at `·`, `,` and `/`, text in parentheses left
       out, and only the first token of a value counts (① to ④, or one digit 1 to 4 alone, not the 1 of 1st).
-Failure lines come before warning lines in one output. After a pass only (no failure line), an implementation
+Failure lines come before the grade line and the warning lines in one output. After a pass only (no failure line), an implementation
 order whose tree line names a branch (`<branch word> `<name>``, a name of BRANCH_NAME; text only, no git) that no
 branch item of the write list names gets one BRANCH_WARNING_TEXT line (tree_branch_warnings), and for an
 implementation order a seal step that passes (a first seal, a reseal entry, the call that takes it) prints one
 SEALED_NOTE_TEXT line with the number of
-fixed files of the baseline entry (sealed_note). The Agent gate (hook_agent.py) hands the warning lines of a passing
-check, these two included, to the model.
+fixed files of the baseline entry (sealed_note). The Agent gate (hook_agent.py) hands the grade line and the warning
+lines of a passing check, these two included, to the model.
 
 Repository: the Agent gate runs the check in the calling repository's toplevel, so the order's main worktree
 (`git rev-parse --git-common-dir`) must be the current folder's. An order of another repository, or a current
@@ -118,7 +125,9 @@ unread or not there yet) (a tree with no HEAD yet keeps the engine repository's 
 branch with its commit, the `git worktree list` paths, and the `git status` paths and content
 of every other worktree, and `premise`: the cited rules file lines (check_premise) with the premise section's
 rule-files. The first entry decides whether the close asks for question files: an entry written before the premise
-check holds no `premise`, and a reseal does not change what the first entry holds.
+check holds no `premise`, and a reseal does not change what the first entry holds. An entry records the order bytes
+the checks read or is not written (checked_entry, G3): when the order file changed after it was read, the seal and
+the reseal fail (exit 6, nothing written) and ask for the check to run again.
 Left out of the area, at seal and at close: `__pycache__` and every path part that
 starts with a dot (a tool's state folder, dot files). A second `order` call exits 6 while the seal is there.
 The seal holds absolute paths, the registry and order texts and the worktree list, so it is written only where git
@@ -131,7 +140,8 @@ yet and marks it used. `--dry-run` writes nothing and passes when the checks pas
 fails `order` and `close` alike.
 
 Close (`close`, X0 to X8): the main session runs it after the return, before it writes the registry row.
-  X0  O1 to O11 and O14 again, O3 with its yes form (the registry check O12 is left out), and each test module a
+  X0  O1, O2, O4 to O11 and O14 again (the registry check O12 is left out; O9 at grade ④ with the round cap rule),
+      O3 only with `--order-amended` (with the widening lines and the gate globs of now), and each test module a
       run row names (`discover -p`, `tests.<module>`) exists in the row's tree.
   X1  the seal is there, belongs to this order's area, and its baseline entry is older than the return file; the
       area folder against that entry (evidence_seal.compare, plus the files that are new). The baseline (baseline)
@@ -361,21 +371,15 @@ MAIN_OWNED = re.compile(r"main-.+\.md|.+-main\.md|.+-decision\.md")  # main note
 ENTRY = "<python> ~/.claude/scripts/devenv_engine.py"
 LAYER_FILE = (".claude", "devenv.local.md")
 GRADES = "①②③④"
-GATE_MODULES = ("scripts/dispatch_check.py", "scripts/hook_agent.py", "scripts/hook_read.py", "scripts/evidence_seal.py",
-                "scripts/review_rounds.py", "scripts/lane_ledger.py", "scripts/publish_check.py",
-                "scripts/records_move.py", "scripts/hook_return.py", "scripts/hook_context.py",
-                "scripts/review_exempt.py", "scripts/agent_def.py", "scripts/rules_layer.py")
-# the modules of this repository that judge (refuse, block or compare); a hook that judges nothing is left out
-SETTINGS_FILES = ("settings.json", "settings.local.json")  # gate code too, wherever they sit
-GATE_TOKENS = {"check", "gate", "judge", "verdict", "close", "seal", "ledger", "rounds", "route", "driver", "hook"}
+SETTINGS_FILES = ("settings.json", "settings.local.json")  # rule files, and code by their suffix (G1: code)
+TEST_NAME = re.compile(r"test_.*\.py|.+_test\.[^.]+|.+\.(?:test|spec)\.[^.]+")  # G1: a test file by its name
+WILDCARD = re.compile(r"[*?\[]")  # a glob part with one of these is not part of the glob's fixed head (G2)
 UPGRADE_ENGLISH = "Upgrade basis:"  # the English label of the upgrade line (the Korean one is KO_LABELS "upgrade")
 CODE_SUFFIXES = (".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
                  ".rb", ".json", ".toml", ".yml", ".yaml")  # ceiling: a list of suffixes, no content is read
-CODE_DIRS = ("scripts", "src", "lib", "bin", "hooks")  # a folder item counts as code under these, else unknown
 DOC_SUFFIXES = (".md", ".txt", ".rst")
 DOC_DIRS = ("docs", "doc")
 TEST_DIRS = ("tests", "test", "fixtures", "__tests__")  # a path is a test only under one of these folders
-YES_ENGLISH = "yes"
 VERDICTS_NEEDED = {"②": 1, "③": 1, "④": 2}
 CONNECTORS = ("&&", "||", ";", "|", ">", ">>", "<")
 GIT_READ = ("status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "check-ignore")
@@ -385,15 +389,19 @@ UV_VALUE_OPTIONS = ("--directory", "--project", "--with", "--python", "-p", "--w
 PROGRAMS = ("test", "grep", "python", "git")  # and `uv run` before one of them
 SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
-KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:", "rule_line": "규칙 문장:", "keep_type": "지키는 유형:", "act_type": "동작 유형:"}
+KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:", "rule_line": "규칙 문장:", "keep_type": "지키는 유형:", "act_type": "동작 유형:", "lowered": "등급 내림:"}
 KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}}
-# The warning lines W1 to W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py)
-# imports these to hand exactly these lines to the model.
-GRADE_WARNINGS = ("WARNING: grade ① with non-test code or no write list (C-46)",
-                  "WARNING: gate code across modules below grade ④ (C-49)",
-                  f"WARNING: heavy grade on docs only (C-45 「{KO_WORDS['no']}」)",
-                  "WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)")
+# The warning line W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py) imports
+# these to hand exactly these lines to the model (gradeplan G3 took W1 to W3 out: the order check fails instead).
+GRADE_WARNINGS = ("WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)",)
 SKIPPED_WARNING = re.compile(r"WARNING: grade warnings skipped \((?a:\w+)\)")
+# gradeplan G5: the grade line of an implementation order, fixed words and numbers only (GRADE_LINE_TEXT); the Agent
+# gate hands on a line this pattern matches whole and no other `grade:` line.
+GRADE_REASON = r"(?:docs only|tests only|no paths|1 (?:code|gate) path|(?:[2-9]|[1-9][0-9]{1,5}) (?:code|gate) paths)"
+NO_GRADE_REASON = r"(?:1 unresolved path|(?:[2-9]|[1-9][0-9]{1,5}) unresolved paths|grade-gates not read|path read error)"
+GRADE_LINE_TEXT = "grade: proposed {grade} ({reason}) · header {header}"
+GRADE_LINE = re.compile(r"grade: proposed (?:[" + GRADES + r"] \(" + GRADE_REASON + r"\)|unavailable \("
+                        + NO_GRADE_REASON + r"\)) · header (?:[" + GRADES + r"]|unavailable)")
 # closepre D3 and D4: the two lines the Agent gate also hands on, fixed words with only a branch name of BRANCH_NAME
 # or a number in them (BRANCH_WARNING, SEALED_NOTE: the patterns it matches them with)
 BRANCH_NAME = r"[A-Za-z0-9._/-]+"
@@ -407,7 +415,7 @@ SEALED_NOTE_TEXT = (f"order: note: {{count}} area files sealed as fixed. Close f
                     f"list; lost or edited {PAIR[0]} or {PAIR[1]} line; new file with no source. Run close --dry-run "
                     f"on the return.")
 SEALED_NOTE = re.compile(re.escape(SEALED_NOTE_TEXT).replace(re.escape("{count}"), r"(?a:\d+)"))
-REQUIRED = ("title", "header", "goal", "grade_reason", "ambiguity", "role", "write_list", "closure")
+REQUIRED = ("title", "header", "goal", "grade_reason", "role", "write_list", "closure")
 KINDS = ("run", "files0", "grep0", "verdict", "registry", KO_WORDS["judged"])
 ROW = re.compile(r"^- C(\d+) · (" + "|".join(map(re.escape, KINDS)) + r"): (.+) → (.+)$")
 ONE_COMMAND = re.compile(r"`([^`]+)`")
@@ -423,10 +431,6 @@ BRANCH_ITEM = re.compile("^" + re.escape(KO_WORDS["branch"]) + r" `[^`]+`\(" + A
                          + r")*\)$")
 WORKTREE_ITEM = re.compile(r"^worktree `[^`]+`\(" + re.escape(KO_WORDS["new"]) + r"\)$")
 HANGUL_SYLLABLE = "[\uac00-\ud7a3]"
-YES_WORDS = "(?:" + "|".join(map(re.escape, (KO_WORDS["yes"], *KO_WORDS["yes_more"], YES_ENGLISH))) + ")"
-AMBIGUITY_YES = re.compile("^" + YES_WORDS + r" · ([①②③④])\s*(?:/|" + "|".join(map(re.escape, KO_WORDS["and"]))
-                           + r")\s*([①②③④]) · ([①②③④])(?: \([^()]*\))?$", re.I)
-YES_HEAD = re.compile(YES_WORDS + "(?![A-Za-z" + HANGUL_SYLLABLE[1:-1] + "])", re.I)  # the yes word, not a longer word
 GRADE_TOKEN = re.compile(r"([①②③④]|[1-4])(?![0-9A-Za-z" + HANGUL_SYLLABLE[1:-1] + "])")
 RAISED_VERDICT = "*-verdict*.md"
 
@@ -502,10 +506,12 @@ class Order:
 
     def __init__(self, path: Path, home):
         self.path, self.home = path, home
-        try:
-            self.text = path.read_text(encoding="utf-8")
+        try:  # the bytes checked (G3: the seal records these bytes or nothing); the text read as read_text reads it
+            self.raw = path.read_bytes()
+            self.text = self.raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         except (OSError, UnicodeDecodeError) as exc:
             raise Stop(f"order: cannot read {path} ({type(exc).__name__})")
+        self.proposal, self.gate_notes = None, []  # G1: (proposed grade or None, reason); G2: notes of the gates
         self.lines = self.text.splitlines()
         rules = load_sibling("rules_layer")
         found = rules.describe_paths(path.parent, home, main_worktree=True)
@@ -563,9 +569,6 @@ def check_required(o: Order, out: list):
     goal = o.value("goal")
     if goal is not None and KO_LABELS["clause"] not in goal:
         out.append(f"order: missing line {label('goal')} ({KO_LABELS['clause']})")
-    ambiguity = o.value("ambiguity")
-    if ambiguity is not None and not ambiguity:
-        out.append(f"order: line {label('ambiguity')} is empty")
     role = o.value("role")
     if role is not None and not ROLE.match(role):
         out.append('order: role line must be "<id> · <model> · <effort>"')
@@ -778,8 +781,10 @@ def latest(path: Path):
     return best
 
 
-def prior_problem(o: Order, seen: tuple = ()) -> str | None:
-    """O9 for this order: None, or the reason."""
+def prior_problem(o: Order, seen: tuple = (), grade=None, closing=False) -> str | None:
+    """O9 for this order: None, or the reason. `grade` is the header grade of the order being checked, kept along the
+    inherits chain (G4); `closing` is the closing check, which keeps the round cap rule at grade ④."""
+    grade = o.grade if grade is None else grade
     inherits = o.value("inherits")
     if inherits is not None:
         parent = inherits.strip().strip("`").strip()
@@ -797,7 +802,7 @@ def prior_problem(o: Order, seen: tuple = ()) -> str | None:
         except Stop as exc:
             return f"{label('inherits')} {parent}: {exc}"
         up.area = o.area
-        why = prior_problem(up, chain)
+        why = prior_problem(up, chain, grade, closing)
         return f"{label('inherits')} {parent}: {why}" if why else None
     found = [p for p in re.findall(r"`([^`]+)`", o.value("prior") or "")
              if GOAL_VERDICT.fullmatch(Path(p).name) and not Path(p).name.startswith(MAIN_NOTE_PREFIX)]
@@ -819,15 +824,29 @@ def prior_problem(o: Order, seen: tuple = ()) -> str | None:
         if m is None:
             return f'{shown} line 2 is not "H n · M n · L n"'
         if m.group(1) != "0":
-            why = cap_problem(o, last)
+            why = held_problem(o, last, grade, closing)
             if why:
-                return f"{shown} line 2 says H {m.group(1)} (not closed at the round cap: {why})"
+                return f"{shown} line 2 says H {m.group(1)} ({why})"
     return None
 
 
-def cap_problem(o: Order, last: Path) -> str | None:
+def held_problem(o: Order, last: Path, grade, closing) -> str | None:
+    """G4: None when the goal verdict `last` with H left may stand for an order of `grade`, else why. Grade ④ is
+    sealed (and resealed) only on H 0; its closing check keeps the round cap rule it was sealed under (cap_problem).
+    Grade ③, at the seal and the close alike: a main note and the ledger's record of `last`, with no round cap."""
+    if grade == "④" and not closing:
+        return "grade ④ is sealed only on a goal review whose latest round says H 0"
+    if grade == "④":
+        why = cap_problem(o, last)
+        return f"not closed at the round cap: {why}" if why else None
+    why = cap_problem(o, last, cap=False)
+    return f"not taken by a main note: {why}" if why else None
+
+
+def cap_problem(o: Order, last: Path, cap=True) -> str | None:
     """None when the round cap closed the goal verdict `last` (H above 0): the area holds `main-<order>.md` of its
-    order, and the round ledger holds `last`'s bytes under its key with at least as many rounds as the cap."""
+    order, and the round ledger holds `last`'s bytes under its key with at least as many rounds as the cap. With
+    `cap` False the number of rounds is not read (G4, grade ③); the note's content is never read."""
     note = o.area / f"{MAIN_NOTE_PREFIX}{GOAL_VERDICT.fullmatch(last.name).group(1)}.md"
     if not note.is_file():
         return f"no main note {note.name} in the area"
@@ -836,21 +855,21 @@ def cap_problem(o: Order, last: Path) -> str | None:
     try:
         top, state = rr.state_location(o.path.parent, o.home)
         rows = [r for r in rr.read_rows(state / rr.LEDGER_NAME, top) if r[0] == key]
-        cap, _ = rr.rounds_cap(*rr.layer_files(o.path.parent, o.home))
+        rounds = rr.rounds_cap(*rr.layer_files(o.path.parent, o.home))[0] if cap else 0
         digest = hashlib.sha256(last.read_bytes()).hexdigest()
     except Exception as exc:  # review_rounds.Stop or an OS error: a ledger that cannot be read closes nothing
         return f"the round ledger cannot be read ({type(exc).__name__}: {exc})"
     if not any(r[5] == digest for r in rows):
         return f"{last.name} is not recorded under key {key} in the round ledger"
-    if len(rows) < cap:
-        return f"the round ledger holds {len(rows)} of {cap} rounds of {key}"
+    if len(rows) < rounds:
+        return f"the round ledger holds {len(rows)} of {rounds} rounds of {key}"
     return None
 
 
-def check_prior(o: Order, out: list):
+def check_prior(o: Order, out: list, closing=False):
     if o.stage != KO_WORDS["implementation"] or o.grade not in ("③", "④"):
         return
-    why = prior_problem(o)
+    why = prior_problem(o, closing=closing)
     if why:
         out.append(f"order: {why}")
 
@@ -868,16 +887,25 @@ def check_write_list(o: Order, out: list) -> bool:
         tree = head.group(1) if head else None
         if head:
             fragment = fragment[head.end():]
+            try:  # F5: a tree head that cannot be resolved (`~` of no user) is a failure naming it
+                tree_path(o, tree or ".")
+            except RESOLVE_ERRORS as exc:
+                out.append(f"order: write list tree {one_line(tree)} cannot be resolved ({type(exc).__name__})")
         for item in (x.strip() for x in split_outside(fragment, " · ")):
             path = PATH_ITEM.match(item)
             if not (path or BRANCH_ITEM.match(item) or WORKTREE_ITEM.match(item)):
                 out.append(f"order: write list item \"{item[:60]}\" is outside the grammar")
                 continue
             if path and ret is not None:
-                p = Path(path.group(1)).expanduser()
-                if (p.is_absolute() and p.resolve() == ret.resolve()) or \
-                        (not p.is_absolute() and tree is None and (o.top / p).resolve() == ret.resolve()):
-                    found = True
+                try:
+                    p = Path(path.group(1)).expanduser()
+                    hit = (p.is_absolute() and p.resolve() == ret.resolve()) or \
+                        (not p.is_absolute() and tree is None and (o.top / p).resolve() == ret.resolve())
+                except RESOLVE_ERRORS as exc:
+                    out.append(f"order: write list item {one_line(path.group(1))} cannot be resolved "
+                               f"({type(exc).__name__})")
+                    continue
+                found = found or hit
     if ret is not None and not found:
         out.append(f"order: write list lacks the return file {ret.relative_to(o.top) if o.top in ret.parents else ret}")
     return ret is not None and found
@@ -988,11 +1016,6 @@ def line_after(line: str, head: str):
     return m.group(1).strip() if m else None
 
 
-def clean_value(text: str) -> str:
-    """NFC, without format characters (zero-width spaces, a byte order mark)."""
-    return "".join(c for c in unicodedata.normalize("NFC", text) if unicodedata.category(c) != "Cf").strip()
-
-
 LINE_BREAKERS = ("Cc", "Cf", "Zl", "Zp")  # control and format characters, line and paragraph separators
 
 
@@ -1001,31 +1024,6 @@ def one_line(text) -> str:
     from a file or an argument never starts another line or hides itself."""
     return "".join(c.encode("unicode_escape").decode("ascii") if unicodedata.category(c) in LINE_BREAKERS else c
                    for c in str(text))
-
-
-def check_ambiguity(o: Order, out: list):
-    """O3, the part after the value exists: the yes form names two different grades and the lower one, which is the
-    header's. The value is read as NFC without format characters; the yes word is KO_WORDS "yes", "yes_more" or yes."""
-    value = o.value("ambiguity")
-    value = clean_value(value) if value else value
-    if not value or not YES_HEAD.match(value):
-        return
-    yes = KO_WORDS["yes"]
-    m = AMBIGUITY_YES.match(value)
-    if m is None:
-        out.append(f'order: line {label("ambiguity")} starting with {yes} must be "{yes} · <grade><sep> <grade> · '
-                   f'<chosen grade>" (sep: / or one of {", ".join(KO_WORDS["and"])}; one parenthesis may follow)')
-        return
-    low, high, chosen = m.group(1), m.group(2), m.group(3)
-    lower = min(low, high, key=GRADES.index)
-    if low == high:
-        out.append(f"order: line {label('ambiguity')} names the same grade twice ({low}); an ambiguity is "
-                   f"between two grades")
-    elif chosen != lower:
-        out.append(f"order: line {label('ambiguity')} chooses {chosen}, but the lower of {low} and {high} is "
-                   f"{lower} (the lower grade stands when in doubt)")
-    elif o.grade is not None and chosen != o.grade:
-        out.append(f"order: line {label('ambiguity')} chooses {chosen}, but the header grade is {o.grade}")
 
 
 def check_raised_by(o: Order, out: list):
@@ -1074,62 +1072,59 @@ def check_raised_by(o: Order, out: list):
         out.append(f"order: line {name}: {text} does not exist")
 
 
-# --- grade warnings (W1 to W4: never a failure) ----------------------------------------------------------
-def locate(o: Order, tree, text: str) -> tuple:
-    """(tree, path relative to that tree) of a write list path. A path inside the tree it is listed under (the engine
-    repository when no head names one) is relative to it; an absolute path outside it is relative to the toplevel of
-    the repository that holds it (the tree then names that toplevel), or stays absolute when git names none."""
-    base = Path(os.path.normpath(o.top / tree)) if tree else o.top
-    full = Path(os.path.normpath(base / Path(text).expanduser()))
+# --- the proposed grade (G1 to G3, G5) and the warning W4 (never a failure) ------------------------------
+PLACEHOLDER = re.compile(r"<[^<>/]*>")  # a placeholder left in a path, such as `<ROOT>`
+BRANCH_ANY = re.compile("^" + re.escape(KO_WORDS["branch"]) + r" `([^`]+)`\((.*)\)$")
+WORKTREE_ANY = re.compile(r"^worktree `([^`]+)`")
+RESOLVE_ERRORS = (RuntimeError, OSError, ValueError)  # `~` of no user, a NUL, a link loop: the item cannot be resolved
+
+
+def item_text(item: str):
+    """The path a write list item names, as the close reads it (list_items): a backticked path with an optional memo,
+    or a bare path of a widening line; None for a branch item, a worktree item or no path."""
+    if BRANCH_ANY.match(item) or WORKTREE_ANY.match(item):
+        return None
+    m = PATH_ITEM.match(item) or PATH_ITEM.match(f"`{item}`")
+    return m.group(1) if m else None
+
+
+def item_places(o: Order, tree: str, text: str) -> tuple:
+    """(tree path, path relative to it or None, full path) of the path `text` of a fragment of `tree` (`.` the engine
+    repository), the one reading of an item the close (list_items) and the grade (grade_paths) share: a relative path
+    is relative to the tree; an absolute or `~` path is resolved and taken relative to the tree when it is under it,
+    else it names no path of that tree (None). The tree is read as the seal reads it (tree_path). Raises one of
+    RESOLVE_ERRORS when the item cannot be resolved."""
+    where = tree_path(o, tree)
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        return where, text, Path(os.path.normpath(where / text))
+    full = path.resolve()
     try:
-        return tree, full.relative_to(base).as_posix()
+        return where, full.relative_to(where).as_posix() + ("/" if text.endswith("/") else ""), full
     except ValueError:
-        pass
-    start = full
-    while not start.exists() and start != start.parent:
-        start = start.parent
-    start = start if start.is_dir() else start.parent
-    top, prefix = git_out(start, "rev-parse", "--show-toplevel"), git_out(start, "rev-parse", "--show-prefix")
-    if top is None or prefix is None:
-        return tree, full.as_posix()
-    rest = full.relative_to(start).as_posix()
-    return top.strip(), PurePosixPath(os.path.normpath(prefix.strip() + rest)).as_posix()
+        return where, None, full
 
 
-def write_items(o: Order) -> tuple:
-    """([(tree or None, path relative to its tree, is a folder item)], write count) of the write list. The paths leave
-    out the records folder (the return file is in it) and placeholder paths (`<ROOT>/...`); the count is the paths left plus
-    the branch and worktree items, so a list of records paths only counts none."""
-    line = o.value("write_list")
-    paths, count = [], 0
-    if not line:
-        return paths, count
-    records = PurePosixPath(o.records_rel).as_posix().rstrip("/")
-    for fragment in split_outside(line, ";"):
-        fragment = fragment.strip()
-        head = TREE_HEAD.match(fragment)
-        tree = head.group(1) if head else None
-        if head:
-            fragment = fragment[head.end():]
-        for item in (x.strip() for x in split_outside(fragment, " · ")):
-            m = PATH_ITEM.match(item)
-            if not m:
-                count += bool(item)
-                continue
-            text = m.group(1)
-            if re.search(r"<[^<>/]*>", text):
-                continue
-            where, rel = locate(o, tree, text)
-            full = Path(os.path.normpath((o.top / where if where else o.top) / rel))
-            if rel == records or rel.startswith(records + "/") or o.records in full.parents:
-                continue
-            count += 1
-            paths.append((where, rel, text.endswith("/")))
-    return paths, count
+def named_trees(o: Order, frags) -> list:
+    """The trees the order names, as paths (tree_path): the engine repository, each fragment's tree head, the tree
+    line's tree and each worktree item. A tree head that cannot be resolved names no tree (its items fail)."""
+    texts = ["."] + [t for t, _ in frags] + ([tree_of(o)] if tree_of(o) else [])
+    texts += [w.group(1) for _, items in frags for w in map(WORKTREE_ANY.match, items) if w]
+    out = []
+    for text in texts:
+        try:
+            where = tree_path(o, text)
+        except RESOLVE_ERRORS:
+            continue
+        if where not in out:
+            out.append(where)
+    return out
 
 
 def path_class(rel: str, folder: bool) -> dict:
-    """The facts the warnings read from a path (no file content): test, code, document, rule document, gate code."""
+    """The facts G1 reads from a path (no file content): test (under a TEST_DIRS folder), code (a CODE_SUFFIXES
+    suffix), document, rule document. A folder is a test under a TEST_DIRS folder, a document under a DOC_DIRS folder
+    or a rules folder, else neither."""
     parts = PurePosixPath(rel).parts
     name = parts[-1] if parts else ""
     dirs = parts if folder else parts[:-1]
@@ -1138,30 +1133,163 @@ def path_class(rel: str, folder: bool) -> dict:
     if folder:
         rule = name in ("rules", "agents", "commands") or "rules" in parts
         doc = bool(parts) and parts[0] in DOC_DIRS or rule
-        code = bool(parts) and parts[0] in CODE_DIRS
+        code = False
     else:
         rule = name in SETTINGS_FILES or (suffix == ".md" and (
             name.startswith("CLAUDE") or name == "SKILL.md" or "rules" in dirs
             or (dirs and dirs[-1] in ("agents", "commands"))))
         doc = suffix in DOC_SUFFIXES
         code = suffix in CODE_SUFFIXES
-    gate = not folder and not test and (rel in GATE_MODULES or name in SETTINGS_FILES)
-    return {"test": test, "code": code and not test, "doc": doc or rule, "rule": rule, "gate": gate, "name": name,
-            "suffix": suffix}
+    return {"test": test, "code": code and not test, "doc": doc or rule, "rule": rule, "name": name}
 
 
-def in_base(o: Order, tree, rel: str):
-    """True when the base commit (HEAD of the tree; HEAD of the engine repository for a tree that is not there yet)
-    holds the path, False when it does not, None when that cannot be told."""
-    where = o.top
-    if tree:
-        folder = Path(os.path.normpath(o.top / tree))
-        if folder.is_dir() and git_quiet(folder, "rev-parse", "--verify", "-q", "HEAD") == 0:
-            where = folder
-    if Path(rel).is_absolute() or git_quiet(where, "rev-parse", "--verify", "-q", "HEAD") != 0:
-        return None
-    code = git_quiet(where, "cat-file", "-e", f"HEAD:{rel}")
-    return None if code == 127 else code == 0
+def gate_match(pattern: list, parts: list) -> bool:
+    """G2: True when the path parts match the glob parts: `*`, `?` and `[...]` stay within one part, `**` stands for
+    any number of parts (none included)."""
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return any(gate_match(pattern[1:], parts[i:]) for i in range(len(parts) + 1))
+    return bool(parts) and fnmatch.fnmatchcase(parts[0], pattern[0]) and gate_match(pattern[1:], parts[1:])
+
+
+def is_gate(rel: str, folder: bool, globs) -> bool:
+    """G2: a path is a gate path when a glob matches it; a folder item, when it is above or below the fixed head of a
+    glob (the parts before the first part with a wildcard), so it may hold a matching path."""
+    parts = [p for p in PurePosixPath(rel).parts if p != "."]
+    for glob_text in globs:
+        pattern = glob_text.split("/")
+        if folder:
+            head = []
+            for part in pattern:
+                if WILDCARD.search(part):
+                    break
+                head.append(part)
+            n = min(len(parts), len(head))
+            if parts[:n] == head[:n]:
+                return True
+        elif gate_match(pattern, parts):
+            return True
+    return False
+
+
+def grade_paths(o: Order, frags, globs) -> dict:
+    """G1 (memo v4): the path items of the write list fragments `frags` ([(tree, items)] as fragments_of reads them,
+    widening lines included), read as the close reads them (item_text, item_places), each full path once, sorted by
+    the first rule that holds. A tree head with a placeholder (`<...>`) leaves its items unresolved. A path in the
+    records folder (the return file included) is not counted. A path with a placeholder, and an item whose reading
+    raises (`~` of no user), is unresolved. Each other path is read against the deepest tree the order names that
+    holds it (named_trees; no git is asked, so a tree not made yet, a `~` tree head or a tree inside another
+    repository reads the same); a path no named tree holds is read from its text and is never a gate path. A folder
+    item (one spelling ending in `/`, or a folder that is there) is a test or a document as path_class tells, else
+    two code paths; a file under a test folder or named as a test (TEST_NAME) is a test; a document or rule document
+    that is not code by its suffix is a document; anything else is code. A path a gate glob matches (is_gate) is also
+    a gate path. "paths" holds {full path: is a folder} of the counted paths."""
+    records = PurePosixPath(o.records_rel).as_posix().rstrip("/")
+    found = {"code": 0, "test": 0, "doc": 0, "gate": 0, "unresolved": [], "paths": {}}
+    trees = named_trees(o, frags)
+    seen = {}  # full path -> [tree path or None, path relative to it or None, a spelling ends in `/`]
+    for tree, items in frags:
+        for item in items:
+            text = item_text(item)
+            if text is None:
+                continue  # a branch or worktree item, or an item outside the grammar (O10 fails it)
+            if tree != "." and PLACEHOLDER.search(tree):
+                found["unresolved"].append(text)
+                continue
+            try:
+                full = item_places(o, tree, text)[2]
+            except RESOLVE_ERRORS:  # F5: no traceback, the item is named in the failure
+                found["unresolved"].append(text)
+                continue
+            base = max((t for t in trees if t == full or t in full.parents), key=lambda t: len(t.parts), default=None)
+            rel = full.relative_to(base).as_posix() if base is not None else None
+            if full == o.records or o.records in full.parents or (
+                    rel is not None and (rel == records or rel.startswith(records + "/"))):
+                continue
+            if PLACEHOLDER.search(text):
+                found["unresolved"].append(text)
+                continue
+            if full in seen:
+                seen[full][2] = seen[full][2] or text.endswith("/")
+                continue
+            seen[full] = [base, rel, text.endswith("/")]
+    for full, (base, rel, slash) in seen.items():
+        folder = slash or full.is_dir()
+        found["paths"][full] = folder
+        facts = path_class(rel if rel is not None else full.as_posix(), folder)
+        if folder:
+            kind, weight = ("test", 1) if facts["test"] else ("doc", 1) if facts["doc"] else ("code", 2)
+        elif facts["test"] or TEST_NAME.fullmatch(facts["name"]):
+            kind, weight = "test", 1
+        elif facts["doc"] and not facts["code"]:
+            kind, weight = "doc", 1
+        else:
+            kind, weight = "code", 1
+        found[kind] += weight
+        found["gate"] += rel is not None and is_gate(rel, folder, globs)  # a path no named tree holds: no gate
+    return found
+
+
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def propose(found: dict) -> tuple:
+    """G1: (proposed grade or None, reason in the fixed words of GRADE_REASON and NO_GRADE_REASON)."""
+    if found["unresolved"]:
+        return None, plural(len(found["unresolved"]), "unresolved path")
+    if found["gate"]:
+        return "④", plural(found["gate"], "gate path")
+    if found["code"]:
+        return ("③" if found["code"] >= 2 else "②"), plural(found["code"], "code path")
+    if found["test"]:
+        return "②", "tests only"
+    return "①", "docs only" if found["doc"] else "no paths"
+
+
+def check_grade(o: Order, out: list):
+    """G2, G3: for an implementation order, the proposed grade of the write list and its widening lines with the
+    project layer's gate globs (rules_layer.grade_gates) goes in o.proposal, and the order fails when a gate line is
+    wrong, a path cannot be resolved, the lowered-grade line is empty or appears twice, or the header grade is below
+    the proposal without that line. The line is read above the first `## ` heading (header_lines)."""
+    if o.stage != KO_WORDS["implementation"]:
+        return
+    rl = load_sibling("rules_layer")
+    globs, o.gate_notes, problems = rl.grade_gates(rl.user_file(o.home)[0], rl.project_file(o.top)[0])
+    if problems:
+        o.proposal = (None, "grade-gates not read")
+        out += [f"order: {one_line(p)}; the grade cannot be proposed (write one gate: <glob> per line)"
+                for p in problems]
+        return
+    try:
+        found = grade_paths(o, fragments_of(o.value("write_list")) + widened(o), globs)
+    except Exception as exc:  # a path the system cannot read (a link loop, no permission): no proposal, no pass
+        o.proposal = (None, "path read error")
+        out.append(f"order: the grade cannot be proposed: a write list path cannot be read ({type(exc).__name__})")
+        return
+    grade, reason = o.proposal = propose(found)
+    name = label("lowered")
+    lowered = [r for r in (line_after(ln, KO_LABELS["lowered"]) for ln in header_lines(o)) if r is not None]
+    if len(lowered) > 1:
+        out.append(f"order: line {name} appears {len(lowered)} times")
+    elif lowered and not lowered[0]:
+        out.append(f"order: line {name} is empty (write the reason the header grade is below the proposal)")
+    if grade is None:
+        shown = ", ".join(one_line(t) for t in found["unresolved"][:5])
+        out.append(f"order: write list paths cannot be resolved ({shown}); fix each so the tree it belongs to and its "
+                   f"path can be told (a {name} line does not pass this)")
+    elif o.grade is not None and GRADES.index(o.grade) < GRADES.index(grade) and not (lowered and lowered[0]):
+        out.append(f"order: header grade {o.grade} is below the proposed grade {grade} ({reason}); raise the header "
+                   f"grade, or write one line {KO_LABELS['lowered']} <reason> above the first ## heading")
+
+
+def grade_line(o: Order) -> list:
+    """G5: [the grade line] for an implementation order, else []."""
+    if o.stage != KO_WORDS["implementation"] or o.proposal is None:
+        return []
+    grade, reason = o.proposal
+    return [GRADE_LINE_TEXT.format(grade=grade or "unavailable", reason=reason, header=o.grade or "unavailable")]
 
 
 def upgrade_values(o: Order) -> set:
@@ -1184,29 +1312,11 @@ def upgrade_values(o: Order) -> set:
 
 
 def grade_warnings(o: Order) -> list:
-    """The `WARNING:` lines W1 to W4 for an order at the implementation stage. The only place that judges them, so a
-    decision to drop the warnings changes this function alone."""
+    """The `WARNING:` line W4 for an order at the implementation stage. The only place that judges it, so a decision
+    to drop the warning changes this function alone."""
     if o.stage != KO_WORDS["implementation"] or o.grade is None:
         return []
-    paths, count = write_items(o)
-    facts = [(tree, rel, folder, path_class(rel, folder)) for tree, rel, folder in paths]
-    out = []
-    if o.grade == "①" and (count == 0 or any(f["code"] for *_, f in facts)):
-        out.append(GRADE_WARNINGS[0])
-    if o.grade in "①②③":
-        gate = {rel for _, rel, _, f in facts if f["gate"]}
-        new_gate = any(
-            not folder and not f["test"] and f["suffix"] in CODE_SUFFIXES and rel not in GATE_MODULES
-            and (f["name"] in SETTINGS_FILES or GATE_TOKENS & set(re.split(r"[_.\-]", PurePosixPath(rel).stem)))
-            and in_base(o, tree, rel) is False
-            for tree, rel, folder, f in facts)
-        if len(gate) >= 2 or new_gate:
-            out.append(GRADE_WARNINGS[1])
-    if o.grade in "③④" and facts and all(f["doc"] for *_, f in facts) and not any(f["rule"] for *_, f in facts):
-        out.append(GRADE_WARNINGS[2])
-    if o.grade in "①②③" and "①" in upgrade_values(o):
-        out.append(GRADE_WARNINGS[3])
-    return out
+    return [GRADE_WARNINGS[0]] if o.grade in "①②③" and "①" in upgrade_values(o) else []
 
 
 def tree_branch_warnings(o: Order) -> list:
@@ -1247,7 +1357,7 @@ def warnings_of(o: Order) -> list:
 
 def question_items(o: Order) -> list:
     """The order's question files: write list items (its line and the widening lines, widened) named
-    `<name>-question.md` directly in the area folder, as absolute paths (each item read as locate reads it). A
+    `<name>-question.md` directly in the area folder, as absolute paths (each item read as item_places reads it). A
     question file of another name is not this order's."""
     if o.name is None or o.area is None:
         return []
@@ -1255,11 +1365,14 @@ def question_items(o: Order) -> list:
     for tree, items in fragments_of(o.value("write_list")) + widened(o):
         for item in items:
             m = PATH_ITEM.match(item)
-            if not m or re.search(r"<[^<>/]*>", m.group(1)):
+            if not m or PLACEHOLDER.search(m.group(1)):
                 continue
-            where, rel = locate(o, None if tree == "." else tree, m.group(1))
-            full = Path(os.path.normpath((o.top / where if where else o.top) / rel))
-            if full.name == want and full.parent.resolve() == area and full not in out:
+            try:  # an item that cannot be resolved names no question file (the order check fails it, F5)
+                full = item_places(o, tree, m.group(1))[2]
+                here = full.parent.resolve()
+            except RESOLVE_ERRORS:
+                continue
+            if full.name == want and here == area and full not in out:
                 out.append(full)
     return out
 
@@ -1315,18 +1428,21 @@ def check_premise(o: Order, out: list):
     o.premise = {"cites": cites, "layer": {"rule-files": list(layer["rule-files"])}}
 
 
-def check_order(path: Path, home, closing=False) -> list:
+def check_order(path: Path, home, closing=False, amended=False) -> list:
+    """(failure lines, Order). `closing`: the checks the close runs again (X0); `amended`: the close takes appended
+    text (`--order-amended`), so the proposed grade is worked out again (G3)."""
     o = Order(path, home)
     out = []
     check_required(o, out)
     check_header(o, out)
     check_rows(o, out)
-    check_prior(o, out)
+    check_prior(o, out, closing)
     returns = check_write_list(o, out)
     if returns and not closing:  # D2 asks the order, not the close (X4 judges the return itself)
         check_return_heads(o, out)
-    check_ambiguity(o, out)
     check_raised_by(o, out)
+    if amended or not closing:  # G3: a close without --order-amended does not work the grade out again
+        check_grade(o, out)
     check_layer(o, out)
     if not closing:  # O12 judges the next order, not the closing of this one
         check_registry(o, out)
@@ -1639,8 +1755,30 @@ def write_json(path: Path, data, exclusive=False) -> None:
             os.unlink(tmp)
 
 
+CHANGED_WHILE_CHECKED = ("order: the order file changed while it was checked (the bytes the seal would record are not "
+                         "the bytes checked); nothing is sealed. Run the check again")
+
+
+def checked_entry(o: Order, reason) -> dict | None:
+    """snapshot(o, reason) when the order bytes it records (the fingerprint's sha256 and the text) are the bytes the
+    checks read and the file still holds them after the snapshot; else None (G3)."""
+    entry = snapshot(o, reason)
+    mine = o.path.resolve()
+    files = entry.get("files") or {}
+    sha = next((e.get("sha") for k, e in files.items() if Path(k) == mine and isinstance(e, dict)), None)
+    text = next((t for k, t in (entry.get("texts") or {}).items() if Path(k) == mine), None)
+    try:
+        now = o.path.read_bytes()
+    except OSError:
+        return None
+    if sha != hashlib.sha256(o.raw).hexdigest() or text != o.text or now != o.raw:
+        return None
+    return entry
+
+
 def seal_order(o: Order, reseal) -> tuple:
-    """(exit code, lines) of the seal step after the checks passed (O13)."""
+    """(exit code, lines) of the seal step after the checks passed (O13). A seal records the order bytes the checks
+    read, or nothing (checked_entry)."""
     path = seal_dir(o) / f"{o.name}.json"
     if git_quiet(o.top, "check-ignore", "-q", "--", str(path)) != 0:  # the seal holds paths, texts and worktrees
         return EXIT_CONFIG, [f"order: improve_root must be git-ignored ({shown(o, o.improve)}); the seal of {o.name} "
@@ -1654,7 +1792,10 @@ def seal_order(o: Order, reseal) -> tuple:
                 return EXIT_FAIL, [f"order: no seal for {o.name} to reseal; dispatch it without --reseal"]
             if data == "broken":
                 return EXIT_FAIL, [f"order: seal {path} cannot be read; report it to the user"]
-            data["entries"].append(snapshot(o, reseal))
+            entry = checked_entry(o, reseal)
+            if entry is None:
+                return EXIT_FAIL, [CHANGED_WHILE_CHECKED]
+            data["entries"].append(entry)
             write_json(path, data)
             return 0, [f"order: PASS {o.name} (reseal entry {len(data['entries'])} added: {one_line(reseal)})"]
         if data is not None:
@@ -1665,9 +1806,12 @@ def seal_order(o: Order, reseal) -> tuple:
                 return 0, [f"order: PASS {o.name} (resealed: {one_line(last['reason'])})"]
             made = data["entries"][0].get("made", "?") if data != "broken" else "?, unreadable"
             return EXIT_FAIL, [f"order: seal exists for {o.name} (sealed {made}); main may add --reseal <reason>"]
+        entry = checked_entry(o, None)
+        if entry is None:
+            return EXIT_FAIL, [CHANGED_WHILE_CHECKED]
         try:
             write_json(path, {"version": SEAL_VERSION, "order": o.name, "area": str(o.area),
-                              "entries": [snapshot(o, None)]}, exclusive=True)
+                              "entries": [entry]}, exclusive=True)
         except FileExistsError:
             return EXIT_FAIL, [f"order: seal exists for {o.name} (written alongside this call)"]
     except OSError as exc:
@@ -1836,10 +1980,14 @@ def area_changes(o: Order, entry: dict, amended: bool) -> tuple:
     made = entry.get("made_ns", 0)
     open_orders = sorted(n for n in names if n != o.name and (o.area / f"{n}{ORDER_SUFFIX}").is_file()
                          and (seals / f"{n}.json").is_file() and masks(seals, n, made))
-    items = [(under_top(o, m.group(1)).resolve(), m.group(1).endswith("/"))
-             for tree, its in fragments(o) + (widened(o) if amended else [])
-             for m in (PATH_ITEM.match(i) for i in its)
-             if m and (tree == "." or Path(m.group(1)).expanduser().is_absolute())]  # (path, is a folder item)
+    items = []  # (path, is a folder item); an item that cannot be resolved is left out here and fails in X2 (F5)
+    for tree, its in fragments(o) + (widened(o) if amended else []):
+        for m in (PATH_ITEM.match(i) for i in its):
+            try:
+                if m and (tree == "." or Path(m.group(1)).expanduser().is_absolute()):
+                    items.append((under_top(o, m.group(1)).resolve(), m.group(1).endswith("/")))
+            except RESOLVE_ERRORS:
+                continue
     family = re.compile(re.escape(o.name) + r"-(?:judge-)?verdict(?:\.r[1-9][0-9]*)?\.md")
     for p in paths:
         try:
@@ -1881,29 +2029,35 @@ def allowed_in(rel: str, items) -> bool:
     return any(rel == i or (i.endswith("/") and rel.startswith(i)) for i in items)
 
 
-def list_items(o: Order, frags) -> tuple:
-    """({tree path: [path relative to the tree, ...]}, {branch: actions}, {worktree path}) of write list fragments."""
+def list_items(o: Order, frags, bad=None) -> tuple:
+    """({tree path: [path relative to the tree, ...]}, {branch: actions}, {worktree path}) of write list fragments,
+    each path item read by item_places (an absolute path outside its fragment's tree is not taken). With `bad` (a
+    list), a tree head or an item that cannot be resolved is added to it and left out; without it, it raises."""
     listed, branch_items, worktree_items = {}, {}, set()
     for tree, its in frags:
-        where = tree_path(o, tree)
+        try:
+            where = tree_path(o, tree)
+        except RESOLVE_ERRORS:
+            if bad is None:
+                raise
+            bad.append(tree)
+            continue
         paths = listed.setdefault(str(where), [])
         for item in its:
-            m = PATH_ITEM.match(item) or PATH_ITEM.match(f"`{item}`")
-            b = re.match("^" + re.escape(KO_WORDS["branch"]) + r" `([^`]+)`\((.*)\)$", item)
-            w = re.match(r"^worktree `([^`]+)`", item)
-            if b:
-                branch_items[b.group(1)] = b.group(2)
-            elif w:
-                worktree_items.add(str(under_top(o, w.group(1)).resolve()))
-            elif m:
-                text = m.group(1)
-                path = Path(text).expanduser()
-                if path.is_absolute():
-                    try:
-                        text = path.resolve().relative_to(where).as_posix() + ("/" if text.endswith("/") else "")
-                    except ValueError:
-                        continue
-                paths.append(text)
+            b, w, text = BRANCH_ANY.match(item), WORKTREE_ANY.match(item), item_text(item)
+            try:
+                if b:
+                    branch_items[b.group(1)] = b.group(2)
+                elif w:
+                    worktree_items.add(str(under_top(o, w.group(1)).resolve()))
+                elif text is not None:
+                    rel = item_places(o, tree, text)[1]
+                    if rel is not None:
+                        paths.append(rel)
+            except RESOLVE_ERRORS:
+                if bad is None:
+                    raise
+                bad.append(item)
     return listed, branch_items, worktree_items
 
 
@@ -2213,7 +2367,9 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) ->
     stand for while there are usable records, "k0" {tree: (path, HEAD id, branch)}, "branches" the K2 value."""
     out, notes = [], []
     frags = fragments(o) + (widened(o) if amended else [])
-    listed, branch_items, worktree_items = list_items(o, frags)
+    bad = []  # F5: a tree head or an item that cannot be resolved is a failure naming it, never a traceback
+    listed, branch_items, worktree_items = list_items(o, frags, bad)
+    out += [(None, f"close: write list item {one_line(x)} cannot be resolved") for x in dict.fromkeys(bad)]
     other_items = []
     for name, f in others:
         try:
@@ -2244,7 +2400,7 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) ->
             out.append((f"{tree}:{rel}", f"close: {tree}: {one_line(rel)} changed outside the write list"))
     trees = []
     for tree, _ in frags:
-        if tree not in trees:
+        if tree not in trees and tree not in bad:  # a tree head that cannot be resolved failed above
             trees.append(tree)
     for tree in trees:
         where = tree_path(o, tree)
@@ -2821,7 +2977,7 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
     sorted: each matching line is shown as CONFIRMED and does not fail; the closed marker keeps them. With `dry`
     (`--dry-run`) no run, grep0 or files0 row runs, the closed marker and the close-fail record are not written, and
     the last line is `close: DRY-RUN PASS|FAIL`."""
-    failures, o = check_order(path, home, closing=True)
+    failures, o = check_order(path, home, closing=True, amended=amended)
     elsewhere = repository_problem(o, Path.cwd())
     if elsewhere:
         failures.insert(0, f"order: {elsewhere}")
@@ -3412,19 +3568,22 @@ def main(argv=None) -> int:
             print(f"order: note: {elsewhere} (without --dry-run this fails)")
         elif elsewhere:
             failures.insert(0, f"order: {elsewhere}")
+        notes = [f"order: note: {one_line(n)}" for n in o.gate_notes]  # G2: a user layer section is not read
+        grade = grade_line(o)  # G5: right after the PASS line or the last failure line
         warnings = warnings_of(o)  # after every other line, and never a reason for another exit code
         if failures:
-            print("\n".join(failures + warnings))
+            print("\n".join(notes + failures + grade + warnings))
             return EXIT_FAIL
         warnings = warnings + tree_branch_warnings(o)  # D3 only beside a pass: a refused order is fixed first
         if dry:
             note = [] if git_quiet(o.top, "check-ignore", "-q", "--", str(seal_dir(o) / f"{o.name}.json")) == 0 else [
                 f"order: note: improve_root must be git-ignored ({shown(o, o.improve)}); without --dry-run this "
                 f"writes no seal and exits 3"]
-            print("\n".join(note + [f"order: PASS {o.name}"] + warnings))
+            print("\n".join(notes + note + [f"order: PASS {o.name}"] + grade + warnings))
             return 0
         code, lines = seal_order(o, reseal)
-        lines = lines + (sealed_note(o) if code == 0 else []) + warnings
+        lines = (notes + lines + (grade if code != EXIT_CONFIG else []) + (sealed_note(o) if code == 0 else [])
+                 + warnings)
     except Stop as exc:
         print(str(exc))
         return EXIT_CONFIG

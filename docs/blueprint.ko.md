@@ -54,7 +54,7 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 
 아래 원칙은 모두 이 저장소의 코드가 지킨다.
 
-- **공통 동작은 엔진에 있고, 프로젝트는 값만 덮어쓴다.** 프로젝트 층에는 목록에 있는 덮어쓰기 지점만 둘 수 있다. 목록은 `scripts/rules_layer.py`에 있다. 핸드오프 지점 4개·cycle 지점 14개·`lean-limits`·`paths`·`worker-rules`·`priority`·`premise`·`second-judgment`다. 그 밖의 `## ` 절은 `WARNING: rules file section outside override points`를 출력하고 적용하지 않는다.
+- **공통 동작은 엔진에 있고, 프로젝트는 값만 덮어쓴다.** 프로젝트 층에는 목록에 있는 덮어쓰기 지점만 둘 수 있다. 목록은 `scripts/rules_layer.py`에 있다. 핸드오프 지점 4개·cycle 지점 14개·`lean-limits`·`paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`다. 그 밖의 `## ` 절은 `WARNING: rules file section outside override points`를 출력하고 적용하지 않는다.
 - **층은 셋이고 뒤 층이 이긴다.** 순서는 엔진 기본값, 사용자 층 `~/.claude/devenv.local.md`, 프로젝트 층 `<toplevel>/.claude/devenv.local.md`다. 뒤 층이 적지 않은 것은 앞 층을 따른다. 몇 지점은 다르게 합쳐지고, 지점마다 그렇게 적혀 있다.
 
 | 지점 | 층을 합치는 방식 |
@@ -574,10 +574,10 @@ claude plugin marketplace remove devenv
 
 일 하나를 맡기는 과정은 아래 순서로 흐르고, 단계마다 다른 스크립트가 판정한다. 이 절은 단계의 순서만 적는다. 인자·종료 코드·검사 하나하나는 링크한 README 절에 있다.
 
-1. 메인 세션이 발주문 파일 `<records_root>/<area>/<name>-order.md`를 쓴다. 머리 줄에 영역·등급(① ~ ④)·단계를 적는다. 등급을 정하는 장치는 없고 메인 세션이 적는다. 머리 줄의 이름은 `scripts/dispatch_check.py`의 `KO_LABELS`에 있는 한국어 낱말이다.
+1. 메인 세션이 발주문 파일 `<records_root>/<area>/<name>-order.md`를 쓴다. 머리 줄에 영역·등급(① ~ ④)·단계를 적는다. 구현 발주문이면 `dispatch order`가 쓰기 목록과 그 넓힘 줄의 경로 종류에서 등급 안을 낸다(문서 ①, 코드 경로 하나나 시험만 ②, 코드 경로 둘 이상 ③, 프로젝트가 `## grade-gates`에 선언한 게이트 경로 ④). 머리 등급이 그보다 낮으면 머리 블록에 까닭을 적은 「등급 내림」 줄이 없는 한 거부한다. 머리 줄의 이름은 `scripts/dispatch_check.py`의 `KO_LABELS`에 있는 한국어 낱말이다.
 2. `dispatch order <order>`가 형식과 등급이 요구하는 검토 구조를 검사하고 발주문을 봉인한다. 봉인은 영역 폴더의 파일, 쓰기 목록의 작업 트리, 로컬 브랜치, worktree의 상태를 기록한다. `--dry-run`은 같은 판정을 내고 봉인은 쓰지 않는다. [발주문 검사](../README.ko.md#발주문-검사)를 본다.
 3. 메인 세션이 프롬프트에 `Order file: <절대 경로>` 줄을 하나 적어 레인을 보낸다. Agent 게이트는 호출마다 `model`·`effort`·이름, 그 발주문 줄, 봉인이 있는지, 그 단위가 구조 검토를 받아야 하는지를 본다. [Agent 게이트](../README.ko.md#agent-게이트)를 본다.
-4. 레인이 반환 파일 `<name>-return.md`를 쓰고, 검토 레인이 판정문 `<name>-verdict.md`를 쓴다. 구현 발주문은 등급이 요구하는 수만큼 판정문 경로를 적는다. ②와 ③은 하나, ④는 둘이다. ③과 ④의 구현은 그 발주문의 목표 검토가 H 0이라고 한 뒤(또는 회차 상한에서 닫힌 목표 판정문)에야 시작한다.
+4. 레인이 반환 파일 `<name>-return.md`를 쓰고, 검토 레인이 판정문 `<name>-verdict.md`를 쓴다. 구현 발주문은 등급이 요구하는 수만큼 판정문 경로를 적는다. ②와 ③은 하나, ④는 둘이다. ③과 ④의 구현은 그 발주문의 목표 검토가 H 0이라고 한 뒤에야 시작한다. ③은 H가 남은 검토라도 그 검토의 메인 메모 `main-<order>.md`가 있고 회차 장부가 가장 늦은 회차를 기록했으면 시작할 수 있다.
 5. `review record <dir> <verdict file>`이 판정문을 회차 장부에 쓴다. 종결 검사는 장부에 없는 판정문을 받아들이지 않는다. H가 있는 판정문이 쌓이면 그 단위는 구조 검토를 받아야 하고, 그 단위의 판정문을 쓴 적 없는 새 레인만 구조 판정문을 기록할 수 있다. [검토 회차](../README.ko.md#검토-회차)를 본다.
 6. `dispatch close <order>`가 종결 조건 행(`run`·`verdict` 등)과 봉인 뒤에 바뀐 것(쓰기 목록 밖의 파일과 브랜치)을 검사한다. `close --dry-run`은 긴 행을 돌리기 전에 반환·봉인·판정문 검사를 먼저 보여 준다. `close: PASS` 뒤에 종결 표지가 생긴다. [발주 종결](../README.ko.md#발주-종결)을 본다.
 7. `records add <dir> <area> <report> <status> <summary>`가 결과를 등록부에 쓴다. 봉인한 발주문의 Completed 행은 종결 표지가 생길 때까지 거부된다. [기록 등록부](../README.ko.md#기록-등록부)를 본다.
@@ -621,7 +621,7 @@ devenv가 하지 않는 것:
 
 아직 만들지 않은 것(1절의 목표가 둘 다 포함한다. 그 절의 표는 첫째 일을 일부만 된다고 적는다):
 
-- 요청에서 등급을 정하는 것. 등급은 메인 세션이 발주문 머리 줄에 적고, `dispatch order`의 경고 줄과 애매한 등급의 규칙이 판단 재료를 준다. `/devenv:cycle`의 `grading` 지점은 다른 척도다. 프로젝트의 위험 등급과 검증 레인을 적는 자리이고, 발주문의 등급 ① ~ ④가 아니다.
+- 요청에서 등급을 정하는 것. 쓰기 목록과 머리 줄의 등급은 메인 세션이 적는다. `dispatch order`는 구현 발주문의 쓰기 목록 경로에서 등급 안을 내고 까닭 없이 낮춘 머리 등급을 거부하지만, 요청을 쓰기 목록으로 바꾸는 것은 없다. `/devenv:cycle`의 `grading` 지점은 다른 척도다. 프로젝트의 위험 등급과 검증 레인을 적는 자리이고, 발주문의 등급 ① ~ ④가 아니다.
 - 등급별 절차를 자동으로 세우는 것. `dispatch order`는 등급이 요구하는 검토 구조(판정문 경로, ③과 ④ 구현 앞의 목표 검토)를 검사하고, 프로젝트는 `## dispatch-check`로 자기 검사를 더할 수 있다. 그 절차의 레인을 배치하거나 그 발주문을 쓰는 것은 없다.
 
 확인하지 않은 것(README에 적힌 것):

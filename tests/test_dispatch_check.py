@@ -12,6 +12,7 @@ import importlib.util
 import io  # judgedef-u2:
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,8 @@ CLOSE_FIXTURE = ROOT / "tests" / "fixtures" / "dispatch" / "close.md"
 RETURN = "수신한 추가 지시 0건\nC1 PASS\nC2 PASS\nC3 PASS\nC4 PASS\n- 주요 결정과 이유: 견본\n- 더 나은 길: 없음\n"
 VERDICT = "# verdict\nH 0 · M 0 · L 0\n"
 GOAL = "# goal review\nH 0 · M 1 · L 0\n"
+SAMPLE_GRADE = "grade: proposed ② (1 code path) · header ④"  # gradeplan G5: the sample order's write list
+GRADE_LINE = re.compile(r"grade: proposed (?:[①②③④] \([^()]+\)|unavailable \([^()]+\)) · header (?:[①②③④]|unavailable)")
 FFFD = chr(0xFFFD)  # U+FFFD, the replacement character
 
 
@@ -87,7 +90,7 @@ class Case(unittest.TestCase):
         proc = self.run_check("order", "--dry-run", str(path))
         self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
         lines = proc.stdout.splitlines()
-        self.assertTrue(lines and all(ln.startswith("order: ") for ln in lines), proc.stdout)
+        self.assertTrue(lines and all(ln.startswith("order: ") or GRADE_LINE.fullmatch(ln) for ln in lines), proc.stdout)
         for needle in needles:
             self.assertIn(needle, proc.stdout)
         return proc.stdout
@@ -96,7 +99,7 @@ class Case(unittest.TestCase):
 class RequiredLineTests(Case):
     def test_the_sample_order_passes(self):
         proc = self.passes(self.order(), "--dry-run")
-        self.assertEqual(["order: PASS demo"], proc.stdout.splitlines())
+        self.assertEqual(["order: PASS demo", SAMPLE_GRADE], proc.stdout.splitlines())
         self.passes(self.order())  # the same verdict without --dry-run, which writes the seal (SealTests)
 
     def test_order_missing_each_required_line(self):
@@ -105,7 +108,6 @@ class RequiredLineTests(Case):
                             ("영역", "영역: engine · 등급: ④ · 단계: 구현\n"),
                             ("목표", "목표: 견본 검사가 통과한다. 조항: C-61 · C-65\n"),
                             ("등급 사유", "등급 사유: 게이트 판정을 새로 세운다(④).\n"),
-                            ("등급 애매", "등급 애매: 아니오 · ④와 ③ · ④\n"),
                             ("역할", "역할: worker-a · opus · high\n"),
                             ("쓰기 목록", next(ln for ln in text.splitlines() if ln.startswith("쓰기 목록:")) + "\n"),
                             ("## 종결 조건", "## 종결 조건\n")):
@@ -113,6 +115,7 @@ class RequiredLineTests(Case):
                 self.assertIn(line, text)
                 path = self.order(text=text.replace(line, "", 1))
                 self.fails(path, f"order: missing line {label}")
+        self.passes(self.order(text=text.replace("등급 애매: 아니오 · ④와 ③ · ④\n", "", 1)), "--dry-run")  # gradeplan G3
 
     def test_closure_section_without_rows_and_goal_without_clause(self):
         text = self.text()
@@ -125,8 +128,8 @@ class RequiredLineTests(Case):
         self.fails(self.edited("역할: worker-a · opus · high\n", "역할: worker-a · opus · high\n역할: x · y · z\n"),
                    "order: line 역할 appears 2 times")
 
-    def test_ambiguity_line_empty_value(self):
-        self.fails(self.edited("등급 애매: 아니오 · ④와 ③ · ④", "등급 애매:  "), "order: line 등급 애매 is empty")
+    def test_ambiguity_line_empty_value(self):  # gradeplan G3: the ambiguity line is not read
+        self.passes(self.edited("등급 애매: 아니오 · ④와 ③ · ④", "등급 애매:  "), "--dry-run")
 
     def test_reserved_name_endings_are_refused(self):
         for name in ("demo-judge", "demo-goal", "demo-main"):
@@ -199,7 +202,8 @@ class RepositoryTests(Case):
         proc = self.run_check("order", str(path))
         self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("order: the order is in another repository", proc.stdout)
-        self.assertTrue(all(ln.startswith("order: ") for ln in proc.stdout.splitlines()), proc.stdout)
+        self.assertTrue(all(ln.startswith("order: ") or ln == SAMPLE_GRADE for ln in proc.stdout.splitlines()),
+                        proc.stdout)
         proc = self.run_check("order", str(path), cwd=self.tmp)
         self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("order: the current folder is not in a git repository", proc.stdout)
@@ -391,27 +395,78 @@ class PriorVerdictTests(Case):
                                    str(self.home)], capture_output=True, text=True, timeout=60)
             self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
-    def test_a_goal_review_closed_at_the_cap_by_a_main_note(self):
-        """Policy 4b: H left after the round cap is closed by the main session's decision (`main-<order>.md`). O9
-        takes it only when the round ledger shows the cap reached for that key, with the latest file recorded."""
+    def three(self, name="demo"):
+        """The sample order at grade ③ (one verdict row)."""
+        text = self.text(name).replace("등급: ④", "등급: ③")
+        return "\n".join(ln for ln in text.splitlines() if not ln.startswith("- C10 ·")) + "\n"
+
+    def test_a_grade_three_goal_review_with_h_left_is_taken_by_a_main_note(self):
+        """gradeplan G4 (moved from the grade ④ cap test): at grade ③ H left on the latest goal verdict passes when
+        the area holds `main-<order>.md` of that verdict's order and the round ledger records the latest file under
+        its key, before the round cap too; the note's content is not read."""
         self.goal("", "H 3 · M 0 · L 0")
         self.goal(".r2", "H 2 · M 1 · L 0")
         note = self.area / "main-demo-plan.md"
         note.write_text("# main\n- closed by the main decisions of the order\n", encoding="utf-8")
-        self.fails(self.order(), "demo-plan-goal-verdict.r2.md line 2 says H 2")  # no ledger rows
+        self.fails(self.order(text=self.three()), "demo-plan-goal-verdict.r2.md line 2 says H 2")  # no ledger rows
         self.record("")
-        self.fails(self.order(), "line 2 says H 2", "not recorded")  # the latest file has no row
+        self.fails(self.order(text=self.three()), "line 2 says H 2", "not recorded")  # the latest file has no row
         (self.home / ".claude").mkdir()
         (self.home / ".claude" / "devenv.local.md").write_text("## review-rounds\nrounds: 3\n", encoding="utf-8")
         self.record(".r2")
-        self.fails(self.order(), "line 2 says H 2", "2 of 3 rounds")  # below the cap
+        self.passes(self.order(text=self.three()), "--dry-run")  # below the cap
         (self.home / ".claude" / "devenv.local.md").write_text("## review-rounds\nrounds: 2\n", encoding="utf-8")
-        self.passes(self.order(), "--dry-run")
+        self.passes(self.order(text=self.three()), "--dry-run")
         note.unlink()
-        self.fails(self.order(), "line 2 says H 2", "main-demo-plan.md")
-        note.write_text("# main\n", encoding="utf-8")
+        self.fails(self.order(text=self.three()), "line 2 says H 2", "main-demo-plan.md")
+        note.write_text("", encoding="utf-8")
+        self.passes(self.order(text=self.three()), "--dry-run")
         self.goal(".r2", "H 2 · M 1 · L 1")  # other bytes than the recorded round
-        self.fails(self.order(), "line 2 says H 2", "not recorded")
+        self.fails(self.order(text=self.three()), "line 2 says H 2", "not recorded")
+
+    def test_a_grade_four_order_is_sealed_only_on_h_zero(self):
+        """gradeplan G4: at grade ④ a goal verdict with H left fails the seal, the reseal and the dry run even when
+        the cap closed it with a main note and the ledger; an inheriting order takes the grade of the order sealed."""
+        self.goal("", "H 3 · M 0 · L 0")
+        self.goal(".r2", "H 2 · M 1 · L 0")
+        (self.area / "main-demo-plan.md").write_text("# main\n", encoding="utf-8")
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "devenv.local.md").write_text("## review-rounds\nrounds: 2\n", encoding="utf-8")
+        self.record("", ".r2")
+        self.fails(self.order(), "demo-plan-goal-verdict.r2.md line 2 says H 2", "grade ④")
+        proc = self.run_check("order", str(self.order()))
+        self.assertEqual(6, proc.returncode, proc.stdout)
+        self.passes(self.order(text=self.three()), "--dry-run")
+        prior = next(ln for ln in self.text("fix").splitlines() if ln.startswith("선행:"))
+        self.order("demo", self.three())
+        self.fails(self.order("fix", self.text("fix").replace(prior, "이어받음: `demo`")), "line 2 says H 2",
+                   "grade ④")
+        self.passes(self.order("fix", self.three("fix").replace(prior, "이어받음: `demo`")), "--dry-run")
+        self.goal(".r3", "H 0 · M 1 · L 0")
+        self.passes(self.order(), "--dry-run")
+
+    def test_the_close_keeps_the_grade_four_cap_and_takes_grade_three_by_the_new_rule(self):
+        """gradeplan G4: the closing check of a grade ④ order keeps the round cap rule it was sealed under; grade ③
+        uses the rule of its seal."""
+        spec = importlib.util.spec_from_file_location("dispatch_check_g4", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.goal("", "H 3 · M 0 · L 0")
+        self.goal(".r2", "H 2 · M 1 · L 0")
+        (self.area / "main-demo-plan.md").write_text("# main\n", encoding="utf-8")
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "devenv.local.md").write_text("## review-rounds\nrounds: 3\n", encoding="utf-8")
+        self.record("", ".r2")
+
+        def prior(text, closing):
+            failures, _ = module.check_order(self.order(text=text), self.home, closing=closing)
+            return [f for f in failures if "line 2 says" in f]
+        self.assertTrue(prior(self.text(), True))  # below the cap
+        self.assertEqual([], prior(self.three(), True))
+        (self.home / ".claude" / "devenv.local.md").write_text("## review-rounds\nrounds: 2\n", encoding="utf-8")
+        self.assertEqual([], prior(self.text(), True))
+        self.assertTrue(prior(self.text(), False))
+        self.assertEqual([], prior(self.three(), False))
 
 
 class WriteListTests(Case):
@@ -884,6 +939,45 @@ class CloseAreaTests(CloseCase):
         path.write_text(path.read_text(encoding="utf-8").replace("견본 종결 검사가", "다른 검사가"), encoding="utf-8")
         self.refuses(path, "close: .improve/engine/demo-order.md changed after dispatch (고정)",
                      flags=("--judged", "C8", "--order-amended"))
+
+
+class CloseGradeTests(CloseCase):
+    """gradeplan G3: `close --order-amended` works the proposed grade out again with the widening lines and the gate
+    paths of now; a close without that flag does not."""
+
+    def two(self):
+        text = self.text().replace("등급: ④", "등급: ②")
+        return "\n".join(ln for ln in text.splitlines() if not ln.startswith("- C6 ·")) + "\n"
+
+    def test_an_amended_close_fails_when_the_widened_list_proposes_a_higher_grade(self):
+        path = self.dispatch(text=self.two())
+        self.work()
+        self.review()
+        (self.top / ".claude" / "devenv.local.md").write_text(
+            "## paths\nrecords_root: .improve\n## grade-gates\ngate: scripts/x.py\n", encoding="utf-8")
+        self.closes(path, "--judged", "C8")  # no --order-amended: the grade is not worked out again
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("\n## 발주 뒤 변경\n\n- 메모 한 줄\n")
+        self.refuses(path, "order: header grade ② is below the proposed grade ④ (1 gate path)",
+                     flags=("--judged", "C8", "--order-amended"))
+        (self.top / ".claude" / "devenv.local.md").write_text("## paths\nrecords_root: .improve\n", encoding="utf-8")
+        self.closes(path, "--judged", "C8", "--order-amended")
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("- 쓰기 목록 확대: (worktree `../wt` 안) `scripts/y.py`\n")
+        (self.wt / "scripts" / "y.py").write_text("y = 2\n", encoding="utf-8")
+        self.refuses(path, "order: header grade ② is below the proposed grade ③ (2 code paths)",
+                     flags=("--judged", "C8", "--order-amended"))
+
+    def test_a_widening_item_that_cannot_be_resolved_is_a_named_failure(self):
+        # gradeplan v4 G1-2 (F5): `~` of no user fails the close with a line naming the item, no traceback
+        path = self.ready()
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("\n## 발주 뒤 변경\n\n- 쓰기 목록 확대: (worktree `../wt` 안) `~nouser-gradeplan/w.py`\n")
+        proc = self.close(path, "--judged", "C8", "--order-amended")
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn("~nouser-gradeplan/w.py", proc.stdout)
+        self.assertIn("cannot be resolved", proc.stdout)
 
 
 class CloseTreeTests(CloseCase):
@@ -1466,12 +1560,14 @@ class ClosePreOrderTests(Case):
 
     def test_d3_a_tree_branch_outside_the_write_list_warns_and_keeps_the_exit_code(self):
         path = self.order(text=self.without_branch())
-        self.assertEqual(["order: PASS demo", TREE_BRANCH_WARNING], self.passes(path, "--dry-run").stdout.splitlines())
+        self.assertEqual(["order: PASS demo", SAMPLE_GRADE, TREE_BRANCH_WARNING],
+                         self.passes(path, "--dry-run").stdout.splitlines())
         proc = self.passes(path)
         self.assertIn(TREE_BRANCH_WARNING, proc.stdout.splitlines())
         self.assertTrue(self.seal_file().is_file())
         # the branch as a write list item: no line
-        self.assertEqual(["order: PASS other"], self.passes(self.order("other"), "--dry-run").stdout.splitlines())
+        self.assertEqual(["order: PASS other", SAMPLE_GRADE],
+                         self.passes(self.order("other"), "--dry-run").stdout.splitlines())
 
     def test_d3_needs_a_branch_name_of_the_fixed_pattern_on_the_tree_line_of_an_implementation_order(self):
         text = self.without_branch()
@@ -1488,15 +1584,15 @@ class ClosePreOrderTests(Case):
                                  proc.stdout)
 
     def test_d3_is_not_shown_with_failure_lines(self):
-        text = self.without_branch().replace("등급 애매: 아니오 · ④와 ③ · ④", "등급 애매:  ")
-        out = self.fails(self.order(text=text), "order: line 등급 애매 is empty")  # fails() also reads every line as order:
+        text = self.without_branch().replace("역할: worker-a · opus · high", "역할: worker-a")
+        out = self.fails(self.order(text=text), "order: role line must be")  # fails() also reads every line as order:
         self.assertNotIn("WARNING: branch", out)
 
     def test_d4_a_seal_notes_the_fixed_files_and_the_dry_run_of_the_close(self):
         path = self.order()
         # the area holds the order and the goal verdict (fixed) and the registry (append)
-        self.assertEqual(["order: PASS demo"], self.passes(path, "--dry-run").stdout.splitlines())
-        self.assertEqual(["order: PASS demo", sealed_note(2)], self.passes(path).stdout.splitlines())
+        self.assertEqual(["order: PASS demo", SAMPLE_GRADE], self.passes(path, "--dry-run").stdout.splitlines())
+        self.assertEqual(["order: PASS demo", SAMPLE_GRADE, sealed_note(2)], self.passes(path).stdout.splitlines())
         # a second call (exit 6) and a dry run with the seal there: no note
         proc = self.run_check("order", str(path))
         self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)

@@ -648,7 +648,8 @@ class TestGateModulesAndW4(Base):
              "scripts/review_exempt.py", "scripts/agent_def.py", "scripts/rules_layer.py")
 
     def test_the_gate_module_list_is_pinned(self):
-        self.assertEqual(self.GATES, dc.GATE_MODULES)
+        # gradeplan G2: the engine holds no gate module list; a project declares its gate paths in `## grade-gates`
+        self.assertFalse(hasattr(dc, "GATE_MODULES"))
         for rel in self.GATES:
             self.assertTrue((ROOT / rel).is_file(), rel)
 
@@ -673,7 +674,8 @@ class TestGateModulesAndW4(Base):
         proc = self.run_check("order", "--dry-run", str(self.order(text=text)))
         self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
         lines = proc.stdout.splitlines()
-        self.assertTrue(lines and all(ln.startswith("order: ") for ln in lines), proc.stdout + proc.stderr)
+        self.assertTrue(lines and all(ln.startswith("order: ") or ln == "grade: proposed ② (1 code path) · header ④"
+                                      for ln in lines), proc.stdout + proc.stderr)  # gradeplan G5
         self.assertTrue(any("올린 계기" in ln for ln in lines), proc.stdout)
 
     def test_the_x0_docstring_names_o14(self):

@@ -384,11 +384,12 @@ def tier_group():
 
 
 def grade_lines():
-    """W1 to W4 as tests/test_grade_warn.py pins them against dispatch_check's output (read with ast)."""
+    """W4 as tests/test_grade_warn.py pins it against dispatch_check's output (read with ast); gradeplan G3 took W1
+    to W3 out."""
     tree = ast.parse((ROOT / "tests" / "test_grade_warn.py").read_text(encoding="utf-8"))
     found = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
              if isinstance(t, ast.Name) and t.id in ("W1", "W2", "W3", "W4")}
-    return tuple(found[k] for k in ("W1", "W2", "W3", "W4"))
+    return tuple(found[k] for k in ("W4",))
 
 
 class AgentGateCase(unittest.TestCase):
@@ -438,13 +439,13 @@ class WarningLineTests(AgentGateCase):
         self.assertEqual(grade_lines(), load("hook_agent").GRADE_WARNINGS)
 
     def test_fixed_lines_pass_and_any_other_line_does_not(self):
-        w = grade_lines()
-        self.stub([w[0], "WARNING: x\x1b[2K[devenv] fake notice\u200b\u202e", "WARNING: first fact",
-                   w[3] + " (C-49)", "WARNING: grade warnings skipped (OSError)",
+        w = grade_lines() + ("grade: proposed \u2461 (1 code path) \u00b7 header \u2461",)  # gradeplan G5: the grade line
+        self.stub([w[1], "WARNING: x\x1b[2K[devenv] fake notice\u200b\u202e", "WARNING: first fact",
+                   w[0] + " (C-49)", "WARNING: grade warnings skipped (OSError)",
                    "WARNING: grade warnings skipped (Os Error)", "WARNING: grade warnings skipped (x\u202e)",
-                   w[2] + "\u200b", w[3]])
+                   w[1] + "\u200b", w[0]])
         ctx = self.context()
-        self.assertEqual([w[0], "WARNING: grade warnings skipped (OSError)", w[3]], ctx.split("\n"))
+        self.assertEqual([w[1], "WARNING: grade warnings skipped (OSError)", w[0]], ctx.split("\n"))
         self.assertFalse(any(unicodedata.category(c) in ("Cc", "Cf") for c in ctx.replace("\n", "")))
 
     def test_at_most_ten_lines_reach_the_model(self):
