@@ -111,7 +111,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
     denied, as for lane changes, and so is `-m dispatch_check`, `runpy.run_module`, an import of the module, the
     script fed to standard input, and a variable or command substitution in the entry's command place. The one
     exception is a single plain command whose words hold `order` and `--dry-run` and no `close` or `--reseal…`
-    word (dispatch_dry_run; the module and standard input forms have none). Counter `guard` 15.
+    word, or `plan` and a `--dry-run` no option takes as its value (dispatch_dry_run; the module and standard input
+    forms have none). Counter `guard` 15.
     In guards 7, 11 and 15 a redirection and its word (`2>&1`, `>/dev/null`, `>| f`, `<<< x`, `3<&0`, `&>f`) are skipped
     wherever they stand, the entry's command word may stand anywhere after it in the same simple command, and a word
     built at run time in the entry's command place (`$`, a backtick, a glob, braces) is refused (entry_word_unsure).
@@ -1713,9 +1714,10 @@ def review_change(command):
         or runpy_names(command, "review_rounds")
 
 
-SUBAGENT_DISPATCH_REASON = ("[devenv] Denied: dispatch order/close runs in the main session only: `order` writes the "
-                            "order's seal and `close` its closed marker. A subagent may run `dispatch order --dry-run` "
-                            "(without --reseal) and `dispatch audit`.")
+SUBAGENT_DISPATCH_REASON = ("[devenv] Denied: dispatch order/close/merge/plan runs in the main session only: `order` "
+                            "writes the order's seal, `close` its closed marker, `merge` a merge and `plan` an order "
+                            "file. A subagent may run `dispatch order --dry-run` (without --reseal), `dispatch plan "
+                            "--dry-run` and `dispatch audit`.")
 DISPATCH_READS = {"audit", "--help", "-h"}
 
 
@@ -1734,15 +1736,18 @@ REDIRECTION = re.compile(r"\d*(?:<<<|<<-?|<>|>>|>\||>&|<&|&>>|&>|>|<)[ \t]*[^\s;
 UNSURE_WORD = re.compile(r"[$`*?\[{\\]")  # a word the shell builds at run time: a variable, a substitution, a glob
 
 
-DISPATCH_VALUE_OPTIONS = ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason")  # main() reads
+DISPATCH_VALUE_OPTIONS = ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason", "--tree", "--paths",
+                          "--raise")  # main() reads
+DRY_RUN_VALUES = {"order": {"--home"}, "plan": {"--home", "--tree", "--paths", "--raise"}}  # options each dry run takes
 
 
 def dispatch_dry_run(command):
-    """True for the one subagent form of an order check that writes nothing: a single plain command (no `;`, `&`,
+    """True for the subagent forms of the dispatch command that write nothing: a single plain command (no `;`, `&`,
     `|`, line break, `#`, `$`, backtick or `<`; `2>&1`-style redirections aside, no `NAME=value` word) that runs
     `devenv_engine.py dispatch` or `dispatch_check.py` with arguments that dispatch_check.main reads as `order
-    --dry-run <order file>`: an option that takes a value takes the next word (`--home --dry-run` is a home), and
-    only `--home` may be given."""
+    --dry-run <order file>` or `plan --dry-run <area folder> <name>` (gradeplan U2): an option that takes a value
+    takes the next word (`--home --dry-run` is a home, so is `--tree --dry-run` a tree), and only the options of
+    DRY_RUN_VALUES may be given."""
     text = REDIRECT_AMP.sub(" ", command)
     if re.search(r"[;&|\n\r#$`<]", text):
         return False
@@ -1768,12 +1773,11 @@ def dispatch_dry_run(command):
             break
     if args is None:
         return False
-    rest, dry, i = [], False, 0
+    rest, dry, given, i = [], False, set(), 0
     while i < len(args):
         arg = args[i]
         if arg in DISPATCH_VALUE_OPTIONS:
-            if arg != "--home":
-                return False
+            given.add(arg)
             i += 2
             continue
         if arg == "--dry-run":
@@ -1783,7 +1787,9 @@ def dispatch_dry_run(command):
         else:
             rest.append(arg)
         i += 1
-    return dry and len(rest) == 2 and rest[0] == "order"
+    if not dry or not rest or rest[0] not in DRY_RUN_VALUES or not given <= DRY_RUN_VALUES[rest[0]]:
+        return False
+    return len(rest) == (3 if rest[0] == "plan" else 2)
 
 
 def dispatch_change(command):
@@ -4261,7 +4267,7 @@ FIND_WRITES = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fpr
 SED_WRITE = re.compile(r"(?:^|[;{}\s/0-9,$])[wWe](?:\s|$)")  # a `w`, `W` or `e` command in a sed script
 PY_PROGRAM = re.compile(r"^(?:python[0-9.]*|devenv-py\S*)$")
 VALUE_OPTIONS = {"--home", "--py", "--timeout", "--root", "--jobs", "--key", "--base", "--email", "--forbidden",
-                 "--since"}
+                 "--since", "--tree", "--paths", "--raise"}
 ENGINE_READS = {"dispatch": None, "review": {"status"}, "lanes": {"table", "check", "watch"}, "doctor": None,
                 "paths": None, "publish-check": None}
 REDIR_WORD = re.compile(r"^(\d*)(<<<|<<-?|<>|>>|>\||>&|<&|&>>|&>|>|<)(.*)$")
@@ -4784,16 +4790,19 @@ def sensitive_target(word, cwd, root):
 
 def engine_read(script, args):
     """True when the words after an engine script are a read: the entry with dispatch order --dry-run (no --reseal,
-    no close), dispatch audit, review status, lanes table/check/watch, doctor, paths or publish-check; dispatch_check
-    with order --dry-run, audit or help; review_rounds status; lane_ledger table/check/watch; test_runner with no
-    `--log` into a guarded place (checked by the caller)."""
-    words, i = [], 0
+    no close), dispatch plan --dry-run (a `--dry-run` no option took as its value), dispatch audit, review status,
+    lanes table/check/watch, doctor, paths or publish-check; dispatch_check with order --dry-run, plan --dry-run,
+    audit or help; review_rounds status; lane_ledger table/check/watch; test_runner with no `--log` into a guarded
+    place (checked by the caller)."""
+    words, free, i = [], [], 0
     while i < len(args):
         if args[i] in VALUE_OPTIONS:
             i += 2
             continue
         if not args[i].startswith("-"):
             words.append(args[i])
+        else:
+            free.append(args[i])  # a flag no option took as its value
         i += 1
     flags = [a for a in args if a.startswith("-")]
     if any(a.startswith("--reseal") or a in ("--judged", "--sorted", "--reason") for a in args):
@@ -4806,10 +4815,12 @@ def engine_read(script, args):
             return False
         if cmd == "dispatch":
             return rest[:1] == ["audit"] or (rest[:1] == ["order"] and "--dry-run" in flags and "close" not in rest) \
+                or (rest[:1] == ["plan"] and "--dry-run" in free) \
                 or (not rest and bool({"--help", "-h"} & set(flags)))
         return ENGINE_READS[cmd] is None or bool(rest[:1] and rest[0] in ENGINE_READS[cmd])
     if script == "dispatch_check.py":
         return (words[:1] == ["order"] and "--dry-run" in flags and "close" not in words) or words[:1] == ["audit"] \
+            or (words[:1] == ["plan"] and "--dry-run" in free) \
             or (not words and bool({"--help", "-h"} & set(flags)))
     if script == "review_rounds.py":
         return words[:1] == ["status"]
