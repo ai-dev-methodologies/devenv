@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_dispatch_check as base  # noqa: E402  the sandbox helpers; its test classes are not imported
+import test_dispatch_merge as merge  # noqa: E402  MergeCase (mergerec), likewise
 
 ROW_LINE = re.compile(r"^C\d+ · ")
 RAN_KINDS = ("run", "grep0", "files0")
@@ -318,6 +319,25 @@ class DryRunTests(DryCase):
                         out.stdout)
         self.assertEqual("close: DRY-RUN PASS (4 rows not run)", out.stdout.splitlines()[-1])
         self.assertFalse(self.marker().exists())
+
+
+class DryMergeRecordTests(DryCase, merge.MergeCase):
+    """mergerec: the dry run confirms on its own the X2 lines of an engine merge as the close does."""
+
+    def test_dry_run_confirms_on_its_own_what_close_does(self):
+        with (self.top / ".git" / "info" / "exclude").open("a", encoding="utf-8") as fh:
+            fh.write("made.flag\n")  # U1: a file a row leaves that git does not ignore withholds the lane's basis
+        path, lane, where = self.merged()
+        (where / "made.flag").unlink()  # the closed lane's own C2 row made it
+        dry = self.dry(path, "--judged", "C8")
+        self.assertEqual(0, dry.returncode, dry.stdout + dry.stderr)
+        for rest in self.lines():
+            self.assertTrue(self.auto(dry.stdout, rest), dry.stdout)
+        self.assertFalse(self.marker().exists())
+        real = self.close(path, "--judged", "C8")
+        self.assertEqual(0, real.returncode, real.stdout + real.stderr)
+        self.assertEqual(failure_lines(dry.stdout),
+                         [ln for ln in failure_lines(real.stdout) if not ln.startswith("close: next:")])
 
 
 if __name__ == "__main__":

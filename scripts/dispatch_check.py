@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Dispatch-time check of an order file and its seal, the closing check, and the audit of one records area.
+"""Dispatch-time check of an order file and its seal, the closing check, the merge of a closed order, and the audit
+of one records area.
 
   dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]
   dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] [--timeout <seconds>]
                     [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]
   dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]
+  dispatch_check.py merge <order file> [--dry-run] [--home <dir>]
   dispatch_check.py audit <area folder> [--home <dir>]
 
 An order is `<records_root>/<area>/<name>-order.md` in the main worktree (records_root from `rules_layer.py paths`
@@ -111,8 +113,9 @@ a temporary file linked into place (a seal that is there already is never replac
 the fingerprint of every file of the area folder (evidence_seal.fingerprint: the registry pair `_registry.md` and
 `_tech-debt.md` as append files, every other file fixed by sha256; the order itself included), the text of the
 registry pair and of the order, the links of the area folder, the HEAD of every tree of the write list with the
-content of each path its `git status` names (a tree with no HEAD yet keeps the engine repository's HEAD as its
-base), every local branch with its commit, the `git worktree list` paths, and the `git status` paths and content
+content of each path its `git status` names and `on`, the branch it is on (`git symbolic-ref`; null when detached,
+unread or not there yet) (a tree with no HEAD yet keeps the engine repository's HEAD as its base), every local
+branch with its commit, the `git worktree list` paths, and the `git status` paths and content
 of every other worktree, and `premise`: the cited rules file lines (check_premise) with the premise section's
 rule-files. The first entry decides whether the close asks for question files: an entry written before the premise
 check holds no `premise`, and a reseal does not change what the first entry holds.
@@ -171,7 +174,53 @@ Close (`close`, X0 to X8): the main session runs it after the return, before it 
       failures the main session sorted (key: a branch name, a worktree path, `<tree>:<path>`, or a tree for all
       its paths): each is shown as `close: CONFIRMED (--sorted): ...`, each key as `close: sorted key <key>: <n>
       lines`, and the closed marker keeps the keys, the reason and the confirmed lines. A `cannot be checked` line
-      (a tree of the write list, another worktree, branches, worktrees, a branch count) is never confirmed.
+      (a tree of the write list, another worktree, branches, worktrees, a branch count) is never confirmed. Each
+      tree's HEAD id and branch are read once and only those values are used (K0); a HEAD that cannot be read in a
+      repository with commits is `close: <tree>: cannot be checked (HEAD cannot be read)` (T3). After `--sorted`,
+      the failures the merge records of `dispatch merge` explain are confirmed on their own (merge_records,
+      merged_way): a record is usable when its git common folder is this repository's, it was made after this seal
+      entry and its order is closed and not abandoned; a record line counts only with the done line merge_order
+      puts after it, both whole lines ending with a line feed. A tree of the write list stands (A1) when its seal
+      entry records the branch it was on (a name A5 takes), the seal's
+      branch map holds that branch at the tree's sealed HEAD, it is on that branch now, the branch is not a branch
+      item of this order, and following first parents from HEAD reaches the sealed HEAD after one commit or more,
+      each the merge of a usable record with exactly those two parents, that branch as `into` and this tree as
+      `tree`. Then the line of that branch moving is confirmed when it moved from that sealed value to the HEAD X2
+      read (A2; no other branch line), and each path line of that tree whose path is in the `paths` of one of those
+      records, is no submodule pointer (G8), and is in `git status` neither at the seal (a seal without status
+      confirms none) nor now (A3); a name with U+FFFD, a control or format character, a backslash or a space at
+      either end is never confirmed (A5), and a tree whose log names X2 could not read whole (a line feed at an end,
+      a carriage return, bytes that are not UTF-8) confirms no path line. The line of a worktree new since the seal
+      is confirmed when the closed marker of a record on such a way names that worktree root as the `tree` of the
+      record's branch, its HEAD is the record's `tip`, `git status` (no submodule setting hiding a change) is clean
+      and its git toplevel and common folder are that root and this repository's (G1, Q2); the line leans on the
+      tree whose way holds that record, even when that tree's own lines were sorted (Q1); no line of a worktree that
+      went and no branch that appeared or went is. Each shows as `close: CONFIRMED (auto: engine merge <12 hex> of
+      <order>): ...`. At the end, after the rows, every tree a confirmation leans on and every confirmed worktree are
+      read again, all `git status` first, then HEADs, branches and checkouts, and last the branch tips by their
+      exact refs (G6, Q3, Q5), and then only the marker is written: when one of them is not what X2 read or cannot
+      be read, the lines leaning on it fail, and a confirmed path that `git status` names now fails. There too every
+      tree whose HEAD K0 read is read again, records or not: a HEAD that moved or cannot be read is a failure no key
+      confirms, `close: <tree>: HEAD moved during the close (...)` (U2). A path whose submodule lookup fails is not
+      confirmed and is named in a `close: main to sort: auto:` line (U8). Every git call
+      of the engine runs without replacement objects (`GIT_NO_REPLACE_OBJECTS`, Q4). A tree that does not stand
+      while there are usable records and still has
+      a failure line gets a `close: main to sort: auto: ...` line with the reason (A6), and the record lines that
+      cannot be read (nested too deep or not whole included) are counted in one such line. A closed order whose
+      marker holds `list` masks with that list (2.5; a marker without it, as before), and it closed when its
+      marker's `first_closed` says (else, for a marker read whole without it, the marker file's time; a marker that
+      cannot be read whole masks nothing, with a note, U4). A close that passes writes in its marker `common`
+      (K1), `branches` (K2: per branch item the tip X2 read, the tree of the write list on that branch at that tip
+      when it is a worktree root `git worktree list` names whose own git toplevel and common folder are that root
+      and this repository's, and that tree's write list paths with the widening lines; that tree read again after
+      the rows (basis_now, U1): a tip of null with `uncommitted` for tracked changes not committed, with `untracked`
+      for a file git neither tracks nor ignores, either also when it cannot be read, and null when the branch
+      moved), `list`
+      (K3: the write list of the baseline entry's order text, as fragments), `auto` (K4: key, line and merge commit
+      of each line confirmed on its own) and `first_closed` (T2: the time in ns of the order's first close, kept
+      when it closes again). Paths and names come from git as bytes split at git's own
+      separators; a line reads as it did before, and a name that does not come through whole is only kept from
+      these confirmations (G5).
   X3  run, grep0 and files0 rows run again, without a shell, in the toplevel, each within `--timeout` (default
       DEFAULT_TIMEOUT seconds; at the limit the process group gets SIGTERM and, TERM_GRACE seconds later,
       SIGKILL; TERM_GRACE seconds after that the pipes a process of another session still holds are closed). run: `exit <n>`; `OK` (exit 0, the last
@@ -204,8 +253,9 @@ the status content of the other worktrees, area files; reseal_changes), for a re
 `close: main to sort: resealed: rules line <cite> ...` lines for the cited rules lines that read differently now or
 cannot be read now (premise_changes), with `--order-amended` `close: main to
 sort: amended: <line>` for every line appended to the sealed order and `close: main to sort: amended: widened:
-<tree>: <item>` for every widened item (amended_lines), `close: CONFIRMED (--sorted): ...` and `close: sorted key
-...` lines, one line per row `C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`, `close: resealed: <reason> (entry
+<tree>: <item>` for every widened item (amended_lines), `close: main to sort: auto: ...` lines (X2),
+`close: CONFIRMED (--sorted): ...`, `close: CONFIRMED (auto: engine merge ...): ...` and `close: sorted key ...`
+lines, one line per row `C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`, `close: resealed: <reason> (entry
 <n>, <time>)` per reseal entry (the main session matches them with its own reseals), one `close: verdicts used: <path> (round <n>, sha256 <12 hex>), ...` line when X5 or X7 confirmed a
 verdict, then `close: PASS` (after it wrote `<name>.closed` beside the seal, and after `close: next:`, the registry
 command) or `close: FAIL <n>`. A failed close of an order with its seal appends one line `<ns> <time> failed <n>`
@@ -225,6 +275,39 @@ is `close: DRY-RUN PASS (<k> rows not run)` with exit 0, or `close: DRY-RUN FAIL
 k counts the run, grep0 and files0 rows and f the failure lines and the verdict, registry and judgement rows that
 fail (the rows not run are not in f). It takes the options of `close` except `--abandon` (a usage error, exit 2).
 
+`merge <order file>` (the main session, like `order` and `close`) merges the one branch of a closed order into the
+branch of the current tree (the toplevel of the folder it runs in, read whole) with a merge commit, after these
+checks, each failure one `merge: <reason>` line and exit 6 before anything is merged: M1 the order file is the one
+in its area folder (U6), the order is closed, not abandoned, and its marker names it (`order`, T5) and holds
+`common` equal to this repository's and `branches` with exactly one item whose `tip` is a full commit id (a tip the
+close left null for changes not committed or files not tracked is told as such, T1, U1) and whose `tree` is not
+null; M2 the branch, read by its exact ref (`show-ref --verify`, Q5; a tag of
+that name is no branch), is at that tip; M3 the current tree is on a branch other than that one, with no merge,
+rebase, cherry-pick or revert in progress (a `sequencer` folder included, T6) and no change of a tracked path; M4
+`git merge-tree --write-tree` makes a tree without a conflict, and the paths it changes (read as bytes) are one or
+more, UTF-8, free of control and format characters and U+FFFD, and each allowed by the marker's `paths` of that
+branch; none of them, and no folder above one (U7), is a file git does not track in the current tree (G9), and
+when the current tree is the main worktree none is a `.gitignore` in the folder of the merge records or above it
+(G10: whether git ignores them after the merge cannot be read before). M5 the engine makes the merge commit of
+that tree itself (`git commit-tree`, the parents the branch's tip and the merged tip); while the tree is still on
+that branch at that tip with nothing unfinished and an index it can refresh, it moves the branch to that commit
+only from that tip (`git update-ref <ref> <new> <base>`, git's compare and swap, G3), and the working tree follows
+(`git read-tree -m -u`; when it cannot, the branch is set back the same way and the output says the index and the
+working tree may be left half changed, Q7); no git call after the move has its result left unread, and when
+`update-ref` itself fails the exact ref is read again (T4): a branch at the merge commit is never set back, as
+another merge of the order in the same second makes the same commit (U3: with its record there, exit 0 `already
+merged and recorded`, else exit 6 with the state), and a ref that cannot be read again after a move or a set back
+that failed is an outcome that cannot be known, named (U5); a tree that went to another branch is told with both
+branches (U5). Nothing moved means nothing merged (the commit is left unreachable). When afterwards the tree is
+not on that branch, the branch is not at that commit, or the merge state of the tree cannot be read or is
+unfinished (G9), the merge commit is left without a record (exit 6). No commit the engine did not make is ever
+recorded, and no git call reads replacement objects (Q4). M6 git must still ignore the merge records; then, under a
+lock on the seal folder, the file with one JSON line and its done line added (an incomplete last piece set aside as
+a line that never reads, Q6) is written to a temporary file, synced, read back and put in place (os.replace, G2),
+and only then `merge: PASS <order> <12 hex>` is printed (a record that cannot be written is exit 3). `--dry-run`
+runs M1 to M4.
+The record path must be one git ignores (exit 3).
+
 `audit` lists, for one area folder, the closed orders without a registry row and the Completed registry rows of
 orders sealed for the area without a closed marker or with an abandoned one (each a failure), and the sealed
 orders not closed yet (shown only).
@@ -232,8 +315,8 @@ orders not closed yet (shown only).
 `--home <dir>` replaces the home whose `.claude/devenv.local.md` is the user layer (tests and replay only).
 
 Exit codes: 0 pass, 2 usage, 3 configuration or file (the order cannot be read, records_root does not resolve),
-6 a check failed. Exit 3 also covers a seal or closed marker that cannot be written. Exit 4 is left out: the fixed
-entry script uses it for "engine not found".
+6 a check failed. Exit 3 also covers a seal, closed marker or merge record that cannot be written. Exit 4 is left
+out: the fixed entry script uses it for "engine not found".
 """
 from __future__ import annotations
 
@@ -246,6 +329,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -267,6 +351,11 @@ SEAL_VERSION = 1
 DEFAULT_TIMEOUT = 900  # seconds per closing row
 TERM_GRACE = 5  # seconds between SIGTERM and SIGKILL to the process group of a closing row that timed out
 CLOSE_FAIL = ".close-fail"  # `<name>.close-fail` beside the seal: the times a close of the order failed
+MERGES = "merges.jsonl"  # beside the seals: one JSON line per merge `dispatch merge` made (merge_order)
+FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # a full commit id (SHA-1 or SHA-256)
+IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+               "sequencer")  # git paths (M3); `sequencer`: a cherry-pick or revert of several commits (T6)
+REPLACEMENT = chr(0xFFFD)  # U+FFFD, what a lossy read makes of bytes that are not UTF-8
 CITES_PER_ORDER = 100  # rules file lines one order check reads (check_premise); a later cite is a line not read
 MAIN_OWNED = re.compile(r"main-.+\.md|.+-main\.md|.+-decision\.md")  # main notes and decision records
 ENTRY = "<python> ~/.claude/scripts/devenv_engine.py"
@@ -358,10 +447,16 @@ def label(key: str) -> str:
     return KO_LABELS[key].rstrip(":")
 
 
+def git_env() -> dict:
+    """The environment of every git call of the engine (Q4): replacement objects (`refs/replace`) are not used, so
+    a commit id reads as the commit it names from the seal through the close and the merge."""
+    return dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
+
+
 def git_quiet(top: Path, *args) -> int:
     try:
         return subprocess.run(["git", "-C", str(top), *args], stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=60).returncode
+                              timeout=60, env=git_env()).returncode
     except (OSError, subprocess.TimeoutExpired):
         return 127
 
@@ -1267,14 +1362,28 @@ def check_order(path: Path, home, closing=False) -> list:
 
 
 def common_dir(folder: Path):
-    """The git common folder (shared by a main worktree and its linked worktrees) of `folder`, or None."""
-    try:
-        proc = subprocess.run(["git", "-C", str(folder), "rev-parse", "--git-common-dir"], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+    """The git common folder (shared by a main worktree and its linked worktrees) of `folder`, or None. The path is
+    read whole (G5): bytes, only git's line feed removed, None when it is not UTF-8."""
+    out = git_path(folder, "rev-parse", "--git-common-dir")
+    return (Path(folder) / out).resolve() if out else None
+
+
+def git_path(where, *args):
+    """The one path or name a git command prints on a line, read whole (G5): its bytes without git's final line
+    feed, decoded as UTF-8. None when git fails, prints nothing, or the bytes are not UTF-8."""
+    out = git_bytes(where, *args)
+    if not out:
         return None
-    out = proc.stdout.strip()
-    return (Path(folder) / out).resolve() if proc.returncode == 0 and out else None
+    try:
+        return (out[:-1] if out.endswith(b"\n") else out).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def git_text(raw: bytes) -> str:
+    """Bytes git printed, decoded as git_out decodes them (UTF-8 with replacement, text-mode line ends), so a line
+    the close prints from a name reads as it read before (G5, G7)."""
+    return raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def repository_problem(o: Order, cwd: Path) -> str | None:
@@ -1319,7 +1428,7 @@ def git_out(where, *args):
     """stdout of a git command in `where`, None when it fails or cannot run."""
     try:
         proc = subprocess.run(["git", "-C", str(where), *args], stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=60)
+                              text=True, encoding="utf-8", errors="replace", timeout=60, env=git_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.stdout if proc.returncode == 0 else None
@@ -1393,16 +1502,37 @@ def tree_path(o: Order, tree: str) -> Path:
 
 
 def branches(top: Path):
-    """{local branch: commit}, None when git fails (a failure is never an empty dict)."""
+    """{local branch: commit}, None when git fails (a failure is never an empty dict). Read as bytes and split at
+    git's own line feeds only (G5): a ref name may hold U+2028 and the like (which splitlines() would split at),
+    never a line feed, a carriage return or a tab, so the text read splits whole."""
     text = git_out(top, "for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads")
-    return None if text is None else dict(line.split("\t", 1) for line in text.splitlines() if "\t" in line)
+    return None if text is None else dict(line.split("\t", 1) for line in text.split("\n") if "\t" in line)
 
 
-def worktrees(top: Path):
-    """The sorted real paths of `git worktree list`, None when git fails (a failure is never an empty list)."""
-    text = git_out(top, "worktree", "list", "--porcelain")
-    return None if text is None else sorted(str(Path(line[len("worktree "):]).resolve())
-                                            for line in text.splitlines() if line.startswith("worktree "))
+def branch_of(where):
+    """The short name of the branch the tree `where` is on (`git symbolic-ref -q HEAD`), None when HEAD is detached
+    or git cannot tell (never a guess from a commit id). The name is read whole (F6, G5: git_path)."""
+    ref = git_path(where, "symbolic-ref", "-q", "HEAD") or ""
+    return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") and len(ref) > len("refs/heads/") else None
+
+
+def worktrees(top: Path, lossy=None):
+    """The sorted real paths of `git worktree list`, None when git fails (a failure is never an empty list). Split
+    at git's NUL (`--porcelain -z`, G5), never at a line separator inside a path. A path git_out could not give whole
+    (bytes that are not UTF-8 read as U+FFFD, a carriage return read as a line feed) is read as before and, when
+    `lossy` is a set, added to it (the close confirms nothing on it)."""
+    text = git_out(top, "worktree", "list", "--porcelain", "-z")
+    if text is None:
+        return None
+    out = []
+    for item in text.split("\0"):
+        if item.startswith("worktree "):
+            name = item[len("worktree "):]
+            path = str(Path(name).resolve())
+            out.append(path)
+            if lossy is not None and (REPLACEMENT in name or "\n" in name):
+                lossy.add(path)
+    return sorted(out)
 
 
 def file_state(path: Path):
@@ -1418,11 +1548,15 @@ def file_state(path: Path):
         return None
 
 
-def status_paths(where: Path):
-    """The paths `git status` names in the tree (renames: both paths), None when git fails there."""
-    out = git_out(where, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-    if out is None:
+def status_paths(where: Path, submodules=False):
+    """The paths `git status` names in the tree (renames: both paths), None when git fails there. Read as bytes
+    and decoded as before (git_text). `submodules`: no submodule setting hides a change (`--ignore-submodules=none`,
+    G1)."""
+    raw = git_bytes(where, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                    *(["--ignore-submodules=none"] if submodules else []))
+    if raw is None:
         return None
+    out = git_text(raw)
     found, records, i = set(), out.split("\0"), 0
     while i < len(records):
         rec = records[i]
@@ -1449,7 +1583,8 @@ def snapshot(o: Order, reason) -> dict:
         where = tree_path(o, tree)
         head = git_out(where, "rev-parse", "--verify", "-q", "HEAD") if where.is_dir() else None
         trees[tree] = {"path": str(where), "head": head.strip() if head else None,
-                       "status": tree_status(where) if head else None}
+                       "status": tree_status(where) if head else None,
+                       "on": branch_of(where) if head else None}  # S1: the branch the tree is on, None detached
         if not head:  # a tree made after the seal: close starts from the sealed commits (fork_point)
             base = git_out(o.top, "rev-parse", "--verify", "-q", "HEAD")
             trees[tree]["base"] = base.strip() if base else None
@@ -1589,6 +1724,20 @@ def marker_of(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def first_close(path: Path) -> tuple:
+    """U4: (the marker's data, the time in ns its order first closed) read once: `first_closed`, or the marker file's
+    time for a marker read whole that has no such key (one written before it). (None, None) when the marker cannot be
+    read whole (an I/O error, not a JSON object, a `first_closed` that is no integer): never the file's time then."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "first_closed" not in data:
+            return data, path.stat().st_mtime_ns
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None, None
+    first = data.get("first_closed") if isinstance(data, dict) else None
+    return (data, first) if type(first) is int else (None, None)
+
+
 def last_close_fail(folder: Path, name: str):
     """The time (ns) of the last failed close in `<name>.close-fail` (one line `<ns> <time> failed <n>` per failure),
     None without a failure, and -1 for a file that cannot be read as such (it counts as a failure after any
@@ -1603,14 +1752,22 @@ def last_close_fail(folder: Path, name: str):
     return max(times) if times else None
 
 
-def masks(folder: Path, name: str, made: int) -> bool:
+def masks(folder: Path, name: str, made: int, notes=None) -> bool:
     """True when the sealed order `name` was open alongside a seal entry made at `made` and may still turn another
     order's failures into notes. A closed order (a closed marker that is not abandoned) masks when it closed after
     that entry; an abandoned one never. An order not closed masks unless a close of it failed after its own baseline
-    (its last reseal entry, else its first entry): a reseal starts a fix pass, and the failures before it lapse."""
+    (its last reseal entry, else its first entry): a reseal starts a fix pass, and the failures before it lapse. The
+    time a closed order closed is first_close (T2: a close made again keeps the first one); a marker that cannot be
+    read whole masks nothing, and adds one line to `notes` (U4)."""
     marker = folder / f"{name}.closed"
     if marker.exists():
-        return not marker_of(marker).get("abandoned") and marker.stat().st_mtime_ns > made
+        data, closed = first_close(marker)
+        if data is None:
+            if notes is not None:
+                notes.append(f"close: main to sort: the closed marker of {name} cannot be read; it masks no other "
+                             f"order's lines")
+            return False
+        return not data.get("abandoned") and closed > made
     failed = last_close_fail(folder, name)
     if failed is None:
         return True
@@ -1750,14 +1907,33 @@ def list_items(o: Order, frags) -> tuple:
     return listed, branch_items, worktree_items
 
 
-def open_alongside(o: Order, entry: dict) -> list:
+def closed_list(value):
+    """The fragments a closed marker's `list` holds ([[tree, [item, ...]], ...]), None when it is not that shape."""
+    if not isinstance(value, list) or not all(
+            isinstance(f, list) and len(f) == 2 and isinstance(f[0], str) and isinstance(f[1], list)
+            and all(isinstance(i, str) for i in f[1]) for f in value):
+        return None
+    return [(f[0], list(f[1])) for f in value]
+
+
+def open_alongside(o: Order, entry: dict, notes=None) -> list:
     """[(name, fragments)] of the other orders open while this one is (masks: a seal in the seal folder, no failed
     close, not abandoned, no closed marker older than this seal entry), with the write list of the order text that
-    seal's baseline entry holds (not the file now)."""
+    seal's baseline entry holds (not the file now). An order closed with a marker that holds `list` (the write list
+    its close checked, K3) masks with that list, so a reseal after its close widens nothing; a `list` that is not
+    of that shape masks nothing, and a marker without `list` (an older close) is read as before. A closed marker that
+    cannot be read whole masks nothing and adds a line to `notes` (U4)."""
     folder, made, out = seal_dir(o), entry.get("made_ns", 0), []
     for p in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         name = p.name[:-len(".json")]
-        if name == o.name or not masks(folder, name, made):
+        if name == o.name or not masks(folder, name, made, notes):
+            continue
+        marker = folder / f"{name}.closed"
+        closed = marker_of(marker) if marker.exists() else {}
+        if "list" in closed:
+            frags = closed_list(closed["list"])
+            if frags is not None:
+                out.append((name, frags))
             continue
         data = read_seal(p)
         last = baseline(data)[0] if isinstance(data, dict) else {}
@@ -1770,20 +1946,20 @@ def open_alongside(o: Order, entry: dict) -> list:
     return out
 
 
-def fork_point(where: Path, sealed_tree: dict, entry: dict) -> tuple:
+def fork_point(where: Path, sealed_tree: dict, entry: dict, at="HEAD") -> tuple:
     """(commit, None) to compare a tree that had no HEAD at the seal from: the first parent of the oldest commit of
-    its first-parent line that no sealed branch (nor the sealed base HEAD) reaches; HEAD itself when there is none.
-    (None, why) when that commit cannot be found."""
+    its first-parent line from `at` (the HEAD X2 read, K0) that no sealed branch (nor the sealed base HEAD) reaches;
+    `at` itself when there is none. (None, why) when that commit cannot be found."""
     values = [v for v in (entry.get("branches") or {}).values() if isinstance(v, str)]
     if isinstance(sealed_tree.get("base"), str):
         values.append(sealed_tree["base"])
     if not values:
         return None, "the seal holds no commit"
-    new = git_out(where, "rev-list", "--first-parent", "HEAD", "--not", *values)
+    new = git_out(where, "rev-list", "--first-parent", at, "--not", *values)
     if new is None:
         return None, "git rev-list failed"
     new = new.split()
-    found = git_out(where, "rev-parse", "--verify", "-q", f"{new[-1]}^1" if new else "HEAD")
+    found = git_out(where, "rev-parse", "--verify", "-q", f"{new[-1]}^1" if new else at)
     if not found:
         return None, f"no sealed commit to compare from: {new[-1][:12]} has no parent" if new else "no HEAD"
     return found.strip(), None
@@ -1793,16 +1969,24 @@ def git_bytes(where, *args):
     """stdout bytes of a git command in `where`, None when it fails or cannot run."""
     try:
         proc = subprocess.run(["git", "-C", str(where), *args], stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=60)
+                              timeout=60, env=git_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.stdout if proc.returncode == 0 else None
 
 
-def head_state(where: Path, rel: str):
-    """file_state of `rel` as HEAD holds it: the sha256 of its blob, `link:<target>` for a link, `dir` for a tree or
-    a submodule, None when HEAD lacks it, False when git cannot tell."""
-    out = git_bytes(where, "ls-tree", "-z", "HEAD", "--", rel)
+def branch_tip(where, name: str):
+    """The commit of the local branch `name` read by its exact ref (`git show-ref --verify --hash refs/heads/<name>`,
+    Q5): a tag or another ref a looser lookup would take for it is no branch. None when there is no such branch."""
+    out = git_out(where, "show-ref", "--verify", "--hash", f"refs/heads/{name}")
+    out = out.strip() if out else ""
+    return out if FULL_ID.fullmatch(out) else None
+
+
+def head_state(where: Path, rel: str, at="HEAD"):
+    """file_state of `rel` as HEAD (`at`, the HEAD X2 read) holds it: the sha256 of its blob, `link:<target>` for a
+    link, `dir` for a tree or a submodule, None when HEAD lacks it, False when git cannot tell."""
+    out = git_bytes(where, "ls-tree", "-z", at, "--", rel)
     if out is None:
         return False
     if not out:
@@ -1818,11 +2002,11 @@ def head_state(where: Path, rel: str):
     return "link:" + os.fsdecode(data) if meta[0] == b"120000" else hashlib.sha256(data).hexdigest()
 
 
-def merge_changes(where: Path, start: str, values):
-    """The paths the merge commits after `start` (none a sealed commit reaches) hold apart from what merging their
-    two parents gives (`git merge-tree --write-tree`, git 2.38 or later): a conflict resolution or a change put into
-    the merge itself. None when git cannot tell (a merge of more than two parents included)."""
-    merges = git_out(where, "rev-list", "--merges", "HEAD", "--not", start, *values)
+def merge_changes(where: Path, start: str, values, at="HEAD"):
+    """The paths the merge commits after `start` up to `at` (none a sealed commit reaches) hold apart from what
+    merging their two parents gives (`git merge-tree --write-tree`, git 2.38 or later): a conflict resolution or a
+    change put into the merge itself. None when git cannot tell (a merge of more than two parents included)."""
+    merges = git_out(where, "rev-list", "--merges", at, "--not", start, *values)
     if merges is None:
         return None
     out = set()
@@ -1834,7 +2018,7 @@ def merge_changes(where: Path, start: str, values):
         try:
             proc = subprocess.run(["git", "-C", str(where), "merge-tree", "--write-tree", *parents],
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=60)
+                                  errors="replace", timeout=60, env=git_env())
         except (OSError, subprocess.TimeoutExpired):
             return None
         tree = proc.stdout.split("\n", 1)[0].strip() if proc.returncode in (0, 1) else ""
@@ -1847,49 +2031,195 @@ def merge_changes(where: Path, start: str, values):
     return out
 
 
-def changed_since(where: Path, start: str, sealed_status, values) -> tuple:
+def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> tuple:
     """(paths, pre-seal paths, None) a tree changed after the seal, or (None, None, why) when git cannot tell.
-    Committed: the paths of the commits after `start` that no sealed commit reaches (`git log --no-merges HEAD --not
-    <start> <sealed branch values>`), so a merge of work that was there at the seal brings no path, and what the
-    merges after `start` hold apart from merging their parents (merge_changes). A path dirty at the seal whose
-    content at HEAD and in the tree is still the sealed one is not counted again (committed as it was) and is
-    returned as a pre-seal path. Not committed: a `git status` path whose content (file_state) is not what it was at
-    the seal, and a path dirty at the seal that changed since."""
-    if git_out(where, "merge-base", "--is-ancestor", start, "HEAD") is None:
-        return None, None, f"HEAD no longer holds the sealed commit {start[:12]}"
-    log = git_out(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", "HEAD", "--not",
-                  start, *values)
+    Committed: the paths of the commits after `start` up to `at` (the HEAD X2 read once, K0) that no sealed commit
+    reaches (`git log --no-merges <at> --not <start> <sealed branch values>`), so a merge of work that was there at
+    the seal brings no path, and what the merges after `start` hold apart from merging their parents
+    (merge_changes). A path dirty at the seal whose content at HEAD and in the tree is still the sealed one is not
+    counted again (committed as it was) and is returned as a pre-seal path. Not committed: a `git status` path whose
+    content (file_state) is not what it was at the seal, and a path dirty at the seal that changed since.
+    The paths are the ones this check gave before (the same decoding and filter, G7). `lossy` (the fourth value) is
+    True when any name of the log, judged on its bytes before any filter, starts or ends with a line feed (a name of
+    line feeds alone included), holds a carriage return or is not UTF-8 (F6, G7); the close then
+    confirms no path line of the tree on its own."""
+    if git_out(where, "merge-base", "--is-ancestor", start, at) is None:
+        return None, None, f"HEAD no longer holds the sealed commit {start[:12]}", True
+    log = git_bytes(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", at, "--not",
+                    start, *values)
     now = status_paths(where)
     if log is None or now is None:
-        return None, None, "git log or git status failed"
-    merged = merge_changes(where, start, values)
+        return None, None, "git log or git status failed", True
+    merged = merge_changes(where, start, values, at)
     if merged is None:
-        return None, None, "git merge-tree failed for a merge since the seal"
+        return None, None, "git merge-tree failed for a merge since the seal", True
     sealed_status = sealed_status if isinstance(sealed_status, dict) else {}
     paths, pre = set(merged), set()
-    for rel in {x.strip("\n") for x in log.split("\0") if x.strip("\n")} - merged:
+    # G7: the names exactly as before (git_text, then the old filter), and the loss checked apart, on every name
+    lossy = any(x != x.strip(b"\n") or b"\r" in x or x.decode("utf-8", "replace").encode("utf-8") != x
+                for x in log.split(b"\0") if x)
+    names = [x for x in git_text(log).split("\0") if x.strip("\n")]
+    for rel in {x.strip("\n") for x in names} - merged:
         if rel in sealed_status and file_state(where / rel) == sealed_status[rel] \
-                and head_state(where, rel) == sealed_status[rel]:
+                and head_state(where, rel, at) == sealed_status[rel]:
             pre.add(rel)  # dirty at the seal and committed as it was
             continue
         paths.add(rel)
     for rel in now | set(sealed_status):
         if rel not in sealed_status or file_state(where / rel) != sealed_status[rel]:
             paths.add(rel)
-    return paths, pre - paths, None
+    return paths, pre - paths, None, lossy
 
 
-def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
-    """X2: (failures, notes) of tracked paths, branches and worktrees against the seal entry. A failure is (key,
-    line): `close --sorted <key>` confirms it (a branch name, a worktree path, `<tree>:<path>` or the tree for all
-    its paths); a key of None (cannot be checked) is never confirmed. A change another open order's write list
+def plain_name(text: str) -> bool:
+    """A5: a branch name or a path the close may match exactly: no U+FFFD, no control or format character or line
+    separator (tab and line feed included), no backslash, no space at either end (a Unicode space included; F6):
+    the seal and X2 read some names lossily."""
+    return REPLACEMENT not in text and "\\" not in text and text == text.strip() \
+        and not any(unicodedata.category(c) in LINE_BREAKERS for c in text)
+
+
+def record_ok(rec) -> bool:
+    """True when a merge record line holds every key merge_order writes, each of its type."""
+    return (isinstance(rec, dict)
+            and all(isinstance(rec.get(k), str) and FULL_ID.fullmatch(rec[k]) for k in ("tip", "base", "merge"))
+            and all(isinstance(rec.get(k), str) and rec[k]
+                    for k in ("order", "area", "branch", "into", "tree", "common"))
+            and Path(rec["order"]).name == rec["order"] and not rec["order"].startswith(".")
+            and isinstance(rec.get("paths"), list) and all(isinstance(p, str) for p in rec["paths"])
+            and type(rec.get("made_ns")) is int)
+
+
+def done_line(line: bytes) -> bytes:
+    """The done line that follows a record line (its bytes without the line feed) in `merges.jsonl` (F5)."""
+    return json.dumps({"done": hashlib.sha256(line).hexdigest()}).encode("ascii")
+
+
+def written_records(path: Path) -> tuple:
+    """([record], lines not read) of the merge records file `path`: a record counts only as a line record_ok takes
+    followed by its done line (F5); a last piece without a line feed (G2) and any other line that is no done line is
+    one line not read. Raises OSError."""
+    lines, out, broken = path.read_bytes().split(b"\n"), [], 0
+    if lines.pop().strip():  # G2: only lines that end with a line feed are complete
+        broken += 1
+    for n, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError, MemoryError):
+            rec = None
+        if isinstance(rec, dict) and set(rec) == {"done"}:
+            continue  # the done line of the record above it
+        if not record_ok(rec) or (lines[n + 1] if n + 1 < len(lines) else b"") != done_line(line):
+            broken += 1
+            continue
+        out.append(rec)
+    return out, broken
+
+
+def merge_records(o: Order, entry: dict, here) -> tuple:
+    """2.4: ([usable record], notes) of `merges.jsonl` beside the seals. A record is usable when its `common` is this
+    repository's git common folder (`here`), it was made after this seal entry (`made_ns`), and its order is closed
+    now (a closed marker naming it) and not abandoned. A line that is not such a record is skipped and counted in
+    one note; a file that cannot be read is one note and no record. A record line counts only when the next line is
+    its done line (done_line), which merge_order appends after the record line was written, synced and read back
+    (F5): an append that failed half way is never read. A line that cannot be read at all, nested too deep for the
+    reader included, is one line not read (F7)."""
+    path = seal_dir(o) / MERGES
+    if not path.exists() and not path.is_symlink():
+        return [], []
+    try:
+        written, broken = written_records(path)
+    except OSError:
+        return [], ["close: main to sort: auto: the merge records cannot be read"]
+    made, out = entry.get("made_ns"), []
+    for rec in written:
+        if here is None or rec["common"] != str(here) or type(made) is not int or rec["made_ns"] <= made:
+            continue
+        marker = seal_dir(o) / f"{rec['order']}.closed"
+        closed = marker_of(marker) if marker.exists() else {}
+        if closed.get("order") == rec["order"] and not closed.get("abandoned"):
+            out.append(rec)
+    return out, ([f"close: main to sort: auto: {broken} merge record lines not read"] if broken else [])
+
+
+def gitlink(where: Path, rev, rel: str):
+    """G8: True when `rel` is a submodule pointer (mode 160000) at commit `rev`, False when it is not, None when git
+    cannot tell (U8: the caller names the path)."""
+    if not rev:
+        return None
+    out = git_bytes(where, "--literal-pathspecs", "ls-tree", "-z", rev, "--", rel)
+    return None if out is None else out.startswith(b"160000 ")
+
+
+def same_checkout(where: Path, here) -> bool:
+    """G4: True when the git toplevel read at `where` is `where` itself and its git common folder is `here` (this
+    repository's): a stale worktree registration whose path another checkout took is not it."""
+    top = git_path(where, "rev-parse", "--show-toplevel")
+    return bool(top) and here is not None and Path(top).resolve() == Path(where) and common_dir(where) == here
+
+
+def merged_way(where: Path, now, sealed: dict, ref, own, records, sealed_b=None) -> tuple:
+    """A1 for one tree of the write list: ([[record, ...] per commit, newest first], None) when the seal entry
+    records the branch the tree was on (`on`, a name plain_name takes), the seal's branch map holds that branch at
+    the tree's sealed HEAD (`sealed_b`: a seal that read a branch moving between its reads confirms nothing, F3), the
+    tree is on that branch now (`ref`, read once by X2), that branch is not a branch item of this order (`own`), and
+    following first parents from the HEAD X2 read (`now`) reaches the sealed HEAD after one commit or more, each of
+    them the `merge` of a usable record whose `base` and `tip` are its two parents exactly, whose `into` is that
+    branch and whose `tree` is this tree. (None, why) otherwise; why holds fixed words and commit ids of 12
+    characters only."""
+    on, head = sealed.get("on"), sealed.get("head")
+    if not isinstance(on, str) or not on:
+        return None, "the seal entry records no branch of the tree"
+    if not plain_name(on):
+        return None, "the branch of the tree has a name the close does not match"
+    if ref != on:
+        return None, "the tree is not on the branch it was on at the seal"
+    if on in own:
+        return None, "the tree is on a branch of this order's write list"
+    if not now or not isinstance(head, str):
+        return None, "HEAD cannot be read"
+    if not isinstance(sealed_b, dict) or sealed_b.get(on) != head:
+        return None, "the seal read the branch at another commit than the tree"
+    commit, way = now, []
+    while commit != head:
+        found = [r for r in records if r["merge"] == commit]
+        if not found:
+            return None, f"commit {commit[:12]} is not an engine merge"
+        line = git_out(where, "rev-list", "--parents", "-n", "1", commit)
+        if line is None:
+            return None, "git rev-list failed"
+        parents = line.split()[1:]
+        hits = [r for r in found if [r["base"], r["tip"]] == parents and r["into"] == on and r["tree"] == str(where)]
+        if not hits:
+            return None, f"engine merge {commit[:12]} was recorded for other parents, another branch or another tree"
+        way.append(hits)
+        commit = parents[0]
+    if not way:
+        return None, "HEAD did not move since the seal"
+    return way, None
+
+
+def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) -> tuple:
+    """X2: (failures, notes, info) of tracked paths, branches and worktrees against the seal entry. A failure is
+    (key, line): `close --sorted <key>` confirms it (a branch name, a worktree path, `<tree>:<path>` or the tree for
+    all its paths); a key of None (cannot be checked) is never confirmed. A change another open order's write list
     names (open_alongside) is a note `close: other open order <name>: ...`, not a failure; a path dirty at the seal
     and committed as it was is a note `close: main to sort: pre-seal: <tree>: <path>`. Paths are printed through
-    one_line."""
+    one_line. Each tree's HEAD id and branch are read once (K0) and only they are used. `info`: "auto" {failure
+    index: (tree, record)} of the failures the usable merge `records` explain (A1 to A3, A5), "owner" {failure index:
+    tree} of the path lines and the lines of a tree's branch moving, "why" {tree: reason} of the trees A1 does not
+    stand for while there are usable records, "k0" {tree: (path, HEAD id, branch)}, "branches" the K2 value."""
     out, notes = [], []
     frags = fragments(o) + (widened(o) if amended else [])
     listed, branch_items, worktree_items = list_items(o, frags)
-    other_items = [(name, *list_items(o, f)) for name, f in others]
+    other_items = []
+    for name, f in others:
+        try:
+            other_items.append((name, *list_items(o, f)))
+        except (RuntimeError, OSError, ValueError):  # a path it names cannot be resolved (`~` of no user): no mask
+            continue
     sealed_trees = entry.get("trees") if isinstance(entry.get("trees"), dict) else {}
     sealed_b = entry.get("branches") if isinstance(entry.get("branches"), dict) else {}
     values = [v for v in sealed_b.values() if isinstance(v, str)]
@@ -1897,6 +2227,9 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
     now_b = branches(o.top)
     if now_b is None:
         out.append((None, "close: branches: cannot be checked (git for-each-ref failed)"))
+    k0, places = {}, {}  # places: failure index -> (tree, path) of a path line, or the branch of a `moved` line
+    lanes = {}  # failure index -> the path of a `worktree <path> is new` line (G1)
+    unwhole = set()  # the trees whose path names X2 did not read whole (F6)
 
     def path_line(tree, where, rel):
         if allowed_in(rel, listed.get(str(where), [])):
@@ -1907,6 +2240,7 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
         if owners:
             notes.append(f"close: other open order {', '.join(owners)}: {tree}: {one_line(rel)}")
         else:
+            places[len(out)] = (tree, rel)
             out.append((f"{tree}:{rel}", f"close: {tree}: {one_line(rel)} changed outside the write list"))
     trees = []
     for tree, _ in frags:
@@ -1919,14 +2253,26 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
         if git_out(where, "rev-parse", "--show-toplevel") is None:
             out.append((None, f"close: {tree}: cannot be checked ({'tree is gone' if head else 'not a tree'})"))
             continue
+        now = git_out(where, "rev-parse", "--verify", "-q", "HEAD")
+        now = now.strip() if now and FULL_ID.fullmatch(now.strip()) else None
+        if now is None and git_out(where, "rev-list", "-n", "1", "--all") != "":
+            # T3: a HEAD that could not be read in a repository with commits (a time-out, a failed git) is never
+            # read again as a later HEAD; only a repository without any commit goes on as before
+            out.append((None, f"close: {tree}: cannot be checked (HEAD cannot be read)"))
+            continue
+        k0[tree] = (where, now, branch_of(where))
+        at = now or "HEAD"  # a repository without commits: git reads HEAD and fails there as before
         start = head
         if not head:
-            start, why = fork_point(where, sealed, entry)
+            start, why = fork_point(where, sealed, entry, at)
             if start is None:
                 out.append((None, f"close: {tree}: cannot be checked ({why})"))
                 continue
-        paths, pre, why = changed_since(where, start, sealed.get("status") if head else {},
-                                   values + ([sealed["base"]] if isinstance(sealed.get("base"), str) else []))
+        paths, pre, why, lossy = changed_since(where, start, sealed.get("status") if head else {},
+                                               values + ([sealed["base"]] if isinstance(sealed.get("base"), str)
+                                                         else []), at)
+        if lossy:
+            unwhole.add(tree)  # F6: no path line of this tree is confirmed on its own
         if paths is None:
             out.append((None, f"close: {tree}: cannot be checked ({why})"))
             continue
@@ -1935,7 +2281,8 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
         notes += [f"close: main to sort: pre-seal: {tree}: {one_line(rel)}" for rel in sorted(pre)
                   if not allowed_in(rel, listed.get(str(where), []))]
     sealed_others = entry.get("others") if isinstance(entry.get("others"), dict) else {}
-    now_list = worktrees(o.top)
+    unread_trees = set()  # worktree paths git gave in bytes that are not UTF-8 (G5): nothing confirmed on them
+    now_list = worktrees(o.top, unread_trees)
     if now_list is None:
         out.append((None, "close: worktrees: cannot be checked (git worktree list failed)"))
         sealed_others = {}
@@ -1988,14 +2335,106 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=()) -> tuple:
             if owners:
                 notes.append(f"close: other open order {', '.join(owners)}: branch {name} {what}")
             else:
+                if what == "moved":
+                    places[len(out)] = name
                 out.append((name, f"close: branch {name} {what} outside the write list"))
     for path in sorted(now_trees - set(entry.get("worktrees") or []) - worktree_items):
         owners = [n for n, _, _, items in other_items if path in items]
         if owners:
             notes.append(f"close: other open order {', '.join(owners)}: worktree {path} is new")
         else:
+            lanes[len(out)] = path
             out.append((path, f"close: worktree {path} is new outside the write list"))
-    return out, notes
+    stood, why_not = {}, {}  # A1: tree -> the records on its way; tree -> why not, while there are usable records
+    for tree, (where, now, ref) in k0.items() if records else ():
+        sealed = sealed_trees.get(tree) if isinstance(sealed_trees.get(tree), dict) else {}
+        way, why = merged_way(where, now, sealed, ref, branch_items, records, sealed_b)
+        if way:
+            stood[tree] = way
+        else:
+            why_not[tree] = why
+    auto, owner, status_now = {}, {}, {}
+    for i, place in places.items():
+        if isinstance(place, tuple):  # A3: a path line of a tree A1 stands for
+            tree, rel = place
+            owner[i] = tree
+            way = stood.get(tree)
+            sealed_status = (sealed_trees.get(tree) or {}).get("status") if isinstance(sealed_trees.get(tree), dict) \
+                else None
+            if not way or tree in unwhole or not plain_name(rel) or not isinstance(sealed_status, dict) \
+                    or rel in sealed_status:
+                continue
+            if tree not in status_now:
+                status_now[tree] = status_paths(k0[tree][0])
+            if status_now[tree] is None or rel in status_now[tree]:
+                continue
+            hit = next((r for hits in way for r in hits if rel in r["paths"]), None)
+            if hit is None:
+                continue
+            links = [gitlink(k0[tree][0], rev, rel) for rev in (k0[tree][1], hit["base"])]
+            if None in links:  # U8: a lookup that failed is told apart from a submodule pointer
+                notes.append(f"close: main to sort: auto: {tree}: {one_line(rel)}: whether it is a submodule pointer "
+                             f"cannot be read (git ls-tree failed); its line is not confirmed")
+            elif not any(links):  # G8: a submodule pointer is never confirmed
+                auto[i] = (tree, hit, rel, tree)
+            continue
+        for tree, (_, now, ref) in k0.items():  # A2: the line of the branch a tree A1 stands for is on, moving
+            sealed = sealed_trees.get(tree) if isinstance(sealed_trees.get(tree), dict) else {}
+            if place in (ref, sealed.get("on")):
+                owner.setdefault(i, tree)
+            # F3: the move is from the sealed branch value (merged_way: the tree's sealed HEAD) to the end of the way
+            if tree in stood and ref == place and plain_name(place) and (now_b or {}).get(place) == now:
+                auto[i] = (tree, stood[tree][0][0], None, tree)
+                break
+    here = common_dir(o.top)
+    # Q1: a lane line leans on the target tree whose way holds its record; the close reads that tree again at its end
+    ways = [(tree, r) for tree, way in stood.items() for hits in way for r in hits]
+    for i, path in lanes.items():  # G1: the new worktree of a merged order, at the tip its record merged, clean
+        if path in unread_trees or not ways:
+            continue
+        for target, rec in ways:
+            closed = marker_of(seal_dir(o) / f"{rec['order']}.closed")
+            item = closed.get("branches", {}).get(rec["branch"]) if isinstance(closed.get("branches"), dict) else None
+            if not isinstance(item, dict) or item.get("tree") != path:
+                continue
+            head = git_out(Path(path), "rev-parse", "--verify", "-q", "HEAD")
+            if head and head.strip() == rec["tip"] and status_paths(Path(path), submodules=True) == set() \
+                    and same_checkout(Path(path), here):  # Q2: this repository's checkout at that root
+                auto[i] = (None, rec, path, target)
+                break
+    k2 = {}
+    roots = set(now_list or []) - unread_trees  # F2: a tree of the marker is a worktree root git lists
+    for name in branch_items:  # K2: from the tips and the trees read above, never read again
+        tip = now_b.get(name) if now_b else None
+        tip = tip if isinstance(tip, str) and FULL_ID.fullmatch(tip) else None
+        held = [where for where, now, ref in k0.values() if tip and ref == name and now == tip
+                and str(where) in roots and same_checkout(where, here)]
+        tree = str(held[0]) if len(held) == 1 else None
+        k2[name] = {"tip": tip, "tree": tree, "paths": list(listed.get(tree, [])) if tree else []}
+    return out, notes, {"auto": auto, "owner": owner, "why": why_not, "k0": k0, "branches": k2}
+
+
+def basis_now(k2: dict) -> dict:
+    """U1 (T1): the K2 value as the marker records it, read again after the rows ran, right before the marker is
+    written: a tree whose `git status` names a tracked path not committed (`uncommitted`), or that holds a file git
+    neither tracks nor ignores (`untracked`), or that cannot be read for either, is not what its tip holds, and a
+    branch no longer at its tip or no longer the tree's own has moved: `tip` is null then, so `dispatch merge` has
+    no basis. Each tree's status is read first, its branch and tip after it."""
+    out = {}
+    for name, item in k2.items():
+        out[name] = item = dict(item)
+        if not item["tree"] or not item["tip"]:
+            continue
+        where = Path(item["tree"])
+        dirty = git_bytes(where, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none")
+        loose = git_bytes(where, "ls-files", "-z", "--others", "--exclude-standard")
+        if dirty is None or dirty:
+            item.update(tip=None, uncommitted=True)
+        if loose is None or loose:
+            item.update(tip=None, untracked=True)
+        if item["tip"] and (branch_of(where) != name or branch_tip(where, name) != item["tip"]):
+            item["tip"] = None
+    return out
 
 
 def reseal_changes(o: Order, first: dict, last: dict) -> list:
@@ -2390,6 +2829,7 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         return EXIT_FAIL, failures + [f"close: DRY-RUN FAIL {len(failures)} (0 rows not run)" if dry
                                       else f"close: FAIL {len(failures)}"]
     sort, extra, entry, used, confirmed, covered = [], [], None, [], [], {k: 0 for k in sorted_keys}
+    info, auto_hits, here, listed = None, {}, None, None  # 2.4 and the marker's new keys (K1 to K4)
     seal = read_seal(seal_dir(o) / f"{o.name}.json")
     no_run, own = None, False
     if not isinstance(seal, dict):
@@ -2408,15 +2848,31 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
             failures.append("close: seal is newer than the return")
         fails, sort, changed = area_changes(o, entry, amended)
         failures += fails
-        fails, notes = tree_changes(o, entry, amended, open_alongside(o, entry))
-        for key, line in fails:
+        here = common_dir(o.top)  # K1
+        records, record_notes = merge_records(o, entry, here)
+        unread = []  # U4: the closed markers that cannot be read
+        fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records)
+        notes = unread + notes
+        left = []
+        for i, (key, line) in enumerate(fails):
             tree_key = key.split(":", 1)[0] if key and ":" in key else None
             by = key if key in sorted_keys else tree_key if tree_key in sorted_keys else None
             if key is not None and by is not None:
                 confirmed.append(f"close: CONFIRMED (--sorted): {line[len('close: '):]}")
                 covered[by] += 1
+            elif key is not None and i in info["auto"]:  # 2.4: after --sorted, by the failure (A5), not its text
+                tree, rec, rel, target = info["auto"][i]
+                auto_hits.setdefault(tree, []).append((key, line, rec, rel, target))
             else:
                 failures.append(line)
+                left.append(i)
+        back = [f"close: main to sort: auto: a tree of the write list is not confirmed ({why})"  # A6
+                for tree, why in info["why"].items() if any(info["owner"].get(i) == tree for i in left)]
+        notes += record_notes + list(dict.fromkeys(back))
+        texts = entry.get("texts") if isinstance(entry.get("texts"), dict) else {}
+        text = next((t for k, t in texts.items() if Path(k) == o.path.resolve() and isinstance(t, str)), None)
+        line = write_list_line(text) if text is not None else None
+        listed = [[tree, items] for tree, items in fragments_of(line)] if line is not None else None  # K3
         sort += notes + reseal_changes(o, seal["entries"][0], entry) + premise_changes(o, seal["entries"][0], entry)
         if amended:
             sort += amended_lines(o, entry)
@@ -2433,11 +2889,60 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
     failures += return_problems(o)
     if own: failures += question_problems(o, seal, entry)
     rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used)
+    auto_lines, by_auto = [], []
+    # A1, F4, G6, Q1 to Q3: read again at the end every tree a confirmation leans on (its own lines, or the target of
+    # a lane line) and every confirmed lane: all `git status` first, then HEADs and branches, the branch tips last,
+    # then nothing but the marker is written. What moved, or cannot be read, keeps its failures.
+    lanes = auto_hits.get(None, [])
+    needed = [t for t in auto_hits if t is not None] + [h[4] for h in lanes if h[4] not in auto_hits]
+    needed = list(dict.fromkeys(needed))
+    k0 = info["k0"] if info else {}
+    dirty = {t: status_paths(k0[t][0]) for t in needed}
+    clean = {h[3]: status_paths(Path(h[3]), submodules=True) == set() for h in lanes}
+    ends = {t: git_out(where, "rev-parse", "--verify", "-q", "HEAD") for t, (where, _, _) in k0.items()}
+    ends = {t: end.strip() if end and FULL_ID.fullmatch(end.strip()) else None for t, end in ends.items()}
+    heads = {t: (ends[t], branch_of(k0[t][0])) for t in needed}
+    at = {h[3]: (git_out(Path(h[3]), "rev-parse", "--verify", "-q", "HEAD"), same_checkout(Path(h[3]), here))
+          for h in lanes}
+    tips = {t: branch_tip(k0[t][0], k0[t][2]) if k0[t][2] else None for t in needed}
+    still = {t: dirty[t] is not None and heads[t][0] is not None and heads[t][0] == k0[t][1]
+             and heads[t][1] == k0[t][2] and tips[t] is not None and tips[t] == k0[t][1]
+             for t in needed}
+    for tree, (_, now, _) in k0.items():  # U2: what git log read at the HEAD K0 read misses a later commit
+        if ends[tree] != now:  # a repository without commits reads None at both ends
+            failures.append(f"close: {tree}: HEAD moved during the close ({now[:12] if now else 'no commit'} to "
+                            f"{ends[tree][:12] if ends[tree] else 'a HEAD that cannot be read'}); close it again")
+
+    def confirm(key, line, rec):
+        auto_lines.append(f"close: CONFIRMED (auto: engine merge {rec['merge'][:12]} of {one_line(rec['order'])})"
+                          f": {line[len('close: '):]}")
+        by_auto.append({"key": key, "line": line, "merge": rec["merge"]})  # K4
+    for tree, hits in auto_hits.items():
+        if tree is None:  # G1: a new worktree of a merged order: clean, at the merged tip, its target still in place
+            for key, line, rec, path, target in hits:
+                head, own_checkout = at[path]
+                if clean[path] and head and head.strip() == rec["tip"] and own_checkout and still.get(target):
+                    confirm(key, line, rec)
+                else:
+                    failures.append(line)
+            continue
+        if not still[tree]:
+            failures += [line for _, line, _, _, _ in hits]
+            sort.append("close: main to sort: auto: a tree of the write list moved during the close; its lines are "
+                        "not confirmed")
+            continue
+        kept = [hit for hit in hits if hit[3] is None or hit[3] not in dirty[tree]]
+        if len(kept) < len(hits):  # a path git status names now: that path line fails
+            failures += [line for _, line, _, rel, _ in hits if rel is not None and rel in dirty[tree]]
+            sort.append("close: main to sort: auto: a path of the write list changed during the close; its line is "
+                        "not confirmed")
+        for key, line, rec, _, _ in kept:
+            confirm(key, line, rec)
     failed = len(failures) + sum(1 for ok, _ in rows if not ok)
     if used:
         extra.append("close: verdicts used: " + ", ".join(f"{p} (round {n}, sha256 {d[:12]})" for p, n, d in used))
     keys = [f"close: sorted key {one_line(k)}: {n} lines" for k, n in covered.items()] if sorted_keys else []
-    lines = failures + sort + confirmed + keys + [line for _, line in rows] + extra
+    lines = failures + sort + confirmed + auto_lines + keys + [line for _, line in rows] + extra
     if dry:  # a row it did not run is no failure: f counts the failure lines and the other rows that failed
         kinds = [m.group(2) for m in map(ROW.match, o.rows) if m]
         skipped = [ok for (ok, _), kind in zip(rows, kinds) if kind in ("run", "grep0", "files0")]
@@ -2449,10 +2954,19 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
             lines += record_close_fail(o, failed)
         return EXIT_FAIL, lines + [f"close: FAIL {failed}"]
     marker = seal_dir(o) / f"{o.name}.closed"
+    first = time.time_ns()  # T2: the first close's time, kept when the order is closed again
+    if marker.exists():
+        first = first_close(marker)[1]
+        if first is None:  # U4: a time no seal entry is made before, so it masks nothing, rather than the file's time
+            first = 0
+            lines.append(f"close: main to sort: the closed marker of {o.name} cannot be read; its first close time is "
+                         f"unknown, so it masks no other order's lines")
+    basis = basis_now(info["branches"]) if info else {}  # U1: read after the rows, right before the marker
     try:
         write_json(marker, {"order": o.name, "closed": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                             "judged": sorted(judged), "sorted": sorted(sorted_keys), "reason": reason,
-                            "confirmed": confirmed})
+                            "confirmed": confirmed, "auto": by_auto, "common": str(here) if here else None,
+                            "branches": basis, "list": listed, "first_closed": first})
     except OSError as exc:
         raise Stop(f"close: cannot write closed marker {marker} ({type(exc).__name__})")
     lines.append(f"close: next: write the registry row: {ENTRY} records add {shlex.quote(str(o.top))} "
@@ -2520,14 +3034,305 @@ def abandon(path: Path, home, reason: str) -> tuple:
                f"{o.name} Superseded '<summary>'"]
 
 
+# --- merge (M1 to M6) -----------------------------------------------------------------------------------
+def unfinished(top: Path):
+    """[the IN_PROGRESS git paths there are in the tree], or None when git cannot tell (M3, G9)."""
+    found = []
+    for part in IN_PROGRESS:
+        place = git_path(top, "rev-parse", "--git-path", part)
+        if place is None:
+            return None
+        if os.path.lexists(top / place):
+            found.append(part)
+    return found
+
+
+def left_state(state) -> str:
+    """The words `merge` adds for what unfinished() found: '' for nothing, else '; ...' (G9)."""
+    if state == []:
+        return ""
+    if state is None:
+        return "; the merge state of the tree cannot be read"
+    if "MERGE_HEAD" in state:
+        return "; an unfinished merge is left (git merge --abort)"
+    return "; an unfinished rebase, cherry-pick or revert is left"
+
+
+def ignore_files_on_the_way(o: Order, top: Path, record: Path, rels) -> list:
+    """G10: the `.gitignore` paths a merge into the main worktree changes in the record's folder or a folder above
+    it; whether git ignores the record after such a merge cannot be read before it is made."""
+    if top != o.top:
+        return []
+    try:
+        rel = PurePosixPath(record.relative_to(o.top).as_posix())
+    except ValueError:
+        return []
+    return [r for r in rels if PurePosixPath(r).name == ".gitignore"
+            and (PurePosixPath(r).parent == PurePosixPath(".") or rel.is_relative_to(PurePosixPath(r).parent))]
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def append_line(path: Path, data: bytes):
+    """M6 (G2): puts `path` in place again with the record line `data` (ending with a line feed) and its done line
+    (done_line; F5) added. Under an exclusive lock on the seal folder: the file now (a regular file, never through a
+    link; none yet reads as empty) with an incomplete last piece set aside on a line of its own as `{"incomplete":
+    ...}` (Q6: never made whole, so never a record or a done line, and counted as a line not read), the record line
+    and the done line are
+    written to a temporary file in the same folder, synced and read back, and only then put in place with
+    os.replace, so a reader sees the old file or the whole new one, never a line whose write can still fail. The
+    folder is synced after the replace; a failure there is not reported, the new file being whole and in place.
+    None, or why not (nothing is put in place then)."""
+    import fcntl  # the engine's locks are POSIX (review_rounds.locked_ledger)
+    try:
+        lock = os.open(path.parent, os.O_RDONLY)
+    except OSError as exc:
+        return type(exc).__name__
+    tmp = None
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            return "not a regular file"
+        old = path.read_bytes() if path.exists() else b""
+        if old and not old.endswith(b"\n"):  # Q6: an incomplete last piece never becomes a line that reads
+            head, cut, piece = old.rpartition(b"\n")
+            old = head + cut + json.dumps({"incomplete": piece.decode("utf-8", "replace")}).encode("ascii") + b"\n"
+        new = old + data + done_line(data[:-1]) + b"\n"
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+        try:
+            write_all(fd, new)
+            os.fsync(fd)
+            if os.pread(fd, len(new) + 1, 0) != new:
+                return "the file read back is not the file written"
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        tmp = None
+        try:
+            os.fsync(lock)
+        except OSError:
+            pass  # the new file is whole and in place; the folder entry reaches the disk with the next sync
+        return None
+    except OSError as exc:
+        return type(exc).__name__
+    finally:
+        if tmp is not None and os.path.lexists(tmp):
+            os.unlink(tmp)
+        os.close(lock)
+
+
+def merge_order(path: Path, home, dry: bool) -> tuple:
+    """(exit code, lines) of `merge` (M1 to M6): the one branch of a closed order merged into the branch of the
+    current tree by a merge commit the engine makes (never a fast-forward of the merged branch itself), as the closed
+    marker recorded it, and the merge record appended to `merges.jsonl`
+    beside the seals. Any check that fails is one `merge: <reason>` line and exit 6, before anything is merged."""
+    o = Order(path, home)
+    check_header(o, [])
+
+    def no(why):
+        return EXIT_FAIL, [f"merge: {why}"]
+    if o.name is None or o.area is None or not o.area.is_dir():
+        return no("the order names no area folder")
+    if o.path.resolve().parent != o.area.resolve():  # U6: a copy elsewhere is not the order the seal and marker name
+        return no(f"the order file given is not {o.name}{ORDER_SUFFIX} in its area folder {shown(o, o.area)}; "
+                  f"give that file")
+    elsewhere = repository_problem(o, Path.cwd())
+    if elsewhere:
+        return no(elsewhere)
+    folder, name = seal_dir(o), o.name
+    seal = read_seal(folder / f"{name}.json")
+    if not isinstance(seal, dict):
+        return no(f"no seal for {name}" if seal is None else f"seal of {name} cannot be read; report it to the user")
+    if seal.get("area") != str(o.area):
+        return no(f"seal of {name} belongs to {one_line(seal.get('area'))}")
+    marker = folder / f"{name}.closed"  # M1
+    if not marker.exists():
+        return no(f"{name} is not closed (no closed marker); close it first")
+    data = marker_of(marker)
+    if data.get("order") != name:  # T5: a marker that names another order (or none) is no basis to merge on
+        return no(f"the closed marker of {name} names another order, or none")
+    if data.get("abandoned"):
+        return no(f"{name} was abandoned")
+    basis = data.get("branches")
+    if not isinstance(data.get("common"), str) or not isinstance(basis, dict):
+        return no(f"the closed marker of {name} records no merge basis (closed before dispatch merge); close it "
+                  f"again, or merge it by hand")
+    here = common_dir(Path.cwd())
+    if here is None or data["common"] != str(here):
+        return no(f"the closed marker of {name} is of another repository")
+    if len(basis) != 1:
+        return no(f"the closed marker of {name} records {len(basis)} branches; dispatch merge takes one (merge by "
+                  f"hand)")
+    (branch, item), = basis.items()
+    item, shown_b = item if isinstance(item, dict) else {}, one_line(branch)
+    tip, allowed = item.get("tip"), item.get("paths")
+    if (not isinstance(tip, str) or not FULL_ID.fullmatch(tip)) and item.get("uncommitted"):  # T1, U1
+        return no(f"the tree of {shown_b} had changes not committed when {name} closed (or its git status could not "
+                  f"be read); commit them and close it again")
+    if (not isinstance(tip, str) or not FULL_ID.fullmatch(tip)) and item.get("untracked"):  # U1
+        return no(f"the tree of {shown_b} had files git does not track when {name} closed (or they could not be "
+                  f"listed); add and commit them, or ignore them, and close it again")
+    if not isinstance(tip, str) or not FULL_ID.fullmatch(tip):
+        return no(f"the closed marker of {name} records no tip of {shown_b} (the branch was gone, moved during the "
+                  f"close or unread)")
+    if not isinstance(item.get("tree"), str) or not item["tree"]:
+        return no(f"the closed marker of {name} records no tree of the write list on {shown_b}")
+    if not isinstance(allowed, list) or not all(isinstance(p, str) for p in allowed):
+        return no(f"the closed marker of {name} records no paths of {shown_b}")
+    top = git_path(Path.cwd(), "rev-parse", "--show-toplevel")
+    if not top:
+        return no("the current folder is in no git tree, or its path is not UTF-8")
+    top = Path(top).resolve()  # the path whole: bytes, only git's line feed comes off (F6, G5)
+    if branch_tip(top, branch) != tip:  # M2, by the exact ref (Q5)
+        return no(f"branch {shown_b} is not at the tip its close checked ({tip[:12]})")
+    into = branch_of(top)  # M3
+    if into is None:
+        return no("the current tree is not on a branch")
+    if into == branch:
+        return no(f"the current tree is on {shown_b}, the branch to merge")
+    state = unfinished(top)
+    if state is None:
+        return no("the current tree cannot be checked (git rev-parse failed)")
+    if state:
+        return no("a merge, rebase, cherry-pick or revert is in progress in the current tree")
+    dirty = git_bytes(top, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none")
+    if dirty is None:
+        return no("the current tree cannot be checked (git status failed)")
+    if dirty:
+        return no("the current tree has changes not committed")
+    base = git_out(top, "rev-parse", "--verify", "-q", "HEAD")
+    base = base.strip() if base else ""
+    if not FULL_ID.fullmatch(base):
+        return no("the current tree has no commit to merge into")
+    made = git_out(top, "merge-tree", "--write-tree", "--no-messages", base, tip)  # M4: exit 0 only, no conflict
+    made = made.split()[0] if made and made.split() else ""
+    if not FULL_ID.fullmatch(made):
+        return no(f"{shown_b} does not merge without a conflict into {one_line(into)} (git merge-tree)")
+    delta = git_bytes(top, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", base, made)
+    if delta is None:
+        return no("the merge cannot be read (git diff failed)")
+    names = [x for x in delta.split(b"\0") if x]
+    if not names:
+        return no("the merge changes no path")
+    try:
+        rels = [x.decode("utf-8") for x in names]
+    except UnicodeDecodeError:
+        return no("the merge changes a path that is not UTF-8")
+    if any(REPLACEMENT in r or any(unicodedata.category(c) in LINE_BREAKERS for c in r) for r in rels):
+        return no("the merge changes a path with a control character or U+FFFD")
+    outside = [r for r in rels if not allowed_in(r, allowed)]
+    if outside:
+        return no(f"the merge changes {len(outside)} paths outside the write list of {name}: {one_line(outside[0])}")
+    # U7: a path above one the merge makes that is a file or a link here stands in its way too
+    ups = sorted({p.as_posix() for r in rels for p in PurePosixPath(r).parents if p != PurePosixPath(".")} - set(rels))
+    ups = [u for u in ups if os.path.islink(top / u) or (os.path.lexists(top / u) and not os.path.isdir(top / u))]
+    # G9: nothing of the user's lost
+    tracked = git_bytes(top, "--literal-pathspecs", "ls-files", "-z", "--", *rels, *ups)
+    if tracked is None:
+        return no("the current tree cannot be checked (git ls-files failed)")
+    known = {x.decode("utf-8", "replace") for x in tracked.split(b"\0") if x}
+    blocked = [r for r in ups + rels if r not in known and os.path.lexists(top / r)]
+    if blocked:
+        return no(f"the merge would overwrite {len(blocked)} paths git does not track here: {one_line(blocked[0])}")
+    record = folder / MERGES
+    if git_quiet(o.top, "check-ignore", "-q", "--", str(record)) != 0:  # the record holds absolute paths
+        return EXIT_CONFIG, [f"merge: improve_root must be git-ignored ({shown(o, o.improve)}); nothing merged"]
+    rules = ignore_files_on_the_way(o, top, record, rels)  # G10
+    if rules:
+        return no(f"the merge changes {one_line(rules[0])} on the way to the merge records, so whether git ignores "
+                  f"them after it cannot be read before; merge it by hand")
+    if dry:
+        return 0, [f"merge: DRY-RUN PASS {name} ({len(rels)} paths)"]
+    # M5 (F1): the engine makes the merge commit of the previewed tree itself, so the commit it records is always
+    # one it made; G3: the branch moves to it only from `base` (git's compare and swap), then the tree follows
+    message = f"Merge branch '{branch}' into {into}"
+    new = git_path(top, "commit-tree", made, "-p", base, "-p", tip, "-m", message) or ""
+    if not FULL_ID.fullmatch(new):
+        return no("git commit-tree failed; nothing was merged")
+    unreachable = f"the merge commit {new[:12]} the engine made is left unreachable"
+    state = unfinished(top)
+    if branch_of(top) != into or git_path(top, "rev-parse", "--verify", "-q", "HEAD") != base or state != []:
+        return no(f"the current tree changed since the preview; nothing was merged ({unreachable})"
+                  f"{left_state(state)}")
+    # Q7: the index is refreshed before the branch moves, and no git call after the move has its result left unread
+    if git_quiet(top, "update-index", "-q", "--refresh") != 0:
+        return no(f"the index of the current tree cannot be refreshed; nothing was merged ({unreachable})")
+    ref, shown_i = f"refs/heads/{into}", one_line(into)
+    unknown = f"cannot be known: {one_line(ref)} cannot be read again; sort it by hand (git status, git log)"
+
+    def elsewhere(on):  # U5 (V M2): the tree went to another branch after the last check; read-tree followed it there
+        return "" if on == into else (f"; the current tree is on {one_line(on) if on else 'no branch'} now, not on "
+                                      f"{shown_i}, and its index and working tree hold the merge's changes (see git "
+                                      f"status)")
+    if git_bytes(top, "update-ref", "-m", message, ref, new, base) is None:
+        moved = branch_tip(top, into)  # T4: git may have moved it before it failed or timed out; read the exact ref
+        if moved is None:  # U5
+            return no(f"git update-ref failed, and whether it moved branch {shown_i} to the merge commit {new[:12]} "
+                      f"{unknown}")
+        if moved == new:  # U3: this merge, or another merge of the order in the same second that made the same commit
+            try:
+                done = any(r["merge"] == new and r["order"] == name and r["into"] == into and r["tree"] == str(top)
+                           for r in written_records(record)[0]) if record.exists() else False
+            except OSError:
+                done = False
+            if done:  # the other merge made it, followed it and recorded it: nothing of it is touched
+                return 0, [f"merge: {name} is already merged and recorded ({new[:12]}); nothing was done here"]
+            return no(f"branch {shown_i} is at the merge commit {new[:12]}, but git update-ref failed here: another "
+                      f"merge of {name} may have made the same commit, so the branch is not set back; no record is "
+                      f"written, and the index and working tree may not follow it yet; sort it by hand (git status)")
+        return no(f"branch {shown_i} is no longer at {base[:12]} (it is at {moved[:12]}); nothing was merged "
+                  f"({unreachable})" if moved != base else
+                  f"git update-ref failed and branch {shown_i} is still at {base[:12]}; nothing was merged "
+                  f"({unreachable})")
+    if git_bytes(top, "read-tree", "-m", "-u", base, new) is None:
+        back = git_bytes(top, "update-ref", "-m", "dispatch merge: set back", ref, base, new)
+        now = branch_tip(top, into) if back is None else base  # U5: a set back that failed may still have moved it
+        away = elsewhere(branch_of(top))
+        if now is None:
+            return no(f"the working tree could not follow the merge commit {new[:12]}{away}, and whether branch "
+                      f"{shown_i} was set back to {base[:12]} {unknown}")
+        return no(f"the working tree could not follow the merge, so the branch is set back to {base[:12]}; the "
+                  f"index and the working tree may be left half changed (see git status){away}; nothing was merged "
+                  f"({unreachable})" if now == base else
+                  f"the working tree could not follow the merge commit {new[:12]} and the branch could not be set "
+                  f"back to {base[:12]}; the index and the working tree may be left half changed{away}; sort it by "
+                  f"hand")
+    on, now, state = branch_of(top), branch_tip(top, into), unfinished(top)
+    if on != into:  # U5 (V M2): both branches and what the index holds
+        return EXIT_FAIL, [f"merge: merge commit {new[:12]} is left without a record (the current tree left the "
+                           f"branch): branch {shown_i} moved to it{elsewhere(on)}; undo it or sort it by hand"]
+    why = ("the branch is not at it" if now != new else
+           left_state(state)[2:] or None)  # G9: the state read, and nothing unfinished in it
+    if why:
+        return EXIT_FAIL, [f"merge: merge commit {new[:12]} is left without a record ({why}); undo it or sort it by "
+                           f"hand"]
+    if git_quiet(o.top, "check-ignore", "-q", "--", str(record)) != 0:  # G10: read again before the record
+        return EXIT_CONFIG, [f"merge: git no longer ignores the merge records after the merge; merge commit "
+                             f"{new[:12]} is left without a record"]
+    row = {"order": name, "area": str(o.area), "branch": branch, "tip": tip, "base": base, "merge": new,
+           "into": into, "tree": str(top), "common": str(here), "paths": rels, "made_ns": time.time_ns()}  # M6
+    why = append_line(record, (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+    if why:
+        return EXIT_CONFIG, [f"merge: cannot write the merge record {shown(o, record)} ({why}); merge commit "
+                             f"{new[:12]} is left without a record"]
+    return 0, [f"merge: PASS {name} {new[:12]}",
+               "merge: next: the close of an order sealed before this merge confirms its branch and path lines on "
+               "its own (close: CONFIRMED (auto: engine merge ...))"]
+
+
 USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]\n"
          "       dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] "
          "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]\n"
+         "       dispatch_check.py merge <order file> [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py audit <area folder> [--home <dir>]")
 TAKES = {"order": {"--dry-run", "--reseal"},
          "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon", "--dry-run"},
-         "audit": set()}
+         "merge": {"--dry-run"}, "audit": set()}
 
 
 def main(argv=None) -> int:
@@ -2595,6 +3400,10 @@ def main(argv=None) -> int:
         if rest[0] == "close":
             code, lines = (abandon(target, home, reason) if abandoning else
                            close(target, home, judged, "--order-amended" in seen, timeout, sorted_keys, reason, dry))
+            print("\n".join(lines))
+            return code
+        if rest[0] == "merge":
+            code, lines = merge_order(target, home, dry)
             print("\n".join(lines))
             return code
         failures, o = check_order(target, home)
