@@ -8,6 +8,13 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `dispatch plan <area folder> <name> --tree <worktree | .> --paths <paths> [--raise <grade>] [--dry-run]` reads the
+  proposed grade of the write list it builds with the function `dispatch order` uses, prints the procedure of that
+  grade as `procedure:` lines (role words; the one lane named is the second-judgment lane the rules layer resolves),
+  and writes an implementation order template (header block with a role line to fill, write list, closure rows,
+  return format) once, only after the template, with sample values in its
+  placeholders, passes the order check from memory but for its goal verdict; `dispatch order` and the close's
+  check fail an order with a placeholder of that list left, and a subagent may run `plan` with `--dry-run` only.
 - `dispatch order` proposes a grade for an implementation order from the paths of its write list and widening lines
   and prints it as one `grade:` line (fixed words and numbers, handed on by the Agent gate); a header grade below the
   proposal fails without a lowered-grade line, the paths are read as the close reads them (a path under a named tree

@@ -7,6 +7,8 @@ of one records area.
                     [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]
   dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]
   dispatch_check.py merge <order file> [--dry-run] [--home <dir>]
+  dispatch_check.py plan <area folder> <name> --tree <worktree | .> --paths <path>[,<path>...] [--raise <grade>]
+                    [--dry-run] [--home <dir>]
   dispatch_check.py audit <area folder> [--home <dir>]
 
 An order is `<records_root>/<area>/<name>-order.md` in the main worktree (records_root from `rules_layer.py paths`
@@ -77,6 +79,9 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        label (header_lines, line_after). The evidence path is relative to the repository root and is judged as
        written: its folder is the area folder and its name ends in `-return.md` or matches `*-verdict*.md` (not
        a `main-*` note). It must exist, and the file a link leads to must be in the area folder too.
+  O15  no line holds a placeholder `plan` writes (a `<<...>>` word equal to one of PLACEHOLDERS; other `<<` and `>>`
+       text is not one), at every stage and in the close's check too (check_placeholders): one failure line with
+       the line numbers, none of the order's text.
 
   Premise (check_premise, `order` only): the rules file lines the order text cites as `path:line` outside fences
        (rules_layer.rule_cites: a file in a folder named rules, a file named CLAUDE.md, a file the premise section's
@@ -140,7 +145,7 @@ yet and marks it used. `--dry-run` writes nothing and passes when the checks pas
 fails `order` and `close` alike.
 
 Close (`close`, X0 to X8): the main session runs it after the return, before it writes the registry row.
-  X0  O1, O2, O4 to O11 and O14 again (the registry check O12 is left out; O9 at grade ④ with the round cap rule),
+  X0  O1, O2, O4 to O11, O14 and O15 again (the registry check O12 is left out; O9 at grade ④ with the round cap rule),
       O3 only with `--order-amended` (with the widening lines and the gate globs of now), and each test module a
       run row names (`discover -p`, `tests.<module>`) exists in the row's tree.
   X1  the seal is there, belongs to this order's area, and its baseline entry is older than the return file; the
@@ -318,6 +323,23 @@ and only then `merge: PASS <order> <12 hex>` is printed (a record that cannot be
 runs M1 to M4.
 The record path must be one git ignores (exit 3).
 
+`plan <area folder> <name> --tree <tree> --paths <paths>` (gradeplan U2, the main session) writes the template of an
+implementation order `<area folder>/<name>-order.md` once: the area folder and the name are judged first as O1 and
+O2 judge an order's place (plan_name_problem; an area folder directly under records_root with an AREA_RE name that is
+not the state folder), then the write list built from `--tree` (relative to the toplevel as tree_path reads it, or
+`.`) and `--paths` is read by check_grade from the template's bytes (Order with `raw`), `--raise` above the proposal
+becomes the header grade and below it fails, the procedure of the grade (PLAN_STEPS: role words and the confirming
+rounds; the only lane name is the second-judgment lane rules_layer.second_judgment reads) is printed as `procedure:`
+lines after the grade line, and the template (plan_template: a role line of placeholders the main session fills, the
+closure rows, the return format, PLACEHOLDERS in the form each line takes) is checked from its bytes with SAMPLES in its placeholders (check_order with `raw`). It
+is written only when nothing fails but the goal verdict that does not exist yet (PRIOR_MISSING, the whole line); a
+failure of the area or the setup (o.env) is printed as it is, any other as an engine defect, and nothing is written.
+It never overwrites (an existing path, a link included, fails, `--dry-run` too) and writes no other file. A seal of
+the name another area owns, or one that cannot be read, refuses the name (exit 6). In the write list a path that is a
+folder of the tree gets its `/`, and a tree not there yet gets its new-worktree item; a `~` tree is written expanded
+in every place (tree head, tree line, run rows), as no shell expands a run row. An argument with `~` of no user or a character UTF-8 cannot hold (Cs) is exit 2.
+`--dry-run` prints the template instead. Exit 0, 2 (an argument outside these rules), 3, or 6 (refused).
+
 `audit` lists, for one area folder, the closed orders without a registry row and the Completed registry rows of
 orders sealed for the area without a closed marker or with an abandoned one (each a failure), and the sealed
 orders not closed yet (shown only).
@@ -390,7 +412,7 @@ PROGRAMS = ("test", "grep", "python", "git")  # and `uv run` before one of them
 SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
 KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:", "rule_line": "규칙 문장:", "keep_type": "지키는 유형:", "act_type": "동작 유형:", "lowered": "등급 내림:"}
-KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}}
+KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}, "context_heading": "## 맥락", "decisions_heading": "## 메인 결정", "return_heading": "## 반환 형식", "return_lines": ("첫 줄은 받은 추가 지시 수다.", "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.", "마지막 두 줄은 「{decisions}」와 「{better}」로 시작한다.")}
 # The warning line W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py) imports
 # these to hand exactly these lines to the model (gradeplan G3 took W1 to W3 out: the order check fails instead).
 GRADE_WARNINGS = ("WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)",)
@@ -433,6 +455,12 @@ WORKTREE_ITEM = re.compile(r"^worktree `[^`]+`\(" + re.escape(KO_WORDS["new"]) +
 HANGUL_SYLLABLE = "[\uac00-\ud7a3]"
 GRADE_TOKEN = re.compile(r"([①②③④]|[1-4])(?![0-9A-Za-z" + HANGUL_SYLLABLE[1:-1] + "])")
 RAISED_VERDICT = "*-verdict*.md"
+# gradeplan U2: the placeholders `plan` writes into an order template (O15 refuses an order that still holds one).
+# Only a `<<...>>` word equal to one of these counts, so an order that writes about `<<` and `>>` is not refused.
+PLACEHOLDERS = ("<<title>>", "<<goal>>", "<<clause>>", "<<role-id>>", "<<role-model>>", "<<role-effort>>",
+                "<<branch>>", "<<context>>", "<<decisions>>", "<<test-command>>")
+PLACEHOLDER_WORD = re.compile(r"<<([^<>\n]*)>>")
+PRIOR_MISSING = "{path} does not exist"  # O9: a goal verdict not written yet (a plan template waits for it)
 
 
 class Stop(Exception):
@@ -504,14 +532,17 @@ def split_outside(text: str, sep: str) -> list:
 class Order:
     """One order file read for the checks."""
 
-    def __init__(self, path: Path, home):
+    def __init__(self, path: Path, home, raw: bytes | None = None):
+        """`raw`: the order's bytes, read from memory and not from `path` (gradeplan U2: `plan` checks a template
+        before it writes it; the path is where the order would stand)."""
         self.path, self.home = path, home
         try:  # the bytes checked (G3: the seal records these bytes or nothing); the text read as read_text reads it
-            self.raw = path.read_bytes()
+            self.raw = path.read_bytes() if raw is None else raw
             self.text = self.raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         except (OSError, UnicodeDecodeError) as exc:
             raise Stop(f"order: cannot read {path} ({type(exc).__name__})")
         self.proposal, self.gate_notes = None, []  # G1: (proposed grade or None, reason); G2: notes of the gates
+        self.env = []  # U2: failure lines of the area and the setup (goal verdicts, layer, registry, structure gate)
         self.lines = self.text.splitlines()
         rules = load_sibling("rules_layer")
         found = rules.describe_paths(path.parent, home, main_worktree=True)
@@ -814,7 +845,7 @@ def prior_problem(o: Order, seen: tuple = (), grade=None, closing=False) -> str 
             return f"{text} is not in the area folder {o.area if o.area is not None else '(no area)'}"
         last = latest(path)
         if last is None:
-            return f"{text} does not exist"
+            return PRIOR_MISSING.format(path=text)
         try:
             lines = last.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError) as exc:
@@ -1428,24 +1459,45 @@ def check_premise(o: Order, out: list):
     o.premise = {"cites": cites, "layer": {"rule-files": list(layer["rule-files"])}}
 
 
-def check_order(path: Path, home, closing=False, amended=False) -> list:
+def check_placeholders(o: Order, out: list):
+    """U2 (O15): a placeholder the plan template leaves (a `<<...>>` word equal to one of PLACEHOLDERS) on any line,
+    at every stage: one failure naming the line numbers, none of the order's text. Other `<<` and `>>` text is not
+    a placeholder, so an order that only writes about them is not refused."""
+    found = [str(n) for n, line in enumerate(o.text.split("\n"), 1)
+             if any(f"<<{word}>>" in PLACEHOLDERS for word in PLACEHOLDER_WORD.findall(line))]
+    if found:
+        many = len(found) > 1
+        out.append(f"order: unfilled placeholder{'s' if many else ''} on line{'s' if many else ''} "
+                   f"{', '.join(found)}; fill each before the order is checked")
+
+
+def check_order(path: Path, home, closing=False, amended=False, raw: bytes | None = None) -> list:
     """(failure lines, Order). `closing`: the checks the close runs again (X0); `amended`: the close takes appended
-    text (`--order-amended`), so the proposed grade is worked out again (G3)."""
-    o = Order(path, home)
+    text (`--order-amended`), so the proposed grade is worked out again (G3); `raw`: the order's bytes, read from
+    memory (U2: `plan` checks a template it has not written). The failure lines of the area and the setup also go in
+    `o.env`."""
+    o = Order(path, home, raw)
     out = []
+
+    def setup(check, *args):  # U2: the lines `check` adds are of the area or the setup, not of the order's text
+        before = len(out)
+        check(o, out, *args)
+        o.env.extend(out[before:])
+
     check_required(o, out)
+    check_placeholders(o, out)
     check_header(o, out)
     check_rows(o, out)
-    check_prior(o, out, closing)
+    setup(check_prior, closing)
     returns = check_write_list(o, out)
     if returns and not closing:  # D2 asks the order, not the close (X4 judges the return itself)
         check_return_heads(o, out)
     check_raised_by(o, out)
     if amended or not closing:  # G3: a close without --order-amended does not work the grade out again
         check_grade(o, out)
-    check_layer(o, out)
+    setup(check_layer)
     if not closing:  # O12 judges the next order, not the closing of this one
-        check_registry(o, out)
+        setup(check_registry)
     if not closing:  # a citation is read once, at order time; close judges from the seal and reads the lines again only to list a changed one (premise_changes)
         check_premise(o, out)
         if o.name is not None:  # the structure gate (review_rounds.gate_problem), judged even for a closed order
@@ -1470,10 +1522,12 @@ def check_order(path: Path, home, closing=False, amended=False) -> list:
                 rows = rr.read_rows(state / rr.LEDGER_NAME, o.top)
             except rr.Stop as exc:
                 out.append(f"order: the round ledger cannot be read for the structure gate ({exc.reason})")
+                o.env.append(out[-1])
             else:
                 why = rr.gate_problem(rows, state, o.top, o.name, o.path.parent, decided, False)
                 if why:
                     out.append(f"order: {why}")
+                    o.env.append(out[-1])
     return list(dict.fromkeys(out)), o
 
 
@@ -3480,31 +3534,294 @@ def merge_order(path: Path, home, dry: bool) -> tuple:
                "its own (close: CONFIRMED (auto: engine merge ...))"]
 
 
+# --- plan (gradeplan U2): the proposed grade, the procedure of that grade and the order template -----------------
+# The steps of each grade: (role word, a confirming round follows). The engine names no lane type of its own (order
+# revision 3): the second-judgment step alone gets a name, the lane rules_layer.second_judgment reads at run time.
+PLAN_STEPS = {"①": (("implement", False),),
+              "②": (("implement", False), ("review", True)),
+              "③": (("plan", False), ("goal-review", False), ("implement", False), ("review", True)),
+              "④": (("design main", False), ("goal-review", True), ("implement", False), ("review", True),
+                    ("second-judgment", True))}
+PLAN_NAME = re.compile(r"[A-Za-z0-9._-]+")  # ASCII only; no `/`, no `..`, no leading `.` (plan_name_problem)
+PLAN_TEST = re.compile(r"test_[A-Za-z0-9_]*\.py")  # a test file `--only` takes: tests/<name>, a word without quoting
+PLAN_TREE_BAD = re.compile(r"[\s`'\"\\]")  # a tree the order's tree line and a closure command take whole
+LANE_NAME = re.compile(r"[A-Za-z0-9_.:-]+")
+ROLE_HOLDER = "<<role-id>> · <<role-model>> · <<role-effort>>"
+# A run row O7 takes as it is (an allowed program, the tree named), so a template fails only on its placeholder.
+TEST_HOLDER = "`uv run --no-project --directory {tree} python <<test-command>>`"
+# The sample value of each placeholder for the self check: each one a value its line takes.
+SAMPLES = {"<<title>>": "sample", "<<goal>>": "sample", "<<clause>>": "1", "<<role-id>>": "sample-lane",
+           "<<role-model>>": "sample-model", "<<role-effort>>": "sample-effort", "<<branch>>": "sample-branch",
+           "<<context>>": "sample", "<<decisions>>": "sample", "<<test-command>>": "sample.py"}
+
+
+def plan_name_problem(name: str) -> str | None:
+    """Why `name` cannot name an order `plan` writes, or None: the characters, and what O1 refuses in a name."""
+    if not PLAN_NAME.fullmatch(name) or ".." in name or name.startswith("."):
+        return (f"order name {one_line(name)!r} takes ASCII letters, digits, '.', '_' and '-' only, with no '..' and "
+                f"no leading '.'")
+    if name.endswith(RESERVED_ENDINGS):
+        return (f"order name {name} ends with one of {', '.join(RESERVED_ENDINGS)} (reserved for verdicts and main "
+                f"notes)")
+    if name.startswith(MAIN_NOTE_PREFIX):
+        return (f"order name {name} starts with {MAIN_NOTE_PREFIX} (reserved for main notes "
+                f"{MAIN_NOTE_PREFIX}<order>.md)")
+    return None
+
+
+def plan_second(top: Path, home):
+    """The second-judgment lane rules_layer.second_judgment names, or None when it cannot be read."""
+    try:
+        rl = load_sibling("rules_layer")
+        lane = rl.second_judgment(rl.user_file(home)[0], rl.project_file(top)[0])[0]
+    except Exception:
+        return None
+    return lane if isinstance(lane, str) and LANE_NAME.fullmatch(lane) else None
+
+
+def plan_tests(where: Path, paths) -> list:
+    """The test files the C1 row runs (`--only`): a given path `tests/<test_*.py>` of the tree, and for a code path
+    `<dir>/<name>.py` the file `tests/test_<name>.py` when the tree holds it. No other file of the tests folder."""
+    out = []
+    for text in paths:
+        try:
+            p = Path(text).expanduser()
+            rel = PurePosixPath(p.resolve().relative_to(where).as_posix() if p.is_absolute() else text)
+        except (*RESOLVE_ERRORS, ValueError):
+            continue
+        parts = rel.parts
+        if len(parts) == 2 and parts[0] == "tests" and PLAN_TEST.fullmatch(parts[1]):
+            name = parts[1]
+        elif rel.suffix == ".py" and not path_class(rel.as_posix(), False)["test"] \
+                and not TEST_NAME.fullmatch(rel.name):
+            name = f"test_{rel.stem}.py"
+            if not PLAN_TEST.fullmatch(name) or not (where / "tests" / name).is_file():
+                continue
+        else:
+            continue
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def plan_template(area: str, name: str, grade: str, reason: str, role: str, write: str, tree: str, branch: str,
+                  prior, rows: list) -> str:
+    """The order template's text: the header block the engine fills, the sections the main session fills."""
+    lines = [f"{KO_LABELS['title']} <<title>>", "",
+             f"{KO_LABELS['header']} {area} · {KO_LABELS['grade']} {grade} · {KO_LABELS['stage']} "
+             f"{KO_WORDS['implementation']}",
+             f"{KO_LABELS['goal']} <<goal>> {KO_LABELS['clause']}<<clause>>",
+             f"{KO_LABELS['grade_reason']} {reason}",
+             f"{KO_LABELS['role']} {role}",
+             f"{KO_LABELS['write_list']} {write}"]
+    if tree != ".":
+        lines.append(f"{KO_LABELS['tree']} `{tree}`({KO_WORDS['branch']} `{branch}`)")
+    if prior:
+        lines.append(f"{KO_LABELS['prior']} `{prior}`")
+    if grade == "④":
+        lines.append(f"- {UPGRADE_ENGLISH} 1")  # the Agent gate asks it of the upgrade tier (devenv-requires-line)
+    lines += ["", KO_WORDS["context_heading"], "", "<<context>>", "", KO_WORDS["decisions_heading"], "",
+              "<<decisions>>", "", KO_LABELS["closure"], "", *rows, "", KO_WORDS["return_heading"], ""]
+    lines += [ln.format(decisions=KO_LABELS["decisions"], better=KO_LABELS["better"])
+              for ln in KO_WORDS["return_lines"]]
+    return "\n".join(lines) + "\n"
+
+
+def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home) -> tuple:
+    """`plan`: (exit code, lines). The area and name are checked as O1 and O2 check an order's place, the proposed
+    grade is check_grade's of the write list built from `tree` and `given` (read from the template's bytes, never
+    from a file), the template is checked from its bytes with SAMPLES in its placeholders, and only a template that
+    fails nothing but its goal verdict not written yet is written, once, to `<area>/<name>-order.md`."""
+    why = plan_name_problem(name)
+    if why:
+        return EXIT_USAGE, [f"plan: {why}"]
+    paths = [p.strip() for p in given.split(",")]
+    if any(not p or "`" in p or any(unicodedata.category(c) in LINE_BREAKERS for c in p) for p in paths):
+        return EXIT_USAGE, ["plan: --paths takes paths split by ',' with no empty one, backtick or control character"]
+    paths = list(dict.fromkeys(paths))
+    if tree.startswith("~"):  # fix pass F6: no shell expands a run row, so a `~` tree is written expanded everywhere
+        try:
+            tree = str(Path(tree).expanduser())
+        except RESOLVE_ERRORS as exc:
+            return EXIT_USAGE, [f"plan: --tree {one_line(tree)} cannot be resolved ({type(exc).__name__})"]
+    if PLAN_TREE_BAD.search(tree) or any(unicodedata.category(c) in LINE_BREAKERS for c in tree):
+        return EXIT_USAGE, ["plan: --tree takes one path with no space, quote, backslash, backtick or control "
+                            "character (or . for the engine repository)"]
+    if not folder.is_dir():
+        return EXIT_USAGE, [f"plan: not a folder: {one_line(folder)}"]
+    rules = load_sibling("rules_layer")
+    found = rules.describe_paths(folder, home, main_worktree=True)
+    problem = rules.strict_problem(found, folder, key="records_root", main_worktree=True)
+    if problem:
+        raise Stop(f"plan: records_root does not resolve for {one_line(folder)}: {problem}")
+    top = Path(found["toplevel"]).resolve()
+    records_rel, improve_rel = found["values"]["records_root"][0], found["values"]["improve_root"][0]
+    records, here = top / records_rel, folder.resolve()
+    state = (top / improve_rel / "state").resolve()
+    if here.parent != records.resolve():
+        return EXIT_USAGE, [f"plan: {one_line(folder)} is not an area folder directly under records_root ({records})"]
+    if not load_sibling("records").AREA_RE.fullmatch(here.name):
+        return EXIT_USAGE, [f"plan: area {one_line(here.name)!r} is not [a-z][a-z0-9_-]{{0,39}}"]
+    if here == state or state in here.parents:
+        return EXIT_USAGE, [f"plan: area folder {here} is the state folder of improve_root"]
+    area = here.name
+    path = records / area / f"{name}{ORDER_SUFFIX}"
+    rel = PurePosixPath(records_rel, area, path.name).as_posix()
+    if os.path.lexists(path):
+        return EXIT_FAIL, [f"plan: {rel} exists; plan does not overwrite an order"]
+    # fix pass F3: seals share one name space across areas, so a seal of this name another area owns (or one that
+    # cannot be read) leaves a template of this name that can never be sealed here
+    sealed_at = top.joinpath(improve_rel, *SEAL_PARTS, f"{name}.json")
+    try:  # a seal folder that cannot be read (no permission, a file in its place) is a seal that cannot be read
+        os.lstat(sealed_at)
+        seal = read_seal(sealed_at)
+    except FileNotFoundError:
+        seal = None
+    except OSError:
+        seal = "broken"
+    if seal == "broken":
+        return EXIT_FAIL, [f"plan: the seal {name}.json of this name cannot be read; an order of this name cannot be "
+                           f"sealed (choose another name)"]
+    if isinstance(seal, dict) and seal.get("area") != str(records / area):
+        return EXIT_FAIL, [f"plan: the seal {name}.json of this name belongs to {one_line(seal.get('area'))}; an order "
+                           f"of this name cannot be sealed in this area (choose another name)"]
+    try:  # read as the order reads its tree (tree_path): relative to the toplevel
+        named = Path(tree).expanduser()
+        where = top if tree == "." else (named if named.is_absolute() else top / named).resolve()
+    except RESOLVE_ERRORS as exc:
+        return EXIT_USAGE, [f"plan: --tree {one_line(tree)} cannot be resolved ({type(exc).__name__})"]
+    # fix pass F2: a path that is a folder of the tree is written with its `/`, as the close covers what is under it
+    # only then (allowed_in); a tree not made yet is read in this repository, which the worktree is made from;
+    # F5: a path that cannot be resolved (`~` of no user) is a usage error
+    base = where if os.path.lexists(where) else top
+    listed = []
+    for p in paths:
+        try:
+            full = Path(p).expanduser()
+            folder_item = not p.endswith("/") and (full if full.is_absolute() else base / full).is_dir()
+        except RESOLVE_ERRORS as exc:
+            return EXIT_USAGE, [f"plan: --paths item {one_line(p)} cannot be resolved ({type(exc).__name__})"]
+        listed.append(p + "/" if folder_item else p)
+    paths = list(dict.fromkeys(listed))
+    branch = branch_of(where) if where.is_dir() else None
+    branch = branch if branch and re.fullmatch(BRANCH_NAME, branch) else "<<branch>>"
+    files = plan_tests(where, paths) if (where / "scripts" / "test_runner.py").is_file() else []
+    ret = PurePosixPath(records_rel, area, f"{name}{RETURN_SUFFIX}").as_posix()
+    items = [f"`{p}`" for p in paths] + [f"{KO_WORDS['branch']} `{branch}`({KO_WORDS['commit']} 1{KO_WORDS['count']})"]
+    if tree != "." and not os.path.lexists(where):  # fix pass F1: the worktree the lane makes is a write list item
+        items.append(f"worktree `{tree}`({KO_WORDS['new']})")
+    engine = f"({KO_WORDS['engine_repo']})"
+    write = (f"{engine} {' · '.join(items + [f'`{ret}`'])}" if tree == "." else
+             f"(worktree `{tree}` {KO_WORDS['inside']}) {' · '.join(items)} ; {engine} `{ret}`")
+
+    def build(grade, reason):
+        prior = PurePosixPath(records_rel, area, f"{name}-goal-verdict.md").as_posix() if grade in "③④" else None
+        rows = [("run", f"`uv run --no-project --directory {tree} python scripts/test_runner.py --root . --only "
+                        f"{' '.join(files)}`" if files else TEST_HOLDER.format(tree=tree), "exit 0")]
+        if tree != ".":
+            rows.append(("run", f"`git -C {tree} branch --show-current`", f"`{branch}`"))
+        if grade != "①":
+            rows.append(("verdict", f"`{PurePosixPath(records_rel, area, f'{name}-verdict.md').as_posix()}`", "H 0"))
+        if grade == "④":
+            rows.append(("verdict", f"`{PurePosixPath(records_rel, area, f'{name}-judge-verdict.md').as_posix()}`",
+                         "H 0"))
+        rows = [f"- C{n} · {kind}: {body} → {expect}" for n, (kind, body, expect) in enumerate(rows, 1)]
+        # the role line is the main session's to fill (order revision 3: the engine names no lane type)
+        return plan_template(area, name, grade, reason, ROLE_HOLDER, write, tree, branch, prior, rows), prior
+
+    # the proposed grade: the write list line of a first template, read by check_grade as `dispatch order` reads it
+    first = Order(path, home, build("④", "-")[0].encode("utf-8"))
+    probe = []
+    check_header(first, probe)
+    check_grade(first, probe)
+    notes = [f"plan: note: {one_line(n)}" for n in first.gate_notes]
+    proposed, reason = first.proposal or (None, "")
+    if probe or proposed is None:
+        return EXIT_FAIL, notes + [f"plan: {ln[len('order: '):] if ln.startswith('order: ') else ln}"
+                                   for ln in probe or ["order: the grade cannot be proposed"]]
+    grade = proposed
+    if raised is not None and GRADES.index(raised) < GRADES.index(proposed):
+        return EXIT_FAIL, notes + [f"plan: --raise {raised} is below the proposed grade {proposed} ({reason}); plan "
+                                   f"does not lower a grade (write the template, then lower its header grade with "
+                                   f"one line {KO_LABELS['lowered']} <reason>)"]
+    if raised is not None and raised != proposed:
+        grade = raised
+    text, prior = build(grade, reason if grade == proposed else f"{reason}; raised to {grade} (--raise)")
+    # the self check (P4): the template's bytes with a sample value in each placeholder, never a file
+    sample = text
+    for holder, value in SAMPLES.items():
+        sample = sample.replace(holder, value)
+    failures, o = check_order(path, home, raw=sample.encode("utf-8"))
+    waits = f"order: {PRIOR_MISSING.format(path=prior)}" if prior else None
+    left = [ln for ln in failures if ln != waits]
+    if o.proposal != first.proposal:
+        left.append(f"the proposed grade of the checked template {o.proposal} differs from {first.proposal}")
+    if left:
+        env = set(o.env)
+        return EXIT_FAIL, notes + [ln if ln in env else f"plan: engine defect: the template fails the order check: {ln}"
+                                   for ln in left] + [f"plan: FAIL {len(left)} (nothing written)"]
+    procedure = []
+    for step, confirm in PLAN_STEPS[grade]:
+        line = f"procedure: {step}{' (+1 confirm)' if confirm else ''}"
+        if step == "second-judgment":  # fix pass F4: the confirming round stays whether the lane is read or not
+            line += f" {plan_second(top, home) or 'unavailable'}"
+        procedure.append(line)
+    out = notes + grade_line(o) + procedure
+    if dry:
+        return 0, out + [f"plan: DRY-RUN PASS {name} (nothing written)", text[:-1]]
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return EXIT_FAIL, notes + [f"plan: {rel} exists; plan does not overwrite an order"]
+    except OSError as exc:
+        raise Stop(f"plan: cannot write {rel} ({type(exc).__name__})")
+    try:
+        write_all(fd, text.encode("utf-8"))
+    except OSError as exc:
+        os.close(fd)
+        path.unlink(missing_ok=True)  # the file this call made, not whole: nothing is left half written
+        raise Stop(f"plan: cannot write {rel} ({type(exc).__name__})")
+    os.close(fd)
+    return 0, out + [f"plan: PASS {name} ({rel} written)"]
+
+
 USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]\n"
          "       dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] "
          "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]\n"
          "       dispatch_check.py merge <order file> [--dry-run] [--home <dir>]\n"
+         "       dispatch_check.py plan <area folder> <name> --tree <worktree | .> --paths <path>[,<path>...] "
+         "[--raise <grade>] [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py audit <area folder> [--home <dir>]")
 TAKES = {"order": {"--dry-run", "--reseal"},
          "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon", "--dry-run"},
-         "merge": {"--dry-run"}, "audit": set()}
+         "merge": {"--dry-run"}, "plan": {"--tree", "--paths", "--raise", "--dry-run"}, "audit": set()}
+PLAN_VALUES = ("--tree", "--paths", "--raise")  # each given once (a second one is a usage error)
 
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    home, rest, seen = None, [], set()
+    home, rest, seen, planned = None, [], set(), {}
     reseal, judged, timeout, sorted_keys, reason = None, set(), DEFAULT_TIMEOUT, set(), None
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason"):
+        if arg in ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason", *PLAN_VALUES):
             if i + 1 >= len(args) or not args[i + 1]:
                 print(f"dispatch_check: {arg} needs a value\n{USAGE}", file=sys.stderr)
                 return EXIT_USAGE
             value, i = args[i + 1], i + 2
             if arg == "--home":
                 home = Path(value)
+                continue
+            if arg in PLAN_VALUES:
+                grade = GRADES[int(value) - 1] if value in ("1", "2", "3", "4") else value
+                if arg in planned or (arg == "--raise" and grade not in tuple(GRADES)):
+                    takes = " and takes ① to ④ or 1 to 4" if arg == "--raise" else ""
+                    print(f"dispatch_check: {arg} is given once{takes}\n{USAGE}", file=sys.stderr)
+                    return EXIT_USAGE
+                planned[arg] = grade if arg == "--raise" else value
+                seen.add(arg)
                 continue
             if arg in ("--reseal", "--reason") and any(unicodedata.category(c) in LINE_BREAKERS for c in value):
                 print(f"dispatch_check: {arg} takes one line without control characters\n{USAGE}", file=sys.stderr)
@@ -3537,12 +3854,25 @@ def main(argv=None) -> int:
             rest.append(arg)
         i += 1
     abandoning = "--abandon" in seen
-    if len(rest) != 2 or rest[0] not in TAKES or not seen <= TAKES[rest[0]] or \
+    plan_call = rest[:1] == ["plan"]
+    if len(rest) != (3 if plan_call else 2) or rest[0] not in TAKES or not seen <= TAKES[rest[0]] or \
+            (plan_call and not {"--tree", "--paths"} <= seen) or \
             {"--dry-run", "--reseal"} <= seen or \
             (seen != {"--abandon", "--reason"} if abandoning else ("--sorted" in seen) != ("--reason" in seen)):
         print(USAGE, file=sys.stderr)
         return EXIT_USAGE
     dry = "--dry-run" in seen
+    if plan_call:  # fix pass F5: an argument plan cannot read is a usage error with its reason, never a traceback
+        given = [*rest[1:], planned["--tree"], planned["--paths"]]
+        if any(unicodedata.category(c) == "Cs" for text in given for c in text):
+            print("plan: an argument holds a character that cannot be written as UTF-8 (bytes that are not UTF-8 in "
+                  "a name); nothing is written")
+            return EXIT_USAGE
+        try:
+            Path(rest[1]).expanduser()
+        except RESOLVE_ERRORS as exc:
+            print(f"plan: the area folder {one_line(rest[1])} cannot be resolved ({type(exc).__name__})")
+            return EXIT_USAGE
     target = Path(rest[1]).expanduser()
     target = target if target.is_absolute() else Path.cwd() / target
     try:
@@ -3560,6 +3890,11 @@ def main(argv=None) -> int:
             return code
         if rest[0] == "merge":
             code, lines = merge_order(target, home, dry)
+            print("\n".join(lines))
+            return code
+        if plan_call:
+            code, lines = plan(target, rest[2], planned["--tree"], planned["--paths"], planned.get("--raise"), dry,
+                               home)
             print("\n".join(lines))
             return code
         failures, o = check_order(target, home)

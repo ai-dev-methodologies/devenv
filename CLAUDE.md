@@ -40,7 +40,8 @@ Questions to answer before opening a work unit:
 Not built yet (section 1 holds the goal-to-device table, section 8 the list):
 
 - Choosing a grade from a request. The main session writes the write list and the header grade; `dispatch order` proposes a grade from the write list's paths and refuses a lower header grade without a reason.
-- Building the procedure of a grade automatically, and the order frame (`dispatch plan`). `dispatch order` checks the review structure a grade needs; nothing places the lanes or writes the order.
+- The procedure and the order frame for a stage other than implementation. `dispatch plan` prints the steps of an implementation order's grade and writes its frame; an order of any other stage is written whole by the main session.
+- Linking each role of a grade's procedure to a lane type (type, model, effort). `dispatch plan` leaves the role line to the main session.
 - A project setup that shows every choice point and what happens when it is left alone.
 
 Where to read: the order-to-close flow is section 6.9, every guard with its limits is section 7, and what devenv does not do is section 8.

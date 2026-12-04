@@ -46,7 +46,7 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 
 | 일 | 장치 | 상태 | 읽을 곳 |
 |---|---|---|---|
-| 1. 발주 | 발주문 검사와 봉인(`dispatch order`), Agent 게이트, 종결 검사(`dispatch close`), 병합(`dispatch merge`), 등록부(`records`) | 일부만 된다. 쓰기 목록에서 등급 안을 내고, 등급이 요구하는 검토 구조를 검사하고, 닫힌 발주를 병합해 기록한다. 만들지 않은 것: 요청에서 등급을 정하는 것, 등급별 절차의 레인 배치, 발주문의 틀(`dispatch plan`) | [청사진 6.9절](docs/blueprint.ko.md#69-발주에서-종결까지), [발주문 검사](#발주문-검사) |
+| 1. 발주 | 발주문의 틀(`dispatch plan`), 발주문 검사와 봉인(`dispatch order`), Agent 게이트, 종결 검사(`dispatch close`), 병합(`dispatch merge`), 등록부(`records`) | 일부만 된다. 쓰기 목록에서 등급 안을 내고, 그 절차의 단계를 내고 구현 발주문의 틀을 쓰고, 등급이 요구하는 검토 구조를 검사하고, 닫힌 발주를 병합해 기록한다. 만들지 않은 것: 요청에서 등급을 정하는 것, 등급 절차의 역할을 레인 타입(타입·model·effort)에 잇는 것. `dispatch plan`은 역할 줄을 메인 세션에 남긴다 | [청사진 6.9절](docs/blueprint.ko.md#69-발주에서-종결까지), [발주문 검사](#발주문-검사) |
 | 2. 계속 돌리기 | 레인 장부와 Stop 훅의 레인 검사, 검토 회차 장부와 구조 검토, 회신 길이 게이트 | 된다. 회신 길이 게이트는 lean 모드가 켜진 동안만 동작한다 | [레인 장부](#레인-장부), [검토 회차](#검토-회차) |
 | 3. 세션 잇기 | `/devenv:handoff`, `/devenv:resume-handoff`, 컨텍스트 정지 훅 | 된다. lean 모드와 상관없다 | [핸드오프와 재개](#핸드오프와-재개), [컨텍스트 정지 훅](#컨텍스트-정지-훅) |
 | 4. 프로젝트가 올라설 자리 | 규칙 층과 덮어쓰기 지점, `/devenv:setup`이 놓는 기본 묶음, `## project-off`, 진입 스크립트 | 일부만 된다. 규칙 층·기본 묶음·기계 setup은 된다. 만들지 않은 것: 프로젝트 setup이 고르는 자리를 전부 드러내고, 고르지 않으면 어떻게 도는지 보여 주는 것 | [규칙 층](#규칙-층), [기본 묶음](#기본-묶음) |
@@ -575,6 +575,19 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 3 | 경로를 풀 수 없음, git 밖 폴더 |
 | 5 | 해석할 수 없는 장부 줄, 바이트가 다른 보관본이 이미 있음 |
 
+#### 발주문의 틀 쓰기
+`dispatch plan <area folder> <name> --tree <worktree | .> --paths <path>[,<path>...] [--raise <grade>] [--dry-run]`은 쓰기 목록의 등급 안을 내고, 그 등급의 절차를 내고, 구현 발주문의 틀 `<area folder>/<name>-order.md`를 쓴다. 메인 세션이 이것을 부르고, 목표·결정·맥락을 채운 뒤 `dispatch order`(아래)를 부른다.
+
+- 영역 폴더는 records_root 바로 아래의 폴더이고 이름이 영역 이름(`[a-z][a-z0-9_-]`)이며 improve_root의 `state` 폴더가 아니어야 한다. 이름은 ASCII 글자·숫자·`.`·`_`·`-`만 받고 `..`과 맨 앞의 `.`을 받지 않으며, 발주 검사가 거부하듯 끝이 `-judge`·`-goal`·`-main`·`-structure`이거나 `main-`으로 시작하면 거부한다. `--tree`는 경로들이 속한 작업 트리이고 발주문이 자기 트리를 읽듯 저장소 최상위 기준으로 읽는다. 엔진 저장소면 `.`이다. `--paths`는 그 트리 기준의 쓰기 목록 경로다. 없는 사용자의 `~`가 들었거나 UTF-8로 쓸 수 없는 글자가 든 인자는 사용법 오류다. 다른 영역의 발주문이 가진, 또는 읽을 수 없는 같은 이름의 봉인이 있으면 그 이름을 거부한다. 봉인은 영역을 가리지 않고 이름 공간 하나를 쓴다.
+- 등급: 쓰기 목록(트리의 조각에 경로들(트리의 폴더인 경로는 끝에 `/`를 붙임), 커밋 1개의 브랜치 항목, 트리가 아직 없으면 레인이 만들 작업 트리를 종결이 받도록 새 작업 트리 항목(`KO_WORDS` "new"), 엔진 저장소 조각에 반환 파일)을 만들고, `dispatch order`가 쓰는 함수로 틀의 바이트를 메모리에서 읽는다. 그래서 이 명령의 `grade:` 줄은 그 틀에 `dispatch order --dry-run`이 내는 줄과 같다. `--raise <grade>`(① ~ ④ 또는 1 ~ 4)가 등급 안보다 높으면 머리 등급이 되고, 낮으면 실패한다. `plan`은 등급을 낮추지 않는다(틀의 머리 등급을 낮추고 등급 내림 줄을 적는다). 풀 수 없는 경로나 잘못된 `## grade-gates` 줄은 실패하고 아무것도 쓰지 않는다.
+- 절차: 단계마다 `procedure: <step>` 한 줄을 내고, 엔진의 역할 낱말만 싣는다. ` (+1 confirm)`은 확인 회차가 뒤따르는 단계다. ① `implement`. ② `implement`·`review (+1 confirm)`. ③ `plan`·`goal-review`·`implement`·`review (+1 confirm)`. ④ `design main`·`goal-review (+1 confirm)`·`implement`·`review (+1 confirm)`·`second-judgment (+1 confirm) <lane>`. 엔진은 자기 레인 타입 이름을 갖지 않는다. 이름을 붙이는 레인은 실행 때 `## second-judgment`에서 읽은 둘째 판정 레인 하나뿐이고, 읽지 못하면 그 자리에 `unavailable`을 적는다(확인 회차는 남고 `plan`은 실패하지 않는다). 역할마다 어느 레인 타입을 쓸지는 메인 세션이 고른다. 외부 수단은 놓지 않는다. 그 단계와 행은 손으로 더한다.
+- 틀: 머리 블록(영역·등급·구현 단계, 등급 사유, 메인 세션이 채우는 자리 표시 세 칸의 역할 줄, 쓰기 목록, 트리가 `.`이 아니면 그 트리가 지금 있는 브랜치를 적은 작업 트리 줄, ③④면 `<name>-goal-verdict.md`를 적은 선행 줄, ④면 `- Upgrade basis: 1`), 맥락과 결정의 절, 종결 조건 행, 반환 형식. C1은 트리에 `scripts/test_runner.py`가 있으면 경로들의 시험 파일(`tests/test_*.py` 경로, 그리고 코드 경로 `<dir>/<name>.py`에 대해 트리에 있는 `tests/test_<name>.py`. 시험 폴더의 다른 파일은 넣지 않는다)로 그 트리에서 `scripts/test_runner.py --only`를 돌리고, 없으면 채울 run 행이다. 이어서 트리가 `.`이 아니면 브랜치 확인 행, 등급이 요구하는 판정문 행이 온다. run 행의 인자는 셸 없이 넘어가므로 `~`로 시작하는 `--tree`는 모든 자리(트리 머리, 작업 트리 줄, run 행)에 편 경로로 적는다.
+- 자리 표시: 엔진이 채우지 못하는 곳은 고정 목록 `<<title>>`·`<<goal>>`·`<<clause>>`·`<<context>>`·`<<decisions>>`·`<<role-id>>`·`<<role-model>>`·`<<role-effort>>`·`<<branch>>`·`<<test-command>>` 가운데 하나이고, 저마다 그 줄의 문법이 받는 형식으로 놓인다. `dispatch order`와 종결의 검사는 이 가운데 하나라도 어느 줄에든 남은 발주문을 모든 단계에서 실패시킨다: `order: unfilled placeholder on line <n>`, 줄 번호만 싣는다. 코드 울타리 안의 줄과 백틱 안의 글도 세므로, 틀을 인용하는 발주문은 이 낱말을 통째로 담지 않는다. 그 밖의 `<<`·`>>` 글은 자리 표시가 아니다.
+- 스스로 검사: 쓰기 전에 `plan`은 자리 표시마다 견본 값을 넣은 틀의 사본을 메모리의 바이트로 발주 검사에 넣는다. 목표 검토 판정문이 아직 없다는 줄 말고는 실패가 없을 때만 틀을 쓴다. 영역이나 설정 탓의 실패(git이 improve 층을 무시하지 않음, H가 남은 목표 검토 판정문, 빠진 등록부 행, 구조 검토 관문)는 발주 검사가 내는 그대로 내고, 그 밖의 실패는 `plan: engine defect: the template fails the order check: <line>`으로 낸다. 이어서 `plan: FAIL <n> (nothing written)`을 낸다.
+- 덮어쓰지 않는다: 이미 있는 `<name>-order.md`(링크 포함)는 `--dry-run`에서도 거부한다. 다른 파일은 쓰지 않는다. `--dry-run`은 아무것도 쓰지 않고 `plan: DRY-RUN PASS <name> (nothing written)` 뒤에 틀을 낸다. 통과하면 `plan: PASS <name> (<path> written)`을 낸다.
+- 종료 코드: 0 썼음 또는 통과한 dry run, 2 사용법(이 규칙 밖의 옵션·이름·트리·경로 목록·영역 폴더), 3 설정이나 파일(records_root를 풀지 못함, 파일을 쓰지 못함), 6 거부하고 아무것도 쓰지 않음(발주문이 있음, 그 이름의 봉인이 다른 영역의 것이거나 읽을 수 없음, 등급 안을 낼 수 없음, 등급 안보다 낮은 `--raise`, 스스로 검사 실패).
+- 서브에이전트의 Bash는 `--dry-run`으로만 부를 수 있다(「증거 보호」 참고).
+
 #### 발주문 검사
 `## dispatch-check`에는 `command: <명령 줄>` 줄을 적는다. 사용자 층, 프로젝트 층, 또는 둘 다에 둘 수 있다. 모든 층의 명령을 실행한다. 프로젝트 층은 검사를 더할 수만 있고 사용자 층의 검사를 뺄 수 없다.
 
@@ -651,6 +664,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 | 검사 | 거부하는 경우 |
 |---|---|
 | 필수 줄 | 제목·머리·목표·등급 사유·역할·쓰기 목록 줄이 각각 1번이 아님(등급 애매 줄은 있어도 없어도 된다), 종결 조건 절에 `- C<n>` 행이 없음, 목표 줄에 조항 표시가 없음, 이름 끝이 `-judge`·`-goal`·`-main`이거나 이름이 `main-`으로 시작함 |
+| 자리 표시 | `dispatch plan`이 쓰는 목록의 자리 표시가 어느 줄에든 남음. 모든 단계에서, 종결의 검사에서도 거부하고, 실패 줄은 줄 번호만 싣는다(「발주문의 틀 쓰기」 참고) |
 | 영역 폴더 | `<records_root>/<area>/`가 폴더가 아니거나 발주문을 바로 아래에 두지 않음 |
 | 머리와 역할 | 머리 줄이 영역·등급(①~④)·단계가 아님, 역할 줄이 `<id> · <model> · <effort>`가 아님 |
 | 종결 조건 행 | 행이 `- C<n> · <kind>: <body> → <expectation>`이 아님, 번호가 겹침, 기대가 그 종류의 문법 밖임 |
@@ -668,7 +682,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 한계: run 행 검사는 토큰만 읽는다. 값을 받지만 목록에 없는 `uv run` 옵션(`--config-file`)은 플래그로 읽어 다음 낱말을 프로그램으로 본다. git 설정(`diff.external`·`core.fsmonitor`)은 허용한 읽기 하위 명령이 프로그램을 실행하게 만들 수 있다. 따옴표 안 값도 일반 토큰으로 판정한다. 그래서 `grep -n "<"`는 연결자로 거부하고, 트리 이름은 어느 인자에 있어도 트리를 적은 것으로 센다.
 - `Order file:` 줄은 어느 호출에서든 검사를 돌리므로 봉인에 걸린다. 실행자 발주 호출에만 쓴다. 같은 줄을 받은 검수·재실행 레인은 거부된다(exit 6).
 - 한계: Agent 게이트의 봉인 확인은 봉인 파일 `<이름>.json`이 있는지만 보고, 그 이름에는 영역이 없다. `## dispatch-check` 명령이 없는 저장소에서는 다른 영역에 봉인된 발주문과 이름이 같은 발주문이 게이트를 지나고, 그 종결 검사가 `seal of <name> belongs to <area>`로 실패한다.
-- 서브에이전트가 Bash로 부른 `dispatch order`·`dispatch close`·`dispatch merge`는 `hook_read.py`가 거부한다. `--reseal` 없는 `dispatch order --dry-run`과 `dispatch audit`은 통과한다(「증거 보호」 참고).
+- 서브에이전트가 Bash로 부른 `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch plan`은 `hook_read.py`가 거부한다. `--reseal` 없는 `dispatch order --dry-run`, `dispatch plan --dry-run`, `dispatch audit`은 통과한다(「증거 보호」 참고).
 
 #### 발주 종결
 `dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>] [--dry-run]`는 종결 검사다. 메인 세션이 반환을 읽은 뒤, 등록부 행을 쓰기 전에 실행한다. 실패한 검사마다 1줄, 종결 조건 행마다 1줄(`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`)을 출력하고 끝에 `close: PASS`를 낸다. 실패하면 `close: FAIL <n>`과 exit 6이다. 통과하면 종결 표지 `<improve_root>/state/dispatch-seal/<name>.closed`를 쓰고 다음에 실행할 등록부 명령(`close: next:`)을 출력한다.
@@ -837,10 +851,10 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 같은 단순 명령에서 `devenv_engine.py` 뒤 어디에 `lanes`가 있든, 그 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 진입 스크립트 자신의 플래그(`--gate` 등)와 리다이렉션(`2>&1`·`>/dev/null`·`<<< x`·`3<&0` 등)은 건너뛰고 본다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
 - 인터프리터로 돌린 `lane_ledger.py`(`runpy` 포함)도 뒤에 `table`·`check`가 없으면 거부한다. 변수에 통째로 담은 명령과 스크립트 파일에 적은 명령은 잡지 못한다.
 - 서브에이전트는 `review status`만 부를 수 있고 `review record`는 부를 수 없다. 회차는 메인 세션만 기록한다. `agent_id`가 붙은 Bash 호출이 `review` 뒤에 글자 그대로의 `status`가 아닌 것을 적거나 `review_rounds.py record`를 부르면 같은 방식으로 거부한다. 인터프리터 옵션을 앞에 둔 실행, `-m review_rounds`, 스크립트를 프로그램으로 실행한 것도 같다. 이름이 `test_`로 시작하는 파일은 스크립트로 보지 않는다.
-- 서브에이전트는 `dispatch order --dry-run`과 `dispatch audit`만 부를 수 있고 `dispatch order`·`dispatch close`는 부를 수 없다. 봉인과 종결은 메인 세션만 한다. `agent_id`가 붙은 Bash 호출이 `dispatch` 뒤에 글자 그대로의 `audit`이 아닌 것을 적거나 `dispatch_check.py order`·`close`를 부르면 같은 방식으로 거부한다. 예외는 단일 명령 하나뿐이다.
+- 서브에이전트는 `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch audit`만 부를 수 있고 `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch plan`은 부를 수 없다. 봉인·종결·병합과 발주문의 틀 쓰기는 메인 세션만 한다. `agent_id`가 붙은 Bash 호출이 `dispatch` 뒤에 글자 그대로의 `audit`이 아닌 것을 적거나 `dispatch_check.py order`·`close`를 부르면 같은 방식으로 거부한다. 예외는 단일 명령 하나뿐이다.
   - 연결자·줄바꿈·주석·`$`·백틱·`<`가 없어야 한다.
-  - 스크립트가 읽는 방식으로 인자가 `order --dry-run <order file>`이어야 한다. 값을 받는 옵션은 다음 낱말을 값으로 받으므로 `--home --dry-run`의 `--dry-run`은 home이다.
-  - 옵션은 `--home`만 줄 수 있다.
+  - 스크립트가 읽는 방식으로 인자가 `order --dry-run <order file>`이거나 `plan --dry-run <area folder> <name>`이어야 한다. 값을 받는 옵션은 다음 낱말을 값으로 받으므로 `--home --dry-run`의 `--dry-run`은 home이고 `--tree --dry-run`의 `--dry-run`은 tree다.
+  - 옵션은 `order`에는 `--home`만, `plan`에는 `--home`·`--tree`·`--paths`·`--raise`만 줄 수 있다.
   - `python -m dispatch_check`·`runpy.run_module`·모듈 가져오기·표준 입력 실행은 이때도 거부한다.
 - 진입 스크립트의 명령 자리에 실행 중에 만든 낱말(`$X`·백틱·glob·중괄호)이 있으면 리다이렉션 뒤여도 거부한다.
 - 닫힌 허용 목록(카운터 `guard` 14): 서브에이전트 Bash 명령이 아래 이름 가운데 하나를 적으면 허용 형식일 때만 통과한다. 그 밖은 `engine name in a subagent command outside the allowed forms` 사유로 거부한다.
@@ -855,7 +869,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 허용 형식은 `;`·`&&`·`||`·`|`로 이은 단순 명령이고, 명령마다 다음 가운데 하나여야 한다.
   - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`
   - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다.
-  - 엔진 읽기: `dispatch order --dry-run`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
+  - 엔진 읽기: `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
   - 구현 tier가 아닌 타입의 판정문 heredoc 하나: `cat > <path> <<'DEVENV_VERDICT_EOF'`
 - `$`·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
 - python heredoc 본문도 이름을 찾는다. 줄 전체가 `#` 주석인 줄은 빼고 본다.
