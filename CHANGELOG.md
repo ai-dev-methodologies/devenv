@@ -8,6 +8,15 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `dispatch order` proposes a grade for an implementation order from the paths of its write list and widening lines
+  and prints it as one `grade:` line (fixed words and numbers, handed on by the Agent gate); a header grade below the
+  proposal fails without a lowered-grade line, the paths are read as the close reads them (a path under a named tree
+  against that tree, any other absolute or `~` path by its text) and only a path with a placeholder or an item that
+  cannot be read fails, gate paths come only from a project's `## grade-gates` `gate: <glob>` lines (a glob ending
+  in `/` covers its folder; the engine's gate module list and the warnings W1 to W3 are gone, and the
+  ambiguity line is no longer required or read), a grade ④ order is sealed only on a goal review with H 0 while a
+  grade ③ order with H left passes on its main note and ledger record before the round cap too,
+  `close --order-amended` works the grade out again, and a seal records only the order bytes the checks read.
 - `dispatch merge <order>`: the engine merges the one branch of a closed order with a merge commit it makes itself
   (`git commit-tree`) and moves the branch to only from the previewed tip (`git update-ref` compare and swap, the
   working tree following), checked against the tip, worktree root and paths its closed marker now records

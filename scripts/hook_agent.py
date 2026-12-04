@@ -64,10 +64,10 @@ Denied:
      order format is judged by `dispatch order`, one command this section can hold; rule 3b makes the types that
      ask for the line carry it). Where a command is set, a call from a subagent (the input carries agent_id) whose
      prompt has the line is denied before any command runs: only the main session dispatches an order.
-     Warnings: a check that exits 0 may print the engine's grade lines (GRADE_WARNINGS, exactly as the engine's order
-     check prints them, and SKIPPED_WARNING) and its tree branch warning and seal note (dispatch_check BRANCH_WARNING
-     and SEALED_NOTE: fixed words with a branch name of [A-Za-z0-9._/-] or a number); any other output line is not
-     handed on. The call goes ahead and those
+     Warnings: a check that exits 0 may print the engine's grade warning (GRADE_WARNINGS, exactly as the engine's order
+     check prints it, and SKIPPED_WARNING), its grade line (dispatch_check GRADE_LINE: fixed words, grades and
+     numbers, matched whole) and its tree branch warning and seal note (dispatch_check BRANCH_WARNING and SEALED_NOTE:
+     fixed words with a branch name of [A-Za-z0-9._/-] or a number); any other output line is not handed on. The call goes ahead and those
      lines (at most ADVICE_LINES, each cut to ADVICE_CHARS) are returned as `hookSpecificOutput.additionalContext`,
      the string Claude Code adds to the model's context next to the tool result; no `permissionDecision` is set, so
      the permission flow stays as it was. `systemMessage` and
@@ -205,15 +205,16 @@ def load_sibling(name):
     return module
 
 
-# The only warning lines handed to the model (main decision 3): the engine's grade lines W1 to W4 and its one
-# variable line with an error class name, taken from dispatch_check (GRADE_WARNINGS, SKIPPED_WARNING), the one place
-# that prints them, and its tree branch warning and seal note (closepre D3, D4: BRANCH_WARNING with a branch name of
-# a fixed character set, SEALED_NOTE with a number). Any other line, text a project layer command or an order's own
-# words could put there included, is not handed on; when the order check cannot be loaded, no line is.
+# The only warning lines handed to the model (main decision 3): the engine's grade warning W4 and its one variable
+# line with an error class name, taken from dispatch_check (GRADE_WARNINGS, SKIPPED_WARNING), the one place that
+# prints them, its grade line (gradeplan G5: GRADE_LINE, fixed words, grades and numbers, matched whole), and its tree
+# branch warning and seal note (closepre D3, D4: BRANCH_WARNING with a branch name of a fixed character set,
+# SEALED_NOTE with a number). Any other line, text a project layer command or an order's own words could put there
+# included, is not handed on; when the order check cannot be loaded, no line is.
 try:
     _ORDER_CHECK = load_sibling("dispatch_check")
     GRADE_WARNINGS, SKIPPED_WARNING = tuple(_ORDER_CHECK.GRADE_WARNINGS), _ORDER_CHECK.SKIPPED_WARNING
-    PATTERN_LINES = (SKIPPED_WARNING, _ORDER_CHECK.BRANCH_WARNING, _ORDER_CHECK.SEALED_NOTE)
+    PATTERN_LINES = (SKIPPED_WARNING, _ORDER_CHECK.GRADE_LINE, _ORDER_CHECK.BRANCH_WARNING, _ORDER_CHECK.SEALED_NOTE)
 except Exception:  # a broken sibling must not stop the gate: no warning line is handed on then
     GRADE_WARNINGS, SKIPPED_WARNING = (), re.compile(r"(?!)")
     PATTERN_LINES = (SKIPPED_WARNING,)

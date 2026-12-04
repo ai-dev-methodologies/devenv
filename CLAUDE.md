@@ -38,7 +38,7 @@ Questions to answer before opening a work unit:
 
 Not built yet (section 1 holds the goal-to-device table, section 8 the list):
 
-- Choosing a grade from a request. The main session writes the grade on the order's header line.
+- Choosing a grade from a request. The main session writes the write list and the header grade; `dispatch order` proposes a grade from the write list's paths and refuses a lower header grade without a reason.
 - Building the procedure of a grade automatically. `dispatch order` checks the review structure a grade needs; nothing places the lanes or writes the order.
 
 Where to read: the order-to-close flow is section 6.9, every guard with its limits is section 7, and what devenv does not do is section 8.

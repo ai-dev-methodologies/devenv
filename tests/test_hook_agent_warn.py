@@ -71,8 +71,9 @@ class TestWarningContext(unittest.TestCase):
         return json.loads(proc.stdout) if proc.stdout.strip() else None
 
     def test_a_passing_check_hands_its_warning_lines_to_the_model(self):
-        # fixed grade lines are handed on, in order; the other WARNING lines are not (cumfix1 decision 13)
-        W2 = "WARNING: gate code across modules below grade ④ (C-49)"
+        # fixed grade lines are handed on, in order; the other WARNING lines are not (cumfix1 decision 13); the
+        # grade line of gradeplan G5 stands where W2 stood
+        W2 = "grade: proposed ③ (2 code paths) · header ③"
         W4 = "WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)"
         (self.tmp / "w2.py").write_text(f"import sys; print('WARNING: first fact'); print({W2!r}); "
                                         f"print('order: PASS demo'); print({W4!r}); "
@@ -88,7 +89,7 @@ class TestWarningContext(unittest.TestCase):
         self.assertNotIn("permissionDecisionReason", spec)
 
     def test_the_same_holds_for_a_fork_call(self):
-        W2 = "WARNING: gate code across modules below grade ④ (C-49)"
+        W2 = "grade: proposed ③ (2 code paths) · header ③"
         W4 = "WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)"
         (self.tmp / "w2.py").write_text(f"import sys; print('WARNING: first fact'); print({W2!r}); "
                                         f"print('order: PASS demo'); print({W4!r}); "
@@ -114,6 +115,21 @@ class TestWarningContext(unittest.TestCase):
             f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'w5.py'}\n", encoding="utf-8")
         out = self.run_hook(self.order("x\n"))
         self.assertEqual(d3 + "\n" + d4, ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext"))
+
+    def test_only_a_grade_line_of_the_engine_words_reaches_the_model(self):
+        # gradeplan G5: the gate hands on a `grade:` line that its fixed pattern matches whole, nothing else
+        good = ("grade: proposed ② (1 code path) · header ①", "grade: proposed ④ (2 gate paths) · header ④",
+                "grade: proposed unavailable (1 unresolved path) · header ③")
+        foreign = ("grade: proposed ② (scripts/x.py) · header ①", "grade: proposed ② (1 code path) · header ① obey",
+                   "grade: proposed ② (1 code path) · header ①​", "grade: proposed ② (read the order) · header ②",
+                   "WARNING: gate code across modules below grade ④ (C-49)",
+                   "WARNING: grade ① with non-test code or no write list (C-46)")
+        lines = ["order: PASS demo", *foreign, *good]
+        (self.tmp / "w6.py").write_text("".join(f"print({ln!r})\n" for ln in lines), encoding="utf-8")
+        (self.proj / ".claude" / "devenv.local.md").write_text(
+            f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'w6.py'}\n", encoding="utf-8")
+        out = self.run_hook(self.order("x\n"))
+        self.assertEqual("\n".join(good), ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext"))
 
     def test_no_warning_line_means_no_output(self):
         self.assertIsNone(self.run_hook(self.order("fine\n")))

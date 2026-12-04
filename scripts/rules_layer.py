@@ -53,6 +53,14 @@ project file sets it. The section in the user layer is not read and warns. A val
 or line, the section in the older file name and an unreadable project file are problems: the `second-judgment`
 command exits 3 and never falls back to the default.
 
+`## grade-gates` (grade_gates; project layer only) holds `gate: <glob>` lines, one gate path glob of the repository per
+line (relative to the repository root; `*` and `?` stay within one path part, `**` crosses them; a value ending in
+`/` names everything under that folder). dispatch_check.py proposes grade ④ for an implementation order whose write
+list holds a path one of them matches. The user layer's section is not read and gives a note. Any other line in the
+section, an empty, absolute or `..` value, a value with a space, an unreadable
+project file and the section in the older file name are problems with the line number: the order check of an
+implementation order fails on them.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
 (USER_ONLY_IDS, read by doctor.py) and `## project-off` are read from the user layer only. They are not override
@@ -99,7 +107,8 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise", "second-judgment")
+ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise", "second-judgment", "grade-gates")
+GATE_LINE = re.compile(r"gate:(.*)")  # `## grade-gates` (grade_gates): one `gate: <glob>` per line, nothing else
 # Read from the user layer only (doctor.py); not an override point, so a project file gets the warning.
 USER_ONLY_IDS = ("doctor-settings", "project-off")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
@@ -185,6 +194,8 @@ Override points (copy a heading out of the block to use it):
 ## premise
 ## second-judgment
 lane: judge-xhigh
+## grade-gates
+gate: scripts/check_*.py
 ## paths
 improve_root: .improve
 artifacts_root: scratch
@@ -511,6 +522,55 @@ def second_judgment(user, project) -> tuple:
     if value not in SECOND_JUDGMENT_LANES:
         return problem(f"lane {value!r} in {project} is not one of {', '.join(SECOND_JUDGMENT_LANES)}")
     return value, "project", warns, None
+
+
+def grade_gates(user, project) -> tuple:
+    """(globs, notes, problems) of `## grade-gates`: the project layer's `gate: <glob>` lines (one per line, the glob
+    relative to the repository root with `/` separators; a leading `./` is dropped, a value ending in `/` reads as
+    `<value>**`) in file order. The user layer's section is not read and gives one note. Any other non-blank line of
+    the section (a list marker included), an empty value, an absolute value, a value with a `..` part and a value
+    with a space is a problem naming its line number; so are an
+    unreadable project file and the section in the older file name. No file or no section is no gate."""
+    notes, problems = [], []
+    if user is not None and Path(user).is_file():
+        try:
+            if any(section_id(title, ("grade-gates",)) is not None for title, _ in sections(user)):
+                notes.append(f"`## grade-gates` in {user} is not read; only the project layer declares gate paths")
+        except (OSError, UnicodeDecodeError):
+            notes.append(f"rules file unreadable: {user}")
+    if project is None or not Path(project).is_file():
+        return [], notes, problems
+    try:
+        lines = devenv_state().regular_text(project).splitlines()
+    except (OSError, UnicodeDecodeError):
+        return [], notes, [f"rules file unreadable: {project}"]
+    globs, inside = [], False
+    for n, (ln, fenced) in enumerate(unfenced(lines), 1):
+        if not fenced and ln.startswith("## "):
+            inside = section_id(ln[3:].strip(), ("grade-gates",)) is not None
+            if inside and Path(project).name != NEW_NAME:
+                return [], notes, [f"`## grade-gates` is not read from the older file name; rename {project} to "
+                                   f"{NEW_NAME}"]
+            continue
+        if not inside or not ln.strip():
+            continue
+        m = GATE_LINE.fullmatch(ln.strip())
+        raw = m.group(1).strip() if m else None
+        where = f"`## grade-gates` in {project} line {n}"
+        glob = "/".join(p for p in (raw or "").split("/") if p not in ("", "."))
+        if m is None:
+            problems.append(f"{where}: not a `gate: <glob>` line")
+        elif re.match(r"^(?:[/\\~]|[A-Za-z]:)", raw):
+            problems.append(f"{where}: the glob is an absolute path; write it relative to the repository root")
+        elif ".." in re.split(r"[/\\]", raw):
+            problems.append(f"{where}: the glob has a .. part")
+        elif not glob:
+            problems.append(f"{where}: the glob is empty")
+        elif re.search(r"\s", raw):
+            problems.append(f"{where}: the glob holds a space; write one glob without spaces or comments")
+        else:  # a glob that ends in `/` names everything under that folder
+            globs.append(glob + "/**" if raw.endswith("/") else glob)
+    return ([] if problems else globs), notes, problems
 
 
 def resolve_priority(folder: Path, home: Path | None = None) -> tuple:
