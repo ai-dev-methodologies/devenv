@@ -101,7 +101,17 @@ Blockers (a row may carry several; it is blocked while one of them holds):
   none      never holds.
 
 A return not handled: a background lane (teammates included) that returned after its last `done` and after the
-last `baseline` of this session. Foreground lanes are not counted.
+last `baseline` of this session (returns_open), unless its return has a record and every record of it was shown
+(return_records). Foreground lanes are not counted.
+Return and shown records (ops RETURN_OP and SHOWN_OP): the return gate (hook_return.py) writes a return record for
+each reply it takes (record_return: an id the engine makes, the agent id, the head, the saved path or null). A stop
+that blocks shows the heads of the HEAD_RETURNS oldest records not handled yet (return_items) and writes a shown
+record for each right before the block goes out (hook_context.py); a shown record handles its return from the next
+stop on (one written after a stop's lane check started does not count in it). A lane whose return now has no record
+written after its last prompt is handled by a hand mark only, as before; a record whose head is missing or not a text
+(shown_head) never blocks and gets one notice line, at the stop and in `check` alike, and the table leaves a lane with
+only such records out; a text head is shown whatever it holds (an empty reply blocks once with an empty quote). The records are left out of the hash, the activity signal and the rows; with the
+lane check off (`off`, `## project-off` lane-check) the commands read the hand marks only.
 """
 from __future__ import annotations
 
@@ -111,9 +121,11 @@ import json
 import math
 import os
 import re
+import secrets
 import shlex
 import sys
 import time
+import unicodedata
 from datetime import datetime
 from fnmatch import fnmatch
 from pathlib import Path
@@ -131,6 +143,12 @@ MAX_DEPTH = 10
 MIN_TEXT = 15
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 RUNNING, STALE, RETURNED, UNJUDGED, PENDING = "running", "stale", "returned", "unjudged", "pending"
+RETURN_OP, SHOWN_OP = "returned", "shown"  # the return gate's return records and the stop's shown records
+UNHASHED = (RETURN_OP, SHOWN_OP)  # left out of the hash and the activity signal; fold never reads them
+HEAD_LINES, HEAD_CHARS, HEAD_RETURNS = 10, 800, 3  # a return record's head, and the heads one block shows
+RECORD_ID = re.compile(r"[A-Za-z0-9_.-]{1,300}")  # a record id the ledger reads (record_return makes such ids)
+SHOWN_SENTENCE = "a return shown here does not block the next stop"
+RECORD_WAY = "A return with a record needs no mark: a return a block has shown does not block the next stop."
 
 
 def lanes_command(home) -> str:
@@ -248,9 +266,10 @@ def read_events(path, damaged=None) -> list[tuple[dict, bytes]]:
 
 
 def ledger_hash(events, sid: str) -> str:
-    """12 hex characters over the session id, the number of this session's events and their lines: other sessions and
-    returning lanes never move it, and an empty ledger gives each session its own value, never one fixed string."""
-    mine = [raw for ev, raw in events if ev["session"] == sid]
+    """12 hex characters over the session id, the number of this session's events and their lines: other sessions,
+    returning lanes and the return and shown records (UNHASHED) never move it, and an empty ledger gives each session
+    its own value, never one fixed string."""
+    mine = [raw for ev, raw in events if ev["session"] == sid and ev["op"] not in UNHASHED]
     h = hashlib.sha256(f"{sid}\n{len(mine)}\n".encode("utf-8"))
     for raw in mine:
         h.update(raw + b"\n")
@@ -302,6 +321,50 @@ def fold(events, sid: str) -> dict:
 
 def other_open_rows(events, sid: str) -> int:
     return sum(len(fold(events, s)["rows"]) for s in {ev["session"] for ev, _ in events} - {sid})
+
+
+# --- return and shown records (the return gate writes one per reply it takes; the stop one per head it showed) ------
+def return_head(text) -> str:
+    """The head a return record carries: every line boundary (str.splitlines) becomes one LF, every control, format
+    and surrogate character but the tab is dropped, then the first HEAD_LINES lines of the first HEAD_CHARS
+    characters, a `…` line when that cut anything, each line behind `| `. So no line of a return stands unquoted in a
+    block, and the head can be written as UTF-8."""
+    lines = ["".join(c for c in line if c == "\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+             for line in str(text).splitlines()]
+    whole = "\n".join(lines)
+    cut = whole[:HEAD_CHARS].split("\n")
+    kept = cut[:HEAD_LINES] + (["…"] if len(whole) > HEAD_CHARS or len(cut) > HEAD_LINES else [])
+    return "\n".join(f"| {line}" for line in kept)
+
+
+def one_line(text) -> str:
+    """`text` for one line of a block: control and format characters and line and paragraph separators written as
+    escapes, so a lane name never starts another line or hides itself."""
+    return "".join(c.encode("unicode_escape").decode("ascii") if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+                   else c for c in str(text))
+
+
+def record_return(root, payload, text, saved) -> dict | None:
+    """Appends one return record to the ledger of the input `cwd`'s project (the hook input of a reply the return
+    gate took) and returns it: {"op": RETURN_OP, "session", "ts", "id" (the agent id, the time in nanoseconds and
+    8 random hex characters, never taken from a file), "agent_id", "head" (return_head), "saved" (the saved reply's
+    path or None)}. None, writing nothing, without a session id this ledger reads (a UUID), a usable agent id or a
+    `cwd` folder. Raises OSError when the ledger cannot be written."""
+    sid, aid, cwd = payload.get("session_id"), payload.get("agent_id"), payload.get("cwd")
+    if not (isinstance(sid, str) and SESSION_ID.fullmatch(sid) and isinstance(aid, str)
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", aid) and isinstance(cwd, str) and cwd and Path(cwd).is_dir()):
+        return None
+    event = {"op": RETURN_OP, "session": sid, "ts": time.time(), "id": f"{aid}-{time.time_ns()}-{secrets.token_hex(4)}",
+             "agent_id": aid, "head": return_head(text), "saved": str(saved) if saved is not None else None}
+    append_event(ledger_file(root, project_key(cwd)), event)
+    return event
+
+
+def record_shown(ledger, sid: str, ids, started: float) -> None:
+    """Appends one shown record {"op": SHOWN_OP, "session", "ts" (now), "id", "stop" (`started`, the stop's start)}
+    per return record id. Raises OSError at the first that cannot be written."""
+    for rid in ids:
+        append_event(Path(ledger), {"op": SHOWN_OP, "session": sid, "ts": time.time(), "id": rid, "stop": started})
 
 
 # --- markers ---------------------------------------------------------------------------------------------
@@ -778,11 +841,13 @@ class Context:
     main transcript facts."""
 
     def __init__(self, sid, *, cwd, root, home, settings, now=None, session_dir=None, transcript=None,
-                 at_stop=False, background_tasks=None, last_message=None, events=None, damaged=None):
+                 at_stop=False, background_tasks=None, last_message=None, events=None, damaged=None, seen_check=True):
         self.sid, self.root, self.home = sid, Path(root), Path(home)
         self.settings = settings
         self.now = time.time() if now is None else now
         self.at_stop = at_stop
+        self.seen_check = seen_check  # False where the lane check is off: the hand marks alone (return_records)
+        self._records = {}
         top = sibling("rules_layer").git_layers(Path(cwd))[0]
         self.cwd = Path(cwd)
         self.top = Path(top) if top else Path(cwd)
@@ -792,6 +857,15 @@ class Context:
         self.events = read_events(self.ledger, self.damaged) if events is None else events
         self.folded = fold(self.events, sid)
         self.rows = self.folded["rows"]
+        self.returns = {}  # agent id: this session's return records with a text id, in file order
+        self.shown = set()  # the return record ids of this session's shown records written before `now` (V3)
+        for ev, _ in self.events:
+            if ev["session"] != sid or not isinstance(ev.get("id"), str) or not RECORD_ID.fullmatch(ev["id"]):
+                continue
+            if ev["op"] == RETURN_OP and isinstance(ev.get("agent_id"), str):
+                self.returns.setdefault(ev["agent_id"], []).append(ev)
+            elif ev["op"] == SHOWN_OP and float(ev["ts"]) < self.now:
+                self.shown.add(ev["id"])
         marker_errors = []
         self.markers = read_markers(self.root, sid, marker_errors)
         self.markers_unreadable = bool(marker_errors)
@@ -1086,7 +1160,7 @@ def judge_new(ctx, name: str, blockers, files=None) -> tuple[str, str]:
     return status, why
 
 
-def unhandled(ctx) -> list[dict]:
+def returns_open(ctx) -> list[dict]:
     """Background lanes that returned after their last done and the last baseline."""
     out = []
     for lane in ctx.lanes:
@@ -1094,6 +1168,36 @@ def unhandled(ctx) -> list[dict]:
             continue
         handled = max(ctx.folded["done"].get(lane["agent_id"], 0.0), ctx.folded["baseline"])
         if lane["returned_at"] > handled:
+            out.append(lane)
+    return out
+
+
+def return_records(ctx, lane) -> tuple[list[dict], bool]:
+    """(the lane's return records not handled yet, oldest first; whether its return now has a record). The return now
+    has one when a return record of the lane was written after its last prompt (last_prompt); a lane whose last prompt
+    has no readable time has none. A record is handled when a hand mark covers it (written at or before the lane's
+    last done, its last pending or the last baseline) or a shown record written before `ctx.now` names it. With
+    `ctx.seen_check` False (the lane check off) every lane has none: the hand marks alone decide."""
+    aid = lane["agent_id"]
+    if not ctx.seen_check or aid not in ctx.returns:
+        return [], False
+    if aid not in ctx._records:
+        wake = last_prompt(lane)
+        records = ctx.returns[aid]
+        hand = max(ctx.folded["done"].get(aid, 0.0), ctx.folded["pending"].get(aid, 0.0), ctx.folded["baseline"])
+        left = [ev for ev in records if float(ev["ts"]) > hand and ev["id"] not in ctx.shown]
+        ctx._records[aid] = (sorted(left, key=lambda ev: float(ev["ts"])),
+                             wake is not None and any(float(ev["ts"]) > wake for ev in records))
+    return ctx._records[aid]
+
+
+def unhandled(ctx) -> list[dict]:
+    """The lanes of returns_open whose return now has no record (handled by a hand mark only, as before), or has
+    return records not handled yet (return_records): a lane whose every record was shown is handled."""
+    out = []
+    for lane in returns_open(ctx):
+        left, current = return_records(ctx, lane)
+        if not current or left:
             out.append(lane)
     return out
 
@@ -2135,6 +2239,84 @@ def cite_notices(last, cwd, home):
         return [f"lane check: cite: not judged ({type(exc).__name__})"]
 
 
+def head_form(head: str) -> str:
+    """`head` as a block shows it: as it is when it has return_head's form (at most HEAD_LINES + 1 lines, each behind
+    `| `, at most HEAD_CHARS + 1 characters after the marks, no control, format, surrogate or line separator character
+    but the tab), else return_head of it, so a record written by another hand never puts an unquoted line in a block."""
+    lines = head.split("\n")
+    plain = all(c == "\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in head.replace("\n", ""))
+    if plain and len(lines) <= HEAD_LINES + 1 and all(line.startswith("| ") for line in lines) \
+            and sum(len(line) - 2 for line in lines) <= HEAD_CHARS + 1:
+        return head
+    return return_head(head)
+
+
+def shown_head(ev):
+    """The head a block shows for return record `ev` (head_form), or None only when the head is missing or not a text.
+    A text head is shown whatever it holds (an empty reply gives an empty quote): what it says is not read. The one
+    classification the stop, `check` and the table use (lane_returns)."""
+    head = ev.get("head")
+    return head_form(head) if isinstance(head, str) else None
+
+
+def lane_returns(ctx, lane) -> tuple:
+    """(whether the lane's return now has a record, its records not handled that have a head to show, those that have
+    none) for a lane of unhandled: return_records split by shown_head, for the stop (return_items), `check` and the
+    table."""
+    left, current = return_records(ctx, lane)
+    return current, [ev for ev in left if shown_head(ev) is not None], [ev for ev in left if shown_head(ev) is None]
+
+
+def unread_line(lane, ev) -> str:
+    return (f"lane check: lane {one_line(lane_label(lane))}: return {ev['id']} has no readable text, so it was not "
+            "shown")
+
+
+def return_items(ctx, lanes, cmd) -> tuple:
+    """The returned-lane part of a stop's block for `lanes` (unhandled at the stop): ([(unresolved name, block item)],
+    [ids of the return records whose heads the items show], [ids of the records without a readable head], [the notice
+    line of each]). A lane whose return now has no record (return_records) gets the item it always had. A lane with
+    records not handled gets `returned lane <name> (<agent id>): N return(s) not shown yet; ` SHOWN_SENTENCE; the
+    HEAD_RETURNS oldest readable records of all lanes each add `return <id>` (and ` · full text: <saved path>`) and the
+    head (head_form) under their lane's item, and one line `the other N return(s) are shown at the next stop` ends the
+    last such item when more are left. A record with no head to show (shown_head) never blocks: it gives the line
+    unread_line, `lane check: lane <name>: return <id> has no readable text, so it was not shown`. Names pass through
+    one_line."""
+    per_lane, readable_all, unread, unread_lines = [], [], [], []
+    for lane in lanes:
+        current, readable, nothing = lane_returns(ctx, lane)
+        if not current:
+            per_lane.append((lane, None))
+            continue
+        unread += [ev["id"] for ev in nothing]
+        unread_lines += [unread_line(lane, ev) for ev in nothing]
+        if readable:
+            per_lane.append((lane, readable))
+            readable_all += readable
+    shown = [ev["id"] for ev in sorted(readable_all, key=lambda ev: float(ev["ts"]))[:HEAD_RETURNS]]
+    items = []
+    for lane, readable in per_lane:
+        aid = lane["agent_id"]
+        if readable is None:
+            items.append((lane_label(lane), f"returned lane {lane_label(lane)} ({aid}): not handled (`{cmd} done {aid}` "
+                                            f"after handling it; `{cmd} pending {aid} --note \"<why>\"` when the lane "
+                                            "will be woken again)"))
+            continue
+        name = one_line(lane_label(lane))
+        text = f"returned lane {name} ({aid}): {len(readable)} return(s) not shown yet; {SHOWN_SENTENCE}"
+        for ev in readable:
+            if ev["id"] in shown:
+                saved = ev.get("saved")
+                text += f"\n  return {ev['id']}" + (f" · full text: {one_line(saved)}" if isinstance(saved, str) else "")
+                text += "".join(f"\n  {line}" for line in shown_head(ev).split("\n"))
+        items.append((name, text))
+    rest = len(readable_all) - len(shown)
+    if rest:
+        last = max(i for i, (_, readable) in enumerate(per_lane) if readable)
+        items[last] = (items[last][0], items[last][1] + f"\n  the other {rest} return(s) are shown at the next stop")
+    return items, shown, unread, unread_lines
+
+
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
     """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None, "notices":
     [lines], "hash", "unresolved": [row and lane names, `main idle`, `table end line`], "turn": this turn's start
@@ -2154,7 +2336,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     close lines too; its block line comes after the returns and before the table end line, and `lane-idle` in
     `## project-off` turns it into one notice where it would have blocked. The texts returned ("block", "notices",
     "reason", "unresolved") pass through writable. Raises on unexpected input; the caller keeps its own output."""
-    out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None}
+    out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None,
+           "shown": [], "unread": [], "ledger": None}
     path = str(data.get("transcript_path") or "")
     if data.get("agent_id") or re.search(r"/subagents/agent-[^/]+\.jsonl$", path.replace("\\", "/")):
         return out
@@ -2179,7 +2362,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     session_dir = transcript.with_suffix("") / "subagents"
     damaged = []
     events = read_events(ledger_file(root, project_key(cwd)), damaged)
-    mine = any(ev["session"] == sid for ev, _ in events)
+    mine = any(ev["session"] == sid and ev["op"] not in UNHASHED for ev, _ in events)  # records alone: no signal
     lane_meta = False
     if session_dir.is_dir():
         for meta_path in session_dir.glob("agent-*.meta.json"):
@@ -2215,11 +2398,10 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     found = evaluate(after)
     cmd = lanes_command(home)
     block = close_block + [f"waiting row {name}: {why}" for name, why in found["invalid"]]
-    block += [f"returned lane {lane_label(l)} ({l['agent_id']}): not handled (`{cmd} done {l['agent_id']}` after "
-              f"handling it; `{cmd} pending {l['agent_id']} --note \"<why>\"` when the lane will be woken again)"
-              for l in found["unhandled"]]
+    items, shown, unread, unread_lines = return_items(after, found["unhandled"], cmd)
+    block += [text for _, text in items]
     unresolved = (["close line"] if close_block else []) + [name for name, _ in found["invalid"]] + \
-        [lane_label(l) for l in found["unhandled"]]
+        [label for label, _ in items]
     idle_line, idle_notices = idle_problem(after)  # after the close lines: a row or a pending they wrote is a record
     if idle_off:  # `## project-off` lane-idle: never blocks, and says so only where it would have
         idle_notices = []  # the other idle notices stay out too
@@ -2255,12 +2437,16 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
         notices += [f"lane closed as stopped: {ev.get('name')} ({ev.get('agent_id')}): {ev.get('note') or 'no note'}"
                     for ev in after.folded["stops"] if float(ev["ts"]) > since]
         notices += [baseline_text(ev) for ev in after.folded["baselines"] if float(ev["ts"]) > since]
+    if not block:  # an unreadable return blocks nothing: its line is a notice (V5); with a block it rides in it
+        notices += unread_lines
     notices += cite_notes  # the cite notice comes last
     out.update(active=True, block=block, notices=notices, hash=ledger_hash(grown, sid), unresolved=unresolved,
-               turn=ctx.turn["key"])
+               turn=ctx.turn["key"], shown=shown, unread=unread, ledger=str(ctx.ledger))
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
-                         + "\n".join(f"- {line}" for line in block) + "\n" + ways_out(cmd))
+                         + "\n".join(f"- {line}" for line in block) + "\n"
+                         + "".join(f"{line}\n" for line in unread_lines) + ways_out(cmd)
+                         + (f"\n{RECORD_WAY}" if shown else ""))  # a block that shows a recorded return
     out.update({key: writable(out[key]) for key in ("block", "notices", "reason", "unresolved")})  # any text prints
     return out
 
@@ -2311,8 +2497,14 @@ def render_table(ctx) -> str:
         label = name or lane_label(lane)
         started = clock(lane["started"]) if lane["started"] else "-"
         done_by = "-"
+        state = labels.get(lane["state"], lane["state"])
         if lane["state"] == RETURNED:
             verdict = f"{labels.get('not-done', 'NOT DONE')}: lanes done {lane['agent_id']} or pending"
+            current, readable, _ = lane_returns(ctx, lane)  # `left` above is the lanes not handled: kept as it is
+            if current and not readable:  # only records with no head (V5): the stop never blocks on them
+                continue
+            if current:  # its returns with a record: the ones the stop shows and has not shown yet
+                state += f" ({len(readable)} not shown)"
         else:
             verdict = f"{labels.get('stale', 'stale')}: {lane['reason']}" if lane["state"] == STALE else "-"
             if eta is not None and lane["started"]:
@@ -2322,7 +2514,7 @@ def render_table(ctx) -> str:
             else:
                 unknown = True
         n += 1
-        lines.append("| " + " | ".join(cell(x) for x in (n, label, labels.get(lane["state"], lane["state"]), "-",
+        lines.append("| " + " | ".join(cell(x) for x in (n, label, state, "-",
                                                            lane["agent_id"], verdict,
                                                            started, f"{eta} min" if eta is not None else "-",
                                                            done_by)) + " |")
@@ -2708,12 +2900,23 @@ def cmd_check(ctx) -> int:
     found = evaluate(ctx)
     for name, why in found["invalid"]:
         say(f"lanes: waiting row {name}: {why}")
+    problems = 0
     for lane in found["unhandled"]:
+        current, readable, nothing = lane_returns(ctx, lane)  # the stop's classification (return_items)
+        for ev in nothing if current else ():
+            say(f"lanes: {unread_line(lane, ev)}")
+        if current and not readable:  # only records with no head (V5): the stop notices them and never blocks
+            continue
+        problems += 1
         say(f"lanes: returned lane {lane_label(lane)}: not handled (lanes done {lane_label(lane)}, or lanes pending "
-            f"{lane_label(lane)} --note \"<why>\" when it will be woken again)")
+            f"{lane_label(lane)} --note \"<why>\" when it will be woken again)"
+            + (f" · {len(readable)} return(s) not shown yet" if current else ""))
+    for lane in returns_open(ctx):  # handled by the shown records alone: the same state as a hand mark, marked
+        if lane not in found["unhandled"]:
+            say(f"lanes: returned lane {lane_label(lane)} ({lane['agent_id']}): shown")
     for notice in found["notices"]:
         say(f"lanes: {notice}")
-    if found["invalid"] or found["unhandled"]:
+    if found["invalid"] or problems:
         return EXIT_INVALID
     say(f"lanes: check ok ({len(ctx.waiting)} waiting rows hold)")
     return 0
@@ -2945,11 +3148,13 @@ def main(argv=None) -> int:
     settings, warns = load_settings(cwd, home)
     for w in warns:
         say(w, err=True)
+    rl = sibling("rules_layer")  # with the lane check off here, the commands keep the hand marks alone
+    judged = not (settings["off"] or "lane-check" in rl.project_off_here(rl.user_file(home)[0], cwd)[0])
     if cmd == "watch":
         return cmd_watch(lambda: Context(sid, cwd=cwd, root=home / ".claude" / "state", home=home, settings=settings,
-                                         session_dir=session_dir, transcript=transcript), *parsed)
+                                         session_dir=session_dir, transcript=transcript, seen_check=judged), *parsed)
     ctx = Context(sid, cwd=cwd, root=home / ".claude" / "state", home=home, settings=settings,
-                  session_dir=session_dir, transcript=transcript)
+                  session_dir=session_dir, transcript=transcript, seen_check=judged)
     if cmd in ("add", "defer"):
         return cmd_row(ctx, cmd, parsed)
     if cmd == "done":

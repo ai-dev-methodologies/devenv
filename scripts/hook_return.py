@@ -66,7 +66,14 @@ not saved. A record place that is a folder, or any other failed removal, gives o
 removed`) and the plain name. n is the first number from 1 for which neither `<agent_id>-<n>.md` nor
 `<agent_id>-<n>-rewrite.md` exists.
 
-Both points act only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict).
+Return records: every reply either point takes (a pass, the pass with an unreadable lean state included; never a
+send-back or a denial) adds one return record to the lane ledger of the input `cwd`'s project, lean mode on or off
+(taken, lane_ledger.record_return: an id the engine makes, the agent id, the head of the reply, the saved path or
+null), so the main session's Stop hook shows that return once (lane_ledger.py). Nothing is written without a UUID
+session id, a usable agent id or a `cwd` folder; a record that cannot be written gives one stderr line and the reply
+is taken as it would be. The decision and the output do not change.
+
+Both points judge only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict).
 An unreadable lean state does not block: the hook shows a `systemMessage` warning and records the pass.
 The limits come from rules_layer.limits (user layer, then project layer; defaults 30 lines and 2500 characters).
 
@@ -519,6 +526,18 @@ def save_reply(payload, text: str, root):
 
 
 # --- decisions -----------------------------------------------------------------------------------------
+def taken(payload, text, saved, root) -> None:
+    """A reply this gate takes: one return record in the lane ledger of the input `cwd`'s project
+    (lane_ledger.record_return: the head of `text`, the saved path or none), so the main session's stop can show it
+    once. Nothing is written without a UUID session id, a usable agent id or a `cwd` folder; a record that cannot be
+    written gives one stderr line and the reply is taken as it would be."""
+    try:
+        load_sibling("lane_ledger").record_return(root if root is not None else devenv_state.default_root(), payload,
+                                                  text, saved)
+    except Exception as exc:  # the record is extra: the gate's decision and output stay as they are
+        print(f"hook_return: return record not written ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
 def record(kind, lean_on, root, **counters):
     problem = events.record(kind, lean_on=lean_on, root=root, **counters)
     if problem:
@@ -576,16 +595,19 @@ def decide_stop(payload, root):
     lean_on, warning = lean_gate(payload, root)
     if warning:
         record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
+        taken(payload, text, None, root)
         return warning
     saved = save_reply(payload, text, root) if lean_on else None
     agent_type = payload.get("agent_type")
     typed = isinstance(agent_type, str) and bool(agent_type.strip())
     if not lean_on or payload.get("stop_hook_active") is True or not (typed or found_by_meta(payload)):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
+        taken(payload, text, saved, root)
         return None
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits:
         record("return_pass", lean_on, root, bytes=size, chars=chars)
+        taken(payload, text, saved, root)
         return None
     record("return_block", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
            no_method=int("method" in hits))
@@ -657,14 +679,17 @@ def decide_handback(payload, root, data):
     lean_on, warning = lean_gate(payload, root)
     if warning:
         record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
+        taken(payload, text, None, root)
         return warning
     if not lean_on:
         record("return_pass", lean_on, root, bytes=size, chars=chars)
+        taken(payload, text, None, root)
         return None
     saved = save_reply(payload, text, root)
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
+        taken(payload, text, saved, root)
         return None
     record("handback_deny", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
            no_method=int("method" in hits))
