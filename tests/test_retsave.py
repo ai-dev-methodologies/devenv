@@ -2,7 +2,8 @@
 only the length check stays tied to lean mode.
 
 - ① lean off: both points save the reply, and the return record names the saved path.
-- ② unreadable lean state: both points save the reply and still pass with the warning.
+- ② unreadable lean state: both points save the reply and give the warning; since order leanon the reply is judged
+  as if lean mode were on (a reply over the limits is sent back or denied).
 - ③ lean off: a saved reply goes through `review_rounds.py record --from-file` and is recorded.
 - ④ lean off: a reply over the limits is never sent back or denied, and no send-back record or marker is written.
 - ⑤ lean on: the behavior is as before (saved, sent back once for length with the saved path named).
@@ -130,18 +131,21 @@ class RetsaveTests(RetsaveCase):
         self.assertEqual(hand_text.encode("utf-8"), self.saved(1, agent="a1").read_bytes())
         self.assertEqual([str(self.saved(1)), str(self.saved(1, agent="a1"))], [r["saved"] for r in self.returned()])
 
-    def test_2_an_unreadable_lean_state_saves_at_both_points_and_still_passes_with_the_warning(self):
+    def test_2_an_unreadable_lean_state_saves_at_both_points_and_judges_as_on_with_the_warning(self):
+        # order leanon (R3): an unreadable state is judged as if lean mode were on; saving and the notice stay
         self.lean_unreadable()
         stop_text, hand_text = body(40), body(41)
         for mode, payload in (("stop", self.stop_input(stop_text)),
                               ("handback", self.handback_input(hand_text, agent_id="a2"))):
             with self.subTest(mode=mode):
                 proc, out = self.run_hook(mode, payload)
-                self.assert_passed(proc, out)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                self.assertEqual("block" if mode == "stop" else "deny",
+                                 out.get("decision") or out["hookSpecificOutput"]["permissionDecision"], out)
                 self.assertIn("lean state unreadable", (out or {}).get("systemMessage", ""), out)
         self.assertEqual(stop_text.encode("utf-8"), self.saved(1).read_bytes())
         self.assertEqual(hand_text.encode("utf-8"), self.saved(1, agent="a2").read_bytes())
-        self.assertEqual([str(self.saved(1)), str(self.saved(1, agent="a2"))], [r["saved"] for r in self.returned()])
+        self.assertEqual([], self.returned(), "a reply sent back or denied for length is not taken")
 
     def test_3_a_reply_saved_with_lean_off_is_recorded_by_from_file(self):
         repo = self.tmp / "repo"
@@ -222,15 +226,21 @@ class SaveFailureTests(RetsaveCase):
                                 place.write_text("x", encoding="utf-8")
                             payload = (self.stop_input(body(40)) if mode == "stop"
                                        else self.handback_input(body(40)))
+                            shutil.rmtree(self.data / "handback", ignore_errors=True)  # one denial per run
+                            before = len(self.returned())
                             proc, out = self.run_hook(mode, payload)
-                            self.assert_passed(proc, out)
                             if state == "off":
+                                self.assert_passed(proc, out)
                                 self.assertIsNone(out)
-                            else:
+                                self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+                                self.assertIsNone(self.returned()[-1]["saved"])
+                            else:  # order leanon (R3): judged as if lean mode were on, with the notice
+                                self.assertEqual(0, proc.returncode, proc.stderr)
+                                self.assertEqual("block" if mode == "stop" else "deny", out.get("decision") or
+                                                 out["hookSpecificOutput"]["permissionDecision"], out)
                                 self.assertIn("lean state unreadable", out["systemMessage"])
-                            self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
+                                self.assertEqual(before, len(self.returned()), "a reply sent back is not taken")
                             self.assertIn("reply not saved", proc.stderr)
-                            self.assertIsNone(self.returned()[-1]["saved"])
                             self.assertEqual([], list(outside.rglob("*")))
                             if place.is_symlink() or place.exists():
                                 os.unlink(place)

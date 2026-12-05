@@ -40,7 +40,7 @@ The goal is the first paragraph of this README. The foundation does four jobs, a
 | Job | Devices | State | Read |
 |---|---|---|---|
 | 1. Dispatch | The order template (`dispatch plan`), the order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the merge (`dispatch merge`), the registry (`records`) | Partly. A grade is proposed from the write list, the steps of its procedure and the lane of each role are printed and the frame of an implementation order is written with its role line filled, the review structure it needs is checked, and a closed order is merged and recorded. Not built: a grade chosen from a request, and a check that a call's type matches the role line of its order | [Blueprint 6.9](docs/blueprint.md#69-from-order-to-close); [Order Check](#order-check) |
-| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Works. The return length gate acts only while lean mode is on | [Lane Ledger](#lane-ledger), [Review Rounds](#review-rounds) |
+| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Works. The return length gate acts only while lean mode is on (on by default) | [Lane Ledger](#lane-ledger), [Review Rounds](#review-rounds) |
 | 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | [Handoff and Resume](#handoff-and-resume), [Context Stop Hook](#context-stop-hook) |
 | 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle and the machine setup work. Not built: a project setup that shows every choice point and what happens when it is left alone | [Rule Layers](#rule-layers), [Baseline](#baseline) |
 
@@ -56,7 +56,7 @@ Principles ([Design Principles](docs/blueprint.md#3-design-principles-the-engine
 - The engine carries no project's own names.
 - The engine default is complete without outside tools; an outside tool has a place in it, the user or the project turns it on, and the default is none.
 
-Order of use ([Procedures](docs/blueprint.md#6-procedures-commands-in-the-order-you-run-them)): install and check with `/devenv:doctor`, choose the baseline with `/devenv:setup`, then work day to day (turn lean mode on, dispatch through the gates, hand over before the context fills), fit a project, and update. The steps of one unit of work, from its order to its close, are section 6.9 there.
+Order of use ([Procedures](docs/blueprint.md#6-procedures-commands-in-the-order-you-run-them)): install and check with `/devenv:doctor`, choose the baseline with `/devenv:setup`, then work day to day (lean mode on by default, dispatch through the gates, hand over before the context fills), fit a project, and update. The steps of one unit of work, from its order to its close, are section 6.9 there.
 
 What devenv does not do ([Out of Scope and Next](docs/blueprint.md#8-out-of-scope-and-next-what-devenv-does-not-do-and-what-is-not-checked) lists the rest, and what is not built yet):
 
@@ -193,7 +193,7 @@ devenv writes no run log line (`runs.jsonl`) while developer mode is off. To kee
 
 ### After Installing
 1. Run `/devenv:doctor` in a new session. Each line reads `DOCTOR <id> PASS|WARN|FAIL|SKIP <evidence>`, and the last line must show `fail=0`. What each line proves is in [Reading the Doctor Output](#reading-the-doctor-output).
-2. Turn lean mode on where you want the hooks to act. `/devenv:lean` turns it on for this project, and `/devenv:lean session` for this session only. `/devenv:lean status` reports the state and turns nothing on. To turn it off, type `/devenv:lean-off`.
+2. Lean mode is on by default in every project, so the hooks act from the first session; each session start shows a `lean-mode: on (default)` line with the limits. To turn it off for a project, type `/devenv:lean-off`. `/devenv:lean` turns it back on for this project, and `/devenv:lean session` for this session only. `/devenv:lean status` reports the state and turns nothing on.
 3. Run `/devenv:handoff` before you hand the session over or before the context fills. In the next session, run `/devenv:resume-handoff`. Add `--c` to keep working right after the briefing.
 4. The handoff skills are called as `/devenv:handoff` and `/devenv:resume-handoff`. For the short name `/lean`, `/devenv:setup` places a link command with the [Baseline](#baseline).
 
@@ -215,8 +215,8 @@ devenv has eight skills. Each is called as `/devenv:<name>`.
 |---|---|---|
 | `/devenv:handoff` | The user or the model | Writes one handoff file and reports its path and whether it is `Resume: ready`. It never stops running work |
 | `/devenv:resume-handoff [--c]` | The user or the model | Reads this project's most recent handoff file, checks the work it lists, briefs, and waits (continues with `--c`) |
-| `/devenv:lean` · `session` · `status` | The user or the model | With no argument (or `on`), turns lean mode on for this project. `session` turns it on for this session only. `status` reports its state and turns nothing on |
-| `/devenv:lean-off` | The user only, by typing it | Turns lean mode off for this project, including a this-session-only entry inside it |
+| `/devenv:lean` · `session` · `status` | The user or the model | Lean mode is on by default. With no argument (or `on`), turns lean mode on for this project (removes the user's recorded off). `session` turns it on for this session only, in a project that is off. `status` reports its state and turns nothing on |
+| `/devenv:lean-off` | The user only, by typing it | Turns lean mode off for this project and records the off (`on: false`), including a this-session-only entry inside it |
 | `/devenv:cycle <task>` | The user only | Runs the default cycle: one planner run, one critic lane, a revision without re-review, execution, one adversarial verify pass that fixes H findings only |
 | `/devenv:cross-verify` · `--doc <path>` · `--range <base>..<tip>` | The model when the user asks for it, or the user by typing it | Has a Claude reviewer and a codex reviewer judge a design document or a code range on their own, answer each other, and agree on one text. It calls codex, so the target leaves the machine |
 | `/devenv:doctor` | The user only | Checks the install, switches developer mode (`dev on`, `dev off`, `dev status`, `dev report`), or creates the project rules file (`init-project`) |
@@ -457,14 +457,14 @@ A `## priority` section in `devenv.local.md` adds classes, highest first. The pr
 - The order is not a safety device, and the project layer may set it: the model can edit that file. The rule is a convention the main session keeps; no hook enforces it.
 
 ## What the Hooks Enforce
-The hooks act only in a project or session where lean mode is on; the context stop hook is the exception (see "Context Stop Hook"). Turn it on with `/devenv:lean` (this project and every folder inside it, in every session) or `/devenv:lean session` (this session only). `/devenv:lean status` reports the state without turning it on. A session opened in a folder above that project, such as a home folder or an outer repository, is not enforced.
+The hooks act only in a project or session where lean mode is on; the context stop hook is the exception (see "Context Stop Hook"). Lean mode is on by default: in every project and every folder, inside a git repository or not, unless the user turned it off for that project with `/devenv:lean-off`, which records `on: false` in the state file. `/devenv:lean` turns it back on (this project and every folder inside it, in every session) and `/devenv:lean session` for this session only. `/devenv:lean status` reports the state without turning it on. A session opened in a folder above a project that is off, such as a home folder or an outer repository, is a project of its own and stays on.
 
 | Hook | Event | While lean mode is on |
 |---|---|---|
 | `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit, counted in lines and in the bytes of the selected lines. In a report turn, refuses the main thread's Reads outside the `/devenv:resume-handoff` read plan (see "Full-Answer Keywords"). Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop"). Always, lean mode on or off and in subagents too: refuses a change to a session transcript, to the review exemption file, to the review round ledger and its kept copies or to the lane ledger folder, and a lane ledger change or a review record from a subagent (see "Evidence Guard"), and any change to a file the baseline placed under ~/.claude or to the devenv block of ~/.claude/CLAUDE.md (see "Baseline") |
 | `hook_bash.py` | PostToolUse (Bash) | Replaces output over 16 KiB or 200 lines with its first 40 lines and the path of a file holding the full output |
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Saves each subagent reply in every project, lean mode on or off. Only while lean mode is on, sends one over the layer limits `return_lines` and `return_chars` (30 lines and 2,500 characters by default), one without a check mark, or a pointer reply (a `return file:` line from a type with the pointer rule) over 8 lines or 1,200 characters (the smaller layer limits when those are lower) or naming no non-empty file, back once to be rewritten |
-| `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB |
+| `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB. While the project has no entry (on by default), the reminder is `lean-mode: on (default)` with the limits and `/devenv:lean-off`, shown to the user too |
 | `hook_prompt.py` | UserPromptSubmit | Adds a note for the turn when the user's message holds a full-answer keyword or a report phrase or is a question, and marks a report turn on a report phrase (see "Full-Answer Keywords") |
 | `hook_context.py` | Stop | Not tied to lean mode: the context stop (see "Context Stop Hook") and the lane check (see "Lane Check at the End of a Turn"), then the removal of the report-turn marker when a main-thread turn ends |
 | `hook_subagent_start.py` | SubagentStart | Not tied to lean mode: hands `## worker-rules` to subagents whose definition sets `omitClaudeMd: true` (see "Subagents and Instructions") and leaves a lane marker line, both on every SubagentStart of that subagent, resumes and messages to a teammate included |
@@ -473,7 +473,7 @@ The hooks act only in a project or session where lean mode is on; the context st
 - The Read and Bash hooks act on the main thread only. A subagent can still read what its task needs.
 - Binary files and files under `~/.claude/handoffs/` are not refused. A line range of another large file passes only when it is at most 400 lines and its selected lines are at most 32 KiB.
 - The limits come from the `## lean-limits` section of the rule layers (see "Rule Layers").
-- A lean state file that cannot be read is `unknown`, not off. The call goes ahead with a visible warning.
+- A lean state file that cannot be read is `unknown`, not off. The Read, Bash, return length and prompt hooks judge it as on and give a visible warning (the prompt hook a stderr line), so breaking the file does not turn the limits off.
 - On bad input or an internal error a hook exits 1, which Claude Code shows as a non-blocking hook error.
 
 ### Agent Gate
@@ -710,7 +710,7 @@ The review round exemption check and the handoff checks rely on what the session
 
 ### What the Hooks Do Not Stop
 - **Large output of tools whose output format is not documented** is not stopped. An agent listing is one example.
-- A shell command that changes the lean state file directly is not refused: a redirection, deleting (`rm`), moving (`mv`), or changing permissions (`chmod`). A state file made unreadable this way is `unknown`, and enforcement stops with a warning.
+- The lean state file `~/.claude/state/lean-mode.json` is guarded like the hooks' own state, lean mode on or off, in subagents too: a Write or Edit, and a Bash redirection, `rm`, `mv`, `cp`, `tee`, `truncate` or `chmod` onto it, are refused, and so is a copy, move, install, sync or unpack (`cp`, `mv`, `install`, `rsync`, `ditto`, `tar -x -C`, `unzip -d`, `7z -o`) whose target is the state folder itself, whatever its source (`~/.claude/state/.` counts as the folder). A target written out to its file name is judged by that name: `~/.claude/state/<another name>` passes, `~/.claude/state/lean-mode.json` is refused. A tar in create mode that reads the folder (`tar -cf <file> -C ~/.claude/state .`) passes. The state tool's `lean on` names no such path and passes. Not refused, the same limits as for the other guarded places (the `Not refused` lines under "Evidence Guard"): a write to a relative name after changing into the folder, a path with `..` or a glob in it, a path through a link, a command that takes its output file as an option (`sort -o`) or edits a file in place, code written out for an interpreter (`python -c`, a python heredoc), and a command one more shell builds at run time. A state file made unreadable that way is `unknown`, which the hooks judge as on.
 - A run through one more shell or interpreter that builds the off command or the file change at run time is not refused.
 - The evidence guard sees Write, Edit and Bash only, and judges a Bash command by the paths it names: a path built at run time, a write to a relative name after `cd`, and a run through one more shell or a script file are not refused (see "Evidence Guard").
 - What the evidence guard lets through is found after the fact. At a stop of the main session, the Stop hook compares the evidence files with the seal written at session start or at the last compare (`scripts/evidence_seal.py`). A stop at or over the context block level, a user abort and a context-limit end skip the compare, so a session that ends that way is never compared. The ledgers of a repository the session left stay watched. A change blocks that stop once and is listed:
@@ -955,11 +955,15 @@ A project with its own lane tool and its own Stop hook moves like this:
 - To move a repository onto the engine's gate and lane check, remove its line and, in the same step, the repository's own hook.
 
 ## Turning Lean Mode Off
-The user turns lean mode off by typing `/devenv:lean-off`. The model cannot invoke that skill, and the Read hook refuses a Write or Edit of the state file and the state tool's `lean off` command, in subagents too. `/devenv:lean off` answers with one line and changes nothing.
+Lean mode is on by default. The user turns it off for a project by typing `/devenv:lean-off`, which records `on: false` for the project in the state file. The model cannot invoke that skill, and the Read hook refuses a Write or Edit of the state file, a shell command that changes it, and the state tool's `lean off` command, lean mode on or off, in subagents too. `/devenv:lean off` answers with one line and changes nothing. `/devenv:lean` removes the recorded off, so the project is on by default again.
 
 When a folder above this project still has lean mode on, the off skill keeps it on there and records this project as off.
 
-The off skill removes this project's own entry and the this-session-only entries set in this project. A project inside it with its own entry, such as a nested repository, keeps lean mode on.
+The off skill replaces this project's own entry with `on: false` and removes the this-session-only entries set in this project. A project inside it with its own entry, such as a nested repository, keeps its own state.
+
+In a project that is off, `/devenv:lean session` turns lean mode on for this session only. Where lean mode is already on, it writes nothing and says so; there is no off for one session.
+
+An older install of the plugin reads an `on: false` entry without a format error, but its off removes the entry, so that project is on again in this version. A project turned off with an older version has no entry (the older off removed it), so it is on in this version: type `/devenv:lean-off` once more there.
 
 ## Rule Layers
 The engine defaults are the same for every user. What a user or a project wants to do differently goes into the two rules files. The layers apply in this order:
@@ -1451,7 +1455,7 @@ To run the report with options, call the script with the configured interpreter.
 | `CLAUDE_CODE_SESSION_ID` | Set by Claude Code. The run log records it as `session_id` when it is a UUID, otherwise `null`. No other variable is recorded |
 | `HANDOFF_CALLER` | Set by `handoff_state.py` for the checker it runs. The run log records it as `caller` only when the value is `handoff_state.py` |
 
-`handoff_state.py` runs `context_budget.py` from its own folder (else an older copy in `~/.claude/scripts/`) and prints a `context-budget:` line. It prints one `lean-mode:` line (`on (since <UTC time>)`, `off`, `off (set for another project)`, or `unknown`) so that a resumed session knows lean mode carries over.
+`handoff_state.py` runs `context_budget.py` from its own folder (else an older copy in `~/.claude/scripts/`) and prints a `context-budget:` line. It prints one `lean-mode:` line (`on (default)`, also when the state file is missing, `on (since <UTC time>)`, `off (by the user, since <UTC time>)`, or `unknown`) so that a resumed session knows lean mode carries over. `/devenv:doctor`'s `lean-state` line names the same value for its working folder.
 
 ## Reading the Doctor Output
 `/devenv:doctor` prints one `DOCTOR <id> PASS|WARN|FAIL|SKIP <evidence>` line per check and ends with `DOCTOR summary pass=N warn=N fail=N skip=N`. PASS lines are folded into the summary; `/devenv:doctor verbose` prints them too. The doctor never changes a file, and FAIL marks only what a machine checked.
@@ -1485,7 +1489,7 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 1. Before installing, note the running Claude Code processes (`pgrep -fl claude`) and the free disk space.
 2. Install the plugin (see "Install") and run `/devenv:doctor` in a new session. `legacy-install` and `legacy-budget-hook` warn while the older files are present.
 3. Run `/devenv:doctor dev on`, then `/devenv:handoff` once. The last line of `runs.jsonl` carries the plugin version, which tells it apart from the older command.
-4. Turn lean mode on in a test project and check one refused Read, one replaced Bash output, and one returned subagent reply. Then `/devenv:doctor` shows `live` PASS lines. Type `/devenv:lean-off` to end the test.
+4. In a test project (lean mode is on by default), check one refused Read, one replaced Bash output, and one returned subagent reply. Then `/devenv:doctor` shows `live` PASS lines. Type `/devenv:lean-off` to end the test.
 5. Back up, then remove the older files: copy the four scripts, any lean skill you installed under `~/.claude/skills/`, and `~/.claude/settings.json` to a backup folder such as `~/devenv-migration-backup/<date>/`. Then remove the four scripts, that lean skill, and a SessionStart entry that runs `context_budget.py`. Remove the two command files too: the plugin skills `/devenv:handoff` and `/devenv:resume-handoff` replace them (see "Handoff and Resume").
 6. Run `/devenv:doctor` again. `legacy-install` and `legacy-budget-hook` must pass.
 
@@ -1497,9 +1501,12 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 ## Limits
 - devenv places the baseline files (see "Baseline") only after your consent through `/devenv:setup`, and never overwrites a file you changed or one that existed before without a record. It installs no settings. Files it placed are not removed when they leave the bundle or when the plugin is uninstalled.
 - Large output of tools whose output format is not documented (an agent listing, for example) is not stopped.
-- A shell command that changes the lean state file directly is not refused: a redirection, `rm`, `mv`, `chmod`, or a run through one more shell or interpreter that builds the command at run time.
-- A Bash command that names the state tool together with the words `lean` and `off` is refused while lean mode is on, even when it would change nothing (a `grep` of the state tool, for example).
-- When the working folder moves to another project during a session, the lean judgment follows that folder.
+- The lean state file guard does not refuse the forms listed under "What the Hooks Do Not Stop" (a relative name after changing into the folder, `..` or a glob, a link, an output file given as an option or an edit in place, code written out for an interpreter, a command built at run time); a redirection, `rm`, `mv`, `cp` and a copy into the state folder written in the command are refused.
+- The lean state file guard refuses a write to its full path and a copy, move, install, sync or unpack aimed at the state folder itself, written as the last word or as a leading `-C`, `-d` or `--directory`. It does not refuse an unpack tool's bundled or long option forms (`-xC`, `--cd`, `-od`) or an unpack tool outside its list, the same kind of limit as the other hook state guards. So an off is shown as well as guarded: while lean mode is off for a project, every session start tells the user on screen (`lean-mode: off (by the user, since …)`).
+- The state tool still takes `--session` with `lean off` (an off for one session); in a session the word guard refuses that call.
+- A Bash command that names the state tool together with the words `lean` and `off` is refused in every project, lean mode on or off, even when it would change nothing (a `grep` of the state tool, for example).
+- When the working folder moves to another project during a session, the lean judgment follows that folder: the hooks decide the project by the call's working folder, so a call that changes folder (`cd`) out of a repository that is off is judged in the folder it runs in, which is on by default.
+- An older install's off removes the `on: false` entry, so a project turned off by an older version is on in this version until `/devenv:lean-off` is typed again.
 - The return gate sends a return back once per agent (in auto mode it refuses the report once), and that one send-back names every reason: lines, characters and a missing check mark.
 - The return gate counts only `\n` and `\r` as line breaks. Text split only by U+2028, U+0085 or `\x0b` counts as one line. Line length is not checked; the 2,500-character limit counts the whole return.
 - Saved returns (`~/.claude/state/returns/`, removed after 14 days) and the head of each return record in the lane ledger hold the return masked, in every project, lean mode on or off: provider token forms, the BEGIN and END markers of a private key, and after a BEGIN marker each base64 part of 40 or more characters that holds an upper case letter, a lower case letter and a digit. A key body written without its BEGIN marker, or cut into parts under 40 characters, is not masked, and neither is any other secret (an arbitrary password, for one); a long hash or path part after a BEGIN marker may be masked. In an excerpt with line numbers, the short last body line stays.

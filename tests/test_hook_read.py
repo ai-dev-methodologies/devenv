@@ -234,13 +234,13 @@ class ScopeTests(HookReadCase):
         self.lean_on()
         big = self.text_file("big.txt", 500)
         for cwd in (self.tmp, "/"):
-            with self.subTest(cwd=cwd):
+            with self.subTest(cwd=cwd):  # order leanon: the folder above has no entry, so lean mode is on there
                 data = self.read(big)
                 data["cwd"] = str(cwd)
-                self.assertAllowed(data)
+                self.assertDenied(data)
                 data = self.bash("python3 devenv_state.py lean off")
                 data["cwd"] = str(cwd)
-                self.assertAllowed(data)
+                self.assertDenied(data)
         self.assertDenied(self.read(big))
 
     def test_another_session_does_not_end_this_session(self):
@@ -257,9 +257,9 @@ class ScopeTests(HookReadCase):
 
     def test_lean_off_allowed(self):
         big = self.text_file("big.txt", 500)
-        self.assertAllowed(self.read(big))
-        self.assertAllowed(self.bash("devenv_state.py lean off"))
-        self.assertAllowed(self.payload("write", file_path=str(self.root / "lean-mode.json")))
+        self.assertDenied(self.read(big))  # order leanon: no entry is on by default
+        self.assertDenied(self.bash("devenv_state.py lean off"))  # the guards hold on or off
+        self.assertDenied(self.payload("write", file_path=str(self.root / "lean-mode.json")))
         devenv_state.lean_set(True, str(self.proj), root=self.root)
         devenv_state.lean_set(False, str(self.proj), root=self.root)
         self.assertAllowed(self.read(big))
@@ -268,8 +268,8 @@ class ScopeTests(HookReadCase):
         self.dev_on()
         (self.root / "lean-mode.json").write_text("{broken", encoding="utf-8")
         big = self.text_file("big.txt", 500)
-        out = self.assertAllowed(self.read(big))
-        self.assertIsNotNone(out, "unknown state must not pass silently")
+        decision, _, out = self.decide(self.read(big))
+        self.assertEqual("deny", decision, out)  # order leanon: judged as if lean mode were on
         self.assertIn("lean", out.get("systemMessage", ""))
         rows = self.events()
         self.assertEqual(len(rows), 1, rows)
@@ -2243,8 +2243,9 @@ class ReadOutputWriteTests(HookReadCase):
                 if broken:
                     self.assertEqual("deny", decision, reason)
                     self.assertIn("could not be judged", reason)
-                else:
-                    self.assertIsNone(decision, reason)
+                else:  # order leanon: the state file is guarded whether lean mode is on or off
+                    self.assertEqual("deny", decision, reason)
+                    self.assertNotIn("could not be judged", reason)
 
     def test_hookout_a_non_utf8_input_byte_is_read_as_before(self):
         # UTF-8 mode reads stdin with surrogateescape; setting it to UTF-8 keeps that handler, so a byte that is not

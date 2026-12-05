@@ -36,7 +36,8 @@ less than 60 minutes old, the main thread's Reads are limited to the session's r
 session id outside `^[A-Za-z0-9_-]{1,128}$` gets no marker. A marker that cannot be removed or written costs one
 stderr line; the prompt still passes. These phrases are separate from the full-answer keywords.
 
-An unreadable lean state passes with one stderr line. `--root DIR` (tests and replay only; no environment
+Lean mode is on by default (off only where the user recorded `on: false`). An unreadable lean state is judged as on,
+with one stderr line. `--root DIR` (tests and replay only; no environment
 variable changes it) replaces the state folder for devenv_state; the user rules layer follows the home folder.
 Exit codes: 0 with no output (pass) or one JSON object. Input that is not a JSON object with a `prompt`
 string, or an internal error, prints one `hook_prompt: ...` line on stderr and exits 1: a non-blocking error,
@@ -218,10 +219,10 @@ def decide(data, root):
     if not notice or (raw is not None and raw.strip()):  # the user sent it (pasted text only and blank included, lean
         clear_report_turn(session, root)  # on or off): the report turn ends; a notice alone keeps it
     status = load_sibling("devenv_state").lean_status(data.get("cwd"), session, root=root, strict=True)
-    if status.get("scope") == "unknown":
-        warn(f"lean state unreadable ({status.get('error')}); no full-answer check")
-        return None
-    if status.get("on") is not True:
+    unknown = status.get("scope") == "unknown"
+    if unknown:  # judged as on: breaking the state file must not end lean mode
+        warn(f"lean state unreadable ({status.get('error')}); judged as if lean mode were on")
+    if not unknown and status.get("on") is not True:
         return None
     rules = load_sibling("rules_layer")
     added, keep, warns = rules.lean_full_keywords(rules.user_file()[0])

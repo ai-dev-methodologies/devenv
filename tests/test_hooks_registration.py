@@ -105,6 +105,9 @@ class RegistrationRunTests(unittest.TestCase):
         self.home, self.data, self.state, self.proj = (self.tmp / n for n in ("home", "data", "state", "proj"))
         for d in (self.home, self.data, self.state, self.proj):
             d.mkdir()
+        # lean mode is on by default: this project's `on: false` entry keeps every registration silent
+        (self.state / "lean-mode.json").write_text(json.dumps({"on": False, "projects": {
+            self.proj.as_posix(): {"on": False, "since": "2026-12-05T00:00:00Z"}}}), encoding="utf-8")
 
     def fixture(self, name):
         data = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
@@ -151,6 +154,11 @@ class RegistrationRunTests(unittest.TestCase):
                                       text=True, encoding="utf-8", cwd=str(self.proj), env=env, timeout=60)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(proc.stderr, "")
+                if event == "SessionStart":  # leanon ⑤: an off is shown at every start, nothing else
+                    line = "lean-mode: off (by the user, since 2026-12-05T00:00:00Z)"
+                    self.assertEqual({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line},
+                                      "systemMessage": line}, json.loads(proc.stdout))
+                    continue
                 self.assertEqual(proc.stdout.strip(), "", "lean is off: the hook passes with no output")
 
 

@@ -350,7 +350,11 @@ def check_lean_state(ctx):
         data = ds.load_lean(ctx.state_root)
     except ds.StateError as exc:
         return "FAIL", f"{ctx.shown(path)}: {exc}"
-    return "PASS", f"{ctx.shown(path)} " + ("not present (lean off)" if data is None else "readable")
+    st = ds.lean_status(str(ctx.cwd), None, root=ctx.state_root, strict=True)
+    if st["scope"] == "unknown":  # changed between the two reads
+        return "FAIL", f"{ctx.shown(path)}: {st['error']}"
+    return "PASS", (f"{ctx.shown(path)} " + ("not present" if data is None else "readable")
+                    + f"; lean mode here: {ds.lean_label(st)}")
 
 
 def check_dev_state(ctx):
@@ -1207,12 +1211,15 @@ def replay_session_start(ctx, handler, base, matcher):
         text = context(out)
         return None if isinstance(text, str) and text.startswith("lean-mode: on") else "no lean-mode notice"
 
-    def silent(out):
-        return f"notice with lean off: {context(out)[:80]}" if context(out) else None
+    def off_notice(out):  # an off is shown to the model and the user at every start (leanon fix pass 3)
+        text, shown = context(out), (out or {}).get("systemMessage") or ""
+        if isinstance(text, str) and text.startswith("lean-mode: off") and "lean-mode: off" in shown:
+            return None
+        return f"no off notice with lean off: {(text or '')[:80]}"
 
     r.case("lean notice", payload, notice, extra)
     r.lean(False)
-    r.case("no notice with lean off", payload, silent, extra)
+    r.case("off notice with lean off", payload, off_notice, extra)
     r.events("record session_start", lambda e: e.get("kind") == "session_start")
     return r.cases
 

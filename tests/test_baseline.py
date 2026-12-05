@@ -790,13 +790,37 @@ class HookTests(Fixture):
         argv = [sys.executable, str(HOOK), "--log", str(self.tmp / "budget.log"), "--bundle", str(self.bundle)]
         if root:
             argv += ["--root", str(self.tmp / "hookstate")]
+            # lean mode is on by default: the folder's `on: false` entry keeps the lean notice out of these checks
+            (self.tmp / "hookstate").mkdir(exist_ok=True)
+            (self.tmp / "hookstate" / "lean-mode.json").write_text(json.dumps({"on": False, "projects": {
+                self.tmp.as_posix(): {"on": False, "since": "2026-12-05T00:00:00Z"}}}), encoding="utf-8")
         if home:
             argv += ["--home", str(self.home)]
         payload = {"session_id": SID, "cwd": str(self.tmp), "hook_event_name": "SessionStart", "source": "startup"}
         proc = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
                               env=self.env(), cwd=str(self.tmp), timeout=60)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        return json.loads(proc.stdout) if proc.stdout.strip() else {}
+        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        return HookTests.without_lean_off(self, out) if root else out  # CandidatesAreNeverReadTests calls it too
+
+    LEAN_OFF = "lean-mode: off (by the user, since 2026-12-05T00:00:00Z)"
+
+    def without_lean_off(self, out):
+        """`out` less the one off notice the hook now gives at every start of a project that is off (leanon ⑤); the
+        notice must open both the context and the user's message, and these checks read the rest."""
+        spec = out.get("hookSpecificOutput") or {}
+        for holder, key in ((spec, "additionalContext"), (out, "systemMessage")):
+            text = holder.get(key, "")
+            self.assertTrue(text.startswith(HookTests.LEAN_OFF), out)
+            rest = text[len(HookTests.LEAN_OFF):]
+            rest = rest[3:] if rest.startswith(" · ") else rest.lstrip("\n")
+            if rest:
+                holder[key] = rest
+            else:
+                del holder[key]
+        if spec and set(spec) == {"hookEventName"}:
+            del out["hookSpecificOutput"]
+        return out
 
     @staticmethod
     def context(out):

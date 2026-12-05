@@ -64,21 +64,21 @@ class LegacyFormatTests(StateCase):
         self.put({"on": True, "since": SINCE, "project": self.proj.as_posix()})
         self.assertState(self.status(self.proj), True, "project", SINCE)
         # outside git the project key is the cwd itself: a folder above it is another project
-        self.assertState(self.status(self.proj / "sub" / "deep"), False, "none")
-        self.assertState(self.status(self.tmp / "other"), False, "none")
-        self.assertState(self.status(self.tmp / "projx"), False, "none")  # a name prefix is not a folder
+        self.assertState(self.status(self.proj / "sub" / "deep"), True, "default")
+        self.assertState(self.status(self.tmp / "other"), True, "default")
+        self.assertState(self.status(self.tmp / "projx"), True, "default")  # a name prefix is not a folder
         self.put({"on": True, "since": SINCE, "project": (self.proj / "sub").as_posix()})  # an older skill's cwd
         self.assertState(self.status(self.proj), True, "project", SINCE)
 
     def test_legacy_off_only_file(self):
         self.put({"on": False})
         st = self.status(self.proj)
-        self.assertState(st, False, "none")
+        self.assertState(st, True, "default")
         self.assertIsNone(st["error"])
 
     def test_legacy_on_without_project_is_off(self):
         self.put({"on": True, "since": SINCE})
-        self.assertState(self.status(self.proj), False, "none")
+        self.assertState(self.status(self.proj), True, "default")
 
     def test_legacy_since_must_be_strict_utc(self):
         self.put({"on": True, "since": "yesterday", "project": self.proj.as_posix()})
@@ -86,7 +86,7 @@ class LegacyFormatTests(StateCase):
 
     def test_missing_file_is_off(self):
         st = self.status(self.proj)
-        self.assertState(st, False, "none")
+        self.assertState(st, True, "default")
         self.assertIsNone(st["error"])
 
 
@@ -99,10 +99,10 @@ class NewFormatTests(StateCase):
         }})
         self.assertState(self.status(self.proj), True, "project", SINCE)  # the key's own entry wins
         self.assertState(self.status(self.proj / "sub"), False, "project", "2026-11-09T00:00:00Z")
-        self.assertState(self.status(self.proj / "a"), False, "none")  # an entry above the key does not count
+        self.assertState(self.status(self.proj / "a"), True, "default")  # an entry above the key does not count
         self.assertState(self.status(self.tmp), True, "project", SINCE)  # no own entry: one inside that is on
         self.put({"on": False, "projects": {p + "/sub": {"on": False, "since": SINCE}}})
-        self.assertState(self.status(self.tmp), False, "project", SINCE)
+        self.assertState(self.status(self.tmp), True, "default")  # another project's off does not count
 
     def test_session_entry_wins(self):
         p = self.proj.as_posix()
@@ -110,7 +110,7 @@ class NewFormatTests(StateCase):
                   "projects": {p: {"on": True, "since": SINCE}},
                   "session": {"id": "s-1", "on": False, "since": SINCE, "project": p}})
         self.assertState(self.status(self.proj, "s-1"), False, "session", SINCE)
-        self.assertState(self.status(self.tmp / "elsewhere", "s-1"), False, "none")  # another project
+        self.assertState(self.status(self.tmp / "elsewhere", "s-1"), True, "default")  # another project
         self.assertState(self.status(self.proj, "s-2"), True, "project", SINCE)
         self.assertState(self.status(self.proj, None), True, "project", SINCE)
 
@@ -119,17 +119,17 @@ class NewFormatTests(StateCase):
         p = self.proj.as_posix()
         self.put({"on": True, "since": SINCE, "project": p, "projects": {},
                   "session": {"id": "s-1", "on": True, "since": SINCE, "project": p}})
-        self.assertState(self.status(self.proj, "s-2"), False, "none")
+        self.assertState(self.status(self.proj, "s-2"), True, "default")
         self.assertState(self.status(self.proj, "s-1"), True, "session", SINCE)
 
     def test_dotdot_path_never_matches(self):
         p = self.proj.as_posix()
         self.put({"on": True, "since": SINCE, "project": p + "/../proj"})
-        self.assertState(self.status(self.proj), False, "none")
+        self.assertState(self.status(self.proj), True, "default")
         self.put({"on": False, "projects": {p + "/x/..": {"on": True, "since": SINCE}}})
-        self.assertState(self.status(self.proj / "x"), False, "none")
+        self.assertState(self.status(self.proj / "x"), True, "default")
         self.put({"on": False, "projects": {p: {"on": True, "since": SINCE}}})
-        self.assertState(self.status(p + "/../proj"), False, "none")
+        self.assertState(self.status(p + "/../proj"), True, "default")
         with self.assertRaises(ValueError):
             self.ds.lean_set(True, p + "/../proj", root=self.root)
         with self.assertRaises(ValueError):
@@ -165,7 +165,7 @@ class NewFormatTests(StateCase):
         self.assertState(st, None, "unknown")
         self.lean_file.rmdir()
         self.put({"on": False})
-        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+        with mock.patch.object(self.ds, "regular_bytes", side_effect=PermissionError("denied")):  # the read it uses
             st = self.status(self.proj)
         self.assertState(st, None, "unknown")
         self.assertIn("denied", st["error"])
@@ -201,20 +201,23 @@ class SetTests(StateCase):
         self.ds.lean_set(True, p, root=self.root)
         self.ds.lean_set(True, p + "/sub", root=self.root)  # outside git: its own project
         self.ds.lean_set(False, p, root=self.root)
-        self.assertEqual(self.read()["projects"], {})
-        self.assertState(self.status(self.proj), False, "none")
-        self.assertState(self.status(self.proj / "sub"), False, "none")
+        self.assertEqual(list(self.read()["projects"]), [p])  # only the key's own `on: false` stays
+        self.assertIs(self.read()["projects"][p]["on"], False)
+        self.assertState(self.status(self.proj), False, "project", self.read()["projects"][p]["since"])
+        self.assertState(self.status(self.proj / "sub"), True, "default")
         self.ds.lean_set(True, p, root=self.root)
         self.ds.lean_set(False, p + "/sub", root=self.root)  # leaves the folder above alone
-        self.assertState(self.status(self.proj / "sub"), False, "none")
+        self.assertState(self.status(self.proj / "sub"), False, "project", self.read()["projects"][p + "/sub"]["since"])
         self.assertTrue(self.status(self.proj)["on"])
 
     def test_project_off_drops_session_entry_inside_it(self):
         p = self.proj.as_posix()
+        self.ds.lean_set(False, p + "/sub", root=self.root)  # off there, so the session entry is written
         self.ds.lean_set(True, p + "/sub", session_id="s-1", root=self.root)
         self.ds.lean_set(False, p, root=self.root)
         self.assertNotIn("session", self.read())
-        self.assertFalse(self.status(self.proj / "sub", "s-1")["on"])
+        self.assertNotIn("sessions", self.read())
+        self.assertNotEqual("session", self.status(self.proj / "sub", "s-1")["scope"])
 
     def test_session_off_only_this_session(self):
         p = self.proj.as_posix()
@@ -251,6 +254,8 @@ class SessionMapTests(StateCase):
     def test_two_sessions_keep_their_own_entries(self):
         other = self.tmp / "other"
         other.mkdir()
+        for path in (self.proj, other):  # off, so the session entries are written
+            self.ds.lean_set(False, path.as_posix(), root=self.root)
         self.ds.lean_set(True, self.proj.as_posix(), session_id="s-A", root=self.root)
         self.ds.lean_set(True, other.as_posix(), session_id="s-B", root=self.root)
         self.assertEqual(sorted(self.read()["sessions"]), ["s-A", "s-B"])
@@ -262,6 +267,7 @@ class SessionMapTests(StateCase):
                 self.assertEqual((st["on"], st["scope"]), (True, "session"))
 
     def test_another_session_id_does_not_change_this_session(self):
+        self.ds.lean_set(False, self.proj.as_posix(), root=self.root)  # off, so the session entry is written
         self.ds.lean_set(True, self.proj.as_posix(), session_id="s-A", root=self.root)
         for args in (("lean", "on", "--session", "x", "--cwd", "/tmp"),
                      ("lean", "on", "--session", "x", "--cwd", self.proj.as_posix()),
@@ -274,7 +280,7 @@ class SessionMapTests(StateCase):
 
     def test_older_single_session_slot_is_read_and_moved(self):
         p = self.proj.as_posix()
-        self.put({"on": True, "since": SINCE, "project": p, "projects": {},
+        self.put({"on": True, "since": SINCE, "project": p, "projects": {p: {"on": False, "since": SINCE}},
                   "session": {"id": "s-A", "on": True, "since": SINCE, "project": p}})
         self.assertState(self.ds.lean_status(p, "s-A", root=self.root, strict=True), True, "session", SINCE)
         self.ds.lean_set(True, p, session_id="s-B", root=self.root)
@@ -285,7 +291,7 @@ class SessionMapTests(StateCase):
 
     def test_session_entries_are_capped_to_the_latest(self):
         cap = self.ds.MAX_SESSIONS
-        self.put({"on": False, "projects": {}, "sessions": {
+        self.put({"on": False, "projects": {self.proj.as_posix(): {"on": False, "since": SINCE}}, "sessions": {
             f"old-{n}": {"on": True, "since": f"2026-01-01T00:00:{n:02d}Z", "project": self.proj.as_posix()}
             for n in range(cap)}})
         self.ds.lean_set(True, self.proj.as_posix(), session_id="new", root=self.root)
@@ -317,8 +323,8 @@ class StrictTests(StateCase):
 
     def test_folder_above_a_project_is_not_on(self):
         self.ds.lean_set(True, self.proj.as_posix(), root=self.root)
-        self.assertState(self.strict(self.tmp), False, "none")
-        self.assertState(self.strict("/"), False, "none")
+        self.assertState(self.strict(self.tmp), True, "default")
+        self.assertState(self.strict("/"), True, "default")
         self.assertTrue(self.status(self.tmp)["on"])  # the resume line keeps the inside-counts reading
         self.assertTrue(self.strict(self.proj)["on"])
 
@@ -328,7 +334,7 @@ class StrictTests(StateCase):
         self.git_init(inner)
         (inner / "sub").mkdir()
         self.ds.lean_set(True, inner.as_posix(), root=self.root)
-        self.assertState(self.strict(outer), False, "none")
+        self.assertState(self.strict(outer), True, "default")
         self.assertTrue(self.strict(inner / "sub")["on"])
 
     def test_older_file_with_a_subfolder_cwd(self):
@@ -338,17 +344,18 @@ class StrictTests(StateCase):
         self.put({"on": True, "since": SINCE, "project": (repo / "sub").as_posix()})
         self.assertState(self.strict(repo), True, "project", SINCE)  # the stored folder's own key is the repo
         (repo / "sub").rmdir()  # the stored folder is gone: no key can be found, so not on
-        self.assertState(self.strict(repo), False, "none")
+        self.assertState(self.strict(repo), True, "default")
         self.assertTrue(self.status(repo)["on"])
         (self.proj / "sub").mkdir()  # outside git a subfolder is its own project
         self.put({"on": True, "since": SINCE, "project": (self.proj / "sub").as_posix()})
-        self.assertState(self.strict(self.proj), False, "none")
+        self.assertState(self.strict(self.proj), True, "default")
         self.assertTrue(self.strict(self.proj / "sub")["on"])
 
     def test_session_entry_needs_the_same_key(self):
+        self.ds.lean_set(False, self.proj.as_posix(), root=self.root)  # off, so the session entry is written
         self.ds.lean_set(True, self.proj.as_posix(), session_id="s-1", root=self.root)
         self.assertTrue(self.strict(self.proj, "s-1")["on"])
-        self.assertState(self.strict(self.tmp, "s-1"), False, "none")
+        self.assertState(self.strict(self.tmp, "s-1"), True, "default")
         self.assertTrue(self.status(self.tmp, "s-1")["on"])
 
     def test_off_keeps_other_projects_inside(self):
@@ -358,10 +365,13 @@ class StrictTests(StateCase):
         for path in (self.proj, other, third):
             self.ds.lean_set(True, path.as_posix(), root=self.root)
         st = self.ds.lean_set(False, self.tmp.as_posix(), root=self.root)  # nothing is set for the folder above
-        self.assertState(st, False, "none")
-        self.assertEqual(sorted(self.read()["projects"]), sorted(p.as_posix() for p in (self.proj, other, third)))
+        self.assertState(st, False, "project", self.read()["projects"][self.tmp.as_posix()]["since"])
+        self.assertEqual(sorted(self.read()["projects"]),
+                         sorted(p.as_posix() for p in (self.proj, other, third, self.tmp)))
         self.ds.lean_set(False, self.proj.as_posix(), root=self.root)
-        self.assertEqual(sorted(self.read()["projects"]), sorted(p.as_posix() for p in (other, third)))
+        self.assertEqual(sorted(self.read()["projects"]),
+                         sorted(p.as_posix() for p in (other, third, self.tmp, self.proj)))
+        self.assertIs(self.read()["projects"][self.proj.as_posix()]["on"], False)
         for path in (other, third):
             self.assertTrue(self.strict(path)["on"])
 
@@ -472,9 +482,10 @@ class HandoffStateCompatTests(StateCase):
         self.ds.lean_set(True, p, root=self.root)
         self.assertEqual(self.lean_line(), f"lean-mode: on (since {self.read()['since']})")
         self.ds.lean_set(False, p, root=self.root)
-        self.assertEqual(self.lean_line(), "lean-mode: off")
+        off = f"lean-mode: off (by the user, since {self.read()['projects'][p]['since']})"
+        self.assertEqual(self.lean_line(), off)
         self.ds.lean_set(True, (self.tmp / "other").as_posix(), root=self.root)
-        self.assertEqual(self.lean_line(), "lean-mode: off (set for another project)")
+        self.assertEqual(self.lean_line(), off)
         self.assertFalse(self.status(self.proj)["on"])
 
     def test_both_readers_agree_on_legacy_files(self):
@@ -482,9 +493,9 @@ class HandoffStateCompatTests(StateCase):
         cases = [
             ({"on": True, "since": SINCE, "project": p}, f"lean-mode: on (since {SINCE})", True),
             ({"on": True, "project": p}, "lean-mode: on", True),
-            ({"on": False}, "lean-mode: off", False),
+            ({"on": False}, "lean-mode: on (default)", True),
             ({"on": True, "since": SINCE, "project": (self.tmp / "x").as_posix()},
-             "lean-mode: off (set for another project)", False),
+             "lean-mode: on (default)", True),
             (b'{"on": tr', "lean-mode: unknown", None),
             ({"on": "yes"}, "lean-mode: unknown", None),
         ]
@@ -509,8 +520,9 @@ class HandoffStateCompatTests(StateCase):
         self.assertState(self.status(self.proj), True, "project", data["since"])
         self.assertEqual(self.lean_line(), f"lean-mode: on (since {data['since']})")
         self.ds.lean_set(False, self.proj.as_posix(), root=self.root)  # off at the root is the same project
-        self.assertState(self.status(self.proj / "sub"), False, "none")
-        self.assertEqual(self.lean_line(self.proj / "sub"), "lean-mode: off")
+        self.assertState(self.status(self.proj / "sub"), False, "project", self.read()["projects"][self.proj.as_posix()]["since"])
+        self.assertEqual(self.lean_line(self.proj / "sub"),
+                         f"lean-mode: off (by the user, since {self.read()['projects'][self.proj.as_posix()]['since']})")
 
     def test_linked_worktree_uses_the_main_tree(self):
         tree = self.linked_tree()
@@ -522,15 +534,16 @@ class HandoffStateCompatTests(StateCase):
         for cwd in (self.proj, tree):
             self.assertState(self.status(cwd), True, "project", since)
             self.assertEqual(self.lean_line(cwd), f"lean-mode: on (since {since})")
+        self.ds.lean_set(False, tree.as_posix(), root=self.root)  # off, so the session entry is written
         self.ds.lean_set(True, tree.as_posix(), session_id="s-1", root=self.root)
         self.assertState(self.status(self.proj, "s-1"), True, "session", self.read()["since"])
-        self.assertState(self.status(self.tmp / "other", "s-1"), False, "none")  # same session, other project
+        self.assertState(self.status(self.tmp / "other", "s-1"), True, "default")  # same session, other project
 
     def test_a_folder_above_is_another_project(self):
         self.ds.lean_set(True, self.tmp.as_posix(), root=self.root)  # outside git: the folder itself
         self.assertEqual(self.read()["project"], self.tmp.as_posix())
-        self.assertState(self.status(self.proj), False, "none")
-        self.assertEqual(self.lean_line(), "lean-mode: off (set for another project)")
+        self.assertState(self.status(self.proj), True, "default")
+        self.assertEqual(self.lean_line(), "lean-mode: on (default)")
         self.assertTrue(self.status(self.tmp)["on"])
 
     def test_lean_line_and_lean_status_agree(self):
@@ -541,16 +554,15 @@ class HandoffStateCompatTests(StateCase):
         p, sub = self.proj.as_posix(), (self.proj / "sub").as_posix()
         T, F = True, False
         files = {  # writes, then the expected `on` for each of `paths`
-            "on in a subfolder": ([(T, sub, None)], (T, T, T, F, T)),
+            "on in a subfolder": ([(T, sub, None)], (T, T, T, T, T)),
             "on here, then on elsewhere": ([(T, p, None), (T, other.as_posix(), None)], (T, T, T, T, T)),
-            "on in the linked tree": ([(T, tree.as_posix(), None)], (T, T, T, F, T)),
-            "on, then off in a subfolder": ([(T, p, None), (F, sub, None)], (F, F, F, F, F)),
-            "on for one session only": ([(T, p, "s-1")], (F, F, F, F, F)),
-            "on in the folder above": ([(T, self.tmp.as_posix(), None)], (F, F, F, F, T)),
+            "on in the linked tree": ([(T, tree.as_posix(), None)], (T, T, T, T, T)),
+            "on, then off in a subfolder": ([(T, p, None), (F, sub, None)], (F, F, F, T, T)),
+            "on for one session only": ([(T, p, "s-1")], (T, T, T, T, T)),
+            "on in the folder above": ([(T, self.tmp.as_posix(), None)], (T, T, T, T, T)),
         }
         paths = (self.proj, self.proj / "sub", tree, other, self.tmp)
-        line_on = {"lean-mode: off": False, "lean-mode: off (set for another project)": False,
-                   "lean-mode: unknown": None}
+        line_on = {"lean-mode: unknown": None}
         for name, (writes, expected) in files.items():
             if self.lean_file.exists():
                 self.lean_file.unlink()
@@ -561,10 +573,12 @@ class HandoffStateCompatTests(StateCase):
                     st = self.status(cwd)
                     self.assertIs(st["on"], want_on, st)
                     line = self.lean_line(cwd)
-                    want = (f"lean-mode: on (since {st['since']})" if st["since"] else "lean-mode: on") \
+                    want = ("lean-mode: on (default)" if st["scope"] == "default" else
+                            f"lean-mode: on (since {st['since']})" if st["since"] else "lean-mode: on") \
                         if st["on"] else line
                     self.assertEqual(line, want)
-                    self.assertIs(line_on.get(line, True), st["on"], line)
+                    self.assertIs(False if line.startswith("lean-mode: off (by the user") else
+                                  line_on.get(line, True), st["on"], line)
 
 
 class Utf8StdinTests(StateCase):

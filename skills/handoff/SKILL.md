@@ -62,9 +62,10 @@ value goes into the `**Session:**` header (Step 5). The `transcript:` path is th
 transcript file; Step 2 derives the subagent result paths from it. Without the variable neither line
 is printed, and the header reads `**Session:** none`.
 
-When the lean skill's state file `~/.claude/state/lean-mode.json` exists, the script also prints one
-`lean-mode:` line (`on (since <UTC time>)`, `on` (when `since` is not a strict UTC time), `off`, `off (set for another project)`, or `unknown`) before the `context-budget:` line; the
-resumed session reads the same file again, so the file does not record it.
+The script also prints one `lean-mode:` line from the lean skill's state file `~/.claude/state/lean-mode.json`
+(`on (default)` when the file is missing or holds no entry for this project, `on (since <UTC time>)`, `on` (when
+`since` is not a strict UTC time), `off (by the user, since <UTC time>)` after `/devenv:lean-off`, or `unknown`)
+before the `context-budget:` line; the resumed session reads the same file again, so the file does not record it.
 
 Read the rules files it names, in this order, with the `Read` tool before anything else:
 

@@ -68,12 +68,12 @@ never changed. The checker's `WARNING: handoff line …` lines are not repeated 
 When `CLAUDE_CODE_SESSION_ID` is a UUID the script also stores the plan for the lean hooks; nothing is
 printed about it.
 
-When the lean skill's state file `~/.claude/state/lean-mode.json` exists, the script also prints one
-`lean-mode:` line right after the state block (`lean-mode: on (since <UTC time>)`, `lean-mode: off`, or
-`lean-mode: unknown` when the file cannot be read). The mode is project-scoped: the line says `on` only
-when the file's `project` is the current project key, and `lean-mode: off (set for another project)`
-when it is on for another one. When it prints `lean-mode: on`, the resumed session follows the lean
-skill's operating rules. Without the file no line is printed.
+The script also prints one `lean-mode:` line right after the state block, from the lean skill's state file
+`~/.claude/state/lean-mode.json`: `lean-mode: on (default)` when the file is missing or holds no entry for the
+current project key (entries of other projects do not count), `lean-mode: on (since <UTC time>)`,
+`lean-mode: off (by the user, since <UTC time>)` after the user's `/devenv:lean-off`, or `lean-mode: unknown`
+when the file cannot be read (the hooks then judge as on). When it prints `lean-mode: on`, the resumed session
+follows the lean skill's operating rules.
 
 When the file's head carries `**Session:** <UUID>`, the script also reads that session's transcript
 and compares the user messages after its baseline `/handoff` input (the one the work below uses) with the

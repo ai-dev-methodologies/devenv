@@ -1400,6 +1400,7 @@ class ReportTurnStopTests(ReportTurnCase):
         self.assert_kept(self.stop(agent_id="a0123456789abcdef")[0])
 
     def test_21_lean_off_still_removes_it(self):
+        devenv_state.lean_set(False, str(self.proj), root=self.root)  # on by default: this project's `on: false`
         self.assertFalse(devenv_state.lean_status(str(self.proj), SESSION, root=self.root)["on"])
         self.put_marker()
         self.assert_removed(self.stop()[0])

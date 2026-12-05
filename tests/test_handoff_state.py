@@ -62,6 +62,15 @@ class StateTestCase(unittest.TestCase):
         self.script = folder / "handoff_state.py"
 
     # --- helpers -----------------------------------------------------------
+    @staticmethod
+    def with_lean_default(stdout, after):
+        """`stdout` of a version before order leanon with the one line it now adds with no state file (lean mode on
+        by default), `lean-mode: on (default)`, right after the last line that starts with `after`: the state block's
+        last line (`diffstat:` without --resume, `lockfile changed:` with it)."""
+        lines = stdout.splitlines(True)
+        at = max(n for n, ln in enumerate(lines) if ln.startswith(after))
+        return "".join(lines[:at + 1] + ["lean-mode: on (default)\n"] + lines[at + 1:])
+
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if k not in (
             "HANDOFF_CHECKER", "HANDOFF_LOG", "CLAUDE_CODE_SESSION_ID", "HANDOFF_CALLER")}
@@ -1354,6 +1363,7 @@ class BrokenCheckerRecordTests(StateTestCase):
                 plan_free = "".join(ln for ln in new.stdout.splitlines(True) if not ln.startswith(("read plan:", "handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
                 old_history = self.home / ".claude" / "handoffs" / "history" / f"proj-{hashlib.sha1(self.repo.as_posix().encode('utf-8')).hexdigest()[:8]}.md"  # hofhome-u1: K1
                 expected = base.stdout.replace(f"history file: {old_history} ", f"history file: {self.repo / '.devenv-handoff' / 'history.md'} ")  # hofhome-u1: K1
+                expected = self.with_lean_default(expected, "lockfile changed:" if args else "diffstat:")  # leanon
                 self.assertEqual((new.returncode, plan_free), (base.returncode, expected))  # the read plan is new  # hofhome-u1: K1 K3
                 self.assertIn("WARNING: placeholder check unavailable", new.stdout)
                 recs = [json.loads(ln) for ln in logs["new"].read_text(encoding="utf-8").splitlines()]
@@ -2959,11 +2969,12 @@ class HeadAndSinceTests(StateTestCase):
         self.write_handoff("2026-11-01-plain-session.tmp", self.valid_handoff_text(toplevel=plain.as_posix(), head="abcdef1"))
         self.assertEqual(self.lines_with(self.run_state("--resume", cwd=plain).stdout, self.SINCE), [])
 
-    def test_C4_resume_block_without_a_handoff_stays_within_15_lines(self):
+    def test_C4_resume_block_without_a_handoff_stays_within_16_lines(self):
         for i in range(30):
             self.write(f"untracked_{i}.txt", "u\n")
         out = self.run_state("--resume").stdout
-        self.assertLessEqual(len(out.splitlines()), 15, out)
+        # leanon: the `lean-mode:` line now always appears (lean mode on by default), one line over the earlier 15
+        self.assertLessEqual(len(out.splitlines()), 16, out)
 
 
 # --- 16.1: subagent state judged from the newest transcript copy ------------------------------------
@@ -3218,8 +3229,8 @@ class SessionLineTests(StateTestCase):
     def assert_session_lines(self, proc, last_state_line, transcript):
         out = proc.stdout.splitlines()
         i = next(n for n, ln in enumerate(out) if ln.startswith(last_state_line))
-        self.assertEqual(out[i + 1:i + 4], [f"session id: {SID}", f"transcript: {transcript}", "context-budget: budget 42%"],
-                         proc.stdout)
+        self.assertEqual(out[i + 1:i + 5], [f"session id: {SID}", f"transcript: {transcript}", "lean-mode: on (default)",
+                                            "context-budget: budget 42%"], proc.stdout)
 
     def test_AH20_default_session_lines(self):
         path = put_transcript(self.home, FULL)
@@ -3393,13 +3404,15 @@ class ResumeGateTests(StateTestCase):
                             for script in (old / "handoff_state.py", self.script)]
                     # the read plan (leanfix) is new output of every resume; everything else stays as it was
                     new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith(("read plan:", "handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
-                    self.assertEqual((runs[1].returncode, new), (runs[0].returncode, runs[0].stdout))
+                    self.assertEqual((runs[1].returncode, new),
+                                     (runs[0].returncode, self.with_lean_default(runs[0].stdout, "lockfile changed:")))
         default = [subprocess.run([sys.executable, str(script), str(self.repo)], capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", env=self.env(HANDOFF_LOG="off"), cwd=str(self.tmp))
                    for script in (old / "handoff_state.py", self.script)]
         new_default = "".join(ln for ln in default[1].stdout.splitlines(True) if not ln.startswith(("handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
         old_history = self.home / ".claude" / "handoffs" / "history" / f"proj-{hashlib.sha1(self.repo.as_posix().encode('utf-8')).hexdigest()[:8]}.md"  # hofhome-u1: K1
         expected = default[0].stdout.replace(f"history file: {old_history} ", f"history file: {self.repo / '.devenv-handoff' / 'history.md'} ")  # hofhome-u1: K1
+        expected = self.with_lean_default(expected, "diffstat:")  # leanon
         self.assertEqual((default[1].returncode, new_default), (default[0].returncode, expected))  # hofhome-u1: K1 K3
 
     def test_AH25b_session_line_in_body_is_not_the_head(self):
@@ -3539,7 +3552,8 @@ class ResumeBeforeTests(StateTestCase):
                             for script in (old / "handoff_state.py", SCRIPT)]
                     # the read plan (leanfix) is new output of every resume; everything else stays as it was
                     new = "".join(ln for ln in runs[1].stdout.splitlines(True) if not ln.startswith(("read plan:", "handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
-                    self.assertEqual((runs[1].returncode, new), (runs[0].returncode, runs[0].stdout))
+                    self.assertEqual((runs[1].returncode, new),
+                                     (runs[0].returncode, self.with_lean_default(runs[0].stdout, "lockfile changed:")))
 
     def test_BH35_privacy(self):
         self.put()
@@ -3570,6 +3584,7 @@ class ResumeBeforeTests(StateTestCase):
         new_stdout = "".join(ln for ln in proc.stdout.splitlines(True) if not ln.startswith(("handoff folder:", "handoff file folder:")))  # hofhome-u1: K3
         old_history = self.home / ".claude" / "handoffs" / "history" / f"proj-{hashlib.sha1(self.repo.as_posix().encode('utf-8')).hexdigest()[:8]}.md"  # hofhome-u1: K1
         expected = before.stdout.replace(f"history file: {old_history} ", f"history file: {self.repo / '.devenv-handoff' / 'history.md'} ")  # hofhome-u1: K1
+        expected = self.with_lean_default(expected, "diffstat:")  # leanon
         self.assertEqual((proc.returncode, new_stdout), (before.returncode, expected))  # hofhome-u1: K1 K3
         path.unlink()
         self.run_state()
@@ -3855,9 +3870,9 @@ class LeanModeTests(StateTestCase):
     def test_off_prints_off(self):
         self.put({"on": False})
         proc = self.run_state()
-        self.assertEqual(self.lean_lines(proc), ["lean-mode: off"], proc.stdout)
+        self.assertEqual(self.lean_lines(proc), ["lean-mode: on (default)"], proc.stdout)
         self.put({"on": False, "since": self.SINCE, "project": self.SECRET})
-        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: off"])
+        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: on (default)"])
 
     def test_line_sits_between_session_lines_and_budget(self):
         self.use_scripts_without_budget()
@@ -3875,7 +3890,7 @@ class LeanModeTests(StateTestCase):
         self.on(project=self.SECRET)
         for args in ((), ("--resume",)):
             proc = self.run_state(*args)
-            self.assertEqual(self.lean_lines(proc), ["lean-mode: off (set for another project)"], proc.stdout)
+            self.assertEqual(self.lean_lines(proc), ["lean-mode: on (default)"], proc.stdout)
             self.assertNotIn(self.SECRET, self.combined(proc))
         self.assertNotIn(self.SECRET, self.log.read_text(encoding="utf-8"))
 
@@ -3883,13 +3898,14 @@ class LeanModeTests(StateTestCase):
         self.use_scripts_without_budget()
         plain = self.run_state()
         self.assertEqual(plain.returncode, 0, self.combined(plain))
-        self.assertEqual(self.lean_lines(plain), [])
+        self.assertEqual(self.lean_lines(plain), ["lean-mode: on (default)"])  # order leanon: on by default
         self.state_dir.mkdir(parents=True)  # the directory alone changes nothing
         self.assertEqual(self.run_state().stdout, plain.stdout)
         self.on()
         with_line = self.run_state()
         rest = [ln for ln in with_line.stdout.splitlines(keepends=True) if not ln.startswith(self.PREFIX)]
-        self.assertEqual("".join(rest), plain.stdout, "the lean line is the only difference")
+        plain_rest = [ln for ln in plain.stdout.splitlines(keepends=True) if not ln.startswith(self.PREFIX)]
+        self.assertEqual("".join(rest), "".join(plain_rest), "the lean line is the only difference")
 
     def test_malformed_file_prints_unknown_and_keeps_exit(self):
         cases = {
@@ -3949,7 +3965,7 @@ class LeanModeTests(StateTestCase):
         self.git("init", "-q", "-b", "main", repo=work)
         self.put({"on": True, "since": self.SINCE, "project": "~/work"})
         self.assertEqual(self.lean_lines(self.run_state(cwd=work)), [f"lean-mode: on (since {self.SINCE})"])
-        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: off (set for another project)"])
+        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: on (default)"])
 
     def test_linked_worktree_uses_the_main_tree_as_project(self):
         tree = self.tmp / "linked"
@@ -3963,9 +3979,9 @@ class LeanModeTests(StateTestCase):
         # known limit (spec 21.9): another linked tree of the same repository is not recognised
         other = self.tmp / "linked-other"
         self.git("worktree", "add", "-q", "-b", "side2", str(other))
-        self.assertEqual(self.lean_lines(self.run_state(cwd=other)), ["lean-mode: off (set for another project)"])
+        self.assertEqual(self.lean_lines(self.run_state(cwd=other)), ["lean-mode: on (default)"])
         self.on(project=str(self.tmp / "linked-x"))
-        self.assertEqual(self.lean_lines(self.run_state(cwd=tree)), ["lean-mode: off (set for another project)"])
+        self.assertEqual(self.lean_lines(self.run_state(cwd=tree)), ["lean-mode: on (default)"])
 
     def test_project_inside_the_project_key_matches(self):
         for sub in ("sub", "a/b/c", "sub/"):
@@ -3983,7 +3999,7 @@ class LeanModeTests(StateTestCase):
         for value in (repo + "-other/sub", repo + "x", repo + "//..", repo + "/../elsewhere", repo + "/sub/../../x"):
             with self.subTest(project=value):
                 self.on(project=value)
-                self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: off (set for another project)"])
+                self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: on (default)"])
 
     def test_non_git_cwd_subfolder_matches(self):
         plain = self.tmp / "plain"
@@ -3999,12 +4015,13 @@ class LeanModeTests(StateTestCase):
                 self.on(project=value)
                 proc = self.run_state()
                 self.assertEqual(proc.returncode, 0, self.combined(proc))
-                self.assertEqual(self.lean_lines(proc), ["lean-mode: off (set for another project)"], proc.stdout)
+                self.assertEqual(self.lean_lines(proc), ["lean-mode: on (default)"], proc.stdout)
         self.put({"on": True, "since": self.SINCE})
-        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: off (set for another project)"],
+        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: on (default)"],
                          "no project key")
         self.put({"on": False, "since": self.SINCE, "project": self.SECRET})
-        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: off"], "off stays plain off")
+        self.assertEqual(self.lean_lines(self.run_state()), ["lean-mode: on (default)"],
+                         "an older file's off is not a record of the user's off")
 
     def test_resume_mode_prints_the_line_too(self):
         self.write_handoff("2026-11-01-work-session.tmp", self.valid_handoff_text())
@@ -4016,9 +4033,9 @@ class LeanModeTests(StateTestCase):
         self.assertLess(out.index(f"lean-mode: on (since {self.SINCE})"), next(
             n for n, ln in enumerate(out) if ln.startswith("continue:")))
         self.on(project=self.SECRET)
-        self.assertEqual(self.lean_lines(self.run_state("--resume")), ["lean-mode: off (set for another project)"])
+        self.assertEqual(self.lean_lines(self.run_state("--resume")), ["lean-mode: on (default)"])
         self.put({"on": False})
-        self.assertEqual(self.lean_lines(self.run_state("--resume")), ["lean-mode: off"])
+        self.assertEqual(self.lean_lines(self.run_state("--resume")), ["lean-mode: on (default)"])
         self.put("{nope")
         self.assertEqual(self.lean_lines(self.run_state("--resume")), ["lean-mode: unknown"])
 
@@ -4034,7 +4051,8 @@ class LeanModeTests(StateTestCase):
         self.on()
         with_line = self.run_state("--resume")
         rest = [ln for ln in with_line.stdout.splitlines(keepends=True) if not ln.startswith(self.PREFIX)]
-        self.assertEqual("".join(rest), plain.stdout)
+        plain_rest = [ln for ln in plain.stdout.splitlines(keepends=True) if not ln.startswith(self.PREFIX)]
+        self.assertEqual("".join(rest), "".join(plain_rest))  # order leanon: plain has `on (default)`
         self.assertEqual(with_line.returncode, plain.returncode)
 
     def test_run_log_gains_no_key(self):
