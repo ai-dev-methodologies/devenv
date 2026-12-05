@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse hook for Read, Write, Edit and Bash: large Read denial and the lean-off guard.
 
-Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session where lean mode is on
-(devenv_state.lean_status, strict, for the input's `cwd` and `session_id`); every other call passes with no output.
+Reads one PreToolUse input (JSON) on stdin. The large Read denial acts only in a project or session where lean mode is
+on (devenv_state.lean_status, strict, for the input's `cwd` and `session_id`: on by default, off only where the user
+recorded `on: false`); the guards below act in every project.
 
 - Read (main thread only: a subagent call, with `agent_id` in the input, passes): a text file over
   `read_bytes` or `read_lines` (rules_layer.limits) passes only when `allow_large` is not true, `limit` (2000 when
@@ -20,7 +21,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   judgement instead and anything else is still denied. A marker that cannot be read (a FIFO, a folder, broken
   JSON) counts as no marker. `<state>` is the --root folder, else devenv_state.default_root(): the folder the
   writers use. A Bash read is outside this judgement.
-- Lean-off guard (main thread and subagents): a Write or Edit of the lean state file is denied, and so is a
+- Lean-off guard (lean mode on, off or unreadable, main thread and subagents): a Write or Edit of the lean state
+  file is denied, and so is a
   Bash command whose normalized text names the state tool (the stem `devenv_stat`, so `devenv_stat?.py`,
   `DEVENV_STATE.PY` and `python -m devenv_state` count) and has both `lean` and `off` as words anywhere.
   Normalizing joins line continuations, lower-cases, expands brace lists (`of{f,}`) and drops quotes, `$`,
@@ -28,10 +30,10 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   `"LEAN" 'Off'` count. The words need not belong to the same command, so a harmless command that has all
   three (a grep of the state tool for the text `lean off`) is denied too, with a reason that says it was
   judged a lean-mode end.
-  `dev off`, `lean status`, `lean on` and words that merely contain `off` pass. Not caught (accepted
-  limit): a shell that changes the state file directly (redirection, rm, mv, chmod) and names or words
-  built at run time (variables, globs other than the stem, another file name). The user's own lean-off
-  skill line runs without this hook.
+  `dev off`, `lean status`, `lean on` and words that merely contain `off` pass. A shell that changes the state
+  file directly (redirection, rm, mv, cp) is refused by the hook state guard below (counter `guard` 13). Not caught
+  (accepted limit): names or words built at run time (variables, globs other than the stem, another file name) and
+  code an interpreter builds at run time. The user's own lean-off skill line runs without this hook.
 
 - Context stop hook settings guard (lean mode on or off, main thread and subagents): a Write or Edit of the
   user layer devenv.local.md that would create, change or remove its `## context-guard` section is denied
@@ -90,7 +92,12 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   - Entry script and hook state: a Write or Edit of the fixed entry script ~/.claude/scripts/devenv_engine.py
     (counter `guard` 12), or of anything under ~/.claude/state/context-guard/ (the context stop's block counts),
     ~/.claude/state/agent-gate-off/ (the Agent gate's off-notice markers), ~/.claude/state/evidence-seal/ (the
-    seals the stop compares the evidence files against, evidence_seal.py) or <plugin data folder>/handback/ (the
+    seals the stop compares the evidence files against, evidence_seal.py), the lean state file
+    ~/.claude/state/lean-mode.json (lean mode on or off; `devenv_state.py lean on` names no such path and passes; a
+    copy, move, install, sync or unpack whose target is the state folder itself is refused whatever its source, with
+    the reason HOOK_STATE_FOLDER_REASON, while a target written out to its file name is judged by that name:
+    state_folder_token) or
+    <plugin data folder>/handback/ (the
     return gate's once-only markers, any folder under ~/.claude/plugins/data/) (counter `guard` 13), and a Bash
     command that writes there or removes or moves those folders or a folder above them, in the ways above (a glob in
     the scripts folder that fits the entry script's name counts). The hooks write these files themselves, and
@@ -155,8 +162,8 @@ Reads one PreToolUse input (JSON) on stdin. It acts only in a project or session
   run by a later call, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
   `guard` 3 (transcript) and 4 (exemption file).
 
-Lean state that cannot be read (`unknown`) never blocks: the call passes with a visible `systemMessage`
-and an event. Each denial and each unknown state is recorded with events.record("read_deny", ...)
+Lean state that cannot be read (`unknown`) is judged as on: a Read is judged as with lean mode on and the answer
+carries a visible `systemMessage`, with an event. Each denial and each unknown state is recorded with events.record("read_deny", ...)
 (developer mode only); counters `guard` (1 for the lean-off guard) and `unknown` (1 for an unreadable
 state) tell the rows apart.
 
@@ -690,15 +697,32 @@ RUNNERS = {"uv": "run", "poetry": "run", "pipenv": "run", "uvx": None, "pipx": "
 # lower case: the judged text is normalized to lower case (`tar -C` reads as `-c`, `wget -O` as `-o`)
 VALUE_FLAGS = {"tar": ("-c", "--directory"), "unzip": ("-d",), "curl": ("-o", "--output"),
                "wget": ("-o", "--output-document")}
+TAR_TOOLS = ("tar", "bsdtar", "gtar")
+
+
+def tar_creates(args):
+    """True when a tar-family command's (normalized) words put it in create mode, where `-C <folder>` names a folder
+    it reads: a `--create` word, or a bundled mode word (`-cf`, or `cf` as the first word) with `c`, and no extract
+    sign anywhere. Lower case makes `-C` and `-c` one word, so a lone `-c` is the folder flag and leaves the mode
+    unknown (judged as a target)."""
+    bundles = [a[1:] for a in args if re.fullmatch(r"-[a-z]{2,}", a)]
+    if args and re.fullmatch(r"[a-z]{2,}", args[0]):
+        bundles.append(args[0])  # the old form `tar cf out.tar ...`
+    if any(a in ("--extract", "--get", "-x") for a in args) or any("x" in b for b in bundles):
+        return False
+    return "--create" in args or any("c" in b for b in bundles)
+
+
 GIT_WRITERS = {"checkout", "reset", "restore", "clean", "rm", "mv", "stash", "apply", "am", "pull", "merge",
                "switch", "init", "clone"}
 
 
-def flag_values(cmd, args):
-    """The values given to the flags in VALUE_FLAGS for `cmd` (`-C dir`, `--directory=dir`, `-ddir`)."""
+def flag_values(cmd, args, flags=None):
+    """The values given to the flags in VALUE_FLAGS for `cmd` (`-C dir`, `--directory=dir`, `-ddir`), or to `flags`
+    when given."""
     found = []
     for i, a in enumerate(args):
-        for flag in VALUE_FLAGS.get(cmd, ()):
+        for flag in (VALUE_FLAGS.get(cmd, ()) if flags is None else flags):
             if a == flag and i + 1 < len(args):
                 found.append(args[i + 1])
             elif a.startswith(flag + "="):
@@ -728,9 +752,13 @@ def segment_writes(words, matches, folder, ancestors, depth):
     plain = [a for a in args if not a.startswith("-")]
     if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS and any(a.rstrip("/") in ancestors for a in plain):
         return True  # removing or moving a folder that holds what is guarded
-    if folder is not None and cmd in MOVE_COMMANDS | TARGET_COMMANDS and len(plain) >= 2 and folder(plain[-1]) \
-            and any(matches(a) for a in plain[:-1]):
-        return True
+    if folder is not None and cmd in getattr(folder, "targets", MOVE_COMMANDS | TARGET_COMMANDS) and len(plain) >= 2 \
+            and folder(plain[-1]) and any(getattr(folder, "source", matches)(a) for a in plain[:-1]):
+        return True  # a folder matcher with its own `targets` and `source` (state_folder_token) widens this rule
+    unpack = getattr(folder, "unpack", None) if folder is not None else None
+    if unpack and cmd in unpack and not (cmd in TAR_TOOLS and tar_creates(args)) and \
+            any(folder(v) for v in flag_values(cmd, args, unpack[cmd])):
+        return True  # an archive unpacked into the guarded folder (state_folder_token)
     if any(matches(v) for v in flag_values(cmd, args)):
         return True
     if cmd == "ln" and len(plain) >= 2 and any(matches(a) for a in plain[:-1]):
@@ -1624,10 +1652,15 @@ HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by t
                      "markers (~/.claude/state/agent-gate-off), the evidence check's seals "
                      "(~/.claude/state/evidence-seal), the report-turn markers and read plans "
                      "(~/.claude/state/report-turn, ~/.claude/state/read-plan), the return gate's saved returns "
-                     "(~/.claude/state/returns) and its once-only markers (the plugin data folder's handback/).")
+                     "(~/.claude/state/returns) and its once-only markers (the plugin data folder's handback/), and "
+                     "the lean mode state file (~/.claude/state/lean-mode.json), which only the lean skills write.")
+HOOK_STATE_FOLDER_REASON = (HOOK_STATE_REASON + " A copy, move, install, sync or unpack whose target is the state "
+                            "folder ~/.claude/state itself is refused whatever its source; name the target file in full "
+                            "(~/.claude/state/<name>) and it is judged by that name.")
 ENGINE_NAME = "devenv_engine.py"
+LEAN_STATE = "lean-mode.json"  # the lean state file: the one file (not a folder) in HOOK_STATE_FOLDERS
 HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "evidence-seal", "report-turn", "read-plan",
-                      "returns")  # <claude>/state
+                      "returns", LEAN_STATE)  # <claude>/state
 HANDBACK = "handback"  # under <claude>/plugins/data/<plugin data folder>
 
 
@@ -1670,11 +1703,33 @@ def hook_state_token(root):
     return matches
 
 
+def state_folder_token(root):
+    """Accepts a normalized target token that is the shared state folder <claude>/state itself, which holds the lean
+    state file among other files: the token with `//` and `/./` folded and a trailing `/`, `//` or `/.` taken off (a
+    `..` is not resolved). Refused by default, whatever the source (segment_writes reads these attributes): a copy,
+    move, install, link or sync whose last word is the folder (`targets`, any `source`), and an unpack into it
+    (`unpack`: the folder flags of each tool; a tar-family command in create mode reads the folder, tar_creates). A
+    target written out to its file name is judged by that name by the hook state guard."""
+    bases = {p + "/state" for p in claude_prefixes(root)}
+
+    def matches(token):
+        token = collapse(token)
+        while token.endswith("/.") or (token.endswith("/") and len(token) > 1):
+            token = token[:-2] if token.endswith("/.") else token[:-1]
+        return token in bases
+    matches.targets = MOVE_COMMANDS | TARGET_COMMANDS | {"pax", "cpio"}
+    matches.source = lambda token: True
+    matches.unpack = dict({t: ("-c", "--directory") for t in TAR_TOOLS}, unzip=("-d",), cpio=("-d", "--directory"),
+                          **{"7z": ("-o",), "7za": ("-o",), "7zz": ("-o",)})
+    return matches
+
+
 def hook_state_ancestors(root):
-    """Folders whose removal or move takes a hook state folder or the entry script with it."""
+    """Folders whose removal or move takes a hook state folder or the entry script with it (for the lean state file,
+    a file, the folders above it only: the file itself is the hook state token's)."""
     found = set(ancestors_of(root, "plugins", "data")) | ancestors_of(root, "scripts")
     for f in HOOK_STATE_FOLDERS:
-        found |= ancestors_of(root, "state", f)
+        found |= ancestors_of(root, "state") if f == LEAN_STATE else ancestors_of(root, "state", f)
     found |= {p + "/plugins/data/" + d for p in claude_prefixes(root) for d in data_folders(root)}
     return frozenset(found)
 
@@ -2408,6 +2463,9 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 12
         if writes_to(command, hook_state_token(root), ancestors=anc, reading=reading):
             return 13
+        # a copy, move, install, sync or unpack aimed at the state folder itself may land as the lean state file
+        if writes_to(command, lambda token: False, state_folder_token(root), reading=reading):
+            return 19
         cache = {}
         if writes_to(command, lambda token: linked_to_guarded(token, root, cache, cwd), reading=reading):
             return 9
@@ -5022,6 +5080,8 @@ def decide(data, root):
         return deny(ENGINE_REASON), {"guard": 12, "unknown": 0}, None
     if hit == 13:
         return deny(HOOK_STATE_REASON), {"guard": 13, "unknown": 0}, None
+    if hit == 19:  # the state folder as the target (state_folder_token): the hook state guard, with the way through
+        return deny(HOOK_STATE_FOLDER_REASON), {"guard": 13, "unknown": 0}, None
     if hit == 14:
         return deny(SEAL_REASON), {"guard": 14, "unknown": 0}, None
     if hit == 18:
@@ -5061,16 +5121,19 @@ def decide(data, root):
     cwd, session = data.get("cwd"), data.get("session_id")
     status = load_sibling("devenv_state").lean_status(cwd, session if isinstance(session, str) else None,
                                                       root=root, strict=True)
-    if status.get("scope") == "unknown":
-        message = (f"[devenv] lean mode state unreadable ({status.get('error')}); lean enforcement skipped "
-                   f"for this {tool} call.")
-        return {"systemMessage": message}, {"guard": 0, "unknown": 1}, None
-    if status.get("on") is not True:
+    unknown = status.get("scope") == "unknown"
+    if tool != "Read":  # the lean-off guard holds whether lean mode is on, off or unreadable
+        return deny(BASH_GUARD_REASON if tool == "Bash" else GUARD_REASON), {"guard": 1, "unknown": 0}, \
+            status.get("on")
+    if not unknown and status.get("on") is not True:
         return None, None, False
-    if tool == "Read":
-        out, counters = read_decision(tool_input, cwd, root, session)
+    out, counters = read_decision(tool_input, cwd, root, session)
+    if not unknown:
         return out, counters, True
-    return deny(BASH_GUARD_REASON if tool == "Bash" else GUARD_REASON), {"guard": 1, "unknown": 0}, True
+    # an unreadable state is judged as on (breaking the file must not end lean mode), with the notice as before
+    message = (f"[devenv] lean mode state unreadable ({status.get('error')}); this Read call was judged as if lean "
+               f"mode were on.")
+    return dict(out or {}, systemMessage=message), dict(counters or {"guard": 0}, unknown=1), None
 
 
 def main(argv=None):

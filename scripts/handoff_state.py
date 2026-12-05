@@ -599,28 +599,14 @@ def budget_line(cwd: Path) -> None:
 
 def lean_line() -> None:
     """Print `lean-mode:` with devenv_state.lean_status's verdict for this run's cwd (and session, when
-    CLAUDE_CODE_SESSION_ID is a UUID): nothing when the state file is missing, `unknown` when it cannot be
-    read, `off (set for another project)` when no entry counts for the cwd while the file turns lean on
-    elsewhere (the path is never printed). `since` is printed only when it is a strict UTC timestamp."""
+    CLAUDE_CODE_SESSION_ID is a UUID), in devenv_state.lean_label's words: `on (default)` when the state file is
+    missing or holds no entry for this project (entries of other projects only included; the path is never
+    printed), `on (since …)`, `off (by the user, since …)` or `unknown` when it cannot be read. `since` is printed
+    only when it is a strict UTC timestamp."""
     ds = devenv_state()
-    root = LEAN_FILE.parent
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    st = ds.lean_status(RUN["cwd"], sid if SESSION_ID.fullmatch(sid) else None, root=root)
-    if st["scope"] == "unknown":
-        print("lean-mode: unknown")
-        return
-    if st["on"]:
-        print(f"lean-mode: on (since {st['since']})" if st["since"] else "lean-mode: on")
-        return
-    try:
-        data = ds.load_lean(root)
-    except ds.StateError:  # changed between the two reads
-        print("lean-mode: unknown")
-        return
-    if data is None:
-        return
-    elsewhere = st["scope"] == "none" and ds.lean_elsewhere(data)
-    print("lean-mode: off (set for another project)" if elsewhere else "lean-mode: off")
+    st = ds.lean_status(RUN["cwd"], sid if SESSION_ID.fullmatch(sid) else None, root=LEAN_FILE.parent)
+    print(f"lean-mode: {ds.lean_label(st)}")
 
 
 def session_lines() -> None:

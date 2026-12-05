@@ -101,6 +101,10 @@ class LeanReturnCase(unittest.TestCase):
     def lean_on(self, root=None):
         devenv_state.lean_set(True, str(self.proj), root=root or self.root)
 
+    def lean_off(self):
+        """This project's `on: false` entry (lean mode is on by default)."""
+        devenv_state.lean_set(False, str(self.proj), root=self.root)
+
     def user_rules(self, text):
         (self.home / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
 
@@ -381,6 +385,7 @@ class SaveTests(LeanReturnCase):
                         os.unlink(place)
 
     def test_lean_off_saves_too(self):  # order retsave: saving is no longer tied to lean mode
+        self.lean_off()
         self.run_hook("stop", self.stop_input(sized(3000)))
         self.run_hook("handback", self.handback_input(sized(3000)))
         self.assertEqual(sized(3000).encode("utf-8"), self.saved(1).read_bytes())
@@ -1865,6 +1870,7 @@ class PointerTests(LeanReturnCase):
             self.assertIn("exactly one such line", reason)
 
     def test_p17_lean_off_judges_no_pointer(self):
+        self.lean_off()
         self.install_agents(EXEC_HIGH)
         text = self.pointer(str(self.proj / "missing.md"), lines=40)
         for mode in ("stop", "handback"):

@@ -8,6 +8,10 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- Lean mode is on by default: a project with no entry in `~/.claude/state/lean-mode.json` (and a missing file) is on,
+  `/devenv:lean-off` records `on: false`, and `/devenv:lean` removes it; the state file is guarded like the hooks' own
+  state and an unreadable one is judged as on; while a project is off, every session start tells the user. A project
+  turned off with an older version is on again: type `/devenv:lean-off` there once more.
 - The return length hook masks the saved return and the head of its return record: provider token forms, private key
   BEGIN and END markers (the rest of the line stays), and after a BEGIN marker each base64 part of 40 or more
   characters with an upper case letter, a lower case letter and a digit; a body without a BEGIN marker or cut under 40

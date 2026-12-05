@@ -193,18 +193,18 @@ class UntouchedTest(HookCase):
         self.assertEqual(self.saved(), [])
 
     def test_lean_off_untouched(self):
-        self.untouched(self.run_hook(self.fixture(stdout=numbers(3000))))
+        self.replaced(self.run_hook(self.fixture(stdout=numbers(3000))))  # no entry: on by default
         devenv_state.lean_set(True, str(self.proj), root=self.root)
         devenv_state.lean_set(False, str(self.proj), root=self.root)
         self.untouched(self.run_hook(self.fixture(stdout=numbers(3000))))
-        self.assertEqual(self.saved(), [])
+        self.assertEqual(len(self.saved()), 1, "only the call with lean mode on by default saved")
 
     def test_folder_above_the_project_untouched(self):
         self.lean_on()
         payload = self.fixture(stdout=numbers(3000))
         payload["cwd"] = str(self.tmp)
-        self.untouched(self.run_hook(payload))
-        self.assertEqual(self.saved(), [])
+        self.replaced(self.run_hook(payload))  # the folder above has no entry: on by default
+        self.assertEqual(len(self.saved()), 1)
 
     def test_image_output_untouched(self):
         self.lean_on()
@@ -229,12 +229,13 @@ class UntouchedTest(HookCase):
         self.root.mkdir(parents=True)
         (self.root / "lean-mode.json").write_text("{not json", encoding="utf-8")
         devenv_state.dev_set(True, root=self.root)
-        out = self.untouched(self.run_hook(self.fixture(stdout=numbers(3000))))
-        self.assertIn("lean state unknown", out["systemMessage"])
+        result = self.run_hook(self.fixture(stdout=numbers(3000)))
+        self.replaced(result)  # judged as if lean mode were on
+        self.assertIn("lean state unknown", result[1]["systemMessage"])
         recs = self.events()
         self.assertEqual(len(recs), 1)
         self.assertEqual((recs[0]["kind"], recs[0]["lean_on"], recs[0]["replaced"], recs[0]["state_unknown"]),
-                         ("bash_replace", None, 0, 1))
+                         ("bash_replace", None, 1, 1))
 
     def test_save_failure_keeps_output_and_warns(self):
         self.lean_on()

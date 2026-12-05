@@ -49,6 +49,10 @@ class PromptCase(unittest.TestCase):
     def lean_on(self, session=None):
         devenv_state.lean_set(True, str(self.proj), session_id=session, root=self.root)
 
+    def lean_off(self):
+        """This project's `on: false` entry (lean mode is on by default)."""
+        devenv_state.lean_set(False, str(self.proj), root=self.root)
+
     def payload(self, prompt, **changes):
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
         data["cwd"] = str(self.proj)
@@ -98,11 +102,13 @@ class PromptCase(unittest.TestCase):
 
 class LeanOffTests(PromptCase):
     def test_lean_off_prints_nothing_even_for_a_keyword_or_question(self):
+        self.lean_off()
         for prompt in ("full report please", "where are we?", "전체 보고"):
             with self.subTest(prompt=prompt):
                 self.assert_nothing(prompt)
 
     def test_session_scope_covers_that_session_only(self):
+        self.lean_off()  # the project off, so the session entry is written
         self.lean_on(session="00000000-0000-4000-8000-0000000000a1")
         self.assert_full("full report")
         text, _ = self.context("full report", session_id="00000000-0000-4000-8000-0000000000a2")
@@ -237,7 +243,7 @@ class ErrorTests(PromptCase):
         self.root.mkdir()
         (self.root / "lean-mode.json").write_text("{broken", encoding="utf-8")
         text, err = self.context("full report")
-        self.assertIsNone(text)
+        self.assertIsNotNone(text)  # judged as if lean mode were on
         self.assertEqual(len(err.strip().splitlines()), 1, err)
         self.assertIn("lean state unreadable", err)
 

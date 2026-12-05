@@ -73,6 +73,11 @@ class HookCase(unittest.TestCase):
         devenv_state.lean_set(True, str(self.proj), root=self.root)
         self.assertTrue(devenv_state.lean_status(str(self.proj), None, root=self.root)["on"])
 
+    def lean_off(self):
+        """This project's `on: false` entry (lean mode is on by default)."""
+        devenv_state.lean_set(False, str(self.proj), root=self.root)
+        self.assertFalse(devenv_state.lean_status(str(self.proj), None, root=self.root)["on"])
+
     def dev_on(self):
         devenv_state.dev_set(True, root=self.root)
 
@@ -149,12 +154,13 @@ class StopGateTests(HookCase):
         self.assert_passed(*self.run_hook("stop", payload))
 
     def test_lean_off_passes(self):
+        self.lean_off()
         self.assert_passed(*self.run_hook("stop", self.stop_input(body(40))))
 
     def test_folder_above_the_project_passes(self):
-        self.lean_on()
-        self.assert_passed(*self.run_hook("stop", self.stop_input(body(40), cwd=str(self.tmp))))
-        self.assert_passed(*self.run_hook("handback", self.handback_input(body(40), cwd=str(self.tmp))))
+        self.lean_on()  # the folder above has no entry: on by default
+        self.assert_blocked(*self.run_hook("stop", self.stop_input(body(40), cwd=str(self.tmp))))
+        self.assert_denied(*self.run_hook("handback", self.handback_input(body(40), cwd=str(self.tmp))))
 
     def test_missing_last_message_passes(self):
         """Auto mode: the report went through SubagentHandback and SubagentStop has no reply field."""
@@ -227,6 +233,7 @@ class HandbackGateTests(HookCase):
         self.assertFalse((self.data / "handback").exists())
 
     def test_handback_lean_off_passes(self):
+        self.lean_off()
         self.assert_passed(*self.run_hook("handback", self.handback_input(body(31))))
 
     def test_handback_marker_unwritable_passes(self):
@@ -272,10 +279,10 @@ class SharedTests(HookCase):
         self.dev_on()
         for mode, payload in (("stop", self.stop_input(body(40))), ("handback", self.handback_input(body(40)))):
             proc, out = self.run_hook(mode, payload)
-            self.assert_passed(proc, out)
+            (self.assert_blocked if mode == "stop" else self.assert_denied)(proc, out)  # judged as if on
             self.assertIn("lean", out["systemMessage"])
         recs = self.records()
-        self.assertEqual([r["kind"] for r in recs], ["return_pass", "return_pass"])
+        self.assertEqual([r["kind"] for r in recs], ["return_block", "handback_deny"])
         self.assertTrue(all(r["lean_unknown"] == 1 and r["lean_on"] is None for r in recs))
 
     def test_events_recorded_under_root(self):
@@ -444,6 +451,7 @@ class ReturnRecordTests(HookCase):
         self.assertTrue(rec["id"].startswith(f"{self.AID}-"), rec["id"])
 
     def test_r1_lean_off_still_writes_the_record_with_the_saved_path(self):  # order retsave: saved with lean off too
+        self.lean_off()
         proc, out = self.run_hook("stop", self.stop_input(body(40), session_id=self.SID))
         self.assert_passed(proc, out)
         records = self.returned()

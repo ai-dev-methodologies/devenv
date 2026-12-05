@@ -85,9 +85,10 @@ or null, `masked` and `save_note`), so the main session's Stop hook shows that r
 session id, a usable agent id or a `cwd` folder; a record that cannot be written gives one stderr line and the reply
 is taken as it would be. The decision and the output do not change.
 
-Both points judge only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict);
-they save the reply (above) in every project either way. An unreadable lean state does not block: the hook saves the
-reply, shows a `systemMessage` warning and records the pass.
+Both points judge only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict:
+on by default, off only where the user recorded `on: false`); they save the reply (above) in every project either way.
+An unreadable lean state is judged as on: the hook saves the reply, judges it as with lean mode on and adds a
+`systemMessage` warning to its answer (a pass, a send-back or a denial).
 The limits come from rules_layer.limits (user layer, then project layer; defaults 30 lines and 2500 characters).
 
 `--root` (tests and replay only) replaces the state folder for devenv_state, events.record and the saved replies; no
@@ -584,13 +585,21 @@ def record(kind, lean_on, root, **counters):
 
 
 def lean_gate(payload, root):
-    """(lean_on, output) where output is the warning JSON when the lean state is unknown, else None."""
+    """(lean_on, warning) where warning is the notice JSON when the lean state is unknown, else None. An unknown
+    state is judged as on (breaking the state file must not lift the length check)."""
     session_id = payload.get("session_id") if isinstance(payload.get("session_id"), str) else None
     status = devenv_state.lean_status(payload.get("cwd"), session_id, root=root, strict=True)
     if status["scope"] == "unknown":
-        return None, {"systemMessage": f"devenv: lean state unreadable ({status['error']}); "
-                                       "the return length gate let this reply through"}
+        return True, {"systemMessage": f"devenv: lean state unreadable ({status['error']}); "
+                                       "the return length gate judged this reply as if lean mode were on"}
     return bool(status["on"]), None
+
+
+def with_warning(out, warning):
+    """`out` (None to pass) with the unknown-state notice added; the notice alone when `out` is None."""
+    if warning is None:
+        return out
+    return dict(out or {}, **warning)
 
 
 def hits_for(text: str, payload) -> tuple:
@@ -634,27 +643,25 @@ def decide_stop(payload, root):
     lean_on, warning = lean_gate(payload, root)
     shown, masked, mask = masked_reply(text)  # saved and recorded masked; the judging below reads `text` as it came
     saved = save_reply(payload, shown, root, size)  # every reply, lean mode on, off or unreadable; judging needs it on
-    if warning:
-        record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
-        taken(payload, shown, saved, root, masked, mask)
-        return warning
+    shown_on, flags = (None, {"lean_unknown": 1}) if warning else (lean_on, {})  # an unknown state is judged as on
     agent_type = payload.get("agent_type")
     typed = isinstance(agent_type, str) and bool(agent_type.strip())
     if not lean_on or payload.get("stop_hook_active") is True or not (typed or found_by_meta(payload)):
-        record("return_pass", lean_on, root, bytes=size, chars=chars)
+        record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
-        return None
+        return with_warning(None, warning)
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits:
-        record("return_pass", lean_on, root, bytes=size, chars=chars)
+        record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
-        return None
-    record("return_block", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
-           no_method=int("method" in hits))
+        return with_warning(None, warning)
+    record("return_block", shown_on, root, lines=count_lines(text), bytes=size, chars=chars,
+           no_method=int("method" in hits), **flags)
     if "lines" in hits or "chars" in hits:
         mark_sent_back(payload, root)
-    return {"decision": "block",
-            "reason": reason_text(hits, limits, "Then finish again.", can_write(payload, found), saved, pointer)}
+    return with_warning({"decision": "block", "reason": reason_text(hits, limits, "Then finish again.",
+                                                                    can_write(payload, found), saved, pointer)},
+                        warning)
 
 
 def mark_once(data, agent_id, session_id=None) -> bool:
@@ -719,29 +726,26 @@ def decide_handback(payload, root, data):
     lean_on, warning = lean_gate(payload, root)
     shown, masked, mask = masked_reply(text)  # saved and recorded masked; the judging below reads `text` as it came
     saved = save_reply(payload, shown, root, size)  # every reply, lean mode on, off or unreadable; judging needs it on
-    if warning:
-        record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
-        taken(payload, shown, saved, root, masked, mask)
-        return warning
+    shown_on, flags = (None, {"lean_unknown": 1}) if warning else (lean_on, {})  # an unknown state is judged as on
     if not lean_on:
-        record("return_pass", lean_on, root, bytes=size, chars=chars)
+        record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
         return None
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
-        record("return_pass", lean_on, root, bytes=size, chars=chars)
+        record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
-        return None
-    record("handback_deny", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
-           no_method=int("method" in hits))
+        return with_warning(None, warning)
+    record("handback_deny", shown_on, root, lines=count_lines(text), bytes=size, chars=chars,
+           no_method=int("method" in hits), **flags)
     if "lines" in hits or "chars" in hits:
         mark_sent_back(payload, root)
-    return {"hookSpecificOutput": {
+    return with_warning({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": reason_text(hits, limits, f"Then call {HANDBACK_TOOL} again.",
                                                 can_write(payload, found), saved, pointer),
-    }}
+    }}, warning)
 
 
 # --- CLI -----------------------------------------------------------------------------------------------

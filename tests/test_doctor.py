@@ -864,7 +864,8 @@ class ReplayTests(DoctorCase):
     def test_session_start_notice_always_or_never_fails(self):
         hook = self.plugin / "scripts" / "hook_session_start.py"
         original = hook.read_text(encoding="utf-8")
-        mutate(hook, "    if not lean.get(\"on\"):\n        return None\n", "")
+        # leanon ⑤: an off now has its own notice; without its branch an off shows the on notice
+        mutate(hook, "    if not lean.get(\"on\"):\n        return lean_off_line(lean)\n", "")
         self.assertReplay("FAIL", "replay-session-start")
         hook.write_text(original, encoding="utf-8")
         mutate(hook, "    if text is not None:\n", "    if False:\n")

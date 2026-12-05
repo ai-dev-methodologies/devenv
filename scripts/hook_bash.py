@@ -5,7 +5,8 @@ Registration (matcher `Bash`): hook_bash.py --out-dir <plugin data>/bash-out
 stdin is the PostToolUse input. stdout is empty (output unchanged) or one JSON object.
 
 It acts only on the main thread (no `agent_id` in the input) of a session or project with lean mode on
-(devenv_state.lean_status, strict, for the input `cwd` and `session_id`). It leaves the output alone when
+(devenv_state.lean_status, strict, for the input `cwd` and `session_id`: on by default, off only where the user
+recorded `on: false`). It leaves the output alone when
 `tool_response` lacks any of the four required keys (`stdout`, `stderr` strings, `interrupted`, `isImage`
 booleans), when the output is an image, when the run was interrupted, and when stdout and stderr are both
 empty. Otherwise, when stdout plus stderr is over `bash_bytes` bytes or `bash_lines` lines (rules_layer
@@ -19,9 +20,9 @@ Each head is also cut to a byte budget (stdout half of `bash_bytes`, stderr a qu
 line cannot keep the replacement large. The replacement goes through output_shape_problems() before it is
 printed; the harness ignores a replacement of the wrong shape and logs that only to its debug file.
 
-Nothing is replaced, and a `systemMessage` warning is printed, when the lean state file cannot be read
-(the warning appears only for an output over the limits), when the full output cannot be saved, or when the
-replacement fails the shape check. The output is never lost. Each decision over the limits is recorded with
+A lean state file that cannot be read is judged as on: an output over the limits is replaced as above and the answer
+carries a `systemMessage` warning (only for an output over the limits). Nothing is replaced, and a `systemMessage`
+warning is printed, when the full output cannot be saved, or when the replacement fails the shape check. The output is never lost. Each decision over the limits is recorded with
 events.record("bash_replace", replaced=1|0, ...) (developer mode only).
 
 `--root DIR` (tests and doctor replay only) replaces the lean and developer mode state folder and the
@@ -183,16 +184,17 @@ def decide(data: dict, out_dir: Path, root) -> dict | None:
         load_sibling("events").record("bash_replace", lean_on=status.get("on"), root=root, lines=lines,
                                       bytes=size, **flags)
 
-    if unknown:
-        record(replaced=0, state_unknown=1)
-        return {"systemMessage": f"[devenv] lean state unknown ({status.get('error')}); Bash output of "
-                                 f"{lines} lines/{size} bytes left unchanged"}
+    # an unreadable state is judged as on (breaking the file must not end lean mode); the notice goes with the answer
+    note = {"systemMessage": f"[devenv] lean state unknown ({status.get('error')}); Bash output of {lines} "
+                             f"lines/{size} bytes judged as if lean mode were on"} if unknown else {}
+    flags = {"state_unknown": 1} if unknown else {}
     try:
         saved = save_full(out_dir, response["stdout"], response["stderr"])
     except OSError as exc:
-        record(replaced=0, save_failed=1)
-        return {"systemMessage": f"[devenv] full output could not be saved ({exc}); Bash output of "
-                                 f"{lines} lines/{size} bytes left unchanged"}
+        record(replaced=0, save_failed=1, **flags)
+        return {"systemMessage": " · ".join(filter(None, (note.get("systemMessage"), (
+            f"[devenv] full output could not be saved ({exc}); Bash output of {lines} lines/{size} bytes left "
+            f"unchanged"))))}
     try:
         prune(out_dir, saved)
     except OSError:
@@ -201,11 +203,12 @@ def decide(data: dict, out_dir: Path, root) -> dict | None:
                             size)
     problems = output_shape_problems(new, response)
     if problems:
-        record(replaced=0, shape_failed=1)
-        return {"systemMessage": f"[devenv] replacement failed the shape check ({'; '.join(problems)}); "
-                                 f"Bash output left unchanged, full output: {saved}"}
-    record(replaced=1)
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new}}
+        record(replaced=0, shape_failed=1, **flags)
+        return {"systemMessage": " · ".join(filter(None, (note.get("systemMessage"), (
+            f"[devenv] replacement failed the shape check ({'; '.join(problems)}); Bash output left unchanged, "
+            f"full output: {saved}"))))}
+    record(replaced=1, **flags)
+    return dict(note, hookSpecificOutput={"hookEventName": "PostToolUse", "updatedToolOutput": new})
 
 
 def main(argv=None) -> int:

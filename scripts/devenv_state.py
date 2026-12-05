@@ -18,13 +18,16 @@ A stored path counts for a query when it is the query's project key or a folder 
 linked worktree's own toplevel, where older files stored the cwd); a folder above the key is another
 project. Resolution for (cwd, session id): the `sessions` entry of that id when its project
 counts; else the `projects` entry of the key itself; else any counting entry that is on, then any
-counting entry (older format: the top-level `project` is the only entry); else off. Paths are compared in
+counting entry that is off and belongs to this project (`same_project`; older format: the top-level `project` is the
+only entry, read only when it is on); else on (scope `default`). Lean mode is on by default: only an `on: false`
+entry, which `/devenv:lean-off` writes, turns it off. Paths are compared in
 `path_key` form; a path with a `..` part never matches. A file that cannot be read or does not have this
-shape is `unknown`, never silently off.
+shape is `unknown`, never silently off; the enforcing hooks judge `unknown` as on.
 
 Strict reading (`strict=True`, used by the enforcing hooks and by `lean_set`'s answer): an entry counts only
 when it is the key itself or an existing folder whose own project key is the key (`same_project`). A
-session opened in a folder above a project (a home folder, `/`, an outer repository) is therefore not on;
+session opened in a folder above a project (a home folder, `/`, an outer repository) therefore does not follow that
+project's entry (it gets the default, on);
 an older file's subfolder cwd counts while that folder exists and is inside the same project. The resume
 script's line keeps the inside-counts reading above.
 
@@ -352,21 +355,23 @@ def regular_write(path, data: bytes, append: bool = False, mode=0o666) -> int:
 
 
 def read_json(path: Path):
-    """Parsed content, or None when the file does not exist. Raises StateError for anything else (a FIFO or another
-    file that is not a regular file included, regular_check). Deliberate shortcut: a path check, then
-    Path.read_bytes (test_devenv_state patches that read), so a swap between the two can still block; read with
-    regular_bytes once that test patches the descriptor read instead."""
+    """Parsed content, or None when the file does not exist. Raises StateError for anything else: a FIFO or another
+    file that is not a regular file (regular_bytes: the path is checked, then the opened descriptor, so a file swapped
+    between the two is refused without blocking), and a file whose content is JSON `null` (an existing file is never
+    read as a missing one)."""
     try:
-        regular_check(path)
-        raw = path.read_bytes()
+        raw = regular_bytes(path)
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise StateError(f"cannot read {path.name}: {exc}") from exc
     try:
-        return json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise StateError(f"{path.name} is not valid JSON: {exc}") from exc
+    if data is None:
+        raise StateError(f"{path.name} holds null")
+    return data
 
 
 def check_entry(entry, where: str, need_id: bool = False) -> None:
@@ -384,6 +389,8 @@ def load_lean(root: Path):
     if not isinstance(data, dict):
         raise StateError(f"{LEAN_NAME} is not a JSON object")
     check_entry(data, "top level")
+    if not is_legacy(data) and "projects" not in data:  # a `sessions` or `session` key without the `projects` map
+        raise StateError("`projects` is missing")
     if "projects" in data:
         if not isinstance(data["projects"], dict):
             raise StateError("`projects` is not an object")
@@ -436,8 +443,9 @@ def result(on, scope, since=None, error=None) -> dict:
 
 
 def lean_status(cwd, session_id, *, root=None, strict=False) -> dict:
-    """{"on": bool|None, "since": str|None, "scope": "session"|"project"|"none"|"unknown", "error": str|None}.
-    `on` is None only with scope "unknown" (file unreadable or of the wrong shape).
+    """{"on": bool|None, "since": str|None, "scope": "session"|"project"|"default"|"unknown", "error": str|None}.
+    `on` is None only with scope "unknown" (file unreadable or of the wrong shape). Scope "default" (no file, no
+    usable cwd, or no entry that counts) is on: lean mode is on unless the user recorded `on: false`.
     strict=True (the enforcing hooks): an entry counts only when `same_project` holds, so a session in a
     folder above a project, or in an outer repository, is not on. strict=False (the resume script's line)
     keeps the inside-counts reading of the module docstring."""
@@ -447,33 +455,46 @@ def lean_status(cwd, session_id, *, root=None, strict=False) -> dict:
     except StateError as exc:
         return result(None, "unknown", error=str(exc))
     if data is None:
-        return result(False, "none")
+        return result(True, "default")
     query = project_roots(cwd)
     if query is None:
-        return result(False, "none")
+        return result(True, "default")
     key, roots = query
 
     def match(stored):
         return same_project(key, roots, stored) if strict else counts(roots, stored)
 
     session = session_entries(data).get(session_id) if session_id else None
-    if session and match(usable_key(session.get("project"))):
+    stored = usable_key(session.get("project")) if session else None
+    # a session's off counts, like a project's, only for that very project (same_project) in the loose reading too
+    if session and match(stored) and (session["on"] or strict or same_project(key, roots, stored)):
         return result(session["on"], "session", session.get("since"))
     entries = project_entries(data)
     hits = sorted(k for k in entries if match(k))
-    if not hits:
-        return result(False, "none")
-    entry = entries[key] if key in entries else next(
-        (entries[k] for k in hits if entries[k]["on"]), entries[hits[0]])
+    if key in entries:
+        entry = entries[key]
+    else:
+        # an `on` entry counts by the reading above; an `off` entry only for this very project (same_project), so
+        # a nested repository the user turned off leaves the outer project on in the loose reading too
+        found = next((k for k in hits if entries[k]["on"]), None) or next(
+            (k for k in hits if strict or same_project(key, roots, k)), None)
+        if found is None:
+            return result(True, "default")
+        entry = entries[found]
     return result(entry["on"], "project", entry.get("since"))
 
 
-def lean_elsewhere(data: dict) -> bool:
-    """True when a loaded file turns lean on for some project (older format: its top-level `on`). The resume
-    script prints `off (set for another project)` when this holds and no entry counts for its cwd."""
-    if is_legacy(data):
-        return data["on"]
-    return any(entry["on"] for entry in data.get("projects", {}).values())
+def lean_label(status: dict) -> str:
+    """The shown value of a lean_status answer: `on (default)`, `on (since …)` (or `on`), `off (by the user, since
+    …)` (or `off (by the user)`) or `unknown`. The resume script's `lean-mode:` line and the doctor share it."""
+    if status.get("scope") == "unknown" or status.get("on") is None:
+        return "unknown"
+    since = clean_since(status.get("since"))
+    if status["on"]:
+        if status.get("scope") == "default":
+            return "on (default)"
+        return f"on (since {since})" if since else "on"
+    return f"off (by the user, since {since})" if since else "off (by the user)"
 
 
 # --- writing -------------------------------------------------------------------------------------------
@@ -500,9 +521,14 @@ def write_json(path: Path, data: dict) -> None:
 
 def lean_set(on: bool, cwd, *, session_id=None, root=None) -> dict:
     """Turn lean mode on or off for the project key of `cwd` (an absolute path) or, with `session_id`, for that
-    session only (its own `sessions` entry; other sessions' entries are not touched). Project off removes the key's own entries and session entry (`off_removes`); entries of
-    other projects inside the key (a nested repository, a non-git subfolder set on its own) stay. Returns
-    the new strict lean_status.
+    session only (its own `sessions` entry; other sessions' entries are not touched). Project off removes the key's
+    own entries and session entries (`off_removes`) and records `{"on": false, "since"}` for the key; entries of
+    other projects inside the key (a nested repository, a non-git subfolder set on its own) stay. Project on removes
+    the key's `on: false` entry (back to the default, on), or records `{"on": true, "since"}` when the key has no
+    such entry. Session on writes nothing while lean mode is already on for the session (the project on by default
+    or by its entry, or the session's own entry): the answer then carries a `note`; only where it is off does it
+    write the session entry. Returns the new strict
+    lean_status.
     Raises ValueError for an unusable `cwd` and StateError when the existing file is unknown (it is left
     as it is; fix or remove it first)."""
     query = project_roots(cwd)
@@ -510,7 +536,12 @@ def lean_set(on: bool, cwd, *, session_id=None, root=None) -> dict:
         raise ValueError(f"not an absolute path without `..`: {cwd!r}")
     key, roots = query
     root = Path(root) if root is not None else default_root()
-    data = load_lean(root) or {"on": False}
+    data = load_lean(root)
+    if session_id and on:
+        now = lean_status(cwd, session_id, root=root, strict=True)
+        if now["on"]:
+            return dict(now, note="lean mode is already on for this session; nothing written")
+    data = data or {"on": False}
     projects = project_entries(data)  # also moves an older-format entry into `projects`
     sessions = session_entries(data)  # also moves an older single `session` slot into `sessions`
     since = now_utc()
@@ -519,11 +550,15 @@ def lean_set(on: bool, cwd, *, session_id=None, root=None) -> dict:
         latest = sorted(sessions, key=lambda sid: str(sessions[sid].get("since") or ""), reverse=True)
         sessions = {sid: sessions[sid] for sid in latest[:MAX_SESSIONS]}
     elif on:
-        projects[key] = {"on": True, "since": since}
+        if key in projects and not projects[key]["on"]:
+            del projects[key]  # the user's off is lifted: the default (on) applies again
+        else:
+            projects[key] = {"on": True, "since": since}
     else:
         projects = {k: v for k, v in projects.items() if not off_removes(key, roots, k)}
         sessions = {sid: entry for sid, entry in sessions.items()
                     if not off_removes(key, roots, usable_key(entry.get("project")))}
+        projects[key] = {"on": False, "since": since}
     new = {"on": bool(on), "since": since, "project": key, "projects": projects}
     if sessions:
         new["sessions"] = sessions

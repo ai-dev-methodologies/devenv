@@ -14,6 +14,7 @@ HOOK = ROOT / "scripts" / "hook_session_start.py"
 STATE = ROOT / "scripts" / "devenv_state.py"
 CAP = 49152
 SID = "00000000-0000-4000-8000-0000000000aa"
+OFF_LINE = r"^lean-mode: off \(by the user, since [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\)$"  # leanon: the off notice
 LINE_RE = re.compile(r"^context-budget \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \S+ total=\d+ cap=\d+ "
                      r"status=(ok|over) files=\d+ missing=\d+$")
 
@@ -52,6 +53,10 @@ class SessionStartTestCase(unittest.TestCase):
 
     def lean_on(self):
         self.state("lean", "on", "--cwd", str(self.proj))
+
+    def lean_off(self):
+        """This project's `on: false` entry (lean mode is on by default)."""
+        self.state("lean", "off", "--cwd", str(self.proj))
 
     def run_hook(self, *args, payload=None, root=True, log=True):
         if payload is None:
@@ -102,8 +107,9 @@ class SessionStartTests(SessionStartTestCase):
 
     def test_over_cap_lean_off_silent_but_logged(self):
         self.user_rules(CAP + 1)
+        self.lean_off()
         proc = self.run_hook()
-        self.assertIsNone(self.context(proc))
+        self.assertRegex(self.context(proc), OFF_LINE)  # leanon ⑤: the off notice only, no over-cap report
         self.assertEqual(proc.stderr, "")
         lines = self.log_lines()
         self.assertEqual(len(lines), 1, lines)
@@ -125,7 +131,8 @@ class SessionStartTests(SessionStartTestCase):
         self.lean_on()
         payload = {"session_id": SID, "transcript_path": str(self.tmp / "t.jsonl"), "cwd": str(self.tmp),
                    "hook_event_name": "SessionStart", "source": "startup"}
-        self.assertIsNone(self.context(self.run_hook(payload=payload)))
+        ctx = self.context(self.run_hook(payload=payload))  # the folder above has no entry: on by default
+        self.assertTrue(ctx.startswith("lean-mode: on (default)"), ctx)
 
     def test_additional_context_under_10000_chars(self):
         deep = self.proj
@@ -175,12 +182,18 @@ class SessionStartTests(SessionStartTestCase):
         self.assertFalse((self.home / ".claude" / "state").exists(), "--root replaces the state folder")
         self.assertFalse((self.home / ".claude" / "handoffs").exists(), "--root replaces the events folder")
         self.assertTrue((self.root / "events.jsonl").is_file())
+        home_state = self.home / ".claude" / "state"  # this project off in the default state too (on by default)
+        home_state.mkdir()
+        (home_state / "lean-mode.json").write_text(json.dumps({"on": False, "projects": {
+            self.proj.as_posix(): {"on": False, "since": "2026-12-05T00:00:00Z"}}}), encoding="utf-8")
         proc = self.run_hook(log=False, root=False)
         ctx = self.context(proc)
-        self.assertNotIn("lean-mode", ctx, "lean state under --root is not the default state")
+        self.assertNotIn("lean-mode: on", ctx, "lean state under --root is not the default state")
         # without --root the baseline step runs: the shipped bundle is not set up in this home, so one line says so
-        self.assertEqual(f"devenv baseline {self.version()}: not set up on this machine; the user can review and "
-                         f"apply it with /devenv:setup", ctx)
+        # (leanon ⑤: after the default state's off notice)
+        self.assertEqual(f"lean-mode: off (by the user, since 2026-12-05T00:00:00Z) · devenv baseline "
+                         f"{self.version()}: not set up on this machine; the user can review and apply it with "
+                         f"/devenv:setup", ctx)
         self.assertFalse((self.home / ".claude" / "state" / "devenv-baseline.json").exists())
         self.assertEqual(len(default_log.read_text(encoding="utf-8").splitlines()), 1)
         self.assertEqual(len(self.log_lines()), 1)
@@ -215,8 +228,9 @@ class PriorityBlockTests(SessionStartTestCase):
                                      "Within a class, follow the default order rule."), ctx)
 
     def test_replay_root_without_home_reads_no_priority(self):
+        self.lean_off()
         (self.home / ".claude" / "devenv.local.md").write_text("## priority\n1. hotfix: x\n", encoding="utf-8")
-        self.assertIsNone(self.context(self.run_hook()))
+        self.assertRegex(self.context(self.run_hook()), OFF_LINE)  # leanon ⑤: the off notice only, no priority
 
 
 class ProjectOffNoticeTests(SessionStartTestCase):
@@ -271,10 +285,11 @@ class EvidenceSealStartTests(SessionStartTestCase):
         return proc
 
     def test_session_start_writes_the_evidence_seal(self):
+        self.lean_off()
         proc = self.start()
         self.assertTrue(self.seal.is_file())
         self.assertIn(str(self.other), json.loads(self.seal.read_text(encoding="utf-8"))["files"])
-        self.assertEqual("", proc.stdout)  # a written seal says nothing
+        self.assertRegex(json.loads(proc.stdout)["systemMessage"], OFF_LINE)  # a written seal says nothing (leanon ⑤)
 
     def test_compact_and_resume_keep_the_existing_seal(self):
         self.start()

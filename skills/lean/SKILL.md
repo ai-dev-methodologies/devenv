@@ -1,6 +1,6 @@
 ---
 name: lean
-description: Lean mode keeps the main context small: short reports, short returns from delegated work, hooks that refuse large reads and outputs. With no argument it turns lean mode on for this project; `session` limits it to this session, `status` only reports. Use when the user asks for lean mode.
+description: Lean mode, on by default, keeps the main context small: short reports, short returns from delegated work, hooks that refuse large reads and outputs. With no argument it turns lean mode on for this project; `session` limits it to this session, `status` reports. Use when the user asks for lean mode.
 argument-hint: "[on | session | status]"
 allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/devenv_state.py *)
 ---
@@ -8,9 +8,11 @@ allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/devenv_state.py *)
 # Lean Mode
 
 Lean mode keeps the main session's context small: short reports, short returns from delegated work,
-and hooks that stop large outputs before they land in the conversation. It applies to one project
-(the default) or to this session only, and it stays on across `/devenv:handoff`, `/devenv:resume-handoff`
-and compaction until it is turned off.
+and hooks that stop large outputs before they land in the conversation. It is on by default in every
+project, inside a git repository or not. The user turns it off for one project by typing
+`/devenv:lean-off`, which records the off in the state file; this skill turns it back on for the project,
+or for this session only. It stays as it is across `/devenv:handoff`, `/devenv:resume-handoff` and
+compaction.
 
 ## Turning it on and reading its state
 
@@ -18,8 +20,8 @@ With no argument, this skill turns lean mode on for this project. Run the comman
 
 | Argument | Effect | Command |
 |---|---|---|
-| nothing, or `on` | turns lean mode on for this project | `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/devenv_state.py lean on --cwd ${CLAUDE_PROJECT_DIR} --py ${user_config.python}` |
-| `session` or `on session` | turns lean mode on for this session only | `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/devenv_state.py lean on --cwd ${CLAUDE_PROJECT_DIR} --session ${CLAUDE_SESSION_ID} --py ${user_config.python}` |
+| nothing, or `on` | turns lean mode on for this project: removes the user's recorded off (back to the default), or records on when there is none | `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/devenv_state.py lean on --cwd ${CLAUDE_PROJECT_DIR} --py ${user_config.python}` |
+| `session` or `on session` | turns lean mode on for this session only, in a project the user turned off; where it is already on, nothing is written and the script says so | `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/devenv_state.py lean on --cwd ${CLAUDE_PROJECT_DIR} --session ${CLAUDE_SESSION_ID} --py ${user_config.python}` |
 | `status` | reports the state and turns nothing on | `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/devenv_state.py lean status --cwd ${CLAUDE_PROJECT_DIR} --session ${CLAUDE_SESSION_ID} --py ${user_config.python}` |
 | `off`, or any argument that asks to turn it off | answers with one line, "To turn lean mode off, type `/devenv:lean-off` yourself.", and changes nothing | none |
 
@@ -29,13 +31,15 @@ With no argument, this skill turns lean mode on for this project. Run the comman
 - The session setting covers this session only; other sessions in the project keep their own state.
 - Any other argument: answer with the four usages in one line (`/devenv:lean`, `/devenv:lean session`,
   `/devenv:lean status`, `/devenv:lean-off`) and run nothing.
-- The script prints one JSON line (`on`, `since`, `scope`). Exit 3 means the state file is unreadable:
+- The script prints one JSON line (`on`, `since`, `scope`, and `note` when it wrote nothing). Scope
+  `default` means no entry: lean mode is on by default. Exit 3 means the state file is unreadable:
   report the `error` value as printed and change nothing.
 - After turning it on, answer in one line with the scope the script printed and the project folder
   `${CLAUDE_PROJECT_DIR}`, for example `lean on (project: /work/app)`, and say once that the user turns
-  it off by typing `/devenv:lean-off`. For `status`, answer in one line with the printed state.
+  it off by typing `/devenv:lean-off`. When the line has a `note`, answer with that note. For `status`,
+  answer in one line with the printed state.
 - The script is the only writer of the state file. Never write the state file with the Write or Edit
-  tool.
+  tool, or change it with a shell command.
 
 Turning lean off is the user's own step: the user types `/devenv:lean-off` themselves. This skill
 never turns it off.
@@ -128,8 +132,9 @@ no exceptions. Its 2,500-character limit has none either: no agent type is exemp
 ## What the hooks enforce
 
 While lean mode is on for the project or session, the plugin hooks enforce part of the rules above.
-The Read and Bash hooks act on the main thread only, so subagents can still read what their task
-needs.
+Lean mode is on unless the user recorded an off for the project; a state file that cannot be read is
+judged as on, and the hooks say so in a notice. The Read and Bash hooks act on the main thread only, so
+subagents can still read what their task needs.
 
 - A Read of a large text file (over 32 KiB or 400 lines by default) is refused unless it asks for a
   line range within the limit: at most 400 lines and at most 32 KiB of the lines it selects. The
@@ -152,11 +157,15 @@ needs.
   whose definition asks for the check marks (the baseline definitions do) is sent back when it holds
   none of them; a review's return that holds only its first lines and the verdict file path needs
   none. One send-back per agent names every reason at once.
-- At session start, a notice says lean mode is on and points back to these rules.
+- At session start, a notice says lean mode is on and points back to these rules. While the project
+  has no entry (on by default), the notice also names the limits and `/devenv:lean-off`, and the user
+  sees it too, at every start.
 - A full-answer keyword, a report phrase or a question in the user's message adds the note of rule 1
   for that turn.
-- Writing the state file with Write or Edit and running the state tool's off command are refused, in
-  subagents too.
+- Writing the state file with Write or Edit, changing it with a shell command (a redirection, `rm`,
+  `mv`, `cp`, or any copy, sync or unpack whose target is the state folder itself) and running the
+  state tool's off command are refused, with lean mode on or off, in
+  subagents too. The state tool's `lean on` passes.
 
 The limits come from the rules layer: a `## lean-limits` section in `~/.claude/devenv.local.md` or
 `<toplevel>/.claude/devenv.local.md` holds `key: number` lines (`read_bytes`, `read_lines`,
@@ -174,6 +183,11 @@ ends, or for up to 60 minutes. Delegate reads in such a turn. Measured once
 the subagent and reaches the main thread as a UserPromptSubmit prompt (`<agent-message …>`), and a
 background task's completion notice reaches it as a UserPromptSubmit prompt (`<task-notification>`);
 no hook limits the length of either. Whether a hook fires for an idle notification's `result` was not
-measured. A shell command that changes the state file directly is not refused either: a
-redirection, `rm`, `mv`, `chmod`, or a run through one more shell or interpreter that builds the command
-at run time.
+measured. The state file guard has the limits of the engine's other guarded places (the README's
+"Not refused" lines under "Evidence Guard"): a write to a relative name after changing into the folder,
+a path with `..` or a glob in it, a path through a link, a command that takes its output file as an
+option (`sort -o`) or edits a file in place, code written out for an interpreter, and a command one more
+shell builds at run time are not refused, and neither are an unpack tool's bundled or long option forms
+(`-xC`, `--cd`, `-od`) or an unpack tool outside the guard's list. So an off is shown as well as guarded:
+while lean mode is off for a project, every session start tells the user on screen. The hooks decide the project by the call's working folder, so a call
+that changes folder out of the repository does not follow that project's off.
