@@ -8,6 +8,9 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- The close's area check takes this order's structure verdict (`<name>-structure-verdict.md` and its `.r<N>` rounds)
+  as a verdict of this order: new since the seal gives no line, changed since the seal fails; the records the main
+  session writes after the seal are named `main-<name>…` (such as `main-<name>-followup.md`).
 - A returned lane no longer needs `lanes done`: the return length hook writes a return record (an engine id, the
   head of the reply, the saved path) for every reply it takes, a Stop that blocks shows the heads of up to three
   recorded returns and writes a shown record for each right before the block goes out, and from the next stop on

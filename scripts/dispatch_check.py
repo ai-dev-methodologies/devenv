@@ -156,7 +156,9 @@ Close (`close`, X0 to X8): the main session runs it after the return, before it 
       line rule decides, not the append rule), and a pair file new since the seal fails. A changed, removed or new
       file named after this order (a link counts as a file) fails unless it is a write list item (an absolute path
       item of any fragment included) or a new verdict of this order (`<name>-verdict*.md`,
-      `<name>-judge-verdict*.md`; a verdict there at the seal may not change); the order itself may change only
+      `<name>-judge-verdict*.md`, `<name>-structure-verdict.md` and its rounds `<name>-structure-verdict.r<N>.md`;
+      a verdict there at the seal may not change, even
+      when a write list item covers it); the order itself may change only
       with `--order-amended`, by text appended after the after-dispatch section heading. Lines added to a pair
       file are listed for the main session (`(+n lines)`). A file named after
       another order (the longest order name wins) is listed for the main session when that order has a seal or
@@ -2042,7 +2044,7 @@ def area_changes(o: Order, entry: dict, amended: bool) -> tuple:
                     items.append((under_top(o, m.group(1)).resolve(), m.group(1).endswith("/")))
             except RESOLVE_ERRORS:
                 continue
-    family = re.compile(re.escape(o.name) + r"-(?:judge-)?verdict(?:\.r[1-9][0-9]*)?\.md")
+    family = re.compile(re.escape(o.name) + r"-(?:judge-|structure-)?verdict(?:\.r[1-9][0-9]*)?\.md")
     for p in paths:
         try:
             rel = PurePosixPath(Path(p).relative_to(o.area).as_posix())
