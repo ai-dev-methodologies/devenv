@@ -48,11 +48,23 @@ rewritten pointer that passes on `stop_hook_active` is never checked for its pat
 request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
 second line alone writes none. Whether the file holds this round's return is not checked.
 
-Saved replies: in every project, lean mode on, off or unreadable, both points write the reply text, as it came, to
+Masking: before saving, both points mask the reply once (masked_reply: check_handoff.redact with narrow_keys, loaded
+there and not at the top), found in the reply as it came with no BEGIN paired with an END: the value of each provider
+token form (check_handoff.SECRET_PATTERNS, a line holding EXAMPLE included), each private key BEGIN or END marker (the
+rest of its line stays), and after the first BEGIN marker each base64 part of 40 or more characters holding an upper
+case letter, a lower case letter and a digit, plus the only base64 part of the line right after such a part's line.
+Line ends and the line count stay. The saved reply and the return record's head are the masked text (the head masked
+once more after its invisible characters are dropped); the length check, the mark and pointer checks, every send-back
+and SAVE_MAX judge the reply as it came. When lines changed, one stderr line gives their number (never a value) and the
+return record carries it (`masked`). When masking cannot be loaded or raises, one stderr line says so, nothing is saved
+(the send-back record is still taken), the return record carries a fixed head and the mask-failed note (`save_note`),
+and the reply is judged as it would be.
+
+Saved replies: in every project, lean mode on, off or unreadable, both points write the masked reply text to
 `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (n the first free number from 1; folders 0o700, the file 0o600
 and only ever a new file) before judging, within the limits or not. Nothing is saved, and the judgement goes on with one
-stderr line, for an id outside SAFE_ID, a reply over SAVE_MAX bytes, a `returns` or session place that is not a real
-folder, or a failed write. Each save removes at most PRUNE_MAX saved replies older than KEEP_SECONDS: regular files named
+stderr line, for an id outside SAFE_ID, a reply over SAVE_MAX bytes as it came, a `returns` or session place that is not a real
+folder, a failed write, or a failed masking. Each save removes at most PRUNE_MAX saved replies older than KEEP_SECONDS: regular files named
 `<agent_id>-<n>.md` or `<agent_id>-<n>-rewrite.md` directly in a real session folder (no link is followed or removed).
 A send-back for length names the saved path and asks for a `full text: <path>` line.
 Right before either point sends a reply back for length (a line or character hit; a send-back for marks alone writes
@@ -68,8 +80,8 @@ removed`) and the plain name. n is the first number from 1 for which neither `<a
 
 Return records: every reply either point takes (a pass, the pass with an unreadable lean state included; never a
 send-back or a denial) adds one return record to the lane ledger of the input `cwd`'s project, lean mode on or off
-(taken, lane_ledger.record_return: an id the engine makes, the agent id, the head of the reply, the saved path or
-null), so the main session's Stop hook shows that return once (lane_ledger.py). Nothing is written without a UUID
+(taken, lane_ledger.record_return: an id the engine makes, the agent id, the head of the masked reply, the saved path
+or null, `masked` and `save_note`), so the main session's Stop hook shows that return once (lane_ledger.py). Nothing is written without a UUID
 session id, a usable agent id or a `cwd` folder; a record that cannot be written gives one stderr line and the reply
 is taken as it would be. The decision and the output do not change.
 
@@ -484,20 +496,43 @@ def mark_sent_back(payload, root) -> None:
         print(f"hook_return: send-back record not written ({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
-def save_reply(payload, text: str, root):
+def masked_reply(text: str) -> tuple:
+    """(the masked text, the number of lines it changed, the masking function), or (None, 0, None) when masking fails
+    (see the docstring). The masking module is loaded here, not at the top, so a broken one fails this way too. Lines
+    are counted, not the values' kinds (check_handoff.secret_parts skips a line holding EXAMPLE; the masking does
+    not)."""
+    try:
+        redact = load_sibling("check_handoff").redact
+        masked = redact(text, narrow_keys=True)
+        changed = sum(1 for was, now in zip(text.split("\n"), masked.split("\n")) if was != now)
+    except Exception as exc:  # loading included: the text is then written nowhere
+        print(f"hook_return: masking failed ({type(exc).__name__}); the reply is not saved and its head is not "
+              "recorded", file=sys.stderr)
+        return None, 0, None
+    if changed:
+        print(f"hook_return: {changed} line(s) of the reply masked as secret-like before it is saved and recorded",
+              file=sys.stderr)
+    return masked, changed, lambda head: redact(head, narrow_keys=True)
+
+
+def save_reply(payload, text, root, size: int):
     """Writes the reply to a new `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (or `-<n>-rewrite.md` when
     this call took a send-back record) and returns its path, or prints one stderr line and returns None (see the
-    docstring); it never raises OSError."""
+    docstring); it never raises OSError. `size` is the reply's byte count as it came: SAVE_MAX is judged on it, never
+    on the masked `text`. `text` None (masking failed, masked_reply printed the line) saves nothing after the
+    send-back record is taken."""
     session, agent = payload.get("session_id"), payload.get("agent_id")
     if not all(isinstance(v, str) and SAFE_ID.fullmatch(v) for v in (session, agent)):
         print("hook_return: reply not saved (no usable session_id or agent_id)", file=sys.stderr)
         return None
     base = returns_base(root)
     ending = f"{REWRITE}.md" if take_sent_back(base, session, agent) else ".md"  # before the size check: see docstring
-    data = text.encode("utf-8", "surrogatepass")
-    if len(data) > SAVE_MAX:
-        print(f"hook_return: reply not saved ({len(data)} bytes, over {SAVE_MAX})", file=sys.stderr)
+    if text is None:
         return None
+    if size > SAVE_MAX:
+        print(f"hook_return: reply not saved ({size} bytes, over {SAVE_MAX})", file=sys.stderr)
+        return None
+    data = text.encode("utf-8", "surrogatepass")
     try:
         base.parent.mkdir(parents=True, exist_ok=True)
         real_folder(base)
@@ -527,14 +562,17 @@ def save_reply(payload, text: str, root):
 
 
 # --- decisions -----------------------------------------------------------------------------------------
-def taken(payload, text, saved, root) -> None:
+def taken(payload, text, saved, root, masked, mask) -> None:
     """A reply this gate takes: one return record in the lane ledger of the input `cwd`'s project
-    (lane_ledger.record_return: the head of `text`, the saved path or none), so the main session's stop can show it
-    once. Nothing is written without a UUID session id, a usable agent id or a `cwd` folder; a record that cannot be
-    written gives one stderr line and the reply is taken as it would be."""
+    (lane_ledger.record_return: the head of `text`, the masked text, masked once more by `mask` after the head's
+    clean-up, the saved path or none, the lines masked, and the mask-failed note with a fixed head when `text` is
+    None), so the main session's stop can show it once. Nothing is written without a UUID session id, a usable agent
+    id or a `cwd` folder; a record that cannot be written gives one stderr line and the reply is taken as it would
+    be."""
     try:
-        load_sibling("lane_ledger").record_return(root if root is not None else devenv_state.default_root(), payload,
-                                                  text, saved)
+        ledger = load_sibling("lane_ledger")
+        ledger.record_return(root if root is not None else devenv_state.default_root(), payload, text, saved,
+                             masked=masked, save_note=ledger.MASK_FAILED if text is None else None, mask=mask)
     except Exception as exc:  # the record is extra: the gate's decision and output stay as they are
         print(f"hook_return: return record not written ({type(exc).__name__}: {exc})", file=sys.stderr)
 
@@ -594,21 +632,22 @@ def decide_stop(payload, root):
         return None  # auto mode: the report went through SubagentHandback
     size, chars = utf8_size(text), count_chars(text)
     lean_on, warning = lean_gate(payload, root)
-    saved = save_reply(payload, text, root)  # every reply, lean mode on, off or unreadable; only judging needs it on
+    shown, masked, mask = masked_reply(text)  # saved and recorded masked; the judging below reads `text` as it came
+    saved = save_reply(payload, shown, root, size)  # every reply, lean mode on, off or unreadable; judging needs it on
     if warning:
         record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
-        taken(payload, text, saved, root)
+        taken(payload, shown, saved, root, masked, mask)
         return warning
     agent_type = payload.get("agent_type")
     typed = isinstance(agent_type, str) and bool(agent_type.strip())
     if not lean_on or payload.get("stop_hook_active") is True or not (typed or found_by_meta(payload)):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
-        taken(payload, text, saved, root)
+        taken(payload, shown, saved, root, masked, mask)
         return None
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits:
         record("return_pass", lean_on, root, bytes=size, chars=chars)
-        taken(payload, text, saved, root)
+        taken(payload, shown, saved, root, masked, mask)
         return None
     record("return_block", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
            no_method=int("method" in hits))
@@ -678,19 +717,20 @@ def decide_handback(payload, root, data):
         return None
     size, chars = utf8_size(text), count_chars(text)
     lean_on, warning = lean_gate(payload, root)
-    saved = save_reply(payload, text, root)  # every reply, lean mode on, off or unreadable; only judging needs it on
+    shown, masked, mask = masked_reply(text)  # saved and recorded masked; the judging below reads `text` as it came
+    saved = save_reply(payload, shown, root, size)  # every reply, lean mode on, off or unreadable; judging needs it on
     if warning:
         record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
-        taken(payload, text, saved, root)
+        taken(payload, shown, saved, root, masked, mask)
         return warning
     if not lean_on:
         record("return_pass", lean_on, root, bytes=size, chars=chars)
-        taken(payload, text, saved, root)
+        taken(payload, shown, saved, root, masked, mask)
         return None
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
-        taken(payload, text, saved, root)
+        taken(payload, shown, saved, root, masked, mask)
         return None
     record("handback_deny", lean_on, root, lines=count_lines(text), bytes=size, chars=chars,
            no_method=int("method" in hits))

@@ -113,6 +113,9 @@ KEY_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 KEY_BODY_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 KEY_BODY_MIN_CHARS = 64
 KEY_BODY_MIN_LINES = 3  # a body left behind without its BEGIN and END lines
+BODY_PART_RE = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}")  # redact with narrow_keys: a body part after a BEGIN marker
+SHORT_PART_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")  # ... and the short last line right after one, whose other
+SHORT_LINE_REST = set(" \t\r\f\v>\"'`,;")  # text may hold only spaces, quote marks and separators (no letter, digit, #)
 REDACTED = "REDACTED"  # no brackets: a bracketed value would read as a placeholder
 NAME_ID_RE = re.compile(r"\(([^()]*)\)\s*$")
 ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
@@ -215,8 +218,55 @@ def redact_key_line(line: str) -> str:
     return head + REDACTED + (line[end.end():] if end else "")
 
 
-def redact(text: str) -> str:
-    """`text` with every secret-like value, and every line of a private key block, replaced by REDACTED."""
+def body_part(part: str) -> bool:
+    """True for a base64 part that can be key body: an upper case letter, a lower case letter and a digit in it."""
+    return any(c.isupper() for c in part) and any(c.islower() for c in part) and any(c.isdigit() for c in part)
+
+
+def narrow_spans(text: str) -> "list[tuple[int, int]]":
+    """The (start, end) places the saved-reply rule masks (redact with narrow_keys), found in `text` as it came,
+    overlapping places merged, in order: every token form of SECRET_PATTERNS; every BEGIN and END marker alone (the
+    other text of its line stays); after the end of the first BEGIN marker, every BODY_PART_RE part that body_part
+    takes, and on the line right after a line with such a part, the line's base64 part when it is the only one there
+    and the rest of that line holds only SHORT_LINE_REST (a short last body line, bare or behind quote marks; a line
+    number, a word in any script or a `#` heading mark keeps the line as it is). Nothing pairs a BEGIN with an END. No place holds a line break. Used by the return gate
+    (hook_return.py) only, never by a check here; the module docstring is the usage text, so it stays as it was. Its
+    limits: a body written without a BEGIN marker or cut into parts under 40 characters is kept, and a long hash or
+    path part after a BEGIN marker may be masked."""
+    spans = [m.span() for _, pattern in SECRET_PATTERNS for m in pattern.finditer(text)]
+    spans += [m.span() for marker in (KEY_BEGIN_RE, KEY_END_RE) for m in marker.finditer(text)]
+    first = KEY_BEGIN_RE.search(text)
+    start, after_body = (first.end() if first else len(text)), False
+    while start < len(text):
+        end = text.find("\n", start)
+        end = len(text) if end < 0 else end
+        found = [m.span() for m in BODY_PART_RE.finditer(text, start, end) if body_part(m.group())]
+        if found:
+            spans += found
+        elif after_body:
+            parts = [m.span() for m in SHORT_PART_RE.finditer(text, start, end)]
+            if len(parts) == 1 and set(text[start:parts[0][0]] + text[parts[0][1]:end]) <= SHORT_LINE_REST:
+                spans += parts
+        after_body, start = bool(found), end + 1
+    merged = []
+    for begin, end in sorted(spans):
+        if merged and begin < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((begin, end))
+    return merged
+
+
+def redact(text: str, *, narrow_keys: bool = False) -> str:
+    """`text` with every secret-like value, and every line of a private key block, replaced by REDACTED. With
+    `narrow_keys` (the return gate's saved replies) only the places of narrow_spans are replaced; the line ends and
+    the line count never change."""
+    if narrow_keys:
+        out, last = [], 0
+        for begin, end in narrow_spans(text):
+            out += [text[last:begin], REDACTED]
+            last = end
+        return "".join(out) + text[last:]
     lines = text.split("\n")
     for first, last in key_blocks(lines):
         for i in range(first, last + 1):
