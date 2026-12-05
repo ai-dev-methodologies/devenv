@@ -443,12 +443,14 @@ class ReturnRecordTests(HookCase):
         self.assertTrue(saved.is_file())
         self.assertTrue(rec["id"].startswith(f"{self.AID}-"), rec["id"])
 
-    def test_r1_lean_off_still_writes_the_record_without_a_path(self):
+    def test_r1_lean_off_still_writes_the_record_with_the_saved_path(self):  # order retsave: saved with lean off too
         proc, out = self.run_hook("stop", self.stop_input(body(40), session_id=self.SID))
         self.assert_passed(proc, out)
         records = self.returned()
         self.assertEqual(1, len(records), records)
-        self.assertIsNone(records[0]["saved"])
+        saved = self.root / "returns" / self.SID / f"{self.AID}-1.md"
+        self.assertEqual(str(saved), records[0]["saved"])
+        self.assertTrue(saved.is_file())
         self.assertEqual([f"| line {i}" for i in range(1, 11)] + ["| …"], records[0]["head"].split("\n"))
 
     def test_r1_a_reply_sent_back_writes_none_and_its_rewrite_writes_one(self):

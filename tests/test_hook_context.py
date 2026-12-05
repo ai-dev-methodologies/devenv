@@ -2228,7 +2228,8 @@ class LaneSeenStopTests(LaneCase):
         reason = self.assert_blocked(*self.stop())
         self.assertIn(f"returned lane bg ({self.AID}): 1 return(s) not shown yet; a return shown here does not "
                       "block the next stop", reason)
-        self.assertIn(f"  return {rid}\n  | all green\n  | next: merge", reason)
+        saved = self.root / "returns" / SESSION / f"{self.AID}-1.md"  # order retsave: saved with lean off too
+        self.assertIn(f"  return {rid} · full text: {saved}\n  | all green\n  | next: merge", reason)
         self.assertEqual([rid], [ev["id"] for ev in self.ops("shown")])
         self.feedback()
         self.assert_silent(*self.stop(stop_hook_active=True))
@@ -2273,14 +2274,15 @@ class LaneSeenStopTests(LaneCase):
         self.assert_silent(*self.stop())
 
     def test_f2_an_empty_or_control_only_reply_blocks_once_with_an_empty_quote_then_passes(self):  # fix pass 2
-        for text in ("", "\x07\x1b", "\n" * 10 + "FAIL"):
+        for n, text in enumerate(("", "\x07\x1b", "\n" * 10 + "FAIL"), start=1):
             with self.subTest(text=text):
                 if self.ledger().exists():
                     self.ledger().unlink()
                 self.lane(self.AID, "bg", finished=True)
                 rid = self.returned(text)
                 reason = self.assert_blocked(*self.stop())
-                self.assertIn(f"  return {rid}\n  | ", reason)
+                saved = self.root / "returns" / SESSION / f"{self.AID}-{n}.md"  # order retsave: saved with lean off too
+                self.assertIn(f"  return {rid} · full text: {saved}\n  | ", reason)
                 self.assertNotIn("no readable text", reason)
                 self.assertEqual([rid], [ev["id"] for ev in self.ops("shown")])
                 self.feedback()

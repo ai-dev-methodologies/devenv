@@ -8,6 +8,10 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- The return length hook saves every subagent return in every project, lean mode on, off or unreadable, so
+  `review record --from-file` and the lane ledger's return records work without lean mode; only the length check
+  stays tied to lean mode. In a project with lean mode off, each full return now stays under the home folder for 14
+  days too.
 - Role lanes: the baseline bundle holds the engine's default table of role lanes (`scripts/devenv_lanes.txt`, one
   `<role>[@<grade>]: <type>` line per key, placed with the delegation group), the project layer's `## lanes` replaces
   only the keys it writes, `devenv_engine.py lanes-for <toplevel> [--grade <n>]` prints the type, model and effort of

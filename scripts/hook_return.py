@@ -48,7 +48,7 @@ rewritten pointer that passes on `stop_hook_active` is never checked for its pat
 request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
 second line alone writes none. Whether the file holds this round's return is not checked.
 
-Saved replies: while lean mode is on, both points write the reply text, as it came, to
+Saved replies: in every project, lean mode on, off or unreadable, both points write the reply text, as it came, to
 `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (n the first free number from 1; folders 0o700, the file 0o600
 and only ever a new file) before judging, within the limits or not. Nothing is saved, and the judgement goes on with one
 stderr line, for an id outside SAFE_ID, a reply over SAVE_MAX bytes, a `returns` or session place that is not a real
@@ -73,8 +73,9 @@ null), so the main session's Stop hook shows that return once (lane_ledger.py). 
 session id, a usable agent id or a `cwd` folder; a record that cannot be written gives one stderr line and the reply
 is taken as it would be. The decision and the output do not change.
 
-Both points judge only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict).
-An unreadable lean state does not block: the hook shows a `systemMessage` warning and records the pass.
+Both points judge only while lean mode is on for the input `cwd` and `session_id` (devenv_state.lean_status, strict);
+they save the reply (above) in every project either way. An unreadable lean state does not block: the hook saves the
+reply, shows a `systemMessage` warning and records the pass.
 The limits come from rules_layer.limits (user layer, then project layer; defaults 30 lines and 2500 characters).
 
 `--root` (tests and replay only) replaces the state folder for devenv_state, events.record and the saved replies; no
@@ -593,11 +594,11 @@ def decide_stop(payload, root):
         return None  # auto mode: the report went through SubagentHandback
     size, chars = utf8_size(text), count_chars(text)
     lean_on, warning = lean_gate(payload, root)
+    saved = save_reply(payload, text, root)  # every reply, lean mode on, off or unreadable; only judging needs it on
     if warning:
         record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
-        taken(payload, text, None, root)
+        taken(payload, text, saved, root)
         return warning
-    saved = save_reply(payload, text, root) if lean_on else None
     agent_type = payload.get("agent_type")
     typed = isinstance(agent_type, str) and bool(agent_type.strip())
     if not lean_on or payload.get("stop_hook_active") is True or not (typed or found_by_meta(payload)):
@@ -677,15 +678,15 @@ def decide_handback(payload, root, data):
         return None
     size, chars = utf8_size(text), count_chars(text)
     lean_on, warning = lean_gate(payload, root)
+    saved = save_reply(payload, text, root)  # every reply, lean mode on, off or unreadable; only judging needs it on
     if warning:
         record("return_pass", None, root, bytes=size, chars=chars, lean_unknown=1)
-        taken(payload, text, None, root)
+        taken(payload, text, saved, root)
         return warning
     if not lean_on:
         record("return_pass", lean_on, root, bytes=size, chars=chars)
-        taken(payload, text, None, root)
+        taken(payload, text, saved, root)
         return None
-    saved = save_reply(payload, text, root)
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
         record("return_pass", lean_on, root, bytes=size, chars=chars)
