@@ -380,10 +380,11 @@ class SaveTests(LeanReturnCase):
                     if place.is_symlink() or place.exists():
                         os.unlink(place)
 
-    def test_lean_off_saves_nothing(self):
+    def test_lean_off_saves_too(self):  # order retsave: saving is no longer tied to lean mode
         self.run_hook("stop", self.stop_input(sized(3000)))
         self.run_hook("handback", self.handback_input(sized(3000)))
-        self.assertFalse((self.root / "returns").exists())
+        self.assertEqual(sized(3000).encode("utf-8"), self.saved(1).read_bytes())
+        self.assertEqual(sized(3000).encode("utf-8"), self.saved(2).read_bytes())
 
     def test_saved_returns_older_than_14_days_are_pruned_and_nothing_else(self):
         self.lean_on()
@@ -1396,11 +1397,13 @@ class U2DocTests(unittest.TestCase):
         "- `--from-file`은 어느 줄이든 `full text:`로 시작하는 줄이 든 저장본을 거부한다. 그 문구를 줄 머리에 인용한 "
         "판정문 전문도 거부되므로 그런 판정문은 `--from-file` 없이 기록한다.",
     )
-    EN_ROW = ("| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | The return length hook, while lean mode is on "
+    EN_ROW = ("| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | The return length hook, in every project, "
+              "lean mode on or off "
               "| Each subagent return in full, as it came, before it is judged, removed after 14 days. The reply saved "
               "right after a send-back for length is named `<agent id>-<n>-rewrite.md`, and an empty `<agent id>.sent-back` file "
               "stays until that agent's next save and is not removed by age |")
-    KO_ROW = ("| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | 반환 길이 훅(lean 모드가 켜져 있을 때) | "
+    KO_ROW = ("| `~/.claude/state/returns/<session id>/<agent id>-<n>.md` | 반환 길이 훅(모든 프로젝트, lean 모드가 켜져 "
+              "있든 꺼져 있든) | "
               "판정 전에 받은 서브에이전트 반환 전문을 그대로 저장하고 14일 뒤 지운다. 길이 때문에 되돌린 바로 다음에 저장한 답은 "
               "`<agent id>-<n>-rewrite.md`로 저장하고, 그 에이전트의 다음 저장까지 빈 `<agent id>.sent-back` 파일이 "
               "남으며 나이로는 지우지 않는다 |")
@@ -1496,12 +1499,13 @@ class PointerTests(LeanReturnCase):
         "- 응답이 없는 마운트에 있는 경로는 훅을 붙잡는다. 게이트가 `return file:` 경로를 `stat`으로 볼 때 따로 시간 "
         "한도를 두지 않아서 훅이 자체 시한에 끝나고, 그 반환은 확인 방법 표기 검사 없이 통과한다.",
     )
-    EN_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Saves each subagent reply and sends one "
-              "over the layer limits `return_lines` and `return_chars` (30 lines and 2,500 characters by default), one "
+    EN_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Saves each subagent reply in every "
+              "project, lean mode on or off. Only while lean mode is on, sends one over the layer limits `return_lines` and `return_chars` (30 lines and 2,500 characters by default), one "
               "without a check mark, or a pointer reply (a `return file:` line from a type with the pointer rule) over "
               "8 lines or 1,200 characters (the smaller layer limits when those are lower) or naming no non-empty "
               "file, back once to be rewritten |")
-    KO_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 서브에이전트 반환을 저장하고, 층 한도 "
+    KO_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 모든 프로젝트에서 lean 모드가 켜져 "
+              "있든 꺼져 있든 서브에이전트 반환을 저장한다. lean 모드가 켜져 있을 때만 층 한도 "
               "`return_lines`와 `return_chars`(기본 30줄과 2,500자)를 넘거나 확인 방법 표기가 없는 반환과, 가리킴 규칙이 "
               "있는 타입이 `return file:` 줄을 달고 낸 반환 가운데 8줄이나 1,200자(층 한도가 더 작으면 그 값)를 넘거나 "
               "비어 있지 않은 파일을 가리키지 않는 것을 한 번 돌려보내 다시 쓰게 한다 |")
@@ -1866,7 +1870,9 @@ class PointerTests(LeanReturnCase):
         for mode in ("stop", "handback"):
             with self.subTest(mode=mode):
                 self.assert_passed(*self.send(mode, text))
-        self.assertFalse((self.root / "returns").exists())
+        session = self.root / "returns" / SESSION  # order retsave: saved with lean off too, never sent back
+        self.assertEqual(2, len(list(session.glob("*-1.md"))))
+        self.assertEqual([], list(session.glob("*.sent-back")))
 
     def test_p18_an_installed_definition_decides_the_rule(self):
         self.lean_on()
