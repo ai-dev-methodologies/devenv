@@ -916,6 +916,105 @@ class CloseAreaTests(CloseCase):
         for name in ("__pycache__", tool, ".DS_Store"):
             self.assertNotIn(name, out)
 
+    # recmain: the structure verdict of this order is a verdict of this order (R1); the main session's follow-up list
+    # is named main-<name>-followup.md and is listed as main-owned (R2, a name rule, no code).
+    STRUCTURE = "close: .improve/engine/demo-structure-verdict.md changed after dispatch ({})"
+
+    def test_a_structure_verdict_new_since_the_seal_gives_no_line(self):  # recmain ①
+        path = self.ready()  # the file only: no round ledger row for it
+        (self.area / "demo-structure-verdict.md").write_text(VERDICT, encoding="utf-8")
+        out = self.closes(path, "--judged", "C8")
+        self.assertEqual([], [ln for ln in out.splitlines() if "demo-structure-verdict" in ln])
+
+    def test_a_structure_verdict_there_at_the_seal_may_not_change(self):  # recmain ②
+        verdict = self.area / "demo-structure-verdict.md"
+        verdict.write_text(VERDICT, encoding="utf-8")
+        path = self.ready()
+        verdict.write_text("# verdict\nH 0 · M 0 · L 1\n", encoding="utf-8")
+        self.assertIn(self.STRUCTURE.format("고정"), self.refuses(path).splitlines())
+        verdict.unlink()
+        self.assertIn(self.STRUCTURE.format("사라짐"), self.refuses(path).splitlines())
+
+    def test_a_sealed_structure_verdict_under_a_folder_item_may_not_change(self):  # recmain ②, memo section 3
+        verdict = self.area / "demo-structure-verdict.md"
+        verdict.write_text(VERDICT, encoding="utf-8")
+        text = self.text().replace("`.improve/engine/demo-return.md`",
+                                   "`.improve/engine/demo-return.md` · `.improve/engine/`")
+        self.assertIn("· `.improve/engine/`", text)
+        path = self.dispatch(text=text)
+        self.work()
+        self.review()
+        verdict.write_text("# verdict\nH 0 · M 0 · L 1\n", encoding="utf-8")
+        self.assertIn(self.STRUCTURE.format("고정"), self.refuses(path).splitlines())
+
+    def test_a_sealed_structure_verdict_named_as_a_file_item_may_not_change(self):  # recmain fix pass 1
+        verdict = self.area / "demo-structure-verdict.md"
+        verdict.write_text(VERDICT, encoding="utf-8")
+        text = self.text().replace("`.improve/engine/demo-return.md`",
+                                   "`.improve/engine/demo-return.md` · `.improve/engine/demo-structure-verdict.md`")
+        self.assertIn("· `.improve/engine/demo-structure-verdict.md`", text)
+        path = self.dispatch(text=text)
+        self.work()
+        self.review()
+        verdict.write_text("# verdict\nH 0 · M 0 · L 1\n", encoding="utf-8")
+        self.assertIn(self.STRUCTURE.format("고정"), self.refuses(path).splitlines())
+        verdict.unlink()
+        self.assertIn(self.STRUCTURE.format("사라짐"), self.refuses(path).splitlines())
+
+    def test_a_later_structure_verdict_round_gives_no_line(self):  # recmain ③
+        path = self.ready()
+        for name in ("demo-structure-verdict.md", "demo-structure-verdict.r2.md"):
+            (self.area / name).write_text(VERDICT, encoding="utf-8")
+        out = self.closes(path, "--judged", "C8")
+        self.assertEqual([], [ln for ln in out.splitlines() if "demo-structure-verdict" in ln])
+
+    def test_structure_verdicts_outside_the_rule_keep_their_lines(self):  # recmain ④
+        for name in ("other", "demo4"):  # orders there at the seal; demo4 starts with this order's name
+            (self.area / f"{name}-order.md").write_text(f"# {name}\n", encoding="utf-8")
+        path = self.ready()
+        news = ("other-structure-verdict.md", "demo4-structure-verdict.md", "sub/demo-structure-verdict.md",
+                "demo-x-structure-verdict.md", "demo-structure-verdict.r0.md", "demo-structure-verdict.md.bak",
+                "demox-structure-verdict.md", "demo-structure-verdictX.md")
+        for name in news:
+            (self.area / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.area / name).write_text(VERDICT, encoding="utf-8")
+        lines = self.refuses(path).splitlines()
+        for line in ("close: main to sort: .improve/engine/other-structure-verdict.md (other)",
+                     "close: main to sort: .improve/engine/demo4-structure-verdict.md (demo4)",
+                     "close: .improve/engine/sub/demo-structure-verdict.md has no source in this area",
+                     "close: .improve/engine/demo-x-structure-verdict.md changed after dispatch (새로 생김)",
+                     "close: .improve/engine/demo-structure-verdict.r0.md changed after dispatch (새로 생김)",
+                     "close: .improve/engine/demo-structure-verdict.md.bak changed after dispatch (새로 생김)",
+                     "close: .improve/engine/demox-structure-verdict.md has no source in this area",
+                     "close: .improve/engine/demo-structure-verdictX.md changed after dispatch (새로 생김)"):
+            self.assertIn(line, lines)
+
+    def test_the_follow_up_list_named_main_is_listed_as_main_owned(self):  # recmain ⑤, the behaviour of now
+        path = self.ready()
+        followup = self.area / "main-demo-followup.md"
+        followup.write_text("# demo follow-up\n\n## 후속 조각 후보\n", encoding="utf-8")
+        with followup.open("a", encoding="utf-8") as fh:
+            fh.write("- a later verdict's item\n")
+        lines = self.closes(path, "--judged", "C8").splitlines()
+        self.assertIn("close: main to sort: .improve/engine/main-demo-followup.md (main-owned)", lines)
+        self.assertEqual(1, sum("main-demo-followup" in ln for ln in lines))
+
+    def test_main_records_after_the_commit_close_without_a_reseal(self):  # recmain ⑥
+        text = self.text().replace(" ; (엔진 저장소 안)", " · 브랜치 `feat/x`(커밋 1개) ; (엔진 저장소 안)")
+        path = self.dispatch(text=text)
+        self.work()
+        self.commit(self.wt, "x")
+        self.review()
+        followup = self.area / "main-demo-followup.md"
+        followup.write_text("# demo follow-up\n\n## 후속 조각 후보\n", encoding="utf-8")
+        with followup.open("a", encoding="utf-8") as fh:
+            fh.write("- an item the structure review raised\n")
+        (self.area / "demo-structure-verdict.md").write_text(VERDICT, encoding="utf-8")
+        lines = self.closes(path, "--judged", "C8").splitlines()
+        self.assertIn("close: main to sort: .improve/engine/main-demo-followup.md (main-owned)", lines)
+        self.assertEqual([], [ln for ln in lines if "demo-structure-verdict" in ln or "branch feat/x" in ln])
+        self.assertTrue(self.marker().is_file())
+
     def test_longest_order_name_owns(self):
         (self.area / "demo-exec-order.md").write_text("# exec\n", encoding="utf-8")
         path = self.ready()
