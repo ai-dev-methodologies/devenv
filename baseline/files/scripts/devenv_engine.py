@@ -13,6 +13,8 @@ Commands (a closed list; no other script can be run through it):
   paths          scripts/rules_layer.py paths ...
   second-judgment scripts/rules_layer.py second-judgment ...
   lanes-for      scripts/rules_layer.py lanes-for ...
+  priority       scripts/rules_layer.py priority ...
+  points         scripts/rules_layer.py points ...    (a main-session command: not a subagent read)
   exempt-record  scripts/review_exempt.py record ...
   exempt-check   scripts/review_exempt.py check ...
   agent-def      scripts/agent_def.py ...
@@ -25,7 +27,7 @@ Commands (a closed list; no other script can be run through it):
 Finding the engine: the entries under `devenv@<marketplace>` keys. One entry is used; with several, the one
 user-scope entry is used; anything else is ambiguous. The cache folders are never scanned.
 
-Exit codes: the engine script's own (paths, second-judgment and lanes-for 0 to 3; exempt-record and exempt-check 0 to 3 and 5 to 7; agent-def 0 to
+Exit codes: the engine script's own (paths, second-judgment and lanes-for 0 to 3; priority and points 0 and 2; exempt-record and exempt-check 0 to 3 and 5 to 7; agent-def 0 to
 3 and 5; records 0 to 3, 5 and 6; lanes 0 to 3, 5 to 7; review 0, 2, 3 and 5; dispatch and publish-check 0, 2, 3
 and 6), or
   2  a command outside the list, or no command
@@ -46,7 +48,8 @@ import sys
 from pathlib import Path
 
 COMMANDS = {"paths": ("rules_layer.py", ["paths"]), "second-judgment": ("rules_layer.py", ["second-judgment"]),
-            "lanes-for": ("rules_layer.py", ["lanes-for"]), "exempt-record": ("review_exempt.py", ["record"]),
+            "lanes-for": ("rules_layer.py", ["lanes-for"]), "priority": ("rules_layer.py", ["priority"]),
+            "points": ("rules_layer.py", ["points"]), "exempt-record": ("review_exempt.py", ["record"]),
             "exempt-check": ("review_exempt.py", ["check"]), "agent-def": ("agent_def.py", []),
             "records": ("records.py", []), "lanes": ("lane_ledger.py", []), "review": ("review_rounds.py", []),
             "dispatch": ("dispatch_check.py", []), "publish-check": ("publish_check.py", [])}

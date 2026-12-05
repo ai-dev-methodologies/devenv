@@ -81,10 +81,18 @@ cannot be checked are problems with the line number: `lanes-for` exits 3 and nev
 points, so a project file that holds them gets the outside-override-points warning and the section is not applied.
 
 CLI (exit 0 done, 1 write failure or the line was appended but the file is still not ignored, 2 usage):
-  rules_layer.py init-project <top> [--append-gitignore]
+  rules_layer.py init-project <top> [--append-gitignore] [--home <dir>]
     Creates <toplevel>/.claude/devenv.local.md as a sample with no live section, never over an existing
     file. When git does not ignore the file, prints the .gitignore line and a `git check-ignore -v`
-    command to confirm it; `--append-gitignore` appends the line instead.
+    command to confirm it; `--append-gitignore` appends the line instead. Every exit-0 path ends with the
+    `points` table.
+  rules_layer.py points <dir> [--home <dir>]
+    Prints POINTS_HEADER and POINTS_SET_LINE, then `<point> · <value> · project: <mark> · user: <mark> · <if left
+    alone>` per override point and one `user-only` line per USER_ONLY_POINTS row (points): the value is the reader's
+    answer, a mark is none, set, `set (not read here)` or `unreadable` (that layer only) and never says which layer's
+    value applied. A point whose own command stops shows `invalid: <reason>`, a reader that raises `invalid: reader
+    failed`; the rest goes on, and the last line `points: <n> invalid` counts them and the lines with an unreadable
+    mark (0 too). Reads only; exit 0, usage errors exit 2.
   rules_layer.py paths <dir> [--key <key> | --json] [--relative] [--strict] [--require <key>,...]
                       [--main-worktree] [--home <dir>]
     Resolves `## paths` for the project holding <dir> (the git toplevel, else <dir> itself, shown as
@@ -146,6 +154,53 @@ SECOND_JUDGMENT_LANES = ("judge-xhigh", "judge-med", "judge-unit-max")
 SECOND_JUDGMENT_CLOSED = "cross-critic"
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30, "return_chars": 2500}
+# `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
+# its own keys (a ledger, a backlog) in its layer, and the engine never names them.
+PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch", "records_root": ".claude/reports"}
+# What each override point does when no layer sets it: the one source of the `points` table, the sample's list, the
+# README tables' last column (the Korean one says the same in Korean) and, for the cycle points, the cycle skill's
+# default column (the tests compare them). A phrase holds no `|`, backtick or ` · `.
+LEFT_ALONE = {
+    "runner-completion": "a runner item is returned when what its done-when names shows completion",
+    "state-files": "no extra state or design file is read",
+    "forbidden-writes": "no project path is closed to the handoff; the skill's own limits stay",
+    "values": "the skill's item names, a 24 KiB session file cap and its short-id rules",
+    "plan-lane": "the planner role, one run",
+    "approval-points": "plan approval only",
+    "critic-lanes": "1 lane, opus, high",
+    "external-critic": "off",
+    "judge-conditions": "never",
+    "review-rounds": "1 round (plus one confirmation round after H at the cap), H blocks, M and L asked once at the end",
+    "grading": "one grade, one verifier lane, no move",
+    "ledger": "none",
+    "dispatch-check": "none",
+    "priority-queue": "none",
+    "lane-ledger": "60, 2, 10, 30, 10, none",
+    "limits": "10, 2",
+    "naming": "checked by the Agent gate there, not elsewhere",
+    "adapters": "none",
+    "lean-limits": "the engine limits: " + ", ".join(f"{k} {v}" for k, v in DEFAULT_LIMITS.items()),
+    "paths": ", ".join(f"{k} {v}" for k, v in PATH_DEFAULTS.items()),
+    "worker-rules": "a worker that loads no CLAUDE.md gets no extra rules",
+    "priority": "no priority classes; the priority command prints none",
+    "premise": "the premise check reads only the engine's rules files",
+    "second-judgment": "the engine's default second-judgment lane runs the second judgment",
+    "grade-gates": "no gate path, so no write list is proposed grade 4 for one",
+    "lanes": "every role takes the engine's default lane table",
+}
+# What `points` shows of the user layer's own switches and settings, which a project file cannot set.
+USER_ONLY_POINTS = (
+    ("context-guard", "warn at 70 % and block at 94 % of the context window, at most 2 blocks"),
+    ("lean-full-keywords", "only the engine's full-answer keywords count"),
+    ("doctor-settings", "the doctor's settings-names line is skipped"),
+    ("project-off", "every device runs in this repository"),
+    ("cross-critic", "not chosen; the user is asked once when a cross critic is called"),
+    ("cross-verify", "each reviewer of cross-verify runs its engine default"),
+    ("lane-ledger (off)", "the lane check runs"),
+    ("worker-rules (project: off)", "the project layer's worker rules reach the workers"),
+)
+POINTS_HEADER = "point · value · project · user · if left alone"
+NOT_SET = "(not set)"
 # A layer may raise a limit to at most 4 x its default (read_lines 1600, return_lines 120, ...). The rules files
 # are not guarded while lean mode is on, so this cap is what keeps a written value from switching enforcement
 # off; 4 x leaves room for a project with long files while one read still stays a bounded part of the context.
@@ -178,9 +233,6 @@ LANE_VALUES = ("waiting", "running", "stale", "returned", "pending", "ok", "ok-u
                "unjudged", "rows", "ledger")
 LANE_TEXT_CHARS = 120
 LANE_FOOTER_WORDS = 10  # the stop matches a footer loosely; more words would let one line take seconds to judge
-# `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
-# its own keys (a ledger, a backlog) in its layer, and the engine never names them.
-PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch", "records_root": ".claude/reports"}
 RESERVED_ROOTS = (".git", ".claude")  # improve_root and artifacts_root may not be these folders or inside them
 # records_root may sit inside .claude (its default does) but not in a folder Claude Code reads or manages there.
 CLAUDE_TOOL_FOLDERS = ("agents", "commands", "skills", "rules", "hooks", "output-styles", "agent-memory",
@@ -190,12 +242,17 @@ PATH_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
 KEYWORD_CHARS = (2, 40)  # `## lean-full-keywords` (user layer only): one keyword per `- ` line
 EXIT_FAIL, EXIT_USAGE, EXIT_CONFIG = 1, 2, 3
 
+# The list of what each point does when left alone sits outside the block, before it, so a heading copied out of the
+# block carries no comment into the section and a section added at the end of the file does not take the list in.
 SAMPLE = """# devenv project rules
 
 Project layer of the devenv rules. Each override is a `## <id>` section; a section whose title is not
 an override point is reported and not applied. This file is local: keep it out of git with the line
 `.claude/devenv.local.md` in `.gitignore`.
 
+What each point does when no layer sets it (`devenv_engine.py points <toplevel>` prints the values in use):
+
+""" + "".join(f"- {sid}: {phrase}\n" for sid, phrase in LEFT_ALONE.items()) + """
 Override points (copy a heading out of the block to use it):
 
 ```
@@ -242,8 +299,8 @@ return_chars: 2500
 ```
 
 Read from ~/.claude/devenv.local.md only, never from this file: `context-guard`, `lean-full-keywords`,
-`doctor-settings`, `project-off` (the repositories where the Agent gate or the lane check is off), and the
-lane check's `off`.
+`doctor-settings`, `project-off` (the repositories where the Agent gate or the lane check is off), `cross-critic`,
+`cross-verify`, the lane check's `off`, and the `project: off` line of `worker-rules`.
 """
 
 
@@ -844,7 +901,10 @@ def priority_command(args: list[str]) -> int:
     usage = "usage: rules_layer.py priority <dir> [--home <dir>]\n"
     home = None
     if len(args) == 3 and args[1] == "--home":
-        home = Path(args[2]).expanduser()
+        home = expand(args[2])
+        if home is None:
+            sys.stderr.write(f"rules_layer: {args[2]} cannot be expanded (no such user)\n")
+            return EXIT_USAGE
     elif len(args) != 1:
         sys.stderr.write(usage)
         return EXIT_USAGE
@@ -874,12 +934,25 @@ def second_judgment_command(args: list[str]) -> int:
     if not folder.is_dir():
         sys.stderr.write(f"rules_layer: not a folder: {folder}\n")
         return EXIT_USAGE
-    folder = folder.resolve()
+    lane, layer, warns, problem = second_judgment_here(folder, home)
+    for w in warns:
+        sys.stderr.write(w + "\n")
+    if problem is not None:
+        sys.stderr.write(f"second-judgment: {problem}\n")
+        return EXIT_CONFIG
+    sys.stdout.write(f"lane: {lane} ({layer})\n")
+    return 0
+
+
+def second_judgment_here(folder: Path, home: Path | None = None) -> tuple:
+    """(lane or None, layer, warnings, problem or None) for the project holding `folder`, as the `second-judgment`
+    command judges it (the Agent gate runs that command; `points` calls this): the layer files' own warnings first,
+    then second_judgment, with two problems the bare reader does not see: a place of the project file that is not a
+    regular file, and the section in an older-name file that `pick` left aside."""
+    folder = Path(folder).resolve()
     top, main_tree = git_layers(folder)
     project, pw = project_file(top, main_tree) if top else project_file(folder)
     user, uw = user_file(home)
-    for w in uw + pw:
-        sys.stderr.write(w + "\n")
     tops = [top] + ([main_tree] if main_tree is not None and main_tree != top else []) if top else [folder]
     # `pick` skips a place that is not a regular file (a folder, a FIFO, a broken link); here that is a problem
     blocked = next((p for p in (t / ".claude" / NEW_NAME for t in tops) if (p.is_symlink() or p.exists())
@@ -897,13 +970,7 @@ def second_judgment_command(args: list[str]) -> int:
                     if problem is not None:
                         lane = None
                         break
-    for w in warns:
-        sys.stderr.write(w + "\n")
-    if problem is not None:
-        sys.stderr.write(f"second-judgment: {problem}\n")
-        return EXIT_CONFIG
-    sys.stdout.write(f"lane: {lane} ({layer})\n")
-    return 0
+    return lane, layer, uw + pw + warns, problem
 
 
 PROJECT_OFF = re.compile(r"(?:[-*]\s+)?project\s*:\s*off", re.I)
@@ -1424,6 +1491,291 @@ def resolve_paths(folder: Path, home: Path | None = None, main_worktree: bool = 
     return top, {k: (top / v, layer) for k, (v, layer) in found["values"].items()}, found["warnings"]
 
 
+# --- points --------------------------------------------------------------------------------------------
+# The fixed reason of an `invalid:` row: the point's own command names the file and the line.
+INVALID_REASONS = {"paths": "paths --strict stops on this project; run it for the reason",
+                   "second-judgment": "second-judgment stops on this project; run it for the reason",
+                   "grade-gates": "the order check fails on this section; dispatch order names the line",
+                   "lanes": "lanes-for stops on this project; run it for the reason"}
+READER_FAILED = "invalid: reader failed"  # a reader that raised: only its row says so
+SKILL_ONLY_IDS = tuple(i for i in HANDOFF_IDS + CYCLE_IDS if i not in ("review-rounds", "dispatch-check", "lane-ledger"))
+PROJECT_ONLY_IDS = ("second-judgment", "grade-gates", "lanes")
+USER_ONLY_SECTIONS = ("context-guard", "lean-full-keywords", "doctor-settings", "project-off", "cross-critic",
+                      "cross-verify")
+# Readers that skip a layer file with the older name (the skill text, `doctor-settings` and the project-only points,
+# which refuse the section there, read either name).
+NEW_NAME_ONLY = ("review-rounds", "dispatch-check", "lane-ledger", "lean-limits", "paths", "worker-rules", "priority",
+                 "premise")
+# Each point's reference consumer (the command or gate that reads and judges it) and the project file it reads, which
+# `points` picks the same way: "tree" is project_file(top, main worktree), the worktree's file and else the main
+# worktree's; "main" is the main worktree's file only (the order check reads the toplevel describe_paths gives with
+# main_worktree).
+READ_BY = {**{sid: ("the handoff skills, through handoff_state.py", "tree") for sid in HANDOFF_IDS},
+           **{sid: ("the cycle skill", "tree") for sid in CYCLE_IDS},
+           "review-rounds": ("review record (review_rounds.py)", "tree"),
+           "dispatch-check": ("the Agent gate", "tree"),
+           "lane-ledger": ("the lane ledger (lane_ledger.py)", "tree"),
+           "lean-limits": ("the lean hooks", "tree"),
+           "paths": ("paths", "tree"),
+           "worker-rules": ("the SubagentStart hook", "tree"),
+           "priority": ("priority", "tree"),
+           "premise": ("dispatch order (the premise check)", "main"),
+           "second-judgment": ("second-judgment", "tree"),
+           "grade-gates": ("dispatch order (the grade proposal)", "main"),
+           "lanes": ("lanes-for", "tree")}
+POINTS_SET_LINE = "set: the layer holds a section for the point and the point reads that layer; not that its lines apply"
+POINTS_BOTH_FILES = ("project file: this worktree's; the main worktree holds one too, read where a line says "
+                     "(read from the main worktree)")
+# In a linked worktree that holds only an older-name file, `pick` takes the main worktree's newer-name file instead.
+POINTS_MAIN_FILE = "project file: the main worktree's; this worktree holds one too, under the older name"
+MAIN_NOTE = "(read from the main worktree)"
+UNREADABLE = "unreadable"  # a layer whose mark cannot be read: its row counts in `points: <n> invalid`
+TABLE_FAILED = "init-project: the points table could not be printed"
+# The rule of review_rounds.rounds_cap (`rounds:` of `## review-rounds`), kept here so this module does not load it.
+ROUNDS_DEFAULT, ROUNDS_RANGE = 1, (1, 10)
+
+
+def set_lines(n: int) -> str:
+    return f"set ({n} line{'' if n == 1 else 's'})"
+
+
+def present(path, ids) -> set:
+    """The ids of `ids` that head a section of `path` (None or a missing file: none). Raises OSError or
+    UnicodeDecodeError for a file it cannot read."""
+    if path is None or not Path(path).is_file():
+        return set()
+    return {sid for sid in (section_id(title, ids) for title, _ in sections(path)) if sid is not None}
+
+
+def section_body(path, section, fenced_too: bool = False) -> list[str]:
+    """The stripped non-blank lines of the `## <section>` sections of `path`, fenced lines left out unless
+    `fenced_too` (None or a missing file: none). Raises OSError or UnicodeDecodeError."""
+    if path is None or not Path(path).is_file():
+        return []
+    return [ln.strip() for title, body in sections(path) if section_id(title, (section,)) is not None
+            for ln, fenced in unfenced(body) if ln.strip() and (fenced_too or not fenced)]
+
+
+def point_layers(folder: Path, home: Path | None) -> dict:
+    """The files `points` reads for the project holding `folder`: the user layer file, the project file each kind of
+    consumer reads ("tree", "main"), whether `folder` is in a linked worktree, and the head line that says which
+    worktree's file the "tree" readers picked when that worktree and the main worktree each hold one (else None)."""
+    folder = Path(folder).resolve()
+    top, main_tree = git_layers(folder)
+    main_top = (main_tree or top) if top else folder
+    tree, _ = project_file(top, main_tree) if top else project_file(folder)
+    main = project_file(main_top)[0]
+    linked = bool(top and main_tree is not None and main_tree != top)
+    both = linked and project_file(top)[0] is not None and main is not None
+    tree_in_main = tree is not None and Path(tree).parent.parent == Path(main_top)
+    return {"folder": folder, "home": home, "top": top, "main_top": main_top, "user": user_file(home)[0],
+            "tree": tree, "main": main, "linked": linked,
+            "head": (POINTS_MAIN_FILE if tree_in_main else POINTS_BOTH_FILES) if both else None}
+
+
+def project_off_read(user) -> bool:
+    """True when worker_rule_layers finds a `project: off` line in the user layer's `## worker-rules`, fenced lines
+    included as it reads them; a user file it cannot read leaves the project layer read, as there."""
+    try:
+        return any(PROJECT_OFF.fullmatch(ln) for ln in section_body(new_only(user), "worker-rules", fenced_too=True))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def reads(sid: str, path, layer: str, other=None) -> bool:
+    """True when point `sid` reads the layer file `path` (`layer` "user" or "project"); `other` is the other layer's
+    file, for the two readers that skip a layer by what the other holds: worker_rule_layers skips the project layer
+    after a `project: off` line in the user layer, and priority answers from a project section without opening the
+    user file."""
+    if layer == "user" and sid in PROJECT_ONLY_IDS:
+        return False
+    if (sid in NEW_NAME_ONLY or (layer == "project" and sid in CYCLE_IDS)) and Path(path).name != NEW_NAME:
+        return False
+    if sid == "worker-rules" and layer == "project":
+        return not project_off_read(other)
+    if sid == "priority" and layer == "user":
+        return priority(None, other)[0] != "project"
+    return True
+
+
+def mark(sid: str, path, layer: str, other=None) -> str:
+    """`none`, `set` or `set (not read here)`: whether the layer file holds a `## <sid>` section and the point reads
+    that layer (reads). Set never says the section's lines were applied."""
+    if sid not in present(path, (sid,)):
+        return "none"
+    return "set" if reads(sid, path, layer, other) else "set (not read here)"
+
+
+def read_lines(ctx: dict, sid: str, project) -> int | None:
+    """The non-blank lines the reader takes from the `## <sid>` sections in the layers the point reads, or None when no
+    such layer holds the section: lines outside fences, except for worker_rule_layers, which keeps fenced text and
+    drops the user layer's `project: off` switch."""
+    found = []
+    for path, layer, other in ((ctx["user"], "user", project), (project, "project", ctx["user"])):
+        if mark(sid, path, layer, other) != "set":
+            continue
+        if sid == "worker-rules":
+            found.append([ln for ln in section_body(path, sid, fenced_too=True)
+                          if not (layer == "user" and PROJECT_OFF.fullmatch(ln))])
+        else:
+            found.append(section_body(path, sid))
+    return sum(len(lines) for lines in found) if found else None
+
+
+def new_only(path):
+    return path if path is not None and Path(path).name == NEW_NAME else None
+
+
+def point_value(sid: str, ctx: dict) -> str:
+    """The answer the reader of point `sid` gives for the files of `ctx` (point_layers), as `points` shows it. Raises
+    whatever the reader raises."""
+    user = ctx["user"]
+    project = ctx[READ_BY[sid][1]]
+    if sid == "review-rounds":  # review_rounds.rounds_cap
+        cap = ROUNDS_DEFAULT
+        for layer, path in (("user", new_only(user)), ("project", new_only(project))):
+            if path is None:
+                continue
+            for key, raw, _ in section_lines(path, "review-rounds"):
+                if key == "rounds" and re.fullmatch(r"[0-9]+", raw) and ROUNDS_RANGE[0] <= int(raw) <= ROUNDS_RANGE[1] \
+                        and not (layer == "project" and int(raw) > cap):
+                    cap = int(raw)
+        return f"rounds {cap}"
+    if sid == "lane-ledger":
+        values = lane_ledger(user, project)[0]
+        return ", ".join(f"{k} {values[k]}" for k in LANE_LEDGER_RANGES)
+    if sid == "lean-limits":
+        values = limits([user, project])[0]
+        return ", ".join(f"{k} {values[k]}" for k in DEFAULT_LIMITS)
+    if sid == "paths":
+        if describe_paths(ctx["folder"], ctx["home"])["issues"]:  # what `paths --strict` stops on
+            return f"invalid: {INVALID_REASONS[sid]}"
+    elif sid == "priority":
+        layer, classes, _ = priority(user, project)
+        return NOT_SET if layer is None else f"{len(classes)} class{'' if len(classes) == 1 else 'es'} ({layer})"
+    elif sid == "second-judgment":
+        lane, layer, _, problem = second_judgment_here(ctx["folder"], ctx["home"])
+        return f"invalid: {INVALID_REASONS[sid]}" if problem is not None else f"{lane} ({layer})"
+    elif sid == "grade-gates":
+        if grade_gates(user, project)[2]:
+            return f"invalid: {INVALID_REASONS[sid]}"
+    elif sid == "lanes":
+        rows, _, problem = lanes(ctx["folder"], ctx["home"])
+        if problem is not None:
+            return f"invalid: {INVALID_REASONS[sid]}"
+        return ", ".join(f"{key} {kind} ({layer})" for key, kind, _, _, layer in rows)
+    # a point that can hold a path, a command or free text: the lines of the sections it reads
+    n = read_lines(ctx, sid, project)
+    return NOT_SET if n is None else set_lines(n)
+
+
+def user_only_value(name: str, ctx: dict) -> str:
+    """The answer of the user layer's own row `name`. Raises whatever the reader raises."""
+    unew = new_only(ctx["user"])
+    if name == "context-guard":
+        return ", ".join(f"{k} {'automatic' if v is None else str(v).lower()}" for k, v in context_guard(unew)[0].items())
+    if name == "project-off":  # this repository's devices only: another one's path is never shown
+        return ", ".join(sorted(project_off_here(unew, ctx["folder"])[0])) or "none"
+    if name == "lane-ledger (off)":
+        return str(lane_ledger(unew, None)[0]["off"]).lower()
+    if name == "worker-rules (project: off)":  # raises on a file it cannot read, unlike project_off_read
+        return str(any(PROJECT_OFF.fullmatch(ln) for ln in section_body(unew, "worker-rules", fenced_too=True))).lower()
+    path = ctx["user"] if name == "doctor-settings" else unew  # the doctor reads either name
+    if name not in present(path, (name,)):
+        return NOT_SET
+    shown = set_lines(len(section_body(path, name)))
+    return shown + (", defaults off" if name == "lean-full-keywords" and not lean_full_keywords(unew)[1] else "")
+
+
+def user_only_held(name: str, project) -> bool:
+    """True when the project file holds what row `name` reads from the user layer only."""
+    if name == "lane-ledger (off)":
+        return project is not None and Path(project).is_file() and any(
+            key == "off" for key, _, _ in section_lines(project, "lane-ledger"))
+    if name == "worker-rules (project: off)":
+        return any(PROJECT_OFF.fullmatch(ln) for ln in section_body(project, "worker-rules", fenced_too=True))
+    return name in present(project, (name,))
+
+
+def points(folder: Path, home: Path | None = None) -> tuple[list[tuple], list[str]]:
+    """([(name, value, project mark, user mark, phrase, note)], head lines) for the project holding `folder`: one row
+    per override point in KNOWN_SECTIONS order, then one per USER_ONLY_POINTS row. The value is the answer the point's
+    reader gives (with the layer it names, for a reader that names one); a point whose own command stops shows
+    `invalid: <reason>`, and anything that can hold a path, a command or free text (the points only the skill text
+    reads included) shows only `set (n lines)`. The marks say, for each layer, whether it holds a section for the point
+    and whether the point reads that layer (mark); they never say which layer's value applied. The project file is the
+    one the point's reference consumer reads (READ_BY); in a linked worktree where both worktrees hold one, a head line
+    names the file the worktree's readers picked, and when that is this worktree's, a row read from the main
+    worktree's says MAIN_NOTE. Each row and each mark is read on its own: a reader that raises gives READER_FAILED on
+    its row only, a layer that cannot be read UNREADABLE on its side only. Reads only."""
+    try:
+        ctx = point_layers(folder, home)
+    except Exception:  # every row then says its reader failed
+        ctx = None
+
+    def guarded(read, failed):
+        try:
+            return read()
+        except Exception:
+            return failed
+
+    out = []
+    for sid in KNOWN_SECTIONS:
+        value = guarded(lambda: point_value(sid, ctx), READER_FAILED)
+        project = guarded(lambda: ctx[READ_BY[sid][1]], None)
+        # each layer's mark on its own: a layer that cannot be read leaves the other's mark as it is
+        pmark = guarded(lambda: mark(sid, project, "project", ctx["user"]), UNREADABLE)
+        umark = guarded(lambda: mark(sid, ctx["user"], "user", project), UNREADABLE)
+        # a row read from the main worktree while the head line names this worktree's file
+        note = guarded(lambda: MAIN_NOTE if ctx["head"] == POINTS_BOTH_FILES and project is not None
+                       and Path(project).parent.parent == Path(ctx["main_top"]) else "", "")
+        out.append((sid, value, f"project: {pmark}", f"user: {umark}", LEFT_ALONE[sid], note))
+    for name, phrase in USER_ONLY_POINTS:
+        value = guarded(lambda: user_only_value(name, ctx), READER_FAILED)
+        held = guarded(lambda: "set (not read here)" if user_only_held(name, ctx["tree"]) else "none", UNREADABLE)
+        out.append((name, value, f"project: {held}", "user-only", phrase, ""))
+    head = [ctx["head"]] if ctx is not None and ctx["head"] else []
+    return out, head
+
+
+def point_lines(folder: Path, home: Path | None = None) -> list[str]:
+    """The `points` output: POINTS_HEADER, POINTS_SET_LINE, the head lines, one
+    `name · value · project mark · user mark · phrase[ · note]` line per row, then `points: <n> invalid` (n 0 too, so a
+    cut output shows)."""
+    rows, head = points(folder, home)
+    lines = [POINTS_HEADER, POINTS_SET_LINE] + head + [" · ".join(part for part in row if part) for row in rows]
+    bad = sum(1 for row in rows
+              if row[1].startswith("invalid: ") or any(m.endswith(": " + UNREADABLE) for m in row[2:4]))
+    return lines + [f"points: {bad} invalid"]
+
+
+def expand(raw: str) -> Path | None:
+    """`raw` with a leading `~` expanded, or None when it cannot be (`~name` of no user)."""
+    try:
+        return Path(raw).expanduser()
+    except RuntimeError:
+        return None
+
+
+def points_command(args: list[str]) -> int:
+    usage = "usage: rules_layer.py points <dir> [--home <dir>]\n"
+    home = None
+    if len(args) == 3 and args[1] == "--home":
+        home = expand(args[2])
+        if home is None:
+            sys.stderr.write(f"rules_layer: {args[2]} cannot be expanded (no such user)\n")
+            return EXIT_USAGE
+    elif len(args) != 1:
+        sys.stderr.write(usage)
+        return EXIT_USAGE
+    folder = expand(args[0])
+    if folder is None or not folder.is_dir():
+        sys.stderr.write(f"rules_layer: not a folder: {args[0]}\n")
+        return EXIT_USAGE
+    sys.stdout.write("".join(ln + "\n" for ln in point_lines(folder, home)))
+    return 0
+
+
 # --- init-project --------------------------------------------------------------------------------------
 def append_line(gitignore: Path, line: str) -> None:
     try:
@@ -1434,7 +1786,38 @@ def append_line(gitignore: Path, line: str) -> None:
         fh.write(("\n" if old and not old.endswith(b"\n") else "") + line + "\n")
 
 
-def init_project(top: Path, append_gitignore: bool = False) -> tuple[int, list[str]]:
+def init_project(top: Path, append_gitignore: bool = False, home: Path | None = None) -> tuple[int, list[str]]:
+    """(exit code, output lines) of `init-project`: create_project_file, then, on every exit-0 path, the `points` table
+    of the project (point_lines; `home` replaces the user layer's home). A table that cannot be made leaves the lines
+    and the exit code as they were and prints TABLE_FAILED on stderr; write_init_lines does the same for a table the
+    output cannot take."""
+    code, lines = create_project_file(top, append_gitignore)
+    if code != 0:
+        return code, lines
+    try:
+        return code, lines + point_lines(Path(top).expanduser(), home)
+    except Exception:  # the file is made and the .gitignore step done: the table is only shown
+        sys.stderr.write(TABLE_FAILED + "\n")
+        return code, lines
+
+
+def write_init_lines(lines: list[str], out=None) -> None:
+    """Writes init_project's lines to `out` (stdout): the lines before the table one by one, as they were written before
+    the table existed, then the table (from POINTS_HEADER on) in one write, so an output whose encoding cannot take a
+    character of it takes none of it and stderr gets TABLE_FAILED once. Both callers (this script and the doctor) use
+    it."""
+    out = sys.stdout if out is None else out
+    cut = lines.index(POINTS_HEADER) if POINTS_HEADER in lines else len(lines)
+    for ln in lines[:cut]:
+        out.write(ln + "\n")
+    if cut < len(lines):
+        try:
+            out.write("".join(ln + "\n" for ln in lines[cut:]))
+        except UnicodeEncodeError:
+            sys.stderr.write(TABLE_FAILED + "\n")
+
+
+def create_project_file(top: Path, append_gitignore: bool = False) -> tuple[int, list[str]]:
     top = Path(top).expanduser()
     if not top.is_dir():
         return EXIT_USAGE, [f"rules_layer: not a folder: {top}"]
@@ -1587,14 +1970,23 @@ def main(argv: list[str] | None = None) -> int:
         return second_judgment_command(args[1:])
     if args[:1] == ["lanes-for"]:
         return lanes_command(args[1:])
+    if args[:1] == ["points"]:
+        return points_command(args[1:])
     append = "--append-gitignore" in args
     args = [a for a in args if a != "--append-gitignore"]
+    home = None
+    if "--home" in args:
+        i = args.index("--home")
+        if i + 1 < len(args) and expand(args[i + 1]) is None:
+            sys.stderr.write(f"rules_layer: {args[i + 1]} cannot be expanded (no such user)\n")
+            return EXIT_USAGE
+        home = expand(args[i + 1]) if i + 1 < len(args) else None
+        args = args[:i] + args[i + 2:] if home is not None else []
     if len(args) != 2 or args[0] != "init-project":
-        sys.stderr.write("usage: rules_layer.py init-project <top> [--append-gitignore]\n")
+        sys.stderr.write("usage: rules_layer.py init-project <top> [--append-gitignore] [--home <dir>]\n")
         return EXIT_USAGE
-    code, lines = init_project(Path(args[1]), append_gitignore=append)
-    for ln in lines:
-        (sys.stderr if code == EXIT_USAGE else sys.stdout).write(ln + "\n")
+    code, lines = init_project(Path(args[1]), append_gitignore=append, home=home)
+    write_init_lines(lines, sys.stderr if code == EXIT_USAGE else sys.stdout)
     return code
 
 
