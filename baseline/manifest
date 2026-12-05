@@ -22,6 +22,7 @@ files/agents/judge-max.md -> agents/judge-max.md [delegation]
 files/agents/judge-med.md -> agents/judge-med.md [delegation]
 files/agents/judge-xhigh.md -> agents/judge-xhigh.md [delegation]
 files/agents/judge-unit-max.md -> agents/judge-unit-max.md [delegation]
+files/scripts/devenv_lanes.txt -> scripts/devenv_lanes.txt [delegation]
 files/commands/lean.md -> commands/lean.md
 files/devenv.local.md -> devenv.local.md
 files/scripts/codex_quota.py -> scripts/codex_quota.py [codex]

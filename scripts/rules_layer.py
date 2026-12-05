@@ -61,6 +61,20 @@ section, an empty, absolute or `..` value, a value with a space, an unreadable
 project file and the section in the older file name are problems with the line number: the order check of an
 implementation order fails on them.
 
+`## lanes` (lanes; project layer only) holds `<role>[@<grade>]: <type>` lines (LANE_LINE: a role of LANE_ROLES, an
+optional grade 1 to 4, one type name). It replaces only the keys it writes in the engine's default table, which holds
+the same lines and is read from ~/.claude/LANE_TABLE when setup placed it there, else from the plugin's
+baseline/files/LANE_TABLE (LANE_SOURCE). For a grade, `<role>@<grade>` beats `<role>`. A type is taken when its
+definition (agent_def.py) pins both model and effort (lane_pins, the Agent gate's rule, and an `inherit` effort pins
+nothing here either) in values the order's role line takes. A project key without a grade does not replace a table key
+with one. The user layer's section is not read and warns. Any other line of the section or the table (blank lines and
+`#` comments aside), a key given twice, the second-judgment key, a line that only looks like the heading `## lanes`
+(two or more `#` and a title starting with `lane` that is not another override point's, or one `#` and the word
+`lanes` alone, LANES_LOOKALIKE; any other one-`#` line is a comment), a code fence the section never closes, a type
+that cannot be used (in the table too: a table without a plain key for each of the four roles is an old placed table;
+that is the only staleness check), the section in the older file name, an unreadable file and a placed table that
+cannot be checked are problems with the line number: `lanes-for` exits 3 and never falls back to the default.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
 (USER_ONLY_IDS, read by doctor.py) and `## project-off` are read from the user layer only. They are not override
@@ -89,12 +103,17 @@ CLI (exit 0 done, 1 write failure or the line was appended but the file is still
   rules_layer.py second-judgment <dir> [--home <dir>]
     Prints `lane: <type> (<engine|project>)` for the project holding <dir> (exit 0); warnings go to stderr.
     A problem prints one stderr line `second-judgment: <reason>` and nothing on stdout (exit 3); usage errors exit 2.
+  rules_layer.py lanes-for <dir> [--grade <1-4>] [--home <dir>]
+    Prints one line per role, `<key>: <type> · <model> · <effort> · <default|project>`, for the project holding <dir>
+    (exit 0); with --grade the key of that grade where one is written. Warnings go to stderr. A problem prints one
+    stderr line `lanes-for: <reason>` and nothing on stdout (exit 3); usage errors exit 2.
 """
 from __future__ import annotations
 
 import fnmatch
 import importlib.util
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -107,8 +126,17 @@ HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
-ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise", "second-judgment", "grade-gates")
+ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise", "second-judgment", "grade-gates",
+              "lanes")
 GATE_LINE = re.compile(r"gate:(.*)")  # `## grade-gates` (grade_gates): one `gate: <glob>` per line, nothing else
+# `## lanes` (lanes; project layer only) and the engine's default table: `<role>[@<grade>]: <type>` lines. The type
+# names live only in the default table of the baseline bundle, which setup places at LANE_TABLE under ~/.claude.
+LANE_ROLES = ("implement", "review", "goal-review", "plan")
+LANE_KEY = re.compile(r"(implement|review|goal-review|plan)(?:@([1-4]))?")
+LANE_LINE = re.compile(r"^(implement|review|goal-review|plan)(?:@([1-4]))?:\s*(\S+)$")
+LANE_TABLE = "scripts/devenv_lanes.txt"
+LANE_SOURCE = Path(__file__).resolve().parent.parent / "baseline" / "files" / LANE_TABLE
+LANE_PART = re.compile(r"[^·\s]+")  # one part of the order's role line `<id> · <model> · <effort>` (O5)
 # Read from the user layer only (doctor.py); not an override point, so a project file gets the warning.
 USER_ONLY_IDS = ("doctor-settings", "project-off")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
@@ -196,6 +224,9 @@ Override points (copy a heading out of the block to use it):
 lane: judge-xhigh
 ## grade-gates
 gate: scripts/check_*.py
+## lanes
+# implement@4: <type name>
+# review: <type name>
 ## paths
 improve_root: .improve
 artifacts_root: scratch
@@ -571,6 +602,232 @@ def grade_gates(user, project) -> tuple:
         else:  # a glob that ends in `/` names everything under that folder
             globs.append(glob + "/**" if raw.endswith("/") else glob)
     return ([] if problems else globs), notes, problems
+
+
+def lane_pins(found: dict) -> dict:
+    """{"model", "effort"}: the value a definition pins, or None (absent, empty, or `inherit` for the model). The rule
+    of the Agent gate (hook_agent.pinned_values), kept here so this module does not load the gate."""
+    out = {}
+    for key in ("model", "effort"):
+        value = found.get(key)
+        value = value.strip() if isinstance(value, str) else ""
+        out[key] = value if value and not (key == "model" and value.lower() == "inherit") else None
+    return out
+
+
+def lane_line_problem(text: str) -> str:
+    """Why LANE_LINE refuses the stripped line `text`."""
+    m = re.match(r"([^\s:@]+)(?:@(\S*?))?\s*:", text)
+    if m and m.group(1) == "second-judgment":
+        return "the second-judgment lane is not set here; `## second-judgment` sets it"
+    if m and m.group(1) not in LANE_ROLES:
+        return f"unknown role key {m.group(1)[:40]!r}; a key is {', '.join(LANE_ROLES)}, each with an optional @<grade>"
+    if m and m.group(2) is not None and m.group(2) not in ("1", "2", "3", "4"):
+        return f"grade {m.group(2)[:10]!r} is not one of 1 to 4"
+    return f"not a `<role>[@<grade>]: <type>` line with one type name ({text[:40]!r})"
+
+
+def lane_entries(numbered, where: str) -> tuple:
+    """({key: (type, line number)}, problem or None) of `(line number, line)` pairs: blank lines and `#` lines are
+    skipped, every other line is one LANE_LINE, each key once."""
+    found = {}
+    for n, ln in numbered:
+        text = ln.strip()
+        if not text or text.startswith("#"):
+            continue
+        m = LANE_LINE.fullmatch(text)
+        if m is None:
+            return None, f"{where} line {n}: {lane_line_problem(text)}"
+        key = m.group(1) + (f"@{m.group(2)}" if m.group(2) else "")
+        if key in found:
+            return None, f"{where} line {n}: {key} is given twice (first on line {found[key][1]})"
+        found[key] = (m.group(3), n)
+    return found, None
+
+
+LANES_LOOKALIKE = re.compile(r"lanes\s*:?", re.I)  # the text after the `#` marks: the word `lanes` alone, one `:`
+
+
+def lanes_section(project) -> tuple:
+    """({key: (type, line number)}, problem or None) of `## lanes` in the project layer file (None or missing: {}).
+    A line that looks like the heading but is not `## lanes` (spaces and a byte order mark before the marks make it
+    one) is a problem: with two or more `#`, a title (white space of any kind stripped) that starts with `lane` and is
+    not another override point's; with one `#`, a text that is LANES_LOOKALIKE (any other one-`#` line is a comment).
+    So are a heading of the section or such a line in a code fence that is never closed, a fence the section opens and
+    never closes, the section in the older file name and an unreadable file."""
+    if project is None or not Path(project).is_file():
+        return {}, None
+    where = f"`## lanes` in {project}"
+    try:
+        lines = devenv_state().regular_text(project).splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None, f"rules file unreadable: {project}"
+    flags = fence_flags(lines)
+    tail = len(lines)  # the line that opens the fence never closed: it and every line after it are in that fence
+    if fence_flags(lines + ["x"])[-1]:
+        # the last line that opens a fence: fenced itself, outside any fence just before it (an earlier fence closed)
+        tail = max(i for i in range(len(lines)) if flags[i] and not fence_flags(lines[:i] + ["x"])[-1])
+    others = tuple(i for i in KNOWN_SECTIONS + USER_ONLY_IDS if i != "lanes")
+    for i, ln in enumerate(lines):
+        if flags[i] and i < tail:
+            continue
+        norm = ln.lstrip(" \t" + chr(0xFEFF))  # an indented or BOM-led heading is not a section to sections()
+        real = ln.startswith("## ") and section_id(ln[3:].strip(), ("lanes",)) is not None
+        head = norm.lstrip("#").strip()
+        if norm.startswith("##"):  # the shape of a heading: any `lane…` title but another override point's
+            alike = head.lower().startswith("lane") and section_id(head.lower(), others) is None
+        else:  # one `#`: a comment, unless its text is the word `lanes` alone
+            alike = norm.startswith("#") and LANES_LOOKALIKE.fullmatch(head) is not None
+        if not alike and not (real and flags[i]):
+            continue
+        if flags[i]:
+            return None, (f"{where} line {i + 1}: {ln.strip()[:40]!r} sits in a code fence that is never closed; close "
+                          f"the fence or remove the `## lanes` heading")
+        if not real:
+            return None, (f"{where} line {i + 1}: {ln.strip()[:40]!r} looks like a `## lanes` heading but is not one; "
+                          f"write the heading exactly `## lanes`")
+    numbered, inside = [], False
+    for n, (ln, fenced) in enumerate(zip(lines, flags), 1):
+        if not fenced and ln.startswith("## "):
+            inside = section_id(ln[3:].strip(), ("lanes",)) is not None
+            if inside and Path(project).name != NEW_NAME:
+                return None, (f"`## lanes` on line {n} of {project} is not read from the older file name; rename it to "
+                              f"{NEW_NAME}")
+            continue
+        if inside and n - 1 == tail:  # the fence that opens here runs to the end: every line after it would be lost
+            return None, (f"{where} line {n}: a code fence opens here and is never closed, so the lines after it are "
+                          f"not read; close the fence")
+        if inside and not fenced:
+            numbered.append((n, ln))
+    return lane_entries(numbered, where)
+
+
+def agent_def():
+    spec = importlib.util.spec_from_file_location("rules_layer_agent_def", Path(__file__).with_name("agent_def.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def lanes(folder: Path, home: Path | None = None, grade: str | None = None) -> tuple:
+    """([(key, type, model, effort, "default" | "project")] one per role of LANE_ROLES, warnings, problem or None) for
+    the project holding `folder`. The default table is the placed one (~/.claude/LANE_TABLE) when it is there, else
+    LANE_SOURCE; the project layer's `## lanes` replaces the keys it writes; the key `<role>@<grade>` beats `<role>`.
+    Every value used (each key the project writes and each table key it does not) must name a type whose definition
+    pins both model and effort (lane_pins) in values a role line takes. Any problem leaves no rows: the caller stops
+    and never falls back to the default."""
+    folder = Path(folder).resolve()
+    claude = (Path(home) if home is not None else Path.home()) / ".claude"
+    top, main_tree = git_layers(folder)
+    project, pw = project_file(top, main_tree) if top else project_file(folder)
+    user, uw = user_file(home)
+    warns = uw + pw
+    if user is not None and Path(user).is_file():
+        try:
+            if any(section_id(title, ("lanes",)) is not None for title, _ in sections(user)):
+                warns.append(f"WARNING: `## lanes` in {user} is not read; only the project layer sets lanes")
+        except (OSError, UnicodeDecodeError):
+            warns.append(f"WARNING: rules file unreadable: {user}")
+    tops = ([top] + ([main_tree] if main_tree is not None and main_tree != top else [])) if top else [folder]
+    # `pick` skips a place that is not a regular file (a folder, a FIFO, a broken link); here that is a problem, up to
+    # the first regular file, which wins over the places after it
+    for candidate in (t / ".claude" / NEW_NAME for t in tops):
+        if candidate.is_file():
+            break
+        if candidate.is_symlink() or candidate.exists():
+            return [], warns, f"rules file unreadable: {candidate}"
+    placed = claude / LANE_TABLE
+    try:  # only a table that is not there falls back to the bundle's; a place that cannot be checked stops
+        os.lstat(placed)
+        table = placed
+    except FileNotFoundError:
+        table = LANE_SOURCE
+    except OSError as exc:
+        return [], warns, f"default table unreadable: {placed} ({type(exc).__name__})"
+    try:
+        text = devenv_state().regular_text(table)
+    except (OSError, UnicodeDecodeError):
+        return [], warns, f"default table unreadable: {table}"
+    defaults, problem = lane_entries(enumerate(text.splitlines(), 1), f"default table {table}")
+    if problem:
+        return [], warns, problem
+    missing = [role for role in LANE_ROLES if role not in defaults]
+    if missing:
+        return [], warns, (f"default table {table} has no `{missing[0]}:` line; a placed table older than the engine "
+                           f"is replaced by /devenv:setup")
+    written, problem = lanes_section(project)
+    if problem:
+        return [], warns, problem
+    merged = {key: (kind, f"default table {table} line {n}", "default") for key, (kind, n) in defaults.items()}
+    merged.update({key: (kind, f"`## lanes` in {project} line {n}", "project") for key, (kind, n) in written.items()})
+    ad = agent_def()
+    local = ad.local_definitions(top or folder, claude)
+    values = {}
+    for key, (kind, where, layer) in merged.items():
+        if not ad.TYPE_RE.fullmatch(kind):
+            return [], warns, f"{where}: {kind[:40]!r} is not a subagent type name"
+        found, code = ad.resolve(kind, local, claude, {})
+        if code != ad.FOUND:
+            return [], warns, f"{where}: type {kind} has no definition that can be read ({found.get('reason')})"
+        pins = lane_pins(found)
+        # stricter than the gate's rule on one point: an `inherit` effort pins nothing here either
+        if pins["model"] is None or pins["effort"] is None or pins["effort"].lower() == "inherit":
+            return [], warns, (f"{where}: type {kind} does not pin both model and effort in its definition "
+                               f"({found.get('path')}; `inherit` pins nothing)")
+        if not all(LANE_PART.fullmatch(v) for v in pins.values()):
+            return [], warns, (f"{where}: type {kind} pins {pins['model']!r} and {pins['effort']!r}, which the role "
+                               f"line `<id> · <model> · <effort>` does not take (no space or ·)")
+        values[key] = (kind, pins["model"], pins["effort"], layer)
+    rows = []
+    for role in LANE_ROLES:
+        key = f"{role}@{grade}" if grade is not None and f"{role}@{grade}" in values else role
+        rows.append((key, *values[key]))
+    return rows, warns, None
+
+
+def lane_row(row) -> str:
+    """One `lanes-for` output line."""
+    return f"{row[0]}: {row[1]} · {row[2]} · {row[3]} · {row[4]}"
+
+
+def lanes_command(args: list[str]) -> int:
+    usage = "usage: rules_layer.py lanes-for <dir> [--grade <1-4>] [--home <dir>]\n"
+    opts, positional, i = {"--grade": None, "--home": None}, [], 0
+    while i < len(args):
+        if args[i] in opts:
+            if i + 1 >= len(args) or opts[args[i]] is not None:
+                sys.stderr.write(usage)
+                return EXIT_USAGE
+            opts[args[i]] = args[i + 1]
+            i += 2
+        elif args[i].startswith("--"):
+            sys.stderr.write(usage)
+            return EXIT_USAGE
+        else:
+            positional.append(args[i])
+            i += 1
+    if len(positional) != 1 or (opts["--grade"] is not None and opts["--grade"] not in ("1", "2", "3", "4")):
+        sys.stderr.write(usage)
+        return EXIT_USAGE
+    expanded = []
+    for raw in (positional[0], opts["--home"]):
+        try:
+            expanded.append(Path(raw).expanduser() if raw is not None else None)
+        except RuntimeError:  # `~name` of no user
+            sys.stderr.write(f"rules_layer: {raw} cannot be expanded (no such user)\n")
+            return EXIT_USAGE
+    folder, home = expanded
+    if not folder.is_dir():
+        sys.stderr.write(f"rules_layer: not a folder: {folder}\n")
+        return EXIT_USAGE
+    rows, warns, problem = lanes(folder, home, opts["--grade"])
+    for w in warns:
+        sys.stderr.write(w + "\n")
+    if problem is not None:
+        sys.stderr.write(f"lanes-for: {problem}\n")
+        return EXIT_CONFIG
+    sys.stdout.write("".join(lane_row(r) + "\n" for r in rows))
+    return 0
 
 
 def resolve_priority(folder: Path, home: Path | None = None) -> tuple:
@@ -1328,6 +1585,8 @@ def main(argv: list[str] | None = None) -> int:
         return priority_command(args[1:])
     if args[:1] == ["second-judgment"]:
         return second_judgment_command(args[1:])
+    if args[:1] == ["lanes-for"]:
+        return lanes_command(args[1:])
     append = "--append-gitignore" in args
     args = [a for a in args if a != "--append-gitignore"]
     if len(args) != 2 or args[0] != "init-project":

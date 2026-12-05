@@ -19,7 +19,7 @@
 
 | 일 | 장치 | 상태 | 읽을 곳 |
 |---|---|---|---|
-| 1. 발주 | 발주문의 틀(`dispatch plan`), 발주문 검사와 봉인(`dispatch order`), Agent 게이트, 종결 검사(`dispatch close`), 병합(`dispatch merge`), 등록부(`records`) | 일부만 된다. 쓰기 목록에서 등급 안을 내고, 그 절차의 단계를 내고 구현 발주문의 틀을 쓰고, 등급이 요구하는 검토 구조를 검사하고, 닫힌 발주를 병합해 기록한다. 만들지 않은 것: 요청에서 등급을 정하는 것, 등급 절차의 역할을 레인 타입(타입·model·effort)에 잇는 것. `dispatch plan`은 역할 줄을 메인 세션에 남긴다 | 6.9절과 8절(「아직 만들지 않은 것」), [발주문 검사](../README.ko.md#발주문-검사) |
+| 1. 발주 | 발주문의 틀(`dispatch plan`), 발주문 검사와 봉인(`dispatch order`), Agent 게이트, 종결 검사(`dispatch close`), 병합(`dispatch merge`), 등록부(`records`) | 일부만 된다. 쓰기 목록에서 등급 안을 내고, 그 절차의 단계와 역할마다의 레인을 내고 역할 줄을 채운 구현 발주문의 틀을 쓰고, 등급이 요구하는 검토 구조를 검사하고, 닫힌 발주를 병합해 기록한다. 만들지 않은 것: 요청에서 등급을 정하는 것, 호출의 타입이 발주문의 역할 줄과 맞는지 견주는 것 | 6.9절과 8절(「아직 만들지 않은 것」), [발주문 검사](../README.ko.md#발주문-검사) |
 | 2. 계속 돌리기 | 레인 장부와 Stop 훅의 레인 검사, 검토 회차 장부와 구조 검토, 회신 길이 게이트 | 된다. 회신 길이 게이트는 lean 모드가 켜진 동안만 동작한다 | 4.5절과 4.7절, [레인 장부](../README.ko.md#레인-장부), [검토 회차](../README.ko.md#검토-회차) |
 | 3. 세션 잇기 | `/devenv:handoff`, `/devenv:resume-handoff`, 컨텍스트 정지 훅 | 된다. lean 모드와 상관없다 | 4.4절과 6.4절, [핸드오프와 재개](../README.ko.md#핸드오프와-재개) |
 | 4. 프로젝트가 올라설 자리 | 규칙 층과 덮어쓰기 지점, `/devenv:setup`이 놓는 기본 묶음, `## project-off`, 진입 스크립트 | 일부만 된다. 규칙 층·기본 묶음·기계 setup은 된다. 만들지 않은 것: 프로젝트 setup이 고르는 자리를 전부 드러내고, 고르지 않으면 어떻게 도는지 보여 주는 것 | 3절, 6.2절, 6.5절, 6.6절, [규칙 층](../README.ko.md#규칙-층), [기본 묶음](../README.ko.md#기본-묶음) |
@@ -58,7 +58,7 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 
 아래 원칙은 모두 이 저장소의 코드가 지킨다.
 
-- **공통 동작은 엔진에 있고, 프로젝트는 값만 덮어쓴다.** 프로젝트 층에는 목록에 있는 덮어쓰기 지점만 둘 수 있다. 목록은 `scripts/rules_layer.py`에 있다. 핸드오프 지점 4개·cycle 지점 14개·`lean-limits`·`paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`다. 그 밖의 `## ` 절은 `WARNING: rules file section outside override points`를 출력하고 적용하지 않는다.
+- **공통 동작은 엔진에 있고, 프로젝트는 값만 덮어쓴다.** 프로젝트 층에는 목록에 있는 덮어쓰기 지점만 둘 수 있다. 목록은 `scripts/rules_layer.py`에 있다. 핸드오프 지점 4개·cycle 지점 14개·`lean-limits`·`paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`·`lanes`다. 그 밖의 `## ` 절은 `WARNING: rules file section outside override points`를 출력하고 적용하지 않는다.
 - **층은 셋이고 뒤 층이 이긴다.** 순서는 엔진 기본값, 사용자 층 `~/.claude/devenv.local.md`, 프로젝트 층 `<toplevel>/.claude/devenv.local.md`다. 뒤 층이 적지 않은 것은 앞 층을 따른다. 몇 지점은 다르게 합쳐지고, 지점마다 그렇게 적혀 있다.
 
 | 지점 | 층을 합치는 방식 |
@@ -72,6 +72,7 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 | `premise` | 프로젝트 층은 `rule-files:` 줄을 더하기만 할 수 있다 |
 | `second-judgment` | 프로젝트 층에서만 읽는다. 사용자 층의 절은 읽지 않고 경고한다 |
 | `grade-gates` | 프로젝트 층에서만 읽는다. 사용자 층의 절은 읽지 않고 알림 줄을 낸다 |
+| `lanes` | 프로젝트 층에서만 읽고, 기본 묶음에 든 엔진 기본표 위에 덮는다. 사용자 층의 절은 읽지 않고 경고한다 |
 
 - **가드를 끄거나 약하게 하는 설정은 사용자 층에서만 읽는다.** 해당하는 설정은 다음과 같다. 프로젝트 파일에서는 읽지 않는다. 프로젝트 파일은 모델이 날마다 고치는 저장소에 있기 때문이다.
   - `## context-guard`·`## project-off`·`## lean-full-keywords`·`## doctor-settings`·`## cross-critic`
@@ -447,7 +448,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 | 묶음 | 지금 고르는 곳 | 고르지 않으면 |
 |---|---|---|
 | 1. 등급 | 프로젝트 층 `## grade-gates`: 게이트인 경로. 그 경로를 쓰는 발주문은 ④로 올라간다 | 게이트인 경로가 없다. 그래서 ④는 메인 세션이 등급을 올릴 때만 생긴다 |
-| 2. 레인 | 둘째 판정 레인은 프로젝트 층 `## second-judgment`. 회차 상한은 `## review-rounds`의 `rounds:`(사용자 층이 정하고 프로젝트 층은 낮추기만 한다) | 엔진 기본 둘째 판정 레인. 검토 1회와 확인 1회 |
+| 2. 레인 | 역할마다의 에이전트 타입은 프로젝트 층 `## lanes`(엔진 기본표 위에 덮는다). 둘째 판정 레인은 프로젝트 층 `## second-judgment`. 회차 상한은 `## review-rounds`의 `rounds:`(사용자 층이 정하고 프로젝트 층은 낮추기만 한다) | 엔진 기본표의 역할 레인과 엔진 기본 둘째 판정 레인. 검토 1회와 확인 1회 |
 | 3. 외부 수단 | `## cross-critic`(사용자 층, 질문 4), 사이클의 `external-critic`, `## cross-verify`(사용자 층) | 없음. 어느 절차에서도 외부 수단이 돌지 않는다 |
 | 4. 검증 | 어느 층이든 `## dispatch-check` 명령. 발주문 파일을 적은 호출마다 검사를 더한다. 프로젝트 자체 시험은 발주문의 `run` 행 | 엔진의 종결 조건 행 밖에 더한 검사 없음 |
 | 5. 기록 | `## paths`(`records_root`, 기본값 `.claude/reports`)와 `/devenv:lean`과 그 `## lean-limits`. 핸드오프 폴더는 설정이 없다 | `.claude/reports` 아래 기록, 고정 핸드오프 폴더, lean 모드 꺼짐 |
@@ -523,7 +524,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 | 핸드오프 지점 4개(`runner-completion`·`state-files`·`forbidden-writes`·`values`) | `## context-guard`·`## project-off`·`## lean-full-keywords`·`## doctor-settings`·`## cross-critic` |
 | cycle 지점 14개. `lane-ledger`는 더 엄격하게만 | `## lane-ledger`의 `off: true`나 검사를 느슨하게 하는 값 |
 | `lean-limits`. 기본값의 4배까지 | 목록 밖의 모든 절 |
-| `paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates` | 모든 Agent 호출에 model·effort를 적는 규칙 |
+| `paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`·`lanes` | 모든 Agent 호출에 model·effort를 적는 규칙 |
 | `review-rounds`의 `rounds:`(낮추기만)와 `dispatch-check`(명령 더하기만) | 더 높은 회차 상한, 사용자 층 `dispatch-check` 명령 빼기 |
 
 자세한 내용: [프로젝트 층이 덮어쓰는 지점](../README.ko.md#프로젝트-층이-덮어쓰는-지점).
@@ -552,7 +553,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 <python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]
 ```
 
-- 명령은 닫힌 목록이다. `paths`·`second-judgment`·`exempt-record`·`exempt-check`·`agent-def`·`records`·`lanes`·`review`·`dispatch`·`publish-check`다.
+- 명령은 닫힌 목록이다. `paths`·`second-judgment`·`lanes-for`·`exempt-record`·`exempt-check`·`agent-def`·`records`·`lanes`·`review`·`dispatch`·`publish-check`다.
 - `--gate`는 종료 코드 0을 그대로 두고 나머지를 모두 2로 바꾼다. PreToolUse 훅은 2를 차단으로 읽는다. 게이트에서 종료 코드 4(엔진 없음)는 언제나 차단이다.
 - 다른 통과 코드가 필요한 훅은 `--gate` 없이 불러 코드를 직접 나눈다. 예: `agent-def`의 종료 코드 1(정의 없음).
 - Stop 훅은 `--gate`를 쓰지 않는다. 종료 코드 4에서는 사용자에게 알리고 통과시킨다. 거기서 막으면 모든 턴 종료가 막힌다.
@@ -607,7 +608,7 @@ claude plugin marketplace remove devenv
 | 단계 | 엔진이 만들거나 검사하는 것 | 메인 세션이 판단하는 것 | 지금 만들어진 것 |
 |---|---|---|---|
 | 등급 | 쓰기 목록의 경로에서 낸 등급 안과 그 까닭 | 올릴지. 내리려면 까닭 줄 | `dispatch order`가 안을 내고, 까닭 없이 낮춘 머리 등급을 거부한다. 만들지 않은 것: 요청 자체에서 등급을 정하는 것 |
-| 절차 | 그 등급의 레인 구성(type·model·effort), 검토 횟수, 둘째 레인, 고른 외부 수단의 자리, 종결 조건 행 | 그 구성을 바꿀 까닭이 있는지 | `dispatch plan`이 구현 발주문 등급의 단계(역할 낱말, 확인 회차, 프로젝트가 정한 둘째 판정 레인)를 낸다. 역할마다 어느 레인 타입을 쓸지는 메인 세션이 고른다. tier 에이전트 정의가 레인마다 model과 effort를 고정하고, 엔진은 등급이 요구하는 판정문 경로와 ③ · ④ 구현 앞의 목표 검토를 검사한다. 만들지 않은 것: 고른 외부 수단의 자리 |
+| 절차 | 그 등급의 레인 구성(type·model·effort), 검토 횟수, 둘째 레인, 고른 외부 수단의 자리, 종결 조건 행 | 그 구성을 바꿀 까닭이 있는지 | `dispatch plan`이 구현 발주문 등급의 단계(역할 낱말, 확인 회차, 프로젝트가 정한 둘째 판정 레인)와, `lanes-for`가 기본 묶음의 기본표와 프로젝트의 `## lanes`에서 읽은 역할마다의 레인을 낸다. tier 에이전트 정의가 레인마다 model과 effort를 고정하고, 엔진은 등급이 요구하는 판정문 경로와 ③ · ④ 구현 앞의 목표 검토를 검사한다. 만들지 않은 것: 고른 외부 수단의 자리 |
 | 발주 | 발주문의 틀(머리 줄, 쓰기 목록 틀, 종결 조건 행, 반환 형식)과 봉인 | 목표, 결정, 맥락(등록부에서 고른 결과 셋) | `dispatch plan`이 구현 발주문의 틀을 쓰기 전에 검사하고 쓴다. `dispatch order`가 형식을 검사하고, 남은 자리 표시를 거부하고, 봉인한다. 만들지 않은 것: 다른 단계 발주문의 틀 |
 | 실행 | 레인 호출마다의 검사(model·effort·이름·발주문 줄·봉인)와 끊긴 레인을 잇는 안내 | 레인을 한 단계 올릴지 | setup에서 위임 구조 묶음을 고른 뒤의 Agent 게이트. 상향 근거 줄을 검사한다. 만들지 않은 것: 잇는 안내. 한 단계씩 올리는 것은 라우팅 규칙의 문장이다 |
 | 반환 | 반환 저장, 판정문을 회차 장부에 회차와 함께 옮기는 것, 돌아온 레인의 처리 표시 | 반환을 읽고 원인을 판단하는 것 | lean 모드가 켜진 동안 반환을 저장하고, `review record --from-file`이 저장된 반환을 옮긴다. 반환 길이 훅이 받아들인 반환마다 기록하고, Stop 훅이 그 앞부분을 한 번 보여 준 뒤 처리된 것으로 본다. 손으로 하는 것: 메인 세션이 `review record`를 직접 치고, 기록이 없는 반환은 `lanes done`을 친다 |
@@ -676,8 +677,8 @@ devenv가 하지 않는 것:
 아직 만들지 않은 것(1절의 목표가 이것을 모두 포함한다. 그 절의 표는 첫째 일과 넷째 일을 일부만 된다고 적고 항목 일부만 이름 붙인다. 이 목록이 항목 전부를 담는다). 목록은 6.9절의 단계 순서대로 앞에서 뒤로 적고, 마지막에 프로젝트 쪽을 적는다.
 
 - 요청에서 등급을 정하는 것. 쓰기 목록과 머리 줄의 등급은 메인 세션이 적는다. `dispatch order`는 구현 발주문의 쓰기 목록 경로에서 등급 안을 내고 까닭 없이 낮춘 머리 등급을 거부하지만, 요청을 쓰기 목록으로 바꾸는 것은 없다. `/devenv:cycle`의 `grading` 지점은 다른 척도다. 프로젝트의 위험 등급과 검증 레인을 적는 자리이고, 발주문의 등급 ① ~ ④가 아니다.
-- 구현이 아닌 단계의 절차와 발주문의 틀. `dispatch plan`은 구현 발주문 등급의 단계를 내고 그 틀(머리 줄, 쓰기 목록, 종결 조건 행, 반환 형식)을 쓰며 역할 줄·목표·결정·맥락은 메인 세션에 남긴다. 탐색·계획·검증·운영 단계의 발주문은 여전히 메인 세션이 전부 쓴다.
-- 등급 절차의 역할을 레인 타입(타입·model·effort)에 잇는 것. `dispatch plan`은 역할 낱말만 내고, 프로젝트가 정한 둘째 판정 레인 말고는 레인 이름을 붙이지 않으며, 역할 줄을 메인 세션에 남긴다.
+- 구현이 아닌 단계의 절차와 발주문의 틀. `dispatch plan`은 구현 발주문 등급의 단계를 내고 그 틀(역할 줄을 채운 머리 줄, 쓰기 목록, 종결 조건 행, 반환 형식)을 쓰며 목표·결정·맥락은 메인 세션에 남긴다. 탐색·계획·검증·운영 단계의 발주문은 여전히 메인 세션이 전부 쓴다.
+- 호출의 타입이 발주문의 역할 줄과 맞는지 견주는 것. `lanes-for`는 기본 묶음의 기본표와 프로젝트의 `## lanes`에서 역할마다의 레인(타입·model·effort)을 내고, `dispatch plan`은 그 등급의 구현 레인을 역할 줄에 쓰지만, Agent 게이트는 호출을 그 줄과 견주지 않는다.
 - 엔진이 반환을 처리하는 것. 메인 세션이 `review record`(저장된 반환이면 `--from-file`)를 직접 치고, 반환 길이 훅이 기록하지 않은 반환은 `lanes done`을 친다(기록된 반환은 Stop 훅이 앞부분을 보여 준 뒤 처리된 것으로 본다). 끊긴 레인을 잇는 안내도 없다.
 - 종결 검사를 넘어선 엔진의 검증: 닿는 시험 고르기, 변이 표본, 외부 판정의 브리프와 호출. 외부 판정의 멈춤 규칙도 포함한다(자리마다 1회 + 확인 1회. 그 뒤 남는 것은 후속 목록으로 옮기고, 종결 조건은 그 목록에 실렸는가이다).
 - 등급마다 절차에 외부 수단을 끼울 자리. 사이클의 `external-critic` 지점, `## cross-critic` 답, `/devenv:cross-verify`는 있다. 어느 등급의 절차도 그것들을 부르지 않는다.
