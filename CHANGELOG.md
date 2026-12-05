@@ -8,6 +8,12 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- The return length hook masks the saved return and the head of its return record: provider token forms, private key
+  BEGIN and END markers (the rest of the line stays), and after a BEGIN marker each base64 part of 40 or more
+  characters with an upper case letter, a lower case letter and a digit; a body without a BEGIN marker or cut under 40
+  characters is not masked. The length check, the send-back and the save size limit read the return as it came, a
+  Stop that shows the record says how many lines of the return were masked, and a masking that fails saves nothing and
+  records a fixed head instead of the return.
 - The return length hook saves every subagent return in every project, lean mode on, off or unreadable, so
   `review record --from-file` and the lane ledger's return records work without lean mode; only the length check
   stays tied to lean mode. In a project with lean mode off, each full return now stays under the home folder for 14

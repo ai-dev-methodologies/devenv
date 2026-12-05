@@ -104,9 +104,10 @@ A return not handled: a background lane (teammates included) that returned after
 last `baseline` of this session (returns_open), unless its return has a record and every record of it was shown
 (return_records). Foreground lanes are not counted.
 Return and shown records (ops RETURN_OP and SHOWN_OP): the return gate (hook_return.py) writes a return record for
-each reply it takes (record_return: an id the engine makes, the agent id, the head, the saved path or null). A stop
-that blocks shows the heads of the HEAD_RETURNS oldest records not handled yet (return_items) and writes a shown
-record for each right before the block goes out (hook_context.py); a shown record handles its return from the next
+each reply it takes (record_return: an id the engine makes, the agent id, the head, the saved path or null, the lines
+masking changed and the mask-failed note). A stop that blocks shows the heads of the HEAD_RETURNS oldest records not
+handled yet (return_items), each with one fixed line when lines were masked and one when masking failed, and writes a
+shown record for each right before the block goes out (hook_context.py); a shown record handles its return from the next
 stop on (one written after a stop's lane check started does not count in it). A lane whose return now has no record
 written after its last prompt is handled by a hand mark only, as before; a record whose head is missing or not a text
 (shown_head) never blocks and gets one notice line, at the stop and in `check` alike, and the table leaves a lane with
@@ -148,6 +149,12 @@ UNHASHED = (RETURN_OP, SHOWN_OP)  # left out of the hash and the activity signal
 HEAD_LINES, HEAD_CHARS, HEAD_RETURNS = 10, 800, 3  # a return record's head, and the heads one block shows
 RECORD_ID = re.compile(r"[A-Za-z0-9_.-]{1,300}")  # a record id the ledger reads (record_return makes such ids)
 SHOWN_SENTENCE = "a return shown here does not block the next stop"
+# A return record's save_note when the gate's masking failed (nothing saved), the fixed head it then carries, and the
+# fixed lines a block shows under a record's head for its two masking fields
+MASK_FAILED, MASK_FAILED_HEAD = "mask failed", "| (head not recorded: masking failed)"
+MASKED_LINE = ("{n} line(s) of the whole return masked as secret-like (this head and the full text, when one was saved, "
+               "hold them masked)")
+MASK_FAILED_LINE = "not saved: masking failed (so `--from-file` cannot use this return)"
 RECORD_WAY = "A return with a record needs no mark: a return a block has shown does not block the next stop."
 
 
@@ -344,18 +351,27 @@ def one_line(text) -> str:
                    else c for c in str(text))
 
 
-def record_return(root, payload, text, saved) -> dict | None:
+def record_return(root, payload, text, saved, masked=0, save_note=None, mask=None) -> dict | None:
     """Appends one return record to the ledger of the input `cwd`'s project (the hook input of a reply the return
     gate took) and returns it: {"op": RETURN_OP, "session", "ts", "id" (the agent id, the time in nanoseconds and
-    8 random hex characters, never taken from a file), "agent_id", "head" (return_head), "saved" (the saved reply's
-    path or None)}. None, writing nothing, without a session id this ledger reads (a UUID), a usable agent id or a
-    `cwd` folder. Raises OSError when the ledger cannot be written."""
+    8 random hex characters, never taken from a file), "agent_id", "head" (return_head of `text`, the gate's masked
+    text), "saved" (the saved reply's path or None), "masked" (the lines masking changed), "save_note" (MASK_FAILED
+    when masking failed, else None)}. With MASK_FAILED the head is MASK_FAILED_HEAD and `text` is not read. `mask`
+    (the gate's masking) runs once more on the head after return_head drops its invisible characters, so a token
+    form they split never shows in it; a head with nothing to mask stays as it is. A record
+    without the last two fields (written before them) reads as one with 0 and None. None, writing nothing, without a
+    session id this ledger reads (a UUID), a usable agent id or a `cwd` folder. Raises OSError when the ledger cannot
+    be written."""
     sid, aid, cwd = payload.get("session_id"), payload.get("agent_id"), payload.get("cwd")
     if not (isinstance(sid, str) and SESSION_ID.fullmatch(sid) and isinstance(aid, str)
             and re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", aid) and isinstance(cwd, str) and cwd and Path(cwd).is_dir()):
         return None
+    head = MASK_FAILED_HEAD if save_note == MASK_FAILED else return_head(text)
+    if mask is not None and save_note != MASK_FAILED:
+        head = mask(head)
     event = {"op": RETURN_OP, "session": sid, "ts": time.time(), "id": f"{aid}-{time.time_ns()}-{secrets.token_hex(4)}",
-             "agent_id": aid, "head": return_head(text), "saved": str(saved) if saved is not None else None}
+             "agent_id": aid, "head": head, "saved": str(saved) if saved is not None else None, "masked": masked,
+             "save_note": save_note}
     append_event(ledger_file(root, project_key(cwd)), event)
     return event
 
@@ -2278,8 +2294,9 @@ def return_items(ctx, lanes, cmd) -> tuple:
     line of each]). A lane whose return now has no record (return_records) gets the item it always had. A lane with
     records not handled gets `returned lane <name> (<agent id>): N return(s) not shown yet; ` SHOWN_SENTENCE; the
     HEAD_RETURNS oldest readable records of all lanes each add `return <id>` (and ` · full text: <saved path>`) and the
-    head (head_form) under their lane's item, and one line `the other N return(s) are shown at the next stop` ends the
-    last such item when more are left. A record with no head to show (shown_head) never blocks: it gives the line
+    head (head_form) under their lane's item, then MASKED_LINE when the record's `masked` is an int above 0 and
+    MASK_FAILED_LINE when its `save_note` is MASK_FAILED, and one line `the other N return(s) are shown at the next
+    stop` ends the last such item when more are left. A record with no head to show (shown_head) never blocks: it gives the line
     unread_line, `lane check: lane <name>: return <id> has no readable text, so it was not shown`. Names pass through
     one_line."""
     per_lane, readable_all, unread, unread_lines = [], [], [], []
@@ -2309,6 +2326,11 @@ def return_items(ctx, lanes, cmd) -> tuple:
                 saved = ev.get("saved")
                 text += f"\n  return {ev['id']}" + (f" · full text: {one_line(saved)}" if isinstance(saved, str) else "")
                 text += "".join(f"\n  {line}" for line in shown_head(ev).split("\n"))
+                masked = ev.get("masked")
+                if isinstance(masked, int) and not isinstance(masked, bool) and masked > 0:
+                    text += "\n  " + MASKED_LINE.format(n=masked)
+                if ev.get("save_note") == MASK_FAILED:
+                    text += "\n  " + MASK_FAILED_LINE
         items.append((name, text))
     rest = len(readable_all) - len(shown)
     if rest:
