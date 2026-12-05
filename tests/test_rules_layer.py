@@ -193,8 +193,9 @@ class SectionTests(Case):
                                                       "values"))
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
                          set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "paths", "worker-rules", "priority",
-                                                                  "premise", "second-judgment", "grade-gates"})
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 25)  # gradeplan G2: grade-gates
+                                                                  "premise", "second-judgment", "grade-gates",
+                                                                  "lanes"})
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 26)  # gradeplan G2: grade-gates; rolelane: lanes
         # doctor-settings is read from the user layer only, so a project file gets the warning
         project = self.put(self.repo / NEW, "## doctor-settings\n- env.X\n")
         self.assertEqual(self.rl.section_warnings(project), [f"{OUTSIDE} doctor-settings"])
@@ -205,7 +206,8 @@ class SectionTests(Case):
         self.assertEqual(self.rl.section_warnings(legacy), [f"{OUTSIDE} {sid}" for sid in CYCLE]
                          + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} paths",
                             f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority", f"{OUTSIDE} premise",
-                            f"{OUTSIDE} second-judgment", f"{OUTSIDE} grade-gates"])  # gradeplan G2
+                            f"{OUTSIDE} second-judgment", f"{OUTSIDE} grade-gates",
+                            f"{OUTSIDE} lanes"])  # gradeplan G2; rolelane
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)

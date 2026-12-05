@@ -332,8 +332,10 @@ not the state folder), then the write list built from `--tree` (relative to the 
 `.`) and `--paths` is read by check_grade from the template's bytes (Order with `raw`), `--raise` above the proposal
 becomes the header grade and below it fails, the procedure of the grade (PLAN_STEPS: role words and the confirming
 rounds; the only lane name is the second-judgment lane rules_layer.second_judgment reads) is printed as `procedure:`
-lines after the grade line, and the template (plan_template: a role line of placeholders the main session fills, the
-closure rows, the return format, PLACEHOLDERS in the form each line takes) is checked from its bytes with SAMPLES in its placeholders (check_order with `raw`). It
+lines after the grade line, the lane of each role for that grade (rules_layer.lanes, the `lanes-for` lines) as
+`lanes:` lines after them, and the template (plan_template: a role line holding the grade's implementation lane
+`<type> · <model> · <effort>`, or, when the lanes cannot be read, the placeholders the main session fills and one
+`lanes:` line with the reason, the exit code unchanged; the closure rows, the return format, PLACEHOLDERS in the form each line takes) is checked from its bytes with SAMPLES in its placeholders (check_order with `raw`). It
 is written only when nothing fails but the goal verdict that does not exist yet (PRIOR_MISSING, the whole line); a
 failure of the area or the setup (o.env) is printed as it is, any other as an engine defect, and nothing is written.
 It never overwrites (an existing path, a link included, fails, `--dry-run` too) and writes no other file. A seal of
@@ -3537,8 +3539,9 @@ def merge_order(path: Path, home, dry: bool) -> tuple:
 
 
 # --- plan (gradeplan U2): the proposed grade, the procedure of that grade and the order template -----------------
-# The steps of each grade: (role word, a confirming round follows). The engine names no lane type of its own (order
-# revision 3): the second-judgment step alone gets a name, the lane rules_layer.second_judgment reads at run time.
+# The steps of each grade: (role word, a confirming round follows). The code names no lane type: the second-judgment
+# step gets the lane rules_layer.second_judgment reads and the other roles the lanes rules_layer.lanes reads from the
+# baseline's default table and the project layer, both at run time (`lanes:` lines; the role line of the template).
 PLAN_STEPS = {"①": (("implement", False),),
               "②": (("implement", False), ("review", True)),
               "③": (("plan", False), ("goal-review", False), ("implement", False), ("review", True)),
@@ -3579,6 +3582,21 @@ def plan_second(top: Path, home):
     except Exception:
         return None
     return lane if isinstance(lane, str) and LANE_NAME.fullmatch(lane) else None
+
+
+def plan_lanes(top: Path, home, grade: str) -> tuple:
+    """(the role line value of the grade's implementation lane or None, the `lanes:` lines): the rows of
+    rules_layer.lanes, or the one reason it cannot give them, after its warnings. None keeps the placeholder."""
+    try:
+        rl = load_sibling("rules_layer")
+        rows, warns, problem = rl.lanes(top, home, str(GRADES.index(grade) + 1))
+        out = [f"lanes: {one_line(w)}" for w in warns]
+        if problem is not None:
+            return None, out + [f"lanes: {one_line(problem)}"]
+        role = next(r for r in rows if r[0].split("@")[0] == "implement")
+        return f"{role[1]} · {role[2]} · {role[3]}", out + [f"lanes: {rl.lane_row(r)}" for r in rows]
+    except Exception as exc:  # the plan still writes its template; the placeholder stays and O15 refuses it
+        return None, [f"lanes: the lanes cannot be read ({type(exc).__name__})"]
 
 
 def plan_tests(where: Path, paths) -> list:
@@ -3716,7 +3734,7 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
     write = (f"{engine} {' · '.join(items + [f'`{ret}`'])}" if tree == "." else
              f"(worktree `{tree}` {KO_WORDS['inside']}) {' · '.join(items)} ; {engine} `{ret}`")
 
-    def build(grade, reason):
+    def build(grade, reason, role=ROLE_HOLDER):
         prior = PurePosixPath(records_rel, area, f"{name}-goal-verdict.md").as_posix() if grade in "③④" else None
         rows = [("run", f"`uv run --no-project --directory {tree} python scripts/test_runner.py --root . --only "
                         f"{' '.join(files)}`" if files else TEST_HOLDER.format(tree=tree), "exit 0")]
@@ -3728,8 +3746,8 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
             rows.append(("verdict", f"`{PurePosixPath(records_rel, area, f'{name}-judge-verdict.md').as_posix()}`",
                          "H 0"))
         rows = [f"- C{n} · {kind}: {body} → {expect}" for n, (kind, body, expect) in enumerate(rows, 1)]
-        # the role line is the main session's to fill (order revision 3: the engine names no lane type)
-        return plan_template(area, name, grade, reason, ROLE_HOLDER, write, tree, branch, prior, rows), prior
+        # the role line: the grade's implementation lane from the lanes (rolelane), else the placeholder to fill
+        return plan_template(area, name, grade, reason, role, write, tree, branch, prior, rows), prior
 
     # the proposed grade: the write list line of a first template, read by check_grade as `dispatch order` reads it
     first = Order(path, home, build("④", "-")[0].encode("utf-8"))
@@ -3748,7 +3766,9 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
                                    f"one line {KO_LABELS['lowered']} <reason>)"]
     if raised is not None and raised != proposed:
         grade = raised
-    text, prior = build(grade, reason if grade == proposed else f"{reason}; raised to {grade} (--raise)")
+    role, lane_lines = plan_lanes(top, home, grade)
+    text, prior = build(grade, reason if grade == proposed else f"{reason}; raised to {grade} (--raise)",
+                        role or ROLE_HOLDER)
     # the self check (P4): the template's bytes with a sample value in each placeholder, never a file
     sample = text
     for holder, value in SAMPLES.items():
@@ -3768,7 +3788,7 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
         if step == "second-judgment":  # fix pass F4: the confirming round stays whether the lane is read or not
             line += f" {plan_second(top, home) or 'unavailable'}"
         procedure.append(line)
-    out = notes + grade_line(o) + procedure
+    out = notes + grade_line(o) + procedure + lane_lines
     if dry:
         return 0, out + [f"plan: DRY-RUN PASS {name} (nothing written)", text[:-1]]
     try:

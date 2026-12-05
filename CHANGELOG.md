@@ -8,6 +8,12 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- Role lanes: the baseline bundle holds the engine's default table of role lanes (`scripts/devenv_lanes.txt`, one
+  `<role>[@<grade>]: <type>` line per key, placed with the delegation group), the project layer's `## lanes` replaces
+  only the keys it writes, `devenv_engine.py lanes-for <toplevel> [--grade <n>]` prints the type, model and effort of
+  each role or stops (exit 3, the file and the line named, no fallback), and `dispatch plan` fills the template's role
+  line with the grade's implementation lane and prints `lanes:` lines, keeping the placeholder with a reason when the
+  lanes cannot be read.
 - The close's area check takes this order's structure verdict (`<name>-structure-verdict.md` and its `.r<N>` rounds)
   as a verdict of this order: new since the seal gives no line, changed since the seal fails; the records the main
   session writes after the seal are named `main-<name>…` (such as `main-<name>-followup.md`).

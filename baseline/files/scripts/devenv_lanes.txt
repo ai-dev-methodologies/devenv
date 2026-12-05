@@ -1,0 +1,10 @@
+# devenv default lanes: the agent type of each role of a grade's procedure.
+# One `<role>[@<grade>]: <type>` line per key; a key with a grade beats the plain key for that grade.
+# The values follow the routing rule. A project replaces a key in the `## lanes` section of its project layer.
+implement: executor-high
+implement@4: executor-max
+review: reviewer-high
+review@3: reviewer-xhigh
+goal-review: reviewer-high
+plan: executor-high
+plan@4: executor-max
