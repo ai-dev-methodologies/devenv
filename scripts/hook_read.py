@@ -1792,8 +1792,40 @@ UNSURE_WORD = re.compile(r"[$`*?\[{\\]")  # a word the shell builds at run time:
 
 
 DISPATCH_VALUE_OPTIONS = ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason", "--tree", "--paths",
-                          "--raise")  # main() reads
+                          "--raise", "--role")  # main() reads
 DRY_RUN_VALUES = {"order": {"--home"}, "plan": {"--home", "--tree", "--paths", "--raise"}}  # options each dry run takes
+ROLES = ("review", "judge", "goal")  # the values of `plan --role`
+
+
+def role_read(args):
+    """True when the words after dispatch_check.py are `plan <area folder> <name> --role review|judge|goal` with at
+    most `--dry-run` and `--home <dir>` besides, as dispatch_check.main reads them: an option that takes a value takes
+    the next word, `--role` stands after `plan` and both its positionals, and no option or `--dry-run` is given twice.
+    That call writes nothing (revplan, B4); `--tree`, `--paths` or `--raise` with it is refused, and so is an option
+    before `plan`, the first argument."""
+    if args[:1] != ["plan"]:
+        return False
+    rest, given, role, i = [], set(), None, 0
+    while i < len(args):
+        arg = args[i]
+        if arg in DISPATCH_VALUE_OPTIONS:
+            if arg in given or i + 1 >= len(args) or not args[i + 1] or (arg == "--role" and (
+                    len(rest) != 3 or rest[0] != "plan")):
+                return False
+            role = args[i + 1] if arg == "--role" else role
+            given.add(arg)
+            i += 2
+            continue
+        if arg == "--dry-run":
+            if arg in given:
+                return False
+            given.add(arg)
+        elif arg.startswith("-"):
+            return False
+        else:
+            rest.append(arg)
+        i += 1
+    return given <= {"--role", "--home", "--dry-run"} and role in ROLES and len(rest) == 3 and rest[0] == "plan"
 
 
 def dispatch_dry_run(command):
@@ -1802,7 +1834,8 @@ def dispatch_dry_run(command):
     `devenv_engine.py dispatch` or `dispatch_check.py` with arguments that dispatch_check.main reads as `order
     --dry-run <order file>` or `plan --dry-run <area folder> <name>` (gradeplan U2): an option that takes a value
     takes the next word (`--home --dry-run` is a home, so is `--tree --dry-run` a tree), and only the options of
-    DRY_RUN_VALUES may be given."""
+    DRY_RUN_VALUES may be given; or, through `dispatch_check.py` only, `plan <area folder> <name> --role <role>`
+    (role_read), which writes nothing with `--dry-run` or without."""
     text = REDIRECT_AMP.sub(" ", command)
     if re.search(r"[;&|\n\r#$`<]", text):
         return False
@@ -1825,6 +1858,8 @@ def dispatch_dry_run(command):
             break
         if name == "dispatch_check.py":
             args = words[i + 1:]
+            if role_read(args):  # the script only: the entry's `dispatch plan --role` stays as before
+                return True
             break
     if args is None:
         return False
@@ -4320,6 +4355,7 @@ VERDICT_DELIM = "DEVENV_VERDICT_EOF"
 VERDICT_HEAD = re.compile(r"cat[ \t]+>[ \t]*([^\s;&|<>()$`'\"*?\[{\\]+)[ \t]+<<[ \t]*'" + VERDICT_DELIM + "'")
 PLAIN_READS = {"cat", "head", "tail", "wc", "ls", "jq", "pwd", "cd", "pushd", "popd", "diff", "cmp", "stat", "file",
                "true", "grep", "egrep", "fgrep"}
+BARE_READS = {"cut"}  # reads only by its bare name: a path may hold any program (B3)
 GIT_READS = {"diff", "log", "show", "status", "blame", "grep", "ls-files", "rev-parse"}
 FIND_WRITES = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
 SED_WRITE = re.compile(r"(?:^|[;{}\s/0-9,$])[wWe](?:\s|$)")  # a `w`, `W` or `e` command in a sed script
@@ -4850,8 +4886,8 @@ def engine_read(script, args):
     """True when the words after an engine script are a read: the entry with dispatch order --dry-run (no --reseal,
     no close), dispatch plan --dry-run (a `--dry-run` no option took as its value), dispatch audit, review status,
     lanes table/check/watch, doctor, paths or publish-check; dispatch_check with order --dry-run, plan --dry-run,
-    audit or help; review_rounds status; lane_ledger table/check/watch; test_runner with no `--log` into a guarded
-    place (checked by the caller)."""
+    plan --role (role_read), audit or help; review_rounds status; lane_ledger table/check/watch; test_runner with no
+    `--log` into a guarded place (checked by the caller)."""
     words, free, i = [], [], 0
     while i < len(args):
         if args[i] in VALUE_OPTIONS:
@@ -4878,7 +4914,7 @@ def engine_read(script, args):
         return ENGINE_READS[cmd] is None or bool(rest[:1] and rest[0] in ENGINE_READS[cmd])
     if script == "dispatch_check.py":
         return (words[:1] == ["order"] and "--dry-run" in flags and "close" not in words) or words[:1] == ["audit"] \
-            or (words[:1] == ["plan"] and "--dry-run" in free) \
+            or (words[:1] == ["plan"] and "--dry-run" in free) or role_read(args) \
             or (not words and bool({"--help", "-h"} & set(flags)))
     if script == "review_rounds.py":
         return words[:1] == ["status"]
@@ -4950,7 +4986,7 @@ def segment_allowed(text, skel, cwd, root):
     if not argv or re.match(r"^\w+=", argv[0]):
         return False
     prog, args = os.path.basename(argv[0]), argv[1:]
-    if prog in PLAIN_READS:
+    if prog in PLAIN_READS or argv[0] in BARE_READS:
         return True
     if prog == "rg":
         return not any(a.startswith("--pre") for a in args)
@@ -4965,6 +5001,11 @@ def segment_allowed(text, skel, cwd, root):
         return bool(args) and args[0] in GIT_READS and not any(a.startswith("--output") for a in args)
     if prog == "uv" and args[:1] == ["run"]:
         args = args[1:]
+        # `uv run [--no-project] <engine script>.py ...`, exactly these two forms, reads as with a `python` word (B2);
+        # a first word that is an option (`--cache-dir=<x>/test_runner.py`) is no script and keeps the old judgement
+        script = args[1:] if args[:1] == ["--no-project"] else args
+        if script and not script[0].startswith("-") and os.path.basename(script[0]) in ENGINE_SCRIPTS:
+            return python_form(script, cwd, root)
         while args and args[0].startswith("-"):
             args = args[2:] if args[0] in ("--directory", "--with", "--python", "--project") else args[1:]
         if not args or not PY_PROGRAM.match(os.path.basename(args[0])):

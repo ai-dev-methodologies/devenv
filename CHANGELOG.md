@@ -8,6 +8,11 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- A subagent's Bash guard takes three more calls. In a project with seals: `uv run <engine script>.py ...` and
+  `uv run --no-project <engine script>.py ...` (the script the very next word, not an option) judged as with a
+  `python` word, and a `cut` segment by its bare name. In every project: `dispatch_check.py plan <area folder> <name>
+  --role review|judge|goal` (`--role` after both names, with `--dry-run` once or `--home <dir>` only). Every other
+  refusal stays, a heredoc body is judged as before, and no refusal text changes.
 - `dispatch plan <area folder> <name> --role review|judge|goal` prints the `Verdict file:` line of a review lane's
   order, with the round chosen by the engine from the verdict files of the same key in the area, and one fixed line
   that leaves the return to the lane's agent definition and keeps line 2 `H n · M n · L n` in an order that writes the

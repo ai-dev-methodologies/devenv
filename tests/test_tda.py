@@ -556,5 +556,102 @@ class TestSealScopeBreak(HookCase):
                 self.deny_sub(SCOPED[:3])
 
 
+class TestSubagentRunsAndRoles(HookCase):
+    """Memo guardfalse B2 to B4 (T3 to T5): in a project with seals the closed allow list takes exactly three more
+    subagent calls (an engine script run by `uv run` or `uv run --no-project` with no `python` word, a bare `cut`
+    segment, `dispatch_check.py plan <area> <name> --role review|judge|goal`) and refuses every near form as before."""
+
+    SCRIPT = "uv run --no-project python scripts/dispatch_check.py"
+
+    def deny_closed(self, commands):
+        """Each command is refused by the closed allow list (guard 14), not by an earlier guard."""
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(("deny", hook_read.CLOSED_REASON), self.sub(cmd))
+
+    def test_t3_an_engine_script_run_by_uv_run_with_no_python_word_passes(self):
+        self.allow_sub(("uv run --no-project scripts/test_runner.py --root . --only test_tda.py",
+                        "uv run scripts/test_runner.py --root . --only test_tda.py test_docs.py",
+                        "uv run --no-project scripts/dispatch_check.py plan .improve/engine demo --role review"))
+
+    def test_t3_other_words_between_uv_run_and_the_script_are_refused_as_now(self):
+        self.deny_closed(("uv run --no-project --cache-dir /tmp/c/tests/test_a.py python3 scripts/records.py add x",
+                          "uv run --with x scripts/test_runner.py --root .",
+                          "uv run --no-project --no-project scripts/test_runner.py --root .",
+                          "uv run --no-project scripts/records.py add x",
+                          "uv run --no-project python scripts/records.py add x",
+                          "uv run --no-project scripts/test_runner.py --log .improve/state/x.log"))
+
+    def test_t4_a_bare_cut_segment_passes(self):
+        self.allow_sub(("grep -n main scripts/dispatch_check.py | cut -c1-80",
+                        "git log --oneline -3 -- scripts/test_runner.py | cut -d' ' -f1",
+                        "uv run --no-project scripts/test_runner.py --root . 2>&1 | cut -c1-80"))
+
+    def test_t4_cut_by_a_path_a_write_or_a_dollar_is_refused_as_now(self):
+        self.deny_closed(("grep -n main scripts/dispatch_check.py | /tmp/x/cut -c1-80",
+                          "grep -n main scripts/dispatch_check.py | ./cut -c1-80",
+                          "grep -n main scripts/dispatch_check.py | cut -c1-80; echo $?"))
+        self.deny_sub(("cut -c1-80 notes/a > scripts/dispatch_check.py",
+                       "cut -c1-80 notes/a >> .improve/state/review-rounds.tsv"))
+
+    def test_t5_plan_with_a_role_passes(self):
+        area = ".improve/engine"
+        self.allow_sub((f"{self.SCRIPT} plan {area} demo --role review",
+                        f"{self.SCRIPT} plan {area} demo --role judge --dry-run",
+                        f"{self.SCRIPT} plan {area} demo --role goal --home /tmp/h",
+                        f"{self.SCRIPT} plan {area} demo --dry-run --role review --home /tmp/h",
+                        f"python3 /abs/scripts/dispatch_check.py plan {area} demo --role judge"))
+
+    def test_t5_a_write_or_another_grammar_of_plan_or_role_is_refused_as_now(self):
+        area = ".improve/engine"
+        entry = "python3 /abs/baseline/files/scripts/devenv_engine.py"
+        self.deny_sub((f"{self.SCRIPT} plan {area} demo --tree --role --paths P",
+                       f"{self.SCRIPT} plan {area} demo --role review --tree .",
+                       f"{self.SCRIPT} plan {area} demo --role review --tree . --paths a.py",
+                       f"{self.SCRIPT} plan {area} demo --role review --raise 4",
+                       f"{self.SCRIPT} plan {area} demo",
+                       f"{self.SCRIPT} plan {area} demo --home /tmp/h",
+                       f"{self.SCRIPT} order .improve/engine/x-order.md --role review",
+                       f"{self.SCRIPT} plan {area} demo --role review --role judge",
+                       f"{self.SCRIPT} plan {area} demo --role",
+                       f"{self.SCRIPT} plan {area} demo --role --dry-run",
+                       f"{self.SCRIPT} plan {area} demo --role reviewer",
+                       f"{self.SCRIPT} --role review plan {area} demo",
+                       f"{self.SCRIPT} plan {area} demo extra --role review",
+                       f"{self.SCRIPT} plan {area} demo --role review --reseal why",
+                       f"{self.SCRIPT} plan {area} demo --role review | cut -c1-80",
+                       f"{entry} dispatch plan {area} demo --role review",
+                       f"{entry} dispatch plan {area} demo --role review --dry-run"))
+
+    def test_g2_an_option_first_after_uv_run_keeps_the_judgement_without_a_python_word(self):
+        # fix pass 1 G1: an option whose value ends in an engine script name is no script, whatever follows
+        self.deny_closed(("uv run --cache-dir=/t/test_runner.py --reinstall-package test_runner.py python3 "
+                          "scripts/records.py add x",
+                          "uv run --index=/tmp/i/test_runner.py --index test_runner.py python3 scripts/records.py add x",
+                          "uv run --no-project --index=/tmp/i/test_runner.py --index /tmp/c/tests/test_a.py python3 "
+                          "scripts/records.py add x"))
+        self.allow_sub(("uv run --cache-dir=/tmp/test_runner.py python -m unittest",
+                        "uv run --index=/tmp/i/test_runner.py python3 tests/test_a.py"))
+
+    def test_g3_role_after_both_positionals_and_one_dry_run_only(self):
+        area = ".improve/engine"
+        self.deny_sub((f"{self.SCRIPT} plan --role review {area} demo",
+                       f"{self.SCRIPT} plan {area} --role review demo",
+                       f"{self.SCRIPT} plan {area} demo --role review --dry-run --dry-run",
+                       f"{self.SCRIPT} plan {area} demo --dry-run --role judge --dry-run"))
+
+    def test_g7_plan_must_be_the_first_script_argument(self):
+        area = ".improve/engine"
+        self.deny_sub((f"python3 scripts/dispatch_check.py --home /tmp/h plan {area} demo --role review",
+                       f"{self.SCRIPT} --home /tmp/h plan {area} demo --role judge --dry-run",
+                       f"{self.SCRIPT} --dry-run plan {area} demo --role goal"))
+        self.allow_sub((f"python3 scripts/dispatch_check.py plan {area} demo --role review --home /tmp/h",))
+
+    def test_g4_a_lone_paths_or_an_echo_segment_or_a_literal_dollar_in_cut_is_refused(self):
+        self.deny_sub((f"{self.SCRIPT} plan .improve/engine demo --role review --paths a.py",))
+        self.deny_closed(("grep -n main scripts/dispatch_check.py | cut -c1-80; echo ok",
+                          "grep -n main scripts/dispatch_check.py | cut -d'$' -f1"))
+
+
 if __name__ == "__main__":
     unittest.main()
