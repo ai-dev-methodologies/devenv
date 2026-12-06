@@ -3807,6 +3807,61 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
     return 0, out + [f"plan: PASS {name} ({rel} written)"]
 
 
+# `plan --role` (revplan): the review key ending of each role, and the fixed second line it prints. That line leaves
+# the return to the lane's definition and never says an order may not write the return rules again.
+ROLE_ENDINGS = {"review": "", "judge": "-judge", "goal": "-goal"}
+ROLE_RETURN = ("Return: the `## Return` section of the lane's agent definition sets the return when the lane's type "
+               "is a review type that reads the `Verdict file:` line; an order that writes the return rules again "
+               "keeps line 2 as `H n · M n · L n`.")
+# A tab and every character str.splitlines() ends a line at; a printed path holding one is refused (plan_role).
+PATH_BREAKS = frozenset("\t\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def plan_role(folder: Path, name: str, role: str) -> tuple:
+    """`plan --role`: (exit code, lines). The `Verdict file:` line of the next round of the role's review key in the
+    area folder (review_rounds.key_of reads the keys of its regular files: round 1 is `<key>-verdict.md`, round n
+    `<key>-verdict.r<n>.md`, the next one after the largest there) and ROLE_RETURN. Reads the folder, writes nothing.
+    It prints only what the Agent gate takes before it reserves a round (a key review_rounds.KEY_RE takes, a path with
+    no tab or line break) and a place it saw free; anything it cannot read or check is a usage error with its reason."""
+    if role not in ROLE_ENDINGS:
+        return EXIT_USAGE, [f"plan: --role takes review, judge or goal, not {one_line(role)!r}"]
+    why = plan_name_problem(name)
+    if why:
+        return EXIT_USAGE, [f"plan: {why}"]
+    rr, key = load_sibling("review_rounds"), name + ROLE_ENDINGS[role]
+    if not rr.KEY_RE.fullmatch(key):
+        return EXIT_USAGE, [f"plan: {key} is not a review key the Agent gate takes (a letter or digit first, at most "
+                            f"200 characters)"]
+    try:
+        if not folder.is_dir():
+            return EXIT_USAGE, [f"plan: not a folder: {one_line(folder)}"]
+        here = folder.resolve()
+    except RESOLVE_ERRORS as exc:
+        return EXIT_USAGE, [f"plan: not a folder: {one_line(folder)} ({type(exc).__name__})"]
+    last = 0
+    try:
+        for entry in os.listdir(here):
+            if rr.key_of(Path(entry)) != key or not stat.S_ISREG(os.lstat(here / entry).st_mode):
+                continue
+            numbered = re.fullmatch(r".+-verdict\.r([1-9][0-9]*)\.md", entry)
+            last = max(last, int(numbered.group(1)) if numbered else 1 if entry == f"{key}-verdict.md" else 0)
+    except RESOLVE_ERRORS as exc:
+        return EXIT_USAGE, [f"plan: the area folder {one_line(here)} cannot be read ({type(exc).__name__})"]
+    target = here / (f"{key}-verdict.r{last + 1}.md" if last else f"{key}-verdict.md")
+    if any(c in PATH_BREAKS for c in str(target)):  # at any place: a break at the end splits the printed line too
+        return EXIT_USAGE, [f"plan: the area folder {one_line(here)} holds a tab or line break; the Agent gate "
+                            f"refuses such a verdict path"]
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        return 0, [f"Verdict file: {target}", ROLE_RETURN]
+    except RESOLVE_ERRORS as exc:
+        return EXIT_USAGE, [f"plan: whether {one_line(target)} is free cannot be checked ({type(exc).__name__})"]
+    return EXIT_USAGE, [f"plan: the name {target.name} in {one_line(here)} is held by an entry not counted as a round "
+                        f"of {key} (a folder, a link, a name that differs only in case, or one made after the folder "
+                        f"was read)"]
+
+
 USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]\n"
          "       dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] "
          "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]\n"
@@ -3814,11 +3869,12 @@ USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <rea
          "       dispatch_check.py merge <order file> [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py plan <area folder> <name> --tree <worktree | .> --paths <path>[,<path>...] "
          "[--raise <grade>] [--dry-run] [--home <dir>]\n"
+         "       dispatch_check.py plan <area folder> <name> --role review|judge|goal [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py audit <area folder> [--home <dir>]")
 TAKES = {"order": {"--dry-run", "--reseal"},
          "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon", "--dry-run"},
-         "merge": {"--dry-run"}, "plan": {"--tree", "--paths", "--raise", "--dry-run"}, "audit": set()}
-PLAN_VALUES = ("--tree", "--paths", "--raise")  # each given once (a second one is a usage error)
+         "merge": {"--dry-run"}, "plan": {"--tree", "--paths", "--raise", "--role", "--dry-run"}, "audit": set()}
+PLAN_VALUES = ("--tree", "--paths", "--raise", "--role")  # each given once (a second one is a usage error)
 
 
 def main(argv=None) -> int:
@@ -3828,6 +3884,9 @@ def main(argv=None) -> int:
     i = 0
     while i < len(args):
         arg = args[i]
+        if arg == "--role" and rest[:1] != ["plan"]:  # an option of `plan` only, after its word, as at 8306072 elsewhere
+            print(f"dispatch_check: unknown option {arg}\n{USAGE}", file=sys.stderr)
+            return EXIT_USAGE
         if arg in ("--home", "--reseal", "--judged", "--timeout", "--sorted", "--reason", *PLAN_VALUES):
             if i + 1 >= len(args) or not args[i + 1]:
                 print(f"dispatch_check: {arg} needs a value\n{USAGE}", file=sys.stderr)
@@ -3878,14 +3937,15 @@ def main(argv=None) -> int:
     abandoning = "--abandon" in seen
     plan_call = rest[:1] == ["plan"]
     if len(rest) != (3 if plan_call else 2) or rest[0] not in TAKES or not seen <= TAKES[rest[0]] or \
-            (plan_call and not {"--tree", "--paths"} <= seen) or \
+            (plan_call and ("--role" in seen) == bool({"--tree", "--paths", "--raise"} & seen)) or \
+            (plan_call and "--role" not in seen and not {"--tree", "--paths"} <= seen) or \
             {"--dry-run", "--reseal"} <= seen or \
             (seen != {"--abandon", "--reason"} if abandoning else ("--sorted" in seen) != ("--reason" in seen)):
         print(USAGE, file=sys.stderr)
         return EXIT_USAGE
     dry = "--dry-run" in seen
     if plan_call:  # fix pass F5: an argument plan cannot read is a usage error with its reason, never a traceback
-        given = [*rest[1:], planned["--tree"], planned["--paths"]]
+        given = [*rest[1:], *planned.values()]
         if any(unicodedata.category(c) == "Cs" for text in given for c in text):
             print("plan: an argument holds a character that cannot be written as UTF-8 (bytes that are not UTF-8 in "
                   "a name); nothing is written")
@@ -3912,6 +3972,10 @@ def main(argv=None) -> int:
             return code
         if rest[0] == "merge":
             code, lines = merge_order(target, home, dry)
+            print("\n".join(lines))
+            return code
+        if plan_call and "--role" in seen:  # the same lines with --dry-run: it writes nothing either way
+            code, lines = plan_role(target, rest[2], planned["--role"])
             print("\n".join(lines))
             return code
         if plan_call:
