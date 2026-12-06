@@ -692,6 +692,158 @@ class TestFixPass1(Case):
         self.assertIn("order: C1: the command does not name the tree ~/wt", checked.stdout)
 
 
+# The second line `plan --role` prints, written here word for word (revplan memo P1): the definition's `## Return`
+# sets the return, and an order that writes it again keeps line 2.
+ROLE_RETURN = ("Return: the `## Return` section of the lane's agent definition sets the return when the lane's type "
+               "is a review type that reads the `Verdict file:` line; an order that writes the return rules again "
+               "keeps line 2 as `H n · M n · L n`.")
+
+
+class TestRoleLines(Case):
+    """revplan memo P1 to P3 (T1 to T5): `plan <area> <name> --role review|judge|goal` prints the `Verdict file:` line
+    of the next round of that review key and one fixed return line, writes no file and seals nothing."""
+
+    def role(self, name, role, *extra, area=None):
+        return self.run_script("plan", str(area or self.area), name, "--role", role, *extra)
+
+    def verdict_line(self, proc):
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(2, len(lines), proc.stdout)
+        self.assertEqual(ROLE_RETURN, lines[1])
+        self.assertTrue(lines[0].startswith("Verdict file: "), proc.stdout)
+        return lines[0][len("Verdict file: "):]
+
+    def test_t1_review_prints_two_lines_and_writes_nothing(self):
+        before = self.files()
+        for extra in ((), ("--dry-run",)):
+            with self.subTest(extra=extra):
+                proc = self.role("unit", "review", *extra)
+                self.assertEqual(f"{self.area}/unit-verdict.md", self.verdict_line(proc))
+                self.assertEqual("", proc.stderr)
+                self.assertEqual(before, self.files())
+
+    def test_t2_judge_and_goal_name_their_keys(self):
+        self.assertEqual(f"{self.area}/unit-judge-verdict.md", self.verdict_line(self.role("unit", "judge")))
+        self.assertEqual(f"{self.area}/unit-goal-verdict.md", self.verdict_line(self.role("unit", "goal")))
+
+    def test_t3_the_round_after_the_largest_of_the_same_key(self):
+        (self.area / "rnd-judge-verdict.md").write_text("# j\nH 0 · M 0 · L 0\n", encoding="utf-8")
+        (self.area / "rnd-judge-verdict.r4.md").write_text("# j\nH 0 · M 0 · L 0\n", encoding="utf-8")
+        (self.area / "rnd-goal-verdict.r2.md").write_text("# g\nH 0 · M 0 · L 0\n", encoding="utf-8")
+        self.assertEqual(f"{self.area}/rnd-verdict.md", self.verdict_line(self.role("rnd", "review")))
+        (self.area / "rnd-verdict.md").write_text("# r\nH 1 · M 0 · L 0\n", encoding="utf-8")
+        self.assertEqual(f"{self.area}/rnd-verdict.r2.md", self.verdict_line(self.role("rnd", "review")))
+        (self.area / "rnd-verdict.r2.md").write_text("# r\nH 1 · M 0 · L 0\n", encoding="utf-8")
+        self.assertEqual(f"{self.area}/rnd-verdict.r3.md", self.verdict_line(self.role("rnd", "review")))
+        self.assertEqual(f"{self.area}/rnd-judge-verdict.r5.md", self.verdict_line(self.role("rnd", "judge")))
+        self.assertEqual(f"{self.area}/rnd-goal-verdict.r3.md", self.verdict_line(self.role("rnd", "goal")))
+        (self.area / "other-verdict.r3.md").write_text("# o\nH 1 · M 0 · L 0\n", encoding="utf-8")
+        self.assertEqual(f"{self.area}/other-verdict.r4.md", self.verdict_line(self.role("other", "review")))
+
+    def test_t4_the_printed_file_is_recorded_as_that_round_of_that_key(self):
+        rounds = ROOT / "scripts" / "review_rounds.py"
+        for n in (1, 2):
+            with self.subTest(round=n):
+                path = Path(self.verdict_line(self.role("chain", "review")))
+                path.write_text(f"# chain r{n}\nH {2 - n} · M 0 · L 0\n", encoding="utf-8")
+                proc = subprocess.run([sys.executable, str(rounds), "record", str(self.top), str(path), "--home",
+                                       str(self.home)], capture_output=True, text=True, encoding="utf-8",
+                                      cwd=str(self.top), timeout=120)
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                self.assertTrue(proc.stdout.startswith(f"recorded: chain round {n}: H {2 - n} · M 0 · L 0 in "),
+                                proc.stdout)
+
+    def test_t5_usage_errors_print_no_verdict_line(self):
+        cases = [("unit", "review", "--tree", "../wt"), ("unit", "review", "--paths", "scripts/x.py"),
+                 ("unit", "review", "--raise", "4"), ("unit", "review", "--tree", "../wt", "--paths", "scripts/x.py"),
+                 ("unit", "reviewer"), ("unit", "structure"), ("unit", "review", "--role", "judge"),
+                 ("demo-judge", "review"), ("demo-goal", "review"), ("demo-structure", "review"),
+                 ("demo-judge", "judge")]
+        for args in cases:
+            with self.subTest(args=args):
+                before = self.files()
+                proc = self.role(*args)
+                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+                self.assertNotIn("Verdict file:", proc.stdout + proc.stderr)
+                self.assertEqual(before, self.files())
+        proc = self.role("unit", "review", area=self.top / ".improve" / "absent")
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        self.assertNotIn("Verdict file:", proc.stdout + proc.stderr)
+        self.assertIn("reserved for verdicts and main notes", self.role("demo-structure", "review").stdout)
+        self.assertIn("--role takes review, judge or goal", self.role("unit", "reviewer").stdout)
+
+    def refused(self, proc, *said):
+        """Exit 2 with its reason on stdout, no `Verdict file:` line and no traceback."""
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        self.assertNotIn("Verdict file:", proc.stdout + proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        for text in said:
+            self.assertIn(text, proc.stdout)
+
+    def test_fix1_r7_round_ten_is_read_whole(self):
+        for n in (9, 10):
+            (self.area / f"ten-verdict.r{n}.md").write_text("# t\nH 1 · M 0 · L 0\n", encoding="utf-8")
+        self.assertEqual(f"{self.area}/ten-verdict.r11.md", self.verdict_line(self.role("ten", "review")))
+
+    def test_fix1_r1_only_files_count_and_any_entry_takes_the_place(self):
+        (self.area / "dir-verdict.md").mkdir()
+        os.symlink(self.tmp / "nowhere.md", self.area / "link-verdict.md")
+        for name in ("dir", "link"):
+            with self.subTest(name=name):
+                before = self.files()
+                proc = self.role(name, "review")
+                self.refused(proc, f"{name}-verdict.md")
+                self.assertNotIn("again", proc.stdout)  # R5: the fact only, no advice to call again
+                self.assertEqual(before, self.files())
+        self.assertFalse((self.tmp / "nowhere.md").exists())
+
+    def test_fix1_r1_a_target_that_cannot_be_checked(self):
+        os.chmod(self.area, 0o644)  # listed, but no entry of it can be looked up
+        self.addCleanup(os.chmod, self.area, 0o755)
+        self.refused(self.role("blind", "review"), "cannot be checked")
+
+    def test_fix1_r4_an_area_argument_the_system_refuses(self):
+        self.refused(self.role("unit", "review", area=self.tmp / ("a" * 300)), "plan: not a folder:")
+        closed = self.tmp / "closed"
+        (closed / "area").mkdir(parents=True)
+        os.chmod(closed, 0)
+        self.addCleanup(os.chmod, closed, 0o755)
+        self.refused(self.role("unit", "review", area=closed / "area"), "plan: not a folder:")
+
+    def test_fix1_r9_the_key_the_gate_reads(self):
+        self.refused(self.role("_x", "review"), "not a review key")
+        self.refused(self.role("a" * 195, "judge"), "not a review key")
+        self.assertEqual(f"{self.area}/{'a' * 194}-judge-verdict.md", self.verdict_line(self.role("a" * 194, "judge")))
+
+    def test_fix1_r2_a_path_with_a_line_break_or_tab_is_not_printed(self):
+        for n, part in enumerate(("line\nbreak", "car\rriage", "ta\tb")):
+            with self.subTest(part=repr(part)):
+                folder = self.tmp / part
+                folder.mkdir()
+                link = self.tmp / f"link{n}"  # a plain argument whose resolved path holds the character
+                os.symlink(folder, link)
+                for area in (folder, link):
+                    self.refused(self.role("unit", "judge", area=area), "tab or line break")
+
+    def test_fix2_r10_an_area_name_ending_in_a_line_break(self):
+        for n, end in enumerate(("\n", "\r", "\r\n", "\u2028")):
+            with self.subTest(end=repr(end)):
+                folder = self.tmp / f"end{n}{end}"
+                folder.mkdir()  # every case is made on the file systems these tests run on; none is skipped
+                self.refused(self.role("unit", "review", area=folder), "tab or line break")
+
+    def test_fix1_r3_other_commands_do_not_take_role(self):
+        order = self.area / "x-order.md"
+        order.write_text("# x\n", encoding="utf-8")
+        for args in (("order", str(order)), ("close", str(order)), ("merge", str(order)), ("audit", str(self.area)),
+                     ("close", str(order), "--timeout", "5")):
+            with self.subTest(args=args):
+                proc = self.run_script(args[0], args[1], "--role", "review", *args[2:])
+                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+                self.assertTrue(proc.stderr.startswith("dispatch_check: unknown option --role\nusage: "), proc.stderr)
+
+
 class TestSubagentGuard(unittest.TestCase):
     """Main decision 7: through hook_read.py's entry, a subagent's `dispatch plan` passes only with `--dry-run`
     (an option that takes a value takes the next word), and the main session's passes either way. Two projects:

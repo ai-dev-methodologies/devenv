@@ -8,6 +8,10 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `dispatch plan <area folder> <name> --role review|judge|goal` prints the `Verdict file:` line of a review lane's
+  order, with the round chosen by the engine from the verdict files of the same key in the area, and one fixed line
+  that leaves the return to the lane's agent definition and keeps line 2 `H n · M n · L n` in an order that writes the
+  return rules again; it writes nothing. `plan` without `--role`, the Agent gate and `review record` judge as before.
 - A structure review call that passes while a round of its unit is reserved and unrecorded gets one advice line, first
   in the list, with two facts: that round is reserved and unrecorded, and the N check refuses structure lanes not
   started after every row of the unit. The N check's refusal of a lane started not after a readable row time and the
