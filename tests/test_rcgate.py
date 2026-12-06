@@ -31,6 +31,11 @@ SESSION2 = "00000000-1111-4222-8333-444444444444"  # a second session, listed be
 LEDGER_AGO = 1200  # run_tool stamps a ledger row this many seconds before now
 # a saved return of a named lane: its agent id and its name
 LANE_FILE = re.compile(r"(a(.+)-[0-9a-f]{16})-[0-9]+(?:-rewrite)?\.md")
+# structdead: the sentence the N check's and the changed-while refusals end with (W2, W3), and the Agent gate's note
+# for a structure review while a round of its unit is unrecorded (W1)
+HELD = (". If the Agent gate refuses the new lane because the round reserved for the refused lane is still running, "
+        "that refusal says when the round lapses or how it is cleared")
+NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
 
 
 def ledger_module():
@@ -639,6 +644,38 @@ class NewLaneTests(GateCase):
         self.assertIn("not a new lane (N check)", proc.stderr)
         self.assertFalse(self.target.exists())
 
+    def test_the_n_refusal_says_the_gate_holds_a_new_lane_while_the_round_is_live(self):  # structdead W2
+        before = self.kept()
+        # (a) no start marker: the refusal keeps its words and has no such sentence
+        self.assertFalse(self.marker.exists())
+        proc = self.lane_at("h2", 10, None)
+        self.refused(proc, "N", before)
+        self.assertIn("cannot be read from", proc.stderr)
+        self.assertNotIn(HELD, proc.stderr)
+        self.assertNotIn("Agent gate", proc.stderr)
+        # (b) started before the unit's last row: the refusal ends with the sentence
+        proc = self.lane_at("h1", -120, -60)
+        self.refused(proc, "N", before)
+        self.assertIn("first started at", proc.stderr)
+        self.assertIn(HELD, proc.stderr)
+
+    def test_the_n_refusal_for_a_row_time_that_cannot_be_read_does_not_send_to_a_new_lane_round(self):  # structdead F7
+        # a row of the unit whose UTC time is no calendar date refuses every lane, a new one too: the refusal and its
+        # exit stay, without the sentence about the new lane's gate refusal
+        held = self.ledger.read_bytes()
+        for n, stamp in enumerate(("2026-02-30T00:00:00Z", "2026-13-01T00:00:00Z")):
+            with self.subTest(stamp=stamp):
+                self.ledger.write_bytes(held)
+                with open(self.ledger, "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(f"x-goal\t{9 + n}\t0\t0\t0\t" + "0" * 64 + f"\t{stamp}\treview-archive/none-r{9 + n}.md\n")
+                proc = self.lane_at(f"t{n}", 10, 20)
+                self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn("not a new lane (N check)", proc.stderr)
+                self.assertIn(f"recorded at {stamp}", proc.stderr)
+                self.assertNotIn(HELD, proc.stderr)
+                self.assertNotIn("Agent gate", proc.stderr)
+                self.assertFalse(self.target.exists())
+
     def test_the_start_marker_decides_and_one_that_cannot_be_read_refuses(self):
         before = self.kept()
         # (a) no marker file at all
@@ -1037,6 +1074,14 @@ class NewLaneTests(GateCase):
         self.assertIn("same lane returns again", proc.stderr)
         self.assertIn("dispatch a new review lane under a new name", proc.stderr)
 
+    def test_the_changed_verdicts_refusal_says_the_gate_holds_a_new_lane_while_the_round_is_live(self):  # W3
+        proc = self.record_structure(self.saved("e2", 1, text_of(structure_lines(self.counted))),
+                                     between=lambda: self.assertEqual(OK, self.verdict_of("x", 1).returncode))
+        self.assertEqual(USAGE, proc.returncode, proc.stdout)
+        self.assertIn("changed while", proc.stderr)
+        self.assertIn("then dispatch a new review lane under a new name and record its saved return" + HELD,
+                      proc.stderr)
+
     def test_the_refusal_of_a_file_left_behind_says_how_to_compare_it_with_the_row(self):
         # recclean pass 1 (M6): `review status` shows the row's sha256 (first 12 digits) to compare with the file's
         saved, failed = self.stranded()
@@ -1069,6 +1114,77 @@ class NewLaneTests(GateCase):
         self.assertIn("wrote its verdict file", why)
         self.assertIn("is not recorded", why)
         self.assertEqual([], self.rows_of("x-structure"))
+
+
+class EarlyStructureLaneTests(GateCase):
+    """Order structdead: a structure review lane dispatched while a round of its unit is unrecorded. The gate lets it
+    through with a note (W1); its record is refused by the N check once that round is recorded, and the refusals say
+    the way on (W2, W4); the gate's judgements and reservations are those of before."""
+
+    def gate(self, path):
+        """(refusal or None, advice lines) of the Agent gate's prompt checks for a review lane with the line
+        `Verdict file: <path>` (a call that passes reserves its round, as the gate does)."""
+        spec = importlib.util.spec_from_file_location("hook_agent_structdead_under_test",
+                                                      ROOT / "scripts" / "hook_agent.py")
+        ha = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ha)
+        ha.ACCOUNT_HOME = self.home
+        advice = []
+        why = ha.prompt_problem(f"review x\nVerdict file: {path}\n", self.home / ".claude", self.repo, [],
+                                advice=advice)
+        return why, advice
+
+    def age_reservations(self):
+        """Moves every reservation's time back past review_rounds.RESERVE_SECONDS (as the hook tests do)."""
+        running = self.repo / STATE / "review-running.tsv"
+        lines = running.read_text(encoding="utf-8").splitlines()
+        shift = load().RESERVE_SECONDS + 1
+        rows = [ln.split("\t") for ln in lines[1:]]
+        running.write_text("\n".join([lines[0]] + ["\t".join(c[:5] + [str(int(c[5]) - shift)]) for c in rows])
+                           + "\n", encoding="utf-8")
+
+    def test_a_lane_started_before_the_last_verdict_is_refused_and_a_new_one_records_after_the_lapse(self):
+        target = self.work / "x-structure-verdict.md"
+        running = self.repo / STATE / "review-running.tsv"
+        # (a) two verdicts with H recorded; the gate reserves the second judgment's round 1
+        for key, h in (("x-goal", 2), ("x", 1)):
+            self.assertEqual(OK, self.verdict_of(key, h).returncode)
+        judge = self.work / "x-judge-verdict.md"
+        self.assertEqual((None, []), self.gate(judge))
+        # (b) the structure lane dispatched now passes and reserves its round; the note names the unrecorded round
+        why, advice = self.gate(target)
+        self.assertIsNone(why)
+        self.assertEqual([NOTE.format("x-judge", 1)], advice)
+        self.assertIn("x-structure\t1\t", running.read_text(encoding="utf-8"))
+        # (c) the second judgment is recorded after the lane started
+        judge.write_bytes(verdict(1, body="judge finding").encode("utf-8"))
+        self.assertEqual(OK, self.run_tool(judge).returncode)
+        counted = [("x-goal", 1, 2), ("x", 1, 1), ("x-judge", 1, 1)]
+        text = text_of(structure_lines(counted))
+        row_at = calendar.timegm(time.strptime(self.rows_of("x-judge")[0][6], "%Y-%m-%dT%H:%M:%SZ"))
+        self.lane_line("s1", target, when=row_at - 20)
+        self.start(agent_id("s1"), when=row_at - 10)
+        # (d) its structure verdict is refused by the N check, and the refusal says the way on
+        proc = self.run_tool(target, "--from-file", self.saved("s1", 1, text), "--line2", LINE2)
+        self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("not a new lane (N check)", proc.stderr)
+        self.assertIn(HELD, proc.stderr)
+        self.assertEqual([], self.rows_of("x-structure"))
+        # (e) a new lane under a new name: the gate refuses it while the round is live and says when it lapses
+        why, advice = self.gate(target)
+        self.assertIn("round 1 of review target x-structure is running", why)
+        self.assertRegex(why, r"or at \d\d:\d\d UTC while its verdict file is unchanged")
+        self.assertIn("Only if that round's lane had its structure verdict refused by the N check as first started "
+                      "not after a row of the unit: that lane can never record it", why)
+        self.assertEqual([], advice)
+        # (f) once the round has lapsed the new lane passes with no note, and started after the row it records
+        self.age_reservations()
+        self.assertEqual((None, []), self.gate(target))
+        self.lane_line("s2", target, when=row_at + 10)
+        self.start(agent_id("s2"), when=row_at + 20)
+        proc = self.run_tool(target, "--from-file", self.saved("s2", 1, text), "--line2", LINE2)
+        self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([("x-structure", "1")], [(r[0], r[1]) for r in self.rows_of("x-structure")])
 
 
 if __name__ == "__main__":
