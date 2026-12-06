@@ -8,6 +8,14 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `devenv_engine.py points <toplevel>` prints every override point with the answer its reader gives, a mark per
+  layer (`project:` and `user:` with `none`, `set`, `set (not read here)` as the point's reader picks its layers, or
+  `unreadable` for that layer only; `set` does not mean the lines apply) and what happens when it is left alone; a
+  free-text point shows `set (<n> lines)`; a point whose command stops, whose reader fails or whose mark cannot be read
+  counts in the last line `points: <n> invalid`, which is always there, and the rest goes on (exit 0). `init-project`
+  prints the same table after the sample (an output that cannot take it gets none of it, and one stderr line), the
+  sample lists each point's phrase, the README tables hold one row per point (26) from the same phrases, and
+  `priority` is an entry command too. It only shows; nothing asks for a value or writes one.
 - Lean mode is on by default: a project with no entry in `~/.claude/state/lean-mode.json` (and a missing file) is on,
   `/devenv:lean-off` records `on: false`, and `/devenv:lean` removes it; the state file is guarded like the hooks' own
   state and an unreadable one is judged as on; while a project is off, every session start tells the user. A project

@@ -1599,9 +1599,9 @@ def main(argv=None) -> int:
         if cmd[:1] == ["dev"] and len(cmd) == 2 and cmd[1] in ("on", "off", "status", "report"):
             return dev_command(cmd[1], ctx)
         if cmd == ["init-project"]:
-            code, lines = sibling("rules_layer").init_project(ctx.cwd, append_gitignore=args.append_gitignore)
-            for line in lines:
-                print(line)
+            rules = sibling("rules_layer")
+            code, lines = rules.init_project(ctx.cwd, append_gitignore=args.append_gitignore, home=ctx.home)
+            rules.write_init_lines(lines)
             return code
         if cmd:
             parser.print_usage(sys.stderr)

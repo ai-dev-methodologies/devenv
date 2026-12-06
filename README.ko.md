@@ -49,7 +49,7 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 | 1. 발주 | 발주문의 틀(`dispatch plan`), 발주문 검사와 봉인(`dispatch order`), Agent 게이트, 종결 검사(`dispatch close`), 병합(`dispatch merge`), 등록부(`records`) | 일부만 된다. 쓰기 목록에서 등급 안을 내고, 그 절차의 단계와 역할마다의 레인을 내고 역할 줄을 채운 구현 발주문의 틀을 쓰고, 등급이 요구하는 검토 구조를 검사하고, 닫힌 발주를 병합해 기록한다. 만들지 않은 것: 요청에서 등급을 정하는 것, 호출의 타입이 발주문의 역할 줄과 맞는지 견주는 것 | [청사진 6.9절](docs/blueprint.ko.md#69-발주에서-종결까지), [발주문 검사](#발주문-검사) |
 | 2. 계속 돌리기 | 레인 장부와 Stop 훅의 레인 검사, 검토 회차 장부와 구조 검토, 회신 길이 게이트 | 된다. 회신 길이 게이트는 lean 모드가 켜진 동안만 동작한다(기본은 켜짐) | [레인 장부](#레인-장부), [검토 회차](#검토-회차) |
 | 3. 세션 잇기 | `/devenv:handoff`, `/devenv:resume-handoff`, 컨텍스트 정지 훅 | 된다. lean 모드와 상관없다 | [핸드오프와 재개](#핸드오프와-재개), [컨텍스트 정지 훅](#컨텍스트-정지-훅) |
-| 4. 프로젝트가 올라설 자리 | 규칙 층과 덮어쓰기 지점, `/devenv:setup`이 놓는 기본 묶음, `## project-off`, 진입 스크립트 | 일부만 된다. 규칙 층·기본 묶음·기계 setup은 된다. 만들지 않은 것: 프로젝트 setup이 고르는 자리를 전부 드러내고, 고르지 않으면 어떻게 도는지 보여 주는 것 | [규칙 층](#규칙-층), [기본 묶음](#기본-묶음) |
+| 4. 프로젝트가 올라설 자리 | 규칙 층과 덮어쓰기 지점, `/devenv:setup`이 놓는 기본 묶음, `## project-off`, 진입 스크립트 | 일부만 된다. 규칙 층·기본 묶음·기계 setup과 `points` 표(덮어쓰기 지점마다 지금 쓰이는 값과 그대로 두면 일어나는 일)는 된다. 만들지 않은 것: 값을 묻고 써 주는 프로젝트 setup | [규칙 층](#규칙-층), [기본 묶음](#기본-묶음) |
 
 원칙([설계 원칙](docs/blueprint.ko.md#3-설계-원칙-규칙은-엔진이-갖고-값은-층이-갖는다)에 이유와 각 원칙을 지키는 코드가 있다):
 
@@ -1293,20 +1293,44 @@ flowchart TD
 ### 프로젝트 층이 덮어쓰는 지점
 프로젝트 층은 아래 지점만 `## <식별자>` 절 제목으로 덮어쓴다. 식별자 뒤에 `:`과 설명을 붙여도 된다. 예: `## runner-completion: 러너 완료 판정`.
 
-| 식별자 | 덮어쓰는 것 | 적용되는 곳 |
-|---|---|---|
-| `runner-completion` | 진행 중인 러너의 완료 판정 방법 | `/devenv:resume-handoff` Step 3 |
-| `state-files` | 추가로 읽을 상태 파일과 설계 파일 경로 | `/devenv:handoff` Step 1 · `/devenv:resume-handoff` Step 3 |
-| `forbidden-writes` | 쓰기 금지 경로 | `/devenv:handoff` Step 3 |
-| `values` | 항목 단위 이름 · 세션 파일 크기 상한 · short-id 형식 | `/devenv:handoff` Step 4 · Step 5 |
-| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars` | 훅 |
-| `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 |
-| 사이클 지점 14개 | `plan-lane`·`critic-lanes`·`review-rounds`·`grading`과 `skills/cycle/SKILL.md`에 적힌 나머지 | `/devenv:cycle` · Agent 게이트가 `review-rounds`의 `rounds:`와 `dispatch-check`의 `command:`를 읽는다 |
-| `lane-ledger`(사이클 지점의 하나) | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 |
-| `premise` | 전제 검토가 읽는 줄: 규칙 파일을 더하는 `rule-files:` 줄(경로나 글롭). 프로젝트 층은 더하기만 한다 | 발주 검사 · 종결 검사 |
-| `second-judgment` | `lane:` 줄 하나: 라우팅 규칙이 적는 둘째 판정 에이전트 정의 가운데 구현 뒤 단위의 둘째 판정을 맡을 것. 프로젝트 층에서만 읽고(사용자 층의 절은 읽지 않고 경고한다), 그 가운데 하나가 아닌 값·둘째 줄·읽을 수 없는 파일은 기본값으로 가지 않고 둘째 판정을 멈춘다. `/devenv:cycle`의 verify 레인을 정하는 사이클 지점 `judge-conditions`·`grading`과는 다르다 | `devenv_engine.py second-judgment` · 라우팅 규칙 |
-| `grade-gates` | `gate: <glob>` 줄: 발주문 검사가 등급 ④를 내는 저장소의 게이트 경로. 프로젝트 층에서만 읽고(사용자 층의 절은 읽지 않고 알린다), 잘못된 줄은 구현 발주문을 실패시킨다. [발주문 검사](#발주문-검사) 참고 | `dispatch order` · `dispatch close --order-amended` |
-| `lanes` | `<role>[@<grade>]: <type name>` 줄: 등급 절차의 역할마다 쓸 에이전트 타입을 엔진 기본표 위에 덮는다. 적은 키만 바뀐다. 프로젝트 층에서만 읽고(사용자 층의 절은 읽지 않고 경고한다), 잘못된 줄이나 model과 effort를 둘 다 고정하지 않은 타입은 기본값으로 가지 않고 `lanes-for`를 멈춘다. `/devenv:cycle`의 레인은 여전히 사이클 지점 `plan-lane`·`critic-lanes`·`grading`이 정한다. [역할 레인](#역할-레인) 참고 | `devenv_engine.py lanes-for` · `dispatch plan`의 역할 줄 |
+| 식별자 | 덮어쓰는 것 | 적용되는 곳 | 그대로 두면 |
+|---|---|---|---|
+| `runner-completion` | 진행 중인 러너의 완료 판정 방법 | `/devenv:resume-handoff` Step 3 | 러너 항목은 done-when이 가리키는 관찰이 완료를 보일 때 returned다 |
+| `state-files` | 추가로 읽을 상태 파일과 설계 파일 경로 | `/devenv:handoff` Step 1 · `/devenv:resume-handoff` Step 3 | 따로 읽는 상태 파일이나 설계 파일이 없다 |
+| `forbidden-writes` | 쓰기 금지 경로 | `/devenv:handoff` Step 3 | 핸드오프에 막힌 프로젝트 경로가 없다. 스킬 자체의 제한은 그대로다 |
+| `values` | 항목 단위 이름 · 세션 파일 크기 상한 · short-id 형식 | `/devenv:handoff` Step 4 · Step 5 | 스킬의 항목 이름, 세션 파일 상한 24 KiB, 스킬의 short-id 규칙 |
+| `plan-lane` | PLAN을 맡을 planner: planner 역할이나 `adapters`의 어댑터 | `/devenv:cycle` | planner 역할, 한 번 실행 |
+| `approval-points` | 사용자가 승인하는 자리 | `/devenv:cycle` | 계획 승인만 |
+| `critic-lanes` | critic 레인의 수와 그 model·effort | `/devenv:cycle` | 레인 1개, opus, high |
+| `external-critic` | 이 도구 밖의 critic과, 부르기 전에 통과해야 하는 명령. [교차 비판](#교차-비판) 참고 | `/devenv:cycle` | 꺼짐 |
+| `judge-conditions` | 독립된 둘째 verify 레인이 도는 조건 | `/devenv:cycle` | 돌지 않음 |
+| `review-rounds` | 검토 대상마다의 회차, 막는 심각도, M과 L의 처리. 엔진은 `rounds: <n>`을 읽는다(사용자 층이 정하고 프로젝트 층은 낮추기만 한다). [검토 회차](#검토-회차) 참고 | `/devenv:cycle` · Agent 게이트 | 1회(상한에서 H가 나오면 확인 회차 1회 더), H가 막고, M과 L은 끝에 한 번 묻는다 |
+| `grading` | 위험 등급, 등급마다의 VERIFY 레인, EXECUTE가 더 강한 모델로 옮기는 때 | `/devenv:cycle` | 등급 하나, verifier 레인 하나, 모델 이동 없음 |
+| `ledger` | 작업 장부와 그 명령 | `/devenv:cycle` | 없음 |
+| `dispatch-check` | 발주 전에 발주문을 검사하는 `command: <명령 줄>` 줄. 모든 층의 명령을 실행한다. [발주문 검사](#발주문-검사) 참고 | `/devenv:cycle` · Agent 게이트 | 없음 |
+| `priority-queue` | 남은 작업 표의 우선순위 열에 쓰는 값 | `/devenv:cycle` | 없음 |
+| `lane-ledger` | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 | 60, 2, 10, 30, 10, 없음 |
+| `limits` | 동시 에이전트 수와, 나아지지 않은 채 멈추기 전까지의 반복 수 | `/devenv:cycle` | 10, 2 |
+| `naming` | 에이전트 이름 규칙 | `/devenv:cycle` · 위임 구조 묶음이 설치된 곳의 Agent 게이트 | 그곳에서는 Agent 게이트가 검사하고, 다른 곳에서는 검사하지 않는다 |
+| `adapters` | 프로젝트가 사이클에 끼우는 선택 도구 | `/devenv:cycle` | 없음 |
+| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars` | 훅 | 엔진 상한: read_bytes 32768, read_lines 400, bash_bytes 16384, bash_lines 200, bash_head_lines 40, return_lines 30, return_chars 2500 |
+| `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 | improve_root .improve, artifacts_root scratch, records_root .claude/reports |
+| `worker-rules` | `CLAUDE.md`를 읽지 않는 서브에이전트마다 넘기는 규칙. 사용자 층 절의 `project: off`는 프로젝트 층의 것을 뺀다. [서브에이전트와 지침](#서브에이전트와-지침) 참고 | SubagentStart 훅 · `/devenv:doctor`의 `worker-rules` 줄 | CLAUDE.md를 읽지 않는 작업자는 규칙을 더 받지 않는다 |
+| `priority` | `N. <id>: <설명>` 줄: 작업 순서의 우선순위 등급, 위가 높다. 프로젝트 층의 절이 통째로 이긴다. [작업 순서](#작업-순서) 참고 | `devenv_engine.py priority` · SessionStart 훅 · `/devenv:doctor`의 `priority` 줄 | 우선순위 등급이 없다. priority 명령은 none을 출력한다 |
+| `premise` | 전제 검토가 읽는 줄: 규칙 파일을 더하는 `rule-files:` 줄(경로나 글롭). 프로젝트 층은 더하기만 한다 | 발주 검사 · 종결 검사 | 전제 검토는 엔진의 규칙 파일만 읽는다 |
+| `second-judgment` | `lane:` 줄 하나: 라우팅 규칙이 적는 둘째 판정 에이전트 정의 가운데 구현 뒤 단위의 둘째 판정을 맡을 것. 프로젝트 층에서만 읽고(사용자 층의 절은 읽지 않고 경고한다), 그 가운데 하나가 아닌 값·둘째 줄·읽을 수 없는 파일은 기본값으로 가지 않고 둘째 판정을 멈춘다. `/devenv:cycle`의 verify 레인을 정하는 사이클 지점 `judge-conditions`·`grading`과는 다르다 | `devenv_engine.py second-judgment` · 라우팅 규칙 | 엔진 기본 둘째 판정 레인이 둘째 판정을 맡는다 |
+| `grade-gates` | `gate: <glob>` 줄: 발주문 검사가 등급 ④를 내는 저장소의 게이트 경로. 프로젝트 층에서만 읽고(사용자 층의 절은 읽지 않고 알린다), 잘못된 줄은 구현 발주문을 실패시킨다. [발주문 검사](#발주문-검사) 참고 | `dispatch order` · `dispatch close --order-amended` | 게이트 경로가 없어서, 게이트 경로 때문에 등급 4를 받는 쓰기 목록이 없다 |
+| `lanes` | `<role>[@<grade>]: <type name>` 줄: 등급 절차의 역할마다 쓸 에이전트 타입을 엔진 기본표 위에 덮는다. 적은 키만 바뀐다. 프로젝트 층에서만 읽고(사용자 층의 절은 읽지 않고 경고한다), 잘못된 줄이나 model과 effort를 둘 다 고정하지 않은 타입은 기본값으로 가지 않고 `lanes-for`를 멈춘다. `/devenv:cycle`의 레인은 여전히 사이클 지점 `plan-lane`·`critic-lanes`·`grading`이 정한다. [역할 레인](#역할-레인) 참고 | `devenv_engine.py lanes-for` · `dispatch plan`의 역할 줄 | 모든 역할이 엔진 기본 레인 표를 따른다 |
+
+마지막 열은 엔진이 지점마다 가진 구절(`scripts/rules_layer.py`)을 한국어로 옮긴 것이다. `points`가 그 구절을 출력하고, `init-project`가 쓰는 예시 파일이 그 목록을 싣고, 사이클 지점의 구절은 `skills/cycle/SKILL.md`의 기본값 열과 같다.
+
+#### 프로젝트의 모든 지점을 한 표로
+`<python> ~/.claude/scripts/devenv_engine.py points <toplevel> [--home <dir>]`는 그 폴더를 담은 프로젝트에 대해 머리 줄, `set`의 뜻을 적은 줄, 덮어쓰기 지점마다 한 줄 `<지점> · <값> · project: <표시> · user: <표시> · <그대로 두면>`을 위 표의 순서대로 출력한다. 그 뒤에 사용자 층 자신의 줄 `<이름> · <값> · project: <표시> · user-only · <그대로 두면>`이 온다: `context-guard`·`lean-full-keywords`·`doctor-settings`·`project-off`·`cross-critic`·`cross-verify`·`lane-ledger (off)`·`worker-rules (project: off)`. 보여 주기만 하고 값을 쓰지 않는다. `/devenv:doctor init-project`는 파일을 만든 뒤 종료 코드 0인 모든 길에서 같은 표를 출력한다. 표를 만들 수 없거나 출력의 인코딩이 표의 글자를 받지 못하면 그 앞의 줄과 종료 코드는 그대로 두고 stderr에 한 줄을 낸다.
+- 표시는 그 층에 그 지점의 절이 있는지와 그 지점이 그 층을 읽는지만 말한다: `none`, `set`, `set (not read here)`(사용자 층에 적은 프로젝트 전용 지점 `second-judgment`·`grade-gates`·`lanes`, 프로젝트 파일에 적은 사용자 층 전용 절, 그 지점의 읽기가 건너뛰는 옛 이름 파일, 사용자 층의 `worker-rules`에 `project: off` 줄이 있을 때 프로젝트 층의 `worker-rules`, 프로젝트 층의 절이 먼저 답하는 `priority`의 사용자 층 절). 파일을 읽지 못한 층은 그 쪽만 `unreadable`이고, 그 줄은 `points: <n> invalid`에 센다. `set`은 그 절의 줄이 적용됐다는 뜻이 아니다. `lane-ledger`를 느슨하게 하거나 `rounds:`를 올리는 프로젝트 값도 `set`이고, 값 칸은 읽기가 남긴 값을 보인다. 표는 값이 어느 층에서 왔는지 말하지 않는다.
+- 값은 그 지점의 기준 소비자가 쓰는 읽기의 답이다(`second-judgment`는 명령 자신의 판정을 돌린다). 답과 함께 층을 돌려주는 읽기(`second-judgment`·`lanes`·`priority`)는 그 층을 값 옆에 붙인다. 그 지점의 명령이 멈추는 경우에는 그 줄이 `invalid: <까닭>`이 된다. 파일과 줄은 그 명령을 돌려 확인한다. 읽기가 실패하면 그 줄만 `invalid: reader failed`다. 나머지 줄은 이어서 나오고, 마지막 줄은 언제나 `points: <n> invalid`이며(0일 때도 내서 잘린 출력과 구별한다), 종료 코드는 0이다. 스킬 글만 읽는 지점은 `set (<n> lines)`나 `(not set)`이다.
+- 지점마다 그 기준 소비자가 읽는 프로젝트 파일을 읽는다. `grade-gates`와 `premise`는 발주문 검사처럼 main worktree의 파일을, 나머지는 그 worktree의 파일을, 없으면 main worktree의 파일을 읽는다. 연결된 worktree와 main worktree 둘 다에 파일이 있으면 머리 줄 하나가 그 worktree의 읽기가 고른 파일을 밝힌다(이 worktree의 파일이 옛 이름이면 main worktree의 파일). 고른 파일이 이 worktree의 것이면 main worktree의 파일에서 읽은 줄 끝에 `(read from the main worktree)`가 붙는다.
+- 수와 참/거짓은 값 그대로 보이고, `project-off`는 이 저장소에서 꺼진 장치만 보인다. 경로·명령·자유 글이 올 수 있는 지점은 그 지점이 읽는 절을 읽기가 받아들이는 대로 센 줄 수 `set (<n> lines)`만 보이므로(`worker-rules`는 울타리 안 줄을 넣고 사용자 층의 `project: off`를 뺀다) 표에는 홈 경로와 다른 프로젝트의 경로가 실리지 않는다. `second-judgment`와 `lanes`는 그 명령이 출력하는 레인 타입 이름을 보인다.
+- `points`는 메인 세션의 명령이다. 읽기 훅이 서브에이전트에게 허용하는 엔진 명령 목록에 들어 있지 않다.
 
 - 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. 예외는 엔진이 읽는다: `lane-ledger`, `review-rounds`의 `rounds:` 줄(프로젝트 층은 낮추기만 한다. 「검토 회차」 참고), `dispatch-check`의 `command:` 줄(모든 층의 명령을 실행한다. 「발주문 검사」 참고). `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
 - `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000.
@@ -1350,7 +1374,7 @@ flowchart TD
 - Agent 게이트는 아직 호출의 타입을 발주문의 역할 줄과 견주지 않는다.
 
 ### 프로젝트 파일을 git 밖에 두기
-프로젝트 규칙 파일은 코드에 관한 사실이 아니라 한 사람이 그 저장소에서 일하는 방식을 적는다. 그래서 git 밖에 둔다. `.gitignore`에 `.claude/devenv.local.md`를 넣는다. `/devenv:doctor init-project`는 모든 지점을 예시 제목으로 담은 파일을 만든다. git이 아직 그 파일을 무시하지 않으면 `.gitignore` 줄을 출력한다. 파일이 무시되지 않는 동안 doctor의 `rules-ignored` 줄이 경고한다.
+프로젝트 규칙 파일은 코드에 관한 사실이 아니라 한 사람이 그 저장소에서 일하는 방식을 적는다. 그래서 git 밖에 둔다. `.gitignore`에 `.claude/devenv.local.md`를 넣는다. `/devenv:doctor init-project`는 모든 지점을 예시 제목으로 담은 파일을 만든다. git이 아직 그 파일을 무시하지 않으면 `.gitignore` 줄을 출력하고, 이어서 `points` 표를 출력한다(「프로젝트의 모든 지점을 한 표로」 참고). 파일이 무시되지 않는 동안 doctor의 `rules-ignored` 줄이 경고한다.
 
 ### 무엇은 적으면 안 되는가
 - **엔진 규칙의 재진술.** 스킬 문서가 이미 정한 내용을 다시 적지 않는다. 엔진이 바뀔 때 두 곳이 어긋난다.
@@ -1521,6 +1545,8 @@ worktree 브랜치를 통합 브랜치에 합칠 때는 아래 순서를 따른�
   - `paths`: `rules_layer.py paths`
   - `second-judgment`: `rules_layer.py second-judgment`(「프로젝트 층이 덮어쓰는 지점」 참고)
   - `lanes-for`: `rules_layer.py lanes-for`(「역할 레인」 참고)
+  - `priority`: `rules_layer.py priority`(「작업 순서」 참고)
+  - `points`: `rules_layer.py points`(「프로젝트의 모든 지점을 한 표로」 참고)
   - `exempt-record`·`exempt-check`: `review_exempt.py record`·`check`(「검토 회차 면제」 참고)
   - `agent-def`: `agent_def.py`(「에이전트 정의 조회」 참고)
   - `records`: `records.py`(「기록 등록부」 참고)

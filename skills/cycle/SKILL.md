@@ -183,7 +183,10 @@ applied. The older file name `handoff-rules.local.md` carries the handoff points
 there are not applied.
 
 `/devenv:doctor init-project` creates the project file with every point as a sample heading and shows
-the line that keeps it out of git: put `.claude/devenv.local.md` in `.gitignore`.
+the line that keeps it out of git: put `.claude/devenv.local.md` in `.gitignore`. It then prints the
+`points` table: each point's value, whether each layer holds a section for it (not whether its lines
+apply), and what happens when it is left alone, which for these points is the Engine default column
+below (the engine holds the same text).
 
 | Id | What it sets | Engine default |
 |---|---|---|

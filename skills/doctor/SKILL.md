@@ -62,4 +62,7 @@ itself failed. A live SKIP does not change the exit code.
 
 `dev on` and `dev off` switch developer mode, which records runs and hook decisions as counts; `dev report`
 summarizes those records. `init-project` creates `.claude/devenv.local.md` in this project when it is
-missing and prints the `.gitignore` line to add.
+missing and prints the `.gitignore` line to add, then the `points` table: one line per override point
+with the answer its reader gives, whether each layer holds a section for it (`set` does not mean its
+lines apply) and what happens when it is left alone, then the user layer's own rows. It only shows; an
+`invalid:` line names the point whose own command stops or whose reader failed.

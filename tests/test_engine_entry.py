@@ -68,6 +68,16 @@ class DelegationTests(EntryCase):
         self.assertFalse(same(other, out["exe"]), "the file check tells two files apart")
         self.assertEqual("stub stderr\n", proc.stderr)
 
+    def test_priority_and_points_run_the_rules_layer(self):
+        for command in ("priority", "points"):
+            with self.subTest(command):
+                proc = self.run_entry(command, "/some repo", "--home", "/h")
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                out = json.loads(proc.stdout)
+                self.assertEqual(("rules_layer.py", [command, "/some repo", "--home", "/h"]),
+                                 (out["script"], out["args"]))
+                self.assertEqual(2, self.run_entry(command, ".", "--exit", "2").returncode)
+
     def test_review_runs_the_round_ledger_script(self):
         proc = self.run_entry("review", "record", "/repo", "/repo/plan-review-verdict.md")
         self.assertEqual(0, proc.returncode, proc.stderr)

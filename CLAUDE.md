@@ -42,7 +42,7 @@ Not built yet (section 1 holds the goal-to-device table, section 8 the list):
 - Choosing a grade from a request. The main session writes the write list and the header grade; `dispatch order` proposes a grade from the write list's paths and refuses a lower header grade without a reason.
 - The procedure and the order frame for a stage other than implementation. `dispatch plan` prints the steps of an implementation order's grade and writes its frame; an order of any other stage is written whole by the main session.
 - Checking that a call's type matches the role line of its order. `lanes-for` gives each role's lane from the bundle's default table and `## lanes`, and `dispatch plan` fills the role line with it; the Agent gate does not compare them.
-- A project setup that shows every choice point and what happens when it is left alone.
+- A project setup that asks for a value and writes it. `points` shows every override point with the answer its reader gives, whether each layer holds a section for it, and what happens when it is left alone; it only shows, and does not say which layer a value came from.
 
 Where to read: the order-to-close flow is section 6.9, every guard with its limits is section 7, and what devenv does not do is section 8.
 

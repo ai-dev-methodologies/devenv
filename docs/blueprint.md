@@ -22,7 +22,7 @@ This section owns the goal sentence and the states in the table below. `README.m
 | 1. Dispatch | The order template (`dispatch plan`), the order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the merge (`dispatch merge`), the registry (`records`) | Partly. A grade is proposed from the write list, the steps of its procedure and the lane of each role are printed and the frame of an implementation order is written with its role line filled, the review structure it needs is checked, and a closed order is merged and recorded. Not built: a grade chosen from a request, and a check that a call's type matches the role line of its order | Section 6.9, and section 8 ("What is not built yet"); [Order Check](../README.md#order-check) |
 | 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Works. The return length gate acts only while lean mode is on | Sections 4.5 and 4.7; [Lane Ledger](../README.md#lane-ledger), [Review Rounds](../README.md#review-rounds) |
 | 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | Sections 4.4 and 6.4; [Handoff and Resume](../README.md#handoff-and-resume) |
-| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle and the machine setup work. Not built: a project setup that shows every choice point and what happens when it is left alone | Sections 3, 6.2, 6.5 and 6.6; [Rule Layers](../README.md#rule-layers), [Baseline](../README.md#baseline) |
+| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle, the machine setup and the `points` table (every override point with its value in use and what happens when it is left alone) work. Not built: a project setup that asks for a value and writes it | Sections 3, 6.2, 6.5 and 6.6; [Rule Layers](../README.md#rule-layers), [Baseline](../README.md#baseline) |
 
 A request flows along one line: request, grade, procedure, order, run, return, verify, record, merge. Three things stand beside the line: the handoff carries the session, lean mode keeps the main session's context small (on by default; it stops only where the user turned it off), and the lane ledger keeps a lane from being forgotten. Section 6.9 gives each stage what the engine makes or checks, what the main session decides, and what is built now. The main session plans, decides and writes orders. Work that is long or costs many tokens goes to a lane whose model and effort fit it, and a lane that fails moves up one tier at a time. That is a rule in the routing sentences: no hook stops the main session from doing the work itself.
 
@@ -441,7 +441,7 @@ A project chooses in six groups. Each point has a line for what happens when it 
 | 5. Record | `## paths` (`records_root`, `.claude/reports` by default) and `/devenv:lean` with its `## lean-limits`; the handoff folder has no setting | Records under `.claude/reports`, the fixed handoff folder, lean mode off |
 | 6. Switching off | `## project-off` of the user layer, per repository, for a repository that has its own gates | Nothing is switched off |
 
-No command shows these groups together and asks. The project layer is written by hand from the sample `/devenv:doctor init-project` creates (6.5), and what loosens a guard (a higher round cap, `## project-off`) is written in the user layer only. A project setup that shows every point with its default is not built.
+No command shows these groups together and asks. The project layer is written by hand from the sample `/devenv:doctor init-project` creates (6.5), and what loosens a guard (a higher round cap, `## project-off`) is written in the user layer only. `devenv_engine.py points <toplevel>` shows every override point with the answer its reader gives, whether each layer holds a section for it that it reads, and what happens when it is left alone; it does not say which layer a value came from, and nothing asks for a value or writes one.
 
 ### 6.3 Daily Use
 
@@ -535,7 +535,7 @@ A project hook or gate tool calls the engine through the fixed entry script, nev
 <python> ~/.claude/scripts/devenv_engine.py --gate <command> [arguments...]
 ```
 
-- The commands are a closed list: `paths`, `second-judgment`, `lanes-for`, `exempt-record`, `exempt-check`, `agent-def`, `records`, `lanes`, `review`, `dispatch`, `publish-check`.
+- The commands are a closed list: `paths`, `second-judgment`, `lanes-for`, `priority`, `points`, `exempt-record`, `exempt-check`, `agent-def`, `records`, `lanes`, `review`, `dispatch`, `publish-check`.
 - `--gate` keeps exit 0 and turns every other exit into 2, which a PreToolUse hook reads as a block. Exit 4 (engine not found) is always a block in a gate.
 - A hook that needs another pass code (`agent-def` exit 1, no definition) calls without `--gate` and folds the codes itself.
 - A Stop hook does not use `--gate`, and it passes on exit 4 with a message to the user: blocking there would block every turn end.
@@ -665,7 +665,7 @@ What is not built yet (the goal in section 1 includes all of it; the table there
 - Verification by the engine beyond the closing check: choosing the tests a change touches, a mutation sample, and the brief and call of an outside judge, with its stop rule (once per slot and one confirmation; what remains afterwards goes to the follow-up list, and the closing condition is that the list holds it).
 - A place for an outside tool in the procedure of each grade. The cycle's `external-critic` point, the `## cross-critic` answer and `/devenv:cross-verify` exist; no grade's procedure calls them.
 - A cost cap per grade (main turns, lanes, review rounds), and anything that measures it.
-- A project setup that shows every choice point of the six groups in 6.2, each with what happens when it is left alone.
+- A project setup that asks for a value and writes it. `points` (and `init-project` after the sample) shows every override point with the answer its reader gives, whether each layer holds a section for it, and what happens when it is left alone, but not which layer a value came from; it does not show the six groups of 6.2 as groups, and it neither asks nor writes.
 - A hook that stops the main session from doing the work itself. The main-session rule file holds it as a sentence only; the Agent gate acts only where the delegation group is chosen.
 
 What has not been checked (from the README):
