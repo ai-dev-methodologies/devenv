@@ -182,6 +182,11 @@ ROUNDS_RANGE = (1, 10)
 UNIT_ENDINGS = ("-goal", "-judge", "-structure")
 STRUCTURE_ENDING = "-structure"
 STRUCTURE_AT = 3
+# The end of the N check's refusal for a start not after a readable row time (not the start-marker refusals, not a row
+# time that cannot be read) and of the changed-while refusal: the new lane they send to may be refused by the Agent
+# gate while the refused lane's reserved round runs (hook_agent.round_problem); another refusal may come first.
+LANE_HELD = (". If the Agent gate refuses the new lane because the round reserved for the refused lane is still "
+             "running, that refusal says when the round lapses or how it is cleared")
 # The labels of a structure verdict and of the chosen option line, Korean written as named escapes so this file holds
 # no Korean letters (tests/test_docs.py keeps Korean out of the engine): found "a structural cause", none "no
 # structural cause", finding, common cause, option, cost, pick, again "fix it once more", chosen.
@@ -923,7 +928,7 @@ def new_lane_problem(args, key: str, state: Path, top: Path, home: Path) -> str 
                 at = None
             if at is None or math.floor(s) <= at:
                 return (f"not a new lane (N check): {agent} first started at {started}, not after {r[0]} round {r[1]} "
-                        f"of {unit} recorded at {r[6]}" + redo)
+                        f"of {unit} recorded at {r[6]}" + redo + (LANE_HELD if at is not None else ""))
     # D: the newest line of the name at or before S names this verdict file
     lanes = state / load_sibling("hook_agent").LANES_NAME
     chosen = None
@@ -1114,7 +1119,7 @@ def record_steps(args, state: Path, top: Path, copied: list) -> str:
                               f"now, record that saved return with --from-file; a verdict with H recorded after that "
                               f"lane started makes it no longer a new lane (its next return is refused by the "
                               f"new-lane check), so then dispatch a new review lane under a new name and record its "
-                              f"saved return")
+                              f"saved return" + LANE_HELD)
         rnd = sum(1 for r in rows if r[0] == key) + 1
         copy = copy_name(key, rnd)
         keep_copy(state / copy, data, top)

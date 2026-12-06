@@ -187,6 +187,10 @@ STARTED = time.monotonic()
 CHECK_LINES = 3  # output lines of a failing check shown in the reason
 WARNING_HEAD = "WARNING:"  # a passing check's output line that starts with this may be handed to the model
 ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cut to this many characters
+# The advice line of a structure review call that passes while a round of its unit is reserved and unrecorded: that
+# round's key and number, and what the N check refuses; facts only, no step. Within ADVICE_CHARS with the longest key
+# and round (196 and 6 characters).
+STRUCTURE_NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
 ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it from the account database (tests set it)
 # `<task>-<model>-<effort>`: the model token is a family word (checked against the pin), the effort one of Claude
@@ -589,10 +593,11 @@ def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
     return None if code == 0 else (err.getvalue().strip().replace("\n", " ") or f"exit {code}") + f" (exit {code})"
 
 
-def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str = "-") -> str | None:
+def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str = "-",
+                   advice: list | None = None) -> str | None:
     """The refusal reason for a review round (a prompt with a `Verdict file:` line), or None. Outside a git
-    repository the ledger has no place: the round is not counted and `notices` gets one line. Raises Skip when the
-    round ledger or the paths cannot be read."""
+    repository the ledger has no place: the round is not counted and `notices` gets one line. `advice` gets the note
+    of round_problem. Raises Skip when the round ledger or the paths cannot be read."""
     verdicts = field_values(prompt, VERDICT_FIELD)
     if not verdicts:
         return None
@@ -616,16 +621,17 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str 
     try:
         state_top, state = rr.state_location(cwd)
         with rr.locked_ledger(state, state_top) as (_, rows):  # judged and reserved under the ledger's lock
-            return round_problem(rr, rows, state, state_top, key, path, claude, cwd, session)
+            return round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice)
     except rr.Stop as exc:
         raise Skip(f"review round ledger: {exc.reason}")
 
 
-def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -> str | None:
+def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice=None) -> str | None:
     """review_problem's judgement under the ledger's lock: an unrecorded verdict, a reserved round of the key whose
     verdict was written but not recorded, the cap (one confirmation round after a round that reached it with H above
     0), then a round of the same key that is still running. A call that passes reserves its round (review_rounds
-    RUNNING_NAME)."""
+    RUNNING_NAME); a structure key's call that passes while a round of its unit (`<unit>`, `<unit>-goal`,
+    `<unit>-judge`) still holds adds STRUCTURE_NOTE for the first such round to `advice`, judging nothing."""
     entry = "<python> ~/.claude/scripts/devenv_engine.py review record"
     try:
         digest = rr.file_digest(path)
@@ -686,10 +692,24 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session) -
                  f"Past the cap it does not lapse with time: record its verdict; if the verdict is lost, {lost} "
                  f"A round that never ran is cleared only by the user deleting that file; never write a verdict "
                  f"yourself to clear it.")
+        if key.endswith(rr.STRUCTURE_ENDING):
+            # a lane whose start is not after a row of the unit can never record this round; a refusal for a start
+            # marker that cannot be read, or a changed-while refusal, may pass on a later try, so neither is named
+            lapse += (" Only if that round's lane had its structure verdict refused by the N check as first started "
+                      "not after a row of the unit: that lane can never record it, "
+                      + ("so wait until the round lapses, or " if mine[1] <= cap else
+                         "and past the cap the round does not lapse, so ")
+                      + f"ask the user to delete {running_file} by hand (that clears the reserved rounds of every key: "
+                        f"the user checks with the other sessions first); then dispatch a new lane under a new name.")
         return (f"[devenv] Denied: round {mine[1]} of review target {key} is running (called at "
                 f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(mine[5]))} with verdict file {mine[2]}); one round "
                 f"runs at a time. Wait for its verdict and record it, then call again. {lapse}")
     rr.write_running(state, state_top, [r for r, _ in live] + [(key, done + 1, str(path), digest, session, now)])
+    if advice is not None and key.endswith(rr.STRUCTURE_ENDING):
+        unit = rr.unit_state([], key)["unit"]  # as the N check reads it
+        held = next((r for r, _ in live if r[0] in (unit, unit + "-goal", unit + "-judge")), None)
+        if held is not None:
+            advice.insert(0, STRUCTURE_NOTE.format(held[0], held[1]))  # first: advise keeps ADVICE_LINES lines
     return None
 
 
@@ -697,11 +717,11 @@ def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None,
                    advice: list | None = None) -> str | None:
     """The refusal reason from the order check (`## dispatch-check`) or the review round count, or None. The round
     is judged last, so the round it reserves belongs to a call that goes ahead. `advice` collects the warning lines
-    of the order checks."""
+    of the order checks and the note of a structure review (round_problem)."""
     session = session if isinstance(session, str) and SESSION_KEY.fullmatch(session) else "-"
     return (order_problem(prompt, claude, cwd, subagent, advice)
             or seal_problem(prompt, claude, cwd)
-            or review_problem(prompt, claude, cwd, notices, session))
+            or review_problem(prompt, claude, cwd, notices, session, advice))
 
 
 def named_orders(orders, cwd: Path) -> list:

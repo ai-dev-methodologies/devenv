@@ -668,6 +668,17 @@ class DispatchCheckTests(Case):
 SESSION = "00000000-0000-4000-8000-0000000000e5"
 
 
+# structdead: the gate's note for a structure review that passes while a round of its unit is unrecorded (W1), and
+# the sentence its refusal of a running structure round ends with, within the cap and past it (W4)
+NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
+W4_HEAD = (" Only if that round's lane had its structure verdict refused by the N check as first started not after a "
+           "row of the unit: that lane can never record it, ")
+W4_USER = ("ask the user to delete {} by hand (that clears the reserved rounds of every key: the user checks with the "
+           "other sessions first); then dispatch a new lane under a new name.")
+WITHIN = W4_HEAD + "so wait until the round lapses, or " + W4_USER
+PAST = W4_HEAD + "and past the cap the round does not lapse, so " + W4_USER
+
+
 def review_verdict(h, body="x"):
     return f"Received follow-up instructions: 0\nH {h} · M 0 · L 0\n{body}\n"
 
@@ -1719,6 +1730,131 @@ class StructureGateTests(Case):
         data = self.order("x")
         data["cwd"] = str(tree)
         self.assertIn("x needs a structure review", self.denied_here(module, data))
+
+    def structure(self, name):
+        """A structure review call (a review type) with the line `Verdict file: .improve/engine/<name>`."""
+        return self.call("reviewer" + "-high", model="opus", effort="high",
+                         prompt=f"Review it.\nVerdict file: .improve/engine/{name}\n")
+
+    def reserve_row(self, key, rnd, ago=0):
+        """A reservation row of `key` round `rnd` made `ago` seconds before now, its verdict file absent (unchanged)."""
+        import time
+        running = self.state / "review-running.tsv"
+        self.state.mkdir(parents=True, exist_ok=True)
+        head = "" if running.exists() else load_hook().load_sibling("review_rounds").RUNNING_HEADER
+        with running.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(f"{head}{key}\t{rnd}\t{self.area / (key + '-verdict.md')}\t-\t-\t{int(time.time()) - ago}\n")
+
+    def test_a_structure_review_while_a_round_of_its_unit_is_unrecorded_passes_with_a_note(self):  # structdead W1
+        note = NOTE
+        # (a) no reservation of the unit: the call passes with no note; a reservation of another unit gives none
+        self.assertIsNone(self.passed(self.review("z-goal-verdict.md")))
+        self.assertIsNone(self.passed(self.structure("y-structure-verdict.md")))
+        # (b) a running round of the unit (x-goal round 1, reserved by the gate): the same pass, and one note line
+        self.rows(("x", 1, 1), ("x-judge", 1, 1))
+        self.assertIsNone(self.passed(self.review("x-goal-verdict.md")))
+        out = self.passed(self.structure("x-structure-verdict.md"))
+        self.assertEqual({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "additionalContext": note.format("x-goal", 1)}}, out)
+        self.assertIn("x-structure", self.running_keys())  # reserved as before
+        # (c) a written, unrecorded round of the unit is live too; a round already recorded is not
+        self.reserve_row("u-goal", 2)
+        (self.area / "u-goal-verdict.md").write_text(review_verdict(1), encoding="utf-8")
+        out = self.passed(self.structure("u-structure-verdict.md"))
+        self.assertEqual(note.format("u-goal", 2), out["hookSpecificOutput"]["additionalContext"])
+        self.reserve_row("t-goal", 1)
+        self.rows(("t-goal", 1, 1))
+        self.assertIsNone(self.passed(self.structure("t-structure-verdict.md")))
+        # (d) the longest key and round still fit the advice line's limit
+        rr, ha = load_hook().load_sibling("review_rounds"), load_hook()
+        unit = "v" * (200 - len(rr.STRUCTURE_ENDING))
+        self.reserve_row(unit + "-judge", 999999)
+        out = self.passed(self.structure(f"{unit}-structure-verdict.md"))
+        line = out["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(note.format(unit + "-judge", 999999), line)
+        self.assertLessEqual(len(line), ha.ADVICE_CHARS)
+        # (e) a call of a unit key is judged as before and gets no note
+        self.reserve_row("w-goal", 1)
+        self.assertIsNone(self.passed(self.review("w-verdict.md")))
+
+    def test_a_running_structure_round_names_the_way_out_after_an_n_check_refusal(self):  # structdead W4
+        running = self.state / "review-running.tsv"
+        within, past = WITHIN, PAST
+        # (a) within the cap: the lapse time, the record and the user's way stay, and the sentence follows
+        self.assertIsNone(self.passed(self.structure("x-structure-verdict.md")))
+        reason = self.denied(self.structure("x-structure-verdict.md"))
+        self.assertRegex(reason, r"It lapses when that round is recorded, or at \d\d:\d\d UTC while its verdict "
+                                 r"file is unchanged\.")
+        self.assertIn("Wait for its verdict and record it, then call again.", reason)
+        self.assertIn(within.format(running), reason)
+        self.assertNotIn(past.format(running), reason)
+        # (b) past the cap (3 here): no waiting, only the user's way
+        running.unlink()
+        self.reserve_row("y-structure", 4)
+        reason = self.denied(self.structure("y-structure-verdict.md"))
+        for needle in ("Past the cap it does not lapse with time", "counts as a round", "by hand",
+                       "A round that never ran is cleared only by the user deleting that file"):
+            self.assertIn(needle, reason)
+        self.assertIn(past.format(running), reason)
+        self.assertNotIn(within.format(running), reason)
+        self.assertNotIn("wait until", reason)
+        # (b2) structdead F5: a round at the cap (3) is within it: the waiting and the lapse time are said
+        running.unlink()
+        self.reserve_row("v-structure", 3)
+        reason = self.denied(self.structure("v-structure-verdict.md"))
+        self.assertRegex(reason, r"It lapses when that round is recorded, or at \d\d:\d\d UTC")
+        self.assertIn(within.format(running), reason)
+        self.assertNotIn(past.format(running), reason)
+        # (c) a running round of another key gets neither sentence
+        self.assertIsNone(self.passed(self.review("z-verdict.md")))
+        reason = self.denied(self.review("z-verdict.md"))
+        for needle in ("round 1 of review target z is running", "It lapses when that round is recorded"):
+            self.assertIn(needle, reason)
+        self.assertNotIn("N check", reason)
+
+    def test_the_note_reads_the_unit_key_itself_and_no_lapsed_round(self):  # structdead F3
+        # (a) only the unit key itself is reserved: the note names it and its round
+        self.reserve_row("q", 2)
+        out = self.passed(self.structure("q-structure-verdict.md"))
+        self.assertEqual(NOTE.format("q", 2), out["hookSpecificOutput"]["additionalContext"])
+        # (b) an unrecorded round within the cap whose time has passed has lapsed: no note
+        rr = load_hook().load_sibling("review_rounds")
+        self.reserve_row("p-goal", 1, ago=rr.RESERVE_SECONDS + 1)
+        self.assertIsNone(self.passed(self.structure("p-structure-verdict.md")))
+
+    def test_the_note_gives_facts_and_no_step_while_the_unit_does_not_stand(self):  # structdead F9
+        # one verdict with H recorded: the unit does not stand, its goal review round runs; the note still comes and
+        # says only that the round is reserved and unrecorded and what the N check refuses (no `record` step)
+        self.rows(("s", 1, 1))
+        rr = load_hook().load_sibling("review_rounds")
+        self.assertFalse(rr.unit_state(rr.parse_rows(self.ledger.read_text(encoding="utf-8"), self.ledger),
+                                       "s-structure")["standing"])
+        self.assertIsNone(self.passed(self.review("s-goal-verdict.md")))
+        line = self.passed(self.structure("s-structure-verdict.md"))["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(NOTE.format("s-goal", 1), line)
+        self.assertIsNone(re.search(r"\brecord\b", line, re.IGNORECASE), line)
+        self.assertNotIn("first", line)
+        for fact in ("s-goal r1 is reserved, unrecorded", "N check refuses structure lanes not started after every "
+                                                          "unit row"):
+            self.assertIn(fact, line)
+
+    def test_the_note_comes_before_the_order_check_lines_that_fill_the_advice(self):  # structdead F2
+        checker = self.tmp / "warn.py"
+        checker.write_text("for n in range(10):\n    print(f'WARNING: grade warnings skipped (E{n})')\n",
+                           encoding="utf-8")
+        (self.proj / ".claude").mkdir(exist_ok=True)
+        (self.proj / ".claude" / "devenv.local.md").write_text(
+            f"## dispatch-check\ncommand: {shlex.quote(sys.executable)} {shlex.quote(str(checker))}\n",
+            encoding="utf-8")
+        order = self.tmp / "plain.md"
+        order.write_text("order\n", encoding="utf-8")
+        self.reserve_row("x-goal", 1)
+        call = self.call("reviewer" + "-high", model="opus", effort="high",
+                         prompt=f"Review it.\nOrder file: {order}\nVerdict file: .improve/engine/x-structure-verdict.md\n")
+        lines = self.passed(call)["hookSpecificOutput"]["additionalContext"].split("\n")
+        self.assertEqual(10, len(lines))
+        self.assertEqual(NOTE.format("x-goal", 1), lines[0])
+        self.assertEqual([f"WARNING: grade warnings skipped (E{n})" for n in range(9)], lines[1:])
 
 
 class LaneRecordTests(Case):

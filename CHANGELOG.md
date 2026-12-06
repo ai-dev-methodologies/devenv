@@ -8,6 +8,13 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- A structure review call that passes while a round of its unit is reserved and unrecorded gets one advice line, first
+  in the list, with two facts: that round is reserved and unrecorded, and the N check refuses structure lanes not
+  started after every row of the unit. The N check's refusal of a lane started not after a readable row time and the
+  changed-while refusal of `review record` say that if the gate refuses the new lane for the refused lane's running
+  round, that refusal says how it clears; the gate's refusal of a running `-structure` round says what to do if that
+  lane was refused by the N check as started not after a row (wait for the lapse or ask the user to clear the running
+  rounds file, which clears every key's rounds; past the cap only the user). No call is judged differently.
 - `devenv_engine.py points <toplevel>` prints every override point with the answer its reader gives, a mark per
   layer (`project:` and `user:` with `none`, `set`, `set (not read here)` as the point's reader picks its layers, or
   `unreadable` for that layer only; `set` does not mean the lines apply) and what happens when it is left alone; a
