@@ -97,7 +97,10 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    `~/.claude/state/returns/<session id>/<agent id>-<n>.md` whose first two lines are the first two lines
    of the return you received; an agent woken again saves its short answers too, so the highest number
    is not always the verdict. The reply saved right after a send-back for length is named `<agent id>-<n>-rewrite.md`;
-   `review record` refuses it, so pick the agent's earlier `<agent id>-<n>.md` or record without `--from-file`. When a fact needed
+   `review record` refuses it, so pick the agent's earlier `<agent id>-<n>.md` or record without `--from-file`.
+   One exception to the Write rule: when a lane's write of its verdict file is refused, write the text it returns
+   between `--- verdict ---` and `--- end ---` to the verdict file as it came, without a change, and record that
+   file with `review record <dir> <verdict file>` and no `--from-file`. When a fact needed
    for the verdict is missing or unclear, do not read the full file: ask the same agent for that item
    only, or extract only the needed part with a script. Ask as many times as needed, narrowing each
    time (item, then evidence line, then the source range).

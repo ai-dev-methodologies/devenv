@@ -164,6 +164,13 @@ class LeanSkillTests(test_docs.Base):
                       "no file.", text)
         self.assertNotIn("next action, and the full text as a file path", text)
 
+    def test_a_refused_lane_write_is_written_to_the_verdict_file_by_the_main_session(self):
+        text = flat(self.text)
+        self.assertIn("never write a review verdict out again with Write", text)
+        self.assertIn("when a lane's write of its verdict file is refused, write the text it returns between "
+                      "`--- verdict ---` and `--- end ---` to the verdict file as it came, without a change, and "
+                      "record that file with `review record <dir> <verdict file>` and no `--from-file`", text)
+
     def test_enforcement_section_states_what_is_blocked_and_what_is_not(self):
         self.has("## What the hooks enforce")
         self.matches(r"(?s)Read of a large text file.{0,200}?is refused")
@@ -259,6 +266,120 @@ class CycleSkillTests(test_docs.Base):
                 self.has(phrase)
         self.assertNotIn("names a report file", self.text)
         self.assertNotIn("the report file the order names", self.text)
+
+    def return_rules(self):
+        return self.text.split("## Role return rules", 1)[1].split("## Recording each verdict", 1)[0]
+
+    @staticmethod
+    def definition_return(name):
+        text = test_docs.read(ROOT / "baseline" / "files" / "agents" / name)
+        return text.split("\n## Return\n", 1)[1]
+
+    def test_review_return_rules_carry_the_closing_lines_and_not_only_the_path(self):
+        rules = self.return_rules()
+        self.assertNotIn("return only line 1, line 2 and the path.", rules)
+        for phrase in (
+            "Line 1 is `Additional instructions received: n`",
+            "then the two closing lines",
+            "`Key decision and why: <the main choice you made and its reason>`",
+            "`Order wrong or better way: <where the order was wrong, or a better way to its goal; none if neither>`",
+            "(inferred)",
+            "(unverified)",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rules)
+
+    def test_review_return_rules_give_the_refused_write_path_with_both_markers(self):
+        rules = self.return_rules()
+        for phrase in (
+            "with Bash",
+            "`cat > <path> <<'DEVENV_VERDICT_EOF'`",
+            "put the whole verdict in the return, unchanged, between a line `--- verdict ---` and a line "
+            "`--- end ---`; the main session writes that text to the verdict file",
+            "Never run `review record`",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rules)
+
+    def test_a_structure_review_lane_writes_no_verdict_file(self):
+        rules = self.return_rules()
+        self.assertIn("A lane whose `Verdict file:` key ends with `-structure` writes no file: it returns the "
+                      "whole verdict as its last message, and the main session records it with "
+                      "`review record --from-file`.", rules)
+        self.assertIn("The order that `review record`'s `next:` line gives decides this, ahead of the lines above, "
+                      "and its first line is the one that `next:` line names, not "
+                      "`Additional instructions received`.", rules)
+        self.assertIn("is held to that section, except a `-structure` lane (below)", self.text)
+
+    def test_a_second_judgment_lane_has_its_verdict_line(self):
+        self.assertIn("line 3 is the verdict (pass / needs changes / reject)", self.return_rules())
+
+    def test_a_type_with_a_return_section_is_held_to_it(self):
+        self.assertIn("A review type whose agent definition has a `## Return` section is held to that section",
+                      self.return_rules())
+
+    def test_return_rules_use_the_pieces_the_definitions_fix(self):
+        rules = self.return_rules()
+        for name in ("reviewer" + "-high.md", "judge" + "-xhigh.md"):
+            definition = self.definition_return(name)
+            for piece in ("`--- verdict ---`", "`--- end ---`", "`H n \u00b7 M n \u00b7 L n`",
+                          "`Additional instructions received: n`", "`Key decision and why:",
+                          "`Order wrong or better way:", "DEVENV_VERDICT_EOF", "(adds a condition)"):
+                with self.subTest(definition=name, piece=piece):
+                    self.assertIn(piece, definition)
+        for piece in ("`--- verdict ---`", "`--- end ---`", "`H n \u00b7 M n \u00b7 L n`",
+                      "`Additional instructions received: n`", "`Key decision and why:",
+                      "`Order wrong or better way:", "DEVENV_VERDICT_EOF", "(adds a condition)"):
+            with self.subTest(piece=piece):
+                self.assertIn(piece, rules)
+
+    def test_the_count_limit_lists_h_first_and_keeps_every_finding_in_the_verdict_file(self):
+        self.assertIn("A return carries at most 10 findings. A return lists H first and gives only the count of "
+                      "the findings beyond the tenth; every finding stays in the verdict file, or in the text that "
+                      "replaces a refused write.", self.return_rules())
+
+    def test_a_fix_that_adds_a_condition_keeps_its_mark_and_the_method_mark_follows(self):
+        rules = self.return_rules()
+        self.assertIn("In every round, when a fix sentence you write creates a condition the order did not have, "
+                      "end that sentence with `(adds a condition)`.", rules)
+        self.assertIn("A fix sentence you end with `(adds a condition)` keeps that mark at its own end; when that "
+                      "sentence is the last one on a finding line, the method mark follows it and stays last on "
+                      "the line.", rules)
+
+    def test_lean_sends_back_an_unmarked_return_and_exempts_the_short_verdict_return(self):
+        rules = self.return_rules()
+        self.assertIn("While lean mode is on, a return with none of these marks is sent back once when the "
+                      "type's definition asks for them (the baseline definitions do); a return that holds only "
+                      "line 1, line 2, the verdict line of a judgment lane and the verdict file path needs none.",
+                      rules)
+        self.assertNotIn("never checks their format", self.text)
+        self.has("sends back a return of a type whose definition asks for the check marks when it holds none of them")
+
+    def test_an_order_equivalent_closing_line_and_an_end_line_come_with_the_closing_pair(self):
+        self.assertIn("If the order asks for a line with the same meaning, that line is the closing line. A "
+                      "closing line the order fixes for the end goes before the closing lines.",
+                      self.return_rules())
+
+    def test_what_did_not_fit_is_said_and_background_work_is_finished(self):
+        rules = self.return_rules()
+        self.assertIn("If something does not fit, say what you left out.", rules)
+        self.assertIn("Never leave work running in the background when you return.", rules)
+
+    def test_without_a_verdict_file_line_no_file_is_written(self):
+        self.assertIn("Without a `Verdict file:` line, write no file and return the findings as above.",
+                      self.return_rules())
+
+    def test_the_heredoc_body_is_text_for_a_review_type_with_a_return_section(self):
+        self.assertIn("For a review type whose agent definition has a `## Return` section, backticks and script "
+                      "names in the body are text, not commands: the hook judges the target path only, unless the "
+                      "body also names a guarded path.", self.return_rules())
+
+    def test_the_judgment_line_is_in_the_file_and_in_the_short_return(self):
+        rules = self.return_rules()
+        self.matches(r"write the whole verdict to that one file with Bash \(line 1, line 2, the verdict line of a "
+                     r"judgment lane, every finding", rules)
+        self.matches(r"and return only line 1, line 2, the verdict line of a judgment lane and the path, then the "
+                     r"two closing lines", rules)
 
     def test_each_verdict_is_recorded_before_the_next_review_of_its_file(self):
         self.has("devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py record <toplevel> <verdict file> "
