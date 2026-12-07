@@ -8,6 +8,11 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- The return rules of review and judgment lanes in the `cycle` and `lean` skills and the README now say what the agent
+  definitions' `## Return` section says: line 1, line 2, the two closing lines, the check marks, a verdict written by
+  a heredoc into the `Verdict file:` path, the text between `--- verdict ---` and `--- end ---` when that write is
+  refused (the main session writes it to the file as it came), and the structure review lane that writes no file and
+  returns the whole verdict. Text only: no script or agent definition changes.
 - A subagent's Bash guard takes three more calls. In a project with seals: `uv run <engine script>.py ...` and
   `uv run --no-project <engine script>.py ...` (the script the very next word, not an option) judged as with a
   `python` word, and a `cut` segment by its bare name. In every project: `dispatch_check.py plan <area folder> <name>

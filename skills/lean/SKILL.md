@@ -101,6 +101,9 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    for the verdict is missing or unclear, do not read the full file: ask the same agent for that item
    only, or extract only the needed part with a script. Ask as many times as needed, narrowing each
    time (item, then evidence line, then the source range).
+   One exception to the Write rule: when a lane's write of its verdict file is refused, write the text it returns
+   between `--- verdict ---` and `--- end ---` to the verdict file as it came, without a change, and record that
+   file with `review record <dir> <verdict file>` and no `--from-file`.
    An agent whose definition has the pointer rule (the implementers) writes the whole return to the file the
    order names and returns a pointer of at most 8 lines and 1,200 characters with a `return file: <path>`
    line; the gate checks that the path is a non-empty regular file. Read only the lines of that file you need.

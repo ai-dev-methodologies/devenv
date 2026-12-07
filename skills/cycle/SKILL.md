@@ -55,19 +55,24 @@ placed at the top of the report, even when it is downgraded.
 
 ## Role return rules
 
-Every order carries these rules; the engine default text is below. To keep a critic's or verifier's verdict in a file, the order holds one line `Verdict file: <path>`. It is the same field the baseline's review agent definitions read.
+Every order carries these rules; the engine default text is below. To keep a critic's or verifier's verdict in a file, the order holds one line `Verdict file: <path>`. It is the same field the baseline's review agent definitions read. A review type whose agent definition has a `## Return` section is held to that section, except a `-structure` lane (below): this text carries the same rules for the types that have none.
 
 All roles:
 - The last message is the deliverable.
 - Never end on a message without content.
-- Stay within the line limit the order sets.
-- Do not run anything in the background; return as soon as the work is done.
+- Stay within the line limit the order sets. If something does not fit, say what you left out.
+- Do not run anything in the background; return as soon as the work is done. Never leave work running in the background when you return.
 
 Critic and verifier:
-- Line 2 is `H n · M n · L n`.
+- Line 1 is `Additional instructions received: n` (follow-up messages you received after the task).
+- Line 2 is `H n · M n · L n`. In a second, independent judgment lane (see `judge-conditions`), line 3 is the verdict (pass / needs changes / reject).
 - Every finding has the four fields.
-- A return carries at most 10 findings.
-- When the order has a line `Verdict file: <path>`, write the whole verdict to that one file (line 1, line 2, every finding with its evidence, then every section the order asks for) and return only line 1, line 2 and the path. Only that field triggers the file; a path elsewhere in the order does not. Create or change no other file.
+- A return carries at most 10 findings. A return lists H first and gives only the count of the findings beyond the tenth; every finding stays in the verdict file, or in the text that replaces a refused write.
+- When the order has a line `Verdict file: <path>`, write the whole verdict to that one file with Bash (line 1, line 2, the verdict line of a judgment lane, every finding with its evidence, then every section the order asks for, after the findings, none left out) and return only line 1, line 2, the verdict line of a judgment lane and the path, then the two closing lines. Only that field triggers the file; a path elsewhere in the order does not. A gate reads that file, not the return. Create or change no other file. Without a `Verdict file:` line, write no file and return the findings as above.
+- The verdict file is written with one Bash command, a heredoc into that path (`cat > <path> <<'DEVENV_VERDICT_EOF'`, ended by a line `DEVENV_VERDICT_EOF`). Never run `review record`: the main session records each verdict. If the heredoc is refused, put the whole verdict in the return, unchanged, between a line `--- verdict ---` and a line `--- end ---`; the main session writes that text to the verdict file. For a review type whose agent definition has a `## Return` section, backticks and script names in the body are text, not commands: the hook judges the target path only, unless the body also names a guarded path.
+- A lane whose `Verdict file:` key ends with `-structure` writes no file: it returns the whole verdict as its last message, and the main session records it with `review record --from-file`. The order that `review record`'s `next:` line gives decides this, ahead of the lines above, and its first line is the one that `next:` line names, not `Additional instructions received`.
+- End each result line (what changed, what was checked, what was found or what was judged; each finding line is one) with how you know it, in parentheses: `(ran)` you ran it this time, `(reran)` you ran it again after a fix, `(read)` you read a file or an output without running anything, `(inferred)` you concluded it without observing it, `(unverified)` you could not check it. In every round, when a fix sentence you write creates a condition the order did not have, end that sentence with `(adds a condition)`. A fix sentence you end with `(adds a condition)` keeps that mark at its own end; when that sentence is the last one on a finding line, the method mark follows it and stays last on the line. While lean mode is on, a return with none of these marks is sent back once when the type's definition asks for them (the baseline definitions do); a return that holds only line 1, line 2, the verdict line of a judgment lane and the verdict file path needs none.
+- End every return with two closing lines, its last two lines: `Key decision and why: <the main choice you made and its reason>` and `Order wrong or better way: <where the order was wrong, or a better way to its goal; none if neither>`. If the order asks for a line with the same meaning, that line is the closing line. A closing line the order fixes for the end goes before the closing lines. They count toward the line limit.
 
 Executor:
 - Return the list of changed files and each verification command with its result.
@@ -92,8 +97,8 @@ are not counted. The main session records the
 rounds: the evidence guard refuses `review record` from a subagent and any direct change to the ledger or its
 kept copies.
 
-The return gate hook limits the length of returns only while lean mode is on, and never checks their
-format; these rules cover both in every project.
+The return gate hook limits the length of returns only while lean mode is on, and while it is on it sends back a return of a type whose definition asks for the check marks when it holds none of them; it checks no other
+format. These rules cover both in every project.
 
 ## Lane ledger
 
