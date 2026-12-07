@@ -684,7 +684,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 한계: run 행 검사는 토큰만 읽는다. 값을 받지만 목록에 없는 `uv run` 옵션(`--config-file`)은 플래그로 읽어 다음 낱말을 프로그램으로 본다. git 설정(`diff.external`·`core.fsmonitor`)은 허용한 읽기 하위 명령이 프로그램을 실행하게 만들 수 있다. 따옴표 안 값도 일반 토큰으로 판정한다. 그래서 `grep -n "<"`는 연결자로 거부하고, 트리 이름은 어느 인자에 있어도 트리를 적은 것으로 센다.
 - `Order file:` 줄은 어느 호출에서든 검사를 돌리므로 봉인에 걸린다. 실행자 발주 호출에만 쓴다. 같은 줄을 받은 검수·재실행 레인은 거부된다(exit 6).
 - 한계: Agent 게이트의 봉인 확인은 봉인 파일 `<이름>.json`이 있는지만 보고, 그 이름에는 영역이 없다. `## dispatch-check` 명령이 없는 저장소에서는 다른 영역에 봉인된 발주문과 이름이 같은 발주문이 게이트를 지나고, 그 종결 검사가 `seal of <name> belongs to <area>`로 실패한다.
-- 서브에이전트가 Bash로 부른 `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch plan`은 `hook_read.py`가 거부한다. `--reseal` 없는 `dispatch order --dry-run`, `dispatch plan --dry-run`, `dispatch audit`은 통과한다(「증거 보호」 참고).
+- 서브에이전트가 Bash로 부른 `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch plan`은 `hook_read.py`가 거부한다. `--reseal` 없는 `dispatch order --dry-run`, `dispatch plan --dry-run`, `dispatch_check.py plan <area folder> <name> --role review|judge|goal`, `dispatch audit`은 통과한다(「증거 보호」 참고).
 
 #### 발주 종결
 `dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>] [--dry-run]`는 종결 검사다. 메인 세션이 반환을 읽은 뒤, 등록부 행을 쓰기 전에 실행한다. 실패한 검사마다 1줄, 종결 조건 행마다 1줄(`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`)을 출력하고 끝에 `close: PASS`를 낸다. 실패하면 `close: FAIL <n>`과 exit 6이다. 통과하면 종결 표지 `<improve_root>/state/dispatch-seal/<name>.closed`를 쓰고 다음에 실행할 등록부 명령(`close: next:`)을 출력한다.
@@ -857,10 +857,11 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 같은 단순 명령에서 `devenv_engine.py` 뒤 어디에 `lanes`가 있든, 그 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 진입 스크립트 자신의 플래그(`--gate` 등)와 리다이렉션(`2>&1`·`>/dev/null`·`<<< x`·`3<&0` 등)은 건너뛰고 본다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
 - 인터프리터로 돌린 `lane_ledger.py`(`runpy` 포함)도 뒤에 `table`·`check`가 없으면 거부한다. 변수에 통째로 담은 명령과 스크립트 파일에 적은 명령은 잡지 못한다.
 - 서브에이전트는 `review status`만 부를 수 있고 `review record`는 부를 수 없다. 회차는 메인 세션만 기록한다. `agent_id`가 붙은 Bash 호출이 `review` 뒤에 글자 그대로의 `status`가 아닌 것을 적거나 `review_rounds.py record`를 부르면 같은 방식으로 거부한다. 인터프리터 옵션을 앞에 둔 실행, `-m review_rounds`, 스크립트를 프로그램으로 실행한 것도 같다. 이름이 `test_`로 시작하는 파일은 스크립트로 보지 않는다.
-- 서브에이전트는 `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch audit`만 부를 수 있고 `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch plan`은 부를 수 없다. 봉인·종결·병합과 발주문의 틀 쓰기는 메인 세션만 한다. `agent_id`가 붙은 Bash 호출이 `dispatch` 뒤에 글자 그대로의 `audit`이 아닌 것을 적거나 `dispatch_check.py order`·`close`를 부르면 같은 방식으로 거부한다. 예외는 단일 명령 하나뿐이다.
+- 서브에이전트는 `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch_check.py plan --role`·`dispatch audit`만 부를 수 있고 `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch plan`은 부를 수 없다. 봉인·종결·병합과 발주문의 틀 쓰기는 메인 세션만 한다. `agent_id`가 붙은 Bash 호출이 `dispatch` 뒤에 글자 그대로의 `audit`이 아닌 것을 적거나 `dispatch_check.py order`·`close`를 부르면 같은 방식으로 거부한다. 예외는 단일 명령 하나뿐이다.
   - 연결자·줄바꿈·주석·`$`·백틱·`<`가 없어야 한다.
   - 스크립트가 읽는 방식으로 인자가 `order --dry-run <order file>`이거나 `plan --dry-run <area folder> <name>`이어야 한다. 값을 받는 옵션은 다음 낱말을 값으로 받으므로 `--home --dry-run`의 `--dry-run`은 home이고 `--tree --dry-run`의 `--dry-run`은 tree다.
   - 옵션은 `order`에는 `--home`만, `plan`에는 `--home`·`--tree`·`--paths`·`--raise`만 줄 수 있다.
+  - 진입 스크립트가 아니라 `dispatch_check.py`로 부른 `plan <area folder> <name> --role review|judge|goal`도 통과한다. `--dry-run`은 한 번 있어도 없어도 되고, 그 밖의 옵션은 `--home <dir>`만 줄 수 있다. `--role`은 `plan`과 두 이름 뒤에 한 번, 셋 가운데 한 값과 함께 오고, 다른 옵션의 값으로 먹힌 것이면 안 된다.
   - `python -m dispatch_check`·`runpy.run_module`·모듈 가져오기·표준 입력 실행은 이때도 거부한다.
 - 진입 스크립트의 명령 자리에 실행 중에 만든 낱말(`$X`·백틱·glob·중괄호)이 있으면 리다이렉션 뒤여도 거부한다.
 - 닫힌 허용 목록(카운터 `guard` 14): 서브에이전트 Bash 명령이 아래 이름 가운데 하나를 적으면 허용 형식일 때만 통과한다. 그 밖은 `engine name in a subagent command outside the allowed forms` 사유로 거부한다.
@@ -873,9 +874,9 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 실행 중에 만든 낱말, `=`가 붙은 낱말, 폴더 부분에 glob이 있는 낱말도 센다. 따라가지 못하는 폴더 이동(`cd $X`·`cd -`·`popd`·하위 셸)이 있어도 센다.
   - 다른 자리의 판정문 이름 파일을 읽기만 하는 명령은 이 목록이 판정하지 않는다. 예: `cat notes/x-verdict.md; echo ==`.
 - 허용 형식은 `;`·`&&`·`||`·`|`로 이은 단순 명령이고, 명령마다 다음 가운데 하나여야 한다.
-  - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`
-  - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다.
-  - 엔진 읽기: `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
+  - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`, 경로 없이 맨 이름으로 적은 `cut`
+  - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다. `uv run <engine script>.py`와 `uv run --no-project <engine script>.py`는 스크립트가 바로 다음 낱말이고 `-`로 시작하지 않을 때만 `python` 낱말이 있을 때와 같게 판정한다. 그 자리에 다른 낱말이나 옵션(`--cache-dir=<dir>/test_runner.py` 포함)이 있으면 전과 같은 판정이다.
+  - 엔진 읽기: `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch_check.py plan <area folder> <name> --role review|judge|goal`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
   - 구현 tier가 아닌 타입의 판정문 heredoc 하나: `cat > <path> <<'DEVENV_VERDICT_EOF'`
 - `$`·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
 - python heredoc 본문도 이름을 찾는다. 줄 전체가 `#` 주석인 줄은 빼고 본다.
