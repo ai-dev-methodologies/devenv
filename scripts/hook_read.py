@@ -4335,8 +4335,11 @@ CLOSED_REASON = ("[devenv] Denied: engine name in a subagent command outside the
                  "that names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or "
                  "a verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, "
                  "git diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, "
-                 "dispatch audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$`, "
-                 "backtick, other heredoc or write into those places. Say in your return what should be run.")
+                 "dispatch audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` "
+                 "(outside `$?` in an echo segment), backtick, other heredoc or write into those places. An `echo` "
+                 "segment (words of ASCII letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with "
+                 "`=`) is allowed too; read a test run's end state from the runner's summary line (with `; echo $?` "
+                 "added, the shell's end state is echo's). Say in your return what should be run.")
 ORDER_KEY = "devenv-requires-order-line"  # hook_agent.ORDER_KEY: the definition key of the implementation tiers
 VERDICT_FILE = re.compile(r".+-verdict(?:\.r\d+)?\.md")  # the names review_rounds.key_of reads
 VERDICT_REASON = ("[devenv] Denied: an implementation tier (its definition sets `devenv-requires-order-line`) does not "
@@ -4356,6 +4359,9 @@ VERDICT_HEAD = re.compile(r"cat[ \t]+>[ \t]*([^\s;&|<>()$`'\"*?\[{\\]+)[ \t]+<<[
 PLAIN_READS = {"cat", "head", "tail", "wc", "ls", "jq", "pwd", "cd", "pushd", "popd", "diff", "cmp", "stat", "file",
                "true", "grep", "egrep", "fgrep"}
 BARE_READS = {"cut"}  # reads only by its bare name: a path may hold any program (B3)
+# What an echo segment may hold after `echo` (echotime D1): an allow list of ASCII characters, and `$?` only where a
+# blank, a quote or the end follows it (zsh reads `$?[...]` and `$?:h`)
+ECHO_ARGS = re.compile(r"(?:[A-Za-z0-9 \t_\-.,:/=+%@'\"]|\$\?(?=[ \t'\"]|$))*")
 GIT_READS = {"diff", "log", "show", "status", "blame", "grep", "ls-files", "rev-parse"}
 FIND_WRITES = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
 SED_WRITE = re.compile(r"(?:^|[;{}\s/0-9,$])[wWe](?:\s|$)")  # a `w`, `W` or `e` command in a sed script
@@ -4581,6 +4587,34 @@ def verdict_named(command, cwd, root):
     parsed = parse(text)
     if parsed is None or re.search(r"[()]", parsed["skel"]):
         return True
+    found = folder_bases(text, parsed, cwd)
+    if found is None:
+        return True
+    bases, unsure, marked = found
+    if not marked:
+        return VERDICT_MARK in normalized(text)  # the name only where no word shows it: built by the shell
+    if unsure:
+        return True
+    cache = {"cwd": cwd}
+    for raw, word in marked:
+        if re.search(r"[$`{}]", raw) or "=" in word:
+            return True
+        folder = os.path.dirname(word)
+        if WIPE_GLOB.search(folder):
+            return True
+        word = os.path.expanduser(word)
+        for full in [word] if os.path.isabs(word) else [os.path.join(base, word) for base in bases]:
+            hit = in_records(full, root, cache)
+            if hit is None or hit:
+                return True
+    return False
+
+
+def folder_bases(text, parsed, cwd):
+    """(bases, unsure, marked) of a command read by parse: the call's folder and every folder a literal `cd`, `pushd`,
+    `-C`, `--directory`, `--git-dir`, `--work-tree` or `--chdir` names (verdict_named); whether a folder change this
+    reader cannot follow stands in it; and the (raw, unquoted) words holding the `-verdict` name. None past
+    MAX_BASES folders."""
     bases, unsure, marked = {cwd}, False, []
     for a, b, _ in segments(parsed["skel"]):
         raws = SHELL_WORD.findall(text[a:b])
@@ -4608,24 +4642,8 @@ def verdict_named(command, cwd, root):
             value = os.path.expanduser(value)
             bases |= {os.path.normpath(os.path.join(base, value)) for base in bases}
             if len(bases) > MAX_BASES:
-                return True
-    if not marked:
-        return VERDICT_MARK in normalized(text)  # the name only where no word shows it: built by the shell
-    if unsure:
-        return True
-    cache = {"cwd": cwd}
-    for raw, word in marked:
-        if re.search(r"[$`{}]", raw) or "=" in word:
-            return True
-        folder = os.path.dirname(word)
-        if WIPE_GLOB.search(folder):
-            return True
-        word = os.path.expanduser(word)
-        for full in [word] if os.path.isabs(word) else [os.path.join(base, word) for base in bases]:
-            hit = in_records(full, root, cache)
-            if hit is None or hit:
-                return True
-    return False
+                return None
+    return bases, unsure, marked
 
 
 def python_code(command):
@@ -5030,18 +5048,65 @@ def closed_out(command, data, root):
         return False
     if verdict_form(command):
         return implementation_tier(data, root)
-    if "$" in command or "`" in command:
-        return True
     parsed = parse(command)
-    if parsed is None or parsed["ops"] or re.search(r"[(){}]", parsed["skel"]):
+    if parsed is None:
         return True
-    for a, b, sep in segments(parsed["skel"]):
+    segs, rest, echoes, read = segments(parsed["skel"]), command, set(), []
+
+    def bases():  # read once, and only when a segment passes the character checks
+        if not read:
+            read.append(echo_bases(command, cwd))
+        return read[0]
+    for k, (a, b, sep) in enumerate(segs):
+        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)  # a comment is no word
+        piped = sep in ("|", "|&") or (k and segs[k - 1][2] in ("|", "|&"))  # echo on no side of a pipe
+        if not piped and echo_segment(command[a:stop], bases, root):
+            echoes.add(k)
+            rest = rest[:a] + " " * (stop - a) + rest[stop:]  # its `$?` is no `$` of the rest
+    if "$" in rest or "`" in rest:
+        return True
+    if parsed["ops"] or re.search(r"[(){}]", parsed["skel"]):
+        return True
+    for k, (a, b, sep) in enumerate(segs):
         if sep in ("&", "&|", ";;", ";&"):
             return True
-        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)  # a comment is no word
-        if command[a:stop].strip() and not segment_allowed(command[a:stop], parsed["skel"][a:stop], cwd, root):
+        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)
+        if k not in echoes and command[a:stop].strip() \
+                and not segment_allowed(command[a:stop], parsed["skel"][a:stop], cwd, root):
             return True
     return False
+
+
+def echo_bases(command, cwd):
+    """The folders an echo segment of the command may run in (folder_bases of the command with its joined lines
+    joined, as verdict_named reads it), or None when this reader cannot follow them (a folder change it cannot
+    follow, too many folders, a call folder that is no folder, a `cd` or `pushd` with more than one word after it, as
+    zsh's `cd <old> <new>` puts <new> in place of <old> in the folder's path): then no echo segment is taken."""
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    parsed = parse(text)
+    if parsed is None or not (isinstance(cwd, str) and os.path.isdir(cwd)):
+        return None
+    for a, b, _ in segments(parsed["skel"]):
+        words = [unquote(w) for w in SHELL_WORD.findall(text[a:b])]
+        if any(w in ("cd", "pushd") and len(words) - k > 2 for k, w in enumerate(words)):
+            return None
+    found = folder_bases(text, parsed, cwd)
+    return None if found is None or found[1] else found[0]
+
+
+def echo_segment(text, bases, root):
+    """True for one simple command that is the bare `echo` (a path may hold any program) followed by words that hold
+    only ECHO_ARGS (so no redirection, expansion other than `$?`, glob or brace), split at ASCII blanks only (a
+    no-break space would make `echo` part of another program name), none starting with `=` once its quotes are
+    dropped (zsh's `=cat`), and no closed name of its own (closed_names) from any folder `bases()` gives (echo_bases;
+    none: not taken). The caller checks that it stands on no side of a pipe. Memo echotime D1, fix pass 1."""
+    text = text.strip(" \t")
+    if not (text == "echo" or text.startswith(("echo ", "echo\t"))) or not ECHO_ARGS.fullmatch(text[4:]):
+        return False
+    if any(w.replace("'", "").replace('"', "").startswith("=") for w in re.split(r"[ \t]+", text[4:])):
+        return False
+    folders = bases()
+    return bool(folders) and not any(closed_names(text, base, root) for base in sorted(folders))
 
 
 def implementation_tier(data, root):

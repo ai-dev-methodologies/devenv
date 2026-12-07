@@ -875,10 +875,11 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 다른 자리의 판정문 이름 파일을 읽기만 하는 명령은 이 목록이 판정하지 않는다. 예: `cat notes/x-verdict.md; echo ==`.
 - 허용 형식은 `;`·`&&`·`||`·`|`로 이은 단순 명령이고, 명령마다 다음 가운데 하나여야 한다.
   - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`, 경로 없이 맨 이름으로 적은 `cut`
+  - `echo` 조각: 맨 이름 `echo` 뒤의 낱말(ASCII 빈칸과 탭으로만 가른다)이 ASCII 영문자·숫자·빈칸·따옴표·`_-.,:/=+%@`와 `$?`로만 이뤄진 명령이다. `$?` 바로 뒤는 빈칸·따옴표·조각의 끝이어야 하고, 따옴표를 벗긴 낱말이 `=`로 시작하면 안 된다. 그래서 다른 `$`·glob·`~`·중괄호·리다이렉션이 없다. 파이프의 어느 쪽에도 서지 않고, 명령이 닿는 어느 폴더에서 보아도 조각 스스로 위 이름을 적지 않아야 한다. 명령에 이 판독기가 따라가지 못하는 폴더 이동이 있으면 그 명령의 `echo` 조각은 하나도 받지 않는다. 명령 어디든 `cd`·`pushd` 낱말 뒤가 옵션·`-`·빈 자리이거나 낱말이 둘 이상인 것(리디렉션도 낱말로 센다), `popd`, `$`·백틱·glob·중괄호가 든 폴더 낱말(`-C`·`--directory`·`--git-dir`·`--work-tree`·`--chdir`의 값 포함), 32개를 넘는 폴더가 그것이다.
   - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다. `uv run <engine script>.py`와 `uv run --no-project <engine script>.py`는 스크립트가 바로 다음 낱말이고 `-`로 시작하지 않을 때만 `python` 낱말이 있을 때와 같게 판정한다. 그 자리에 다른 낱말이나 옵션(`--cache-dir=<dir>/test_runner.py` 포함)이 있으면 전과 같은 판정이다.
   - 엔진 읽기: `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch_check.py plan <area folder> <name> --role review|judge|goal`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
   - 구현 tier가 아닌 타입의 판정문 heredoc 하나: `cat > <path> <<'DEVENV_VERDICT_EOF'`
-- `$`·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
+- `$`(`echo` 조각 안의 `$?`는 빼고)·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
 - python heredoc 본문도 이름을 찾는다. 줄 전체가 `#` 주석인 줄은 빼고 본다.
 - 다음도 이름을 적은 것으로 센다.
   - python 코드(`-c`·heredoc·here-string)가 상수 조각으로 만든 보호 이름·경로·판정문 이름이다. 예: `+`, 붙인 리터럴, f-string, `''.join`, `os.path.join`, `Path(...) / ...`, `%`, `.format`.
