@@ -8,6 +8,10 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- A refusal of the subagent closed allow list (guard 14) now says after its fixed text `Refused here:` and
+  every kind the command hits (for example `variable assignment`, `$ character`, `group or brace`,
+  `segment not on the list (timeout)`), so a lane can fix the command in one try; which calls pass or
+  are refused does not change.
 - The subagent closed allow list (guard 14) now takes an `echo` segment by its bare name whose words hold only ASCII
   letters, digits, quotes, `_-.,:/=+%@` and `$?` (none starting with `=`, on no side of a pipe, naming no guarded
   name itself; none in a command that holds a folder change the guard cannot follow, such as `cd -`, `popd` or a
