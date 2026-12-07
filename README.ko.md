@@ -867,6 +867,10 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 닫힌 허용 목록(카운터 `guard` 14): 서브에이전트 Bash 명령이 아래 이름 가운데 하나를 적으면 허용 형식일 때만 통과한다. 그 밖은 `engine name in a subagent command outside the allowed forms` 사유로 거부한다.
   - 엔진 스크립트(`devenv_engine`·`dispatch_check`·`review_rounds`·`lane_ledger`·`records.py`·`evidence_seal`·`publish_check`·`test_runner`, 이름에 맞는 glob 낱말 포함)
   - 봉인 폴더 `dispatch-seal`, `<improve_root>/state`, 판정문 이름(`-verdict`)
+- 이 거부 글은 고정 글 뒤에 `Refused here:`와 명령이 걸린 종류를 모두 적는다. 종류마다 한 번, 명령 안에서 처음 걸린 자리 순서다. 종류는 `variable assignment`·`$ character`·`backtick`·`heredoc or here-string`·`group or brace`·`background or case separator`·`unreadable command`·`verdict file written by an implementation tier`·`write into a guarded place`·`echo outside the accepted form`·`known program in a form not on the list`·`segment not on the list`다.
+  - `echo outside the accepted form`은 따라가지 못하는 폴더 이동 때문에만 `echo`를 받지 않았으면 뒤에 `after a folder change the guard cannot follow`를 붙인다.
+  - 마지막 두 종류만 명령의 첫 프로그램 낱말(ASCII 영문자·숫자·`_`·`-`, 32자 이하, `-`로 시작하지 않음)을 셋까지 괄호에 싣는다. 명령 안에 따로 선 낱말만 싣고, 묶음·중괄호 글자가 있는 명령에서는 싣지 않는다. 그 밖의 명령 글은 싣지 않는다.
+  - 종류를 찾지 못하면 `form the guard cannot classify`를 적는다. 종류를 찾는 동안 훅의 시간 한도가 지나면 `not explained: time limit`를 적고, 거부는 `guard` 14 그대로다.
 - 판정문 이름은 기록 자리 안의 경로일 때만 센다.
   - 기록 자리는 `records_root`, 기본 `.claude/reports`, 설정한 improve root와 기본 `.improve`다. main worktree와 최상위 아래를 모두 보고, 규칙 파일을 바꿔도 줄지 않는다.
   - 경로는 호출 폴더와 명령에 글자 그대로 적힌 `cd`·`pushd`·`-C`·`--directory` 폴더 모두에서 푼다.

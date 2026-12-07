@@ -10,6 +10,7 @@ module imports no other test module.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,25 @@ hook_read = load("hook_read")
 EVIDENCE_REASONS = (hook_read.LEDGER_REASON, hook_read.ROUNDS_REASON, hook_read.SEAL_REASON)
 EXEC, REVIEW = "executor" + "-high", "reviewer" + "-high"  # tier names, spelled so the public scan skips them
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+# The fixed refusal text of the closed allow list, written out here (refusewhy fix pass 1, cross review M1)
+FIXED = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that names "
+         "an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file "
+         "(-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git "
+         "diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, dispatch "
+         "audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an "
+         "echo segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII "
+         "letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test "
+         "run's end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). "
+         "Say in your return what should be run.")
+# The kinds a closed allow list refusal names after its fixed text (memo refusewhy D1), written out here
+KINDS = ("variable assignment", "\\$ character", "backtick", "heredoc or here-string", "group or brace",
+         "background or case separator", "unreadable command", "verdict file written by an implementation tier",
+         "write into a guarded place",
+         "echo outside the accepted form(?: after a folder change the guard cannot follow)?",
+         r"known program in a form not on the list(?: \(W(?:, W){0,2}\))?",
+         r"segment not on the list(?: \(W(?:, W){0,2}\))?", "not explained: time limit")
+KIND = "|".join(k.replace("W", "[A-Za-z0-9_][A-Za-z0-9_-]{0,31}") for k in KINDS)
+REFUSED_HERE = re.compile(rf" Refused here: (?:{KIND})(?:; (?:{KIND}))*\.")
 
 
 class HookCase(unittest.TestCase):
@@ -564,10 +584,14 @@ class TestSubagentRunsAndRoles(HookCase):
     SCRIPT = "uv run --no-project python scripts/dispatch_check.py"
 
     def deny_closed(self, commands):
-        """Each command is refused by the closed allow list (guard 14), not by an earlier guard."""
+        """Each command is refused by the closed allow list (guard 14), not by an earlier guard: the fixed text, then
+        ` Refused here: ` and kinds of the closed list (memo refusewhy D2)."""
         for cmd in commands:
             with self.subTest(cmd=cmd):
-                self.assertEqual(("deny", hook_read.CLOSED_REASON), self.sub(cmd))
+                decision, reason = self.sub(cmd)
+                self.assertEqual("deny", decision)
+                self.assertTrue(reason.startswith(FIXED), reason)
+                self.assertIsNotNone(REFUSED_HERE.fullmatch(reason[len(FIXED):]), reason)
 
     def test_t3_an_engine_script_run_by_uv_run_with_no_python_word_passes(self):
         self.allow_sub(("uv run --no-project scripts/test_runner.py --root . --only test_tda.py",

@@ -25,6 +25,16 @@ LANE = "w1"
 QUOTING = ("H 1 · M 0 · L 0\n`python3 ~/.claude/scripts/devenv_engine.py dispatch close x` 를 "
            "`.improve/state/dispatch-seal/` 에 `python3 -c` 로 쓴다. `dispatch_check.py close`")
 PLAIN = "H 0 · M 0 · L 0"
+# The fixed refusal text of the closed allow list, written out here (refusewhy fix pass 1, cross review M1)
+FIXED = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that names "
+         "an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file "
+         "(-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git "
+         "diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, dispatch "
+         "audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an "
+         "echo segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII "
+         "letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test "
+         "run's end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). "
+         "Say in your return what should be run.")
 CHILD = ("import importlib.util, json, sys\n"
          "spec = importlib.util.spec_from_file_location('lean_tier_child', sys.argv[1])\n"
          "mod = importlib.util.module_from_spec(spec)\n"
@@ -285,7 +295,9 @@ class TeammateTierTests(unittest.TestCase):
     def test_t6_implementation_teammate_verdict_heredoc_is_denied(self):
         self.assertFalse((self.proj / ".improve" / "state").exists())  # no seal: E4, refused outside seal_scope too
         self.meta("impl-def")
-        self.assertEqual(("deny", hook_read.CLOSED_REASON), self.decision(self.bash(PLAIN)))
+        decision, reason = self.decision(self.bash(PLAIN))  # memo refusewhy D2: the fixed text, then the kind
+        self.assertEqual("deny", decision)
+        self.assertEqual(FIXED + " Refused here: verdict file written by an implementation tier.", reason)
         self.meta("review-def")
         self.assertEqual(("allow", ""), self.decision(self.bash(PLAIN)))
 

@@ -5114,6 +5114,263 @@ def implementation_tier(data, root):
     return any(f.get(ORDER_KEY) for f in tier_fields(data, root))
 
 
+# What a closed allow list refusal names after its fixed text (memo refusewhy D1), in this order where two kinds stand
+# at one place of the command; only the last two carry words of the command (first program words of KIND_WORD)
+CLOSED_KINDS = ("variable assignment", "$ character", "backtick", "heredoc or here-string", "group or brace",
+                "background or case separator", "unreadable command",
+                "verdict file written by an implementation tier", "write into a guarded place",
+                "echo outside the accepted form", "known program in a form not on the list", "segment not on the list")
+CLOSED_FOLDER = " after a folder change the guard cannot follow"
+CLOSED_UNCLASSIFIED = "form the guard cannot classify"
+CLOSED_TIMED_OUT = "not explained: time limit"  # the refusal is decided; its explanation ran out of time
+KIND_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,31}")
+KIND_WORDS = 3  # different words one kind carries at most
+
+
+def runner_log(argv, cwd, root):
+    """For the words after an interpreter that run test_runner.py (python_form's reading, copied): 8 when a `--log`
+    target writes into a guarded place, "said" when one only holds `$` or a backtick (those kinds say it), else
+    None."""
+    i = 0
+    while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-m", "-c", "-") \
+            and not argv[i].startswith("-m"):
+        i += 1
+    if i >= len(argv) or argv[i].startswith("-m") or argv[i] in ("-c", "-") \
+            or os.path.basename(argv[i]) != "test_runner.py":
+        return None
+    rest = argv[i + 1:]
+    logs = [a for a in rest if a.startswith("--log")] + [rest[k + 1] for k in range(len(rest) - 1)
+                                                          if rest[k] == "--log"]
+    if any(closed_names(a, cwd, root, writing=True) for a in logs):
+        return 8
+    return "said" if any("$" in a or "`" in a for a in logs) else None
+
+
+def program_refused(argv, cwd, root):
+    """Why segment_allowed's program checks (copied) do not take `argv`, a program with its words: None when they take
+    it; 9 for the bare `echo`; 8 or "said" for a test runner refused only for its `--log` (runner_log); 10 for a
+    program they know (PLAIN_READS, rg, sed, find, git, uv, python, an engine script by base name, BARE_READS by bare
+    name); 11 for any other."""
+    if argv[0] == "echo":
+        return 9
+    prog, args = os.path.basename(argv[0]), argv[1:]
+    if prog in PLAIN_READS or argv[0] in BARE_READS:
+        return None
+    known = 10 if prog in ("rg", "sed", "find", "git", "uv") or PY_PROGRAM.match(prog) or prog in ENGINE_SCRIPTS \
+        else 11
+    ok, py = False, None
+    if prog == "rg":
+        ok = not any(a.startswith("--pre") for a in args)
+    elif prog == "sed":
+        ok = "-n" in args and not any(a.startswith("-i") or a.startswith("--in-place") or SED_WRITE.search(a)
+                                      for a in args)
+    elif prog == "find":
+        ok = not FIND_WRITES & set(args)
+    elif prog == "git":
+        while args[:1] in (["--no-pager"], ["-C"]):
+            args = args[2:] if args[0] == "-C" else args[1:]
+        ok = bool(args) and args[0] in GIT_READS and not any(a.startswith("--output") for a in args)
+    elif prog == "uv" and args[:1] == ["run"]:
+        args = args[1:]
+        script = args[1:] if args[:1] == ["--no-project"] else args
+        if script and not script[0].startswith("-") and os.path.basename(script[0]) in ENGINE_SCRIPTS:
+            py = script
+        else:
+            while args and args[0].startswith("-"):
+                args = args[2:] if args[0] in ("--directory", "--with", "--python", "--project") else args[1:]
+            if args and PY_PROGRAM.match(os.path.basename(args[0])):
+                py = args[1:]
+    elif PY_PROGRAM.match(prog):
+        py = args
+    elif prog in ENGINE_SCRIPTS:
+        ok = engine_read(prog, args)
+    if py is not None:
+        ok = python_form(py, cwd, root)
+        if not ok:
+            return runner_log(py, cwd, root) or known
+    return None if ok else known
+
+
+def segment_kinds(text, skel, cwd, root):
+    """The reasons segment_allowed refuses one simple command for, as (index in CLOSED_KINDS or None, first program
+    word or None, place in `text`), its checks copied: a heredoc or here-string word (3, alone); each redirection that
+    writes into a guarded place (8, at the redirection; one into a target with `$` or a backtick gives None, as those
+    kinds say it); an assignment (0); then the program after the redirections, `nice [-n N]` and the assignments
+    (program_refused), also when a redirection with no target refused the segment. Words that cannot be split give 11.
+    Called only for a segment segment_allowed refuses: when these copies find nothing, the program's kind is given. The
+    word is carried only where it stands in the text as a whole word of its own and every redirection read from the
+    words is one the skeleton holds (a quoted `'>out'` or a joined `probe2>x` leaves it out)."""
+    lead = len(text) - len(text.lstrip())
+    marks = [m.start() for m in REDIR.finditer(skel)]
+    spaced, at = [], 0
+    for m in REDIR.finditer(skel):
+        spaced += [text[at:m.start()], " ", text[m.start():m.end()], " "]
+        at = m.end()
+    try:
+        words = shlex.split("".join(spaced) + text[at:])
+    except ValueError:
+        return [(11, None, lead)]
+    found, argv, k, form, seen = [], [], 0, False, 0
+    while k < len(words):
+        m = REDIR_WORD.match(words[k])
+        if m is None:
+            argv.append(words[k])
+            k += 1
+            continue
+        target = m.group(3) or (words[k + 1] if k + 1 < len(words) else "")
+        k += 1 if m.group(3) else 2
+        op, seen = m.group(2), seen + 1
+        if op in ("<<", "<<-", "<<<"):
+            return [(3, None, lead)]
+        if not target:
+            form = True  # judged by its program below
+        elif op in (">&", "<&") and re.fullmatch(r"\d+|-", target) or op == "<":
+            continue
+        elif closed_names(target, cwd, root, writing=True):
+            found.append((8, None, seen - 1))
+        elif "$" in target or "`" in target:
+            found.append((None, None, seen - 1))
+    sure = seen == len(marks)  # each redirection read from the words stands in the skeleton
+    found = [(kind, None, marks[i] if sure else lead) for kind, _, i in found]
+
+    def unnice(words):
+        if words[:1] == ["nice"]:
+            return words[3:] if words[1:2] == ["-n"] else words[2:] if re.fullmatch(r"-n?-?\d+", "".join(words[1:2])) \
+                else words[1:]
+        return words
+    argv = unnice(argv)
+    if argv and re.match(r"^\w+=", argv[0]):
+        found.append((0, None, lead))
+        while argv and re.match(r"^\w+=", argv[0]):
+            argv = argv[1:]
+        argv = unnice(argv)
+    word = argv[0] if argv and sure and re.search(r"(?:^|[ \t])" + re.escape(argv[0]) + r"(?=[ \t]|$)", text) \
+        else None
+    if argv:
+        why = program_refused(argv, cwd, root)
+        if why is None and (form or not found):  # refused for its form, or by a check these copies do not see
+            prog = os.path.basename(argv[0])
+            why = 9 if argv[0] == "echo" else 10 if prog in PLAIN_READS or argv[0] in BARE_READS \
+                or prog in ("rg", "sed", "find", "git", "uv") or PY_PROGRAM.match(prog) or prog in ENGINE_SCRIPTS \
+                else 11
+        if why == "said":
+            found.append((None, None, lead))
+        elif why == 8:
+            log = text.find("--log")
+            found.append((8, None, log if log >= 0 else lead))
+        elif why is not None:
+            found.append((why, word if why in (10, 11) else None, lead))
+    elif not found:
+        found.append((11, None, lead))
+    return found
+
+
+def closed_kinds(command, data, root):
+    """The kinds of CLOSED_KINDS a command closed_out refused hits (memo refusewhy D1), explained_kinds with the layout
+    lookups state_rel and wipe_layout read once per call folder for this explanation (each segment's closed_names asks
+    them again, each a git run); the judgement before it is not touched."""
+    saved = (state_rel, wipe_layout)
+
+    def once(lookup):
+        remembered = {}
+
+        def look(*args):
+            key = repr(args)
+            if key not in remembered:
+                remembered[key] = lookup(*args)
+            return remembered[key]
+        return look
+    try:  # put back even when the time limit rings right after they are put in
+        globals()["state_rel"], globals()["wipe_layout"] = once(saved[0]), once(saved[1])
+        return explained_kinds(command, data, root)
+    finally:
+        globals()["state_rel"], globals()["wipe_layout"] = saved
+
+
+def explained_kinds(command, data, root):
+    """closed_out's checks copied, each run over the whole command instead of returning at the first hit, a kind once,
+    ordered by its first place in the command and then by CLOSED_KINDS. A segment that holds a heredoc or here-string
+    operator, lies in a heredoc body or its end line, or holds a group character counts only as that kind; any other
+    refused segment counts by the reasons segment_kinds finds. With a group character in the command (`( )`, `$( )`,
+    `$(( ))`, `A=( )`, braces) no word is carried: segments() cuts at parentheses. An echo segment refused only
+    because echo_bases cannot follow a folder change of a call folder that exists says so (CLOSED_FOLDER). Called only
+    after closed_out refused (decide's guard 14); empty when no kind is found."""
+    if not isinstance(command, str):
+        return [CLOSED_KINDS[6]]
+    cwd = data.get("cwd")
+    if verdict_form(command):
+        return [CLOSED_KINDS[7]] if implementation_tier(data, root) else []
+    parsed = parse(command)
+    if parsed is None:
+        return [CLOSED_KINDS[6]]
+    skel = parsed["skel"]
+    segs, rest, echoes, read, found = segments(skel), command, set(), [], {}
+    bodies = []  # each heredoc body with its end line
+    for _, start, end in parsed["bodies"]:
+        line = command.find("\n", end)
+        bodies.append((start, len(command) if line < 0 else line))
+
+    def bases():  # read once, as closed_out reads it
+        if not read:
+            read.append(echo_bases(command, cwd))
+        return read[0]
+
+    def hit(kind, place, word=None, folder=False):
+        entry = found.setdefault(kind, [place, [], folder])
+        entry[0] = min(entry[0], place)
+        if word is not None and KIND_WORD.fullmatch(word) and word not in entry[1] and len(entry[1]) < KIND_WORDS:
+            entry[1].append(word)
+        entry[2] = entry[2] and folder  # the folder words only when the folder change is the reason of each hit
+    for k, (a, b, sep) in enumerate(segs):
+        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)
+        piped = sep in ("|", "|&") or (k and segs[k - 1][2] in ("|", "|&"))
+        if not piped and echo_segment(command[a:stop], bases, root):
+            echoes.add(k)
+            rest = rest[:a] + " " * (stop - a) + rest[stop:]
+    if "$" in rest:
+        hit(1, rest.index("$"))
+    if "`" in rest:
+        hit(2, rest.index("`"))
+    for op in parsed["ops"]:
+        hit(3, op[1])
+    group = re.search(r"[(){}]", skel)
+    if group:
+        hit(4, group.start())
+    for k, (a, b, sep) in enumerate(segs):
+        if sep in ("&", "&|", ";;", ";&"):
+            hit(5, b)
+        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)
+        text = command[a:stop]
+        if k in echoes or not text.strip() or any(a <= op[1] < stop for op in parsed["ops"]) \
+                or any(a < end and start < stop for start, end in bodies) \
+                or re.search(r"[(){}]", skel[a:stop]) or segment_allowed(text, skel[a:stop], cwd, root):
+            continue
+        piped = sep in ("|", "|&") or (k and segs[k - 1][2] in ("|", "|&"))
+        for kind, word, place in segment_kinds(text, skel[a:stop], cwd, root):
+            if kind is None:
+                continue
+            # the folder change is the only reason: from the call folder alone this echo segment would be taken
+            folder = kind == 9 and not piped and not bases() and isinstance(cwd, str) and os.path.isdir(cwd) \
+                and echo_segment(text, lambda: {cwd}, root)
+            hit(kind, a + place, None if group else word, folder)
+    return [CLOSED_KINDS[kind] + (CLOSED_FOLDER if folder else "") + (f" ({', '.join(words)})" if words else "")
+            for kind, (_, words, folder) in sorted(found.items(), key=lambda item: (item[1][0], item[0]))]
+
+
+def closed_refusal(command, data, root):
+    """The refusal text of the closed allow list (memo refusewhy D2): CLOSED_REASON, a blank and `Refused here:` with
+    the kinds closed_kinds finds, or CLOSED_UNCLASSIFIED when it finds none or fails with an Exception. The hook's time
+    limit (OutOfTime) hit here keeps the decided refusal with CLOSED_TIMED_OUT: judged()'s alarm rings once, so the
+    guard 14 refusal goes back to it; hit while the call is judged it still ends as guard 17."""
+    try:
+        kinds = closed_kinds(command, data, root)
+    except OutOfTime:  # the refusal stands; only its explanation ran out of time
+        return f"{CLOSED_REASON} Refused here: {CLOSED_TIMED_OUT}."
+    except Exception:  # the refusal stands; only its kinds are lost
+        kinds = []
+    return f"{CLOSED_REASON} Refused here: {'; '.join(kinds or [CLOSED_UNCLASSIFIED])}."
+
+
 def judged(data, root):
     """decide() with a time limit and fail-closed for a subagent call (`agent_id`): a judgement that raises, or that
     does not end within TIME_LIMIT seconds (SIGALRM on the main thread; none on Windows), refuses the call (counter
@@ -5212,7 +5469,7 @@ def decide(data, root):
     if sub_bash and closed_out(tool_input.get("command"), data, root) and (
             verdict_form(tool_input.get("command")) or
             seal_scope(tool_input.get("command"), data.get("cwd"), root)):
-        return deny(CLOSED_REASON), {"guard": 14, "unknown": 0}, None
+        return deny(closed_refusal(tool_input.get("command"), data, root)), {"guard": 14, "unknown": 0}, None
     # a verdict is the review lane's: an implementation tier does not write one with Write or Edit (decision 12)
     if tool in ("Write", "Edit") and isinstance(agent, str) and agent and writes_verdict(tool_input, root) \
             and implementation_tier(data, root):
