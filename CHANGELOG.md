@@ -8,6 +8,10 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- The subagent closed allow list (guard 14) now takes an `echo` segment by its bare name whose words hold only ASCII
+  letters, digits, quotes, `_-.,:/=+%@` and `$?` (none starting with `=`, on no side of a pipe, naming no guarded
+  name itself; none in a command that holds a folder change the guard cannot follow, such as `cd -`, `popd` or a
+  `cd` or `pushd` with more than one word after it), and its refusal text says so; every other refusal stays.
 - The return rules of review and judgment lanes in the `cycle` and `lean` skills and the README now say what the agent
   definitions' `## Return` section says: line 1, line 2, the two closing lines, the check marks, a verdict written by
   a heredoc into the `Verdict file:` path, the text between `--- verdict ---` and `--- end ---` when that write is

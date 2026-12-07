@@ -239,7 +239,7 @@ class TestLinkedPath(HookCase):
     def test_a_link_to_the_state_folder_is_denied(self):
         (self.proj / "s").symlink_to(self.state)
         self.deny_sub(("uniq /tmp/v s/review-rounds.tsv", "echo 1 > s/dispatch-seal/x.json",
-                       "cat s/review-rounds.tsv; echo ==", "touch s/x"))
+                       "cat s/review-rounds.tsv; echo $HOME", "touch s/x"))
 
     def test_a_link_to_the_improve_root_is_denied(self):
         (self.proj / "imp").symlink_to(self.proj / ".improve")
@@ -251,11 +251,11 @@ class TestLinkedPath(HookCase):
 
     def test_a_link_to_another_folder_passes(self):
         (self.proj / "b").symlink_to(self.proj / "build")
-        self.allow_sub(("echo x > b/out.txt", "cat b/x; echo ==", "ln -s src lnk && touch lnk/x"))
+        self.allow_sub(("echo x > b/out.txt", "cat b/x; echo $HOME", "ln -s src lnk && touch lnk/x"))
 
     def test_too_many_path_words_count_as_named(self):
         words = " ".join(f"a/{i}" for i in range(70))
-        self.deny_sub((f"ls {words}; echo ==", f"ls {'a/' + 'x' * 4100}; echo =="))
+        self.deny_sub((f"ls {words}; echo $HOME", f"ls {'a/' + 'x' * 4100}; echo $HOME"))
         self.allow_sub((f"ls {words}",))
 
 
@@ -276,11 +276,11 @@ class TestNoFalseDeny(HookCase):
 
     def test_a_link_elsewhere_passes(self):
         (self.proj / "lnk").symlink_to(self.proj / "src")
-        self.allow_sub(("cat lnk/x; echo ==", "touch lnk/new"))
+        self.allow_sub(("cat lnk/x; echo $HOME", "touch lnk/new"))
 
     def test_reading_a_verdict_name_outside_the_records_areas_passes(self):
-        self.allow_sub(("cat notes/x1-goal-verdict.md; echo ======; cat notes/x1-goal-verdict.r2.md",
-                        "head -5 notes/a-verdict.md && echo --- && tail -3 notes/a-verdict.md"))
+        self.allow_sub(("cat notes/x1-goal-verdict.md; echo $HOME; cat notes/x1-goal-verdict.r2.md",
+                        "head -5 notes/a-verdict.md && echo $HOME && tail -3 notes/a-verdict.md"))
 
 
 class TestLongNames(HookCase):
@@ -289,8 +289,8 @@ class TestLongNames(HookCase):
 
     def test_a_name_too_long_to_resolve_is_judged_as_written(self):
         name = "x" * 300
-        self.allow_sub((f"cat notes/{name}-verdict.md; echo ==", f"touch build/{name}/y"))
-        self.deny_sub((f"cat .improve/engine/{name}-verdict.md; echo ==",))
+        self.allow_sub((f"cat notes/{name}-verdict.md; echo $HOME", f"touch build/{name}/y"))
+        self.deny_sub((f"cat .improve/engine/{name}-verdict.md; echo $HOME",))
 
 
 class TestRecordsScope(HookCase):
@@ -301,21 +301,21 @@ class TestRecordsScope(HookCase):
         (self.proj / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
 
     def test_a_read_outside_the_records_areas_passes_in_any_form(self):
-        self.allow_sub(("cat notes/x1-goal-verdict.md; echo ======; cat notes/y-verdict.md",
+        self.allow_sub(("cat notes/x1-goal-verdict.md; echo $HOME; cat notes/y-verdict.md",
                         "printf '%s\\n' x; cat notes/x-verdict.r2.md | sort | uniq -c",
-                        "wc -l notes/x-verdict.md && echo ok"))
+                        "wc -l notes/x-verdict.md && echo $HOME"))
 
     def test_the_default_reports_folder_is_a_records_area(self):
-        self.deny_sub(("cat .claude/reports/x-verdict.md; echo ==",))
+        self.deny_sub(("cat .claude/reports/x-verdict.md; echo $HOME",))
 
     def test_a_project_records_root_is_a_records_area(self):
         self.layer("## paths\nrecords_root: docs/rec\n")
-        self.deny_sub(("cat docs/rec/x-verdict.md; echo ==",))
-        self.allow_sub(("cat docs/other/x-verdict.md; echo ==",))
+        self.deny_sub(("cat docs/rec/x-verdict.md; echo $HOME",))
+        self.allow_sub(("cat docs/other/x-verdict.md; echo $HOME",))
 
     def test_the_improve_root_and_its_state_folder_are_records_areas(self):
-        self.deny_sub(("cat .improve/engine/x-verdict.md; echo ==", "cat .improve/state/x-verdict.md; echo ==",
-                       f"cat {self.proj}/.improve/engine/x-verdict.md; echo =="))
+        self.deny_sub(("cat .improve/engine/x-verdict.md; echo $HOME", "cat .improve/state/x-verdict.md; echo $HOME",
+                       f"cat {self.proj}/.improve/engine/x-verdict.md; echo $HOME"))
 
     def test_allowed_forms_inside_a_records_area_still_pass(self):
         self.allow_sub(("cat .improve/engine/x-verdict.md", "grep -n H .improve/engine/x-verdict.md",
@@ -350,15 +350,15 @@ class TestRecordsScope(HookCase):
                        "cd .improve && cd engine && uniq /tmp/v x-verdict.md"), agent_type=EXEC)
 
     def test_a_word_with_equals_counts_as_named(self):
-        self.deny_sub(("cat --label=notes/x-verdict.md notes/a; echo ==",))
+        self.deny_sub(("cat --label=notes/x-verdict.md notes/a; echo $HOME",))
 
     def test_the_main_worktree_records_area_counts_from_a_linked_worktree(self):
         subprocess.run(GIT + ["-C", str(self.proj), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         wt = self.tmp / "wt"
         subprocess.run(GIT + ["-C", str(self.proj), "worktree", "add", "-q", str(wt), "-b", "w"], check=True)
         self.deny_sub((f"uniq /tmp/v {self.proj}/.improve/engine/x-verdict.md; echo ==",
-                       f"cat {self.proj}/.claude/reports/x-verdict.md; echo =="), cwd=wt)
-        self.allow_sub((f"cat {self.proj}/notes/x-verdict.md; echo ==",), cwd=wt)
+                       f"cat {self.proj}/.claude/reports/x-verdict.md; echo $HOME"), cwd=wt)
+        self.allow_sub((f"cat {self.proj}/notes/x-verdict.md; echo $HOME",), cwd=wt)
 
     def test_removing_or_changing_the_paths_setting_does_not_shrink_the_scope(self):
         self.layer("## paths\nrecords_root: .improve\n")
@@ -370,28 +370,28 @@ class TestRecordsScope(HookCase):
                        "uniq /tmp/v work/engine/x-verdict.md", "uniq /tmp/v docs/rec/x-verdict.md"))
 
     def test_a_literal_folder_change_outside_the_records_areas_passes(self):
-        self.allow_sub((f"cd {self.proj / 'notes'} && cat x-verdict.md; echo ==",
-                        "cd notes && cat x-verdict.md; echo ==", f"git -C {self.proj / 'notes'} log; echo =="))
+        self.allow_sub((f"cd {self.proj / 'notes'} && cat x-verdict.md; echo $HOME",
+                        "cd notes && cat x-verdict.md; echo $HOME", f"git -C {self.proj / 'notes'} log; echo $HOME"))
 
     def test_a_folder_change_into_a_records_area_with_an_unlisted_writer_is_denied(self):
         self.deny_sub(("cd .improve/engine && uniq /tmp/v x-verdict.md",
                        "git -C .improve/engine log; uniq /tmp/v x-verdict.md"))
 
     def test_a_folder_change_this_reader_cannot_follow_counts_as_named(self):
-        self.deny_sub(("cd - && cat x-verdict.md; echo ==", "popd; cat x-verdict.md; echo ==",
-                       "cd && cat x-verdict.md; echo ==", "cd notes; cd -P .. && cat x-verdict.md; echo ==",
+        self.deny_sub(("cd - && cat x-verdict.md; echo $HOME", "popd; cat x-verdict.md; echo $HOME",
+                       "cd && cat x-verdict.md; echo $HOME", "cd notes; cd -P .. && cat x-verdict.md; echo $HOME",
                        "(cd notes && cat x-verdict.md); echo =="))
 
     def test_a_glob_word_is_judged_by_its_folder(self):
-        self.allow_sub(("cat notes/*-verdict.md; echo ==",))
-        self.deny_sub(("cat .improve/engine/*-verdict.md; echo ==", "cat no*/x-verdict.md; echo =="))
+        self.allow_sub(("cat notes/*-verdict.md; echo $HOME",))
+        self.deny_sub(("cat .improve/engine/*-verdict.md; echo $HOME", "cat no*/x-verdict.md; echo $HOME"))
 
     def test_a_relative_name_from_a_working_folder_inside_a_records_area(self):
-        self.deny_sub(("cat engine/x-verdict.md; echo ==",), cwd=self.proj / ".improve")
-        self.deny_sub(("cat x-verdict.md; echo ==",), cwd=self.proj / ".claude" / "reports")
+        self.deny_sub(("cat engine/x-verdict.md; echo $HOME",), cwd=self.proj / ".improve")
+        self.deny_sub(("cat x-verdict.md; echo $HOME",), cwd=self.proj / ".claude" / "reports")
 
     def test_other_closed_names_close_as_before(self):
-        self.deny_sub(("cat scripts/dispatch_check.py; echo ==", "ls .improve/state/dispatch-seal; echo =="))
+        self.deny_sub(("cat scripts/dispatch_check.py; echo $HOME", "ls .improve/state/dispatch-seal; echo $HOME"))
 
     def test_the_main_session_is_judged_as_before(self):
         for cmd in ("cat notes/x-verdict.md; echo ==", "cat .improve/engine/x-verdict.md; echo ==",
@@ -403,7 +403,7 @@ class TestRecordsScope(HookCase):
 # Commands the guard 14 judgments refuse in a project with a seal folder: a verdict read in a records area outside
 # the allowed forms, a glob that fits an engine script name, an interpreter whose script word is built at run time,
 # and a glob removal in the state folder (state_wipe).
-SCOPED = ("cat .improve/engine/x-verdict.md; echo ==", "ls src/*.py & true", 'python3 "$X" status',
+SCOPED = ("cat .improve/engine/x-verdict.md; echo $HOME", "ls src/*.py & true", 'python3 "$X" status',
           "rm .improve/state/review-run*")
 
 
@@ -478,7 +478,7 @@ class TestSealScope(HookCase):
 
     def test_a_folder_change_in_the_command_does_not_move_the_project_root(self):
         free = self.repo("free")
-        for cmd in (f"cd {free} && ls src/*.py & true", f"cd {free} && cat .improve/engine/x-verdict.md; echo ==",
+        for cmd in (f"cd {free} && ls src/*.py & true", f"cd {free} && cat .improve/engine/x-verdict.md; echo $HOME",
                     f"git -C {free} status; ls src/*.py & true"):
             with self.subTest(cmd):
                 self.assertEqual("deny", self.sub(cmd)[0])
@@ -514,7 +514,7 @@ class TestSealScopeBreak(HookCase):
 
     def test_a_command_from_a_project_without_seals_that_reaches_one_with_seals(self):
         free = self.repo("free")
-        for cmd in (f"rm -rf {self.proj}/.improve/state/dispatch-seal", f"cat {self.proj}/.improve/engine/x-verdict.md; echo ==",
+        for cmd in (f"rm -rf {self.proj}/.improve/state/dispatch-seal", f"cat {self.proj}/.improve/engine/x-verdict.md; echo $HOME",
                     "rm -rf ../proj/.improve/state/dispatch-seal", f"cd {self.proj} && ls src/*.py & true",
                     f"cd ../proj && echo 'H 0' > .improve/engine/x-verdict.md", f"git -C {self.proj} clean -fdx",
                     f"git --work-tree={self.proj} clean -fdx", f"uv run --directory {self.proj} python3 \"$X\" status"):
@@ -533,14 +533,14 @@ class TestSealScopeBreak(HookCase):
         free = self.repo("free")
         (free / "peek").symlink_to(self.proj / ".improve")
         (free / "top").symlink_to(self.proj)
-        for cmd in ("cat peek/engine/x-verdict.md; echo ==", "rm -rf peek/state/dispatch-seal",
+        for cmd in ("cat peek/engine/x-verdict.md; echo $HOME", "rm -rf peek/state/dispatch-seal",
                     "cat top/.improve/engine/x-verdict.md & true", "ls top/src/*.py & true"):
             with self.subTest(cmd):
                 self.assertEqual("deny", self.sub(cmd, cwd=free)[0])
 
     def test_relative_paths_and_a_working_folder_inside_the_project(self):
         inner = self.proj / ".improve" / "engine"
-        for cmd in ("ls ../../src/*.py & true", "rm ../state/review-run*", "cat x-verdict.md; echo ==",
+        for cmd in ("ls ../../src/*.py & true", "rm ../state/review-run*", "cat x-verdict.md; echo $HOME",
                     "rm -rf ../state/dispatch-seal"):
             with self.subTest(cmd):
                 self.assertEqual("deny", self.sub(cmd, cwd=inner)[0])
@@ -587,10 +587,11 @@ class TestSubagentRunsAndRoles(HookCase):
                         "git log --oneline -3 -- scripts/test_runner.py | cut -d' ' -f1",
                         "uv run --no-project scripts/test_runner.py --root . 2>&1 | cut -c1-80"))
 
-    def test_t4_cut_by_a_path_a_write_or_a_dollar_is_refused_as_now(self):
+    def test_t4_cut_by_a_path_or_a_write_is_refused_and_an_echo_of_the_status_passes(self):
         self.deny_closed(("grep -n main scripts/dispatch_check.py | /tmp/x/cut -c1-80",
-                          "grep -n main scripts/dispatch_check.py | ./cut -c1-80",
-                          "grep -n main scripts/dispatch_check.py | cut -c1-80; echo $?"))
+                          "grep -n main scripts/dispatch_check.py | ./cut -c1-80"))
+        self.allow_sub(("grep -n main scripts/dispatch_check.py | cut -c1-80; echo $?",))  # echotime D1 (choice a)
+        self.deny_closed(("grep -n main scripts/dispatch_check.py | cut -c1-80; echo $HOME",))  # still guard 14
         self.deny_sub(("cut -c1-80 notes/a > scripts/dispatch_check.py",
                        "cut -c1-80 notes/a >> .improve/state/review-rounds.tsv"))
 
@@ -647,10 +648,10 @@ class TestSubagentRunsAndRoles(HookCase):
                        f"{self.SCRIPT} --dry-run plan {area} demo --role goal"))
         self.allow_sub((f"python3 scripts/dispatch_check.py plan {area} demo --role review --home /tmp/h",))
 
-    def test_g4_a_lone_paths_or_an_echo_segment_or_a_literal_dollar_in_cut_is_refused(self):
+    def test_g4_a_lone_paths_or_a_literal_dollar_in_cut_is_refused_and_an_echo_segment_passes(self):
         self.deny_sub((f"{self.SCRIPT} plan .improve/engine demo --role review --paths a.py",))
-        self.deny_closed(("grep -n main scripts/dispatch_check.py | cut -c1-80; echo ok",
-                          "grep -n main scripts/dispatch_check.py | cut -d'$' -f1"))
+        self.deny_closed(("grep -n main scripts/dispatch_check.py | cut -d'$' -f1",))
+        self.allow_sub(("grep -n main scripts/dispatch_check.py | cut -c1-80; echo ok",))  # echotime D1 (choice a)
 
 
 if __name__ == "__main__":
