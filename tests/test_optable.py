@@ -543,20 +543,20 @@ class TestTimeoutPrefix(InProject):
 AS_AT_THE_PARENT = (
     ("find .improve -delete", 4, ("deny", 4), ("deny", 4)),
     ("nice find .improve -delete", 4, ("deny", 4), ("deny", 4)),
-    ("timeout 5 find .improve -delete", 0, ("allow", None), ("allow", None)),
-    ("timeout -s KILL 5s find .improve -delete", 0, ("allow", None), ("allow", None)),
+    ("timeout 5 find .improve -delete", 4, ("deny", 4), ("deny", 4)),
+    ("timeout -s KILL 5s find .improve -delete", 4, ("deny", 4), ("deny", 4)),
     ("git clean -fdx", 4, ("deny", 4), ("deny", 4)),
     ("nice git clean -fdx", 4, ("deny", 4), ("deny", 4)),
-    ("timeout 5 git clean -fdx", 0, ("allow", None), ("allow", None)),
-    ("timeout -s KILL 5s git clean -fdx", 0, ("allow", None), ("allow", None)),
+    ("timeout 5 git clean -fdx", 4, ("deny", 4), ("deny", 4)),
+    ("timeout -s KILL 5s git clean -fdx", 4, ("deny", 4), ("deny", 4)),
     ("rm -rf .impro?e", 4, ("deny", 4), ("deny", 4)),
     ("nice rm -rf .impro?e", 4, ("deny", 4), ("deny", 4)),
-    ("timeout 5 rm -rf .impro?e", 0, ("allow", None), ("allow", None)),
-    ("timeout -s KILL 5s rm -rf .impro?e", 0, ("allow", None), ("allow", None)),
+    ("timeout 5 rm -rf .impro?e", 4, ("deny", 4), ("deny", 4)),
+    ("timeout -s KILL 5s rm -rf .impro?e", 4, ("deny", 4), ("deny", 4)),
     ("rm .improve/state/review-run*", 10, ("deny", 10), ("deny", 10)),
     ("nice rm .improve/state/review-run*", 10, ("deny", 10), ("deny", 10)),
-    ("timeout 5 rm .improve/state/review-run*", 0, ("deny", 14), ("deny", 14)),
-    ("timeout -s KILL 5s rm .improve/state/review-run*", 0, ("deny", 14), ("deny", 14)),
+    ("timeout 5 rm .improve/state/review-run*", 10, ("deny", 10), ("deny", 10)),
+    ("timeout -s KILL 5s rm .improve/state/review-run*", 10, ("deny", 10), ("deny", 10)),
 )
 # (command, closed_out at the parent commit 4e29d21)
 CLOSED_AS_AT_THE_PARENT = (

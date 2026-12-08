@@ -1040,10 +1040,115 @@ def state_wipe(command, cwd, root):
     improve root (`.`, the toplevel, `..`, `~`, `/` or no start) with `-delete` or a write command after `-exec`;
     `git clean` and `git stash -a` (git_wipe); `xargs` running a write command with names fed from such a folder;
     `rsync` into such a folder or above it, or out of it with `--remove-source-files`. A glob in the folder part
-    and a path built at run time (`$`, a backtick) are not judged. 0 when none."""
+    and a path built at run time (`$`, a backtick) are not judged. When that gives 0, the same reading runs once more
+    on the text without the wrappers the shared reading is sure of (without_wrappers, memo prefixall-u1), so a
+    command behind `timeout 5`, `sudo -u X` or `doas` is judged as the same command without them. 0 when none."""
     imps = wipe_layout(cwd, root)
     if not imps:
         return 0
+    hit = wipe_pieces(command, cwd, imps)
+    if hit:
+        return hit
+    bare = without_wrappers(command)
+    return wipe_pieces(bare, cwd, imps) if bare is not None else 0
+
+
+def without_wrappers(command):
+    """`command` with every wrapper word the shared reading (shell_commands, command_position) takes off a command (the
+    wrapper, its options and their values) cut out at its own place with the blanks after it, `xargs` and its options
+    kept (the removal guard reads the command piped into it), every other character as it was; a `$(...)` command's
+    wrappers too, inside a word kept or not. None when no word is cut, when the reading does not know the text or
+    fails, and no word is cut from a command read again from a text handed to a shell (its places are in that text),
+    one with no command word, a folder change (`env -C`, `sudo -D`), an `env -S` string (the value is the command),
+    `doas -C` (it checks the configuration and runs nothing) or a head the reading is not sure of (an option or a
+    time outside its table)."""
+    try:
+        reading = shell_commands(command)
+        if reading["unknown"]:
+            return None
+        cuts = []
+        for c in reading["commands"]:
+            if "text" in c or c["command"] is None or c["chdir"] is not None or any(
+                    u in ("wrapper-option", "timeout-duration") for u in c["unknown"]):
+                continue
+            own = wrapper_cuts(c["wrappers"])
+            cuts.extend(own or ())
+        outer = []
+        for start, stop in sorted(cuts, key=lambda span: (span[0], -span[1])):
+            if not outer or start >= outer[-1][1]:  # a span inside a word already cut (`sudo -u "$(timeout 5 id)"`)
+                outer.append((start, stop))
+        if not outer:
+            return None
+        text = command
+        for start, stop in reversed(outer):
+            while stop < len(text) and text[stop] in " \t":
+                stop += 1
+            text = text[:start] + text[stop:]
+        return text
+    except Exception:  # a text this cut trips on keeps the old reading only
+        return None
+
+
+def wrapper_cuts(wrappers):
+    """The spans of the wrapper words of one command to cut (without_wrappers), the words of `xargs` left out; None
+    for `env -S` and `doas -C`. Each wrapper's options are read again as command_position reads them."""
+    cuts, k = [], 0
+    while k < len(wrappers):
+        head = wrappers[k]
+        name = os.path.basename(head["value"] or head["raw"])
+        group, flags, k = [head], [], k + 1
+        if name == "time":
+            if k < len(wrappers) and wrappers[k]["value"] == "-p":
+                group.append(wrappers[k])
+                k += 1
+        elif name == "repeat":
+            group.append(wrappers[k])
+            k += 1
+        elif name in SH_WRAPPERS:
+            noval, takes = SH_WRAPPERS[name]
+            while k < len(wrappers):
+                value = wrappers[k]["value"]
+                if value == "--" or (name == "env" and value == "-"):
+                    group.append(wrappers[k])
+                    k += 1
+                    if value == "--":
+                        break
+                    continue
+                if not value.startswith("-") or value == "-":
+                    break
+                group.append(wrappers[k])
+                k += 1
+                if name == "nice" and re.fullmatch(r"-[0-9]+", value):
+                    continue
+                if value.startswith("--"):
+                    key, eq, _ = value.partition("=")
+                    flags.append(key)
+                    if key in takes and not eq:
+                        group.append(wrappers[k])
+                        k += 1
+                    continue
+                for j in range(1, len(value)):
+                    flag = "-" + value[j]
+                    if flag in noval:
+                        continue
+                    flags.append(flag)
+                    if flag in takes and j + 1 == len(value):
+                        group.append(wrappers[k])
+                        k += 1
+                    break
+            if name == "timeout":
+                group.append(wrappers[k])
+                k += 1
+        if (name == "env" and ("-S" in flags or "--split-string" in flags)) or (name == "doas" and "-C" in flags):
+            return None
+        if name != "xargs":
+            cuts.extend(w["span"] for w in group)
+    return cuts
+
+
+def wipe_pieces(command, cwd, imps):
+    """state_wipe's reading of one text: each piece of its wipe_text between `;`, `&&`, `||`, `&`, `|`, `|&` and line
+    breaks by wipe_segment, a piped piece with the words of the piece before it."""
     pieces = WIPE_PIECES.split(wipe_text(command))
     fed = None
     for k in range(0, len(pieces), 2):

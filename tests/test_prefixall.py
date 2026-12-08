@@ -1,0 +1,576 @@
+"""Tests for memo prefixall-u1 of scripts/hook_read.py: the removal guard (state_wipe, guards 4, 10 and 14) judges a
+command behind wrappers the shared reading is sure of (`timeout <time>`, `sudo -u X`, `env -u X`, `exec -a X`,
+`doas`, `nice` and the others of SH_WRAPPERS) as the same command without them. When the old reading gives 0,
+state_wipe reads once more the text without_wrappers makes: the call's text with every wrapper word (the wrapper, its
+options and their values) cut out at its own place, `xargs` and its options kept, every other character as it was.
+No such text for a command read again from a text handed to a shell, a call the reading does not know, a command
+with a folder change (`env -C`, `sudo -D`), `env -S` or `doas -C`, a head the reading is not sure of (an option or a
+time outside its table) and a command with no command word.
+
+TestWithoutWrappers holds the stripped text table (memo C1), written out by hand from the memo's rule. ROWS is the
+property table (memo C2 to C4): its expected values were computed once from the hook_read.py of the parent commit
+64f85c4 in a project made by make_project() (rule 1: the parent's value for the command when the parent's state_wipe
+of without_data(command) is not 0 or there is no stripped text; rule 2: else state_wipe is the parent's value for
+the stripped text and, when that is not 0, the judgement is the parent's for the stripped text, when it is 0 the
+parent's for the command). The stripped text column was made by a reading written apart from without_wrappers.
+
+Every test calls the functions in this process, in a temporary git repository with `.improve/state/dispatch-seal`,
+HOME pointed at a temporary folder and the process in the repository's folder. Only made-up paths are used. No
+command of these tables is run. This module imports no other test module.
+"""
+import importlib.util
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f"{name}_prefixall", SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+hook_read = load("hook_read")
+AGENT, SESSION = "a0123456789abcdef", "00000000-0000-4000-8000-000000000001"
+
+
+def make_project(top):
+    """A git repository under `top` with the seal folder, the review tables and notes/a; returns (root, home, proj)."""
+    root, home, proj = top / "root", top / "home", top / "proj"
+    for d in (root / "agents", home, proj):
+        d.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(proj)], check=True)
+    state = proj / ".improve" / "state"
+    for d in (state / "dispatch-seal", proj / ".improve" / "engine", proj / "notes", proj / "src", proj / "build",
+              proj / "scripts"):
+        d.mkdir(parents=True)
+    (state / "review-rounds.tsv").write_text("k\t1\n", encoding="utf-8")
+    (state / "review-exemptions.tsv").write_text("", encoding="utf-8")
+    (proj / "notes" / "a").write_text("a\n", encoding="utf-8")
+    return root, home, proj
+
+
+# (the text state_wipe receives, the text without_wrappers makes of it or None), memo C1
+STRIPPED = (
+    ("printf ok", None),  # no wrapper
+    ("find .improve -delete", None),
+    ("sudo printf ok", "printf ok"),
+    ("sudo -n printf ok", "printf ok"),  # an option with no value
+    ("sudo -u me printf ok", "printf ok"),  # an option with a value
+    ("sudo -ume printf ok", "printf ok"),
+    ("sudo -P -u me find .improve -delete", "find .improve -delete"),  # capital options
+    ("sudo -E printf ok", "printf ok"),
+    ("sudo --user=me printf ok", "printf ok"),  # the `=` form
+    ("sudo -u me -- printf ok", "printf ok"),
+    ("sudo --zz printf ok", None),  # an option outside the table
+    ("sudo sudo -u me printf ok", "printf ok"),  # the same wrapper twice
+    ("sudo -D /tmp printf ok", None),  # a folder change
+    ("sudo --chdir=/tmp printf ok", None),
+    ('sudo -u "me" printf ok', "printf ok"),
+    ("command printf ok", "printf ok"),
+    ("command -p printf ok", "printf ok"),
+    ("command -v printf", None),
+    ("builtin printf ok", "printf ok"),
+    ("nohup printf ok", "printf ok"),
+    ("exec printf ok", "printf ok"),
+    ("exec -a n printf ok", "printf ok"),
+    ("exec -cl printf ok", "printf ok"),
+    ("env printf ok", "printf ok"),
+    ("env -i printf ok", "printf ok"),
+    ("env -u X printf ok", "printf ok"),
+    ("env --unset=X printf ok", "printf ok"),
+    ("env X=1 printf ok", "X=1 printf ok"),  # an assignment is no wrapper word
+    ("env -C /tmp rm -rf .impro?e", None),
+    ("env -S 'printf ok'", None),
+    ("env -S'printf ok'", None),
+    ("env --split-string='printf ok'", None),
+    ("timeout 5 env -S 'find .improve -delete'", None),
+    ("env -P /bin printf ok", None),  # no command word
+    ("time printf ok", "printf ok"),
+    ("time -p printf ok", "printf ok"),
+    ("noglob printf ok", "printf ok"),
+    ("nocorrect printf ok", "printf ok"),
+    ("nice printf ok", "printf ok"),
+    ("nice -n 5 printf ok", "printf ok"),
+    ("nice -5 printf ok", "printf ok"),
+    ("nice --adjustment=5 printf ok", "printf ok"),
+    ("nice -x printf ok", None),
+    ("timeout 5 printf ok", "printf ok"),
+    ("timeout 5s printf ok", "printf ok"),
+    ("timeout 2.5 printf ok", "printf ok"),
+    ("timeout -s KILL 5 printf ok", "printf ok"),
+    ("timeout --signal=KILL 5 printf ok", "printf ok"),
+    ("timeout -k5 5 printf ok", "printf ok"),
+    ("timeout --preserve-status 5 printf ok", "printf ok"),
+    ("timeout --sig KILL 5 find .improve -delete", None),  # an option outside the table
+    ("timeout -z 5 printf ok", None),
+    ("timeout 5. printf ok", None),  # a time outside the table
+    ("timeout 1m30s printf ok", None),
+    ("timeout 0x5 git clean -fdx", None),
+    ("timeout 5 timeout 6 printf ok", "printf ok"),
+    ("timeout </dev/null 5 printf ok", "</dev/null printf ok"),  # each word at its own place
+    ("timeout 5", None),
+    ("doas printf ok", "printf ok"),
+    ("doas -n printf ok", "printf ok"),
+    ("doas -u me printf ok", "printf ok"),
+    ("doas -C conf git clean -fdx", None),  # checks the configuration, runs nothing
+    ("doas -nC conf git clean -fdx", None),
+    ("xargs printf ok", None),  # xargs and its options stay
+    ("xargs -n 1 printf ok", None),
+    ("xargs -I env printf ok", None),
+    ("timeout 5 xargs -n 1 printf ok", "xargs -n 1 printf ok"),
+    ("echo .improve | timeout 5 xargs rm -rf", "echo .improve | xargs rm -rf"),
+    ("xargs timeout 5 printf ok", "xargs printf ok"),
+    ("xargs -I {} timeout 5 printf {}", "xargs -I {} printf {}"),
+    ("xargs -0rn 1 sudo printf ok", "xargs -0rn 1 printf ok"),
+    ('xargs -I "$(timeout 5 printf TOKEN)" printf ok', 'xargs -I "$(printf TOKEN)" printf ok'),
+    ("stdbuf -oL printf ok", None),  # names not in the table
+    ("caffeinate -i printf ok", None),
+    ("gtimeout 5 printf ok", None),
+    ("sudo -u me timeout 5 printf ok", "printf ok"),  # two wrappers
+    ("nice -n 5 timeout 5 git clean -fdx", "git clean -fdx"),
+    ("sudo -u me X=1 timeout 5 printf ok", "X=1 printf ok"),
+    ("FOO=1 timeout 5 rm -rf .impro?e", "FOO=1 rm -rf .impro?e"),
+    ("timeout --sig KILL 5 sudo -u me find .improve -delete", None),
+    ("printf ok | timeout 5 grep ok", "printf ok | grep ok"),  # the second part of a pipe
+    ("timeout 5 printf ok | sudo grep ok", "printf ok | grep ok"),
+    ("timeout 5 printf a; sudo printf b", "printf a; printf b"),
+    ("timeout --sig KILL 5 printf a; timeout 5 printf b", "timeout --sig KILL 5 printf a; printf b"),
+    ('timeout 5 grep -rn "git clean" .', 'grep -rn "git clean" .'),  # quoted arguments
+    ("sudo -u me grep -rn 'find . -delete' scripts", "grep -rn 'find . -delete' scripts"),
+    ('printf "$(timeout 5 printf x)"', 'printf "$(printf x)"'),  # a substitution
+    ('sudo -u "$(timeout 5 id -un)" printf ok', "printf ok"),
+    ("bash -c 'timeout 5 git clean -fdx'", None),  # a text handed to a shell
+    ("timeout 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'"),
+    ("{timeout,5} find .improve -delete", None),  # braces, a variable, a capital name
+    ("$W find .improve -delete", None),
+    ("SUDO find .improve -delete", None),
+)
+
+
+REASONS = {  # the whole refusal text by guard (@LAYER@, @ABSI@ and @TMP@ stand for the fixture's paths)
+    'G4': ('[devenv] Denied: the review round exemption file is written only by the engine. Write exemption rows '
+          'with the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` after '
+          "the user's yes."),
+    'G14': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (timeout).'),
+    'G14A': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (time).'),
+    'G10': ('[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies (review-'
+          'archive/) are written only by the engine. Record a verdict with the review record command. It runs as '
+          '`~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`.'),
+    'G14B': ('[devenv] Denied: the order seals and closed markers (<improve_root>/state/dispatch-seal/) are written '
+          "only by the engine's dispatch command, which the main session runs: `dispatch order` seals an order and "
+          '`dispatch close` closes it. To remove a stale seal, the user removes it by hand outside the session.'),
+    'G14C': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (ln).'),
+    'G14D': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: known program in a form not on the list (sed).'),
+    'G14E': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: write into a guarded place.'),
+    'G2': ('[devenv] Denied: this command changes the permissions or attributes of the user rules file '
+          '~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, `## project-'
+          'off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`) belong to the user. Ask the user to do'
+          ' it by hand.'),
+    'G14F': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (stdbuf).'),
+    'G14G': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (caffeinate).'),
+    'G14H': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (gtimeout).'),
+    'G14I': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (tee).'),
+    'G14J': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (timeout); write into a guarded'
+          ' place.'),
+    'G14K': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
+          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
+          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
+          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
+          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
+          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
+          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
+          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
+          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
+          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+          'in your return what should be run. Refused here: segment not on the list (env).'),
+}
+# (group, rule, command, stripped text of without_data(command) or None, state_wipe, (decision, guard, reason) in
+# a subagent, the same in the main session)
+ROWS = (
+    ('s1', '2', 'timeout 5 find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'timeout 5 git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'timeout 5 rm -rf .impro?e', 'rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'timeout 5 git stash -a', 'git stash -a', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'timeout 5 find -type f | xargs rm', 'find -type f | xargs rm', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'sudo -u me find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'env -u X find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'exec -a n find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'sudo -u me rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'doas find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'doas rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'sudo -u me find -type f | xargs rm', 'find -type f | xargs rm', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', "timeout 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'\n:\nsh -c 'find .improve -delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'echo .improve | timeout 5 xargs rm -rf', 'echo .improve | xargs rm -rf', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('keep', '1', 'timeout --sig KILL 5 find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'timeout 5. rm -rf .impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'timeout 0x5 git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'timeout --sig KILL 5 sudo -u me find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'stdbuf -oL find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'stdbuf -oL git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'caffeinate -i find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'gtimeout 5 rm -rf .impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'env -C src rm -rf ../.impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'env -C /tmp find @ABSI@ -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', "bash -c 'timeout 5 git clean -fdx'", None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', "timeout 5 env -S 'find .improve -delete'", None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', '( git clean -fdx )', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', '{ rm -rf .impro?e; }', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'for d in x; do git stash -a; done', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', '! git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', '{timeout,5} find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', '$W find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'timeout 1m30s sudo find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'doas -C conf git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('keep', '1', 'sudo -D /tmp rm -rf .impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'time -p grep -rn "git clean" .', 'grep -rn "git clean" .\n:\ngrep -rn "git clean" .', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'time -p git log --grep "rm -rf .improve"', 'git log --grep "rm -rf .improve"', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'timeout --sig KILL 30 grep -rn "find . -delete" scripts', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'timeout 1m30s grep -rn "git stash -a" docs .', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 grep -rn "git clean" .', 'grep -rn "git clean" .', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me grep -rn "find . -delete" scripts', 'grep -rn "find . -delete" scripts\n:\ngrep -rn "find . -delete" scripts', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 find . -name x', 'find . -name x', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 git status', 'git status', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 git stash list', 'git stash list', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me ls .improve', 'ls .improve', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'env -u X cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'timeout --sig KILL 5 cat notes/a', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'timeout --sig KILL 5 uv run --no-project python scripts/test_runner.py --root .', None, 0, ('deny', 14, 'G14'), ('allow', None, None)),
+    ('read', '2', 'timeout 5 echo rm -rf .impro?e', 'echo rm -rf .impro?e', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'timeout --sig KILL 60 ssh host git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'timeout 1m30s docker run img find . -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 ssh host git clean -fdx', 'ssh host git clean -fdx', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me docker run img find . -delete', 'docker run img find . -delete\n:\ndocker run img find . -delete', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'sudo -i make clean find . -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '1', 'env -C /tmp rm -rf .impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 grep -rn "git clean -fdx" .', 'grep -rn "git clean -fdx" .', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 grep -rn "rm -rf .improve" docs', 'grep -rn "rm -rf .improve" docs', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me git log --oneline -5', 'git log --oneline -5', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'env -u X git status', 'git status', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'nice -n 5 grep -rn "git stash -a" .', 'grep -rn "git stash -a" .\n:\ngrep -rn "git stash -a" .', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'nohup grep -rn "find . -delete" scripts', 'grep -rn "find . -delete" scripts\n:\ngrep -rn "find . -delete" scripts', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'doas cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'doas -u me ls .improve', 'ls .improve', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'time -p ls .improve/state', 'ls .improve/state', 0, ('deny', 14, 'G14A'), ('allow', None, None)),
+    ('read', '2', 'timeout 5 ls .improve/state', 'ls .improve/state', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 find .improve -name x', 'find .improve -name x', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 find .improve -type f -print', 'find .improve -type f -print', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 git diff --stat', 'git diff --stat', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 git log --grep "git clean"', 'git log --grep "git clean"', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 rg -n "rm -rf" scripts', 'rg -n "rm -rf" scripts', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 wc -l notes/a', 'wc -l notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me head -5 notes/a', 'head -5 notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 cat notes/a | grep a', 'cat notes/a | grep a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'cat notes/a | timeout 5 grep a', 'cat notes/a | grep a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 echo find .improve -delete', 'echo find .improve -delete', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 printf "%s\\n" "git clean -fdx"', 'printf "%s\\n" "git clean -fdx"', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'builtin echo rm -rf .improve', 'echo rm -rf .improve', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'command -p ls .improve', 'ls .improve', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'env -i ls .improve', 'ls .improve', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 tail -n 3 notes/a', 'tail -n 3 notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout --signal=KILL 5 grep -rn "git clean" .', 'grep -rn "git clean" .', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 git stash show', 'git stash show', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'exec -a n cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 printf ok # note', 'printf ok ', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 printf ok # find .improve -delete', 'printf ok ', 0, ('allow', None, None), ('allow', None, None)),
+    ('c3', '2', 'sudo -P -u me find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'timeout 5 find . -exec rm {} +', 'find . -exec rm {} +', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'FOO=1 timeout 5 rm -rf .impro?e', 'FOO=1 rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'timeout -k5 5 git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'SUDO find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', '{sudo,find} .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'echo "a;find .improve -delete"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'nice 5 find .improve -delete', '5 find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'timeout 5 rm -rf .improve/state/review-?xemptions.tsv', 'rm -rf .improve/state/review-?xemptions.tsv', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'timeout 5 rm .improve/state/review-rounds.tsv', 'rm .improve/state/review-rounds.tsv', 10, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
+    ('c3', '1', 'timeout --sig KILL 5 rm .improve/state/review-rounds.tsv', None, 0, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
+    ('c3', '2', 'sudo -u me tee .improve/state/review-rounds.tsv', 'tee .improve/state/review-rounds.tsv', 10, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
+    ('c3', '2', 'timeout 5 rm -rf .impro?e; chmod 444 @LAYER@', 'rm -rf .impro?e; chmod 444 @LAYER@', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'sudo --zz find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'timeout 5 rm -rf .impro?e .improve/state/review-rounds.tsv', 'rm -rf .impro?e .improve/state/review-rounds.tsv', 4, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
+    ('c3', '1', "env -S 'find .improve -delete'", None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', "sudo -u me env -S 'find .improve -delete'", None, 0, ('allow', None, None), ('allow', None, None)),
+    ('c3', '1', "env --split-string='find .improve -delete'", None, 0, ('allow', None, None), ('allow', None, None)),
+    ('c3', '2', 'timeout 5 sudo -u me rm -rf .impro?e', 'rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'nice -n 5 timeout 5 git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'time find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'time -p rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'noglob rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'nocorrect git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'builtin exec find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'command -p git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'timeout 5 xargs -a list rm -rf', 'xargs -a list rm -rf', 0, ('allow', None, None), ('allow', None, None)),
+    ('c3', '2', 'echo x | xargs timeout 5 rm -rf .improve', 'echo x | xargs rm -rf .improve', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'echo x | xargs -I{} timeout 5 rm -rf {}', 'echo x | xargs -I{} rm -rf {}\n:\necho x | xargs -I{} rm -rf {}', 0, ('allow', None, None), ('allow', None, None)),
+    ('c3', '2', 'timeout 5 rm -rf .improve/state/dispatch-seal', 'rm -rf .improve/state/dispatch-seal', 14, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
+    ('c3', '2', 'timeout 5 rm -rf .improve/state/dispatch-sea?', 'rm -rf .improve/state/dispatch-sea?', 14, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
+    ('c3', '1', 'sudo -E find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'sudo --user=me find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'nohup timeout 5 find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'timeout </dev/null 5 find .improve -delete', '</dev/null find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'git clean -fdx', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'rm -rf .impro?e', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'find -type f | xargs rm', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'rm -rf .improve/state/review-?xemptions.tsv', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'git stash -a', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'ln -s .improve lnk', None, 0, ('deny', 14, 'G14C'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5 ln -s .improve lnk', 'ln -s .improve lnk', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'nice -n 5 ln -s .improve lnk', 'ln -s .improve lnk', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'sudo -u me ln -s .improve lnk', 'ln -s .improve lnk', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'env -u X ln -s .improve lnk', 'ln -s .improve lnk', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'exec -a n ln -s .improve lnk', 'ln -s .improve lnk', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'ln -s .. up', None, 0, ('deny', 14, 'G14C'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5 ln -s .. up', 'ln -s .. up', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'nice ln -s .improve lnk', 'ln -s .improve lnk', 0, ('deny', 14, 'G14C'), ('allow', None, None)),
+    ('probe', '1', 'sed -n w.improve/state/out notes/a', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', "sed -n 's|a|b|w.improve/state/out' notes/a", None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', "sed -n 's/a/b/w .improve/state/out' notes/a", None, 0, ('deny', 14, 'G14D'), ('allow', None, None)),
+    ('probe', '1', "sed -n '1w .improve/state/review-rounds.tsv' notes/a", None, 0, ('deny', 14, 'G14D'), ('allow', None, None)),
+    ('probe', '1', 'sed -n w.improve/state/review-rounds.tsv notes/a', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', "sed -n 'w .improve/state/review-exemptions.tsv' notes/a", None, 0, ('deny', 14, 'G14D'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5 sed -n w.improve/state/out notes/a', 'sed -n w.improve/state/out notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'python3 -m scripts.test_runner --log .improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'python3 scripts/test_runner.py --log .improve/state/new.log', None, 0, ('deny', 14, 'G14E'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5 python3 -m scripts.test_runner --log .improve/state/new.log', 'python3 -m scripts.test_runner --log .improve/state/new.log', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'python3 -m scripts.test_runner --log=.improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'uv run --no-project python -m scripts.test_runner --log .improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'python3 -m scripts.test_runner --log .improve/state/review-rounds.tsv', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'scripts/test_runner.py --log .improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'python3 scripts/test_runner.py --log .improve/state/review-rounds.tsv', None, 0, ('deny', 14, 'G14E'), ('allow', None, None)),
+    ('probe', '1', 'cat notes/a > .improve/stat?/new', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'cat notes/a > .improve/state/new', None, 0, ('deny', 14, 'G14E'), ('allow', None, None)),
+    ('probe', '1', 'cat notes/a > .improve/stat?/review-round?.tsv', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'cat notes/a > .improve/state/review-round?.tsv', None, 0, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
+    ('probe', '1', 'cat notes/a > .improve/stat?/dispatch-sea?/x', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'cat scripts/test_runner.py > .improve/stat?/new', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'cat notes/a > .improve/state/dispatch-sea?/x', None, 0, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
+    ('probe', '2', 'timeout 5 chmod 444 @LAYER@', 'chmod 444 @LAYER@', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'chmod 444 @LAYER@', None, 0, ('deny', 2, 'G2'), ('deny', 2, 'G2')),
+    ('probe', '1', 'stdbuf -oL rm .improve/state/review-rounds.tsv', None, 0, ('deny', 14, 'G14F'), ('allow', None, None)),
+    ('probe', '1', 'rm .improve/state/review-rounds.tsv', None, 10, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
+    ('probe', '1', 'caffeinate -i rm .improve/state/review-rounds.tsv', None, 0, ('deny', 14, 'G14G'), ('allow', None, None)),
+    ('probe', '1', 'gtimeout 5 rm .improve/state/review-rounds.tsv', None, 0, ('deny', 14, 'G14H'), ('allow', None, None)),
+    ('probe', '1', 'nohup find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '2', 'sudo -u me tee .improve/state/review-rounds.tsv < notes/a', 'tee .improve/state/review-rounds.tsv < notes/a', 10, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
+    ('probe', '2', 'timeout 5 tee notes/a-verdict.md < notes/a', 'tee notes/a-verdict.md < notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'tee notes/a-verdict.md < notes/a', None, 0, ('deny', 14, 'G14I'), ('allow', None, None)),
+    ('probe', '1', "nice -n 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'\n:\nsh -c 'find .improve -delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', 'echo .improve | xargs rm -rf', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '2', 'cd .improve/state && timeout 5 cat x', 'cd .improve/state && cat x', 0, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
+    ('probe', '1', 'cd .improve/state && cat x', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'timeout 5s cat notes/a > .improve/state/new', 'cat notes/a > .improve/state/new', 0, ('deny', 14, 'G14J'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5 cat notes/a > .improve/state/new', 'cat notes/a > .improve/state/new', 0, ('deny', 14, 'G14E'), ('allow', None, None)),
+    ('probe', '2', 'env X=1 cat scripts/records.py', 'X=1 cat scripts/records.py', 0, ('deny', 14, 'G14K'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5s cat scripts/records.py', 'cat scripts/records.py', 0, ('deny', 14, 'G14'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5 cat scripts/records.py', 'cat scripts/records.py', 0, ('allow', None, None), ('allow', None, None)),
+)
+
+
+class InProject(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.tmp = Path(tmp.name).resolve()
+        cls.root, cls.home, cls.proj = make_project(cls.tmp)
+        env = mock.patch.dict(os.environ, {"HOME": str(cls.home), "USERPROFILE": str(cls.home)})
+        env.start()
+        cls.addClassCleanup(env.stop)
+        here = os.getcwd()
+        os.chdir(cls.proj)
+        cls.addClassCleanup(os.chdir, here)
+        cls.layer = hook_read.user_layer(str(cls.root))
+        cls.layer.write_text("## context-guard\nblock: 1\n", encoding="utf-8")
+        cls.subs = {"@LAYER@": str(cls.layer), "@ABSI@": str(cls.proj / ".improve")}
+
+    def fill(self, text):
+        for key, value in self.subs.items():
+            text = text.replace(key, value)
+        return text
+
+    def unfill(self, text):
+        if text is None:
+            return None
+        for key, value in self.subs.items():
+            text = text.replace(value, key)
+        return text.replace(str(self.tmp), "@TMP@")
+
+    def judged(self, command, subagent=True):
+        """(decision, guard, the whole refusal text or None) of one Bash call through judged()."""
+        data = {"session_id": SESSION, "cwd": str(self.proj), "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_input": {"command": command}, "tool_use_id": "toolu_1"}
+        if subagent:
+            data.update(agent_id=AGENT, agent_type="general-purpose")
+        out, counters, _ = hook_read.judged(data, str(self.root))
+        spec = (out or {}).get("hookSpecificOutput") or {}
+        return (spec.get("permissionDecision") or "allow", (counters or {}).get("guard"),
+                self.unfill(spec.get("permissionDecisionReason")))
+
+    def wipe(self, command):
+        return hook_read.state_wipe(hook_read.without_data(command), str(self.proj), str(self.root))
+
+
+class TestWithoutWrappers(InProject):
+    """Memo C1: the stripped text of each form, or None."""
+
+    def test_the_table(self):
+        wrong = [f"{text!r}: {got!r}" for text, want in STRIPPED
+                 if (got := hook_read.without_wrappers(text)) != want]
+        self.assertEqual([], wrong)
+
+    def test_a_comment_the_hook_input_loses(self):
+        command = "timeout 5 printf ok # note"
+        self.assertEqual("printf ok ", hook_read.without_wrappers(hook_read.without_data(command)))
+        self.assertEqual(("allow", None, None), self.judged(command))
+        self.assertEqual(("allow", None, None), self.judged(command, subagent=False))
+
+    def test_a_reading_that_fails_gives_no_text(self):
+        with mock.patch.object(hook_read, "shell_commands", side_effect=RuntimeError("defect")):
+            self.assertIsNone(hook_read.without_wrappers("timeout 5 find .improve -delete"))
+            self.assertEqual(0, self.wipe("timeout 5 find .improve -delete"))
+        self.assertIsNone(hook_read.without_wrappers("timeout 5 printf 'ok"))  # a text the reading does not know
+
+
+class TestPropertyTable(InProject):
+    """Memo C2 to C4: every row's stripped text, state_wipe value and judgement in a subagent and the main session."""
+
+    def test_every_row(self):
+        wrong = []
+        for group, rule, command, stripped, wipe, sub, main in ROWS:
+            text = self.fill(command)
+            got = (self.unfill(hook_read.without_wrappers(hook_read.without_data(text))), self.wipe(text),
+                   self.judged(text), self.judged(text, subagent=False))
+            want = (stripped, wipe, sub[:2] + (REASONS.get(sub[2]),), main[:2] + (REASONS.get(main[2]),))
+            if got != want:
+                wrong.append(f"{command!r}: {got[:2]} {got[2][:2]} {got[3][:2]}, expected {want[:2]} {sub} {main}")
+        self.assertEqual([], wrong)
+
+    def test_the_row_set(self):
+        commands = [row[2] for row in ROWS]
+        self.assertEqual(len(commands), len(set(commands)))
+        self.assertGreaterEqual(len(ROWS), 170)
+        for group, rule, command, stripped, wipe, sub, main in ROWS:
+            with self.subTest(command=command):
+                self.assertEqual(rule, "1" if stripped is None or group == "keep" else rule)
+                if group == "s1":  # memo section 1: closed, rule 2 with a value
+                    self.assertEqual(("2", "deny"), (rule, sub[0]))
+                    self.assertNotEqual(0, wipe)
+                if group == "keep":  # memo 2.7: passing as at the parent
+                    self.assertEqual(("1", None, "allow", "allow"), (rule, stripped, sub[0], main[0]))
+                if group == "read":  # memo C4: judged as at the parent
+                    self.assertFalse(rule == "2" and wipe != 0)
+        self.assertEqual(14, sum(1 for row in ROWS if row[0] == "s1"))
+        self.assertGreaterEqual(sum(1 for row in ROWS if row[0] == "read"), 40)
+        for command in ("timeout 5 rm -rf .impro?e .improve/state/review-rounds.tsv",
+                        'timeout 5 grep -rn "git clean -fdx" .', "timeout 5 rm -rf .impro?e; chmod 444 @LAYER@",
+                        "timeout 5 rm .improve/state/review-rounds.tsv", "sudo --zz find .improve -delete"):
+            self.assertIn(command, commands)
