@@ -33,7 +33,10 @@ hook_read = load("hook_read")
 FIXED = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that names "
          "an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file "
          "(-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git "
-         "diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, dispatch "
+         "diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u and "
+         "`uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or `timeout "
+         "<number>` prefix is allowed), an engine read "
+         "(dispatch order --dry-run, dispatch "
          "audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an "
          "echo segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII "
          "letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test "
@@ -41,14 +44,16 @@ FIXED = ("[devenv] Denied: engine name in a subagent command outside the allowed
          "Say in your return what should be run.")
 KINDS = ("variable assignment", "$ character", "backtick", "heredoc or here-string", "group or brace",
          "background or case separator", "unreadable command", "verdict file written by an implementation tier",
-         "write into a guarded place", "echo outside the accepted form", "known program in a form not on the list",
-         "segment not on the list")
+         "write into a guarded place", "echo outside the accepted form", "option not in the table",
+         "known program in a form not on the list", "segment not on the list")
 UNCLASSIFIED = "form the guard cannot classify"
 TIMED_OUT = "not explained: time limit"  # fix pass 1: the refusal is decided, its explanation ran out of time
 FOLDER = " after a folder change the guard cannot follow"
 WORD = r"[A-Za-z0-9_][A-Za-z0-9_-]{0,31}"  # fix pass 1 (review L): no word starting with `-`
+OPTION = r"-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,30}"  # memo optable D3: the option word of `option not in the table`
 ONE = "|".join([re.escape(k) for k in KINDS[:9]] + [re.escape(KINDS[9]) + f"(?:{re.escape(FOLDER)})?"]
-               + [re.escape(k) + rf"(?: \({WORD}(?:, {WORD}){{0,2}}\))?" for k in KINDS[10:]])
+               + [re.escape(KINDS[10]) + rf"(?: \({OPTION}(?:, {OPTION}){{0,2}}\))?"]
+               + [re.escape(k) + rf"(?: \({WORD}(?:, {WORD}){{0,2}}\))?" for k in KINDS[11:]])
 GRAMMAR = re.compile(rf" Refused here: (?:{ONE})(?:; (?:{ONE}))*\.")
 R = "uv run --no-project python scripts/test_runner.py --root ."
 VERDICT = "cat > .improve/engine/x-verdict.md <<'DEVENV_VERDICT_EOF'\nH 0\nDEVENV_VERDICT_EOF"
@@ -107,10 +112,12 @@ ONE_KIND = (
     ("scripts/records.py add x", "g", "known program in a form not on the list"),  # a path is no word
     ("records.py add x", "g", "known program in a form not on the list"),  # `.` is outside the word grammar
     ("cat scripts/records.py >", "g", "known program in a form not on the list (cat)"),  # no redirection target
-    (f"timeout 500 {R}", "g", "segment not on the list (timeout)"),
-    (f"nice timeout 5 {R}", "g", "segment not on the list (timeout)"),
-    (f"nice -n 10 timeout 500 {R}", "g", "segment not on the list (timeout)"),
-    ("timeout 1 ls # > scripts/records.py", "g", "segment not on the list (timeout)"),  # a comment is no word
+    # memo optable: `timeout <number>` is taken off now, so these use a duration with a suffix, not taken off
+    (f"timeout 500s {R}", "g", "segment not on the list (timeout)"),
+    (f"nice timeout 5s {R}", "g", "segment not on the list (timeout)"),
+    (f"nice -n 10 timeout 500s {R}", "g", "segment not on the list (timeout)"),
+    ("timeout 1s ls # > scripts/records.py", "g", "segment not on the list (timeout)"),  # a comment is no word
+    ("python3 -O scripts/test_runner.py --root .", "g", "option not in the table (-O)"),  # memo optable D3
     ("nice -n5 probe scripts/records.py", "g", "segment not on the list (probe)"),  # fix pass 1 (H10)
     # fix pass 1: no word where the program word is not sure: a quoted operator (H4), a redirection joined to the
     # word (H5), a quoted program word; and none that starts with `-` (review L)
@@ -129,17 +136,17 @@ MANY_KINDS = (
     (f"W=x; {R} $W; echo $HOME", "g", "variable assignment; $ character; echo outside the accepted form"),
     (f"{R} ; echo ${{PIPESTATUS[0]}}", "g", "$ character; group or brace"),
     ("cat scripts/records.py > scripts/records.py; timeout 5 ls", "g",
-     "write into a guarded place; segment not on the list (timeout)"),
+     "write into a guarded place"),  # memo optable D3: the taken `timeout` prefix is no reason
     ("cat scripts/records.py; $X y", "g", "$ character; segment not on the list"),  # one place: the list's order
     # fix pass 1: a write at its redirection's place (H6), an assignment with a write (H7), the program kind after a
     # `$` target, an assignment or a write (review M)
     ("cat '$x' > scripts/records.py", "g", "$ character; write into a guarded place"),
     ("W=x cat scripts/records.py > scripts/records.py", "g", "variable assignment; write into a guarded place"),
     ("timeout 500 uv run --no-project python scripts/test_runner.py --root . > $LOG 2>&1", "g",
-     "segment not on the list (timeout); $ character"),
-    ("W=x timeout 5 cat scripts/records.py", "g", "variable assignment; segment not on the list (timeout)"),
+     "$ character"),
+    ("W=x timeout 5 cat scripts/records.py", "g", "variable assignment"),
     ("timeout 5 cat scripts/records.py > scripts/records.py", "g",
-     "segment not on the list (timeout); write into a guarded place"),
+     "write into a guarded place"),
     # fix pass 2 (judge M2): one kind hit at a later place first and at an earlier place after it keeps the earlier
     ("python3 scripts/test_runner.py --log .improve/state/x '$' > .improve/state/y", "g",
      "write into a guarded place; $ character"),
@@ -154,11 +161,11 @@ MANY_KINDS = (
     ("W=x rg --pre x y scripts/records.py", "g", "variable assignment; known program in a form not on the list (rg)"),
     ("W=x uv pip install scripts/records.py", "g", "variable assignment; known program in a form not on the list (uv)"),
     ("W=x uv run --with x scripts/test_runner.py --root .", "g",
-     "variable assignment; known program in a form not on the list (uv)"),
+     "variable assignment; option not in the table (--with)"),  # memo optable fix pass 1: `--with` out of the table
     ("W=x python3 -c 1 scripts/records.py", "g",
      "variable assignment; known program in a form not on the list (python3)"),
     ("W=x scripts/records.py add x", "g", "variable assignment; known program in a form not on the list"),
-    ("W=x timeout 5 echo ok scripts/records.py", "g", "variable assignment; segment not on the list (timeout)"),
+    ("W=x timeout 5 echo ok scripts/records.py", "g", "variable assignment; echo outside the accepted form"),
     ("W=x echo ok; cat scripts/records.py", "g", "variable assignment; echo outside the accepted form"),
     # fix pass 1 (review H2): with a group character no word is carried, from a group of three segments, `$( )`,
     # `$(( ))` or an array `A=( )`
@@ -168,14 +175,14 @@ MANY_KINDS = (
     ("cat scripts/records.py; X=$(tokenabc)", "g",
      "variable assignment; $ character; group or brace; segment not on the list"),
     ("sed -i x scripts/records.py; timeout 1 ls; sed -i y z", "g",
-     "known program in a form not on the list (sed); segment not on the list (timeout)"),  # the first place counts
+     "known program in a form not on the list (sed)"),  # the first place counts
     ("python3 \"$X\" status", "g", "known program in a form not on the list (python3); $ character"),
     ("sed -i x scripts/records.py & W=1 true", "g",
      "known program in a form not on the list (sed); background or case separator; variable assignment"),
     ("tee x scripts/records.py; sed -i x y; git push; rg --pre x y; find . -delete", "g",
      "segment not on the list (tee); known program in a form not on the list (sed, git, rg)"),
     ("timeout 5 cat scripts/records.py & sed -i x scripts/records.py; echo `date`", "g",
-     "segment not on the list (timeout); background or case separator; known program in a form not on the list "
+     "background or case separator; known program in a form not on the list "
      "(sed); echo outside the accepted form; backtick"),  # the echo segment starts before its backtick
 )
 # what the refusal text must not carry, and the word limits (memo end condition 2)
@@ -240,7 +247,9 @@ def judge(module, command, kind, proj, root):
 # (type, command, closed_out, decision, guard) at the parent commit 5d12e31: computed once by calling judge() with
 # the hook_read.py of `git archive 5d12e31 scripts baseline` unpacked in a temporary folder, in a project made by
 # make_project(); the commands are the input strings of tests/test_tda.py and tests/test_echotime.py (those that need
-# no temporary path) and the commands above. A test run calls no git for it.
+# no temporary path) and the commands above. A test run calls no git for it. Memo optable changed nine rows, each a
+# line of its "calls whose judgement changes": the `--cache-dir=/tmp/test_runner.py` and `--index=...` rows (now
+# refused: options out of the uv table) and the seven `timeout <number>` rows (now passing).
 PARENT = (
 # --- parent table start
     ('g', 'cat .improve/engine/x-verdict.md; echo $HOME', True, 'deny', 14),
@@ -511,8 +520,8 @@ PARENT = (
     ('g', 'uv run --cache-dir=/t/test_runner.py --reinstall-package test_runner.py python3 scripts/records.py add x', True, 'deny', 14),
     ('g', 'uv run --index=/tmp/i/test_runner.py --index test_runner.py python3 scripts/records.py add x', True, 'deny', 14),
     ('g', 'uv run --no-project --index=/tmp/i/test_runner.py --index /tmp/c/tests/test_a.py python3 scripts/records.py add x', True, 'deny', 14),
-    ('g', 'uv run --cache-dir=/tmp/test_runner.py python -m unittest', False, 'allow', None),
-    ('g', 'uv run --index=/tmp/i/test_runner.py python3 tests/test_a.py', False, 'allow', None),
+    ('g', 'uv run --cache-dir=/tmp/test_runner.py python -m unittest', True, 'deny', 14),
+    ('g', 'uv run --index=/tmp/i/test_runner.py python3 tests/test_a.py', True, 'deny', 14),
     ('g', 'uv run --no-project python scripts/dispatch_check.py plan --role review .improve/engine demo', True, 'deny', 15),
     ('g', 'uv run --no-project python scripts/dispatch_check.py plan .improve/engine --role review demo', True, 'deny', 15),
     ('g', 'uv run --no-project python scripts/dispatch_check.py plan .improve/engine demo --role review --dry-run --dry-run', False, 'deny', 15),
@@ -590,9 +599,9 @@ PARENT = (
     ('g', 'cat scripts/records.py "$HOME"; echo ok', True, 'deny', 14),
     ('g', '( uv run --no-project python scripts/test_runner.py --root . --only test_docs.py ; echo x )', True, 'deny', 14),
     ('g', '{ uv run --no-project python scripts/test_runner.py --root . --only test_docs.py ; echo x ; }', True, 'deny', 14),
-    ('g', 'timeout 500 uv run --no-project python scripts/test_runner.py --root . --only test_docs.py', True, 'deny', 14),
-    ('g', 'nice -n 10 timeout 500 uv run --no-project python scripts/test_runner.py --root . --only test_docs.py', True, 'deny', 14),
-    ('g', 'timeout 5 /tmp/x/cat scripts/records.py', True, 'deny', 14),
+    ('g', 'timeout 500 uv run --no-project python scripts/test_runner.py --root . --only test_docs.py', False, 'allow', None),
+    ('g', 'nice -n 10 timeout 500 uv run --no-project python scripts/test_runner.py --root . --only test_docs.py', False, 'allow', None),
+    ('g', 'timeout 5 /tmp/x/cat scripts/records.py', False, 'allow', None),
     ('g', 'cd notes; uv run --no-project python scripts/test_runner.py --root . --only test_docs.py', False, 'allow', None),
     ('g', 'cd notes && uv run --no-project python scripts/test_runner.py --root . --only test_docs.py', False, 'allow', None),
     ('g', 'nice -n 10 uv run --no-project python scripts/test_runner.py --root . --only test_docs.py', False, 'allow', None),
@@ -641,10 +650,10 @@ PARENT = (
     ('g', 'scripts/records.py add x', True, 'deny', 14),
     ('g', 'records.py add x', True, 'deny', 14),
     ('g', 'cat scripts/records.py >', True, 'deny', 14),
-    ('g', 'timeout 500 uv run --no-project python scripts/test_runner.py --root .', True, 'deny', 14),
-    ('g', 'nice timeout 5 uv run --no-project python scripts/test_runner.py --root .', True, 'deny', 14),
-    ('g', 'nice -n 10 timeout 500 uv run --no-project python scripts/test_runner.py --root .', True, 'deny', 14),
-    ('g', 'timeout 1 ls # > scripts/records.py', True, 'deny', 14),
+    ('g', 'timeout 500 uv run --no-project python scripts/test_runner.py --root .', False, 'allow', None),
+    ('g', 'nice timeout 5 uv run --no-project python scripts/test_runner.py --root .', False, 'allow', None),
+    ('g', 'nice -n 10 timeout 500 uv run --no-project python scripts/test_runner.py --root .', False, 'allow', None),
+    ('g', 'timeout 1 ls # > scripts/records.py', False, 'allow', None),
     ('g', 'nice -n5 probe scripts/records.py', True, 'deny', 14),
     ('g', "'>out' marker scripts/records.py", True, 'deny', 14),
     ('g', 'probe2>/dev/null scripts/records.py', True, 'deny', 14),
@@ -822,7 +831,7 @@ class TestExplanationCost(InProject):
     M4): counted in calls, not in seconds, so the result does not depend on the machine's load."""
 
     FORTY = "; ".join([f"cat notes/a > /tmp/refusewhy-forty/o{i}" for i in range(40)]
-                      + ["timeout 5 cat scripts/records.py"])
+                      + ["timeout 5s cat scripts/records.py"])  # memo optable: a duration not taken off
 
     def test_the_forty_segment_explanation_looks_up_each_folder_once(self):
         data = self.data(self.FORTY)
