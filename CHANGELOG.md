@@ -6,6 +6,8 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+## [2026.12.08-3] - 2026-12-08
+
 ### Changed
 
 - The subagent closed allow list (guard 14) now reads the options of `python` (`-I`, `-B`, `-u`, then `-m`, `-c`, `-`)
