@@ -8,6 +8,12 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- The subagent closed allow list (guard 14) now reads the options of `python` (`-I`, `-B`, `-u`, then `-m`, `-c`, `-`)
+  and `uv run` (`--no-project`, `--frozen`, `--directory`, `--python`/`-p` with a version) with a closed table: an
+  option's value is no longer read as the script, any other option (`--with`, `--project`, `--cache-dir`, `--index`
+  and `--reinstall-package` included) is refused with `option not in the table (<option>)`, table options such as
+  `uv run -p 3.13 python <runner>` now pass, and `-m json.tool` with an output file is refused; a bare
+  `timeout <number>` prefix is taken off as `nice` is.
 - A refusal of the subagent closed allow list (guard 14) now says after its fixed text `Refused here:` and
   every kind the command hits (for example `variable assignment`, `$ character`, `group or brace`,
   `segment not on the list (timeout)`), so a lane can fix the command in one try; which calls pass or

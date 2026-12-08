@@ -36,7 +36,10 @@ GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "
 FIXED = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that names "
          "an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file "
          "(-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git "
-         "diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, dispatch "
+         "diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u and "
+         "`uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or `timeout "
+         "<number>` prefix is allowed), an engine read "
+         "(dispatch order --dry-run, dispatch "
          "audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an "
          "echo segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII "
          "letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test "
@@ -47,6 +50,8 @@ KINDS = ("variable assignment", "\\$ character", "backtick", "heredoc or here-st
          "background or case separator", "unreadable command", "verdict file written by an implementation tier",
          "write into a guarded place",
          "echo outside the accepted form(?: after a folder change the guard cannot follow)?",
+         r"option not in the table(?: \(-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,30}(?:, -{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,30})"
+         r"{0,2}\))?",
          r"known program in a form not on the list(?: \(W(?:, W){0,2}\))?",
          r"segment not on the list(?: \(W(?:, W){0,2}\))?", "not explained: time limit")
 KIND = "|".join(k.replace("W", "[A-Za-z0-9_][A-Za-z0-9_-]{0,31}") for k in KINDS)
@@ -654,9 +659,11 @@ class TestSubagentRunsAndRoles(HookCase):
                           "scripts/records.py add x",
                           "uv run --index=/tmp/i/test_runner.py --index test_runner.py python3 scripts/records.py add x",
                           "uv run --no-project --index=/tmp/i/test_runner.py --index /tmp/c/tests/test_a.py python3 "
-                          "scripts/records.py add x"))
-        self.allow_sub(("uv run --cache-dir=/tmp/test_runner.py python -m unittest",
-                        "uv run --index=/tmp/i/test_runner.py python3 tests/test_a.py"))
+                          "scripts/records.py add x",
+                          # memo optable D1: a `--cache-dir` value sensitive_target takes is refused
+                          "uv run --cache-dir=/tmp/test_runner.py python -m unittest"))
+        # fix pass 1 (order change 1): `--index` is out of the uv table
+        self.deny_closed(("uv run --index=/tmp/i/test_runner.py python3 tests/test_a.py",))
 
     def test_g3_role_after_both_positionals_and_one_dry_run_only(self):
         area = ".improve/engine"

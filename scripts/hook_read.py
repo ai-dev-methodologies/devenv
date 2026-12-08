@@ -4334,7 +4334,9 @@ def guard_hit(tool, tool_input, root):
 CLOSED_REASON = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command "
                  "that names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or "
                  "a verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, "
-                 "git diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, "
+                 "git diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, "
+                 "-B, -u and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a "
+                 "`nice` or `timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, "
                  "dispatch audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` "
                  "(outside `$?` in an echo segment), backtick, other heredoc or write into those places. An `echo` "
                  "segment (words of ASCII letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with "
@@ -4366,6 +4368,15 @@ GIT_READS = {"diff", "log", "show", "status", "blame", "grep", "ls-files", "rev-
 FIND_WRITES = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
 SED_WRITE = re.compile(r"(?:^|[;{}\s/0-9,$])[wWe](?:\s|$)")  # a `w`, `W` or `e` command in a sed script
 PY_PROGRAM = re.compile(r"^(?:python[0-9.]*|devenv-py\S*)$")
+# The closed option tables of the closed allow list (memo optable D1): python's options before the script word (no
+# value; `-c`, `-m` and `-` end the options), and those of `uv run` before the `python` word
+PY_FLAGS = "IBu"
+UV_FLAGS = ("--no-project", "--frozen")
+UV_VALUED = ("--directory", "--python", "-p")  # fix pass 1 (order change 1): the options the repository uses
+UV_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")  # the only value `--python` and `-p` take
+TIMEOUT_SECONDS = re.compile(r"[0-9]+(?:\.[0-9]+)?")  # the `timeout` prefix taken off (memo optable D2)
+JSON_TOOL_FLAGS = {"-h", "--help", "--sort-keys", "--no-ensure-ascii", "--json-lines", "--tab", "--no-indent",
+                   "--compact"}  # json.tool's options with no value (`--indent` takes one)
 VALUE_OPTIONS = {"--home", "--py", "--timeout", "--root", "--jobs", "--key", "--base", "--email", "--forbidden",
                  "--since", "--tree", "--paths", "--raise"}
 ENGINE_READS = {"dispatch": None, "review": {"status"}, "lanes": {"table", "check", "watch"}, "doctor": None,
@@ -4887,6 +4898,25 @@ def closed_names(command, cwd, root, writing=False):
                 j += 1
             if j < len(words) and re.search(r"[$`*?\[{]", words[j]):
                 return True
+    # memo optable D1, or'ed with the rule above: the script word after the values of -W, -X and
+    # --check-hash-based-pycs, read in the case written; `-c`, `-m` and `-` leave no script word
+    cased = [w for w in re.split(r"[\s;&|()<>'\"]+", text) if w]
+    for i, word in enumerate(cased):
+        if not PY_PROGRAM.match(os.path.basename(word.lower())):
+            continue
+        j = i + 1
+        while j < len(cased) and cased[j].startswith("-") and cased[j] != "-":
+            if cased[j].startswith("--"):
+                j += 2 if cased[j] == "--check-hash-based-pycs" else 1
+                continue
+            letters = cased[j][1:]
+            at = next((k for k, c in enumerate(letters) if c in "cmWX"), None)
+            if at is not None and letters[at] in "cm":
+                j = len(cased)
+                break
+            j += 2 if at == len(letters) - 1 else 1
+        if j < len(cased) and re.search(r"[$`*?\[{]", cased[j]):
+            return True
     if verdict and (writing or verdict_named(command, cwd, root)):
         return True
     folded = folded_strings(command)
@@ -4941,32 +4971,118 @@ def engine_read(script, args):
     return script == "test_runner.py"
 
 
-def python_form(argv, cwd, root):
-    """True for an interpreter call the closed list allows: `-m unittest`, `-m py_compile`, `-m json.tool`, a test
-    file (`test_*.py`), or an engine script (or `-m` module) with a read (engine_read)."""
+def option_reading(words, table):
+    """The words after an interpreter word (`table` "python") or after `uv run` ("uv") read with the closed option
+    table (memo optable D1): ("script", word, the words after it) at the first word no option takes; ("module", name,
+    the words after it) for `-m` (`-m <name>`, `-m<name>`); ("code or stdin", None, []) for `-c`, `-`, an `m` after
+    other letters of a bundle (no module: the narrower reading) or no script word; ("unknown option", option, []) for
+    an option outside the table (a long one up to its `=`, the first such letter of a short bundle), a value option
+    with no word after it and a `--python` or `-p` value that is no version. python takes no `=` form; uv takes
+    `--opt value`, `--opt=value` and `-p<version>`. The uv table holds no option whose value is a folder uv writes
+    into (fix pass 1: `--cache-dir` and the others the repository does not use are out)."""
     i = 0
-    while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-m", "-c", "-") \
-            and not argv[i].startswith("-m"):
+    while i < len(words):
+        w = words[i]
+        if table == "uv":
+            if w in UV_FLAGS:
+                i += 1
+                continue
+            name, eq, value = w.partition("=")
+            if eq and name.startswith("--"):
+                if name not in UV_VALUED:
+                    return ("unknown option", name, [])
+                i += 1
+            elif w in UV_VALUED:
+                if i + 1 >= len(words):
+                    return ("unknown option", w, [])
+                name, value, i = w, words[i + 1], i + 2
+            elif w.startswith("-p"):
+                name, value, i = "-p", w[2:], i + 1
+            elif w.startswith("-"):
+                return ("unknown option", w if w.startswith("--") else w[:2], [])
+            else:
+                return ("script", w, words[i + 1:])
+            if name in ("--python", "-p") and not UV_VERSION.fullmatch(value):
+                return ("unknown option", name, [])
+            continue
+        if w == "--":
+            return ("script", words[i + 1], words[i + 2:]) if i + 1 < len(words) else ("code or stdin", None, [])
+        if w == "-":
+            return ("code or stdin", None, [])
+        if not w.startswith("-"):
+            return ("script", w, words[i + 1:])
+        if w.startswith("--"):
+            return ("unknown option", w.partition("=")[0], [])
+        for k, letter in enumerate(w[1:], 1):
+            if letter in PY_FLAGS:
+                continue
+            if letter == "m" and k == 1 and (len(w) > 2 or i + 1 < len(words)):
+                return ("module", w[2:], words[i + 1:]) if len(w) > 2 else ("module", words[i + 1], words[i + 2:])
+            if letter in "cm":
+                return ("code or stdin", None, [])
+            return ("unknown option", "-" + letter, [])
         i += 1
-    if i >= len(argv):
-        return False
-    if argv[i].startswith("-m"):
-        module = argv[i][2:] or (argv[i + 1] if i + 1 < len(argv) else "")
-        rest = argv[i + 1:] if argv[i][2:] else argv[i + 2:]
-        if module in ("unittest", "py_compile", "json.tool"):
+    return ("code or stdin", None, [])
+
+
+def json_tool_read(args):
+    """True when `-m json.tool` gets at most one file operand, its input: a second one is the output file it writes
+    (fix pass 1, order change 2). An option outside json.tool's own options may hide which word is an operand, so it
+    refuses (the narrower reading)."""
+    files, k, ended = 0, 0, False
+    while k < len(args):
+        a = args[k]
+        if ended or a == "-" or not a.startswith("-"):
+            files += 1
+        elif a == "--":
+            ended = True
+        elif a == "--indent":
+            k += 1
+        elif not (a.startswith("--indent=") or a in JSON_TOOL_FLAGS):
+            return False
+        k += 1
+    return files <= 1
+
+
+def python_form(argv, cwd, root):
+    """True for an interpreter call the closed list allows, its options read by option_reading: `-m unittest`,
+    `-m py_compile`, `-m json.tool` with no output file (json_tool_read), a test file (`test_*.py`), or an engine
+    script (or `-m` module) with a read (engine_read)."""
+    kind, word, rest = option_reading(argv, "python")
+    if kind == "module":
+        if word == "json.tool":
+            return json_tool_read(rest)
+        if word in ("unittest", "py_compile"):
             return True
-        script = module.rsplit(".", 1)[-1] + ".py"
+        script = word.rsplit(".", 1)[-1] + ".py"
         return script in ENGINE_SCRIPTS and engine_read(script, rest)
-    if argv[i] in ("-c", "-"):
+    if kind != "script":
         return False
-    script, rest = os.path.basename(argv[i]), argv[i + 1:]
-    if re.fullmatch(r"test_\w*\.py", script) and "/tests/" in "/" + argv[i]:
+    script = os.path.basename(word)
+    if re.fullmatch(r"test_\w*\.py", script) and "/tests/" in "/" + word:
         return True
     if script == "test_runner.py":
         return not any(a.startswith("--log") and sensitive_target(a, cwd, root) for a in rest) and not any(
             rest[k] == "--log" and k + 1 < len(rest) and sensitive_target(rest[k + 1], cwd, root)
             for k in range(len(rest)))
     return script in ENGINE_SCRIPTS and engine_read(script, rest)
+
+
+def unprefixed(argv):
+    """`argv` with a bare `nice [-n N]` and a bare `timeout <number>` (ASCII digits, no suffix, no option) taken off
+    its head, each once, in either order: both run the rest unchanged (memo optable D2)."""
+    taken = set()
+    while argv and argv[0] in ("nice", "timeout") and argv[0] not in taken:
+        word = argv[0]
+        if word == "nice":
+            argv = argv[3:] if argv[1:2] == ["-n"] else argv[2:] if re.fullmatch(r"-n?-?\d+", "".join(argv[1:2])) \
+                else argv[1:]
+        elif TIMEOUT_SECONDS.fullmatch("".join(argv[1:2])):
+            argv = argv[2:]
+        else:
+            break
+        taken.add(word)
+    return argv
 
 
 def segment_allowed(text, skel, cwd, root):
@@ -4998,9 +5114,7 @@ def segment_allowed(text, skel, cwd, root):
         if op == "<" or not sensitive_target(target, cwd, root):
             continue
         return False
-    if argv[:1] == ["nice"]:  # `nice [-n N]` runs the rest unchanged
-        argv = argv[3:] if argv[1:2] == ["-n"] else argv[2:] if re.fullmatch(r"-n?-?\d+", "".join(argv[1:2])) \
-            else argv[1:]
+    argv = unprefixed(argv)  # `nice [-n N]` and `timeout <number>` run the rest unchanged
     if not argv or re.match(r"^\w+=", argv[0]):
         return False
     prog, args = os.path.basename(argv[0]), argv[1:]
@@ -5024,11 +5138,10 @@ def segment_allowed(text, skel, cwd, root):
         script = args[1:] if args[:1] == ["--no-project"] else args
         if script and not script[0].startswith("-") and os.path.basename(script[0]) in ENGINE_SCRIPTS:
             return python_form(script, cwd, root)
-        while args and args[0].startswith("-"):
-            args = args[2:] if args[0] in ("--directory", "--with", "--python", "--project") else args[1:]
-        if not args or not PY_PROGRAM.match(os.path.basename(args[0])):
+        kind, word, rest = option_reading(args, "uv")  # the uv options of the table, then `python`
+        if kind != "script" or not PY_PROGRAM.match(os.path.basename(word)):
             return False
-        return python_form(args[1:], cwd, root)
+        return python_form(rest, cwd, root)
     if PY_PROGRAM.match(prog):
         return python_form(args, cwd, root)
     if prog in ENGINE_SCRIPTS:  # a script run as the program itself
@@ -5115,30 +5228,28 @@ def implementation_tier(data, root):
 
 
 # What a closed allow list refusal names after its fixed text (memo refusewhy D1), in this order where two kinds stand
-# at one place of the command; only the last two carry words of the command (first program words of KIND_WORD)
+# at one place of the command; only the last three carry words of the command (option words of OPTION_WORD, memo
+# optable D3, and first program words of KIND_WORD)
 CLOSED_KINDS = ("variable assignment", "$ character", "backtick", "heredoc or here-string", "group or brace",
                 "background or case separator", "unreadable command",
                 "verdict file written by an implementation tier", "write into a guarded place",
-                "echo outside the accepted form", "known program in a form not on the list", "segment not on the list")
+                "echo outside the accepted form", "option not in the table", "known program in a form not on the list",
+                "segment not on the list")
 CLOSED_FOLDER = " after a folder change the guard cannot follow"
 CLOSED_UNCLASSIFIED = "form the guard cannot classify"
 CLOSED_TIMED_OUT = "not explained: time limit"  # the refusal is decided; its explanation ran out of time
 KIND_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,31}")
+OPTION_WORD = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,30}")
 KIND_WORDS = 3  # different words one kind carries at most
 
 
 def runner_log(argv, cwd, root):
-    """For the words after an interpreter that run test_runner.py (python_form's reading, copied): 8 when a `--log`
-    target writes into a guarded place, "said" when one only holds `$` or a backtick (those kinds say it), else
-    None."""
-    i = 0
-    while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-m", "-c", "-") \
-            and not argv[i].startswith("-m"):
-        i += 1
-    if i >= len(argv) or argv[i].startswith("-m") or argv[i] in ("-c", "-") \
-            or os.path.basename(argv[i]) != "test_runner.py":
+    """For the words after an interpreter that run test_runner.py (read by option_reading, as python_form reads them):
+    8 when a `--log` target writes into a guarded place, "said" when one only holds `$` or a backtick (those kinds say
+    it), else None."""
+    kind, word, rest = option_reading(argv, "python")
+    if kind != "script" or os.path.basename(word) != "test_runner.py":
         return None
-    rest = argv[i + 1:]
     logs = [a for a in rest if a.startswith("--log")] + [rest[k + 1] for k in range(len(rest) - 1)
                                                           if rest[k] == "--log"]
     if any(closed_names(a, cwd, root, writing=True) for a in logs):
@@ -5147,17 +5258,18 @@ def runner_log(argv, cwd, root):
 
 
 def program_refused(argv, cwd, root):
-    """Why segment_allowed's program checks (copied) do not take `argv`, a program with its words: None when they take
-    it; 9 for the bare `echo`; 8 or "said" for a test runner refused only for its `--log` (runner_log); 10 for a
-    program they know (PLAIN_READS, rg, sed, find, git, uv, python, an engine script by base name, BARE_READS by bare
-    name); 11 for any other."""
+    """Why segment_allowed's program checks (copied; the options read by the same option_reading) do not take `argv`,
+    a program with its words: None when they take it; 9 for the bare `echo`; (10, option) for an interpreter or
+    `uv run` refused for an option outside the table (memo optable D3); 8 or "said" for a test runner refused only
+    for its `--log` (runner_log); 11 for a program they know (PLAIN_READS, rg, sed, find, git, uv, python, an engine
+    script by base name, BARE_READS by bare name); 12 for any other."""
     if argv[0] == "echo":
         return 9
     prog, args = os.path.basename(argv[0]), argv[1:]
     if prog in PLAIN_READS or argv[0] in BARE_READS:
         return None
-    known = 10 if prog in ("rg", "sed", "find", "git", "uv") or PY_PROGRAM.match(prog) or prog in ENGINE_SCRIPTS \
-        else 11
+    known = 11 if prog in ("rg", "sed", "find", "git", "uv") or PY_PROGRAM.match(prog) or prog in ENGINE_SCRIPTS \
+        else 12
     ok, py = False, None
     if prog == "rg":
         ok = not any(a.startswith("--pre") for a in args)
@@ -5176,10 +5288,11 @@ def program_refused(argv, cwd, root):
         if script and not script[0].startswith("-") and os.path.basename(script[0]) in ENGINE_SCRIPTS:
             py = script
         else:
-            while args and args[0].startswith("-"):
-                args = args[2:] if args[0] in ("--directory", "--with", "--python", "--project") else args[1:]
-            if args and PY_PROGRAM.match(os.path.basename(args[0])):
-                py = args[1:]
+            kind, word, rest = option_reading(args, "uv")
+            if kind == "unknown option":
+                return 10, word
+            if kind == "script" and PY_PROGRAM.match(os.path.basename(word)):
+                py = rest
     elif PY_PROGRAM.match(prog):
         py = args
     elif prog in ENGINE_SCRIPTS:
@@ -5187,6 +5300,9 @@ def program_refused(argv, cwd, root):
     if py is not None:
         ok = python_form(py, cwd, root)
         if not ok:
+            kind, word, _ = option_reading(py, "python")
+            if kind == "unknown option":
+                return 10, word
             return runner_log(py, cwd, root) or known
     return None if ok else known
 
@@ -5195,11 +5311,13 @@ def segment_kinds(text, skel, cwd, root):
     """The reasons segment_allowed refuses one simple command for, as (index in CLOSED_KINDS or None, first program
     word or None, place in `text`), its checks copied: a heredoc or here-string word (3, alone); each redirection that
     writes into a guarded place (8, at the redirection; one into a target with `$` or a backtick gives None, as those
-    kinds say it); an assignment (0); then the program after the redirections, `nice [-n N]` and the assignments
-    (program_refused), also when a redirection with no target refused the segment. Words that cannot be split give 11.
-    Called only for a segment segment_allowed refuses: when these copies find nothing, the program's kind is given. The
-    word is carried only where it stands in the text as a whole word of its own and every redirection read from the
-    words is one the skeleton holds (a quoted `'>out'` or a joined `probe2>x` leaves it out)."""
+    kinds say it); an assignment (0); then the program after the redirections, the prefixes segment_allowed takes off
+    (unprefixed: `nice [-n N]`, `timeout <number>`) and the assignments (program_refused; an option outside the table
+    gives 10 with the option word), also when a redirection with no target refused the segment. Words that cannot be
+    split give 12. Called only for a segment segment_allowed refuses: when these copies find nothing, the program's
+    kind is given. The program word is carried only where it stands in the text as a whole word of its own and every
+    redirection read from the words is one the skeleton holds (a quoted `'>out'` or a joined `probe2>x` leaves it
+    out)."""
     lead = len(text) - len(text.lstrip())
     marks = [m.start() for m in REDIR.finditer(skel)]
     spaced, at = [], 0
@@ -5209,7 +5327,7 @@ def segment_kinds(text, skel, cwd, root):
     try:
         words = shlex.split("".join(spaced) + text[at:])
     except ValueError:
-        return [(11, None, lead)]
+        return [(12, None, lead)]
     found, argv, k, form, seen = [], [], 0, False, 0
     while k < len(words):
         m = REDIR_WORD.match(words[k])
@@ -5232,36 +5350,38 @@ def segment_kinds(text, skel, cwd, root):
             found.append((None, None, seen - 1))
     sure = seen == len(marks)  # each redirection read from the words stands in the skeleton
     found = [(kind, None, marks[i] if sure else lead) for kind, _, i in found]
-
-    def unnice(words):
-        if words[:1] == ["nice"]:
-            return words[3:] if words[1:2] == ["-n"] else words[2:] if re.fullmatch(r"-n?-?\d+", "".join(words[1:2])) \
-                else words[1:]
-        return words
-    argv = unnice(argv)
+    argv = unprefixed(argv)
     if argv and re.match(r"^\w+=", argv[0]):
         found.append((0, None, lead))
         while argv and re.match(r"^\w+=", argv[0]):
             argv = argv[1:]
-        argv = unnice(argv)
+        argv = unprefixed(argv)
     word = argv[0] if argv and sure and re.search(r"(?:^|[ \t])" + re.escape(argv[0]) + r"(?=[ \t]|$)", text) \
         else None
     if argv:
         why = program_refused(argv, cwd, root)
         if why is None and (form or not found):  # refused for its form, or by a check these copies do not see
             prog = os.path.basename(argv[0])
-            why = 9 if argv[0] == "echo" else 10 if prog in PLAIN_READS or argv[0] in BARE_READS \
+            why = 9 if argv[0] == "echo" else 11 if prog in PLAIN_READS or argv[0] in BARE_READS \
                 or prog in ("rg", "sed", "find", "git", "uv") or PY_PROGRAM.match(prog) or prog in ENGINE_SCRIPTS \
-                else 11
-        if why == "said":
+                else 12
+        if isinstance(why, tuple):  # an option outside the table: this kind alone for the program; its word only
+            # when the reading is sure (fix pass 1, order change 4): every redirection one the skeleton holds, the
+            # option found as a word of the text, and no quote or backslash before it (a quoted `'<input'` may be
+            # the script python runs)
+            option = why[1] or ""
+            at = re.search(r"(?:^|[ \t])" + (re.escape(option) + r"(?=[ \t=]|$)" if option.startswith("--") else
+                                             r"-[A-Za-z0-9]*?" + re.escape(option[1:])), text)
+            found.append((10, option if sure and at and not re.search(r"['\"\\]", text[:at.start()]) else None, lead))
+        elif why == "said":
             found.append((None, None, lead))
         elif why == 8:
             log = text.find("--log")
             found.append((8, None, log if log >= 0 else lead))
         elif why is not None:
-            found.append((why, word if why in (10, 11) else None, lead))
+            found.append((why, word if why in (11, 12) else None, lead))
     elif not found:
-        found.append((11, None, lead))
+        found.append((12, None, lead))
     return found
 
 
@@ -5318,7 +5438,8 @@ def explained_kinds(command, data, root):
     def hit(kind, place, word=None, folder=False):
         entry = found.setdefault(kind, [place, [], folder])
         entry[0] = min(entry[0], place)
-        if word is not None and KIND_WORD.fullmatch(word) and word not in entry[1] and len(entry[1]) < KIND_WORDS:
+        if word is not None and (OPTION_WORD if kind == 10 else KIND_WORD).fullmatch(word) and word not in entry[1] \
+                and len(entry[1]) < KIND_WORDS:
             entry[1].append(word)
         entry[2] = entry[2] and folder  # the folder words only when the folder change is the reason of each hit
     for k, (a, b, sep) in enumerate(segs):

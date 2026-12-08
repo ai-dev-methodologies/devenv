@@ -1,7 +1,7 @@
 """Tests for memo echotime D1 and D3 of scripts/hook_read.py: in a project with a seal folder the subagent closed allow
 list (guard 14) takes a bare `echo` segment whose words hold only allow-listed ASCII characters and `$?`, and refuses
 every near form as before; the refusal text names the form. The `timeout` prefix (memo D2) is not built in this unit
-(the order's change after dispatch): a command with it is refused as at the parent commit.
+(the order's change after dispatch); memo optable D2 built it later.
 
 Most tests run the hook as a subprocess with `--root <tmp>` standing in for ~/.claude and HOME pointed at a temporary
 folder, the call's folder a temporary git repository with `.improve/state/dispatch-seal`; a subagent call carries
@@ -40,7 +40,10 @@ NO_DOLLAR = "with no `$` (outside `$?` in an echo segment), backtick,"
 FIXED = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that names "
          "an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file "
          "(-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git "
-         "diff/log/show/status), a test run (python -m unittest), an engine read (dispatch order --dry-run, dispatch "
+         "diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u and "
+         "`uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or `timeout "
+         "<number>` prefix is allowed), an engine read "
+         "(dispatch order --dry-run, dispatch "
          "audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an "
          "echo segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII "
          "letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test "
@@ -242,13 +245,13 @@ class TestEchoTable(unittest.TestCase):
                 self.assertEqual(c in " \t", taken)
 
 
-class TestTimeoutStaysRefused(EchoTimeCase):
-    """The order's change after dispatch (structure choice 3): the `timeout` prefix (memo D2) is not built here; as
-    at the parent commit a command with it is refused."""
+class TestTimeoutPrefix(EchoTimeCase):
+    """The order's change after dispatch (structure choice 3): the `timeout` prefix (memo D2) was not built here; memo
+    optable D2 built it later, so a command with it is judged as without it."""
 
-    def test_a_timeout_prefix_is_refused_as_at_the_parent(self):
-        self.deny_closed((f"timeout 500 {R}", f"nice -n 10 timeout 500 {R}",
-                          "timeout 5 /tmp/x/cat scripts/records.py"))
+    def test_a_timeout_prefix_is_judged_as_without_it(self):
+        self.allow_sub((f"timeout 500 {R}", f"nice -n 10 timeout 500 {R}",
+                        "timeout 5 /tmp/x/cat scripts/records.py"))
 
 
 class TestStillPasses(EchoTimeCase):
@@ -267,7 +270,7 @@ class TestRefusalText(unittest.TestCase):
     def test_the_closed_reason_holds_the_sentence(self):
         self.assertIn(SENTENCE, hook_read.CLOSED_REASON)
         self.assertIn(NO_DOLLAR, hook_read.CLOSED_REASON)
-        self.assertNotIn("timeout", hook_read.CLOSED_REASON)
+        self.assertIn("a `nice` or `timeout <number>` prefix is allowed", hook_read.CLOSED_REASON)  # memo optable D3
         self.assertTrue(hook_read.CLOSED_REASON.endswith(SENTENCE + " Say in your return what should be run."))
 
 
