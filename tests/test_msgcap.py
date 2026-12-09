@@ -750,6 +750,108 @@ class CannotJudgeTests(PeerCase):
 
 
 # ======================================================================================================================
+REF_RULE = re.compile(r"\s+\[[^\[\]]*\]\Z")  # hook_agent rule 7's recipient rule, the oracle for recipient()
+
+
+def call(to=None, keep=True, **input_extra):
+    """A SendMessage call (its input without `to` when `to` is None and keep is False) and nothing else."""
+    tid = f"toolu_{next(_ids):04d}"
+    data = dict({"summary": "round", "message": "The round notes are in the file."}, **input_extra)
+    if keep:
+        data["to"] = to
+    return tid, assistant([{"type": "tool_use", "id": tid, "name": "SendMessage", "input": data}], "tool_use")
+
+
+def result_for(tid, error=False, success=True):
+    block = {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": "{\"success\":true}"}]}
+    if error:
+        block["is_error"] = True
+    return said([block], toolUseResult={"success": success})
+
+
+class ExternalReviewTests(PeerCase):
+    """Fix pass 2: the outside review's received findings, each first written as an input that the gate must leave to
+    the usual judgement (the marked 400-character reply passes), beside a control the gate masks."""
+
+    peer_rows = CannotJudgeTests.peer_rows
+    judged = CannotJudgeTests.judged
+
+    def with_this_turn(self, *middle):
+        return [old(), *prev_turn(), received(PEER), attachment(), *middle, attachment()]
+
+    def test_h2_the_teammate_id_attribute_is_read_by_its_exact_name_and_once(self):
+        cases = {
+            "data- prefix": '<teammate-message data-teammate_id="peer-rev" teammate_id="main">\nNote.\n'
+                            '</teammate-message>',
+            "data- prefix only": '<teammate-message data-teammate_id="peer-rev">\nNote.\n</teammate-message>',
+            "two ids": '<teammate-message teammate_id="peer-rev" teammate_id="peer-rev">\nNote.\n</teammate-message>',
+            "no id": '<teammate-message summary="peer-rev">\nNote.\n</teammate-message>',
+            "other tag name": '<teammate-message-x teammate_id="peer-rev">\nNote.\n</teammate-message>',
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.write([old(), *prev_turn(), said(text), *sent(PEER), attachment()])
+                self.assertEqual("pass", self.judged()[0])
+        control = '<teammate-message summary="s" teammate_id="peer-rev" color="blue">\nNote.\n</teammate-message>'
+        self.write([old(), *prev_turn(), said(control), *sent(PEER), attachment()])
+        self.assertEqual("peer:chars", self.judged()[0])
+
+    def test_h4_a_sendmessage_without_a_usable_to_lifts_the_mask(self):
+        for name, (to, keep) in {"no to": (None, False), "to not text": (5, True), "to blank": ("   ", True),
+                                 "to null": (None, True)}.items():
+            with self.subTest(name):
+                tid, use = call(to, keep)
+                self.write(self.with_this_turn(use, result_for(tid), *sent(PEER)))
+                self.assertEqual("pass", self.judged()[0])
+
+    def test_h5_a_failed_or_unanswered_sendmessage_lifts_the_mask(self):
+        tid, use = call(PEER)
+        cases = {"is_error": [use, result_for(tid, error=True)], "success false": [use, result_for(tid, success=False)],
+                 "no result": [use]}
+        for name, middle in cases.items():
+            with self.subTest(name):
+                self.write(self.with_this_turn(*middle))
+                self.assertEqual("pass", self.judged()[0])
+            with self.subTest(name + ", before a good send"):
+                self.write(self.with_this_turn(*middle, *sent(PEER)))
+                self.assertEqual("pass", self.judged()[0])
+        self.write(self.with_this_turn(use, result_for(tid)))
+        self.assertEqual("peer:chars", self.judged()[0])
+
+    def test_h6_lines_are_split_on_newline_only_and_a_blank_line_in_this_turn_lifts_the_mask(self):
+        for odd in ("\x0b", "", "   ", "\x0c", "\x1c"):
+            with self.subTest(odd=repr(odd)):
+                rows = self.peer_rows()
+                rows.insert(len(rows) - 3, odd)
+                self.write(rows)
+                self.assertEqual("pass", self.judged()[0])
+        rows = self.peer_rows()
+        rows.insert(3, "")  # a blank line outside this turn is skipped like any odd line there
+        self.write(rows)
+        self.assertEqual("peer:chars", self.judged()[0])
+
+    def test_h7_recipient_reads_the_ref_from_the_right_once(self):
+        long = "peer" + " " * 100000 + "rev"
+        started = time.monotonic()
+        self.assertEqual(long, HOOK.recipient(long))
+        self.assertLess(time.monotonic() - started, 0.1)
+        for to in ("peer-rev [r1]", " peer-rev  [r1] ", "[r1]", "peer-rev [a]b]", "peer-rev[r1]", "peer-rev [x] [y]",
+                   "peer-rev [", "peer-rev ]", "peer-rev\t[r1]", "peer-rev []", "  ", "peer-rev [[r1]"):
+            with self.subTest(to=to):
+                want = REF_RULE.sub("", to.strip()).strip() or None
+                self.assertEqual(want, HOOK.recipient(to))
+
+    def test_h9_a_meta_with_another_task_kind_is_not_a_teammate(self):
+        self.write(self.peer_rows())
+        self.assertEqual("peer:chars", self.judged()[0])
+        for kind in ("local_agent", "remote_agent", "in_process_teammate "):
+            with self.subTest(kind=kind):
+                self.meta_file.write_text(json.dumps({"agentType": LANE, "taskKind": kind,
+                                                      "customAgentType": WORKER}), encoding="utf-8")
+                self.assertEqual("pass", self.judged()[0])
+
+
+# ======================================================================================================================
 class ParentTests(PeerCase):
     """C3: the parent's hook_return.py gives the same decision for every row that is not a peer handoff turn; the peer
     rows are the only ones that differ. Set MSGCAP_C3_OUT to a file path to write the side-by-side table there."""

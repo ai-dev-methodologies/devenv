@@ -57,11 +57,13 @@ list holding a block that is not a tool result. This turn is every record after 
 stop_reason end_turn met reading back from the end once a boundary record has been passed. A known peer is a
 SendMessage recipient (a `tool_use` block of an `assistant` record; a trailing ` [ref]` and spaces dropped) in the
 read part other than MAIN_NAMES. The turn is a peer handoff turn only when all of these hold: this turn is in the read
-part; no line in it is BAD and no `user` record in it has another shape; every boundary record in it holds
-`teammate-message` tags and only whitespace outside them (text blocks of a list read the same way, tool results not
-read, any other block refused; as many opening as closing tags), each tag's `teammate_id` a known peer; no SendMessage
-in it goes to MAIN_NAMES (its last message may be part of a report to the main session); a SendMessage to a known
-peer follows the last boundary record; and an end_turn record with text after that record, when already
+part; no line in it is BAD (lines split on `\n` only, a blank line is BAD) and no `user` record in it has another
+shape; every boundary record in it holds `teammate-message` tags and only whitespace outside them (text blocks of a
+list read the same way, tool results not read, any other block refused; as many opening as closing tags; the tag name
+and its attributes read by their exact names), each tag with exactly one `teammate_id`, a known peer; every
+SendMessage in it names a recipient, none goes to MAIN_NAMES (its last message may be part of a report to the main
+session), and each has a tool result, matched by its tool_use id, that did not fail (`is_error` true, or the
+record's toolUseResult with `success` false); a SendMessage to a known peer follows the last boundary record; and an end_turn record with text after that record, when already
 written, says the reply (both with spaces folded). Such a reply is judged for length only, against
 `peer_return_lines` and `peer_return_chars` (rules_layer.peer_limits, or `return_lines` and `return_chars` when those
 are smaller); one over them goes back once asking for whom it handed what, with the main session's matters sent to it
@@ -160,9 +162,10 @@ RETURN_FILE = "return file:"
 TEAMMATE = "in_process_teammate"
 MAIN_NAMES = ("main", "team-lead")
 PEER_TAIL = 2 * 1024 * 1024
-TAG_TOKEN = re.compile(r"<teammate-message\b|>")  # open_tags pairs each opening part with the next `>`
+TAG_NAME = "<teammate-message"
+TAG_TOKEN = re.compile(r"<teammate-message(?=[\s>])|>")  # open_tags pairs each opening part with the next `>`
 TAG_CLOSE = "</teammate-message>"
-TAG_SENDER = re.compile(r'\bteammate_id="([^"]*)"')
+TAG_ATTRIBUTE = re.compile(r'(?:^|(?<=\s))([^\s="]+)="([^"]*)"')  # name="value" after a space; the name read whole
 PEER_TURN = "This turn handed the round"
 BAD = object()  # a transcript line that is not UTF-8 or not JSON
 POINTER_REASONS = {
@@ -707,25 +710,34 @@ def teammate(meta: Path) -> bool:
 
 
 def recipient(to):
-    """A SendMessage `to` without a trailing ` [ref]` and surrounding spaces (as hook_agent's rule 7), or None."""
+    """A SendMessage `to` without a trailing ` [ref]` and surrounding spaces (the rule of hook_agent's rule 7, read
+    once from the right so a long run of spaces costs linear time), or None."""
     if not isinstance(to, str):
         return None
-    return re.sub(r"\s+\[[^\[\]]*\]\Z", "", to.strip()).strip() or None
+    name = to.strip()
+    if name.endswith("]"):
+        left = name.rfind("[")
+        if left > 0 and name[left - 1].isspace() and "]" not in name[left + 1:-1]:
+            name = name[:left].rstrip()
+    return name or None
 
 
 def tail_records(path) -> list:
-    """The records of the transcript's last PEER_TAIL bytes: one JSON value per line, BAD for a line that is not
-    UTF-8 or not JSON, blank lines left out; the first line is dropped when the read starts inside the file (it may be
-    cut). Raises OSError (a FIFO, a folder or another file that is not regular included)."""
+    """The records of the transcript's last PEER_TAIL bytes: one JSON value per line (lines split on `\\n` only), BAD
+    for a line that is not UTF-8 or not JSON, a blank line included; only the empty piece after the final newline is
+    left out, and the first line is dropped when the read starts inside the file (it may be cut). Raises OSError (a
+    FIFO, a folder or another file that is not regular included)."""
     with devenv_state.regular_open(str(path)) as fh:
         size = os.fstat(fh.fileno()).st_size
         start = max(0, size - PEER_TAIL)
         fh.seek(start)
         rows = fh.read(size - start).split(b"\n")
+    if start:
+        rows = rows[1:]
+    if rows and rows[-1] == b"":
+        rows = rows[:-1]
     out = []
-    for raw in rows[1:] if start else rows:
-        if not raw.strip():
-            continue
+    for raw in rows:
         try:
             out.append(json.loads(raw.decode("utf-8")))
         except (UnicodeDecodeError, ValueError, RecursionError):
@@ -758,20 +770,37 @@ def record_kind(record) -> str:
 
 
 def message_calls(record) -> list:
-    """The recipients (recipient) of the SendMessage tool_use blocks of an `assistant` record."""
+    """(tool_use id, recipient) of each SendMessage tool_use block of an `assistant` record; the recipient is None
+    when the input or its `to` gives none (recipient)."""
     content = content_of(record) if isinstance(record, dict) and record.get("type") == "assistant" else None
     if not isinstance(content, list):
         return []
-    names = [recipient(b["input"].get("to")) for b in content
-             if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SendMessage"
-             and isinstance(b.get("input"), dict)]
-    return [n for n in names if n is not None]
+    return [(b.get("id"), recipient(b["input"].get("to")) if isinstance(b.get("input"), dict) else None)
+            for b in content if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SendMessage"]
+
+
+def delivered(turn, calls) -> bool:
+    """True when every call (message_calls) has a tool result in `turn`, matched by its tool_use id, and none of them
+    failed: `is_error` true, or the record's toolUseResult with `success` false."""
+    results = {}
+    for record in turn:
+        content = content_of(record) if record.get("type") == "user" else None
+        if not isinstance(content, list):
+            continue
+        outcome = record.get("toolUseResult")
+        failed = isinstance(outcome, dict) and outcome.get("success") is False
+        for block in content:
+            if block.get("type") == "tool_result":
+                ok = block.get("is_error") is not True and not failed
+                results[block.get("tool_use_id")] = results.get(block.get("tool_use_id"), True) and ok
+    return all(isinstance(tid, str) and results.get(tid) is True for tid, _ in calls)
 
 
 def tag_senders(record):
     """The `teammate_id` of every `teammate-message` tag of a boundary record, or None when who wrote it is not known:
     a text holds other than whitespace outside its tags, its opening and closing tags differ in number, a tag has no
-    `teammate_id`, or a list holds a block that is neither text nor a tool result (tool results are not read)."""
+    `teammate_id` attribute or more than one (attribute names read whole: `data-teammate_id` is another name), or a
+    list holds a block that is neither text nor a tool result (tool results are not read)."""
     content = content_of(record)
     if isinstance(content, str):
         texts = [content]
@@ -801,10 +830,11 @@ def tag_senders(record):
         if "".join(outside).strip():
             return None
         for start, end in opening:
-            sender = TAG_SENDER.search(text, start, end)
-            if sender is None:
+            found = [value for name, value in TAG_ATTRIBUTE.findall(text[start + len(TAG_NAME):end - 1])
+                     if name == "teammate_id"]
+            if len(found) != 1:  # none, or two that may disagree
                 return None
-            ids.append(sender.group(1))
+            ids.append(found[0])
     return ids
 
 
@@ -868,17 +898,20 @@ def peer_turn(payload, text) -> bool:
         return False
     turn = records[start:]
     bounds = [at for at, record in enumerate(turn) if record_kind(record) == "boundary"]
-    known = {name for record in records for name in message_calls(record)} - set(MAIN_NAMES)
+    known = {name for record in records for _, name in message_calls(record) if name} - set(MAIN_NAMES)
     if not bounds:
         return False
-    if any(name in MAIN_NAMES for record in turn for name in message_calls(record)):  # its end may report to main
+    calls = [found for record in turn for found in message_calls(record)]
+    if any(name is None or name in MAIN_NAMES for _, name in calls):  # nowhere known, or its end may report to main
+        return False
+    if not delivered(turn, calls):  # a handoff that failed or has no result
         return False
     for at in bounds:
         ids = tag_senders(turn[at])
         if not ids or any(sender not in known for sender in ids):
             return False
     after = turn[bounds[-1] + 1:]
-    if not any(name in known for record in after for name in message_calls(record)):
+    if not any(name in known for record in after for _, name in message_calls(record)):
         return False
     for record in after:
         if record_kind(record) == "end":
