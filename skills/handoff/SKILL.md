@@ -88,12 +88,13 @@ devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py <cwd> --carry <file> --
 
 The order is: write the file, run `--carry`, run the checker (Step 6). Add lines to `## After Handoff` and `## Work After Handoff` with an Edit or `>>`, never with a Write: a Write of the whole file moves the baseline. If a message holds a secret the checker does not mask, never write the value: report `not ready — unmaskable secret in a message` and tell the user.
 
-`## Before Handoff` goes right before `## Work After Handoff` or `## After Handoff` (last when neither), one line per message the checker lists, copied as it shows: `- 「<the user's own sentence>」 → reflected: <section title>` or `- 「<the user's own sentence>」 → unrelated`.
+`## Before Handoff` goes right before `## Work After Handoff` or `## After Handoff` (last when neither), one line per message the checker lists, copied as it shows: `- 「<the user's own sentence>」 → reflected: <section title>` or `- 「<the user's own sentence>」 → unrelated`. A message that gave an instruction or a decision is never `unrelated`: record
+it in Decisions Made, Goal (carried), or Exact Next Step, and name that section.
 
 ### Step 6: Check, report and continue
 
 Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py <file> --git yes|no --py ${user_config.python}` (`no` only when Step 0
-printed `toplevel: not a git repository`). Exit 1 lists what to fix, secrets first. When every `[FAIL]` line names `## Before Handoff`, `## After Handoff`, `## Work After Handoff` or `## Reviews`, read only `steps/gates.md`; for any other `[FAIL]` or a `WARNING:` line read `steps/fix.md` as well. Fix them and run it again; do not report until it exits 0 (the one exception: an unmaskable secret in a user message, Step 5). From another session on an older file, drop the session variable so the writing-side checks are skipped: `env -u CLAUDE_CODE_SESSION_ID devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py <file> --git yes|no --py ${user_config.python}`.
+printed `toplevel: not a git repository`). Exit 1 lists what to fix, secrets first. When the only `[FAIL]` line names "Before Handoff", add its lines in the Step 5 form; read `steps/gates.md` when one names "After Handoff", "Work After Handoff" or "Reviews", and `steps/fix.md` as well for any other `[FAIL]` or a `WARNING:` line. Fix them and run it again; do not report until it exits 0 (the one exception: an unmaskable secret in a user message, Step 5). From another session on an older file, drop the session variable so the writing-side checks are skipped: `env -u CLAUDE_CODE_SESSION_ID devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py <file> --git yes|no --py ${user_config.python}`.
 
 Both scripts log each run to `~/.claude/handoffs/.state/runs.jsonl`. Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py --py ${user_config.python}` only when the user asks what happened: it summarizes that file.
 

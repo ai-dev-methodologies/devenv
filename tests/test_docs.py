@@ -543,7 +543,7 @@ class HandoffSplitTests(Base):
     def setUpClass(cls):
         cls.skill = read(HANDOFF)
 
-    def test_skill_md_stays_within_8000_bytes(self):
+    def test_skill_md_stays_within_10000_bytes(self):
         self.assertLessEqual(len(HANDOFF.read_bytes()), 10000)
 
     def test_six_step_files_each_within_the_read_hook_limits(self):
@@ -592,12 +592,16 @@ class HandoffSplitTests(Base):
             # the Before Handoff line form, needed before the checker's first run
             "`## Before Handoff` goes right before `## Work After Handoff` or `## After Handoff`",
             "→ reflected: <section title>` or `- 「<the user's own sentence>」 → unrelated`",
+            # the one Before Handoff rule the checker does not test
+            "A message that gave an instruction or a decision is never `unrelated`: record it in Decisions Made, "
+            "Goal (carried), or Exact Next Step, and name that section.",
             # the read hook's refusal of a step file
             "If the read hook refuses it, do not retry",
             "not ready — step file not read: <names>",
             # which file a checker line sends to
-            "read only `steps/gates.md`",
-            "read `steps/fix.md` as well",
+            "When the only `[FAIL]` line names \"Before Handoff\", add its lines in the Step 5 form",
+            "read `steps/gates.md` when one names \"After Handoff\", \"Work After Handoff\" or \"Reviews\"",
+            "`steps/fix.md` as well for any other `[FAIL]` or a `WARNING:` line",
             "the project `values` cap, else 24 KiB",
         ):
             with self.subTest(fragment=fragment[:50]):
