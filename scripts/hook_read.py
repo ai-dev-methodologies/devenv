@@ -1057,13 +1057,14 @@ def state_wipe(command, cwd, root, whole=None, reading=None):
 def without_wrappers(command, reading=None):
     """`command` with every wrapper word the shared reading (shell_commands, command_position) takes off a command (the
     wrapper, its options and their values) cut out at its own place with the blanks after it, `xargs` and its options
-    kept (the removal guard reads the command piped into it), every other character as it was; a wrapper word that
-    holds a `$(` or a backtick is kept too (the shell runs the substitution before the wrapper), and a `$(...)`
-    command's wrappers are cut, inside a word kept or not. None when no word is cut, when the reading does not know the text or
+    kept (the removal guard reads the command piped into it), every other character as it was; a `$(...)` command's
+    wrappers too, inside a word kept or not. None when no word is cut, when the reading does not know the text or
     fails, and no word is cut from a command read again from a text handed to a shell (its places are in that text),
     one with no command word, a folder change (`env -C`, `sudo -D`), an `env -S` string (the value is the command),
-    `doas -C` (it checks the configuration and runs nothing) or a head the reading is not sure of (an option or a
-    time outside its table). `reading` is shell_commands(command) when the caller holds it (evidence_hit)."""
+    `doas -C` (it checks the configuration and runs nothing), a head the reading is not sure of (an option or a
+    time outside its table) or a wrapper word to cut that holds `$(` or a backtick (the old reading takes the
+    substitution as the head of a line, so no cut text equals the command without its wrappers; fix pass 3).
+    `reading` is shell_commands(command) when the caller holds it (evidence_hit)."""
     try:
         reading = shell_commands(command) if reading is None else reading
         if reading["unknown"]:
@@ -1093,7 +1094,8 @@ def without_wrappers(command, reading=None):
 
 def wrapper_cuts(wrappers):
     """The spans of the wrapper words of one command to cut (without_wrappers), the words of `xargs` left out; None
-    for `env -S` and `doas -C`. Each wrapper's options are read again as command_position reads them."""
+    for `env -S`, `doas -C` and a word to cut that holds `$(` or a backtick. Each wrapper's options are read again as
+    command_position reads them."""
     cuts, k = [], 0
     while k < len(wrappers):
         head = wrappers[k]
@@ -1143,8 +1145,10 @@ def wrapper_cuts(wrappers):
                 k += 1
         if (name == "env" and ("-S" in flags or "--split-string" in flags)) or (name == "doas" and "-C" in flags):
             return None
-        if name != "xargs":  # a word holding a substitution stays: its command runs whatever the wrapper does
-            cuts.extend(w["span"] for w in group if "$(" not in w["raw"] and "`" not in w["raw"])
+        if name != "xargs":
+            if any("$(" in w["raw"] or "`" in w["raw"] for w in group):
+                return None  # fix pass 3: a substitution in a word to cut, no cut text for this command
+            cuts.extend(w["span"] for w in group)
     return cuts
 
 

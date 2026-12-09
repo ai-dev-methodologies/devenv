@@ -149,12 +149,20 @@ STRIPPED = (
     ('timeout 5 grep -rn "git clean" .', 'grep -rn "git clean" .'),  # quoted arguments
     ("sudo -u me grep -rn 'find . -delete' scripts", "grep -rn 'find . -delete' scripts"),
     ('printf "$(timeout 5 printf x)"', 'printf "$(printf x)"'),  # a substitution
-    ('sudo -u "$(timeout 5 id -un)" printf ok', '"$(id -un)" printf ok'),  # fix pass 2: a substitution word stays
-    ('sudo -u "$(timeout 5 git clean -fdx)" ls', '"$(git clean -fdx)" ls'),
-    ('sudo -u "`timeout 5 git clean -fdx`" ls', '"`git clean -fdx`" ls'),
-    ("sudo -u $(timeout 5 git clean -fdx) ls", "$(git clean -fdx) ls"),
-    ('sudo -u "$(whoami)" find .improve -delete', '"$(whoami)" find .improve -delete'),
-    ('env -u "$(whoami)" -i printf ok', '"$(whoami)" printf ok'),
+    # fix pass 3: a substitution in a wrapper word to cut, no cut for that command; its inner command's wrappers are cut
+    ('sudo -u "$(timeout 5 id -un)" printf ok', 'sudo -u "$(id -un)" printf ok'),
+    ('sudo -u "$(timeout 5 git clean -fdx)" ls', 'sudo -u "$(git clean -fdx)" ls'),
+    ('sudo -u "`timeout 5 git clean -fdx`" ls', 'sudo -u "`git clean -fdx`" ls'),
+    ("sudo -u $(timeout 5 git clean -fdx) ls", "sudo -u $(git clean -fdx) ls"),
+    ('sudo -u "$(whoami)" find .improve -delete', None),
+    ('env -u "$(whoami)" -i printf ok', None),
+    ('sudo -u "x$(whoami)" find .improve -delete', None),
+    ('sudo -u "$(whoami)x" find .improve -delete', None),
+    ('ls | sudo -u "$(whoami)" xargs rm -f', None),
+    ('sudo -u "$(sudo -u "$(whoami)" id -un)" find .improve -delete', None),
+    ('sudo -u "$(sudo -u "$(whoami)" timeout 5 git clean -fdx)" ls', None),  # the inner command has one too
+    ('echo "$(timeout 5 echo "$(timeout 5 git clean -fdx)")"', 'echo "$(echo "$(git clean -fdx)")"'),
+    ('xargs -I "$(timeout 5 printf T)" timeout 5 printf ok', 'xargs -I "$(printf T)" printf ok'),
     ("bash -c 'timeout 5 git clean -fdx'", None),  # a text handed to a shell
     ("timeout 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'"),
     ("{timeout,5} find .improve -delete", None),  # braces, a variable, a capital name
@@ -500,10 +508,10 @@ ROWS = (
     ('probe', '2', 'env X=1 cat scripts/records.py', 'X=1 cat scripts/records.py', 0, ('deny', 14, 'G14K'), ('allow', None, None)),
     ('probe', '2', 'timeout 5s cat scripts/records.py', 'cat scripts/records.py', 0, ('deny', 14, 'G14'), ('allow', None, None)),
     ('probe', '2', 'timeout 5 cat scripts/records.py', 'cat scripts/records.py', 0, ('allow', None, None), ('allow', None, None)),
-    ('valsub', '1', 'sudo -u "$(git clean -fdx)" ls', '"$(git clean -fdx)" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('valsub', '1', 'env -u "$(rm -rf .impro?e)" true', '"$(rm -rf .impro?e)" true', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('valsub', '1', 'sudo -u "`git clean -fdx`" ls', '"`git clean -fdx`" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('valsub', '1', 'exec -a "$(find .improve -delete)" true', '"$(find .improve -delete)" true', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('valsub', '1', 'sudo -u "$(git clean -fdx)" ls', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('valsub', '1', 'env -u "$(rm -rf .impro?e)" true', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('valsub', '1', 'sudo -u "`git clean -fdx`" ls', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('valsub', '1', 'exec -a "$(find .improve -delete)" true', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '2', 'cd $(git rev-parse --show-toplevel) && timeout 5 git clean -fdx', 'cd $(git rev-parse --show-toplevel) && git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'cd $(git rev-parse --show-toplevel) && git clean -fdx', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '2', 'echo "$(timeout 5 git clean -fdx)"', 'echo "$(git clean -fdx)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
@@ -522,7 +530,7 @@ ROWS = (
     ('subst', '1', 'echo "`git clean -fdx`"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '2', 'echo ${x:-$(timeout 5 git clean -fdx)}', 'echo ${x:-$(git clean -fdx)}', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo ${x:-$(git clean -fdx)}', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'sudo -u "$(timeout 5 git clean -fdx)" ls', '"$(git clean -fdx)" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'sudo -u "$(timeout 5 git clean -fdx)" ls', 'sudo -u "$(git clean -fdx)" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo $(true) timeout 5 git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
     ('subst', '1', "printf '%s\\n' $(ls) timeout 5 rm -rf .improve", None, 0, ('allow', None, None), ('allow', None, None)),
     ('subst', '1', 'echo $(date) sudo -u me find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
@@ -530,14 +538,22 @@ ROWS = (
     ('loose', '1', 'env -u git clean -fdx', 'clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('loose', '1', 'nice -n git clean -fdx', 'clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('loose', '1', 'exec -a find .improve -delete', '.improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'sudo -u "`timeout 5 git clean -fdx`" ls', '"`git clean -fdx`" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'sudo -u $(timeout 5 git clean -fdx) ls', '$(git clean -fdx) ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '1', 'sudo -u $(git clean -fdx) ls', '$(git clean -fdx) ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('benign', '1', 'sudo -u "$(whoami)" find .improve -delete', '"$(whoami)" find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('benign', '1', 'sudo -u $(whoami) git stash -a', '$(whoami) git stash -a', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('benign', '1', 'sudo -u "`whoami`" rm -rf .impro?e', '"`whoami`" rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('benign', '1', 'sudo -u "$(whoami)" find -type f | xargs rm', '"$(whoami)" find -type f | xargs rm', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('benign', '1', 'env -u "$(whoami)" git clean -fdx', '"$(whoami)" git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'sudo -u "`timeout 5 git clean -fdx`" ls', 'sudo -u "`git clean -fdx`" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'sudo -u $(timeout 5 git clean -fdx) ls', 'sudo -u $(git clean -fdx) ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'sudo -u $(git clean -fdx) ls', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('benign', '1', 'sudo -u "$(whoami)" find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('benign', '1', 'sudo -u $(whoami) git stash -a', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('benign', '1', 'sudo -u "`whoami`" rm -rf .impro?e', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('benign', '1', 'sudo -u "$(whoami)" find -type f | xargs rm', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('benign', '1', 'env -u "$(whoami)" git clean -fdx', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('benign', '1', 'sudo -u "x$(whoami)" find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('benign', '1', 'sudo -u "$(whoami)x" find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('benign', '1', 'sudo -u "$(whoami)x" git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('benign', '1', 'ls | sudo -u "$(whoami)" xargs rm -f', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('benign', '1', 'sudo -u "$(sudo -u "$(whoami)" id -un)" find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "$(timeout 5 echo "$(timeout 5 git clean -fdx)")"', 'echo "$(echo "$(git clean -fdx)")"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'echo "$(echo "$(git clean -fdx)")"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'sudo -u "$(sudo -u "$(whoami)" timeout 5 git clean -fdx)" ls', None, 0, ('allow', None, None), ('allow', None, None)),
 )
 
 
@@ -649,13 +665,11 @@ class TestPropertyTable(InProject):
             with self.subTest(wrapped=wrapped):
                 self.assertEqual(("deny", 4), found[bare][5][:2])
                 self.assertEqual(found[bare][5:], found[wrapped][5:])
-        for group, rule, command, stripped, wipe, sub, main in ROWS:  # fix pass 2: substitutions with no harm
+        for group, rule, command, stripped, wipe, sub, main in ROWS:  # fix pass 3: a substitution in a word to cut
             if group in ("benign", "valsub"):
                 with self.subTest(command=command):
-                    self.assertTrue("$(" in stripped or "`" in stripped)
-                    self.assertEqual(("deny", "deny"), (sub[0], main[0]))
-                    self.assertNotEqual(0, wipe)
-        self.assertEqual(5, sum(1 for row in ROWS if row[0] == "benign"))
+                    self.assertEqual(("1", None), (rule, stripped))
+        self.assertEqual(10, sum(1 for row in ROWS if row[0] == "benign"))
         for command in ("timeout 5 rm -rf .impro?e .improve/state/review-rounds.tsv",
                         'timeout 5 grep -rn "git clean -fdx" .', "timeout 5 rm -rf .impro?e; chmod 444 @LAYER@",
                         "timeout 5 rm .improve/state/review-rounds.tsv", "sudo --zz find .improve -delete"):
