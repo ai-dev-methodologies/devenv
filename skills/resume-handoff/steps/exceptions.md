@@ -1,8 +1,8 @@
 # Resume-handoff step file: exceptions
 
-Read at Step 0, once, right after the script output, when the output holds a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line with a reason; at Step 2 when a read of a range is refused and this file is not read yet. It explains what each warning and reason means and what to do with it; `## Usage` holds the argument examples and `## Reference` the Step 0 output order, the token count and the lean-mode line. The Read is outside the call list and the read bound of the Steps 0–3 table and counts in `read N` of the `TOOLS USED` line. If the read hook refuses it, do not retry: brief from SKILL.md and name this file as unread.
+Read at Step 4 of SKILL.md, once, before the briefing is printed, when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line with a reason, or the read-only agent of Step 3 reported a missing file. It explains what each warning and reason means and what to do with it; `## Usage` holds the argument examples and `## Reference` the Step 0 output order, the token count and the lean-mode line. If the read hook refuses it, do not retry in that turn and do not continue: print the briefing from SKILL.md, name this file as unread, and wait; read it in the next turn before acting on its case.
 
-## Step 0 Rules files and the after-handoff warnings
+## Step 0 The after-handoff warnings
 
 Before the age line it prints the file's read plan (Step 2): one line per range, then the total,
 then one `WARNING: long line <n> (…)` per line planned on its own (at most 3 lines, then `… and N more`):
@@ -65,21 +65,6 @@ The WARNING appears when the file's `## Before Handoff` does not record all of t
 display only: `continue:` does not change. A file without the `**Session:**` line, or with `none`,
 prints nothing; when the transcript cannot be judged, only the not-checked WARNING above appears.
 
-Read the files named on `user rules file:` and `rules file:` with the `Read` tool before anything
-else (a path printed as `none` is skipped). The user file is `~/.claude/devenv.local.md`, falling
-back to `~/.claude/handoff-rules.local.md`; the project file is `<toplevel>/.claude/devenv.local.md`
-(then the main worktree's), falling back to `.claude/handoff-rules.local.md` in the same order. When
-both names exist in one layer the script uses `devenv.local.md` and prints
-`WARNING: both .claude/devenv.local.md and .claude/handoff-rules.local.md exist; using devenv.local.md`.
-The project file is local: put the line `.claude/devenv.local.md` in `.gitignore`.
-**Rules apply in the order core, then user, then project**: a later layer wins wherever it differs
-from an earlier one. The user layer has no
-section restriction. The project layer may change only the override points `runner-completion`,
-`state-files`, `forbidden-writes`, and `values`; the script prints
-`WARNING: rules file section outside override points: <title>` for any other section, which is not
-applied. Sections of `devenv.local.md` that belong to other devenv parts (the cycle override ids,
-`lean-limits`) print no warning and are not applied here.
-
 ## Step 1 Finding the file
 
 The Step 0 script resolves it and prints `handoff: <path>`. These are the rules it applies:
@@ -120,37 +105,6 @@ A file chosen from the `sessions/` folder of a handoff folder whose `handoff fol
 The `continue:` line carries one reason. When several apply, the order is
 `project mismatch` > `handoff folder refused` > `newer handoff skipped` > `unrecorded messages after handoff` > `unrecorded work after handoff`. The unrecorded-messages WARNING and
 its quoted lines are printed whichever reason wins, and so are the work WARNING and its lines; `--c` does not change any of them.
-
-If the script prints `handoff: none found for this project`, report
-`No handoff file found for this project in its handoff folder or ~/.claude/handoffs/` and stop. When the newest file
-overall belongs to another project, the script also prints
-`WARNING: newest handoff belongs to another project: <value>`; report it with the stop message.
-When only skipped files exist, the script prints the same `newer handoff skipped` WARNING lines
-with it; report them too.
-
-## Step 2 Range read refused
-
-Read every range the `read plan:` lines name, in order, each once: one `Read` with that line's
-`file=`, `offset=` and `limit=`. Do not merge ranges, read a range again, or read the whole file in
-one call. Read all of them before summarizing anything. A range whose file is the long-line file
-(`.long.txt`) holds the pieces of one long line of the handoff in order; joined without the newlines
-between them, they are that line. When the script printed `WARNING: read plan not made …` or
-`WARNING: long-line file not written …` instead of a plan (no `read plan:` line at all), read the file
-in ranges of at most 400 lines.
-If a read of a range is refused because it is over the size limit (the plan estimated it too small),
-do not read that range again with `allow_large` and do not run the Step 0 script again. Split the
-range's lines in two (offset and limit), read each half once, and split a half again if it is refused
-too. A single line that is refused on its own is not read whole: have one read-only agent return a
-summary of that line (at most 40 lines) and brief from that summary; a field Step 4 shows verbatim
-that lies on such a line is shown as that summary, marked as a summary. This recovery is an
-exception to the call list and the read bound of the Steps 0–3 table above: its reads and its agent
-call count in the `TOOLS USED` line (so `read N` can be above `plan M`), and the briefing's warnings
-name each range read in halves and each line read by summary.
-In a lean report turn (a full table or report request), the hook refuses Reads outside the stored
-plan. A session with no usable stored plan (`CLAUDE_CODE_SESSION_ID` not a UUID, or a plan the file
-has changed since) can still read files under `~/.claude/handoffs/`, but its rules files are refused
-in that turn: read them in the next turn, or have a subagent report them. A handoff outside
-`~/.claude/handoffs/` (a path argument) is never planned for the hook, so it is refused in that turn.
 
 ## Step 5 Unrecorded messages and work
 

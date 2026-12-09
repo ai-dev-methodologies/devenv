@@ -9,7 +9,7 @@ same value that every run writes to the run log as `version`.
 ### Changed
 
 - `/devenv:handoff` loads about 9 KB instead of 52 KB when it is called: `skills/handoff/SKILL.md` keeps the procedure, the script calls and the do-not lines, and six files under `skills/handoff/steps/` (collect, live, write, format, gates, fix) hold the step details, the file format and the failure handling, each read at its step; the text and the rules are unchanged.
-- `/devenv:resume-handoff` loads about 12 KB instead of 29 KB when it is called: `skills/resume-handoff/SKILL.md` keeps the procedure, the Steps 0–3 table, the briefing format and the always-needed rules, and three files under `skills/resume-handoff/steps/` (live, brief-notes, exceptions) hold the live-work judgement, the rare briefing cases and the warning and exception handling, each read only when the script output or the handoff shows its case; the text and the rules are unchanged.
+- `/devenv:resume-handoff` loads about 16 KB instead of 29 KB when it is called: `skills/resume-handoff/SKILL.md` keeps Steps 0–3 whole, the Steps 0–3 table, the briefing format and the always-needed rules, and two files under `skills/resume-handoff/steps/` (brief-notes, exceptions) hold the rare briefing cases and the warning and exception handling, each read in Step 4 before the briefing only when the script output or the handoff shows its case; the moved text is unchanged.
 - The subagent closed allow list (guard 14) now reads the options of `python` (`-I`, `-B`, `-u`, then `-m`, `-c`, `-`)
   and `uv run` (`--no-project`, `--frozen`, `--directory`, `--python`/`-p` with a version) with a closed table: an
   option's value is no longer read as the script, any other option (`--with`, `--project`, `--cache-dir`, `--index`

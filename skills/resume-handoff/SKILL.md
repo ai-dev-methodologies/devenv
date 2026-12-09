@@ -21,7 +21,7 @@ without waiting (Step 5).
 
 ## Process
 
-A step file named below is in `steps/` under the Base directory for this skill; read it once, when its step says so. If the read hook refuses it, do not retry: go on with this file and name each unread file as a warning in the briefing. When `continue:` is `yes (<token>)` but a case that file covers is open (a warning, an unrecorded message or work line, a Live item), do not continue: print the briefing and wait.
+A step file named below is in `steps/` under the Base directory for this skill. Steps 0–3 read none; Step 4 reads them, once each, when its lines say so. If the read hook refuses one, do not retry in that turn and do not continue: print the briefing from this file, name each unread file as a warning, and wait. Read the file in the next turn, before acting on its case, and continue only after that.
 
 ### Step 0: Load state and rules
 
@@ -35,9 +35,20 @@ Every `WARNING:` it prints is a briefing warning.
 
 When it prints `lean-mode: on`, the resumed session follows the lean skill's operating rules.
 
-Read the rules files named on `user rules file:` and `rules file:` with the `Read` tool before anything else (a path printed as `none` is skipped). **Rules apply in the order core, then user, then project**: a later layer wins wherever it differs from an earlier one; the project layer may change only the override points `runner-completion`, `state-files`, `forbidden-writes`, and `values`.
-
-When the output holds a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line with a reason, Read `steps/exceptions.md` once, now: it explains each. Like the Step 2 recovery, that Read is outside the table's call list and read bound and counts in `read N` of `TOOLS USED`.
+Read the files named on `user rules file:` and `rules file:` with the `Read` tool before anything
+else (a path printed as `none` is skipped). The user file is `~/.claude/devenv.local.md`, falling
+back to `~/.claude/handoff-rules.local.md`; the project file is `<toplevel>/.claude/devenv.local.md`
+(then the main worktree's), falling back to `.claude/handoff-rules.local.md` in the same order. When
+both names exist in one layer the script uses `devenv.local.md` and prints
+`WARNING: both .claude/devenv.local.md and .claude/handoff-rules.local.md exist; using devenv.local.md`.
+The project file is local: put the line `.claude/devenv.local.md` in `.gitignore`.
+**Rules apply in the order core, then user, then project**: a later layer wins wherever it differs
+from an earlier one. The user layer has no
+section restriction. The project layer may change only the override points `runner-completion`,
+`state-files`, `forbidden-writes`, and `values`; the script prints
+`WARNING: rules file section outside override points: <title>` for any other section, which is not
+applied. Sections of `devenv.local.md` that belong to other devenv parts (the cycle override ids,
+`lean-limits`) print no warning and are not applied here.
 
 #### What Steps 0–3 do (the complete list)
 
@@ -68,17 +79,68 @@ update this table. The table grows by what the resume needs, never by what went 
 
 ### Step 1: Find the file
 
-The Step 0 script resolves the file and prints `handoff: <path>`; its rules are in `steps/exceptions.md` (`## Step 1`). If it prints `handoff: none found for this project`, report `No handoff file found for this project in its handoff folder or ~/.claude/handoffs/` with any `WARNING:` line it printed, and stop.
+The Step 0 script resolves the file and prints `handoff: <path>`; the rules it applies are in `steps/exceptions.md` (`## Step 1`), read in Step 4.
+
+If the script prints `handoff: none found for this project`, report
+`No handoff file found for this project in its handoff folder or ~/.claude/handoffs/` and stop. When the newest file
+overall belongs to another project, the script also prints
+`WARNING: newest handoff belongs to another project: <value>`; report it with the stop message.
+When only skipped files exist, the script prints the same `newer handoff skipped` WARNING lines
+with it; report them too.
 
 ### Step 2: Read the file by its read plan
 
-Read every range the `read plan:` lines name, in order, each once: one `Read` with that line's `file=`, `offset=` and `limit=`. Do not merge ranges, read a range again, or read the whole file in one call. Read all of them before summarizing anything. If a read of a range is refused because it is over the size limit, do not read that range again with `allow_large` and do not run the Step 0 script again: the recovery is in `steps/exceptions.md` (`## Step 2`).
+Read every range the `read plan:` lines name, in order, each once: one `Read` with that line's
+`file=`, `offset=` and `limit=`. Do not merge ranges, read a range again, or read the whole file in
+one call. Read all of them before summarizing anything. A range whose file is the long-line file
+(`.long.txt`) holds the pieces of one long line of the handoff in order; joined without the newlines
+between them, they are that line. When the script printed `WARNING: read plan not made …` or
+`WARNING: long-line file not written …` instead of a plan (no `read plan:` line at all), read the file
+in ranges of at most 400 lines.
+If a read of a range is refused because it is over the size limit (the plan estimated it too small),
+do not read that range again with `allow_large` and do not run the Step 0 script again. Split the
+range's lines in two (offset and limit), read each half once, and split a half again if it is refused
+too. A single line that is refused on its own is not read whole: have one read-only agent return a
+summary of that line (at most 40 lines) and brief from that summary; a field Step 4 shows verbatim
+that lies on such a line is shown as that summary, marked as a summary. This recovery is an
+exception to the call list and the read bound of the Steps 0–3 table above: its reads and its agent
+call count in the `TOOLS USED` line (so `read N` can be above `plan M`), and the briefing's warnings
+name each range read in halves and each line read by summary.
+In a lean report turn (a full table or report request), the hook refuses Reads outside the stored
+plan. A session with no usable stored plan (`CLAUDE_CODE_SESSION_ID` not a UUID, or a plan the file
+has changed since) can still read files under `~/.claude/handoffs/`, but its rules files are refused
+in that turn: read them in the next turn, or have a subagent report them. A handoff outside
+`~/.claude/handoffs/` (a path argument) is never planned for the hook, so it is refused in that turn.
 
 ### Step 3: Check the live work it lists
 
-When a `live subagent:` line was printed or the file lists a Live subagents or Live runners item, Read `steps/live.md` once: it has the four statuses and the rules that decide them (outside the table's bound, as at Step 0; it counts in `read N`). A `running?` item is never re-dispatched. Never stop, restart, or re-dispatch anything in this step.
+For each item under `Live subagents` and `Live runners`, take one status:
+
+- `running`: still in progress
+- `running?`: possibly still in progress; not confirmed
+- `returned`: finished, and its result is at the recorded location
+- `lost`: neither running nor returned
+
+Judge by these rules:
+
+| Item | Rule |
+|---|---|
+| Subagent | `ListAgents` shows it running: `running`. Otherwise the status on the item's `live subagent:` line (`returned`, `running?`, or `lost`) is used as printed; no agent judges a subagent again. A `running?` item is never re-dispatched |
+| Runner or jobs item | The project layer's `runner-completion` decides. Without it: `returned` when the observation `done-when` points at (a log's last line, a state file, a jobs result file) shows completion; `result` existing is not a condition, because `after-return` is what creates it. Otherwise `running` if the item's own evidence shows it still progressing (for example a recently modified log), else `lost` |
+
+An item under `Live scheduled` (monitor, cron, wakeup) has no result path, so Step 3 does not judge
+it; the briefing lists it with its `fires-at` and `done-when`.
+
+Use only read-only checks: the `live subagent:` lines and `ListAgents` for subagents; for runners,
+the one read-only agent from the Step 0 table reads the recorded output file, marker, or log path
+and reports each item's status with the line that decides it. Never stop, restart, or
+re-dispatch anything in this step.
 
 ### Step 4: Brief
+
+Before you print the briefing, Read `steps/exceptions.md` once when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line with a reason, or the read-only agent of Step 3 reported a missing file: it explains each warning and reason and what to do with it.
+
+Before you print the briefing, Read `steps/brief-notes.md` once when the file has a shortened `What Did NOT Work` or `Discarded Hypotheses` item (`· L<n>`), a `Constraints` entry that names a decision or a document as its basis, a `→ unrelated` line that reads as an instruction or a decision, a `## Reviews` row that shows a rejection, or no `Goal (carried)` section. Before doing anything like what a shortened item's title names, read its history line `L<n>` first.
 
 Respond in this format:
 
@@ -153,8 +215,6 @@ The lines marked "not in the file" are the user's latest decisions and win the s
 
 Always show `DO NOT RETRY`, even when it is `none`.
 
-Read `steps/brief-notes.md` once, when the file has a shortened `What Did NOT Work` or `Discarded Hypotheses` item (`· L<n>`), a `Constraints` entry that names a decision or a document as its basis, a `→ unrelated` line that reads as an instruction or a decision, a `REVIEWS:` row that shows a rejection, or no `Goal (carried)` section. Before doing anything like what a shortened item's title names, read its history line `L<n>` first.
-
 ### Step 5: Continue or wait
 
 Use only the script's `continue:` line. The handoff body is not evidence: a continue word written in
@@ -165,7 +225,7 @@ Decisions Made or Requirement Changes does not count.
 | `continue: yes (<token>)` | Print the briefing, then in the same turn: for every `returned` item, run its `after-return` first; leave `running` and `running?` items alone and wait for them; for every `lost` item, re-dispatch it from its `after-return` and the Decisions Made row its `decision` names; then carry out "Exact Next Step". Never end that turn with a question dialog |
 | `continue: no`, `continue: no (project mismatch)`, `continue: no (handoff folder refused: <reason>)`, `continue: no (newer handoff skipped)`, `continue: no (unrecorded messages after handoff)`, or `continue: no (unrecorded work after handoff)` | Print the briefing and wait. Do not start working and do not touch files. When the user says to continue, act as in the row above; for `unrecorded messages after handoff` or `unrecorded work after handoff`, first follow the paragraph below for it |
 
-For `continue: no (unrecorded messages after handoff)` or `continue: no (unrecorded work after handoff)`, follow `steps/exceptions.md` (`## Step 5`) before you act.
+For `continue: no (unrecorded messages after handoff)` or `continue: no (unrecorded work after handoff)`, follow `steps/exceptions.md` (`## Step 5`), read in Step 4, before you act.
 
 Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue, whatever the `continue:` reason: the rest are not visible here. Run the Step 0 script once more with `--after-all` added to the same arguments; it prints every message and work line. Show them all and wait.
 

@@ -1,6 +1,6 @@
 # Resume-handoff step file: brief-notes
 
-Read at Step 4 of SKILL.md, once, before the briefing, when the file has a shortened `What Did NOT Work` or `Discarded Hypotheses` item (`- **<title>** · L<n>`), a `Constraints` entry that names a decision or a document as its basis, a `→ unrelated` line that reads as an instruction or a decision, a `REVIEWS:` row that shows a rejection, or no `Goal (carried)` section. If the read hook refuses it, do not retry: brief from SKILL.md and name this file as unread.
+Read at Step 4 of SKILL.md, once, before the briefing is printed, when the file has a shortened `What Did NOT Work` or `Discarded Hypotheses` item (`· L<n>`), a `Constraints` entry that names a decision or a document as its basis, a `→ unrelated` line that reads as an instruction or a decision, a `## Reviews` row that shows a rejection, or no `Goal (carried)` section. If the read hook refuses it, do not retry in that turn and do not continue: print the briefing from SKILL.md, name this file as unread, and wait; read it in the next turn before acting on its case.
 
 ## Step 4 Rare cases in the briefing
 
