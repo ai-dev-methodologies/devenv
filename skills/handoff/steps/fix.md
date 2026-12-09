@@ -1,6 +1,6 @@
 # Handoff step file: fix
 
-Read at Step 5 of SKILL.md when the file is over its size cap or `--carry` exits 2, and at Step 6 when the checker exits 1 or prints a WARNING. The last two sections are reference.
+Read at Step 5 of SKILL.md when the file exceeds the size cap or `--carry` exits 2, and at Step 6 when the checker prints a `[FAIL]` line that names none of `## Before Handoff`, `## After Handoff`, `## Work After Handoff` and `## Reviews`, or a `WARNING:` line. The last two sections are reference; the rules that always apply are in SKILL.md.
 
 ## Step 5 size cap and long lines
 
@@ -40,7 +40,7 @@ value with REDACTED, and run the command again. You cannot fix a cause in the pr
 
 ## Step 6 checker failures and warnings
 
-Run the call in SKILL.md (`no` only when Step 0
+Run the `check_handoff.py` call in SKILL.md (`no` only when Step 0
 printed `toplevel: not a git repository`). It exits 1 and lists every open item that lacks the
 what/why/how lines or a design-file path, every Decisions row with an empty `What`, `Why`, or `How`
 cell, and every break of the resume contract (a missing or relative `**Toplevel:**` line, Session
@@ -150,14 +150,14 @@ under `~/.claude/projects/`, so none is trusted.
 A review launch whose result carries no `agentId` (`runId` for a Workflow) prints the same reviews
 WARNING; the runs that carry one are still checked. To run the checker by hand from another session on an older file, drop
 the session variable so the writing-side checks are skipped:
-the call in SKILL.md
+the `env -u` call in SKILL.md
 (on Windows, clear the variable first with `set CLAUDE_CODE_SESSION_ID=`).
 
 ## Step 6 run log
 
 Both scripts append one JSON line per run to `~/.claude/handoffs/.state/runs.jsonl` (the handoff
 file's path, never its body). When the user later asks what happened, read that file together with
-the handoff file it names. Run the call in SKILL.md only when the user asks what
+the handoff file it names. Run the `run_report.py` call in SKILL.md only when the user asks what
 happened: it summarizes that file.
 
 ## When to Use

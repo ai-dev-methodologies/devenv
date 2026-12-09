@@ -27,7 +27,7 @@ command.
 - It never asks a confirmation question. After writing, it reports the path, the live work, and
   whether the user can switch sessions now (`Resume: ready` or `not ready — <reason>`); the
   current task continues in the same turn.
-- A step file named below is in `steps/` under the Base directory for this skill; read it once, when its step says so. If the read hook refuses it, do not retry: go on with this file and name each unread file in the last reply.
+- A step file named below is in `steps/` under the Base directory for this skill; read it when its step says so, once per step. If the read hook refuses it, do not retry: go on with this file and name each unread file in the last reply.
 
 ## Process
 
@@ -50,7 +50,7 @@ Gather it as `steps/collect.md` lists it. Copy `Goal (carried)` verbatim, never 
 
 ### Step 2: Fill Session State from the Step 0 output
 
-Map the Step 0 lines onto the fields with the table in `steps/collect.md`; no further shell command, and `Session State` comes from that output and nothing else. The three Live fields are always written, `none` or a list; read `steps/live.md` first when work is running or scheduled. Never invent a value.
+Map the Step 0 lines onto the fields with the table in `steps/collect.md`; no further shell command, and `Session State` comes from that output and nothing else. The three Live fields are always written, `none` or a list; read `steps/live.md` first when a subagent, runner or scheduled wait is running or was started in this session. Never invent a value.
 
 ### Step 3: Locate the folder
 
@@ -60,9 +60,11 @@ Write only into the folder on the `handoff folder:` line; never into `~/.claude/
 
 Write to `<handoff file folder>/YYYY-MM-DD-<short-id>-session.tmp` with today's date; short-id rules: `steps/write.md`. A wrong name means `/resume-handoff` will not find the file.
 
+Every session gets its own handoff file. Never append to a previous handoff file. Running `/handoff` again in the same session rewrites that session's file as a whole. The history file is the one exception: it only grows by appended lines.
+
 ### Step 5: Write the file
 
-Read `steps/write.md` and `steps/format.md` now; `steps/gates.md` when a user message, review run or 🔴 step is involved; `steps/fix.md` when over the size cap or `--carry` exits 2.
+Read `steps/write.md` and `steps/format.md` now; `steps/gates.md` when a user message arrived after `/handoff` started or `## Exact Next Step` has a 🔴 step; `steps/fix.md` when the file exceeds the size cap (the project `values` cap, else 24 KiB) or `--carry` exits 2.
 
 Write the English markers shown in this step;
 legacy Korean markers remain accepted (listed in CHANGELOG `2026.11.10-5`).
@@ -86,10 +88,12 @@ devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py <cwd> --carry <file> --
 
 The order is: write the file, run `--carry`, run the checker (Step 6). Add lines to `## After Handoff` and `## Work After Handoff` with an Edit or `>>`, never with a Write: a Write of the whole file moves the baseline. If a message holds a secret the checker does not mask, never write the value: report `not ready — unmaskable secret in a message` and tell the user.
 
+`## Before Handoff` goes right before `## Work After Handoff` or `## After Handoff` (last when neither), one line per message the checker lists, copied as it shows: `- 「<the user's own sentence>」 → reflected: <section title>` or `- 「<the user's own sentence>」 → unrelated`.
+
 ### Step 6: Check, report and continue
 
 Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py <file> --git yes|no --py ${user_config.python}` (`no` only when Step 0
-printed `toplevel: not a git repository`). Exit 1 lists what to fix, secrets first; `steps/fix.md` explains its failures and warnings, `steps/gates.md` the lines it asks for. Fix them and run it again; do not report until it exits 0 (the one exception: an unmaskable secret in a user message, Step 5). From another session on an older file, drop the session variable so the writing-side checks are skipped: `env -u CLAUDE_CODE_SESSION_ID devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py <file> --git yes|no --py ${user_config.python}`.
+printed `toplevel: not a git repository`). Exit 1 lists what to fix, secrets first. When every `[FAIL]` line names `## Before Handoff`, `## After Handoff`, `## Work After Handoff` or `## Reviews`, read only `steps/gates.md`; for any other `[FAIL]` or a `WARNING:` line read `steps/fix.md` as well. Fix them and run it again; do not report until it exits 0 (the one exception: an unmaskable secret in a user message, Step 5). From another session on an older file, drop the session variable so the writing-side checks are skipped: `env -u CLAUDE_CODE_SESSION_ID devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py <file> --git yes|no --py ${user_config.python}`.
 
 Both scripts log each run to `~/.claude/handoffs/.state/runs.jsonl`. Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py --py ${user_config.python}` only when the user asks what happened: it summarizes that file.
 
@@ -104,7 +108,7 @@ Resume: ready — run `/clear`, then `/resume-handoff <short-id>`
 The third line is the user's cue to switch sessions. Write `ready` only when all of these hold;
 otherwise write `not ready — <which condition failed>`, fix it, and run `/handoff` again (never to
 clear an after-handoff failure: append the lines instead; the same holds for `after-handoff-work`):
-the checker exited 0; every live item names where its result lands or when it fires; nothing decided here is missing from the file; every line the checker lists for `## Before Handoff`, `## Reviews`, `## Work After Handoff` and `## After Handoff` is written; no write to the handoff file is pending (`steps/gates.md`).
+the checker exited 0; every live item names where its result lands or when it fires; nothing decided or designed here is missing from the file or a durable file it points at; every line the checker lists for `## Before Handoff`, `## Reviews`, `## Work After Handoff` and `## After Handoff` is written; no write to the handoff file is pending (`steps/gates.md`); the read hook refused no step file (if it did, write `not ready — step file not read: <names>`).
 
 `/handoff` never runs `/clear` itself. The user decides when to switch.
 

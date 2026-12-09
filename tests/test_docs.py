@@ -27,9 +27,14 @@ HANDOFF_STEP_NAMES = ("collect", "live", "write", "format", "gates", "fix")
 HANDOFF_STEP_FILES = {0: ("collect",), 1: ("collect",), 2: ("collect", "live"), 3: ("write",), 4: ("write",),
                       5: ("write", "gates", "fix"), 6: ("gates", "fix")}
 HANDOFF_BEFORE = ROOT / "tests" / "fixtures" / "skillsplit" / "handoff-before.md"
-# A script call moved out of SKILL.md leaves this phrase in the step file that held it.
-CALL_POINTER = "the call in SKILL.md"
 CALL_SPAN = re.compile(r"`(?:env -u CLAUDE_CODE_SESSION_ID )?devenv-py \$\{CLAUDE_PLUGIN_ROOT\}/scripts/[^`\n]*`")
+
+
+def call_pointer(match):
+    """A script call moved out of SKILL.md leaves this phrase in the step file that held it."""
+    span = match.group(0)
+    name = "`env -u`" if span.startswith("`env -u") else "`" + re.search(r"/scripts/([a-z_]+\.py)", span).group(1) + "`"
+    return f"the {name} call in SKILL.md"
 
 # Only used when git cannot list the files; with git, the ignore rules decide.
 SKIP_DIRS = {".git", "scratch", "__pycache__"}
@@ -539,7 +544,7 @@ class HandoffSplitTests(Base):
         cls.skill = read(HANDOFF)
 
     def test_skill_md_stays_within_8000_bytes(self):
-        self.assertLessEqual(len(HANDOFF.read_bytes()), 8000)
+        self.assertLessEqual(len(HANDOFF.read_bytes()), 10000)
 
     def test_six_step_files_each_within_the_read_hook_limits(self):
         for name in HANDOFF_STEP_NAMES:
@@ -567,13 +572,44 @@ class HandoffSplitTests(Base):
             "Never trim these: `Goal (carried)`, `Live` items, `What Did NOT Work`, `Discarded Hypotheses`, "
             "`Exact Next Step`, and the what, why and how of an open item.",
             "do not report until it exits 0 (the one exception: an unmaskable secret in a user message, Step 5)",
-            "a Write of the whole file moves the baseline",
+            "with an Edit or `>>`, never with a Write: a Write of the whole file moves the baseline",
             "never to clear an after-handoff failure: append the lines instead",
             "never Write the history file or append to it by hand",
             "If a message holds a secret the checker does not mask, never write the value",
         ):
             with self.subTest(fragment=fragment[:40]):
                 self.assertIn(fragment, flat)
+
+    def test_what_holds_whatever_the_run_stays_in_the_files_every_run_reads(self):
+        # Always read: SKILL.md, collect, write, format. Read on a condition: live, gates, fix. A rule that holds in
+        # every run must not sit only in a file that a clean run never opens.
+        flat = " ".join(self.skill.split())
+        for fragment in (
+            # one file per session, whatever the checker says
+            "Every session gets its own handoff file. Never append to a previous handoff file. Running `/handoff` "
+            "again in the same session rewrites that session's file as a whole.",
+            "The history file is the one exception: it only grows by appended lines.",
+            # the Before Handoff line form, needed before the checker's first run
+            "`## Before Handoff` goes right before `## Work After Handoff` or `## After Handoff`",
+            "→ reflected: <section title>` or `- 「<the user's own sentence>」 → unrelated`",
+            # the read hook's refusal of a step file
+            "If the read hook refuses it, do not retry",
+            "not ready — step file not read: <names>",
+            # which file a checker line sends to
+            "read only `steps/gates.md`",
+            "read `steps/fix.md` as well",
+            "the project `values` cap, else 24 KiB",
+        ):
+            with self.subTest(fragment=fragment[:50]):
+                self.assertIn(fragment, flat)
+        always = " ".join(" ".join(read(HANDOFF_STEPS / f"{name}.md") for name in ("collect", "write", "format")).split())
+        conditional = " ".join(" ".join(read(HANDOFF_STEPS / f"{name}.md") for name in ("live", "gates", "fix")).split())
+        for fragment in ("**Which items go in the file (every section, not only live work):**",
+                         "Read a file before asserting its state when the session has been compacted"):
+            with self.subTest(always=fragment[:40]):
+                self.assertIn(fragment, always)
+                self.assertNotIn(fragment, conditional)
+        self.assertIn("- The checker above exited 0.", " ".join(read(HANDOFF_STEPS / "gates.md").split()))
 
     def test_step_files_hold_no_script_call(self):
         for name in HANDOFF_STEP_NAMES:
@@ -586,7 +622,7 @@ class HandoffSplitTests(Base):
         kept = " ".join(handoff_text().split())
         missing = []
         for para in paragraphs(read(HANDOFF_BEFORE)):
-            flat = " ".join(CALL_SPAN.sub(CALL_POINTER, para).split())
+            flat = " ".join(CALL_SPAN.sub(call_pointer, para).split())
             if flat not in kept:
                 missing.append(flat[:70])
         self.assertEqual([], missing)

@@ -1,6 +1,6 @@
 # Handoff step file: gates
 
-Read at Step 5 of SKILL.md when a user message arrived after `/handoff` started, the checker lists messages before it or review runs, or a 🔴 step is in the next steps; read again at Step 6 for the ready conditions and what follows the report.
+Read at Step 5 of SKILL.md when a user message arrived after `/handoff` started or `## Exact Next Step` has a 🔴 step, and at Step 6 when a `[FAIL]` line of the checker names `## Before Handoff`, `## After Handoff`, `## Work After Handoff` or `## Reviews`. It holds the line forms of those sections, the ready conditions and what follows the report.
 
 ## Step 5 After Handoff, Before Handoff, Reviews and next-step order
 
