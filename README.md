@@ -125,6 +125,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `.claude-plugin/plugin.json` | The plugin manifest: name `devenv`, version, license, and the required userConfig option `python` |
 | `.claude-plugin/marketplace.json` | The marketplace `devenv` with one plugin at the repository root, so the install id is `devenv@devenv` |
 | `skills/handoff/SKILL.md` | The `/devenv:handoff` skill. It sets the format of the handoff file and the steps to write it |
+| `skills/handoff/steps/*.md` | The six step files of the handoff skill (collect, live, write, format, gates, fix). The skill reads each one only at its step, so the text loaded on every call stays short |
 | `skills/resume-handoff/SKILL.md` | The `/devenv:resume-handoff` skill. It sets the steps to pick, read, and brief a handoff file |
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | Turn lean mode on, read its state, and turn it off (the user types the off skill) |
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |

@@ -1536,11 +1536,11 @@ class ConstraintsTest(CheckerCase):
 # --- L-3: the template fixture is the current command template ----------------------------------------
 class TemplateFixtureTest(unittest.TestCase):
     def test_L3_template_fixture_equals_the_command_template(self):
-        doc = (ROOT / "skills" / "handoff" / "SKILL.md").read_text(encoding="utf-8")
+        doc = (ROOT / "skills" / "handoff" / "steps" / "format.md").read_text(encoding="utf-8")
         m = re.search(r"^## Session File Format\n\n```markdown\n(.*?)\n```\n", doc, re.S | re.M)
-        self.assertIsNotNone(m, "skills/handoff/SKILL.md has no Session File Format code block")
+        self.assertIsNotNone(m, "skills/handoff/steps/format.md has no Session File Format code block")
         self.assertEqual(TEMPLATE.read_text(encoding="utf-8"), m.group(1) + "\n",
-                         "re-extract tests/fixtures/check/template.md from skills/handoff/SKILL.md")
+                         "re-extract tests/fixtures/check/template.md from skills/handoff/steps/format.md")
 
     def test_L3_fixtures_carry_an_absolute_origin(self):
         for fixture in (VALID, PREVIOUS):

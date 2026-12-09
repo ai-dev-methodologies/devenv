@@ -20,6 +20,17 @@ SCRIPT_PREFIX = "devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/"
 PY_OPTION = "--py ${user_config.python}"
 REPORT_CALL = SCRIPT_PREFIX + "run_report.py " + PY_OPTION
 
+# The handoff skill is SKILL.md plus step files read one step at a time; a test that reads the skill reads them
+# in this order. A step reads its own `## Step n` sections of the files its `### Step n` part names.
+HANDOFF_STEPS = ROOT / "skills" / "handoff" / "steps"
+HANDOFF_STEP_NAMES = ("collect", "live", "write", "format", "gates", "fix")
+HANDOFF_STEP_FILES = {0: ("collect",), 1: ("collect",), 2: ("collect", "live"), 3: ("write",), 4: ("write",),
+                      5: ("write", "gates", "fix"), 6: ("gates", "fix")}
+HANDOFF_BEFORE = ROOT / "tests" / "fixtures" / "skillsplit" / "handoff-before.md"
+# A script call moved out of SKILL.md leaves this phrase in the step file that held it.
+CALL_POINTER = "the call in SKILL.md"
+CALL_SPAN = re.compile(r"`(?:env -u CLAUDE_CODE_SESSION_ID )?devenv-py \$\{CLAUDE_PLUGIN_ROOT\}/scripts/[^`\n]*`")
+
 # Only used when git cannot list the files; with git, the ignore rules decide.
 SKIP_DIRS = {".git", "scratch", "__pycache__"}
 
@@ -82,6 +93,37 @@ def paragraphs(text):
     return re.split(r"\n\s*\n", text)
 
 
+def handoff_text():
+    """SKILL.md followed by every step file."""
+    return "\n\n".join([read(HANDOFF)] + [read(HANDOFF_STEPS / f"{name}.md") for name in HANDOFF_STEP_NAMES])
+
+
+def handoff_skill_step(n, skill=None):
+    """The part of SKILL.md under `### Step n`."""
+    skill = read(HANDOFF) if skill is None else skill
+    return skill.split(f"### Step {n}", 1)[1].split("### Step", 1)[0].split("\n## ", 1)[0]
+
+
+def handoff_step_sections(name, n):
+    """The `## Step n` sections of one step file."""
+    sections = re.split(r"(?m)^(?=## )", read(HANDOFF_STEPS / f"{name}.md"))
+    return "".join(s for s in sections if re.match(rf"## Step {n}\b", s))
+
+
+def handoff_step(n):
+    """Step n as the model reads it: its part of SKILL.md, then its sections of the step files it names."""
+    return "\n\n".join([handoff_skill_step(n)] + [handoff_step_sections(name, n) for name in HANDOFF_STEP_FILES[n]])
+
+
+def handoff_format_block():
+    return read(HANDOFF_STEPS / "format.md").split("## Session File Format", 1)[1]
+
+
+def handoff_ground_rules():
+    """The Ground rules of SKILL.md, up to the next `## ` heading."""
+    return read(HANDOFF).split("## Ground rules", 1)[1].split("\n## ", 1)[0]
+
+
 def rules_layer_paragraph_checks(case):
     """Both skills name the new rules file first, the old name as the fallback, the both-files warning,
     and the `.gitignore` line for the project file."""
@@ -113,7 +155,7 @@ class Base(unittest.TestCase):
 class HandoffDocTests(Base):
     @classmethod
     def setUpClass(cls):
-        cls.text = read(HANDOFF)
+        cls.text = handoff_text()
 
     def test_G2_no_git_diff_stat_head(self):
         self.lacks("git diff --stat HEAD")
@@ -181,7 +223,7 @@ class HandoffDocTests(Base):
         self.has("expected-by")
 
     def test_M7_step1_uses_listagents(self):
-        step1 = self.text.split("### Step 1", 1)[1].split("### Step 2", 1)[0]
+        step1 = self._step(1)
         self.has("ListAgents", step1)
 
     def test_M7_exclusion_rule_covers_every_section(self):
@@ -190,7 +232,7 @@ class HandoffDocTests(Base):
         self.matches(r"(?i)every section", hits[0])
 
     def test_M9_status_file_is_read_in_step1(self):
-        step1 = self.text.split("### Step 1", 1)[1].split("### Step 2", 1)[0]
+        step1 = self._step(1)
         self.matches(r"(?s)Read.{0,200}`status file:`|`status file:`.{0,200}Read", step1)
 
     def test_H3_in_progress_jobs_result_goes_to_done_when(self):
@@ -217,10 +259,10 @@ class HandoffDocTests(Base):
     # --- 14. carried goal, chain, history, HEAD, length budget ---
 
     def _format_block(self):
-        return self.text.split("## Session File Format", 1)[1]
+        return handoff_format_block()
 
     def _step(self, n):
-        return self.text.split(f"### Step {n}", 1)[1].split("### Step", 1)[0].split("\n## ", 1)[0]
+        return handoff_step(n)
 
     def test_C1_goal_carried_section_before_what_we_are_building(self):
         block = self._format_block()
@@ -272,7 +314,7 @@ class HandoffDocTests(Base):
         self.has("items closed", block)
 
     def test_C3_ground_rules_one_handoff_file_plus_history_append(self):
-        ground = self.text.split("## Ground rules", 1)[1].split("## When to Use", 1)[0]
+        ground = handoff_ground_rules()
         self.matches(r"(?is)one handoff file.{0,300}history file", ground)
         self.matches(r"(?is)append", ground)
         self.matches(r"(?is)never (rewrites|deletes|edits)[^.]{0,80}(existing|earlier) lines", ground)
@@ -314,7 +356,7 @@ class HandoffDocTests(Base):
     # --- 16. re-review contract (documents) ---
 
     def test_M6_ground_rules_write_exception_names_the_design_file(self):
-        ground = self.text.split("## Ground rules", 1)[1].split("## When to Use", 1)[0]
+        ground = handoff_ground_rules()
         self.matches(r"(?is)design file.{0,120}Step 1|Step 1.{0,120}design file", ground)
 
     def test_M2_step1_carries_or_closes_unresolved_live_items(self):
@@ -402,7 +444,7 @@ class HandoffDocTests(Base):
         self.matches(r"(?is)`Goal \(carried\)`[^.]{0,200}(not|never)[^.]{0,80}(redact|REDACTED|replacement)[^.]{0,60}change", self._step(6))
 
     def test_F1_safety_rule_points_at_the_mechanical_check(self):
-        safety = self.text.split("## Safety rules", 1)[1].split("\n---", 1)[0]
+        safety = read(HANDOFF).split("## Safety rules", 1)[1].split("\n---", 1)[0]
         self.has("REDACTED", safety)
         self.matches(r"(?is)checker.{0,200}(scan|check)[^.]{0,120}(mechanical|by machine|automatic)|(mechanical|by machine|automatic)[^.]{0,80}checker", safety)
         self.matches(r"(?is)secret.{0,200}(checker|Step 6)|(checker|Step 6).{0,200}secret", safety)
@@ -439,7 +481,7 @@ class HandoffDocTests(Base):
         self.matches(r"(?is)checker[^.]{0,80}(does not|never) read", step6)
 
     def test_AH30_handoff_doc(self):
-        fmt = self.text.split("## Session File Format", 1)[1]
+        fmt = self._format_block()
         self.has("**Session:** [", fmt)
         self.assertLess(fmt.index("**Continues:**"), fmt.index("**Session:**"))
         self.assertLess(fmt.index("**Session:**"), fmt.index("**Topic:**"))
@@ -487,6 +529,67 @@ class HandoffDocTests(Base):
                        '- … — what: … · why: "…" · how: …', "- 1 items closed → <history file> (keys: <id>)"):
             self.has(needle, step6)
         self.matches(r"(?is)Resume: ready.{0,2000}## Before Handoff.{0,600}## Reviews", step6)
+
+
+class HandoffSplitTests(Base):
+    """SKILL.md holds the always-needed procedure; the rest sits in step files read at their step."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.skill = read(HANDOFF)
+
+    def test_skill_md_stays_within_8000_bytes(self):
+        self.assertLessEqual(len(HANDOFF.read_bytes()), 8000)
+
+    def test_six_step_files_each_within_the_read_hook_limits(self):
+        for name in HANDOFF_STEP_NAMES:
+            path = HANDOFF_STEPS / f"{name}.md"
+            with self.subTest(file=path.name):
+                self.assertTrue(path.is_file(), f"missing {path}")
+                self.assertLessEqual(len(path.read_bytes()), 32768)
+                self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), 400)
+        self.assertEqual(sorted(f"{n}.md" for n in HANDOFF_STEP_NAMES), sorted(p.name for p in HANDOFF_STEPS.glob("*")))
+
+    def test_skill_md_names_every_step_file(self):
+        for name in HANDOFF_STEP_NAMES:
+            self.has(f"steps/{name}.md", self.skill)
+
+    def test_each_step_names_the_files_it_reads(self):
+        for n, names in HANDOFF_STEP_FILES.items():
+            for name in names:
+                with self.subTest(step=n, file=name):
+                    self.has(f"steps/{name}.md", handoff_skill_step(n))
+                    self.assertTrue(handoff_step_sections(name, n), f"steps/{name}.md has no `## Step {n}` section")
+
+    def test_the_do_not_lines_stay_in_skill_md(self):
+        flat = " ".join(self.skill.split())
+        for fragment in (
+            "Never trim these: `Goal (carried)`, `Live` items, `What Did NOT Work`, `Discarded Hypotheses`, "
+            "`Exact Next Step`, and the what, why and how of an open item.",
+            "do not report until it exits 0 (the one exception: an unmaskable secret in a user message, Step 5)",
+            "a Write of the whole file moves the baseline",
+            "never to clear an after-handoff failure: append the lines instead",
+            "never Write the history file or append to it by hand",
+            "If a message holds a secret the checker does not mask, never write the value",
+        ):
+            with self.subTest(fragment=fragment[:40]):
+                self.assertIn(fragment, flat)
+
+    def test_step_files_hold_no_script_call(self):
+        for name in HANDOFF_STEP_NAMES:
+            with self.subTest(file=name):
+                self.lacks("/scripts/", read(HANDOFF_STEPS / f"{name}.md"))
+
+    def test_every_paragraph_before_the_split_is_still_there(self):
+        # The text before the split is a fixture, so the check holds without the repository history. A paragraph
+        # that held a script call reads "the call in SKILL.md" where the call was.
+        kept = " ".join(handoff_text().split())
+        missing = []
+        for para in paragraphs(read(HANDOFF_BEFORE)):
+            flat = " ".join(CALL_SPAN.sub(CALL_POINTER, para).split())
+            if flat not in kept:
+                missing.append(flat[:70])
+        self.assertEqual([], missing)
 
 
 # The enumerated differences of "What Steps 0–3 do" from the older releases: leanfix replaced "Read the whole handoff
@@ -789,12 +892,12 @@ class ResumeDocTests(Base):
         warnings = self.text.split("## Warnings to include in the briefing", 1)[1].split("\n## ", 1)[0]
         self.has("work item(s) after the last /handoff are not in the handoff file", warnings)
         self.has("after-handoff work not checked", warnings)
-        handoff = read(HANDOFF)
-        fmt = handoff.split("## Session File Format", 1)[1]
+        handoff = handoff_text()
+        fmt = handoff_format_block()
         self.assertLess(fmt.index("## Before Handoff"), fmt.index("## Work After Handoff"))
         self.assertLess(fmt.index("## Work After Handoff"), fmt.index("## After Handoff"))
         self.has("unrecorded work after handoff", handoff)
-        step6 = handoff.split("### Step 6", 1)[1].split("## Safety rules", 1)[0]
+        step6 = handoff_step(6)
         self.has("after-handoff-work", step6)
         self.matches(r"(?s)name value[^.]{0,200}after-return", step6)  # fix pass H: plan text in a Live item records nothing
         self.matches(r"(?s)`tmp` \(`/tmp` included\)", step6)
@@ -823,15 +926,15 @@ class ResumeDocTests(Base):
         self.matches(r"(?s)same body \(`result`, else `summary`\) is that return again", step6)
         self.matches(r"(?s)Not read either \(limit\):[^.]{0,120}`gtimeout`.{0,400}`\"\$F\"`", step6)
         self.matches(r"(?s)only a design file outside `~/\.claude/handoffs/` makes its dispatch and return count",
-                     handoff.split("## Ground rules", 1)[1].split("## When to Use", 1)[0])
+                     handoff_ground_rules())
         self.matches(r"(?s)`unrecorded messages after handoff` paragraph above and the two work paragraphs below", step5)
         self.matches(r"(?s)Even the full list leaves out what the checker does not count \(`rm`", step5)
         self.assertNotIn("applies the paragraphs\nbelow", step5)
         # fix pass 4: the lane of a design file kept apart, the baseline moving by a whole write only, the exit code,
         # the relative path limit, and the message gates naming the baseline
         self.matches(r"(?s)sending the same lane again makes another send and\s+return",
-                     handoff.split("## Ground rules", 1)[1].split("## When to Use", 1)[0])
-        step5h = handoff.split("### Step 5", 1)[1].split("### Step 6", 1)[0]
+                     handoff_ground_rules())
+        step5h = handoff_step(5)
         self.matches(r"(?s)the\s+baseline then moves, but only when a Write or a `>` redirect rewrites the whole file", step5h)
         self.matches(r"(?s)a shell call that\s+exits non-zero counts as a write", step6)
         self.matches(r"(?s)a Write with no result at all do not move it", step6)
