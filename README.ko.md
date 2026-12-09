@@ -1324,7 +1324,7 @@ flowchart TD
 | `limits` | 동시 에이전트 수와, 나아지지 않은 채 멈추기 전까지의 반복 수 | `/devenv:cycle` | 10, 2 |
 | `naming` | 에이전트 이름 규칙 | `/devenv:cycle` · 위임 구조 묶음이 설치된 곳의 Agent 게이트 | 그곳에서는 Agent 게이트가 검사하고, 다른 곳에서는 검사하지 않는다 |
 | `adapters` | 프로젝트가 사이클에 끼우는 선택 도구 | `/devenv:cycle` | 없음 |
-| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars` | 훅 | 엔진 상한: read_bytes 32768, read_lines 400, bash_bytes 16384, bash_lines 200, bash_head_lines 40, return_lines 30, return_chars 2500 |
+| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars`·`peer_return_lines`(5)·`peer_return_chars`(300) | 훅 | 엔진 상한: read_bytes 32768, read_lines 400, bash_bytes 16384, bash_lines 200, bash_head_lines 40, return_lines 30, return_chars 2500 |
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 | improve_root .improve, artifacts_root scratch, records_root .claude/reports |
 | `worker-rules` | `CLAUDE.md`를 읽지 않는 서브에이전트마다 넘기는 규칙. 사용자 층 절의 `project: off`는 프로젝트 층의 것을 뺀다. [서브에이전트와 지침](#서브에이전트와-지침) 참고 | SubagentStart 훅 · `/devenv:doctor`의 `worker-rules` 줄 | CLAUDE.md를 읽지 않는 작업자는 규칙을 더 받지 않는다 |
 | `priority` | `N. <id>: <설명>` 줄: 작업 순서의 우선순위 등급, 위가 높다. 프로젝트 층의 절이 통째로 이긴다. [작업 순서](#작업-순서) 참고 | `devenv_engine.py priority` · SessionStart 훅 · `/devenv:doctor`의 `priority` 줄 | 우선순위 등급이 없다. priority 명령은 none을 출력한다 |
@@ -1344,7 +1344,7 @@ flowchart TD
 - `points`는 메인 세션의 명령이다. 읽기 훅이 서브에이전트에게 허용하는 엔진 명령 목록에 들어 있지 않다.
 
 - 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. 예외는 엔진이 읽는다: `lane-ledger`, `review-rounds`의 `rounds:` 줄(프로젝트 층은 낮추기만 한다. 「검토 회차」 참고), `dispatch-check`의 `command:` 줄(모든 층의 명령을 실행한다. 「발주문 검사」 참고). `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
-- `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000.
+- `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000, `peer_return_lines` 20.
 - 더 큰 값은 상한으로 잘라 쓰고 경고를 낸다. `/devenv:doctor`는 이를 `rules-limits` 줄에 WARN으로 보고한다.
 - 상한을 두는 이유: lean 모드가 켜져 있어도 모델이 규칙 파일을 쓸 수 있다. 상한이 없으면 값 하나로 기준이 꺼진다.
 
@@ -1887,6 +1887,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 응답이 없는 마운트에 있는 경로는 훅을 붙잡는다. 게이트가 `return file:` 경로를 `stat`으로 볼 때 따로 시간 한도를 두지 않아서 훅이 자체 시한에 끝나고, 그 반환은 확인 방법 표기 검사 없이 통과한다.
 - 보고 턴에 띄우거나 깨운 서브에이전트가 있으면 표와 무관해도 그 반환 알림을 받은 턴이 끝날 때까지 메인 스레드의 Read 제한이 이어진다(길어야 60분).
 - 보고 턴 표지 폴더 `~/.claude/state/report-turn`이 링크이면 Stop 훅이 표지를 지우지 않아 60분까지 남는다.
+- SubagentStop에서 팀원의 턴은 전사가 다음을 모두 보여 줄 때만 상대 넘김 턴이다: 그 턴에 받은 메시지가 모두 아는 상대(이 팀원이 보낸 적이 있는 이름 가운데 `main`과 `team-lead`가 아닌 것)의 `teammate-message` 태그로 왔고 태그 밖에 글이 없으며, 마지막 메시지 뒤에 아는 상대에게 보냈다. 그런 반환은 확인 방법 표기 검사와 가리킴 검사 없이 `peer_return_lines`와 `peer_return_chars`(기본 5줄과 300자, `return_lines`나 `return_chars`가 더 작으면 그 값)로 제한되고, 넘으면 누구에게 무엇을 넘겼는지만 쓰고 메인 세션이 알아야 할 것은 SendMessage로 보내라는 요청과 함께 한 번 돌려보낸다. `return file:` 줄이 있는 반환, 읽을 수 없는 lean 상태, 찾지 못하거나 읽지 못한 전사, 그 밖에 조금이라도 알 수 없는 경우는 지금의 한도를 받는다. SubagentHandback은 이 판정을 하지 않으므로 auto 권한 모드에서는 동작하지 않는다. `/devenv:doctor`는 잘린 `peer_return_*` 값을 보고하지 않고, 훅의 stderr 줄이 알린다.
 - 반환 게이트는 SubagentStop과 SubagentHandback에서만 동작한다. 같은 반환이 idle 알림의 `result`로 메인 스레드에 다시 들어올 수 있고(에이전트를 다시 깨우면 네 번까지 들어온 일이 있다), 게이트는 그 사본을 저장하지도 줄이지도 않는다.
 - 프롬프트 기록은 누가 보냈든 레인의 활동으로 센다. 보고 턴이 시작된 뒤 다른 팀원이 보낸 메시지로 깨어난 팀원은 메인 스레드가 띄우거나 깨우지 않았어도 그 반환 알림을 받은 턴이 끝날 때까지 메인 스레드의 Read 제한을 붙잡는다(길어야 60분).
 - 다른 플러그인의 Stop 훅이 같은 정지를 막으면 이 훅은 이미 보고 턴 표지를 지운 뒤다. 그래서 이어지는 턴에는 보고 턴의 Read 제한이 없다.
