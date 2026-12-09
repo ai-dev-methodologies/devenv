@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -145,6 +146,13 @@ def prev_turn(to=PEER):
             text_end("Round 1 went to the reviewer.")]
 
 
+def prev_turn_to_all():
+    """The turn before, sending to `main` and `team-lead` too: the main names are recipients in the read part, yet
+    never known peers (C1b, so a main-name tag in this turn is never read as a peer's)."""
+    rows = prev_turn()
+    return rows[:-2] + [*sent(LEAD), *sent("main")] + rows[-2:]
+
+
 def ending(kind, reply):
     """This turn's end records: none yet, the thinking record only, or the thinking and the text records (the text
     with other spacing than the reply, so the comparison folds spaces)."""
@@ -225,19 +233,19 @@ teammate  peer           long   on   no   peer:lines+chars
 teammate  peer           long   on   yes  pass
 teammate  peer           long   off  no   pass
 teammate  peer           long   off  yes  pass
-teammate  peer-and-main  short  on   no   pass
+teammate  peer-and-main  short  on   no   mark
 teammate  peer-and-main  short  on   yes  pass
 teammate  peer-and-main  short  off  no   pass
 teammate  peer-and-main  short  off  yes  pass
-teammate  peer-and-main  six    on   no   peer:lines
+teammate  peer-and-main  six    on   no   mark
 teammate  peer-and-main  six    on   yes  pass
 teammate  peer-and-main  six    off  no   pass
 teammate  peer-and-main  six    off  yes  pass
-teammate  peer-and-main  c301   on   no   peer:chars
+teammate  peer-and-main  c301   on   no   mark
 teammate  peer-and-main  c301   on   yes  pass
 teammate  peer-and-main  c301   off  no   pass
 teammate  peer-and-main  c301   off  yes  pass
-teammate  peer-and-main  long   on   no   peer:lines+chars
+teammate  peer-and-main  long   on   no   lines+mark
 teammate  peer-and-main  long   on   yes  pass
 teammate  peer-and-main  long   off  no   pass
 teammate  peer-and-main  long   off  yes  pass
@@ -531,20 +539,27 @@ class DecisionTableTests(PeerCase):
 
 
 # ======================================================================================================================
-SENDER_KINDS = ("main", "lead", "known", "unknown", "untagged", "outside")
+SENDER_KINDS = ("main", "lead", "known", "unknown", "untagged", "outside", "blank")
 FILLERS = {"none": lambda: [], "tool-result": lambda: tool_step(), "reminder-and-feedback": lambda: [reminder(),
                                                                                                     feedback()]}
+BLANK = "  \n\t "  # a boundary record with no tag and only whitespace
 
 
 def part(kind):
     return {"main": lambda: tag("main"), "lead": lambda: tag(LEAD), "known": lambda: tag(PEER),
             "unknown": lambda: tag(STRANGER), "untagged": lambda: "A note with no tag.",
-            "outside": lambda: tag(PEER) + "\nA line outside the tag."}[kind]()
+            "outside": lambda: tag(PEER) + "\nA line outside the tag.", "blank": lambda: BLANK}[kind]()
 
 
 def sender_records(seq, bundle, filler):
+    """The boundary records of `seq`: bundled, the tagged and untagged parts share one record and each `blank` is a
+    record of its own after it (whitespace inside a bundle is no record); else one record each."""
     if bundle:
-        return [said("\n\n".join(part(k) for k in seq)), *FILLERS[filler]()]
+        joined = [k for k in seq if k != "blank"]
+        out = [said("\n\n".join(part(k) for k in joined)), *FILLERS[filler]()] if joined else []
+        for _ in range(len(seq) - len(joined)):
+            out += [said(BLANK), *FILLERS[filler]()]
+        return out
     out = []
     for k in seq:
         out += [said(part(k)), *FILLERS[filler]()]
@@ -565,21 +580,22 @@ class SenderTableTests(PeerCase):
                                 else "pass")
                         for end in ("none", "text"):
                             with self.subTest(seq=seq, bundle=bundle, filler=filler, end=end):
-                                self.write([old(), *prev_turn(), *sender_records(seq, bundle, filler),
+                                self.write([old(), *prev_turn_to_all(), *sender_records(seq, bundle, filler),
                                             *sent(PEER), attachment(), *ending(end, SIX_MARKED)])
                                 self.assertEqual(want, label(self.stop(self.payload(SIX_MARKED))[0]))
                             seen += 1
-        self.assertEqual((6 + 36 + 216) * 2 * 3 * 2, seen)
+        self.assertEqual((7 + 49 + 343) * 2 * 3 * 2, seen)
 
     def test_c1b_monotonic_one_more_boundary_record_only_lifts_the_mask(self):
         others = {"main": lambda: said(part("main")), "lead": lambda: said(part("lead")),
                   "unknown": lambda: said(part("unknown")), "untagged": lambda: said(part("untagged")),
                   "outside": lambda: said(part("outside")), "reminder": reminder, "feedback": feedback,
-                  "mixed-lead": lambda: mixed(LEAD)}
+                  "mixed-lead": lambda: mixed(LEAD), "blank": lambda: said(BLANK),
+                  "blank-block": lambda: said([{"type": "text", "text": BLANK}])}
         tried = 0
         for size in (1, 2, 3):
             for end in ("none", "text"):
-                head = [old(), *prev_turn()]
+                head = [old(), *prev_turn_to_all()]
                 rows = head + sender_records(("known",) * size, False, "none") + [*sent(PEER), attachment(),
                                                                                    *ending(end, SIX_MARKED)]
                 self.write(rows)
@@ -699,9 +715,27 @@ class CannotJudgeTests(PeerCase):
 
     def test_c2_tags_whose_counts_differ_lift_the_mask(self):
         rows = self.peer_rows()
-        rows[-5] = said(tag(PEER) + "\n<teammate-message teammate_id=\"peer-rev\">")
-        self.write(rows)
-        self.assertEqual("pass", self.judged()[0])
+        nested = ('<teammate-message teammate_id="peer-rev" summary="a">\n'
+                  '<teammate-message teammate_id="peer-rev" summary="b">\nRound 2.\n</teammate-message>')
+        for text in (tag(PEER) + "\n<teammate-message teammate_id=\"peer-rev\">", nested):
+            with self.subTest(text=text[-30:]):
+                rows[-5] = said(text)
+                self.write(rows)
+                self.assertEqual("pass", self.judged()[0])
+
+    def test_c2_many_opening_tag_parts_without_a_closing_bracket_are_judged_within_a_second(self):
+        """An opening tag part that never meets `>`: 60,000 of them in one received message (about 1.1 million
+        characters) are judged, not masked, within one second (the scan is linear)."""
+        flood = "<teammate-message " * 60000
+        self.write([old(), *prev_turn(), said(flood), *sent(PEER), attachment()])
+        self.assertLess(self.transcript.stat().st_size, TAIL)  # the whole message is in the read part
+        data = self.payload(MARKED_400)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            started = time.monotonic()
+            found = HOOK.peer_turn(data, MARKED_400)
+            spent = time.monotonic() - started
+        self.assertFalse(found)
+        self.assertLess(spent, 1.0)
 
     def test_c2_an_unreadable_lean_state_is_judged_as_the_parent_with_its_warning(self):
         self.write(self.peer_rows())
@@ -743,7 +777,7 @@ class ParentTests(PeerCase):
             for end in ("none", "text"):
                 data = self.c1_row(kind, send, text, lean, active, end)
                 mine, theirs = self.compare(f"C1 {kind} {send} {text} {lean} {active} {end}", data, report)
-                if kind == "teammate" and lean == "on" and active == "no" and send in ("peer", "peer-and-main"):
+                if kind == "teammate" and lean == "on" and active == "no" and send == "peer":
                     differ.append(report[-1])
                     self.assertNotEqual(mine, theirs)
                 else:
@@ -774,7 +808,7 @@ class ParentTests(PeerCase):
         for text in (MARKED_400, TEXTS["six"]):
             mine, theirs = self.compare(f"C2 unreadable lean state ({len(text)} chars)", self.payload(text), report)
             self.assertEqual(theirs, mine, report[-1])
-        self.assertEqual(2 * 4 * 2, len(differ))  # teammate x (peer, peer-and-main) x 4 texts x 2 endings
+        self.assertEqual(4 * 2, len(differ))  # teammate x peer x 4 texts x 2 endings
         target = os.environ.get("MSGCAP_C3_OUT")
         if target:
             Path(target).write_text("\n".join(report) + "\n", encoding="utf-8")

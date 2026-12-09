@@ -59,8 +59,9 @@ SendMessage recipient (a `tool_use` block of an `assistant` record; a trailing `
 read part other than MAIN_NAMES. The turn is a peer handoff turn only when all of these hold: this turn is in the read
 part; no line in it is BAD and no `user` record in it has another shape; every boundary record in it holds
 `teammate-message` tags and only whitespace outside them (text blocks of a list read the same way, tool results not
-read, any other block refused; as many opening as closing tags), each tag's `teammate_id` a known peer; a SendMessage
-to a known peer follows the last boundary record; and an end_turn record with text after that record, when already
+read, any other block refused; as many opening as closing tags), each tag's `teammate_id` a known peer; no SendMessage
+in it goes to MAIN_NAMES (its last message may be part of a report to the main session); a SendMessage to a known
+peer follows the last boundary record; and an end_turn record with text after that record, when already
 written, says the reply (both with spaces folded). Such a reply is judged for length only, against
 `peer_return_lines` and `peer_return_chars` (rules_layer.peer_limits, or `return_lines` and `return_chars` when those
 are smaller); one over them goes back once asking for whom it handed what, with the main session's matters sent to it
@@ -159,7 +160,7 @@ RETURN_FILE = "return file:"
 TEAMMATE = "in_process_teammate"
 MAIN_NAMES = ("main", "team-lead")
 PEER_TAIL = 2 * 1024 * 1024
-TAG_OPEN = re.compile(r"<teammate-message\b[^>]*>")
+TAG_TOKEN = re.compile(r"<teammate-message\b|>")  # open_tags pairs each opening part with the next `>`
 TAG_CLOSE = "</teammate-message>"
 TAG_SENDER = re.compile(r'\bteammate_id="([^"]*)"')
 PEER_TURN = "This turn handed the round"
@@ -784,28 +785,43 @@ def tag_senders(record):
             texts.append(block["text"])
     ids = []
     for text in texts:
-        opening = list(TAG_OPEN.finditer(text))
-        if len(opening) != text.count(TAG_CLOSE):
+        opening = open_tags(text)
+        if opening is None or len(opening) != text.count(TAG_CLOSE):
             return None
         outside, pos = [], 0
-        while True:
-            found = TAG_OPEN.search(text, pos)
-            if found is None:
-                outside.append(text[pos:])
-                break
-            close = text.find(TAG_CLOSE, found.end())
+        for start, end in opening:
+            if start < pos:  # inside the tag before (nested): its id is still read below
+                continue
+            close = text.find(TAG_CLOSE, end)
             if close < 0:
                 return None
-            outside.append(text[pos:found.start()])
+            outside.append(text[pos:start])
             pos = close + len(TAG_CLOSE)
+        outside.append(text[pos:])
         if "".join(outside).strip():
             return None
-        for tag in opening:
-            sender = TAG_SENDER.search(tag.group(0))
+        for start, end in opening:
+            sender = TAG_SENDER.search(text, start, end)
             if sender is None:
                 return None
             ids.append(sender.group(1))
     return ids
+
+
+def open_tags(text: str):
+    """(start, end) of every opening `teammate-message` tag (from `<teammate-message` to the next `>`), found in one
+    scan so that a text with many opening parts takes linear time; None when an opening part meets another one, or the
+    end of the text, before its `>`."""
+    found, start = [], None
+    for token in TAG_TOKEN.finditer(text):
+        if token.group() != ">":
+            if start is not None:
+                return None
+            start = token.start()
+        elif start is not None:
+            found.append((start, token.end()))
+            start = None
+    return None if start is not None else found
 
 
 def end_text(record):
@@ -854,6 +870,8 @@ def peer_turn(payload, text) -> bool:
     bounds = [at for at, record in enumerate(turn) if record_kind(record) == "boundary"]
     known = {name for record in records for name in message_calls(record)} - set(MAIN_NAMES)
     if not bounds:
+        return False
+    if any(name in MAIN_NAMES for record in turn for name in message_calls(record)):  # its end may report to main
         return False
     for at in bounds:
         ids = tag_senders(turn[at])
