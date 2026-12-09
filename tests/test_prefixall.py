@@ -13,7 +13,8 @@ property table (memo C2 to C4): its expected values were computed once from the 
 64f85c4 in a project made by make_project() (rule 1: the parent's value for the command when the parent's state_wipe
 of without_data(command) is not 0 or there is no stripped text; rule 2: else state_wipe is the parent's value for
 the stripped text and, when that is not 0, the judgement is the parent's for the stripped text, when it is 0 the
-parent's for the command; the parent's value for the stripped text is its state_wipe of without_data(stripped text)).
+parent's for the command; rule 2 holds when no guard evidence_hit runs before state_wipe answers the command, and the
+group `early` holds a row where one does (guard 10 on `time -p cat`), its judgement the parent's for the command; the parent's value for the stripped text is its state_wipe of without_data(stripped text)).
 The stripped text column was made from the call's own text by a reading written apart from without_wrappers.
 
 Every test calls the functions in this process, in a temporary git repository with `.improve/state/dispatch-seal`,
@@ -554,6 +555,7 @@ ROWS = (
     ('subst', '2', 'echo "$(timeout 5 echo "$(timeout 5 git clean -fdx)")"', 'echo "$(echo "$(git clean -fdx)")"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo "$(echo "$(git clean -fdx)")"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'sudo -u "$(sudo -u "$(whoami)" timeout 5 git clean -fdx)" ls', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('early', '2', "env -u X sh -c 'find .improve -delete' && time -p cat .improve/state/review-rounds.tsv", "sh -c 'find .improve -delete' && cat .improve/state/review-rounds.tsv", 4, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
 )
 
 
@@ -670,6 +672,8 @@ class TestPropertyTable(InProject):
                 with self.subTest(command=command):
                     self.assertEqual(("1", None), (rule, stripped))
         self.assertEqual(10, sum(1 for row in ROWS if row[0] == "benign"))
+        early = [row for row in ROWS if row[0] == "early"]  # fix pass 4: a guard before state_wipe answers
+        self.assertEqual([("2", 4, ("deny", 10, "G10"), ("deny", 10, "G10"))], [(r[1], r[4], r[5], r[6]) for r in early])
         for command in ("timeout 5 rm -rf .impro?e .improve/state/review-rounds.tsv",
                         'timeout 5 grep -rn "git clean -fdx" .', "timeout 5 rm -rf .impro?e; chmod 444 @LAYER@",
                         "timeout 5 rm .improve/state/review-rounds.tsv", "sudo --zz find .improve -delete"):
@@ -703,3 +707,71 @@ class TestTheSharedReading(InProject):
                               ('echo "$(timeout 5 git clean -fdx)"', 4)):
             with self.subTest(command=command):
                 self.assertEqual(wipe, hook_read.state_wipe(command, str(self.proj), str(self.root)))
+
+
+def many(unit, count, last=None):
+    """`count` commands joined by `; `: `unit` each, the last one `last` when given."""
+    return "; ".join([unit] * (count - 1) + [unit if last is None else last])
+
+
+def long_read():
+    """The second judgment's long call (fix pass 4): `timeout 5 grep -rn "git clean" .; ` repeated to 65,520 characters,
+    cut at its last `; `, with ` ; printf end`."""
+    unit = 'timeout 5 grep -rn "git clean" .; '
+    text = (unit * (65520 // len(unit) + 1))[:65520]
+    return text[:text.rfind("; ")] + " ; printf end"
+
+
+class TestTheCeiling(InProject):
+    """Fix pass 4: no stripped text for a call whose shared reading has more than WRAPPER_CUT_COMMANDS commands, and an
+    exception in the second judgment keeps the old one."""
+
+    def test_the_long_read_call(self):
+        command = long_read()
+        self.assertEqual(65529, len(command))
+        self.assertGreater(len(hook_read.shell_commands(command)["commands"]), hook_read.WRAPPER_CUT_COMMANDS)
+        self.assertIsNone(hook_read.without_wrappers(command))
+        calls, real = [], hook_read.wipe_pieces
+
+        def counted(*args):
+            calls.append(args[0])
+            return real(*args)
+        with mock.patch.object(hook_read, "wipe_pieces", side_effect=counted):
+            self.assertEqual(0, self.wipe(command))
+        self.assertEqual(1, len(calls))  # the first reading only
+        # as at the parent; judged in the main session, because the subagent time limit depends on the machine load
+        # (the parent itself took 5.00 s, deny 17, at a load average of 13)
+        self.assertEqual(("allow", None, None), self.judged(command, subagent=False))
+
+    def test_just_below_and_above(self):
+        self.assertEqual(200, hook_read.WRAPPER_CUT_COMMANDS)
+        below, above = many("timeout 5 printf ok", 200), many("timeout 5 printf ok", 201)
+        self.assertEqual((200, 201), (len(hook_read.shell_commands(below)["commands"]),
+                                      len(hook_read.shell_commands(above)["commands"])))
+        self.assertEqual(many("printf ok", 200), hook_read.without_wrappers(below))
+        self.assertIsNone(hook_read.without_wrappers(above))
+
+    def test_a_removal_among_200(self):
+        wrapped, bare = many("timeout 5 printf ok", 200, "timeout 5 git clean -fdx"), many("timeout 5 printf ok", 200, "git clean -fdx")
+        self.assertEqual(4, self.wipe(wrapped))
+        self.assertEqual(("deny", 4), self.judged(wrapped)[:2])
+        self.assertEqual(self.judged(bare), self.judged(wrapped))
+        self.assertEqual(self.judged(bare, subagent=False), self.judged(wrapped, subagent=False))
+
+    def test_an_exception_in_the_second_judgment(self):
+        command = "timeout 5 git clean -fdx"
+        cut = hook_read.without_data(command)
+        with mock.patch.object(hook_read, "without_data", side_effect=RuntimeError("defect")):
+            self.assertEqual(0, hook_read.state_wipe(cut, str(self.proj), str(self.root), command))
+        real = hook_read.wipe_pieces
+
+        def second_fails(text, cwd, imps):
+            if text != cut:
+                raise RuntimeError("defect")
+            return real(text, cwd, imps)
+        with mock.patch.object(hook_read, "wipe_pieces", side_effect=second_fails):
+            self.assertEqual(0, hook_read.state_wipe(cut, str(self.proj), str(self.root), command))
+        later = "timeout 5 rm -rf .improve/state/dispatch-sea?"  # the glob guard 14 after state_wipe still answers
+        with mock.patch.object(hook_read, "without_wrappers", return_value=object()):
+            self.assertEqual([("deny", 14), ("deny", 14)],
+                             [self.judged(later)[:2], self.judged(later, subagent=False)[:2]])
