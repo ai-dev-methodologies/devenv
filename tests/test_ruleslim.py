@@ -8,9 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RULE = ROOT / "baseline" / "files" / "rules" / "subagent-model-routing.md"
 README = ROOT / "README.md"
-README_KO = ROOT / "README.ko.md"
 
-SIZE_CEILING = 13288  # bytes: 12988 after the cut plus 300; a rise needs a reason
+SIZE_CEILING = 13486  # bytes: 13186 after the fix pass plus 300; a rise needs a reason
 
 # Every line of the file before the cut that stays whole (indentation included).
 KEPT_LINES = r"""# Subagent model routing (all projects)
@@ -106,7 +105,7 @@ class RuleSlimTests(unittest.TestCase):
         self.assertEqual([], missing)
 
     def test_the_pointers_name_readme_headings_that_exist(self):
-        pointed = re.findall(r"see README, ([A-Z][A-Za-z ]*[A-Za-z])", rule_text())
+        pointed = re.findall(r"see the devenv plugin's README, ([A-Z][A-Za-z ]*[A-Za-z])", rule_text())
         self.assertEqual(["Order Check", "Agent Gate"], pointed)
         for path in (README,):
             headings = {re.sub(r"^#+ ", "", ln) for ln in path.read_text(encoding="utf-8").split("\n")
@@ -114,6 +113,15 @@ class RuleSlimTests(unittest.TestCase):
             for name in pointed:
                 with self.subTest(name=name):
                     self.assertIn(name, headings)
+
+    def test_the_fix_pass_text_is_there(self):
+        # the grade scale of the parent version, and the place of the upgrade-basis line, stay in the file
+        text = rule_text()
+        self.assertIn("The scale of the proposed grade (documents ①, one code path or tests only ②, two code paths or "
+                      "more ③, a path of the project's `## grade-gates` ④) and the lowered-grade line", text)
+        self.assertIn(decode("the upgrade-basis line in an `executor_max` call's prompt"), text)
+        self.assertEqual(2, text.count("see the devenv plugin's README, "))
+        self.assertNotIn("see README", text)
 
     def test_the_principle_numbers_and_the_section_headings_stay(self):
         text = rule_text()
