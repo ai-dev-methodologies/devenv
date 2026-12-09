@@ -775,3 +775,26 @@ class TestTheCeiling(InProject):
         with mock.patch.object(hook_read, "without_wrappers", return_value=object()):
             self.assertEqual([("deny", 14), ("deny", 14)],
                              [self.judged(later)[:2], self.judged(later, subagent=False)[:2]])
+
+
+class TestTheCharacterCeiling(InProject):
+    """Fix pass 5: no stripped text for a call of more than WRAPPER_CUT_CHARACTERS characters."""
+
+    def padded(self, size):
+        """A wrapped removal with one long argument word, `size` characters in all."""
+        head = "timeout 5 rm -rf .impro?e "
+        return head + "a" * (size - len(head))
+
+    def test_8192_and_8193(self):
+        self.assertEqual(8192, hook_read.WRAPPER_CUT_CHARACTERS)
+        at, over = self.padded(8192), self.padded(8193)
+        self.assertEqual((8192, 8193), (len(at), len(over)))
+        self.assertEqual(at[len("timeout 5 "):], hook_read.without_wrappers(at))
+        self.assertIsNone(hook_read.without_wrappers(over))
+        self.assertEqual((4, 0), (self.wipe(at), self.wipe(over)))
+        self.assertEqual(("deny", 4), self.judged(at, subagent=False)[:2])
+        self.assertEqual(("allow", None), self.judged(over, subagent=False)[:2])  # as at the parent
+
+    def test_the_commands_ceiling_stays(self):
+        self.assertEqual(200, hook_read.WRAPPER_CUT_COMMANDS)
+        self.assertIsNone(hook_read.without_wrappers(many("timeout 5 printf ok", 201)))

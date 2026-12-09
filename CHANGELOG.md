@@ -13,8 +13,8 @@ same value that every run writes to the run log as `version`.
   them, so `timeout 5 git clean -fdx` or `sudo -u me find .improve -delete` is refused as the bare command is; a
   wrapper inside a text handed to a shell, a call the reading does not know as a whole, `env -C`, `sudo -D`,
   `env -S`, `doas -C`, a wrapper option or time outside the reading's table, a wrapper with no command word, a
-  wrapper word to take off that holds `$(` or a backtick and a call of more than 200 commands keep the old
-  judgement.
+  wrapper word to take off that holds `$(` or a backtick and a call of more than 8,192 characters or 200
+  commands keep the old judgement.
 - The subagent closed allow list (guard 14) now reads the options of `python` (`-I`, `-B`, `-u`, then `-m`, `-c`, `-`)
   and `uv run` (`--no-project`, `--frozen`, `--directory`, `--python`/`-p` with a version) with a closed table: an
   option's value is no longer read as the script, any other option (`--with`, `--project`, `--cache-dir`, `--index`

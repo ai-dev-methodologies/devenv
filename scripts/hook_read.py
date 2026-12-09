@@ -986,9 +986,11 @@ def cd_seal_write(command, cwd, reading=None):
 
 WIPE_GLOB = re.compile(r"[*?\[]")
 WIPE_PIECES = re.compile(r"(\|\||&&|\|&|[;|&\n])")
-# ceiling: a call whose shared reading holds more commands gets no stripped text, so the second judgement (without_data
-# of the stripped text costs the square of its pieces) stays within the hook's TIME_LIMIT: 1,928 wrapped reads took
-# 5.01 s in a subagent (fix pass 4); raise it only after timing such a call at the new value
+# ceilings: a call of more characters or whose shared reading holds more commands gets no stripped text, so the time
+# the second judgement adds (without_data of the stripped text costs its read pieces times its length) stays below
+# judging one call of 8,192 characters and 200 commands: 1,928 wrapped reads took 5.01 s in a subagent (fix pass 4),
+# and so did 150 long ones in 64,000 characters (fix pass 5); raise them only after timing such a call at the new value
+WRAPPER_CUT_CHARACTERS = 8192
 WRAPPER_CUT_COMMANDS = 200
 # A guarded name in `<improve_root>/state` and the guard that refuses its removal (judged in this order).
 WIPE_NAMES = ((LEDGER_NAME, 4), (ROUNDS_NAME, 10), (RUNNING_NAME, 10), (LANES_NAME, 10), (ARCHIVE_NAME, 10),
@@ -1071,9 +1073,11 @@ def without_wrappers(command, reading=None):
     `doas -C` (it checks the configuration and runs nothing), a head the reading is not sure of (an option or a
     time outside its table) or a wrapper word to cut that holds `$(` or a backtick (the old reading takes the
     substitution as the head of a line, so no cut text equals the command without its wrappers; fix pass 3), and
-    for a call of more than WRAPPER_CUT_COMMANDS commands. `reading` is shell_commands(command) when the caller holds
-    it (evidence_hit)."""
+    for a call of more than WRAPPER_CUT_CHARACTERS characters or WRAPPER_CUT_COMMANDS commands. `reading` is
+    shell_commands(command) when the caller holds it (evidence_hit)."""
     try:
+        if len(command) > WRAPPER_CUT_CHARACTERS:
+            return None
         reading = shell_commands(command) if reading is None else reading
         if reading["unknown"] or len(reading["commands"]) > WRAPPER_CUT_COMMANDS:
             return None
