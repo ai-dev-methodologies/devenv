@@ -134,6 +134,7 @@ flowchart TD
 | `skills/handoff/SKILL.md` | `/devenv:handoff` 스킬이다. 핸드오프 파일의 양식과 쓰는 단계를 정한다 |
 | `skills/handoff/steps/*.md` | `/devenv:handoff` 스킬의 단계 파일 여섯 개다(collect, live, write, format, gates, fix). 스킬은 각 파일을 그 단계에서만 읽으므로 호출마다 실리는 글이 짧게 남는다 |
 | `skills/resume-handoff/SKILL.md` | `/devenv:resume-handoff` 스킬이다. 핸드오프 파일을 고르고 읽고 브리핑하는 단계를 정한다 |
+| `skills/resume-handoff/steps/*.md` | `/devenv:resume-handoff` 스킬의 단계 파일 세 개다(live, brief-notes, exceptions). 스킬은 스크립트 출력이나 핸드오프 파일에 그 경우가 보일 때만 하나를 읽으므로 경고도 live 작업도 없는 재개는 하나도 읽지 않는다 |
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | lean 모드를 켜고, 상태를 읽고, 끈다. 끄기 스킬은 사용자가 입력한다 |
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/cross-verify/SKILL.md` | `/devenv:cross-verify` 스킬이다. 두 검토자가 판정하고 합의하는 단계와 단계마다 쓰는 파일을 정한다 |

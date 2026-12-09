@@ -127,6 +127,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `skills/handoff/SKILL.md` | The `/devenv:handoff` skill. It sets the format of the handoff file and the steps to write it |
 | `skills/handoff/steps/*.md` | The six step files of the handoff skill (collect, live, write, format, gates, fix). The skill reads each one only at its step, so the text loaded on every call stays short |
 | `skills/resume-handoff/SKILL.md` | The `/devenv:resume-handoff` skill. It sets the steps to pick, read, and brief a handoff file |
+| `skills/resume-handoff/steps/*.md` | The three step files of the resume skill (live, brief-notes, exceptions). The skill reads one only when the script output or the handoff shows its case, so a resume with no warning and no live work reads none of them |
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | Turn lean mode on, read its state, and turn it off (the user types the off skill) |
 | `skills/cycle/SKILL.md` | The default work cycle and its 14 override points |
 | `skills/cross-verify/SKILL.md` | The `/devenv:cross-verify` skill. It sets the stages of a two-reviewer check and the file each stage writes |
