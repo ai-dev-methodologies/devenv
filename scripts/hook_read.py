@@ -1032,7 +1032,7 @@ def wipe_text(command):
     return REDIRECTION.sub(" ", re.sub(r"[\"'\\,]", "", text))
 
 
-def state_wipe(command, cwd, root):
+def state_wipe(command, cwd, root, whole=None, reading=None):
     """4, 10 or 14 when a Bash command removes or replaces what is guarded in `<improve_root>/state` without naming
     it (TD-062): a glob of a write, move or attribute command (or the target of a copy command) whose folder part is
     the state folder and whose last part fits a guarded name (or whose folder is the improve root and whose last
@@ -1041,19 +1041,20 @@ def state_wipe(command, cwd, root):
     `git clean` and `git stash -a` (git_wipe); `xargs` running a write command with names fed from such a folder;
     `rsync` into such a folder or above it, or out of it with `--remove-source-files`. A glob in the folder part
     and a path built at run time (`$`, a backtick) are not judged. When that gives 0, the same reading runs once more
-    on the text without the wrappers the shared reading is sure of (without_wrappers, memo prefixall-u1), so a
-    command behind `timeout 5`, `sudo -u X` or `doas` is judged as the same command without them. 0 when none."""
+    on without_data of the call's own text `whole` (`command` when not given) without the wrappers the shared reading
+    `reading` of `whole` is sure of (without_wrappers, memo prefixall-u1), so a command behind `timeout 5`, `sudo -u X`
+    or `doas` is judged as the same command without them. 0 when none."""
     imps = wipe_layout(cwd, root)
     if not imps:
         return 0
     hit = wipe_pieces(command, cwd, imps)
     if hit:
         return hit
-    bare = without_wrappers(command)
-    return wipe_pieces(bare, cwd, imps) if bare is not None else 0
+    bare = without_wrappers(command, None) if whole is None else without_wrappers(whole, reading)
+    return wipe_pieces(without_data(bare), cwd, imps) if bare is not None else 0
 
 
-def without_wrappers(command):
+def without_wrappers(command, reading=None):
     """`command` with every wrapper word the shared reading (shell_commands, command_position) takes off a command (the
     wrapper, its options and their values) cut out at its own place with the blanks after it, `xargs` and its options
     kept (the removal guard reads the command piped into it), every other character as it was; a `$(...)` command's
@@ -1061,9 +1062,9 @@ def without_wrappers(command):
     fails, and no word is cut from a command read again from a text handed to a shell (its places are in that text),
     one with no command word, a folder change (`env -C`, `sudo -D`), an `env -S` string (the value is the command),
     `doas -C` (it checks the configuration and runs nothing) or a head the reading is not sure of (an option or a
-    time outside its table)."""
+    time outside its table). `reading` is shell_commands(command) when the caller holds it (evidence_hit)."""
     try:
-        reading = shell_commands(command)
+        reading = shell_commands(command) if reading is None else reading
         if reading["unknown"]:
             return None
         cuts = []
@@ -2626,7 +2627,7 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             if writes_to(command, lambda token: SEAL_SEGMENT.search(collapse(token)) is not None, reading=reading) or \
                     seal_scope(whole, cwd, root):
                 return 14
-        hit = state_wipe(command, cwd, root)  # TD-062: removals that name no guarded file
+        hit = state_wipe(command, cwd, root, whole, reading)  # TD-062: removals that name no guarded file
         if hit and seal_scope(whole, cwd, root):
             return hit
         # a glob fitting another guarded name in a write state_wipe does not read (a redirection, `sed -i`, `touch`)

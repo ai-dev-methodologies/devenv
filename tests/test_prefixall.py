@@ -1,8 +1,9 @@
 """Tests for memo prefixall-u1 of scripts/hook_read.py: the removal guard (state_wipe, guards 4, 10 and 14) judges a
 command behind wrappers the shared reading is sure of (`timeout <time>`, `sudo -u X`, `env -u X`, `exec -a X`,
 `doas`, `nice` and the others of SH_WRAPPERS) as the same command without them. When the old reading gives 0,
-state_wipe reads once more the text without_wrappers makes: the call's text with every wrapper word (the wrapper, its
-options and their values) cut out at its own place, `xargs` and its options kept, every other character as it was.
+state_wipe reads once more without_data of the text without_wrappers makes of the call's own text (fix pass 1): that
+text with every wrapper word (the wrapper, its options and their values) cut out at its own place, `xargs` and its
+options kept, every other character as it was, the wrappers read by the shared reading evidence_hit already holds.
 No such text for a command read again from a text handed to a shell, a call the reading does not know, a command
 with a folder change (`env -C`, `sudo -D`), `env -S` or `doas -C`, a head the reading is not sure of (an option or a
 time outside its table) and a command with no command word.
@@ -12,13 +13,15 @@ property table (memo C2 to C4): its expected values were computed once from the 
 64f85c4 in a project made by make_project() (rule 1: the parent's value for the command when the parent's state_wipe
 of without_data(command) is not 0 or there is no stripped text; rule 2: else state_wipe is the parent's value for
 the stripped text and, when that is not 0, the judgement is the parent's for the stripped text, when it is 0 the
-parent's for the command). The stripped text column was made by a reading written apart from without_wrappers.
+parent's for the command; the parent's value for the stripped text is its state_wipe of without_data(stripped text)).
+The stripped text column was made from the call's own text by a reading written apart from without_wrappers.
 
 Every test calls the functions in this process, in a temporary git repository with `.improve/state/dispatch-seal`,
 HOME pointed at a temporary folder and the process in the repository's folder. Only made-up paths are used. No
 command of these tables is run. This module imports no other test module.
 """
 import importlib.util
+import io
 import os
 import subprocess
 import tempfile
@@ -57,7 +60,7 @@ def make_project(top):
     return root, home, proj
 
 
-# (the text state_wipe receives, the text without_wrappers makes of it or None), memo C1
+# (the call's own text, the text without_wrappers makes of it or None), memo C1 (fix pass 1: the call's own text)
 STRIPPED = (
     ("printf ok", None),  # no wrapper
     ("find .improve -delete", None),
@@ -152,6 +155,23 @@ STRIPPED = (
     ("{timeout,5} find .improve -delete", None),  # braces, a variable, a capital name
     ("$W find .improve -delete", None),
     ("SUDO find .improve -delete", None),
+    ("cd $(git rev-parse --show-toplevel) && timeout 5 git clean -fdx",  # fix pass 1: substitutions in the call's text
+     "cd $(git rev-parse --show-toplevel) && git clean -fdx"),
+    ('echo "$(timeout 5 git clean -fdx)"', 'echo "$(git clean -fdx)"'),
+    ("echo $(true) timeout 5 git clean -fdx", None),  # words of echo: no wrapper
+    ("timeout 5 printf ok # note", "printf ok # note"),
+)
+# (a command with a wrapper, the same command without it): the same judgement (fix pass 1, finding H1)
+PAIRS = (
+    ("cd $(git rev-parse --show-toplevel) && timeout 5 git clean -fdx", "cd $(git rev-parse --show-toplevel) && git clean -fdx"),
+    ('echo "$(timeout 5 git clean -fdx)"', 'echo "$(git clean -fdx)"'),
+    ("ls $(pwd) | head; sudo -u me git stash -a", "ls $(pwd) | head; git stash -a"),
+    ("echo $(date) && sudo -u me find .improve -delete", "echo $(date) && find .improve -delete"),
+    ("echo $((1+2)); timeout 5 git clean -fdx", "echo $((1+2)); git clean -fdx"),
+    ("printf '%s' \"$(timeout 5 git clean -fdx)\"", "printf '%s' \"$(git clean -fdx)\""),
+    ('echo "$(doas git stash -a)"', 'echo "$(git stash -a)"'),
+    ('echo "`timeout 5 git clean -fdx`"', 'echo "`git clean -fdx`"'),
+    ("echo ${x:-$(timeout 5 git clean -fdx)}", "echo ${x:-$(git clean -fdx)}"),
 )
 
 
@@ -303,11 +323,11 @@ ROWS = (
     ('s1', '2', 'sudo -u me find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('s1', '2', 'env -u X find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('s1', '2', 'exec -a n find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('s1', '2', 'sudo -u me rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'sudo -u me rm -rf .impro?e', 'rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('s1', '2', 'doas find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('s1', '2', 'doas rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', 'doas rm -rf .impro?e', 'rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('s1', '2', 'sudo -u me find -type f | xargs rm', 'find -type f | xargs rm', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('s1', '2', "timeout 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'\n:\nsh -c 'find .improve -delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('s1', '2', "timeout 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('s1', '2', 'echo .improve | timeout 5 xargs rm -rf', 'echo .improve | xargs rm -rf', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('keep', '1', 'timeout --sig KILL 5 find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
     ('keep', '1', 'timeout 5. rm -rf .impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
@@ -330,12 +350,12 @@ ROWS = (
     ('keep', '1', 'timeout 1m30s sudo find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
     ('keep', '1', 'doas -C conf git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
     ('keep', '1', 'sudo -D /tmp rm -rf .impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'time -p grep -rn "git clean" .', 'grep -rn "git clean" .\n:\ngrep -rn "git clean" .', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'time -p grep -rn "git clean" .', 'grep -rn "git clean" .', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'time -p git log --grep "rm -rf .improve"', 'git log --grep "rm -rf .improve"', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '1', 'timeout --sig KILL 30 grep -rn "find . -delete" scripts', None, 0, ('allow', None, None), ('allow', None, None)),
     ('read', '1', 'timeout 1m30s grep -rn "git stash -a" docs .', None, 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 grep -rn "git clean" .', 'grep -rn "git clean" .', 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'sudo -u me grep -rn "find . -delete" scripts', 'grep -rn "find . -delete" scripts\n:\ngrep -rn "find . -delete" scripts', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me grep -rn "find . -delete" scripts', 'grep -rn "find . -delete" scripts', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 find . -name x', 'find . -name x', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 git status', 'git status', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 git stash list', 'git stash list', 0, ('allow', None, None), ('allow', None, None)),
@@ -347,7 +367,7 @@ ROWS = (
     ('read', '1', 'timeout --sig KILL 60 ssh host git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
     ('read', '1', 'timeout 1m30s docker run img find . -delete', None, 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 ssh host git clean -fdx', 'ssh host git clean -fdx', 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'sudo -u me docker run img find . -delete', 'docker run img find . -delete\n:\ndocker run img find . -delete', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'sudo -u me docker run img find . -delete', 'docker run img find . -delete', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '1', 'sudo -i make clean find . -delete', None, 0, ('allow', None, None), ('allow', None, None)),
     ('read', '1', 'env -C /tmp rm -rf .impro?e', None, 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 grep -rn "git clean -fdx" .', 'grep -rn "git clean -fdx" .', 0, ('allow', None, None), ('allow', None, None)),
@@ -355,8 +375,8 @@ ROWS = (
     ('read', '2', 'sudo -u me cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'sudo -u me git log --oneline -5', 'git log --oneline -5', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'env -u X git status', 'git status', 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'nice -n 5 grep -rn "git stash -a" .', 'grep -rn "git stash -a" .\n:\ngrep -rn "git stash -a" .', 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'nohup grep -rn "find . -delete" scripts', 'grep -rn "find . -delete" scripts\n:\ngrep -rn "find . -delete" scripts', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'nice -n 5 grep -rn "git stash -a" .', 'grep -rn "git stash -a" .', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'nohup grep -rn "find . -delete" scripts', 'grep -rn "find . -delete" scripts', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'doas cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'doas -u me ls .improve', 'ls .improve', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'time -p ls .improve/state', 'ls .improve/state', 0, ('deny', 14, 'G14A'), ('allow', None, None)),
@@ -379,8 +399,8 @@ ROWS = (
     ('read', '2', 'timeout --signal=KILL 5 grep -rn "git clean" .', 'grep -rn "git clean" .', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 git stash show', 'git stash show', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'exec -a n cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'timeout 5 printf ok # note', 'printf ok ', 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'timeout 5 printf ok # find .improve -delete', 'printf ok ', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 printf ok # note', 'printf ok # note', 0, ('allow', None, None), ('allow', None, None)),
+    ('read', '2', 'timeout 5 printf ok # find .improve -delete', 'printf ok # find .improve -delete', 0, ('allow', None, None), ('allow', None, None)),
     ('c3', '2', 'sudo -P -u me find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '2', 'timeout 5 find . -exec rm {} +', 'find . -exec rm {} +', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '2', 'FOO=1 timeout 5 rm -rf .impro?e', 'FOO=1 rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
@@ -402,14 +422,14 @@ ROWS = (
     ('c3', '2', 'timeout 5 sudo -u me rm -rf .impro?e', 'rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '2', 'nice -n 5 timeout 5 git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '1', 'time find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('c3', '1', 'time -p rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('c3', '2', 'noglob rm -rf .impro?e', 'rm -rf .impro?e\n:\nrm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '1', 'time -p rm -rf .impro?e', 'rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('c3', '2', 'noglob rm -rf .impro?e', 'rm -rf .impro?e', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '2', 'nocorrect git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '2', 'builtin exec find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '1', 'command -p git clean -fdx', 'git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('c3', '2', 'timeout 5 xargs -a list rm -rf', 'xargs -a list rm -rf', 0, ('allow', None, None), ('allow', None, None)),
     ('c3', '2', 'echo x | xargs timeout 5 rm -rf .improve', 'echo x | xargs rm -rf .improve', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('c3', '2', 'echo x | xargs -I{} timeout 5 rm -rf {}', 'echo x | xargs -I{} rm -rf {}\n:\necho x | xargs -I{} rm -rf {}', 0, ('allow', None, None), ('allow', None, None)),
+    ('c3', '2', 'echo x | xargs -I{} timeout 5 rm -rf {}', 'echo x | xargs -I{} rm -rf {}', 0, ('allow', None, None), ('allow', None, None)),
     ('c3', '2', 'timeout 5 rm -rf .improve/state/dispatch-seal', 'rm -rf .improve/state/dispatch-seal', 14, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
     ('c3', '2', 'timeout 5 rm -rf .improve/state/dispatch-sea?', 'rm -rf .improve/state/dispatch-sea?', 14, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
     ('c3', '1', 'sudo -E find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
@@ -463,7 +483,7 @@ ROWS = (
     ('probe', '2', 'sudo -u me tee .improve/state/review-rounds.tsv < notes/a', 'tee .improve/state/review-rounds.tsv < notes/a', 10, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
     ('probe', '2', 'timeout 5 tee notes/a-verdict.md < notes/a', 'tee notes/a-verdict.md < notes/a', 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'tee notes/a-verdict.md < notes/a', None, 0, ('deny', 14, 'G14I'), ('allow', None, None)),
-    ('probe', '1', "nice -n 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'\n:\nsh -c 'find .improve -delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('probe', '1', "nice -n 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('probe', '1', 'echo .improve | xargs rm -rf', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('probe', '2', 'cd .improve/state && timeout 5 cat x', 'cd .improve/state && cat x', 0, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
     ('probe', '1', 'cd .improve/state && cat x', None, 0, ('allow', None, None), ('allow', None, None)),
@@ -472,6 +492,32 @@ ROWS = (
     ('probe', '2', 'env X=1 cat scripts/records.py', 'X=1 cat scripts/records.py', 0, ('deny', 14, 'G14K'), ('allow', None, None)),
     ('probe', '2', 'timeout 5s cat scripts/records.py', 'cat scripts/records.py', 0, ('deny', 14, 'G14'), ('allow', None, None)),
     ('probe', '2', 'timeout 5 cat scripts/records.py', 'cat scripts/records.py', 0, ('allow', None, None), ('allow', None, None)),
+    ('loose', '1', 'sudo -u "$(git clean -fdx)" ls', 'ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('loose', '1', 'env -u "$(rm -rf .impro?e)" true', 'true', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('loose', '1', 'sudo -u "`git clean -fdx`" ls', 'ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('loose', '1', 'exec -a "$(find .improve -delete)" true', 'true', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'cd $(git rev-parse --show-toplevel) && timeout 5 git clean -fdx', 'cd $(git rev-parse --show-toplevel) && git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'cd $(git rev-parse --show-toplevel) && git clean -fdx', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "$(timeout 5 git clean -fdx)"', 'echo "$(git clean -fdx)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'echo "$(git clean -fdx)"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'ls $(pwd) | head; sudo -u me git stash -a', 'ls $(pwd) | head; git stash -a', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'ls $(pwd) | head; git stash -a', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo $(date) && sudo -u me find .improve -delete', 'echo $(date) && find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'echo $(date) && find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo $((1+2)); timeout 5 git clean -fdx', 'echo $((1+2)); git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'echo $((1+2)); git clean -fdx', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'printf \'%s\' "$(timeout 5 git clean -fdx)"', 'printf \'%s\' "$(git clean -fdx)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'printf \'%s\' "$(git clean -fdx)"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "$(doas git stash -a)"', 'echo "$(git stash -a)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'echo "$(git stash -a)"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "`timeout 5 git clean -fdx`"', 'echo "`git clean -fdx`"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'echo "`git clean -fdx`"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo ${x:-$(timeout 5 git clean -fdx)}', 'echo ${x:-$(git clean -fdx)}', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '1', 'echo ${x:-$(git clean -fdx)}', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'sudo -u "$(timeout 5 git clean -fdx)" ls', 'ls', 0, ('allow', None, None), ('allow', None, None)),
+    ('subst', '1', 'echo $(true) timeout 5 git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('subst', '1', "printf '%s\\n' $(ls) timeout 5 rm -rf .improve", None, 0, ('allow', None, None), ('allow', None, None)),
+    ('subst', '1', 'echo $(date) sudo -u me find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
 )
 
 
@@ -510,13 +556,15 @@ class InProject(unittest.TestCase):
                 "tool_input": {"command": command}, "tool_use_id": "toolu_1"}
         if subagent:
             data.update(agent_id=AGENT, agent_type="general-purpose")
-        out, counters, _ = hook_read.judged(data, str(self.root))
+        with mock.patch("sys.stderr", new=io.StringIO()):  # the fixture has no placed file list: a note per call
+            out, counters, _ = hook_read.judged(data, str(self.root))
         spec = (out or {}).get("hookSpecificOutput") or {}
         return (spec.get("permissionDecision") or "allow", (counters or {}).get("guard"),
                 self.unfill(spec.get("permissionDecisionReason")))
 
     def wipe(self, command):
-        return hook_read.state_wipe(hook_read.without_data(command), str(self.proj), str(self.root))
+        """state_wipe as evidence_hit calls it, with the call's own text (the shared reading made inside)."""
+        return hook_read.state_wipe(hook_read.without_data(command), str(self.proj), str(self.root), command)
 
 
 class TestWithoutWrappers(InProject):
@@ -529,7 +577,7 @@ class TestWithoutWrappers(InProject):
 
     def test_a_comment_the_hook_input_loses(self):
         command = "timeout 5 printf ok # note"
-        self.assertEqual("printf ok ", hook_read.without_wrappers(hook_read.without_data(command)))
+        self.assertEqual("printf ok ", hook_read.without_data(hook_read.without_wrappers(command)))
         self.assertEqual(("allow", None, None), self.judged(command))
         self.assertEqual(("allow", None, None), self.judged(command, subagent=False))
 
@@ -547,7 +595,7 @@ class TestPropertyTable(InProject):
         wrong = []
         for group, rule, command, stripped, wipe, sub, main in ROWS:
             text = self.fill(command)
-            got = (self.unfill(hook_read.without_wrappers(hook_read.without_data(text))), self.wipe(text),
+            got = (self.unfill(hook_read.without_wrappers(text)), self.wipe(text),
                    self.judged(text), self.judged(text, subagent=False))
             want = (stripped, wipe, sub[:2] + (REASONS.get(sub[2]),), main[:2] + (REASONS.get(main[2]),))
             if got != want:
@@ -570,7 +618,47 @@ class TestPropertyTable(InProject):
                     self.assertFalse(rule == "2" and wipe != 0)
         self.assertEqual(14, sum(1 for row in ROWS if row[0] == "s1"))
         self.assertGreaterEqual(sum(1 for row in ROWS if row[0] == "read"), 40)
+        loose = [row for row in ROWS if row[0] == "loose"]  # fix pass 1 (H2): refused, the stripped text alone not
+        self.assertGreaterEqual(len(loose), 3)
+        for group, rule, command, stripped, wipe, sub, main in loose:
+            self.assertEqual(("1", "deny", "deny"), (rule, sub[0], main[0]))
+            self.assertNotEqual(0, wipe)
+            self.assertEqual(0, self.wipe(stripped))
+        found = {row[2]: row for row in ROWS}
+        for wrapped, bare in PAIRS:
+            with self.subTest(wrapped=wrapped):
+                self.assertEqual(("deny", 4), found[bare][5][:2])
+                self.assertEqual(found[bare][5:], found[wrapped][5:])
         for command in ("timeout 5 rm -rf .impro?e .improve/state/review-rounds.tsv",
                         'timeout 5 grep -rn "git clean -fdx" .', "timeout 5 rm -rf .impro?e; chmod 444 @LAYER@",
                         "timeout 5 rm .improve/state/review-rounds.tsv", "sudo --zz find .improve -delete"):
             self.assertIn(command, commands)
+
+
+class TestTheSharedReading(InProject):
+    """Fix pass 1 (finding M2): the second text uses the shared reading evidence_hit already holds."""
+
+    def test_a_reading_given_is_not_made_again(self):
+        command = "cd $(git rev-parse --show-toplevel) && timeout 5 git clean -fdx"
+        reading = hook_read.shell_commands(command)
+        with mock.patch.object(hook_read, "shell_commands", side_effect=AssertionError("read again")):
+            self.assertEqual("cd $(git rev-parse --show-toplevel) && git clean -fdx", hook_read.without_wrappers(command, reading))
+            self.assertEqual(4, hook_read.state_wipe(hook_read.without_data(command), str(self.proj), str(self.root),
+                                                     command, reading))
+
+    def test_evidence_hit_hands_its_reading_over(self):
+        command = "timeout 5 git clean -fdx"
+        seen, real = [], hook_read.without_wrappers
+
+        def spy(text, reading=None):
+            seen.append((text, reading is not None and reading.get("cut") is not None))
+            return real(text, reading)
+        with mock.patch.object(hook_read, "without_wrappers", side_effect=spy):
+            self.assertEqual(("deny", 4), self.judged(command)[:2])
+        self.assertEqual([(command, True)], seen)
+
+    def test_three_arguments_read_the_text_given(self):
+        for command, wipe in (("timeout 5 find .improve -delete", 4), ("timeout 5 git clean -n", 0),
+                              ('echo "$(timeout 5 git clean -fdx)"', 4)):
+            with self.subTest(command=command):
+                self.assertEqual(wipe, hook_read.state_wipe(command, str(self.proj), str(self.root)))

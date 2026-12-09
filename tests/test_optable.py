@@ -539,7 +539,9 @@ class TestTimeoutPrefix(InProject):
 
 # order change 7: the removal guards, sed and a `-m` test runner's `--log` are judged as at the parent commit 4e29d21.
 # (command, state_wipe, (decision, guard) in a subagent, (decision, guard) in the main session), computed once by
-# calling the hook_read.py of `git archive 4e29d21 scripts baseline` in a project made by make_project()
+# calling the hook_read.py of `git archive 4e29d21 scripts baseline` in a project made by make_project(); memo
+# prefixall-u1 changed the eight `timeout` rows below: a removal behind `timeout 5` or `timeout -s KILL 5s` is judged
+# as the same removal without it (state_wipe 4 or 10, refused with guard 4 or 10)
 AS_AT_THE_PARENT = (
     ("find .improve -delete", 4, ("deny", 4), ("deny", 4)),
     ("nice find .improve -delete", 4, ("deny", 4), ("deny", 4)),
