@@ -1053,14 +1053,18 @@ def state_wipe(command, cwd, root, whole=None, reading=None):
     imps = wipe_layout(cwd, root)
     if not imps:
         return 0
-    hit = wipe_pieces(command, cwd, imps)
-    if hit:
-        return hit
-    try:  # the whole second reading: an exception in it keeps the old judgement (memo prefixall-u1, fix pass 4)
-        bare = without_wrappers(command, None) if whole is None else without_wrappers(whole, reading)
-        return wipe_pieces(without_data(bare), cwd, imps) if bare is not None else 0
-    except Exception:
-        return 0
+    outer, IGNORED_ANSWERS[0] = IGNORED_ANSWERS[0], {}  # state_ignored answers for this call only (fix pass 6)
+    try:
+        hit = wipe_pieces(command, cwd, imps)
+        if hit:
+            return hit
+        try:  # the whole second reading: an exception in it keeps the old judgement (memo prefixall-u1, fix pass 4)
+            bare = without_wrappers(command, None) if whole is None else without_wrappers(whole, reading)
+            return wipe_pieces(without_data(bare), cwd, imps) if bare is not None else 0
+        except Exception:
+            return 0
+    finally:
+        IGNORED_ANSWERS[0] = outer
 
 
 def without_wrappers(command, reading=None):
@@ -1339,7 +1343,22 @@ def git_wipe(args, cwd, imps):
     return 0
 
 
+# state_ignored's answers by (folder, improve roots) inside one state_wipe call, None outside one: git is asked once
+# per call for each, and again in the next call (fix pass 6: 200 `git clean -fd` pieces asked git 400 times)
+IGNORED_ANSWERS = [None]
+
+
 def state_ignored(here, imps):
+    """state_ignored_asked, asked once per (folder, improve roots) inside one state_wipe call."""
+    answers, key = IGNORED_ANSWERS[0], (here, tuple(imps))
+    if answers is None:
+        return state_ignored_asked(here, imps)
+    if key not in answers:
+        answers[key] = state_ignored_asked(here, imps)
+    return answers[key]
+
+
+def state_ignored_asked(here, imps):
     """True when each existing `<improve_root>/state` folder inside the work tree at `here` (the one git clean and
     git stash reach) is ignored by git; a folder or a check that cannot be read counts as not ignored."""
     if not os.path.isdir(here):
@@ -2421,10 +2440,12 @@ def data_ops(command, parsed):
         return set()
     skel = parsed["skel"]
     segs = segments(skel)
-    allowed = set()
+    allowed, chains = set(), {}  # data_chain once per segment: operators in one segment share it (fix pass 6)
     for index, (_, pos, _) in enumerate(parsed["ops"]):
         s = next(k for k, (a, b, _) in enumerate(segs) if a <= pos < b)
-        if data_chain(command, skel, segs, s, False):
+        if s not in chains:
+            chains[s] = data_chain(command, skel, segs, s, False)
+        if chains[s]:
             allowed.add(index)
     return allowed
 

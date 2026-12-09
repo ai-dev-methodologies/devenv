@@ -798,3 +798,138 @@ class TestTheCharacterCeiling(InProject):
     def test_the_commands_ceiling_stays(self):
         self.assertEqual(200, hook_read.WRAPPER_CUT_COMMANDS)
         self.assertIsNone(hook_read.without_wrappers(many("timeout 5 printf ok", 201)))
+
+
+def here_strings(count, size=8192):
+    """The second judgment round 3 here-string call: `count` commands `timeout 5 cat <<<a <<<a ...` joined by `; `,
+    as many ` <<<a` as fill `size` characters."""
+    per = ((size - 2 * (count - 1)) // count - len("timeout 5 cat")) // len(" <<<a")
+    return "; ".join(["timeout 5 cat" + " <<<a" * per] * count)
+
+
+def data_ops_plain(command, parsed):
+    """data_ops as it was before fix pass 6, data_chain asked for every operator: the memo-off path."""
+    if hook_read.rewired(command, parsed):
+        return set()
+    skel = parsed["skel"]
+    segs = hook_read.segments(skel)
+    allowed = set()
+    for index, (_, pos, _) in enumerate(parsed["ops"]):
+        s = next(k for k, (a, b, _) in enumerate(segs) if a <= pos < b)
+        if hook_read.data_chain(command, skel, segs, s, False):
+            allowed.add(index)
+    return allowed
+
+
+# fix pass 6: the forms of the structure review (round 3) and two calls whose segments differ in data_chain
+MEMO_FORMS = (here_strings(20), here_strings(30), here_strings(40), "cat <<<x; sh <<<'git clean -fdx'",
+              "sh <<<'git clean -fdx'; cat <<<x", "cat <<<x | sh; cat <<<y", "timeout 5 cat <<<x; timeout 5 sh <<<'git clean -fdx'",
+              "ls <<A\nx\nA\ncat <<B\nfind .improve -delete\nB", "cat <<A\nx\nA\nls <<B\nfind .improve -delete\nB")  # segments differ in data_chain
+IGNORED_FORMS = (many("git clean -fd", 200), many("sudo git clean -fd", 50) + "; " + many("timeout 5 git clean -fd", 50),
+                 many("timeout 5 git clean -fd", 200), many("timeout 5 git stash -u", 200),
+                 many("timeout 5 git clean -fd", 3, "timeout 5 git clean -fdx"))
+
+
+class MemoOff:
+    """The memo-off path: data_ops without its memo and state_ignored asking git every time."""
+
+    def __enter__(self):
+        self.patches = [mock.patch.object(hook_read, "data_ops", side_effect=data_ops_plain),
+                        mock.patch.object(hook_read, "state_ignored", side_effect=hook_read.state_ignored_asked)]
+        for p in self.patches:
+            p.start()
+        return self
+
+    def __exit__(self, *exc):
+        for p in self.patches:
+            p.stop()
+
+
+class TestTheMemos(InProject):
+    """Fix pass 6: data_ops asks data_chain once per segment and state_ignored asks git once per (folder, roots) in one
+    state_wipe call; every value stays as it was."""
+
+    def values(self, command):
+        return (self.wipe(command), hook_read.evidence_hit("Bash", {"command": command}, str(self.root), str(self.proj)))
+
+    def test_on_and_off_give_the_same_values(self):
+        wrong = []
+        for command in [self.fill(row[2]) for row in ROWS] + list(MEMO_FORMS):
+            on = self.values(command)
+            with MemoOff():
+                off = self.values(command)
+            if on != off:
+                wrong.append(f"{command[:80]!r}: on {on}, off {off}")
+        self.assertEqual([], wrong)
+
+    def test_data_chain_once_per_segment(self):
+        seen, real = [], hook_read.data_chain
+
+        def counted(command, skel, segs, s, quotes):
+            seen.append((s, quotes))
+            return real(command, skel, segs, s, quotes)
+        for command in (here_strings(20), here_strings(40)):
+            with self.subTest(size=len(command)):
+                seen.clear()
+                with mock.patch.object(hook_read, "data_chain", side_effect=counted):
+                    hook_read.scan(command)
+                segments = len(hook_read.segments(hook_read.parse(command)["skel"]))
+                self.assertTrue(seen)
+                self.assertLessEqual(max(seen.count(key) for key in seen), 1)
+                self.assertLessEqual(len(seen), 2 * segments)
+
+
+class TestTheIgnoredState(unittest.TestCase):
+    """Fix pass 6: in a repository that ignores `<improve_root>/state`, state_ignored asks git once per (folder, roots)
+    in one state_wipe call and asks again in the next call; the values stay as they were."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root, cls.home, cls.proj = make_project(Path(tmp.name).resolve())
+        (cls.proj / ".gitignore").write_text(".improve/state/\n", encoding="utf-8")
+        env = mock.patch.dict(os.environ, {"HOME": str(cls.home), "USERPROFILE": str(cls.home)})
+        env.start()
+        cls.addClassCleanup(env.stop)
+        here = os.getcwd()
+        os.chdir(cls.proj)
+        cls.addClassCleanup(os.chdir, here)
+
+    def wipe(self, command):
+        return hook_read.state_wipe(hook_read.without_data(command), str(self.proj), str(self.root), command)
+
+    def values(self, command):
+        return (self.wipe(command), hook_read.evidence_hit("Bash", {"command": command}, str(self.root), str(self.proj)))
+
+    def test_the_state_is_ignored(self):
+        imps = hook_read.wipe_layout(str(self.proj), str(self.root))
+        self.assertTrue(hook_read.state_ignored_asked(str(self.proj), imps))
+
+    def test_on_and_off_give_the_same_values(self):
+        wrong = []
+        for command in IGNORED_FORMS:
+            on = self.values(command)
+            with MemoOff():
+                off = self.values(command)
+            if on != off:
+                wrong.append(f"{command[:80]!r}: on {on}, off {off}")
+        self.assertEqual([], wrong)
+        self.assertEqual((0, 4), (self.wipe(IGNORED_FORMS[2]), self.wipe(IGNORED_FORMS[4])))
+
+    def test_git_once_per_call(self):
+        asked, real = [], hook_read.state_ignored_asked
+
+        def counted(here, imps):
+            asked.append((here, tuple(imps)))
+            return real(here, imps)
+        with mock.patch.object(hook_read, "state_ignored_asked", side_effect=counted):
+            self.assertEqual(0, self.wipe(many("timeout 5 git clean -fd", 200)))
+        self.assertEqual(1, len(asked))
+
+    def test_the_answer_is_asked_again_in_the_next_call(self):
+        command = "timeout 5 git clean -fd"
+        with mock.patch.object(hook_read, "state_ignored_asked", return_value=True):
+            self.assertEqual(0, self.wipe(command))
+        with mock.patch.object(hook_read, "state_ignored_asked", return_value=False):
+            self.assertEqual(4, self.wipe(command))
