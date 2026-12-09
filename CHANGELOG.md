@@ -8,6 +8,7 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- `baseline/files/rules/subagent-model-routing.md` shrinks from 15,063 to 13,186 bytes: the Enforcement paragraph, the pin and exemption sentences of principle 2, the naming and unpinned-spawn sentences of principle 5 and the lowered-grade sentence of the order check are left to the Agent gate refusals and the plugin's README (Agent Gate and Order Check; the grade scale stays); every other rule stays word for word, and `tests/test_ruleslim.py` pins it.
 - `/devenv:handoff` loads about 9 KB instead of 52 KB when it is called: `skills/handoff/SKILL.md` keeps the procedure, the script calls and the do-not lines, and six files under `skills/handoff/steps/` (collect, live, write, format, gates, fix) hold the step details, the file format and the failure handling, each read at its step; the text and the rules are unchanged.
 - `/devenv:resume-handoff` loads about 16 KB instead of 29 KB when it is called: `skills/resume-handoff/SKILL.md` keeps Steps 0–3 whole, the Steps 0–3 table, the briefing format and the always-needed rules, and two files under `skills/resume-handoff/steps/` (brief-notes, exceptions) hold the rare briefing cases and the warning and exception handling, each read in Step 4 before the briefing only when the script output or the handoff shows its case; the moved text is unchanged.
 - The subagent closed allow list (guard 14) now reads the options of `python` (`-I`, `-B`, `-u`, then `-m`, `-c`, `-`)
