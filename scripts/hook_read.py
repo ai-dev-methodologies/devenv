@@ -1098,12 +1098,14 @@ def without_wrappers(command, reading=None):
                 outer.append((start, stop))
         if not outer:
             return None
-        text = command
-        for start, stop in reversed(outer):
-            while stop < len(text) and text[stop] in " \t":
+        kept, at = [], 0  # the slices left, joined once (fix pass 7: a cut each copied the rest of the text)
+        for start, stop in outer:
+            kept.append(command[at:start])
+            while stop < len(command) and command[stop] in " \t":
                 stop += 1
-            text = text[:start] + text[stop:]
-        return text
+            at = stop
+        kept.append(command[at:])
+        return "".join(kept)
     except Exception:  # a text this cut trips on keeps the old reading only
         return None
 
@@ -1349,8 +1351,10 @@ IGNORED_ANSWERS = [None]
 
 
 def state_ignored(here, imps):
-    """state_ignored_asked, asked once per (folder, improve roots) inside one state_wipe call."""
-    answers, key = IGNORED_ANSWERS[0], (here, tuple(imps))
+    """state_ignored_asked, asked once per (folder, improve roots) inside one state_wipe call, the folder keyed by
+    key_path (`-C .`, `-C ./` and the full path are one folder; `lnk/..` is the one above the link's target, as git
+    finds it; fix pass 7)."""
+    answers, key = IGNORED_ANSWERS[0], (key_path(here), tuple(imps))
     if answers is None:
         return state_ignored_asked(here, imps)
     if key not in answers:

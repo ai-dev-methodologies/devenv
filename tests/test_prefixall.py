@@ -174,6 +174,7 @@ STRIPPED = (
     ('echo "$(timeout 5 git clean -fdx)"', 'echo "$(git clean -fdx)"'),
     ("echo $(true) timeout 5 git clean -fdx", None),  # words of echo: no wrapper
     ("timeout 5 printf ok # note", "printf ok # note"),
+    ("env env env cat notes/a", "cat notes/a"),  # fix pass 7 (finding H4): wrappers side by side
 )
 # (a command with a wrapper, the same command without it): the same judgement (fix pass 1, finding H1)
 PAIRS = (
@@ -556,6 +557,10 @@ ROWS = (
     ('subst', '1', 'echo "$(echo "$(git clean -fdx)")"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'sudo -u "$(sudo -u "$(whoami)" timeout 5 git clean -fdx)" ls', None, 0, ('allow', None, None), ('allow', None, None)),
     ('early', '2', "env -u X sh -c 'find .improve -delete' && time -p cat .improve/state/review-rounds.tsv", "sh -c 'find .improve -delete' && cat .improve/state/review-rounds.tsv", 4, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
+    # fix pass 7 (findings H2, H3): the parent refuses the command without its wrapper too (find_writes and the xargs
+    # branch read a word in an argument place as a removal), so rule 2 gives its refusal
+    ('argword', '2', "timeout 5 find . -name '-delete'", "find . -name '-delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('argword', '2', 'ls . | timeout 5 xargs echo rm', 'ls . | xargs echo rm', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
 )
 
 
@@ -618,6 +623,11 @@ class TestWithoutWrappers(InProject):
         self.assertEqual("printf ok ", hook_read.without_data(hook_read.without_wrappers(command)))
         self.assertEqual(("allow", None, None), self.judged(command))
         self.assertEqual(("allow", None, None), self.judged(command, subagent=False))
+
+    def test_a_long_chain_of_wrappers(self):
+        command = "env " * 2045 + "cat notes/a"  # fix pass 7 (finding H4): the slices left are joined once
+        self.assertEqual(8191, len(command))
+        self.assertEqual("cat notes/a", hook_read.without_wrappers(command))
 
     def test_a_reading_that_fails_gives_no_text(self):
         with mock.patch.object(hook_read, "shell_commands", side_effect=RuntimeError("defect")):
@@ -795,6 +805,16 @@ class TestTheCharacterCeiling(InProject):
         self.assertEqual(("deny", 4), self.judged(at, subagent=False)[:2])
         self.assertEqual(("allow", None), self.judged(over, subagent=False)[:2])  # as at the parent
 
+    def test_trailing_blanks_count(self):
+        """Fix pass 7 (finding H7): the ceiling counts every character of the call, trailing blanks too."""
+        head = "timeout 5 rm -rf .impro?e"
+        over = head + " " * (8193 - len(head))
+        self.assertEqual(8193, len(over))
+        self.assertIsNone(hook_read.without_wrappers(over))
+        self.assertEqual(0, self.wipe(over))
+        self.assertEqual([("allow", None), ("allow", None)],  # as at the parent
+                         [self.judged(over)[:2], self.judged(over, subagent=False)[:2]])
+
     def test_the_commands_ceiling_stays(self):
         self.assertEqual(200, hook_read.WRAPPER_CUT_COMMANDS)
         self.assertIsNone(hook_read.without_wrappers(many("timeout 5 printf ok", 201)))
@@ -825,6 +845,9 @@ def data_ops_plain(command, parsed):
 MEMO_FORMS = (here_strings(20), here_strings(30), here_strings(40), "cat <<<x; sh <<<'git clean -fdx'",
               "sh <<<'git clean -fdx'; cat <<<x", "cat <<<x | sh; cat <<<y", "timeout 5 cat <<<x; timeout 5 sh <<<'git clean -fdx'",
               "ls <<A\nx\nA\ncat <<B\nfind .improve -delete\nB", "cat <<A\nx\nA\nls <<B\nfind .improve -delete\nB")  # segments differ in data_chain
+# fix pass 7 (finding H5): one folder in several `-C` spellings (@PROJ@ the repository's path)
+SPELLINGS = ("timeout 5 git -C . clean -fd; timeout 5 git -C ./ clean -fd; timeout 5 git -C @PROJ@/. clean -fd",
+             "git -C . clean -fd; git -C ./ clean -fd; git -C @PROJ@/. clean -fd; git clean -fd")
 IGNORED_FORMS = (many("git clean -fd", 200), many("sudo git clean -fd", 50) + "; " + many("timeout 5 git clean -fd", 50),
                  many("timeout 5 git clean -fd", 200), many("timeout 5 git stash -u", 200),
                  many("timeout 5 git clean -fd", 3, "timeout 5 git clean -fdx"))
@@ -933,3 +956,37 @@ class TestTheIgnoredState(unittest.TestCase):
             self.assertEqual(0, self.wipe(command))
         with mock.patch.object(hook_read, "state_ignored_asked", return_value=False):
             self.assertEqual(4, self.wipe(command))
+
+    def test_one_folder_in_other_spellings(self):
+        """Fix pass 7 (finding H5): git is asked once for one folder however `-C` spells it; the values stay."""
+        for form in SPELLINGS:
+            command = form.replace("@PROJ@", str(self.proj))
+            with self.subTest(command=command):
+                asked, real = [], hook_read.state_ignored_asked
+
+                def counted(here, imps):
+                    asked.append(here)
+                    return real(here, imps)
+                with mock.patch.object(hook_read, "state_ignored_asked", side_effect=counted):
+                    self.assertEqual(0, self.wipe(command))
+                self.assertEqual(1, len(asked))
+                on = self.values(command)
+                with MemoOff():
+                    off = self.values(command)
+                self.assertEqual(off, on)
+
+    def test_a_linked_folder_keeps_its_own_answer(self):
+        """Fix pass 7 (finding H5): `lnk/..` is the folder above the link's target, not the repository, so its answer
+        is its own (a key by the written path with `..` folded would take the repository's answer)."""
+        other = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: (os.rmdir(other / "in"), os.rmdir(other)))
+        (other / "in").mkdir()
+        link = self.proj / "lnk"
+        link.symlink_to(other / "in", target_is_directory=True)
+        self.addCleanup(link.unlink)
+        command = "git -C . clean -fd; git -C lnk/.. clean -fd"
+        on = self.values(command)
+        with MemoOff():
+            off = self.values(command)
+        self.assertEqual(off, on)
+        self.assertEqual(4, on[0])
