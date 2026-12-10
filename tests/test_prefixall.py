@@ -175,6 +175,14 @@ STRIPPED = (
     ("echo $(true) timeout 5 git clean -fdx", None),  # words of echo: no wrapper
     ("timeout 5 printf ok # note", "printf ok # note"),
     ("env env env cat notes/a", "cat notes/a"),  # fix pass 7 (finding H4): wrappers side by side
+    # fix pass 7b (finding H1): a blank stays where a cut would join two operator characters
+    ("true&env >/dev/null cat notes/a", "true& >/dev/null cat notes/a"),
+    ("true;env >/dev/null cat notes/a", "true; >/dev/null cat notes/a"),
+    ("true|env >/dev/null cat notes/a", "true| >/dev/null cat notes/a"),
+    ("true&&env >/dev/null cat notes/a", "true&& >/dev/null cat notes/a"),
+    ("(env >/dev/null cat notes/a)", "( >/dev/null cat notes/a)"),
+    ("true&env timeout 5 >/dev/null cat notes/a", "true& >/dev/null cat notes/a"),  # two wrappers side by side
+    ("true&env cat notes/a", "true&cat notes/a"),  # a word after the cut: no blank
 )
 # (a command with a wrapper, the same command without it): the same judgement (fix pass 1, finding H1)
 PAIRS = (
@@ -561,6 +569,8 @@ ROWS = (
     # branch read a word in an argument place as a removal), so rule 2 gives its refusal
     ('argword', '2', "timeout 5 find . -name '-delete'", "find . -name '-delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('argword', '2', 'ls . | timeout 5 xargs echo rm', 'ls . | xargs echo rm', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    # fix pass 7b (finding H1): the parent's value for `true& >/dev/null git clean -fdx`
+    ('joined', '2', 'true&timeout 5 >/dev/null git clean -fdx', 'true& >/dev/null git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
 )
 
 
@@ -990,3 +1000,16 @@ class TestTheIgnoredState(unittest.TestCase):
             off = self.values(command)
         self.assertEqual(off, on)
         self.assertEqual(4, on[0])
+
+    def test_one_call_answers_from_one_moment(self):
+        """Fix pass 7b (finding H6): the answers inside one call are from one moment: state_wipe asks git once per
+        (folder, roots) and judges by that first answer, even when git would answer otherwise later in the call."""
+        answers = iter([True, False, False])
+        asked = []
+
+        def changing(here, imps):
+            asked.append(here)
+            return next(answers)
+        with mock.patch.object(hook_read, "state_ignored_asked", side_effect=changing):
+            self.assertEqual(0, self.wipe("git clean -fd; git clean -fd"))
+        self.assertEqual(1, len(asked))

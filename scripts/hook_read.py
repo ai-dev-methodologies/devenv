@@ -1070,7 +1070,8 @@ def state_wipe(command, cwd, root, whole=None, reading=None):
 def without_wrappers(command, reading=None):
     """`command` with every wrapper word the shared reading (shell_commands, command_position) takes off a command (the
     wrapper, its options and their values) cut out at its own place with the blanks after it, `xargs` and its options
-    kept (the removal guard reads the command piped into it), every other character as it was; a `$(...)` command's
+    kept (the removal guard reads the command piped into it), every other character as it was (one blank left where
+    the cut would join two of `&|;<>()`); a `$(...)` command's
     wrappers too, inside a word kept or not. None when no word is cut, when the reading does not know the text or
     fails, and no word is cut from a command read again from a text handed to a shell (its places are in that text),
     one with no command word, a folder change (`env -C`, `sudo -D`), an `env -S` string (the value is the command),
@@ -1098,11 +1099,19 @@ def without_wrappers(command, reading=None):
                 outer.append((start, stop))
         if not outer:
             return None
-        kept, at = [], 0  # the slices left, joined once (fix pass 7: a cut each copied the rest of the text)
+        regions = []  # the cuts with the blanks after them, cuts side by side as one
         for start, stop in outer:
-            kept.append(command[at:start])
             while stop < len(command) and command[stop] in " \t":
                 stop += 1
+            if regions and start <= regions[-1][1]:
+                regions[-1][1] = stop
+            else:
+                regions.append([start, stop])
+        kept, at = [], 0  # the slices left, joined once (fix pass 7: a cut each copied the rest of the text)
+        for start, stop in regions:
+            kept.append(command[at:start])
+            if 0 < start and stop < len(command) and command[start - 1] in "&|;<>()" and command[stop] in "&|;<>()":
+                kept.append(" ")  # `true&env >x cat` is `true& >x cat`, not `true&>x cat` (fix pass 7b)
             at = stop
         kept.append(command[at:])
         return "".join(kept)
