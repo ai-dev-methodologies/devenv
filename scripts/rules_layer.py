@@ -12,7 +12,8 @@ KNOWN_SECTIONS; a file with the older name keeps the four handoff ids only (so i
 Any other `## ` section prints `WARNING: rules file section outside override points: <title>` and is not
 applied. The user layer has no section restriction. Sections inside ``` or ~~~ fences are not sections.
 
-`## lean-limits` holds `key: positive integer` lines (keys in DEFAULT_LIMITS). A later layer wins; a bad
+`## lean-limits` holds `key: positive integer` lines (keys in DEFAULT_LIMITS, read by limits, and in PEER_LIMITS, read
+by peer_limits). A later layer wins; a bad
 value keeps the value from the layer below it (the engine default when no layer set it) and warns. A value
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
@@ -154,6 +155,9 @@ SECOND_JUDGMENT_LANES = ("judge-xhigh", "judge-med", "judge-unit-max")
 SECOND_JUDGMENT_CLOSED = "cross-critic"
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30, "return_chars": 2500}
+# The return gate's limits for a teammate's peer handoff turn (hook_return.py): read from `## lean-limits` by
+# peer_limits under the same rule, kept out of DEFAULT_LIMITS so limits() and the `points` table stay as they are.
+PEER_LIMITS = {"peer_return_lines": 5, "peer_return_chars": 300}
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
 PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch", "records_root": ".claude/reports"}
@@ -397,15 +401,29 @@ def section_warnings(path: Path) -> list[str]:
 
 def limits(paths) -> tuple[dict, list[str]]:
     """Lean limits from the given layer files in order (None and missing files are skipped). Only a file
-    named devenv.local.md can set them."""
-    values, warns = dict(DEFAULT_LIMITS), []
+    named devenv.local.md can set them. The PEER_LIMITS keys are peer_limits' own: not warned about, not returned."""
+    return read_limits(paths, DEFAULT_LIMITS, PEER_LIMITS, True)
+
+
+def peer_limits(paths) -> tuple[dict, list[str]]:
+    """The PEER_LIMITS values from the same layer files under the same rule as limits() (a later layer wins, a bad
+    value keeps the one below it, LIMIT_CAP_FACTOR caps); it warns only about its own keys, since limits() reads the
+    same files and gives the unknown-key and unreadable-file warnings."""
+    return read_limits(paths, PEER_LIMITS, DEFAULT_LIMITS, False)
+
+
+def read_limits(paths, table, others, loud) -> tuple[dict, list[str]]:
+    """The `## lean-limits` values of the keys in `table` (limits, peer_limits). A key in `others` is skipped without
+    a word; another key, and a file that cannot be read, warn only when `loud`."""
+    values, warns = dict(table), []
     for path in paths:
         if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
             continue
         try:
             found = sections(path)
         except (OSError, UnicodeDecodeError):
-            warns.append(f"WARNING: rules file unreadable: {path}")
+            if loud:
+                warns.append(f"WARNING: rules file unreadable: {path}")
             continue
         for title, body in found:
             if section_id(title, ("lean-limits",)) is None:
@@ -415,10 +433,13 @@ def limits(paths) -> tuple[dict, list[str]]:
                 if not m:
                     continue
                 key, raw = m.group(1), m.group(2)
-                if key not in DEFAULT_LIMITS:
-                    warns.append(f"WARNING: lean-limits unknown key in {path}: {key}")
+                if key in others:
+                    continue
+                if key not in table:
+                    if loud:
+                        warns.append(f"WARNING: lean-limits unknown key in {path}: {key}")
                 elif re.fullmatch(r"[0-9]{1,9}", raw) and int(raw) > 0:
-                    cap = LIMIT_CAP_FACTOR * DEFAULT_LIMITS[key]
+                    cap = LIMIT_CAP_FACTOR * table[key]
                     if int(raw) > cap:
                         warns.append(f"WARNING: lean-limits {key} in {path}: {int(raw)} is over the cap {cap} "
                                      f"({LIMIT_CAP_FACTOR} x the default); using {cap}")

@@ -48,6 +48,29 @@ rewritten pointer that passes on `stop_hook_active` is never checked for its pat
 request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
 second line alone writes none. Whether the file holds this round's return is not checked.
 
+Peer handoff turn (the stop point only): while lean mode is on (an unreadable lean state keeps the usual judgement),
+a teammate's reply (its meta file, found as agent_def.meta_type finds it, has `taskKind` TEAMMATE) with no line
+starting with `return file:` is checked against the teammate's transcript (agent_transcript_path, else
+subagents/agent-<agent_id>.jsonl in the folder of transcript_path without .jsonl): its last PEER_TAIL bytes, the first
+line dropped when the read starts inside the file. A boundary record is a `user` record whose content is text, or a
+list holding a block that is not a tool result. This turn is every record after the first `assistant` record with
+stop_reason end_turn met reading back from the end once a boundary record has been passed. A known peer is a
+SendMessage recipient (a `tool_use` block of an `assistant` record; a trailing ` [ref]` and spaces dropped) in the
+read part other than MAIN_NAMES. The turn is a peer handoff turn only when all of these hold: this turn is in the read
+part; no line in it is BAD (lines split on `\n` only, a blank line is BAD) and no `user` record in it has another
+shape; every boundary record in it holds `teammate-message` tags and only whitespace outside them (text blocks of a
+list read the same way, tool results not read, any other block refused; as many opening as closing tags; the tag name
+and its attributes read by their exact names), each tag with exactly one `teammate_id`, a known peer; every
+SendMessage in it names a recipient, none goes to MAIN_NAMES (its last message may be part of a report to the main
+session), and each has a tool result, matched by its tool_use id, that did not fail (`is_error` true, or the
+record's toolUseResult with `success` false); a SendMessage to a known peer follows the last boundary record; and an end_turn record with text after that record, when already
+written, says the reply (both with spaces folded). Such a reply is judged for length only, against
+`peer_return_lines` and `peer_return_chars` (rules_layer.peer_limits, or `return_lines` and `return_chars` when those
+are smaller); one over them goes back once asking for whom it handed what, with the main session's matters sent to it
+by SendMessage and the `full text: <path>` line, and the save, the send-back record and `stop_hook_active` work as for
+any length hit. Every other case is judged as before; a teammate whose transcript cannot be found or read gives one
+stderr line of fixed words. The handback point never does this.
+
 Masking: before saving, both points mask the reply once (masked_reply: check_handoff.redact with narrow_keys, loaded
 there and not at the top), found in the reply as it came with no BEGIN paired with an END: the value of each provider
 token form (check_handoff.SECRET_PATTERNS, a line holding EXAMPLE included), each private key BEGIN or END marker (the
@@ -134,6 +157,17 @@ POINTER_RULE = "a pointer of at most 8 lines and 1,200 characters"
 POINTER_LINES = 8
 POINTER_CHARS = 1200
 RETURN_FILE = "return file:"
+# The peer handoff turn: a teammate's meta `taskKind`, the main session's names as a recipient and a sender, the bytes
+# of the transcript read from its end, the message tags, and the opening words of its rewrite request
+TEAMMATE = "in_process_teammate"
+MAIN_NAMES = ("main", "team-lead")
+PEER_TAIL = 2 * 1024 * 1024
+TAG_NAME = "<teammate-message"
+TAG_TOKEN = re.compile(r"<teammate-message(?=[\s>])|>")  # open_tags pairs each opening part with the next `>`
+TAG_CLOSE = "</teammate-message>"
+TAG_ATTRIBUTE = re.compile(r'(?:^|(?<=\s))([^\s="]+)="([^"]*)"')  # name="value" after a space; the name read whole
+PEER_TURN = "This turn handed the round"
+BAD = object()  # a transcript line that is not UTF-8 or not JSON
 POINTER_REASONS = {
     "many": "More than one line starts with `return file:`; a pointer has exactly one such line.",
     "path": "The path in the `return file:` line is not an existing non-empty regular file (a relative path is taken "
@@ -365,8 +399,8 @@ def git_out(cwd: Path, *args: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def limit_for(cwd) -> tuple:
-    """(`return_lines`, `return_chars`) from the user layer, then the project layer of `cwd` (none outside git)."""
+def layer_files(cwd) -> list:
+    """The user layer file, then the project layer file of `cwd` (none outside git)."""
     files = [rules_layer.user_file()[0]]
     if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
         top = git_out(Path(cwd), "rev-parse", "--show-toplevel")
@@ -375,10 +409,27 @@ def limit_for(cwd) -> tuple:
             common = git_out(Path(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir")
             linked = bool(git_dir and common and Path(git_dir) != Path(common))
             files.append(rules_layer.project_file(Path(top), Path(common).parent if linked else None)[0])
-    values, warns = rules_layer.limits(files)
+    return files
+
+
+def limit_for(cwd) -> tuple:
+    """(`return_lines`, `return_chars`) from the user layer, then the project layer of `cwd` (none outside git)."""
+    values, warns = rules_layer.limits(layer_files(cwd))
     for warn in warns:
         print(f"hook_return: {warn}", file=sys.stderr)
     return values["return_lines"], values["return_chars"]
+
+
+def peer_limit_for(cwd) -> tuple:
+    """(lines, characters) for a peer handoff turn: `peer_return_lines` and `peer_return_chars` (rules_layer.peer_limits,
+    same layers as limit_for), or `return_lines` and `return_chars` when those are smaller."""
+    files = layer_files(cwd)
+    values, warns = rules_layer.limits(files)
+    peer, more = rules_layer.peer_limits(files)
+    for warn in warns + more:
+        print(f"hook_return: {warn}", file=sys.stderr)
+    return (min(peer["peer_return_lines"], values["return_lines"]),
+            min(peer["peer_return_chars"], values["return_chars"]))
 
 
 def text_or_none(value):
@@ -628,6 +679,266 @@ def hits_for(text: str, payload) -> tuple:
     return hits, limits, found, bool(paths)
 
 
+# --- peer handoff turn ---------------------------------------------------------------------------------
+def agent_files(payload):
+    """(transcript, meta file) of this agent, found as agent_def.meta_type finds the meta file: the input's
+    agent_transcript_path, else subagents/agent-<agent_id>.jsonl in the folder of transcript_path without .jsonl; None
+    when neither rule applies or agent_def cannot be loaded."""
+    try:
+        ad = load_sibling("agent_def")
+    except Exception:  # an unloadable agent_def: no teammate is known, as meta_type gives
+        return None
+    own, main, agent = payload.get("agent_transcript_path"), payload.get("transcript_path"), payload.get("agent_id")
+    if isinstance(own, str) and own.endswith(".jsonl"):
+        return Path(own), Path(own[:-len(".jsonl")] + ".meta.json")
+    if isinstance(main, str) and main.endswith(".jsonl") and isinstance(agent, str) and ad.META_ID.fullmatch(agent):
+        folder = Path(main[:-len(".jsonl")]) / "subagents"
+        return folder / f"agent-{agent}.jsonl", folder / f"agent-{agent}.meta.json"
+    return None
+
+
+def teammate(meta: Path) -> bool:
+    """True when the meta file's `taskKind` is TEAMMATE. A file that is not regular, is over agent_def.META_MAX bytes,
+    cannot be read or is not JSON gives False without being opened or waited on (as agent_def.meta_type)."""
+    try:
+        if os.stat(meta).st_size > load_sibling("agent_def").META_MAX:
+            return False
+        found = json.loads(devenv_state.regular_text(meta))  # a FIFO raises OSError instead of blocking
+    except Exception:  # unreadable, not JSON, an unloadable agent_def: not known to be a teammate
+        return False
+    return isinstance(found, dict) and found.get("taskKind") == TEAMMATE
+
+
+def recipient(to):
+    """A SendMessage `to` without a trailing ` [ref]` and surrounding spaces (the rule of hook_agent's rule 7, read
+    once from the right so a long run of spaces costs linear time), or None."""
+    if not isinstance(to, str):
+        return None
+    name = to.strip()
+    if name.endswith("]"):
+        left = name.rfind("[")
+        if left > 0 and name[left - 1].isspace() and "]" not in name[left + 1:-1]:
+            name = name[:left].rstrip()
+    return name or None
+
+
+def tail_records(path) -> list:
+    """The records of the transcript's last PEER_TAIL bytes: one JSON value per line (lines split on `\\n` only), BAD
+    for a line that is not UTF-8 or not JSON, a blank line included; only the empty piece after the final newline is
+    left out, and the first line is dropped when the read starts inside the file (it may be cut). Raises OSError (a
+    FIFO, a folder or another file that is not regular included)."""
+    with devenv_state.regular_open(str(path)) as fh:
+        size = os.fstat(fh.fileno()).st_size
+        start = max(0, size - PEER_TAIL)
+        fh.seek(start)
+        rows = fh.read(size - start).split(b"\n")
+    if start:
+        rows = rows[1:]
+    if rows and rows[-1] == b"":
+        rows = rows[:-1]
+    out = []
+    for raw in rows:
+        try:
+            out.append(json.loads(raw.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            out.append(BAD)
+    return out
+
+
+def content_of(record):
+    message = record.get("message")
+    return message.get("content") if isinstance(message, dict) else None
+
+
+def record_kind(record) -> str:
+    """`boundary` (a `user` record whose content is text, or a list holding a block that is not a tool result),
+    `end` (an `assistant` record whose stop_reason is end_turn), `odd` (BAD, a value that is not an object, or a
+    `user` record of another shape) or `other` (tool results only, attachment, api-request-blob and the rest)."""
+    if not isinstance(record, dict):
+        return "odd"
+    if record.get("type") == "user":
+        content = content_of(record)
+        if isinstance(content, str):
+            return "boundary"
+        if isinstance(content, list) and content and all(isinstance(b, dict) for b in content):
+            return "other" if all(b.get("type") == "tool_result" for b in content) else "boundary"
+        return "odd"
+    message = record.get("message")
+    if record.get("type") == "assistant" and isinstance(message, dict) and message.get("stop_reason") == "end_turn":
+        return "end"
+    return "other"
+
+
+def message_calls(record) -> list:
+    """(tool_use id, recipient) of each SendMessage tool_use block of an `assistant` record; the recipient is None
+    when the input or its `to` gives none (recipient)."""
+    content = content_of(record) if isinstance(record, dict) and record.get("type") == "assistant" else None
+    if not isinstance(content, list):
+        return []
+    return [(b.get("id"), recipient(b["input"].get("to")) if isinstance(b.get("input"), dict) else None)
+            for b in content if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SendMessage"]
+
+
+def delivered(turn, calls) -> bool:
+    """True when every call (message_calls) has a tool result in `turn`, matched by its tool_use id, and none of them
+    failed: `is_error` true, or the record's toolUseResult with `success` false."""
+    results = {}
+    for record in turn:
+        content = content_of(record) if record.get("type") == "user" else None
+        if not isinstance(content, list):
+            continue
+        outcome = record.get("toolUseResult")
+        failed = isinstance(outcome, dict) and outcome.get("success") is False
+        for block in content:
+            if block.get("type") == "tool_result":
+                ok = block.get("is_error") is not True and not failed
+                results[block.get("tool_use_id")] = results.get(block.get("tool_use_id"), True) and ok
+    return all(isinstance(tid, str) and results.get(tid) is True for tid, _ in calls)
+
+
+def tag_senders(record):
+    """The `teammate_id` of every `teammate-message` tag of a boundary record, or None when who wrote it is not known:
+    a text holds other than whitespace outside its tags, its opening and closing tags differ in number, a tag has no
+    `teammate_id` attribute or more than one (attribute names read whole: `data-teammate_id` is another name), or a
+    list holds a block that is neither text nor a tool result (tool results are not read)."""
+    content = content_of(record)
+    if isinstance(content, str):
+        texts = [content]
+    else:
+        texts = []
+        for block in content:
+            if block.get("type") == "tool_result":
+                continue
+            if block.get("type") != "text" or not isinstance(block.get("text"), str):
+                return None
+            texts.append(block["text"])
+    ids = []
+    for text in texts:
+        opening = open_tags(text)
+        if opening is None or len(opening) != text.count(TAG_CLOSE):
+            return None
+        outside, pos = [], 0
+        for start, end in opening:
+            if start < pos:  # inside the tag before (nested): its id is still read below
+                continue
+            close = text.find(TAG_CLOSE, end)
+            if close < 0:
+                return None
+            outside.append(text[pos:start])
+            pos = close + len(TAG_CLOSE)
+        outside.append(text[pos:])
+        if "".join(outside).strip():
+            return None
+        for start, end in opening:
+            found = [value for name, value in TAG_ATTRIBUTE.findall(text[start + len(TAG_NAME):end - 1])
+                     if name == "teammate_id"]
+            if len(found) != 1:  # none, or two that may disagree
+                return None
+            ids.append(found[0])
+    return ids
+
+
+def open_tags(text: str):
+    """(start, end) of every opening `teammate-message` tag (from `<teammate-message` to the next `>`), found in one
+    scan so that a text with many opening parts takes linear time; None when an opening part meets another one, or the
+    end of the text, before its `>`."""
+    found, start = [], None
+    for token in TAG_TOKEN.finditer(text):
+        if token.group() != ">":
+            if start is not None:
+                return None
+            start = token.start()
+        elif start is not None:
+            found.append((start, token.end()))
+            start = None
+    return None if start is not None else found
+
+
+def end_text(record):
+    """The text blocks of an end record joined by newlines; "" for one without text (a thinking record); None when a
+    text block holds no string."""
+    content = content_of(record)
+    if not isinstance(content, list):
+        return None
+    texts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+    return None if any(not isinstance(t, str) for t in texts) else "\n".join(texts)
+
+
+def folded(text: str) -> str:
+    return " ".join(text.split())
+
+
+def peer_turn(payload, text) -> bool:
+    """True only when this stop ends a peer handoff turn (see the docstring); any doubt is False. A teammate whose
+    transcript cannot be found or read gives one stderr line of fixed words."""
+    if return_file_paths(text):  # a pointer keeps the pointer and mark checks
+        return False
+    files = agent_files(payload)
+    if files is None or not teammate(files[1]):
+        return False
+    try:
+        records = tail_records(files[0])
+    except FileNotFoundError:
+        print("hook_return: peer turn not judged (transcript missing); the usual limits apply", file=sys.stderr)
+        return False
+    except OSError:
+        print("hook_return: peer turn not judged (transcript unreadable); the usual limits apply", file=sys.stderr)
+        return False
+    start, passed = None, False
+    for at in range(len(records) - 1, -1, -1):
+        kind = record_kind(records[at])
+        if kind == "odd":  # inside this turn: a record nobody can say who wrote
+            return False
+        if kind == "boundary":
+            passed = True
+        elif kind == "end" and passed:
+            start = at + 1
+            break
+    if start is None:  # the turn before is not in the read part
+        return False
+    turn = records[start:]
+    bounds = [at for at, record in enumerate(turn) if record_kind(record) == "boundary"]
+    known = {name for record in records for _, name in message_calls(record) if name} - set(MAIN_NAMES)
+    if not bounds:
+        return False
+    calls = [found for record in turn for found in message_calls(record)]
+    if any(name is None or name in MAIN_NAMES for _, name in calls):  # nowhere known, or its end may report to main
+        return False
+    if not delivered(turn, calls):  # a handoff that failed or has no result
+        return False
+    for at in bounds:
+        ids = tag_senders(turn[at])
+        if not ids or any(sender not in known for sender in ids):
+            return False
+    after = turn[bounds[-1] + 1:]
+    if not any(name in known for record in after for _, name in message_calls(record)):
+        return False
+    for record in after:
+        if record_kind(record) == "end":
+            said = end_text(record)
+            if said is None or (said and folded(said) != folded(text)):
+                return False
+    return True
+
+
+def peer_reason_text(hits: dict, limits: tuple, saved) -> str:
+    """The rewrite request for a peer handoff turn over its limits (fixed words, the counts and the saved path)."""
+    line_limit, char_limit = limits
+    parts = []
+    if "lines" in hits:
+        parts.append(f"{hits['lines']}-line return; the limit for this turn is {line_limit} lines.")
+    if "chars" in hits:
+        parts.append(f"{hits['chars']}-character return; the limit for this turn is {char_limit} characters.")
+    parts.append(f"{PEER_TURN} to another teammate, so its last message is limited to {line_limit} lines and "
+                 f"{char_limit} characters: write only whom you handed what. The first-line and closing-line rules "
+                 "of your agent definition do not apply to this turn. Send anything the main session must decide or "
+                 "know to the main session with SendMessage.")
+    if saved is not None:
+        parts.append(f"The full text is saved in the file {saved}; put the line `full text: {saved}` in the rewrite "
+                     "(it counts toward the limit).")
+    return f"{HOOK_MARK} {' '.join(parts)} Then finish again."
+
+
 def found_by_meta(payload) -> bool:
     """True when the input (with an empty agent_type) resolves to an installed definition through the
     `customAgentType` of its meta file (resolved, meta_type)."""
@@ -650,6 +961,17 @@ def decide_stop(payload, root):
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
         return with_warning(None, warning)
+    if warning is None and peer_turn(payload, text):  # an unreadable lean state keeps the usual judgement
+        limits = peer_limit_for(payload.get("cwd"))
+        lines = count_lines(text)
+        hits = {name: n for name, n, cap in (("lines", lines, limits[0]), ("chars", chars, limits[1])) if n > cap}
+        if not hits:
+            record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
+            taken(payload, shown, saved, root, masked, mask)
+            return None
+        record("return_block", shown_on, root, lines=lines, bytes=size, chars=chars, no_method=0, **flags)
+        mark_sent_back(payload, root)
+        return {"decision": "block", "reason": peer_reason_text(hits, limits, saved)}
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits:
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
