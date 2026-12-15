@@ -1089,12 +1089,53 @@ def resume_contract_failures(lines: "list[str]", git: "bool | None" = None, path
     return [msg for _, msgs in resume_contract_parts(lines, git, path) for msg in msgs]
 
 
+def config_dir() -> "Path | None":
+    """CLAUDE_CONFIG_DIR as an absolute folder (a `~` is expanded, a relative value is taken from the current
+    folder) when it is set to a folder that exists, else None. Read at every call."""
+    raw = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if raw:
+        try:
+            folder = Path(raw).expanduser().absolute()
+            if folder.is_dir():
+                return folder
+        except (OSError, RuntimeError, KeyError):  # an unreadable value or no home: the default folder
+            pass
+    return None
+
+
+def claude_home() -> Path:
+    """The configuration folder: config_dir(), else ~/.claude. handoff_state.py holds the same rule in one body (the
+    two files do not import each other; tests/test_cfgdir.py pins that they agree)."""
+    return config_dir() or Path.home() / ".claude"
+
+
+def projects_folders(home: "Path | None" = None) -> "list[Path]":
+    """The `projects` folders to look in, in order: the CLAUDE_CONFIG_DIR one when it names a folder, then the
+    `home` (default: the process's home) ~/.claude one, once when both are the same folder. A search takes the first
+    that holds a hit and never joins two."""
+    second = (home or Path.home()) / ".claude" / "projects"
+    cfg = config_dir()
+    if cfg is None:
+        return [second]
+    first = cfg / "projects"
+    try:
+        same = first.resolve() == second.resolve()
+    except (OSError, RuntimeError):
+        same = first == second
+    return [first] if same else [first, second]
+
+
 def find_transcript(session_id: str) -> "Path | None":
-    """~/.claude/projects/*/<id>.jsonl for a UUID: the most recently modified copy, on a tie the first path."""
+    """<CLAUDE_CONFIG_DIR>/projects/*/<id>.jsonl for a UUID, and ~/.claude/projects/*/<id>.jsonl only when that has
+    none: the most recently modified copy, on a tie the first path."""
     if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
         return None
+    found = []
     try:
-        found = sorted((Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
+        for base in projects_folders():
+            found = sorted(base.glob(f"*/{session_id}.jsonl"))
+            if any(p.is_file() for p in found):  # the same test as transcript_copies: one folder for both
+                break
     except (OSError, RuntimeError, KeyError):  # no home
         return None
     best, newest = None, 0.0
@@ -1108,15 +1149,41 @@ def find_transcript(session_id: str) -> "Path | None":
     return best
 
 
-def transcript_copies(session_id: str, home: "Path | None" = None) -> "list[Path]":
+def distinct_files(paths: "list[Path]") -> "list[Path]":
+    """`paths` without a second path to the same file (a link), the first of each kept, in order."""
+    seen, out = set(), []
+    for p in paths:
+        try:
+            st = p.stat()
+            key = (st.st_dev, st.st_ino) if st.st_ino else None
+        except OSError:
+            key = None
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(p)
+    return out
+
+
+def transcript_copies(session_id: str, home: "Path | None" = None, *, config_first: bool = False) -> "list[Path]":
     """Every ~/.claude/projects/<folder>/<id>.jsonl of a session id, sorted. One session has one transcript: two or
     more mean a copy was placed, so the checks that rest on the transcript do not judge (the handoff gates here,
-    and review_exempt.py, which uses this function too). `home` replaces the home folder."""
+    and review_exempt.py, which uses this function too). `home` replaces the home folder. With `config_first`
+    (the handoff callers) the copies are those of <CLAUDE_CONFIG_DIR>/projects, or of ~/.claude/projects when that
+    has none, a file reached through a link counted once; review_exempt.py does not pass it and reads ~/.claude
+    only (and counts every path)."""
     if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
         return []
     try:
-        base = (home or Path.home()) / ".claude" / "projects"
-        return sorted(p for p in base.glob(f"*/{session_id}.jsonl") if p.is_file())
+        if not config_first:
+            base = (home or Path.home()) / ".claude" / "projects"
+            return sorted(p for p in base.glob(f"*/{session_id}.jsonl") if p.is_file())
+        for base in projects_folders(home):
+            copies = sorted(p for p in base.glob(f"*/{session_id}.jsonl") if p.is_file())
+            if copies:
+                return distinct_files(copies)
+        return []
     except (OSError, RuntimeError, KeyError):  # no home
         return []
 
@@ -1520,7 +1587,7 @@ def handoff_gates(session_id: str, lines: "list[str]", handoff_path: "Path | str
              "before_unrelated": None, "reviews_found": None, "reviews_recorded": None, "baseline_ts": None,
              "review_note": None}
     try:
-        if len(transcript_copies(session_id)) > 1:
+        if len(transcript_copies(session_id, config_first=True)) > 1:
             return dict(empty, msg_reason=COPIES_REASON, review_reason=COPIES_REASON)
         transcript, base = find_transcript(session_id), None
         if transcript is not None and handoff_path is not None:
@@ -2388,7 +2455,7 @@ def work_after_handoff(session_id: str, handoff_path: "Path | str", lines: "list
     With `labels`, the key of a lane or runner is shown as `<name> (<id>)` (also accepted as an item key). File times
     are never read. Never raises."""
     try:
-        if len(transcript_copies(session_id)) > 1:
+        if len(transcript_copies(session_id, config_first=True)) > 1:
             return [], COPIES_REASON
         transcript = find_transcript(session_id)
         if transcript is None:

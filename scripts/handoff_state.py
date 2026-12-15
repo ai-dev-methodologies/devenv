@@ -74,7 +74,8 @@ body is never evidence for `continue:`.
 
 In the default mode, when CLAUDE_CODE_SESSION_ID is a UUID, `session id: <id>` and
 `transcript: <path | none (not found)>` follow the state block (also outside git); the path is the
-newest ~/.claude/projects/*/<id>.jsonl. Without the variable there are no such lines.
+newest <CLAUDE_CONFIG_DIR>/projects/*/<id>.jsonl, or ~/.claude/projects/*/<id>.jsonl when that has none. Without the
+variable there are no such lines.
 
 In resume mode, when the chosen handoff's head carries `**Session:** <UUID>`, that session's transcript
 is read again: the messages the user gave it after its baseline /handoff input (below) that the file's
@@ -144,7 +145,8 @@ The changed-file list is written to
 so a resume does not start by paying for a long listing.
 
 `live subagent: <name> -> <state> (<reason>)` judges each Live subagents item from the newest copy of
-~/.claude/projects/*/*/subagents/agent-<id>.jsonl (or */subagents/, or a `result` that is a .jsonl file),
+<CLAUDE_CONFIG_DIR>/projects/*/*/subagents/agent-<id>.jsonl (or */subagents/; ~/.claude/projects when that folder has
+none; or a `result` that is a .jsonl file),
 reading only its last 256 KiB: a final stop_reason end_turn, stop_sequence, max_tokens or refusal is
 `returned`; otherwise `running?` while the copy changed in the last 15 minutes, `lost` once `expected-by`
 (an ISO time) has passed or it has been still for over 60 minutes, else `running? (idle)`. No copy is
@@ -233,7 +235,6 @@ STALE_SECONDS = 60 * 60
 RETURNED_STOPS = ("end_turn", "stop_sequence", "max_tokens", "refusal")
 NAME_ID_RE = re.compile(r"\(([^()]*)\)\s*$")
 ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
-PROJECTS_DIR = HOME / ".claude" / "projects"
 LEAN_FILE = HOME / ".claude" / "state" / "lean-mode.json"
 INTERNAL_ERROR = 4
 CONTINUE_FLAGS = ("--continue", "--c")
@@ -935,13 +936,43 @@ def is_past(value: str) -> bool:
     return when < datetime.now(when.tzinfo)
 
 
+def claude_home() -> Path:
+    """The configuration folder: CLAUDE_CONFIG_DIR as an absolute folder (a `~` is expanded, a relative value is taken
+    from the current folder) when it is set to a folder that exists, else ~/.claude. Read at every call.
+    check_handoff.py holds the same rule (the two files do not import each other; tests/test_cfgdir.py pins it)."""
+    raw = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if raw:
+        try:
+            folder = Path(raw).expanduser().absolute()
+            if folder.is_dir():
+                return folder
+        except (OSError, RuntimeError, KeyError):  # an unreadable value or no home: the default folder
+            pass
+    return Path.home() / ".claude"
+
+
+def subagent_copies(sid: str) -> "list[Path]":
+    """The copies of agent-<sid>.jsonl under <CLAUDE_CONFIG_DIR>/projects, or under ~/.claude/projects when that has
+    none (never both; once when both are the same folder)."""
+    first, second = claude_home() / "projects", Path.home() / ".claude" / "projects"
+    try:
+        same = first.resolve() == second.resolve()
+    except (OSError, RuntimeError):
+        same = first == second
+    for base in ([first] if same else [first, second]):
+        found = [*base.glob(f"*/*/subagents/agent-{sid}.jsonl"), *base.glob(f"*/subagents/agent-{sid}.jsonl")]
+        if found:
+            return found
+    return []
+
+
 def subagent_state(item: dict) -> str:
     """`<state> (<reason>)` of one Live subagents item, judged from the newest copy of its transcript."""
     m = NAME_ID_RE.search(item.get("name", ""))
     sid = m.group(1).strip() if m else ""
     if not ID_RE.match(sid):
         return "unknown (id not usable)"
-    copies = [*PROJECTS_DIR.glob(f"*/*/subagents/agent-{sid}.jsonl"), *PROJECTS_DIR.glob(f"*/subagents/agent-{sid}.jsonl")]
+    copies = subagent_copies(sid)
     result = item.get("result", "").strip("` ")
     if result.endswith(".jsonl"):
         copies.append(Path(result).expanduser())
