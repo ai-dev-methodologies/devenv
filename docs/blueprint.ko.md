@@ -296,7 +296,7 @@ flowchart TD
 flowchart TD
     I1["claude plugin marketplace add"] --> I2["python 옵션과 함께 claude plugin install"]
     I2 --> I3["새 세션: /devenv:doctor, 마지막 줄 fail=0"]
-    I3 --> S1["/devenv:setup: 질문 네 개"]
+    I3 --> S1["/devenv:setup: 질문 다섯 개"]
     S1 --> S2["답에 따른 dry-run"]
     S2 --> S3{"같은 이름 파일이나 겹치는 줄이 있는가"}
     S3 -->|"있다"| S4["각각 한 번 묻는다: 받기, 고르기, 유지"]
@@ -310,7 +310,7 @@ flowchart TD
     U4 --> S1
 ```
 
-- 질문 네 개는 위임 구조 묶음, 메인 세션 묶음, `CLAUDE.md` 블록 절, 교차 비판이다.
+- 질문 네 개는 위임 구조 묶음, 메인 세션 묶음, `CLAUDE.md` 블록 절, 교차 비판, 둘째 판정 레인이다.
 - 엔진이 기대는 것은 동의하면 묻지 않고 설치한다. 연결 명령 `/lean`·컨텍스트 정지 규칙·진입 스크립트·사용자 규칙 파일(없을 때만)이 그것이다.
 - 사용자가 고친 파일이나 기록 없이 원래 있던 파일은 충돌이다. `/devenv:setup`에서 고를 때만 덮어쓴다.
 
@@ -432,7 +432,7 @@ macOS와 Linux를 지원한다. `bin/devenv-py`가 POSIX 셸 스크립트라 Win
 
 ### 6.2 setup: 무엇을 고르고 무엇이 바뀌는가
 
-setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고, 프로젝트가 스스로 고르는 것은 아래 여섯 묶음이다. 세션에서 `/devenv:setup`을 실행한다. 질문 네 개를 권장안과 함께 묻는다.
+setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고, 프로젝트가 스스로 고르는 것은 아래 여섯 묶음이다. 세션에서 `/devenv:setup`을 실행한다. 질문 다섯 개를 권장안과 함께 묻는다.
 
 | 질문 | 권장 | 「예」가 바꾸는 것 |
 |---|---|---|
@@ -440,6 +440,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 | 2. 메인 세션 | 예 | 작업 순서 규칙과 사용자 입력 표시 규칙을 놓는다 |
 | 3. 블록 절 | Operating rules·Git hygiene·Coding guidelines | 고른 항목을 `~/.claude/CLAUDE.md`의 표시 블록에 쓴다. 아무것도 고르지 않으면 `CLAUDE.md`를 열지 않는다 |
 | 4. 교차 비판 | 이미 쓰는 것. 없으면 none | 도구·model·effort를 사용자 층의 `## cross-critic`에 저장한다. `none`이면 교차 비판이 없다 |
+| 5. 둘째 판정 레인 | 엔진 기본 레인 | 아무것도 쓰지 않는다. 다른 레인은 프로젝트의 `.claude/devenv.local.md`에 넣을 두 줄로 보여 주고, setup은 그 파일을 고치지 않는다 |
 
 그다음 dry-run이 쓸 내용을 보여 준다. 같은 이름의 기존 파일과 고른 항목과 같은 말을 하는 블록 밖 줄은 있을 때만 묻는다. 「예」라고 답하기 전에는 아무것도 쓰지 않는다. `/devenv:setup decline`은 이 버전을 거절했다고 기록한다.
 

@@ -111,25 +111,25 @@ class ResolveTests(Base):
                 self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
 
     def test_user_section_overrides_engine_default_per_field(self):
-        self.section(f"claude-effort: xhigh\n{TOOL}-models: x1, x2\n")
-        self.expect(self.resolve(), (CLAUDE_MODEL, "xhigh", "engine", "user"), ("x1", TOOL_EFFORT, "user", "engine"),
+        self.section(f"claude-effort: max\n{TOOL}-models: x1, x2\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), ("x1", TOOL_EFFORT, "user", "engine"),
                     ([CLAUDE_MODEL], ["x1", "x2"]))
         self.section("claude-models: u1\n")
         self.expect(self.resolve(), ("u1", CLAUDE_EFFORT, "user", "engine"), self.engine(TOOL), (["u1"], [TOOL_MODEL]))
 
     def test_call_values_override_user_values(self):
-        self.section(f"claude-models: u1, u2\nclaude-effort: low\n{TOOL}-models: x1, x2\n{TOOL}-effort: medium\n")
+        self.section(f"claude-models: u1, u2\nclaude-effort: low\n{TOOL}-models: x1, x2\n{TOOL}-effort: high\n")
         cands = (["u1", "u2"], ["x1", "x2"])
         proc = self.resolve("--claude-model", "u2", "--claude-effort", "high", CANDIDATES_FLAG[TOOL], "x2",
                             EFFORT_FLAG[TOOL], "low")
         self.expect(proc, ("u2", "high", "call", "call"), ("x2", "low", "call", "call"), cands)
         self.expect(self.resolve("--claude-effort", "max"), ("u1", "max", "user", "call"),
-                    ("x1", "medium", "user", "user"), cands)
+                    ("x1", "high", "user", "user"), cands)
         self.expect(self.resolve(CANDIDATES_FLAG[TOOL], "x2"), ("u1", "low", "user", "user"),
-                    ("x2", "medium", "call", "user"), cands)
+                    ("x2", "high", "call", "user"), cands)
         # a call value equal to the user's default is still the call's
-        self.expect(self.resolve("--claude-model", "u1", EFFORT_FLAG[TOOL], "medium"), ("u1", "low", "call", "user"),
-                    ("x1", "medium", "user", "call"), cands)
+        self.expect(self.resolve("--claude-model", "u1", EFFORT_FLAG[TOOL], "high"), ("u1", "low", "call", "user"),
+                    ("x1", "high", "user", "call"), cands)
 
     def test_first_candidate_is_default_model(self):
         self.section("claude-models: u1, u2, u3\n")
@@ -162,8 +162,8 @@ class ResolveTests(Base):
                           f"WARNING: cross-verify unknown key in {self.user}: provider"], proc.stderr.splitlines())
 
     def test_duplicate_key_warns_and_the_last_wins(self):
-        self.section("claude-effort: low\nclaude-effort: xhigh\n")
-        self.expect(self.resolve(), (CLAUDE_MODEL, "xhigh", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]),
+        self.section("claude-effort: low\nclaude-effort: max\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]),
                     stderr=f"WARNING: cross-verify claude-effort given twice in {self.user}; the last one is used\n")
 
     def test_section_inside_a_code_fence_is_ignored(self):
@@ -211,16 +211,16 @@ class ResolveTests(Base):
         legacy = self.user.with_name("handoff-rules.local.md")
         self.write("## cross-verify\nclaude-effort: low\nclaude-models: old1\n", legacy)
         self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
-        self.section("claude-effort: xhigh\n")
-        self.expect(self.resolve(), (CLAUDE_MODEL, "xhigh", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
+        self.section("claude-effort: max\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
 
     def test_two_cross_verify_sections_are_read_together(self):
         self.write(OTHER + "\n## cross-verify\nclaude-effort: low\n\n## notes\ntext\n\n"
-                   f"## cross-verify\n{TOOL}-effort: medium\n")
-        self.expect(self.resolve(), (CLAUDE_MODEL, "low", "engine", "user"), (TOOL_MODEL, "medium", "engine", "user"),
+                   f"## cross-verify\n{TOOL}-effort: high\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "low", "engine", "user"), (TOOL_MODEL, "high", "engine", "user"),
                     ([CLAUDE_MODEL], [TOOL_MODEL]))
-        self.write("## cross-verify\nclaude-effort: low\n\n## notes\ntext\n\n## cross-verify\nclaude-effort: xhigh\n")
-        self.expect(self.resolve(), (CLAUDE_MODEL, "xhigh", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]),
+        self.write("## cross-verify\nclaude-effort: low\n\n## notes\ntext\n\n## cross-verify\nclaude-effort: max\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]),
                     stderr=f"WARNING: cross-verify claude-effort given twice in {self.user}; the last one is used\n")
 
 
@@ -385,6 +385,8 @@ class SourceTests(unittest.TestCase):
             with self.subTest(name=label):
                 self.assertEqual(1, len(rx.findall(self.text)))
                 self.assertEqual(1, len(rx.findall(inside)))
+        # the old default alias is gone from the script (it stays exempt in the public scan, so only this test sees it)
+        self.assertEqual([], re.findall(r"(?i)\b" + ALIAS + r"\b", self.text))
 
 
 class ExemptionTests(unittest.TestCase):
@@ -508,8 +510,8 @@ REQUIRED_LINES = [
     ("Suggest no more than high for the <tool> lane until it is confirmed that the <tool> tool"
      " accepts xhigh; a value the user gives in a flag is sent as given."),
     "State the chosen values in one line before the first call:",
-    ("cross-verify effort: claude high -> xhigh, <tool> high -> high (base high from engine;"
-     " raised: the target changes a gate)"),
+    ("cross-verify effort: claude xhigh -> xhigh, <tool> medium -> high (base from engine: claude xhigh,"
+     " <tool> medium; raised: the target changes a gate)"),
     "## cross-verify",
     "claude-models: <name>, <name>",
     "claude-effort: <low | medium | high | xhigh | max>",
