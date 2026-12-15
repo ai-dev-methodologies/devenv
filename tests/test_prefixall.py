@@ -24,6 +24,7 @@ command of these tables is run. This module imports no other test module.
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -183,6 +184,13 @@ STRIPPED = (
     ("(env >/dev/null cat notes/a)", "( >/dev/null cat notes/a)"),
     ("true&env timeout 5 >/dev/null cat notes/a", "true& >/dev/null cat notes/a"),  # two wrappers side by side
     ("true&env cat notes/a", "true&cat notes/a"),  # a word after the cut: no blank
+    ("true;env &>/dev/null cat notes/a", "true; &>/dev/null cat notes/a"),
+    # fix pass 8: the characters beside the cut are read past line joins (backslash and line break) next to it
+    ('true&timeout 5 \\\n>/dev/null git clean -fdx', 'true& \\\n>/dev/null git clean -fdx'),
+    ('true&\\\ntimeout 5 >/dev/null git clean -fdx', 'true&\\\n >/dev/null git clean -fdx'),
+    ('true&timeout 5 \\\n\\\n>/dev/null git clean -fdx', 'true& \\\n\\\n>/dev/null git clean -fdx'),
+    ('true&doas \\\n>/dev/null git clean -fdx', 'true& \\\n>/dev/null git clean -fdx'),
+    ('true&timeout 5 \\\r\n>/dev/null git clean -fdx', 'true& \\\r\n>/dev/null git clean -fdx'),
 )
 # (a command with a wrapper, the same command without it): the same judgement (fix pass 1, finding H1)
 PAIRS = (
@@ -571,6 +579,12 @@ ROWS = (
     ('argword', '2', 'ls . | timeout 5 xargs echo rm', 'ls . | xargs echo rm', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     # fix pass 7b (finding H1): the parent's value for `true& >/dev/null git clean -fdx`
     ('joined', '2', 'true&timeout 5 >/dev/null git clean -fdx', 'true& >/dev/null git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    # fix pass 8: a line join beside the cut; the parent's value for the text with the blank
+    ('joined', '2', 'true&timeout 5 \\\n>/dev/null git clean -fdx', 'true& \\\n>/dev/null git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('joined', '2', 'true&\\\ntimeout 5 >/dev/null git clean -fdx', 'true&\\\n >/dev/null git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('joined', '2', 'true&timeout 5 \\\n\\\n>/dev/null git clean -fdx', 'true& \\\n\\\n>/dev/null git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('joined', '2', 'true&doas \\\n>/dev/null git clean -fdx', 'true& \\\n>/dev/null git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('joined', '2', 'true&timeout 5 \\\r\n>/dev/null git clean -fdx', 'true& \\\r\n>/dev/null git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
 )
 
 
@@ -895,6 +909,27 @@ class TestTheMemos(InProject):
                 wrong.append(f"{command[:80]!r}: on {on}, off {off}")
         self.assertEqual([], wrong)
 
+    def test_a_path_that_is_no_folder_in_a_nested_repository(self):
+        """Fix pass 8: `sub/x/..` with no `sub/x` at judging time is no folder, so it keeps its own key and does not take
+        the answer of `sub` (a repository of its own whose work tree does not hold the state folder)."""
+        subprocess.run(["git", "init", "-q", str(self.proj / "sub")], check=True)
+        self.addCleanup(shutil.rmtree, self.proj / "sub")
+        for command in ("ln -s ../scripts sub/x; git -C sub clean -fd; git -C sub/x/.. clean -fd",
+                        "timeout 5 git -C sub clean -fd; timeout 5 git -C sub/x/.. clean -fd"):
+            with self.subTest(command=command):
+                asked, real = [], hook_read.state_ignored_asked
+
+                def counted(here, imps):
+                    asked.append(here)
+                    return real(here, imps)
+                with mock.patch.object(hook_read, "state_ignored_asked", side_effect=counted):
+                    self.assertEqual(4, self.wipe(command))
+                self.assertEqual(2, len(asked))
+                on = self.values(command)
+                with MemoOff():
+                    off = self.values(command)
+                self.assertEqual(off, on)
+
     def test_data_chain_once_per_segment(self):
         seen, real = [], hook_read.data_chain
 
@@ -1013,3 +1048,26 @@ class TestTheIgnoredState(unittest.TestCase):
         with mock.patch.object(hook_read, "state_ignored_asked", side_effect=changing):
             self.assertEqual(0, self.wipe("git clean -fd; git clean -fd"))
         self.assertEqual(1, len(asked))
+
+    def test_a_path_that_is_no_folder_keeps_its_own_key(self):
+        """Fix pass 8: a `-C` path that is no folder at judging time (a missing name, a dangling link before `..`) is
+        keyed as written, so it does not take the answer of the folder its letters fold to."""
+        link = self.proj / "dang"
+        link.symlink_to("missing/inner")
+        self.addCleanup(link.unlink)
+        for command in ("git clean -fd; git -C nonexist/.. clean -fd",
+                        "timeout 5 git clean -fd; timeout 5 git -C nonexist/.. clean -fd",
+                        "git clean -fd; git -C sub/nope/../.. clean -fd", "git clean -fd; git -C dang/../.. clean -fd"):
+            with self.subTest(command=command):
+                asked, real = [], hook_read.state_ignored_asked
+
+                def counted(here, imps):
+                    asked.append(here)
+                    return real(here, imps)
+                with mock.patch.object(hook_read, "state_ignored_asked", side_effect=counted):
+                    self.assertEqual(4, self.wipe(command))
+                self.assertEqual(2, len(asked))
+                on = self.values(command)
+                with MemoOff():
+                    off = self.values(command)
+                self.assertEqual(off, on)

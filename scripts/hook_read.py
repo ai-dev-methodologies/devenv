@@ -1110,13 +1110,30 @@ def without_wrappers(command, reading=None):
         kept, at = [], 0  # the slices left, joined once (fix pass 7: a cut each copied the rest of the text)
         for start, stop in regions:
             kept.append(command[at:start])
-            if 0 < start and stop < len(command) and command[start - 1] in "&|;<>()" and command[stop] in "&|;<>()":
+            if all(ch and ch in "&|;<>()" for ch in cut_neighbours(command, start, stop)):
                 kept.append(" ")  # `true&env >x cat` is `true& >x cat`, not `true&>x cat` (fix pass 7b)
             at = stop
         kept.append(command[at:])
         return "".join(kept)
     except Exception:  # a text this cut trips on keeps the old reading only
         return None
+
+
+def cut_neighbours(command, start, stop):
+    """The characters just before `start` and at `stop` of a cut in `command`, read past the line joins (a backslash
+    and `\\n` or `\\r\\n`) beside the cut, which wipe_text takes out; "" at an end of the text (fix pass 8)."""
+    i = start - 1
+    while True:
+        if i >= 1 and command[i - 1:i + 1] == "\\\n":
+            i -= 2
+        elif i >= 2 and command[i - 2:i + 1] == "\\\r\n":
+            i -= 3
+        else:
+            break
+    j = stop
+    while command.startswith("\\\n", j) or command.startswith("\\\r\n", j):
+        j += 2 if command[j + 1] == "\n" else 3
+    return command[i] if i >= 0 else "", command[j] if j < len(command) else ""
 
 
 def wrapper_cuts(wrappers):
@@ -1363,7 +1380,9 @@ def state_ignored(here, imps):
     """state_ignored_asked, asked once per (folder, improve roots) inside one state_wipe call, the folder keyed by
     key_path (`-C .`, `-C ./` and the full path are one folder; `lnk/..` is the one above the link's target, as git
     finds it; fix pass 7)."""
-    answers, key = IGNORED_ANSWERS[0], (key_path(here), tuple(imps))
+    # a path that is no folder now (a missing name, a file, a dangling link before `..`) is keyed as written: its
+    # letters may fold to another folder whose answer it must not take (fix pass 8)
+    answers, key = IGNORED_ANSWERS[0], (key_path(here) if os.path.isdir(here) else here, tuple(imps))
     if answers is None:
         return state_ignored_asked(here, imps)
     if key not in answers:
