@@ -370,12 +370,13 @@ Setup installs what the engine itself relies on without a question, and asks onl
 | Asked: 2. main session (group `main-session`, recommended) | The rules `parallel-first-main-role.md` (with the work order) and `user-input-visibility.md` | `~/.claude/rules/` |
 | Asked: 3. block sections | The sections of the block between `<!-- DEVENV:START version=… -->` and `<!-- DEVENV:END -->` (49 items in 10 sections; recommended: Operating rules, Git hygiene, Coding guidelines). Single items can be added or dropped by id. With nothing chosen, `CLAUDE.md` is never opened | `~/.claude/CLAUDE.md` |
 | Asked: 4. cross critic | The cross critic choice (see "Cross Critic"). Only with Codex is the quota check script `codex_quota.py` placed (group `codex`) | `## cross-critic`, `~/.claude/scripts/` |
+| Asked: 5. second judgment lane | Which lane runs the second judgment of a unit: the engine default (recommended) or a lane on a model that spends many more tokens. Only another lane is shown, as two lines for you to put in the project's `.claude/devenv.local.md`; setup writes no file for it (the lane values are listed under the override points) | - |
 | Asked when there is one | A file of the same name that already exists, and a line outside the block that says the same as a chosen item | - |
 | Defaults, not asked | Context stop levels (`## context-guard`), lean keywords and limits, `## paths`, `## priority`, `## worker-rules`. Change them in those sections of `devenv.local.md` | - |
 | Not shipped | Three personal policy lines (no AI attribution trailer, the self-learning log, the progress report format), kept in `baseline-candidates/claude-md-candidates.md` | - |
 
 - First apply: `/devenv:setup` runs in this order, and writes only after you say yes. That yes is recorded as consent in `~/.claude/state/devenv-baseline.json`.
-  1. The four questions, each with its recommendation and the reason in one line.
+  1. The five questions, each with its recommendation and the reason in one line.
   2. A dry-run with your answers (`baseline_sync.py --groups … --sections …`).
   3. Files of the same name that already exist, only when there are any: one question for all of them, with all to the bundle version (recommended, after a backup), choose per file, or keep mine.
   4. Bringing `CLAUDE.md` up to date, only when a line outside the block says the same as a chosen item: one table of line number, line and item id, with remove all, choose lines, or keep them. `baseline_sync.py --outside-lines` lists the lines; the session proposes the matches and you decide.
@@ -397,7 +398,7 @@ Setup installs what the engine itself relies on without a question, and asks onl
 ### Cross Critic
 A cross critic is a second reviewer from another tool or model that reviews plans next to the critic lane of `/devenv:cycle`. Whether it runs is the `external-critic` override point (off by default), set in the user layer or the project layer; the project layer wins. The two names split one job: `external-critic` turns the lane on and names the command that must pass before a call, and `cross-critic` holds the tool, model and effort. Which one runs is your choice, asked once and kept in `## cross-critic` of `~/.claude/devenv.local.md` (user layer only).
 
-- When you are asked: in `/devenv:setup` (question 4 of Step 1, saved in Step 6), and the first time a cycle calls the cross critic while no valid choice is stored. devenv picks no model and no effort; you name them.
+- When you are asked: in `/devenv:setup` (question 4 of Step 1, saved in Step 6), and the first time a cycle calls the cross critic while no valid choice is stored. Setup shows the recommended values and you choose: Codex's astra model of release 6.3 at `medium` effort (recommended) or `high`, and `opus` at `xhigh` as the Claude model to use instead. A value you did not name is asked for, never filled in.
 - The choices:
   - `provider: codex`: the Codex model and effort, plus the Claude `fallback-model` and `fallback-effort` used when the quota check fails, or `fallback-model: none` for no lane then.
   - `provider: claude`: a model alias and an effort (`low`, `medium`, `high`, `xhigh` or `max`).

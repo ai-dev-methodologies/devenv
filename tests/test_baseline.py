@@ -1261,7 +1261,7 @@ class SetupSkillTests(unittest.TestCase):
 
     def test_choices_first_then_dry_run_then_situational_questions_then_apply(self):
         flat = " ".join(self.text.split())
-        steps = [flat.index(s) for s in ("## Step 1: the four choices", "## Step 2: dry-run",
+        steps = [flat.index(s) for s in ("## Step 1: the five choices", "## Step 2: dry-run",
                                          "## Step 3: files that already exist", "## Step 4: bring CLAUDE.md up to date",
                                          "## Step 5: apply or decline", "## Step 6: save the cross critic",
                                          "## After setup")]
@@ -1279,14 +1279,15 @@ class SetupSkillTests(unittest.TestCase):
                        "Ask this only when the dry-run shows"):
             self.assertIn(needle, flat)
 
-    def test_four_questions_in_order_each_with_a_recommendation_and_a_reason(self):
-        block = self.text.split("## Step 1: the four choices", 1)[1].split("```text", 1)[1].split("```", 1)[0]
+    def test_five_questions_in_order_each_with_a_recommendation_and_a_reason(self):
+        block = self.text.split("## Step 1: the five choices", 1)[1].split("```text", 1)[1].split("```", 1)[0]
         lines = [ln.strip() for ln in block.strip().splitlines()]
-        questions = [ln for ln in lines if re.match(r"^[1-4]\. ", ln)]
-        self.assertEqual(["1. Delegation:", "2. Main session:", "3. CLAUDE.md block:", "4. Cross critic:"],
+        questions = [ln for ln in lines if re.match(r"^[1-5]\. ", ln)]
+        self.assertEqual(["1. Delegation:", "2. Main session:", "3. CLAUDE.md block:", "4. Cross critic:",
+                          "5. Second-judgment lane:"],
                          [q.split(" ", 1)[0] + " " + q.split(" ", 1)[1].split(":", 1)[0] + ":" for q in questions])
         recommended = [ln for ln in lines if ln.startswith("Recommended: ")]
-        self.assertEqual(4, len(recommended))
+        self.assertEqual(5, len(recommended))
         self.assertIn("Recommended: Operating rules, Git hygiene, Coding guidelines.", recommended[2])
         for ln in recommended:
             self.assertGreaterEqual(len(ln.split(". ")), 2, f"a reason after the recommendation: {ln}")

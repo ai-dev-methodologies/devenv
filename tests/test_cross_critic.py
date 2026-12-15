@@ -254,7 +254,7 @@ class SkillTests(unittest.TestCase):
     def test_setup_asks_in_step_1_and_saves_in_step_6(self):
         self.assertLess(self.setup.index("## Step 5: apply or decline"),
                         self.setup.index("## Step 6: save the cross critic"))
-        ask = self.setup.split("## Step 1: the four choices", 1)[1].split("## Step 2: dry-run", 1)[0]
+        ask = self.setup.split("## Step 1: the five choices", 1)[1].split("## Step 2: dry-run", 1)[0]
         for needle in ("cross_critic.py detect", "cross_critic.py get", UNSET, f"{TOOL}=missing"):
             self.assertIn(needle, ask)
         self.assertLess(ask.index("cross_critic.py detect"), ask.index("cross_critic.py get"))

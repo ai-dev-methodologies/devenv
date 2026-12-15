@@ -381,12 +381,13 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 묻는 것 2. 메인 세션 운영 방식(묶음 `main-session`, 권장) | 규칙 `parallel-first-main-role.md`(작업 순서 포함)·`user-input-visibility.md` | `~/.claude/rules/` |
 | 묻는 것 3. 블록 절 | `<!-- DEVENV:START version=… -->`와 `<!-- DEVENV:END -->` 사이 블록의 절. 10개 절에 항목 49개다. 권장은 Operating rules·Git hygiene·Coding guidelines다. 항목 id로 하나씩 더하거나 뺄 수 있다. 아무것도 고르지 않으면 `CLAUDE.md`를 열지 않는다 | `~/.claude/CLAUDE.md` |
 | 묻는 것 4. 교차 비판 | 교차 비판 선택(「교차 비판」 참고). Codex를 고를 때만 한도 확인 스크립트 `codex_quota.py`를 놓는다(묶음 `codex`) | `## cross-critic`, `~/.claude/scripts/` |
+| 묻는 것 5. 둘째 판정 레인 | 프로젝트가 돌릴 둘째 판정 레인. 엔진 기본(권장) 또는 토큰을 훨씬 많이 쓰는 모델의 레인이다. 다른 레인을 고르면 프로젝트의 `.claude/devenv.local.md`에 넣을 두 줄만 보여 주고, setup은 그 파일을 쓰지 않는다 | - |
 | 상황이 있을 때만 묻는 것 | 이미 있는 같은 이름 파일, 블록 밖에서 고른 항목과 뜻이 같은 줄 | - |
 | 묻지 않고 기본값 | 컨텍스트 가드 수준, lean 키워드·상한, `## paths`, `## priority`, `## worker-rules`. `devenv.local.md`의 해당 절에서 바꾼다 | - |
 | 싣지 않음 | 개인 정책 3줄(AI 표기 금지, 자기 학습 기록, 진행 보고 형식). `baseline-candidates/claude-md-candidates.md`에 둔다 | - |
 
 - 첫 반영: `/devenv:setup`은 다음 순서로 진행하고, 사용자가 동의한 뒤에만 쓴다. 이 동의는 `~/.claude/state/devenv-baseline.json`에 남는다.
-  1. 질문 4개. 질문마다 권장과 이유 한 줄을 붙인다.
+  1. 질문 5개. 질문마다 권장과 이유 한 줄을 붙인다.
   2. 답을 넣은 dry-run(`baseline_sync.py --groups … --sections …`)
   3. 이미 있는 같은 이름 파일: 있을 때만 한 번에 묻는다. 선택지는 전부 묶음으로(권장, 백업 뒤), 골라서, 그대로다.
   4. `CLAUDE.md` 현행화: 블록 밖에 고른 항목과 뜻이 같은 줄이 있을 때만 묻는다. 그 줄을 「줄 번호·줄·항목 id」 표 하나로 보여 준다. 선택지는 전부 제거, 골라서 제거, 그대로 둠이다. 줄 목록은 `baseline_sync.py --outside-lines`가 낸다. 뜻이 같은지는 세션이 제안하고 사용자가 정한다.
@@ -415,7 +416,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 무엇을 쓸지는 사용자가 고른다. 한 번 묻고 `~/.claude/devenv.local.md`의 `## cross-critic` 절에 남긴다(사용자 층 전용).
 
-- 묻는 때: `/devenv:setup` Step 1의 넷째 질문에서 묻고 Step 6에서 저장한다. 유효한 선택이 없는 채로 cycle이 교차 비판을 처음 부를 때도 묻는다. devenv는 모델과 effort를 고르지 않는다.
+- 묻는 때: `/devenv:setup` Step 1의 넷째 질문에서 묻고 Step 6에서 저장한다. 유효한 선택이 없는 채로 cycle이 교차 비판을 처음 부를 때도 묻는다. setup은 권장값을 보여 주고 사용자가 고른다. Codex는 astra 6.3 모델에 effort `medium`(권장) 또는 `high`, 대신 쓸 Claude 모델은 `opus`에 `xhigh`다. 사용자가 말하지 않은 값은 채우지 않고 묻는다.
 - 선택지:
   - `provider: codex`: Codex 모델과 effort를 적는다. 한도 확인이 실패할 때 쓸 Claude `fallback-model`과 `fallback-effort`도 적는다. 그때 레인을 두지 않으려면 `fallback-model: none`을 적는다.
   - `provider: claude`: 모델 별칭과 effort를 적는다. effort는 `low`·`medium`·`high`·`xhigh`·`max` 가운데 하나다.
