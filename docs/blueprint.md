@@ -285,7 +285,7 @@ flowchart TD
 flowchart TD
     I1["claude plugin marketplace add"] --> I2["claude plugin install with the python option"]
     I2 --> I3["New session: /devenv:doctor, last line fail=0"]
-    I3 --> S1["/devenv:setup: four questions"]
+    I3 --> S1["/devenv:setup: five questions"]
     S1 --> S2["Dry-run with your answers"]
     S2 --> S3{"Existing files or overlapping lines?"}
     S3 -->|"yes"| S4["One question each: take, choose, or keep"]
@@ -299,7 +299,7 @@ flowchart TD
     U4 --> S1
 ```
 
-- The four questions are the delegation group, the main-session group, the `CLAUDE.md` block sections, and the cross critic.
+- The four questions are the delegation group, the main-session group, the `CLAUDE.md` block sections, the cross critic, and the second judgment lane.
 - What the engine itself relies on (the `/lean` link command, the context stop rule, the entry script, the user rules file when missing) is installed without a question once you consent.
 - A file you changed, or one that existed before without a record, is a conflict and is overwritten only when you pick it in `/devenv:setup`.
 
@@ -419,7 +419,7 @@ macOS and Linux are supported; Windows is not, because `bin/devenv-py` is a POSI
 
 ### 6.2 Setup: What You Choose and What It Changes
 
-Setup has two parts. `/devenv:setup` sets up this machine once, and the project's own choices are the six groups below. Run `/devenv:setup` in a session. It asks four questions, each with its recommendation:
+Setup has two parts. `/devenv:setup` sets up this machine once, and the project's own choices are the six groups below. Run `/devenv:setup` in a session. It asks five questions, each with its recommendation:
 
 | Question | Recommended | What a yes changes |
 |---|---|---|
@@ -427,6 +427,7 @@ Setup has two parts. `/devenv:setup` sets up this machine once, and the project'
 | 2. Main session | Yes | Places the work order rule and the user-input visibility rule |
 | 3. Block sections | Operating rules, Git hygiene, Coding guidelines | Writes the chosen items into the marked block of `~/.claude/CLAUDE.md`; with nothing chosen, `CLAUDE.md` is never opened |
 | 4. Cross critic | The one you already use, else none | Saves the tool, model and effort in `## cross-critic` of the user layer; `none` means no cross critic |
+| 5. Second judgment lane | The engine default lane | Writes nothing; another lane is shown as two lines for the project's own `.claude/devenv.local.md`, which setup never edits |
 
 Then the dry-run shows each write. Existing files and lines outside the block that say the same as a chosen item are asked about only when there are any. Nothing is written before your yes. `/devenv:setup decline` records a no for this version.
 

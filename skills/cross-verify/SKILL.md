@@ -66,7 +66,7 @@ devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_verify.py resolve [--claude-model 
 - State the chosen values in one line before the first call:
 
 ```text
-cross-verify effort: claude high -> xhigh, codex high -> high (base high from engine; raised: the target changes a gate)
+cross-verify effort: claude xhigh -> xhigh, codex medium -> high (base from engine: claude xhigh, codex medium; raised: the target changes a gate)
 ```
 
 ## The output of the resolve command

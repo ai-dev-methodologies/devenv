@@ -1,10 +1,12 @@
 """scripts/cross_critic.py: the user's cross critic choice in ~/.claude/devenv.local.md, and the skills that ask
 for it. The tool name is built from parts so the public scan of this file stays clean; no test runs the real
 tool (a fake executable stands alone on PATH)."""
+import importlib.util
 import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -220,6 +222,18 @@ class DetectAndCheckTests(Base):
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("exit=0 (calls possible)", proc.stdout)
 
+    def test_recommend_prints_the_engine_defaults_of_cross_verify_and_writes_nothing(self):
+        spec = importlib.util.spec_from_file_location("cv_for_recommend", ROOT / "scripts" / "cross_verify.py")
+        cv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cv)
+        tool_lane, claude = cv.ENGINE_DEFAULTS[TOOL], cv.ENGINE_DEFAULTS["claude"]
+        want = (f"recommend: {TOOL} model={tool_lane['model']} effort={tool_lane['effort']} · "
+                f"claude model={claude['model']} effort={claude['effort']}")
+        before = sorted(p.name for p in self.home.rglob("*"))
+        proc = self.run_cc("recommend")
+        self.assertEqual((0, want + "\n", ""), (proc.returncode, proc.stdout, proc.stderr))
+        self.assertEqual(before, sorted(p.name for p in self.home.rglob("*")))
+
     def test_usage_errors_exit_2(self):
         for args in ([], ["nothing"], ["get", "extra"]):
             with self.subTest(args=args):
@@ -251,10 +265,46 @@ class SkillTests(unittest.TestCase):
                 with self.subTest(skill=name, line=line[:30]):
                     self.assertIn(line, text)
 
+    def question_5(self):
+        raw = SETUP.read_text(encoding="utf-8")
+        return raw.split("- Question 5:", 1)[1].split("## Step 2: dry-run", 1)[0]
+
+    def test_question_5_writes_no_file_and_shows_two_lines_the_engine_reads(self):
+        part = self.question_5()
+        flat = " ".join(part.split())
+        for needle in ("writes nothing", "setup writes no file", "without indentation",
+                       "already has a `## second-judgment` section", "remove or edit that section by hand",
+                       "the session never edits that section itself"):
+            self.assertIn(needle, flat)
+        snippet = part.split("```text", 1)[1].split("```", 1)[0]
+        lines = textwrap.dedent(snippet).strip("\n").splitlines()
+        self.assertEqual(["## second-judgment", "lane: <type>"], lines)
+        spec = importlib.util.spec_from_file_location("rl_for_question_5", ROOT / "scripts" / "rules_layer.py")
+        rl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rl)
+        self.assertEqual(("judge-xhigh", "judge-med", "judge-unit-max"), rl.SECOND_JUDGMENT_LANES)
+        with tempfile.TemporaryDirectory() as tmp:
+            for lane in rl.SECOND_JUDGMENT_LANES:
+                project = Path(tmp) / lane / ".claude" / "devenv.local.md"
+                project.parent.mkdir(parents=True)
+                project.write_text("\n".join(line.replace("<type>", lane) for line in lines) + "\n", encoding="utf-8")
+                with self.subTest(lane=lane):
+                    self.assertEqual((lane, "project", [], None), rl.second_judgment(None, project))
+
+    def test_question_4_shows_the_recommend_line_and_the_lane_model_pairing_has_one_home(self):
+        raw = SETUP.read_text(encoding="utf-8")
+        ask = raw.split("## Step 1: the five choices", 1)[1].split("## Step 2: dry-run", 1)[0]
+        self.assertIn("cross_critic.py recommend", ask)
+        self.assertLess(ask.index("cross_critic.py recommend"), ask.index("Cross critic: a second reviewer"))
+        recommended = [ln for ln in ask.splitlines() if "judge-xhigh" in ln and ln.strip().startswith("Recommended")]
+        self.assertEqual(1, len(recommended))
+        self.assertIn("the engine default lane", recommended[0])
+        self.assertNotIn("opus", recommended[0])
+
     def test_setup_asks_in_step_1_and_saves_in_step_6(self):
         self.assertLess(self.setup.index("## Step 5: apply or decline"),
                         self.setup.index("## Step 6: save the cross critic"))
-        ask = self.setup.split("## Step 1: the four choices", 1)[1].split("## Step 2: dry-run", 1)[0]
+        ask = self.setup.split("## Step 1: the five choices", 1)[1].split("## Step 2: dry-run", 1)[0]
         for needle in ("cross_critic.py detect", "cross_critic.py get", UNSET, f"{TOOL}=missing"):
             self.assertIn(needle, ask)
         self.assertLess(ask.index("cross_critic.py detect"), ask.index("cross_critic.py get"))

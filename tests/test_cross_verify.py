@@ -19,9 +19,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "cross_verify.py"
 TOOL = "co" + "dex"
 ALIAS = "fa" + "ble"
+CLAUDE_MODEL = "op" + "us"
 PREFIX = "g" + "pt-"
-TOOL_MODEL = "gpt" + "-6.2-astra"
-DEFAULTS = {"claude": (ALIAS, "high"), TOOL: (TOOL_MODEL, "high")}
+TOOL_MODEL = "gpt" + "-6.3-astra"
+DEFAULTS = {"claude": (CLAUDE_MODEL, "xhigh"), TOOL: (TOOL_MODEL, "medium")}
+CLAUDE_EFFORT, TOOL_EFFORT = DEFAULTS["claude"][1], DEFAULTS[TOOL][1]
 CANDIDATES_FLAG = {"claude": "--claude-model", TOOL: "--" + TOOL + "-model"}
 EFFORT_FLAG = {"claude": "--claude-effort", TOOL: "--" + TOOL + "-effort"}
 EXEMPT_LABELS = (TOOL, ALIAS, PREFIX)
@@ -106,32 +108,32 @@ class ResolveTests(Base):
                     self.assertFalse(self.user.exists())
                 else:
                     self.write(text)
-                self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
+                self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
 
     def test_user_section_overrides_engine_default_per_field(self):
-        self.section(f"claude-effort: xhigh\n{TOOL}-models: x1, x2\n")
-        self.expect(self.resolve(), (ALIAS, "xhigh", "engine", "user"), ("x1", "high", "user", "engine"),
-                    ([ALIAS], ["x1", "x2"]))
+        self.section(f"claude-effort: max\n{TOOL}-models: x1, x2\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), ("x1", TOOL_EFFORT, "user", "engine"),
+                    ([CLAUDE_MODEL], ["x1", "x2"]))
         self.section("claude-models: u1\n")
-        self.expect(self.resolve(), ("u1", "high", "user", "engine"), self.engine(TOOL), (["u1"], [TOOL_MODEL]))
+        self.expect(self.resolve(), ("u1", CLAUDE_EFFORT, "user", "engine"), self.engine(TOOL), (["u1"], [TOOL_MODEL]))
 
     def test_call_values_override_user_values(self):
-        self.section(f"claude-models: u1, u2\nclaude-effort: low\n{TOOL}-models: x1, x2\n{TOOL}-effort: medium\n")
+        self.section(f"claude-models: u1, u2\nclaude-effort: low\n{TOOL}-models: x1, x2\n{TOOL}-effort: high\n")
         cands = (["u1", "u2"], ["x1", "x2"])
         proc = self.resolve("--claude-model", "u2", "--claude-effort", "high", CANDIDATES_FLAG[TOOL], "x2",
                             EFFORT_FLAG[TOOL], "low")
         self.expect(proc, ("u2", "high", "call", "call"), ("x2", "low", "call", "call"), cands)
         self.expect(self.resolve("--claude-effort", "max"), ("u1", "max", "user", "call"),
-                    ("x1", "medium", "user", "user"), cands)
+                    ("x1", "high", "user", "user"), cands)
         self.expect(self.resolve(CANDIDATES_FLAG[TOOL], "x2"), ("u1", "low", "user", "user"),
-                    ("x2", "medium", "call", "user"), cands)
+                    ("x2", "high", "call", "user"), cands)
         # a call value equal to the user's default is still the call's
-        self.expect(self.resolve("--claude-model", "u1", EFFORT_FLAG[TOOL], "medium"), ("u1", "low", "call", "user"),
-                    ("x1", "medium", "user", "call"), cands)
+        self.expect(self.resolve("--claude-model", "u1", EFFORT_FLAG[TOOL], "high"), ("u1", "low", "call", "user"),
+                    ("x1", "high", "user", "call"), cands)
 
     def test_first_candidate_is_default_model(self):
         self.section("claude-models: u1, u2, u3\n")
-        self.expect(self.resolve(), ("u1", "high", "user", "engine"), self.engine(TOOL),
+        self.expect(self.resolve(), ("u1", CLAUDE_EFFORT, "user", "engine"), self.engine(TOOL),
                     (["u1", "u2", "u3"], [TOOL_MODEL]))
 
     def test_candidate_named_by_call_is_accepted(self):
@@ -139,14 +141,14 @@ class ResolveTests(Base):
         cands = (["u1", "u2", "u3"], ["x1", "x2"])
         for model in ("u2", "u3"):
             with self.subTest(model=model):
-                self.expect(self.resolve("--claude-model", model), (model, "high", "call", "engine"),
-                            ("x1", "high", "user", "engine"), cands)
-        self.expect(self.resolve(CANDIDATES_FLAG[TOOL], "x2"), ("u1", "high", "user", "engine"),
-                    ("x2", "high", "call", "engine"), cands)
+                self.expect(self.resolve("--claude-model", model), (model, CLAUDE_EFFORT, "call", "engine"),
+                            ("x1", TOOL_EFFORT, "user", "engine"), cands)
+        self.expect(self.resolve(CANDIDATES_FLAG[TOOL], "x2"), ("u1", CLAUDE_EFFORT, "user", "engine"),
+                    ("x2", TOOL_EFFORT, "call", "engine"), cands)
         self.user.unlink()
-        proc = self.resolve("--claude-model", ALIAS, CANDIDATES_FLAG[TOOL], TOOL_MODEL)
-        self.expect(proc, (ALIAS, "high", "call", "engine"), (TOOL_MODEL, "high", "call", "engine"),
-                    ([ALIAS], [TOOL_MODEL]))
+        proc = self.resolve("--claude-model", CLAUDE_MODEL, CANDIDATES_FLAG[TOOL], TOOL_MODEL)
+        self.expect(proc, (CLAUDE_MODEL, CLAUDE_EFFORT, "call", "engine"), (TOOL_MODEL, TOOL_EFFORT, "call", "engine"),
+                    ([CLAUDE_MODEL], [TOOL_MODEL]))
 
     def test_unknown_key_warns_and_is_ignored(self):
         self.section("claude-effort: low\n")
@@ -160,15 +162,15 @@ class ResolveTests(Base):
                           f"WARNING: cross-verify unknown key in {self.user}: provider"], proc.stderr.splitlines())
 
     def test_duplicate_key_warns_and_the_last_wins(self):
-        self.section("claude-effort: low\nclaude-effort: xhigh\n")
-        self.expect(self.resolve(), (ALIAS, "xhigh", "engine", "user"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]),
+        self.section("claude-effort: low\nclaude-effort: max\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]),
                     stderr=f"WARNING: cross-verify claude-effort given twice in {self.user}; the last one is used\n")
 
     def test_section_inside_a_code_fence_is_ignored(self):
         self.write(OTHER + "\n## notes\n```\n## cross-verify\nclaude-models: f1\n```\n\n"
                    "## cross-verify\n```\nclaude-effort: low\n```\n" + f"{TOOL}-effort: xhigh\n")
         self.expect(self.resolve(), self.engine("claude"), (TOOL_MODEL, "xhigh", "engine", "user"),
-                    ([ALIAS], [TOOL_MODEL]))
+                    ([CLAUDE_MODEL], [TOOL_MODEL]))
 
     def test_grammar_boundaries_pass(self):
         long_name = "A" + ("z9._:-" * 11)[:63]
@@ -178,13 +180,13 @@ class ResolveTests(Base):
         self.section(f"claude-models: {long_name}, {odd}\n{TOOL}-models: {', '.join(five)}\n"
                      f"{TOOL}-effort: abcdefghijklmnop\n")
         cands = ([long_name, odd], five)
-        self.expect(self.resolve(), (long_name, "high", "user", "engine"), ("c1", "abcdefghijklmnop", "user", "user"),
+        self.expect(self.resolve(), (long_name, CLAUDE_EFFORT, "user", "engine"), ("c1", "abcdefghijklmnop", "user", "user"),
                     cands)
         for model in (long_name, odd):
             with self.subTest(model=model):
-                self.expect(self.resolve("--claude-model", model), (model, "high", "call", "engine"),
+                self.expect(self.resolve("--claude-model", model), (model, CLAUDE_EFFORT, "call", "engine"),
                             ("c1", "abcdefghijklmnop", "user", "user"), cands)
-        self.expect(self.resolve(CANDIDATES_FLAG[TOOL], "c5"), (long_name, "high", "user", "engine"),
+        self.expect(self.resolve(CANDIDATES_FLAG[TOOL], "c5"), (long_name, CLAUDE_EFFORT, "user", "engine"),
                     ("c5", "abcdefghijklmnop", "call", "user"), cands)
         for effort in ("low", "medium", "high", "xhigh", "max"):
             with self.subTest(claude_effort=effort):
@@ -192,7 +194,7 @@ class ResolveTests(Base):
                             ("c1", "abcdefghijklmnop", "user", "user"), cands)
         for effort in ("abcdefghijklmnop", "xhigh"):
             with self.subTest(tool_effort=effort):
-                self.expect(self.resolve(EFFORT_FLAG[TOOL], effort), (long_name, "high", "user", "engine"),
+                self.expect(self.resolve(EFFORT_FLAG[TOOL], effort), (long_name, CLAUDE_EFFORT, "user", "engine"),
                             ("c1", effort, "user", "call"), cands)
 
     def test_project_file_section_warns_and_is_not_read(self):
@@ -200,7 +202,7 @@ class ResolveTests(Base):
         project.parent.mkdir()
         self.write("## cross-verify\nclaude-effort: low\n", project)
         self.assertFalse(self.user.exists())
-        self.expect(self.resolve(cwd=self.work), self.engine("claude"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
+        self.expect(self.resolve(cwd=self.work), self.engine("claude"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
         layer = load(ROOT / "scripts" / "rules_layer.py", "rules_layer_for_cross_verify")
         self.assertIn("WARNING: rules file section outside override points: cross-verify",
                       layer.section_warnings(project))
@@ -208,17 +210,17 @@ class ResolveTests(Base):
     def test_legacy_user_file_name_is_not_read(self):
         legacy = self.user.with_name("handoff-rules.local.md")
         self.write("## cross-verify\nclaude-effort: low\nclaude-models: old1\n", legacy)
-        self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
-        self.section("claude-effort: xhigh\n")
-        self.expect(self.resolve(), (ALIAS, "xhigh", "engine", "user"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
+        self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
+        self.section("claude-effort: max\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
 
     def test_two_cross_verify_sections_are_read_together(self):
         self.write(OTHER + "\n## cross-verify\nclaude-effort: low\n\n## notes\ntext\n\n"
-                   f"## cross-verify\n{TOOL}-effort: medium\n")
-        self.expect(self.resolve(), (ALIAS, "low", "engine", "user"), (TOOL_MODEL, "medium", "engine", "user"),
-                    ([ALIAS], [TOOL_MODEL]))
-        self.write("## cross-verify\nclaude-effort: low\n\n## notes\ntext\n\n## cross-verify\nclaude-effort: xhigh\n")
-        self.expect(self.resolve(), (ALIAS, "xhigh", "engine", "user"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]),
+                   f"## cross-verify\n{TOOL}-effort: high\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "low", "engine", "user"), (TOOL_MODEL, "high", "engine", "user"),
+                    ([CLAUDE_MODEL], [TOOL_MODEL]))
+        self.write("## cross-verify\nclaude-effort: low\n\n## notes\ntext\n\n## cross-verify\nclaude-effort: max\n")
+        self.expect(self.resolve(), (CLAUDE_MODEL, "max", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]),
                     stderr=f"WARNING: cross-verify claude-effort given twice in {self.user}; the last one is used\n")
 
 
@@ -377,12 +379,14 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(1, len(nodes))
         lines = self.text.splitlines()
         inside = "\n".join(lines[nodes[0].lineno - 1:nodes[0].end_lineno])
-        patterns = {"alias": re.compile(r"(?i)\b" + ALIAS + r"\b"), "model": re.compile(re.escape(TOOL_MODEL)),
+        patterns = {"alias": re.compile(r"(?i)\b" + CLAUDE_MODEL + r"\b"), "model": re.compile(re.escape(TOOL_MODEL)),
                     "prefix": re.compile("(?i)" + re.escape(PREFIX))}
         for label, rx in patterns.items():
             with self.subTest(name=label):
                 self.assertEqual(1, len(rx.findall(self.text)))
                 self.assertEqual(1, len(rx.findall(inside)))
+        # the old default alias is gone from the script (it stays exempt in the public scan, so only this test sees it)
+        self.assertEqual([], re.findall(r"(?i)\b" + ALIAS + r"\b", self.text))
 
 
 class ExemptionTests(unittest.TestCase):
@@ -506,8 +510,8 @@ REQUIRED_LINES = [
     ("Suggest no more than high for the <tool> lane until it is confirmed that the <tool> tool"
      " accepts xhigh; a value the user gives in a flag is sent as given."),
     "State the chosen values in one line before the first call:",
-    ("cross-verify effort: claude high -> xhigh, <tool> high -> high (base high from engine;"
-     " raised: the target changes a gate)"),
+    ("cross-verify effort: claude xhigh -> xhigh, <tool> medium -> high (base from engine: claude xhigh,"
+     " <tool> medium; raised: the target changes a gate)"),
     "## cross-verify",
     "claude-models: <name>, <name>",
     "claude-effort: <low | medium | high | xhigh | max>",
@@ -2206,9 +2210,9 @@ class ReadScopeTests(Base):
 
     def test_resolve_knows_the_reads_key(self):
         self.section(f"claude-effort: low\n{self.key}: ~/.{TOOL}/skills/*/SKILL.md\n")
-        self.expect(self.resolve(), (ALIAS, "low", "engine", "user"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
+        self.expect(self.resolve(), (CLAUDE_MODEL, "low", "engine", "user"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
         self.section(f"{self.key}: none\n")
-        self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([ALIAS], [TOOL_MODEL]))
+        self.expect(self.resolve(), self.engine("claude"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]))
         self.section(f"{self.key}: ~/*\n")
         self.fails(self.resolve(), 3, f"invalid: {self.key}: ")
 

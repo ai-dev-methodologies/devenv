@@ -30,6 +30,10 @@ CLI (`--home DIR` replaces the home folder, for tests):
                             validates, then writes the section (replacing every `## cross-critic` section, the
                             first in place) and prints the `get` line. Every other byte of the file is kept.
   cross_critic.py detect    `codex=found` or `codex=missing`: a PATH lookup only, the tool is never run.
+  cross_critic.py recommend one line on stdout, read-only: the engine defaults of /devenv:cross-verify, which setup
+                            shows as the recommended values of its question 4:
+                              recommend: codex model=M effort=E \u00b7 claude model=A effort=F
+                            (the values are read from ENGINE_DEFAULTS in cross_verify.py, never written twice).
   cross_critic.py check     runs the bundled quota script (baseline/files/scripts/codex_quota.py, the same file the
                             baseline places at ~/.claude/scripts/codex_quota.py) and returns its exit code: 0 calls
                             are possible, 2 anything else (fail-closed). Calling the tool itself is the caller's.
@@ -274,11 +278,20 @@ def check() -> int:
     return 0 if proc.returncode == 0 else 2
 
 
+def recommend() -> str:
+    spec = importlib.util.spec_from_file_location("devenv_cross_critic_cross_verify", SCRIPTS / "cross_verify.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    codex, claude = module.ENGINE_DEFAULTS[TOOL], module.ENGINE_DEFAULTS["claude"]
+    return (f"recommend: {TOOL} model={codex['model']} effort={codex['effort']} \u00b7 "
+            f"claude model={claude['model']} effort={claude['effort']}")
+
+
 # --- CLI -----------------------------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cross_critic.py", description="The user's cross critic choice")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("get", "detect", "check"):
+    for name in ("get", "detect", "recommend", "check"):
         sub.add_parser(name).add_argument("--home", help=argparse.SUPPRESS)
     setter = sub.add_parser("set")
     setter.add_argument("--home", help=argparse.SUPPRESS)
@@ -301,6 +314,9 @@ def main(argv: list[str] | None = None) -> int:
         return code
     if args.command == "detect":
         sys.stdout.write(detect() + "\n")
+        return EXIT_OK
+    if args.command == "recommend":
+        sys.stdout.write(recommend() + "\n")
         return EXIT_OK
     return check()
 

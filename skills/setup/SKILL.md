@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up the devenv baseline in ~/.claude - ask four choices (delegation, main session, CLAUDE.md block sections, cross critic), show the dry-run, ask about existing files and overlapping lines only when there are any, and apply after the user's consent. User-invoked only (/devenv:setup).
+description: Set up the devenv baseline in ~/.claude - ask five choices (delegation, main session, CLAUDE.md block, cross critic, second-judgment lane), show the dry-run, ask about conflicts only when there are any, apply after consent. User-invoked only (/devenv:setup).
 argument-hint: "[decline]"
 disable-model-invocation: true
 allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py *)
@@ -18,7 +18,7 @@ version by itself, within the stored choices, and names what changed in one line
 | Kind | What | Asked |
 |---|---|---|
 | Always installed | the `/lean` link command, `rules/context-stop-handoff.md`, the fixed entry script `scripts/devenv_engine.py`, and `devenv.local.md` (placed once, only when missing) | never |
-| Asked | 1. the delegation group, 2. the main-session group, 3. the CLAUDE.md block sections, 4. the cross critic | Step 1 |
+| Asked | 1. the delegation group, 2. the main-session group, 3. the CLAUDE.md block sections, 4. the cross critic, 5. the second-judgment lane | Step 1 |
 | Asked when there is one | an existing file of the same name, a line outside the block that says the same as a chosen item | Steps 3 and 4 |
 | Defaults, not asked | the context stop levels, lean keywords and limits, `## paths`, `## priority`, `## worker-rules` | the note under "After setup" |
 
@@ -30,13 +30,13 @@ With the argument `decline`, run only
 `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --decline --py ${user_config.python}`, pass its line
 on, and stop. Any other argument: say that `decline` is the only one and run nothing.
 
-## Step 1: the four choices
+## Step 1: the five choices
 
 Run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/baseline_sync.py --items --py ${user_config.python}`. It prints
 `group <name> <x|-> files=<targets> items=<ids>` lines (`x` is in the stored choice), then `section <title>`
 lines with `item <id> <mark> <text>` under each: mark `x` is in the stored choice, `new` was added to the
 bundle since that choice, `-` is not chosen. A stored choice is the default for each question below. Ask the
-four questions, each with its recommendation first and the reason in one line:
+five questions, each with its recommendation first and the reason in one line:
 
 ```text
 1. Delegation: install the ten tier agent definitions, rules/subagent-model-routing.md and rules/main-session-scope.md, with the three CLAUDE.md block items that depend on them (delegation structure, the cap on concurrent agents, messages sent to a running subagent)? It also turns on the Agent gate: in every session, a subagent call without a model and an effort is refused, and so is one whose values differ from what the type's definition pins.
@@ -46,7 +46,9 @@ four questions, each with its recommendation first and the reason in one line:
 3. CLAUDE.md block: which sections go into the block? You can still add or drop single items by id.
    Recommended: Operating rules, Git hygiene, Coding guidelines. They hold the habits that hold in every repository; the Lessons sections are one team's experience and worth a read first.
 4. Cross critic: which second reviewer runs when a project turns it on?
-   Recommended: the one you already use; with none, choose None. The engine picks no model and no effort; you name them.
+   Recommended: the one you already use; with none, choose None. For Codex: the model and effort of the `recommend:` line (effort `medium`, or `high`); a Claude model, including the one used instead: the model and effort of that line.
+5. Second-judgment lane: which lane runs the second judgment of a unit in a project that asks for one?
+   Recommended: `judge-xhigh`, the engine default lane. The other two lanes, `judge-med` and `judge-unit-max`, run on a model that spends many more tokens.
 ```
 
 - Question 1 and 2 are answered per group, never per file. The delegation items of the block follow
@@ -59,8 +61,11 @@ four questions, each with its recommendation first and the reason in one line:
   lines the user edited by hand inside it are overwritten (the backup keeps them, and the dry-run says so with
   a `block-note` line). Say this before the user chooses. A stored choice rebuilds a block the user deleted by
   hand, so the way to remove the block for good is `--select-none` without the delegation group.
-- Question 4: run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py detect --py ${user_config.python}` and
-  `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py get --py ${user_config.python}` first. A `provider=…`
+- Question 4: run `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py detect --py ${user_config.python}`,
+  `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py get --py ${user_config.python}` and
+  `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/cross_critic.py recommend --py ${user_config.python}` first. The
+  `recommend: …` line holds the engine's recommended model and effort for each lane: show it with the options
+  and never name a model it does not hold. A `provider=…`
   line is the stored choice: show it and ask whether to keep it (recommended) or change it. On
   `unset: ask the user` or `invalid: <reason>; ask the user` (exit 3), say the reason and ask the question below.
   With `codex=missing`, leave option 1 out and say that the Codex CLI was not found. When the answer is Codex,
@@ -75,7 +80,19 @@ Which one should run when a project turns it on?
 The engine picks no model and no effort; the user names them.
 ```
 
-A model or effort the user did not name is asked for, never filled in. The answer is saved in Step 6.
+Show the `recommend:` line with the options and let the user choose. A model or effort the user did not name is asked for, never filled in. The answer is saved in Step 6.
+
+- Question 5: ask it after question 4, with the three lanes and the one-line reason above. The answer
+  `judge-xhigh` writes nothing: it is what runs when the project names no lane. If that project's file already
+  has a `## second-judgment` section, the user has to remove or edit that section by hand to get back to it.
+  For another answer, setup writes no file: show the two lines the user puts into that project's
+  `<toplevel>/.claude/devenv.local.md` without indentation (the session never edits that section itself), with
+  the chosen type in place of `<type>`:
+
+  ```text
+  ## second-judgment
+  lane: <type>
+  ```
 
 ## Step 2: dry-run
 
