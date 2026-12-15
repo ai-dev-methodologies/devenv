@@ -169,6 +169,14 @@ def decisions_table(rows):
     return "\n".join([head] + ["| " + " | ".join(r) + " |" for r in rows])
 
 
+def setUpModule():
+    """A developer's own CLAUDE_CONFIG_DIR must not make a test read the real configuration folder."""
+    patch = mock.patch.dict(os.environ)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+
 class CheckerCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
