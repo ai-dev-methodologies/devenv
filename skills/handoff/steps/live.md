@@ -35,3 +35,19 @@ A subagent transcript path is built from the `transcript:` line of Step 0: the f
 without `.jsonl`, and the file is `subagents/agent-<id>.jsonl` inside it. Never guess the folder. When
 the line reads `none (not found)` or is absent, have the subagent write its result to an absolute
 path, and record that path as `result`.
+
+A `Live subagents` item also has a required seventh key, `resume-from`; runner and scheduled items do not. Its
+value is three cells joined by ` · `: the absolute path of the working tree the lane works in (`tree=none` when it
+has none), the absolute path of the file it has written so far (`none` when there is none; never under
+`.claude/jobs/` or `/tmp/claude-`), and the steps that remain. The third cell may hold ` ·` itself. When a lane is
+cut off with no return, the next session re-dispatches it from this value instead of starting over. The checker
+fails a `Live subagents` item without it when the handoff is written, and prints the form
+`resume-from: <tree absolute path or tree=none> · <return file absolute path or none> · <remaining steps>`; an item
+carried over from the previous handoff needs it too. Example:
+
+```
+  - name: review-high (a1b2c3d4)
+    ...
+    after-return: fold the findings into the Decisions table
+    resume-from: /work/trees/review-a · /work/results/review-a-part1.md · rerun the second half, then fold it in
+```

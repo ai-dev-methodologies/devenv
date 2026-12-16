@@ -76,6 +76,9 @@ RETIRED_LIVE_FIELD = "Live background work"
 ITEM_KEYS = ("name", "does", "decision", "result", "done-when", "after-return")
 SCHEDULED_KEYS = ("name", "does", "decision", "fires-at", "done-when", "after-return")
 OPTIONAL_KEYS = ("started", "expected-by")
+RESUME_KEY = "resume-from"  # a Live subagents item only; required on the writing side (resume_from_failures)
+RESUME_FORM = ("resume-from: <tree absolute path or tree=none> · <return file absolute path or none> · "
+               "<remaining steps>")
 LIVE_KEYS = {"Live subagents": ITEM_KEYS, "Live runners": ITEM_KEYS, "Live scheduled": SCHEDULED_KEYS}
 ID_FIELDS = ("Live subagents", "Live runners")  # their `name` is `<name> (<id>)`
 LIVE_FIELDS = tuple(LIVE_KEYS)
@@ -162,7 +165,8 @@ FAIL_CODES = (  # the closed vocabulary of the run log's fail_codes: constants o
     ("decisions-table", "contract-toplevel", "contract-continues", "contract-closed", "contract-live-chain", "handoff-folder",
      "contract-goal-missing", "contract-goal-drift", "contract-session-state", "contract-next-step",
      "usage", "unreadable", "internal", "secret:other", "after-handoff", "contract-session",
-     "contract-next-step-deps", "before-handoff", "reviews", "after-handoff-work", "contract-accumulated")
+     "contract-next-step-deps", "before-handoff", "reviews", "after-handoff-work", "contract-accumulated",
+     "contract-resume-from")
     + tuple(f"secret:{code_slug(label)}" for label, _ in SECRET_PATTERNS) + (f"secret:{code_slug(KEY_KIND)}",)
     + tuple(f"item-incomplete:{code_slug(title)}" for title in SECTIONS)
 )
@@ -374,7 +378,7 @@ def live_items(block: "list[str]") -> "list[dict[str, str]]":
     Only a bullet at the first bullet's indentation starts an item. A deeper bullet continues the last key,
     and an unknown `key:` line ends it, so neither creates a fake item nor changes a known value.
     """
-    known = set(ITEM_KEYS) | set(SCHEDULED_KEYS) | set(OPTIONAL_KEYS)
+    known = set(ITEM_KEYS) | set(SCHEDULED_KEYS) | set(OPTIONAL_KEYS) | {RESUME_KEY}
     items, current, last, indent = [], None, None, None
     for line in block:
         bullet = re.match(r"^(\s*)[-*]\s+(.*)$", line)
@@ -426,6 +430,41 @@ def live_item_failures(label: str, items: "list[dict[str, str]]") -> "list[str]"
                 problems.append(f"{who} result is under .claude/jobs/ (deleted on cleanup): copy it to a durable path")
             elif is_volatile(result):
                 problems.append(f"{who} result is in a volatile location (/tmp/claude-*): copy it to a durable path")
+    return problems
+
+
+def resume_from_failures(lines: "list[str]") -> "list[str]":
+    """Writing side only: every Live subagents item carries `resume-from: <tree> · <return file> · <remaining steps>`
+    (the next session picks a lost lane up from it). Live runners and Live scheduled have no such key, and a handoff
+    read by --resume never gets here, so an older file keeps resuming."""
+    body = section_body(lines, "Session State")
+    field = session_fields(body).get("Live subagents") if body else None
+    problems = []
+    for n, item in enumerate(live_items(field[1]) if field else [], 1):
+        name = item.get("name", "").strip()
+        who = f"Live subagents item '{name}'" if name and not is_placeholder(name) else f"Live subagents item #{n}"
+        if RESUME_KEY not in item:
+            problems.append(f"{who} lacks key(s): {RESUME_KEY} (write `{RESUME_FORM}`)")
+            continue
+        cells = [c.strip() for c in item[RESUME_KEY].split(" · ", 2)]
+        if len(cells) != 3:
+            problems.append(f"{who} resume-from must have three cells separated by ' · ': {RESUME_FORM}")
+            continue
+        tree, ret, steps = (c.strip("` ") for c in cells)
+        if any(is_placeholder(c) for c in (tree, ret, steps)):
+            problems.append(f"{who} resume-from has an empty or placeholder cell: {RESUME_FORM}")
+        if not is_placeholder(tree) and tree != "tree=none" and not is_absolute_path(tree):
+            problems.append(f"{who} resume-from tree is neither an absolute path nor tree=none: {tree[:60]} ({RESUME_FORM})")
+        if is_placeholder(ret) or ret == "none":
+            continue
+        if not is_absolute_path(ret):
+            problems.append(f"{who} resume-from return file is neither an absolute path nor none: {ret[:60]} ({RESUME_FORM})")
+        elif is_under_jobs(ret):
+            problems.append(f"{who} resume-from return file is under .claude/jobs/ (deleted on cleanup): "
+                            f"copy it to a durable path ({RESUME_FORM})")
+        elif is_volatile(ret):
+            problems.append(f"{who} resume-from return file is in a volatile location (/tmp/claude-*): "
+                            f"copy it to a durable path ({RESUME_FORM})")
     return problems
 
 
@@ -2739,6 +2778,7 @@ def main(argv: "list[str]") -> int:
     if session:  # the writing side: the head names this session, and its messages and review runs are recorded
         contract_pairs.insert(2, ("contract-session", session_failures(lines, session)))
         contract_pairs.insert(3, ("contract-next-step-deps", next_step_dep_failures(lines)))
+        contract_pairs.insert(4, ("contract-resume-from", resume_from_failures(lines)))
         gates = handoff_gates(session, lines, path)
         after, after_reason, before = gates["after"], gates["msg_reason"], gates["before"]
         reviews, review_reason = gates["reviews"], gates["review_reason"] or gates["review_note"]

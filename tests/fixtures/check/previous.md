@@ -29,6 +29,7 @@ high
     result: /tmp/handoff-fixture/review-high/result.md
     done-when: result.md exists and its last line is DONE
     after-return: fold the findings into the Decisions table
+    resume-from: /home/u/work/review-high · none · rerun the review from step 1 on the same tree
 - **Live runners:**
   - name: full-tests (b7f3e2)
     does: runs the whole test suite once
