@@ -986,6 +986,12 @@ def cd_seal_write(command, cwd, reading=None):
 
 WIPE_GLOB = re.compile(r"[*?\[]")
 WIPE_PIECES = re.compile(r"(\|\||&&|\|&|[;|&\n])")
+# ceilings: a call of more characters or whose shared reading holds more commands gets no stripped text, so the time
+# the second judgement adds (without_data of the stripped text costs its read pieces times its length) stays below
+# judging one call of 8,192 characters and 200 commands: 1,928 wrapped reads took 5.01 s in a subagent (fix pass 4),
+# and so did 150 long ones in 64,000 characters (fix pass 5); raise them only after timing such a call at the new value
+WRAPPER_CUT_CHARACTERS = 8192
+WRAPPER_CUT_COMMANDS = 200
 # A guarded name in `<improve_root>/state` and the guard that refuses its removal (judged in this order).
 WIPE_NAMES = ((LEDGER_NAME, 4), (ROUNDS_NAME, 10), (RUNNING_NAME, 10), (LANES_NAME, 10), (ARCHIVE_NAME, 10),
               (SEAL_NAME, 14))
@@ -1032,7 +1038,7 @@ def wipe_text(command):
     return REDIRECTION.sub(" ", re.sub(r"[\"'\\,]", "", text))
 
 
-def state_wipe(command, cwd, root):
+def state_wipe(command, cwd, root, whole=None, reading=None):
     """4, 10 or 14 when a Bash command removes or replaces what is guarded in `<improve_root>/state` without naming
     it (TD-062): a glob of a write, move or attribute command (or the target of a copy command) whose folder part is
     the state folder and whose last part fits a guarded name (or whose folder is the improve root and whose last
@@ -1040,10 +1046,142 @@ def state_wipe(command, cwd, root):
     improve root (`.`, the toplevel, `..`, `~`, `/` or no start) with `-delete` or a write command after `-exec`;
     `git clean` and `git stash -a` (git_wipe); `xargs` running a write command with names fed from such a folder;
     `rsync` into such a folder or above it, or out of it with `--remove-source-files`. A glob in the folder part
-    and a path built at run time (`$`, a backtick) are not judged. 0 when none."""
+    and a path built at run time (`$`, a backtick) are not judged. When that gives 0, the same reading runs once more
+    on without_data of the call's own text `whole` (`command` when not given) without the wrappers the shared reading
+    `reading` of `whole` is sure of (without_wrappers, memo prefixall-u1), so a command behind `timeout 5`, `sudo -u X`
+    or `doas` is judged as the same command without them. 0 when none."""
     imps = wipe_layout(cwd, root)
     if not imps:
         return 0
+    outer, IGNORED_ANSWERS[0] = IGNORED_ANSWERS[0], {}  # state_ignored answers for this call only (fix pass 6)
+    try:
+        hit = wipe_pieces(command, cwd, imps)
+        if hit:
+            return hit
+        try:  # the whole second reading: an exception in it keeps the old judgement (memo prefixall-u1, fix pass 4)
+            bare = without_wrappers(command, None) if whole is None else without_wrappers(whole, reading)
+            return wipe_pieces(without_data(bare), cwd, imps) if bare is not None else 0
+        except Exception:
+            return 0
+    finally:
+        IGNORED_ANSWERS[0] = outer
+
+
+def without_wrappers(command, reading=None):
+    """`command` with every wrapper word the shared reading (shell_commands, command_position) takes off a command (the
+    wrapper, its options and their values) cut out at its own place with the blanks after it, `xargs` and its options
+    kept (the removal guard reads the command piped into it), every other character as it was (one blank left at
+    each cut unless a blank or a tab is just before it or it starts the text); a `$(...)` command's
+    wrappers too, inside a word kept or not. None when no word is cut, when the reading does not know the text or
+    fails, and no word is cut from a command read again from a text handed to a shell (its places are in that text),
+    one with no command word, a folder change (`env -C`, `sudo -D`), an `env -S` string (the value is the command),
+    `doas -C` (it checks the configuration and runs nothing), a head the reading is not sure of (an option or a
+    time outside its table) or a wrapper word to cut that holds `$(` or a backtick (the old reading takes the
+    substitution as the head of a line, so no cut text equals the command without its wrappers; fix pass 3), and
+    for a call of more than WRAPPER_CUT_CHARACTERS characters or WRAPPER_CUT_COMMANDS commands. `reading` is
+    shell_commands(command) when the caller holds it (evidence_hit)."""
+    try:
+        if len(command) > WRAPPER_CUT_CHARACTERS:
+            return None
+        reading = shell_commands(command) if reading is None else reading
+        if reading["unknown"] or len(reading["commands"]) > WRAPPER_CUT_COMMANDS:
+            return None
+        cuts = []
+        for c in reading["commands"]:
+            if "text" in c or c["command"] is None or c["chdir"] is not None or any(
+                    u in ("wrapper-option", "timeout-duration") for u in c["unknown"]):
+                continue
+            own = wrapper_cuts(c["wrappers"])
+            cuts.extend(own or ())
+        outer = []
+        for start, stop in sorted(cuts, key=lambda span: (span[0], -span[1])):
+            if not outer or start >= outer[-1][1]:  # a span inside a word already cut (`sudo -u "$(timeout 5 id)"`)
+                outer.append((start, stop))
+        if not outer:
+            return None
+        regions = []  # the cuts with the blanks after them, cuts side by side as one
+        for start, stop in outer:
+            while stop < len(command) and command[stop] in " \t":
+                stop += 1
+            if regions and start <= regions[-1][1]:
+                regions[-1][1] = stop
+            else:
+                regions.append([start, stop])
+        kept, at = [], 0  # the slices left, joined once (fix pass 7: a cut each copied the rest of the text)
+        for start, stop in regions:
+            kept.append(command[at:start])
+            if start and command[start - 1] not in " \t":  # fix pass 9: `true&env >x cat` is `true& >x cat`
+                kept.append(" ")
+            at = stop
+        kept.append(command[at:])
+        return "".join(kept)
+    except Exception:  # a text this cut trips on keeps the old reading only
+        return None
+
+
+def wrapper_cuts(wrappers):
+    """The spans of the wrapper words of one command to cut (without_wrappers), the words of `xargs` left out; None
+    for `env -S`, `doas -C` and a word to cut that holds `$(` or a backtick. Each wrapper's options are read again as
+    command_position reads them."""
+    cuts, k = [], 0
+    while k < len(wrappers):
+        head = wrappers[k]
+        name = os.path.basename(head["value"] or head["raw"])
+        group, flags, k = [head], [], k + 1
+        if name == "time":
+            if k < len(wrappers) and wrappers[k]["value"] == "-p":
+                group.append(wrappers[k])
+                k += 1
+        elif name == "repeat":
+            group.append(wrappers[k])
+            k += 1
+        elif name in SH_WRAPPERS:
+            noval, takes = SH_WRAPPERS[name]
+            while k < len(wrappers):
+                value = wrappers[k]["value"]
+                if value == "--" or (name == "env" and value == "-"):
+                    group.append(wrappers[k])
+                    k += 1
+                    if value == "--":
+                        break
+                    continue
+                if not value.startswith("-") or value == "-":
+                    break
+                group.append(wrappers[k])
+                k += 1
+                if name == "nice" and re.fullmatch(r"-[0-9]+", value):
+                    continue
+                if value.startswith("--"):
+                    key, eq, _ = value.partition("=")
+                    flags.append(key)
+                    if key in takes and not eq:
+                        group.append(wrappers[k])
+                        k += 1
+                    continue
+                for j in range(1, len(value)):
+                    flag = "-" + value[j]
+                    if flag in noval:
+                        continue
+                    flags.append(flag)
+                    if flag in takes and j + 1 == len(value):
+                        group.append(wrappers[k])
+                        k += 1
+                    break
+            if name == "timeout":
+                group.append(wrappers[k])
+                k += 1
+        if (name == "env" and ("-S" in flags or "--split-string" in flags)) or (name == "doas" and "-C" in flags):
+            return None
+        if name != "xargs":
+            if any("$(" in w["raw"] or "`" in w["raw"] for w in group):
+                return None  # fix pass 3: a substitution in a word to cut, no cut text for this command
+            cuts.extend(w["span"] for w in group)
+    return cuts
+
+
+def wipe_pieces(command, cwd, imps):
+    """state_wipe's reading of one text: each piece of its wipe_text between `;`, `&&`, `||`, `&`, `|`, `|&` and line
+    breaks by wipe_segment, a piped piece with the words of the piece before it."""
     pieces = WIPE_PIECES.split(wipe_text(command))
     fed = None
     for k in range(0, len(pieces), 2):
@@ -1216,7 +1354,26 @@ def git_wipe(args, cwd, imps):
     return 0
 
 
+# state_ignored's answers by (folder, improve roots) inside one state_wipe call, None outside one: git is asked once
+# per call for each, and again in the next call (fix pass 6: 200 `git clean -fd` pieces asked git 400 times)
+IGNORED_ANSWERS = [None]
+
+
 def state_ignored(here, imps):
+    """state_ignored_asked, asked once per (folder, improve roots) inside one state_wipe call, the folder keyed by
+    key_path (`-C .`, `-C ./` and the full path are one folder; `lnk/..` is the one above the link's target, as git
+    finds it; fix pass 7)."""
+    # a path that is no folder now (a missing name, a file, a dangling link before `..`) is keyed as written: its
+    # letters may fold to another folder whose answer it must not take (fix pass 8)
+    answers, key = IGNORED_ANSWERS[0], (key_path(here) if os.path.isdir(here) else here, tuple(imps))
+    if answers is None:
+        return state_ignored_asked(here, imps)
+    if key not in answers:
+        answers[key] = state_ignored_asked(here, imps)
+    return answers[key]
+
+
+def state_ignored_asked(here, imps):
     """True when each existing `<improve_root>/state` folder inside the work tree at `here` (the one git clean and
     git stash reach) is ignored by git; a folder or a check that cannot be read counts as not ignored."""
     if not os.path.isdir(here):
@@ -2298,10 +2455,12 @@ def data_ops(command, parsed):
         return set()
     skel = parsed["skel"]
     segs = segments(skel)
-    allowed = set()
+    allowed, chains = set(), {}  # data_chain once per segment: operators in one segment share it (fix pass 6)
     for index, (_, pos, _) in enumerate(parsed["ops"]):
         s = next(k for k, (a, b, _) in enumerate(segs) if a <= pos < b)
-        if data_chain(command, skel, segs, s, False):
+        if s not in chains:
+            chains[s] = data_chain(command, skel, segs, s, False)
+        if chains[s]:
             allowed.add(index)
     return allowed
 
@@ -2521,7 +2680,7 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             if writes_to(command, lambda token: SEAL_SEGMENT.search(collapse(token)) is not None, reading=reading) or \
                     seal_scope(whole, cwd, root):
                 return 14
-        hit = state_wipe(command, cwd, root)  # TD-062: removals that name no guarded file
+        hit = state_wipe(command, cwd, root, whole, reading)  # TD-062: removals that name no guarded file
         if hit and seal_scope(whole, cwd, root):
             return hit
         # a glob fitting another guarded name in a write state_wipe does not read (a redirection, `sed -i`, `touch`)

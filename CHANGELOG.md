@@ -14,6 +14,16 @@ same value that every run writes to the run log as `version`.
 - The return gate limits a teammate's peer handoff turn to `peer_return_lines` and `peer_return_chars` (5 lines and 300 characters by default, new `lean-limits` keys) at SubagentStop: only when the teammate's transcript shows that every message it received in the turn came from a known peer, that it sent nothing to the main session, and that it sent to a known peer after the last one; such a return skips the check mark and pointer tests, and any doubt keeps the usual judgement.
 - `/devenv:handoff` loads about 9 KB instead of 52 KB when it is called: `skills/handoff/SKILL.md` keeps the procedure, the script calls and the do-not lines, and six files under `skills/handoff/steps/` (collect, live, write, format, gates, fix) hold the step details, the file format and the failure handling, each read at its step; the text and the rules are unchanged.
 - `/devenv:resume-handoff` loads about 16 KB instead of 29 KB when it is called: `skills/resume-handoff/SKILL.md` keeps Steps 0–3 whole, the Steps 0–3 table, the briefing format and the always-needed rules, and two files under `skills/resume-handoff/steps/` (brief-notes, exceptions) hold the rare briefing cases and the warning and exception handling, each read in Step 4 before the briefing only when the script output or the handoff shows its case; the moved text is unchanged.
+- The removal guard (guards 4, 10 and 14) now judges a removal behind wrappers the shell reading is sure of (`timeout
+  5`, `sudo -u X`, `env -u X`, `exec -a X`, `doas`, `nice` and the like; `xargs` stays) as the same removal without
+  them, so `timeout 5 git clean -fdx` or `sudo -u me find .improve -delete` is refused as the bare command is (one
+  blank stays where a wrapper is taken off unless a blank is already there, so `true&env >x cat` is read as
+  `true& >x cat`); a
+  wrapper inside a text handed to a shell, a call the reading does not know as a whole, `env -C`, `sudo -D`,
+  `env -S`, `doas -C`, a wrapper option or time outside the reading's table, a wrapper with no command word, a
+  wrapper word to take off that holds `$(` or a backtick and a call of more than 8,192 characters or 200
+  commands keep the old judgement; a large call with many here-strings or `git clean` pieces is judged in less
+  time.
 - The subagent closed allow list (guard 14) now reads the options of `python` (`-I`, `-B`, `-u`, then `-m`, `-c`, `-`)
   and `uv run` (`--no-project`, `--frozen`, `--directory`, `--python`/`-p` with a version) with a closed table: an
   option's value is no longer read as the script, any other option (`--with`, `--project`, `--cache-dir`, `--index`
