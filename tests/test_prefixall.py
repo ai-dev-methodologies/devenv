@@ -24,6 +24,8 @@ command of these tables is run. This module imports no other test module.
 import importlib.util
 import io
 import os
+import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -135,7 +137,7 @@ STRIPPED = (
     ("xargs timeout 5 printf ok", "xargs printf ok"),
     ("xargs -I {} timeout 5 printf {}", "xargs -I {} printf {}"),
     ("xargs -0rn 1 sudo printf ok", "xargs -0rn 1 printf ok"),
-    ('xargs -I "$(timeout 5 printf TOKEN)" printf ok', 'xargs -I "$(printf TOKEN)" printf ok'),
+    ('xargs -I "$(timeout 5 printf TOKEN)" printf ok', 'xargs -I "$( printf TOKEN)" printf ok'),
     ("stdbuf -oL printf ok", None),  # names not in the table
     ("caffeinate -i printf ok", None),
     ("gtimeout 5 printf ok", None),
@@ -150,12 +152,12 @@ STRIPPED = (
     ("timeout --sig KILL 5 printf a; timeout 5 printf b", "timeout --sig KILL 5 printf a; printf b"),
     ('timeout 5 grep -rn "git clean" .', 'grep -rn "git clean" .'),  # quoted arguments
     ("sudo -u me grep -rn 'find . -delete' scripts", "grep -rn 'find . -delete' scripts"),
-    ('printf "$(timeout 5 printf x)"', 'printf "$(printf x)"'),  # a substitution
+    ('printf "$(timeout 5 printf x)"', 'printf "$( printf x)"'),  # a substitution
     # fix pass 3: a substitution in a wrapper word to cut, no cut for that command; its inner command's wrappers are cut
-    ('sudo -u "$(timeout 5 id -un)" printf ok', 'sudo -u "$(id -un)" printf ok'),
-    ('sudo -u "$(timeout 5 git clean -fdx)" ls', 'sudo -u "$(git clean -fdx)" ls'),
-    ('sudo -u "`timeout 5 git clean -fdx`" ls', 'sudo -u "`git clean -fdx`" ls'),
-    ("sudo -u $(timeout 5 git clean -fdx) ls", "sudo -u $(git clean -fdx) ls"),
+    ('sudo -u "$(timeout 5 id -un)" printf ok', 'sudo -u "$( id -un)" printf ok'),
+    ('sudo -u "$(timeout 5 git clean -fdx)" ls', 'sudo -u "$( git clean -fdx)" ls'),
+    ('sudo -u "`timeout 5 git clean -fdx`" ls', 'sudo -u "` git clean -fdx`" ls'),
+    ("sudo -u $(timeout 5 git clean -fdx) ls", "sudo -u $( git clean -fdx) ls"),
     ('sudo -u "$(whoami)" find .improve -delete', None),
     ('env -u "$(whoami)" -i printf ok', None),
     ('sudo -u "x$(whoami)" find .improve -delete', None),
@@ -163,8 +165,8 @@ STRIPPED = (
     ('ls | sudo -u "$(whoami)" xargs rm -f', None),
     ('sudo -u "$(sudo -u "$(whoami)" id -un)" find .improve -delete', None),
     ('sudo -u "$(sudo -u "$(whoami)" timeout 5 git clean -fdx)" ls', None),  # the inner command has one too
-    ('echo "$(timeout 5 echo "$(timeout 5 git clean -fdx)")"', 'echo "$(echo "$(git clean -fdx)")"'),
-    ('xargs -I "$(timeout 5 printf T)" timeout 5 printf ok', 'xargs -I "$(printf T)" printf ok'),
+    ('echo "$(timeout 5 echo "$(timeout 5 git clean -fdx)")"', 'echo "$( echo "$( git clean -fdx)")"'),
+    ('xargs -I "$(timeout 5 printf T)" timeout 5 printf ok', 'xargs -I "$( printf T)" printf ok'),
     ("bash -c 'timeout 5 git clean -fdx'", None),  # a text handed to a shell
     ("timeout 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'"),
     ("{timeout,5} find .improve -delete", None),  # braces, a variable, a capital name
@@ -172,20 +174,20 @@ STRIPPED = (
     ("SUDO find .improve -delete", None),
     ("cd $(git rev-parse --show-toplevel) && timeout 5 git clean -fdx",  # fix pass 1: substitutions in the call's text
      "cd $(git rev-parse --show-toplevel) && git clean -fdx"),
-    ('echo "$(timeout 5 git clean -fdx)"', 'echo "$(git clean -fdx)"'),
+    ('echo "$(timeout 5 git clean -fdx)"', 'echo "$( git clean -fdx)"'),
     ("echo $(true) timeout 5 git clean -fdx", None),  # words of echo: no wrapper
     ("timeout 5 printf ok # note", "printf ok # note"),
     ("env env env cat notes/a", "cat notes/a"),  # fix pass 7 (finding H4): wrappers side by side
-    # fix pass 7b (finding H1): a blank stays where a cut would join two operator characters
+    # fix pass 9 (plan 1): a blank at each cut unless a blank or a tab is just before it or it starts the text
     ("true&env >/dev/null cat notes/a", "true& >/dev/null cat notes/a"),
     ("true;env >/dev/null cat notes/a", "true; >/dev/null cat notes/a"),
     ("true|env >/dev/null cat notes/a", "true| >/dev/null cat notes/a"),
     ("true&&env >/dev/null cat notes/a", "true&& >/dev/null cat notes/a"),
     ("(env >/dev/null cat notes/a)", "( >/dev/null cat notes/a)"),
     ("true&env timeout 5 >/dev/null cat notes/a", "true& >/dev/null cat notes/a"),  # two wrappers side by side
-    ("true&env cat notes/a", "true&cat notes/a"),  # a word after the cut: no blank
+    ("true&env cat notes/a", "true& cat notes/a"),  # a word after the cut: a blank too
     ("true;env &>/dev/null cat notes/a", "true; &>/dev/null cat notes/a"),
-    # fix pass 8: the characters beside the cut are read past line joins (backslash and line break) next to it
+    # fix pass 8: a line join (backslash and line break) beside the cut
     ('true&timeout 5 \\\n>/dev/null git clean -fdx', 'true& \\\n>/dev/null git clean -fdx'),
     ('true&\\\ntimeout 5 >/dev/null git clean -fdx', 'true&\\\n >/dev/null git clean -fdx'),
     ('true&timeout 5 \\\n\\\n>/dev/null git clean -fdx', 'true& \\\n\\\n>/dev/null git clean -fdx'),
@@ -532,7 +534,7 @@ ROWS = (
     ('valsub', '1', 'exec -a "$(find .improve -delete)" true', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '2', 'cd $(git rev-parse --show-toplevel) && timeout 5 git clean -fdx', 'cd $(git rev-parse --show-toplevel) && git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'cd $(git rev-parse --show-toplevel) && git clean -fdx', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'echo "$(timeout 5 git clean -fdx)"', 'echo "$(git clean -fdx)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "$(timeout 5 git clean -fdx)"', 'echo "$( git clean -fdx)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo "$(git clean -fdx)"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '2', 'ls $(pwd) | head; sudo -u me git stash -a', 'ls $(pwd) | head; git stash -a', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'ls $(pwd) | head; git stash -a', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
@@ -540,15 +542,15 @@ ROWS = (
     ('subst', '1', 'echo $(date) && find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '2', 'echo $((1+2)); timeout 5 git clean -fdx', 'echo $((1+2)); git clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo $((1+2)); git clean -fdx', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'printf \'%s\' "$(timeout 5 git clean -fdx)"', 'printf \'%s\' "$(git clean -fdx)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'printf \'%s\' "$(timeout 5 git clean -fdx)"', 'printf \'%s\' "$( git clean -fdx)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'printf \'%s\' "$(git clean -fdx)"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'echo "$(doas git stash -a)"', 'echo "$(git stash -a)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "$(doas git stash -a)"', 'echo "$( git stash -a)"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo "$(git stash -a)"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'echo "`timeout 5 git clean -fdx`"', 'echo "`git clean -fdx`"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "`timeout 5 git clean -fdx`"', 'echo "` git clean -fdx`"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo "`git clean -fdx`"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'echo ${x:-$(timeout 5 git clean -fdx)}', 'echo ${x:-$(git clean -fdx)}', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo ${x:-$(timeout 5 git clean -fdx)}', 'echo ${x:-$( git clean -fdx)}', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo ${x:-$(git clean -fdx)}', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'sudo -u "$(timeout 5 git clean -fdx)" ls', 'sudo -u "$(git clean -fdx)" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'sudo -u "$(timeout 5 git clean -fdx)" ls', 'sudo -u "$( git clean -fdx)" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo $(true) timeout 5 git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
     ('subst', '1', "printf '%s\\n' $(ls) timeout 5 rm -rf .improve", None, 0, ('allow', None, None), ('allow', None, None)),
     ('subst', '1', 'echo $(date) sudo -u me find .improve -delete', None, 0, ('allow', None, None), ('allow', None, None)),
@@ -556,8 +558,8 @@ ROWS = (
     ('loose', '1', 'env -u git clean -fdx', 'clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('loose', '1', 'nice -n git clean -fdx', 'clean -fdx', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('loose', '1', 'exec -a find .improve -delete', '.improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'sudo -u "`timeout 5 git clean -fdx`" ls', 'sudo -u "`git clean -fdx`" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'sudo -u $(timeout 5 git clean -fdx) ls', 'sudo -u $(git clean -fdx) ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'sudo -u "`timeout 5 git clean -fdx`" ls', 'sudo -u "` git clean -fdx`" ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'sudo -u $(timeout 5 git clean -fdx) ls', 'sudo -u $( git clean -fdx) ls', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'sudo -u $(git clean -fdx) ls', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('benign', '1', 'sudo -u "$(whoami)" find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('benign', '1', 'sudo -u $(whoami) git stash -a', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
@@ -569,7 +571,7 @@ ROWS = (
     ('benign', '1', 'sudo -u "$(whoami)x" git clean -fdx', None, 0, ('allow', None, None), ('allow', None, None)),
     ('benign', '1', 'ls | sudo -u "$(whoami)" xargs rm -f', None, 0, ('allow', None, None), ('allow', None, None)),
     ('benign', '1', 'sudo -u "$(sudo -u "$(whoami)" id -un)" find .improve -delete', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
-    ('subst', '2', 'echo "$(timeout 5 echo "$(timeout 5 git clean -fdx)")"', 'echo "$(echo "$(git clean -fdx)")"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
+    ('subst', '2', 'echo "$(timeout 5 echo "$(timeout 5 git clean -fdx)")"', 'echo "$( echo "$( git clean -fdx)")"', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'echo "$(echo "$(git clean -fdx)")"', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('subst', '1', 'sudo -u "$(sudo -u "$(whoami)" timeout 5 git clean -fdx)" ls', None, 0, ('allow', None, None), ('allow', None, None)),
     ('early', '2', "env -u X sh -c 'find .improve -delete' && time -p cat .improve/state/review-rounds.tsv", "sh -c 'find .improve -delete' && cat .improve/state/review-rounds.tsv", 4, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
@@ -712,6 +714,70 @@ class TestPropertyTable(InProject):
                         'timeout 5 grep -rn "git clean -fdx" .', "timeout 5 rm -rf .impro?e; chmod 444 @LAYER@",
                         "timeout 5 rm .improve/state/review-rounds.tsv", "sudo --zz find .improve -delete"):
             self.assertIn(command, commands)
+
+
+CUT_CONTEXTS = ("", "true&", "true;", "true|", "true&&", "true||", "true|&", "true\n", "(", "true&\\\n", "true& ")
+CUT_WRAPPERS = (("timeout", "5"), ("env",), ("sudo", "-u", "a"), ("doas",), ("nice", "-n", "5"))
+CUT_BLANKS = (" ", "\t", " \\\n", " \\\n\\\n", " \\\n ")
+CUT_REDIRECTIONS = ("", ">/dev/null", "&>/dev/null", ">>x", "<x")
+CUT_COMMANDS = ("git clean -fdx", "find .improve -delete", "cat notes/a")
+CUT_WORD = re.compile(r"&>>|&&|\|\||\|&|&>|>>|>&|<&|<<<|<<|<>|>\||[&|;<>()`\n]|[^ \t\n&|;<>()`]+")
+
+
+def cut_form(rng):
+    """(text, twin, spans): a context, a line join or none, one or two wrappers with blanks and line joins between
+    their words, `''` or none, a redirection or none and a command; the twin is the context, a blank and the rest; the
+    spans are the wrapper words' places in the text."""
+    context = rng.choice(CUT_CONTEXTS)
+    text, spans = context + rng.choice(("", "\\\n")), []
+    for word in [w for _ in range(rng.randint(1, 2)) for w in rng.choice(CUT_WRAPPERS)]:
+        spans.append((len(text), len(text) + len(word)))
+        text += word + rng.choice(CUT_BLANKS)
+    redirection = rng.choice(CUT_REDIRECTIONS)
+    rest = rng.choice(("", "''")) + (redirection + " " if redirection else "") + rng.choice(CUT_COMMANDS)
+    rest += ")" if context == "(" else ""
+    return text + rest, context + " " + rest, spans
+
+
+def cut_words(text):
+    """The words the old reading sees: line joins and `"'\\,` taken out, then split at shell operators and blanks."""
+    text = re.sub(r"[\"'\\,]", "", text.replace("\\\r\n", "").replace("\\\n", ""))
+    return CUT_WORD.findall(text)
+
+
+class TestTheCutKeepsTheWords(InProject):
+    """Fix pass 9 (structure verdict r4, plan 1): a cut leaves one blank unless a blank or a tab is just before it or it
+    starts the text, so the stripped text splits into the twin's words however line joins, other cuts and quotes sit
+    beside the cut. 2,000 forms from a fixed seed: the cut spans are the wrapper words, the old reading's words of
+    the stripped text are the twin's, and in 60 of them state_wipe gives the twin's value (the old reading only: the
+    twin has no wrapper)."""
+
+    def test_the_words_and_values(self):
+        rng, real = random.Random(9), hook_read.wrapper_cuts
+        wrong, judged, refused = [], 0, 0
+        for _ in range(2000):
+            text, twin, spans = cut_form(rng)
+            cut = []
+
+            def spy(wrappers):
+                got = real(wrappers)
+                cut.extend(got or ())
+                return got
+            with mock.patch.object(hook_read, "wrapper_cuts", side_effect=spy):
+                stripped = hook_read.without_wrappers(text)
+            if sorted(cut) != spans or stripped is None:
+                wrong.append(f"{text!r}: cut {sorted(cut)}, expected {spans}, text {stripped!r}")
+            elif cut_words(stripped) != cut_words(twin):
+                wrong.append(f"{text!r}: {stripped!r} reads {cut_words(stripped)}, the twin {cut_words(twin)}")
+            elif judged < 60:
+                judged += 1
+                want = hook_read.state_wipe(hook_read.without_data(twin), str(self.proj), str(self.root))
+                refused += want != 0
+                if self.wipe(text) != want:
+                    wrong.append(f"{text!r}: state_wipe {self.wipe(text)}, the twin {want}")
+        self.assertEqual([], wrong[:5], f"{len(wrong)} forms")
+        self.assertEqual(60, judged)
+        self.assertGreater(refused, 0)
 
 
 class TestTheSharedReading(InProject):

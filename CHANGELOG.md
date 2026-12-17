@@ -10,8 +10,9 @@ same value that every run writes to the run log as `version`.
 
 - The removal guard (guards 4, 10 and 14) now judges a removal behind wrappers the shell reading is sure of (`timeout
   5`, `sudo -u X`, `env -u X`, `exec -a X`, `doas`, `nice` and the like; `xargs` stays) as the same removal without
-  them, so `timeout 5 git clean -fdx` or `sudo -u me find .improve -delete` is refused as the bare command is (a
-  blank stays where taking a wrapper off would join two operators, so `true&env >x cat` is read as `true& >x cat`); a
+  them, so `timeout 5 git clean -fdx` or `sudo -u me find .improve -delete` is refused as the bare command is (one
+  blank stays where a wrapper is taken off unless a blank is already there, so `true&env >x cat` is read as
+  `true& >x cat`); a
   wrapper inside a text handed to a shell, a call the reading does not know as a whole, `env -C`, `sudo -D`,
   `env -S`, `doas -C`, a wrapper option or time outside the reading's table, a wrapper with no command word, a
   wrapper word to take off that holds `$(` or a backtick and a call of more than 8,192 characters or 200

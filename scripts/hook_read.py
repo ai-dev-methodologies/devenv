@@ -1070,8 +1070,8 @@ def state_wipe(command, cwd, root, whole=None, reading=None):
 def without_wrappers(command, reading=None):
     """`command` with every wrapper word the shared reading (shell_commands, command_position) takes off a command (the
     wrapper, its options and their values) cut out at its own place with the blanks after it, `xargs` and its options
-    kept (the removal guard reads the command piped into it), every other character as it was (one blank left where
-    the cut would join two of `&|;<>()`); a `$(...)` command's
+    kept (the removal guard reads the command piped into it), every other character as it was (one blank left at
+    each cut unless a blank or a tab is just before it or it starts the text); a `$(...)` command's
     wrappers too, inside a word kept or not. None when no word is cut, when the reading does not know the text or
     fails, and no word is cut from a command read again from a text handed to a shell (its places are in that text),
     one with no command word, a folder change (`env -C`, `sudo -D`), an `env -S` string (the value is the command),
@@ -1110,30 +1110,13 @@ def without_wrappers(command, reading=None):
         kept, at = [], 0  # the slices left, joined once (fix pass 7: a cut each copied the rest of the text)
         for start, stop in regions:
             kept.append(command[at:start])
-            if all(ch and ch in "&|;<>()" for ch in cut_neighbours(command, start, stop)):
-                kept.append(" ")  # `true&env >x cat` is `true& >x cat`, not `true&>x cat` (fix pass 7b)
+            if start and command[start - 1] not in " \t":  # fix pass 9: `true&env >x cat` is `true& >x cat`
+                kept.append(" ")
             at = stop
         kept.append(command[at:])
         return "".join(kept)
     except Exception:  # a text this cut trips on keeps the old reading only
         return None
-
-
-def cut_neighbours(command, start, stop):
-    """The characters just before `start` and at `stop` of a cut in `command`, read past the line joins (a backslash
-    and `\\n` or `\\r\\n`) beside the cut, which wipe_text takes out; "" at an end of the text (fix pass 8)."""
-    i = start - 1
-    while True:
-        if i >= 1 and command[i - 1:i + 1] == "\\\n":
-            i -= 2
-        elif i >= 2 and command[i - 2:i + 1] == "\\\r\n":
-            i -= 3
-        else:
-            break
-    j = stop
-    while command.startswith("\\\n", j) or command.startswith("\\\r\n", j):
-        j += 2 if command[j + 1] == "\n" else 3
-    return command[i] if i >= 0 else "", command[j] if j < len(command) else ""
 
 
 def wrapper_cuts(wrappers):
