@@ -387,7 +387,7 @@ Details: [Baseline](../README.md#baseline).
 | `~/.claude/handoffs/` | Handoff files, `history/` lines, `.state/` status files and developer-mode logs | `/devenv:handoff`, `handoff_state.py`, the run log and event scripts |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | Lean mode per project or session, developer mode | `devenv_state.py` |
 | `~/.claude/state/lanes/` | The lane ledger, subagent start markers, block counts | `lane_ledger.py`, the SubagentStart hook, the Stop hook |
-| `~/.claude/state/devenv-baseline.json` | Applied version, consent, chosen groups and items, file hashes | `baseline_sync.py` |
+| `~/.claude/state/devenv-baseline.json` | Applied version, consent, chosen groups and items, file hashes; where `CLAUDE_CONFIG_DIR` moves the configuration folder, the copy folder and the hashes of the copies (`copies`, and `old_copies` after a change of folder) | `baseline_sync.py` |
 | `~/.claude/backups/devenv-baseline/` | Copies of files a baseline run overwrote | `baseline_sync.py` |
 | `<improve_root>/state/review-exemptions.tsv` | Review round exemption rows | `exempt-record` |
 | `<improve_root>/state/review-rounds.tsv` · `review-archive/` | The review round ledger, one row per recorded verdict, and a kept copy of each verdict | `review record` |

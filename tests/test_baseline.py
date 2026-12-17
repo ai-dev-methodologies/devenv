@@ -39,6 +39,19 @@ def load(path, name):
     return module
 
 
+_SAVED_CONFIG_DIR = {}
+
+
+def setUpModule():
+    """A developer's own CLAUDE_CONFIG_DIR must not make a run here write copies into the real configuration folder."""
+    _SAVED_CONFIG_DIR.update({k: v for k, v in os.environ.items() if k == "CLAUDE_CONFIG_DIR"})
+    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+
+def tearDownModule():
+    os.environ.update(_SAVED_CONFIG_DIR)
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

@@ -6,6 +6,8 @@
 #   main-session  the rules for how the main session runs its work
 #   codex         the quota check script, chosen with Codex as the cross critic
 # A target may not be CLAUDE.md (the block owns it) or under state/ or backups/.
+# Where CLAUDE_CONFIG_DIR moves the configuration folder, the targets under agents/, rules/ and commands/ (and the
+# CLAUDE.md block) are also copied to that folder; scripts/ and devenv.local.md stay in ~/.claude only.
 # Lines starting with `#` and blank lines are ignored.
 files/rules/subagent-model-routing.md -> rules/subagent-model-routing.md [delegation]
 files/rules/main-session-scope.md -> rules/main-session-scope.md [delegation]

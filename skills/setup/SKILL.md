@@ -115,8 +115,9 @@ with the answers of Step 1, and show every output line unchanged, then the exit 
 
 Ask this only when the dry-run shows a `conflict-modified` or `conflict-unrecorded` line; otherwise say there
 are none and go on. The bundle is the reference version of its rules files, agent definitions and link
-commands. Gather every `conflict-modified <target>` and `conflict-unrecorded <target>` line into one list, show
-it, and ask once for all of them:
+commands. Gather every `conflict-modified <target>` and `conflict-unrecorded <target>` line into one list (not the
+`copy …` lines: setup never overwrites a copy in a moved configuration folder, see Step 5), show it, and ask once
+for all of them:
 
 1. All to the bundle version (recommended): every listed file is overwritten after a backup. Note `--take-all`
    for Step 5.
@@ -168,6 +169,22 @@ outside the block), and that `/devenv:setup decline` withdraws that consent.
 
 Show every output line unchanged and the exit code. The `backup <folder>` line names where the files that
 were overwritten were copied first; restoring one is copying it back.
+
+Where the user moved Claude Code's configuration folder with `CLAUDE_CONFIG_DIR` (an absolute folder that exists,
+is no link and is not `~/.claude`), the apply also places copies of the `agents/`, `rules/` and `commands/` files of
+the chosen groups and of the CLAUDE.md block in that folder, so that Claude Code there lists the tier agent types and
+reads the rules; a `copies` line and `copy <kind> <target>` lines show them. The copies are a separate step after
+`~/.claude` is placed: a copy problem never stops or rolls back the `~/.claude` files, the version or the exit code.
+Each copy is tried on its own; one the user changed or that was there without a record, a link, one that cannot be
+read or is no regular file, a CLAUDE.md there with broken markers or an edited block, and a failed write are left as
+they are. A `copy-note:` line says (1) why no copy was placed (an empty, relative, missing or linked value, or
+`~/.claude` itself), (2) that the copies were refreshed at the recorded folder because the value could not place
+them, or that a recorded folder that is gone was retired, or (3) which copy or CLAUDE.md was left as it is and why.
+`--take` and `--take-all` reach `~/.claude` only; to make a kept copy follow the bundle, the user copies the
+`~/.claude` file over it. The engine, its scripts, the state and the Agent gate stay in `~/.claude`: the gate reads
+only the definitions under `~/.claude/agents/`. The dry-run does not read the variable, and the SessionStart update
+and the doctor use the folder setup recorded. Say that a setup run before this was added places no copy until it
+is run once more.
 
 ## Step 6: save the cross critic
 

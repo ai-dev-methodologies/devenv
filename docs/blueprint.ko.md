@@ -400,7 +400,7 @@ flowchart TD
 | `~/.claude/handoffs/` | 핸드오프 파일, `history/` 줄, `.state/` 상태 파일과 개발자 모드 기록 | `/devenv:handoff`·`handoff_state.py`·실행 기록과 사건 기록 스크립트 |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | 프로젝트·세션별 lean 모드, 개발자 모드 | `devenv_state.py` |
 | `~/.claude/state/lanes/` | 레인 장부, 서브에이전트 시작 표지, 차단 횟수 | `lane_ledger.py`·SubagentStart 훅·Stop 훅 |
-| `~/.claude/state/devenv-baseline.json` | 적용한 버전, 동의, 고른 묶음과 항목, 파일 해시 | `baseline_sync.py` |
+| `~/.claude/state/devenv-baseline.json` | 적용한 버전, 동의, 고른 묶음과 항목, 파일 해시. `CLAUDE_CONFIG_DIR`로 설정 폴더를 옮긴 환경에서는 복사본 폴더와 복사본의 해시(`copies`, 폴더가 바뀐 뒤에는 `old_copies`) | `baseline_sync.py` |
 | `~/.claude/backups/devenv-baseline/` | 묶음 적용이 덮어쓴 파일의 사본 | `baseline_sync.py` |
 | `<improve_root>/state/review-exemptions.tsv` | 검토 회차 면제 행 | `exempt-record` |
 | `<improve_root>/state/review-rounds.tsv` · `review-archive/` | 검토 회차 장부(기록한 판정문마다 1행)와 판정문 보관본 | `review record` |

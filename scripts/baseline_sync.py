@@ -61,6 +61,22 @@ is refused. State `~/.claude/state/devenv-baseline.json`: {"version", "consent",
 "applied_at", "files": {target: sha256}, "selection": [id], "offered": [id], "groups": [group],
 "groups_offered": [group], "block_hash"}.
 
+Moved configuration folder: when CLAUDE_CONFIG_DIR names a folder that passes the copy folder check (not blank, kept
+as written but for a leading `~`, absolute, an existing folder by a strict resolve, not itself a symbolic link, not
+the same folder as ~/.claude), `--apply` also writes copies of the placed `agents/`, `rules/` and `commands/` files of
+the chosen groups and of the CLAUDE.md block into that folder. The copies are a separate step after the ~/.claude
+writes and the state are done; nothing about a copy stops, refuses or rolls back ~/.claude. Each copy is tried on its
+own: one that is edited by hand or was there without a record (never overwritten; `--take` and `--take-all` reach
+~/.claude only), a link or under a link folder, unreadable, not a regular file, a CLAUDE.md with broken markers or a
+block edited by hand, or a failed write is skipped with one `copy-note:` line. A new copy is created only when nothing
+is there; an overwritten one is backed up under `~/.claude/backups/devenv-baseline/<UTC time>/config-dir/`. The folder
+and the fingerprints are recorded under `copies` once a copy is there. The variable is read only by `--apply`, never
+with `--home` (which writes no copy at all); a later `--apply` whose value cannot place copies, the SessionStart step,
+the dry-run and the doctor use the recorded folder after the same check (and that it still resolves to itself), and a
+`--apply` retires a recorded folder that is gone to `old_copies`. A changed folder moves the earlier record to
+`old_copies`; old copies are never deleted. `scripts/`, devenv.local.md and state/ are never copied.
+State `copies`: {"root", "files": {target: sha256}, "block_hash"}; `old_copies`: [the same cells].
+
 Output: one summary line `baseline <dry-run|apply> version=… new=N update=N same=N conflict-modified=N
 conflict-unrecorded=N skipped=N user-removed=N kept-user-file=N unchosen=N
 block=<none|new|update|same|remove> remove-lines=N writes=N`, then one line per item.
@@ -77,9 +93,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from datetime import datetime, timezone
+from os import open as open_fd  # the descriptor-level open (flags, no text mode): it takes no encoding
 from pathlib import Path, PurePosixPath
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -107,6 +125,10 @@ FILE_KINDS = ("new", "update", "same", "conflict-modified", "conflict-unrecorded
 SEED_ONCE = ("devenv.local.md",)
 BOM = b"\xef\xbb\xbf"
 EXIT_REFUSED, EXIT_USAGE = 1, 2
+CONFIG_ENV = "CLAUDE_CONFIG_DIR"
+# The folders of ~/.claude that Claude Code reads and a moved configuration folder gets a copy of.
+COPY_DIRS = ("agents", "rules", "commands")
+COPY_BACKUP = "config-dir"
 
 
 class SyncError(Exception):
@@ -583,6 +605,7 @@ class BlockPlan:
         self.removals = []  # [(line number, text)] from --drop
         self.drops = []  # [(line number, hash, text)]
         self.kept = []  # [(line number, text, reason)]: --drop lines that cannot be removed cleanly
+        self.note = ""  # a copy's block that is not written, and why
 
     @property
     def writes(self) -> bool:
@@ -607,19 +630,21 @@ def inner_hash(lines) -> str:
     return sha("\n".join(lines).encode("utf-8"))
 
 
-def plan_block(home: Path, bundle: Bundle, state: dict, chosen: list, drops=(), apply=False) -> BlockPlan:
-    """The CLAUDE.md change for the chosen items (bundle Line objects in bundle order)."""
+def plan_block(home: Path, bundle: Bundle, state: dict, chosen: list, drops=(), apply=False, base=None,
+               recorded=None) -> BlockPlan:
+    """The CLAUDE.md change for the chosen items (bundle Line objects in bundle order). With a `base` (a copy folder)
+    its CLAUDE.md, read only when it is a regular file, and the block hash `recorded` for it are used."""
     plan = BlockPlan()
-    recorded = state.get("block_hash")
+    recorded = state.get("block_hash") if base is None else recorded
     if not chosen and recorded is None and not drops:
         return plan  # nothing chosen and no block written before: CLAUDE.md is never opened
     plan.inner = render_inner(chosen)
-    path = claude_dir(home) / "CLAUDE.md"
+    path = (claude_dir(home) if base is None else base) / "CLAUDE.md"
     if path.is_symlink():
         raise SyncError(f"refusing CLAUDE.md that is a symbolic link: {path}")
     if path.exists():
         try:
-            plan.data = path.read_bytes()
+            plan.data = path.read_bytes() if base is None else read_regular(path)
         except OSError as exc:
             raise SyncError(f"CLAUDE.md unreadable ({type(exc).__name__}); nothing written")
         doc = parse_doc(plan.data)
@@ -932,6 +957,440 @@ def apply_plan(home: Path, plan: Plan, consent=True, select_given=False, groups_
     return backup
 
 
+# --- copies in a moved configuration folder ----------------------------------------------------------------
+# A separate step after the ~/.claude writes and the state are done: nothing here raises into them. Each copy is
+# checked again right before it is written; a folder swapped for a link between that check and the write is not
+# caught (no folder descriptors are held), and such a write lands only where a copy would.
+class CopySkip(Exception):
+    """One copy is left as it is; the text says why."""
+
+
+class CopyPlan:
+    """The copies in a moved configuration folder: the files under agents/, rules/ and commands/ and the block."""
+
+    def __init__(self, root, items, block):
+        self.root, self.items, self.block = root, items, block
+
+    def count(self, kind) -> int:
+        return sum(1 for it in self.items if it.kind == kind)
+
+    @property
+    def writes(self) -> int:
+        return sum(1 for it in self.items if it.kind in ("new", "update")) + (1 if self.block.writes else 0)
+
+
+class CopyRun:
+    """What the copy step did: the copies there now as setup placed them, and one line per copy left as it is."""
+
+    def __init__(self, copy=None, notes=()):
+        self.copy = copy  # CopyPlan or None
+        self.notes = list(notes)  # about the folder as a whole
+        self.files = {}  # {target: sha256} written now or already equal to the bundle
+        self.written = []  # targets written now
+        self.block = None  # "written" | "same" | None
+        self.problems = []  # one line per copy (or block) skipped, kept or not written
+        self.backup = None  # the backup folder this step made, if any
+
+
+def read_regular(path: Path) -> bytes:
+    """The bytes of a regular file; a link, a named pipe or any other kind raises OSError without waiting."""
+    fd = open_fd(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        return fh.read()
+
+
+def check_root(text, home: Path, recorded=False) -> tuple:
+    """(folder, None) when `text` names a folder copies may go to, else (None, the reason). The text is kept as
+    written (a leading `~` of the variable is expanded); a recorded folder must still resolve to the recorded text."""
+    if not isinstance(text, str) or not text.strip():
+        return None, "is empty"
+    missing = "is not a folder any more" if recorded else "is not an existing folder"
+    try:  # `~name` of an unknown user, a NUL character or a folder that cannot be searched is a reason, not a fault
+        path = Path(text) if recorded else Path(text).expanduser()
+        if not path.is_absolute():
+            return None, "is a relative path, which setup does not take"
+        try:
+            folder = path.resolve(strict=True)
+        except FileNotFoundError:
+            return None, missing
+        if not folder.is_dir():
+            return None, missing
+        try:
+            same = folder.samefile(claude_dir(home))
+        except OSError:
+            same = False
+        if same:
+            return None, "is the same folder as ~/.claude"
+        if path.is_symlink():
+            return None, "is a symbolic link"
+        if recorded and str(folder) != text:
+            return None, f"now resolves to {folder}"
+        return folder, None
+    except (OSError, RuntimeError, ValueError) as exc:
+        return None, f"cannot be resolved ({type(exc).__name__})"
+
+
+def copy_cells(state: dict) -> list:
+    """The recorded copy cells that have the expected shape: the current one first, then the earlier ones."""
+    old = state.get("old_copies")
+    cells = [state.get("copies")] + (old if isinstance(old, list) else [])
+    return [c for c in cells if isinstance(c, dict) and isinstance(c.get("root"), str)
+            and isinstance(c.get("files"), dict)]
+
+
+def copy_record(state: dict, root: Path) -> dict:
+    """What setup recorded for the copies at `root` (the current record or an earlier one), or {}."""
+    return next((c for c in copy_cells(state) if c["root"] == str(root)), {})
+
+
+def lexists(path) -> bool:
+    """Something is at `path` (str or Path), a broken link included. The characters go to lstat as written: a Path
+    would drop a closing "/" or "/." first, which os.path.lexists never did."""
+    try:
+        os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def gone_root(state: dict) -> bool:
+    """The recorded copy folder is an absolute path where nothing is any more."""
+    cell = state.get("copies")
+    root = cell.get("root") if isinstance(cell, dict) else None
+    return (isinstance(root, str) and "\x00" not in root and Path(root).is_absolute()
+            and not lexists(root))
+
+
+def copy_target(home: Path, state: dict, read_env=False) -> tuple:
+    """(folder or None, [notes]): where the copy step writes. The variable is read only here, and only when
+    `read_env` (the setup apply); a value that cannot place copies falls back to the recorded folder, with one note.
+    Never raises: a fault is the note."""
+    try:
+        return _copy_target(home, state, read_env)
+    except Exception as exc:  # a copy fault never reaches the ~/.claude results
+        return None, [f"copies skipped ({type(exc).__name__}: {exc})"]
+
+
+def _copy_target(home: Path, state: dict, read_env: bool) -> tuple:
+    why, said = None, False
+    if read_env:
+        raw = os.environ.get(CONFIG_ENV)
+        if raw is None:
+            why = f"{CONFIG_ENV} is not set"
+        else:
+            folder, reason = check_root(raw, home)
+            if folder is not None:
+                return folder, []
+            why, said = f"{CONFIG_ENV} {reason}", True
+    cell = state.get("copies")
+    if cell is None:
+        return None, ([f"copies not placed: {why}"] if said else [])
+    if not copy_cells({"copies": cell}):
+        return None, ["copies not refreshed: the copy record in the baseline state is damaged"]
+    folder, reason = check_root(cell["root"], home, recorded=True)
+    plain = cell["root"].strip() and cell["root"].isprintable()
+    where = shown(Path(cell["root"]), home) if plain else repr(cell["root"])
+    if folder is not None:
+        return folder, ([f"copies refreshed at the recorded folder {where} ({why})"] if why else [])
+    if read_env and gone_root(state):
+        return None, [f"copies not placed: the recorded copy folder {where} is gone, so its record moves to "
+                      f"old_copies ({why})"]
+    hint = ("; restore it, or run /devenv:setup to retire the record" if gone_root(state) else
+            f"; restore it, or run /devenv:setup with {CONFIG_ENV} set to the folder")
+    return None, [f"copies not refreshed: the recorded copy folder {where} {reason}{hint}"]
+
+
+def copy_path(root: Path, target: str) -> tuple:
+    """(the copy path, None), or (None, why) when a folder on its way is a link or not a folder."""
+    folder = root
+    for part in target.split("/")[:-1]:
+        folder = folder / part
+        try:
+            mode = os.lstat(folder).st_mode
+        except FileNotFoundError:
+            break
+        except (OSError, ValueError) as exc:
+            return None, f"cannot read {folder} ({type(exc).__name__})"
+        if stat.S_ISLNK(mode):
+            return None, f"under a symbolic link folder {folder}"
+        if not stat.S_ISDIR(mode):
+            return None, f"under {folder}, which is not a folder"
+    return root / target, None
+
+
+def classify_copy(root: Path, src: Path, target: str, plan, recorded: dict) -> Item:
+    if target in plan.layer.files:
+        return Item("skipped", target, src)
+    group = plan.bundle.file_groups.get(target)
+    if group is not None and group not in plan.groups:
+        return Item("unchosen", target, src, note=f"group {group} not chosen")
+    path, why = copy_path(root, target)
+    if path is None:
+        return Item("skipped", target, src, note=why)
+    content = src.read_bytes()
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return Item("user-removed" if target in recorded else "new", target, src, content)
+    except OSError as exc:
+        return Item("skipped", target, src, note=f"unreadable ({type(exc).__name__})")
+    if stat.S_ISLNK(mode):
+        return Item("skipped", target, src, note="a symbolic link")
+    if not stat.S_ISREG(mode):
+        return Item("skipped", target, src, note="not a regular file")
+    try:
+        current = read_regular(path)
+    except OSError as exc:
+        return Item("skipped", target, src, note=f"unreadable ({type(exc).__name__})")
+    if current == content:
+        kind = "same"
+    elif target not in recorded:
+        kind = "conflict-unrecorded"
+    elif recorded[target] == sha(current):
+        kind = "update"
+    else:
+        kind = "conflict-modified"
+    return Item(kind, target, src, content)
+
+
+def plan_copies(home: Path, plan, root: Path) -> CopyPlan:
+    """The copies at `root` for the files and block items `plan` (the ~/.claude plan) chose. Reads, never writes."""
+    record = copy_record(plan.state, root)
+    recorded = record.get("files", {})
+    items = [classify_copy(root, src, t, plan, recorded) for src, t in plan.bundle.files
+             if t.split("/")[0] in COPY_DIRS]
+    lines = [ln for ln in plan.bundle.lines if ln.id in plan.selection]
+    try:
+        block = plan_block(home, plan.bundle, plan.state, lines, base=root, recorded=record.get("block_hash"))
+        if block.hand_edited and block.state in ("update", "remove"):
+            block = BlockPlan()
+            block.note = "the block in it was edited by hand or was there before setup; setup does not overwrite it"
+    except (SyncError, OSError, ValueError) as exc:  # broken markers, a link, a folder that cannot be searched
+        block = BlockPlan()
+        block.note = str(exc).replace("; nothing written", "")
+    return CopyPlan(root, items, block)
+
+
+def create_new(path: Path, content: bytes, mode_from: Path | None) -> None:
+    """Write a file only when nothing is at `path` (FileExistsError otherwise)."""
+    mode = stat.S_IMODE(os.stat(mode_from).st_mode) if mode_from is not None else 0o644
+    fd = open_fd(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
+            os.fchmod(fh.fileno(), mode)  # the descriptor, not the name: a name swapped for a link is not followed
+    except BaseException:
+        path.unlink(missing_ok=True)  # created by this run (O_EXCL)
+        raise
+
+
+def overwrite_copy(home: Path, run: CopyRun, path: Path, rel: str, expected: bytes, content: bytes,
+                   mode_from, backup) -> None:
+    """Replace a copy that still holds `expected`, after a backup under <backup>/config-dir/."""
+    if read_regular(path) != expected:
+        raise CopySkip("changed while setup ran; kept")
+    if not os.access(path, os.W_OK):
+        raise CopySkip("a read-only file; kept")
+    if os.lstat(path).st_nlink > 1:
+        raise CopySkip("a file with another hard link; kept")
+    if run.backup is None:
+        run.backup = backup or backup_folder(home)
+    saved = run.backup / COPY_BACKUP / rel
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, saved)
+    replace_file(path, content, mode_from)
+
+
+def write_copies(home: Path, plan, copy: CopyPlan, backup=None) -> CopyRun:
+    """Write each copy on its own; a copy that cannot be written is left as it is with one line."""
+    run, where = CopyRun(copy), shown(copy.root, home)
+    recorded = copy_record(plan.state, copy.root).get("files", {})
+    for it in copy.items:
+        if it.kind == "same":
+            run.files[it.target] = sha(it.content)
+        elif it.kind.startswith("conflict"):
+            run.problems.append(f"copy kept: {it.target} at {where} was edited by hand or was there before setup; "
+                                f"setup does not overwrite a copy (copy ~/.claude/{it.target} over it to follow the "
+                                f"bundle)")
+        elif it.kind == "skipped" and it.note:
+            run.problems.append(f"copy skipped: {it.target} at {where}: {it.note}")
+        elif it.kind in ("new", "update"):
+            try:
+                path, why = copy_path(copy.root, it.target)
+                if path is None:
+                    raise CopySkip(why)
+                if it.kind == "new":
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    if copy_path(copy.root, it.target)[0] is None:
+                        raise CopySkip("a folder on its way became a link")
+                    create_new(path, it.content, it.source)
+                else:
+                    old = read_regular(path)
+                    if sha(old) != recorded.get(it.target):
+                        raise CopySkip("changed while setup ran; kept")
+                    overwrite_copy(home, run, path, it.target, old, it.content, it.source, backup)
+                run.files[it.target] = sha(it.content)
+                run.written.append(it.target)
+            except FileExistsError:
+                run.problems.append(f"copy kept: {it.target} at {where} appeared while setup ran")
+            except CopySkip as exc:
+                run.problems.append(f"copy skipped: {it.target} at {where}: {exc}")
+            except OSError as exc:
+                run.problems.append(f"copy not written: {it.target} at {where} ({type(exc).__name__}: {exc})")
+    block = copy.block
+    if block.note:
+        run.problems.append(f"copy skipped: CLAUDE.md at {where}: {block.note}")
+    elif block.writes:
+        path = copy.root / "CLAUDE.md"
+        try:
+            if block.data is None:
+                create_new(path, block.new_data, None)
+            else:
+                overwrite_copy(home, run, path, "CLAUDE.md", block.data, block.new_data, None, backup)
+            run.block = "written"
+        except FileExistsError:
+            run.problems.append(f"copy kept: CLAUDE.md at {where} appeared while setup ran")
+        except CopySkip as exc:
+            run.problems.append(f"copy skipped: CLAUDE.md at {where}: {exc}")
+        except OSError as exc:
+            run.problems.append(f"copy not written: CLAUDE.md at {where} ({type(exc).__name__}: {exc})")
+    elif block.state == "same":
+        run.block = "same"
+    return run
+
+
+def record_copies(home: Path, run: CopyRun, retire=False) -> None:
+    """Record the copies `run` placed in the state written by the ~/.claude step. A folder where nothing is placed
+    does not replace the record; a retired or replaced record moves to `old_copies`."""
+    state = read_state(home)
+    cells = copy_cells(state)
+    current = next((c for c in cells if c is state.get("copies")), None)
+    old = [c for c in cells if c is not current]
+    if retire and current is not None:
+        cell = None
+        old.append(current)
+    elif run.copy is not None:
+        root = str(run.copy.root)
+        record = copy_record(state, run.copy.root)
+        cell = {"root": root, "files": {**record.get("files", {}), **run.files}}
+        block_hash = record.get("block_hash")
+        if run.block is not None:
+            block_hash = None if run.copy.block.state == "remove" else inner_hash(run.copy.block.inner)
+        if block_hash:
+            cell["block_hash"] = block_hash
+        moved = current is not None and current["root"] != root
+        if (current is None or moved) and not run.files and run.block is None:
+            stays = f"; the record stays at {shown(Path(current['root']), home)}" if current is not None else ""
+            run.notes.append(f"copies not recorded: nothing was placed at {shown(run.copy.root, home)}{stays}")
+            return
+        old = [c for c in old if c["root"] != root] + ([current] if moved else [])
+    else:
+        return
+    new_state = dict(state)
+    if cell is None:
+        new_state.pop("copies", None)
+    else:
+        new_state["copies"] = cell
+    if old:
+        new_state["old_copies"] = old
+    else:
+        new_state.pop("old_copies", None)
+    if new_state != state:
+        write_state(home, new_state)
+
+
+def dry_run_copies(home: Path, plan) -> list:
+    """[(is a note, line)] the dry-run shows for the recorded copy folder. Never raises: a fault is one note."""
+    try:
+        root, notes = copy_target(home, plan.state)
+        lines = [(False, ln) for ln in copy_lines(plan_copies(home, plan, root), home)] if root is not None else []
+        return lines + [(True, n) for n in notes]
+    except Exception as exc:  # a copy fault never changes the ~/.claude lines or the exit code
+        return [(True, f"copies not shown ({type(exc).__name__}: {exc})")]
+
+
+def copy_step(home: Path, plan, root, notes, backup=None, setup=False) -> CopyRun:
+    """The copy step, run after the ~/.claude step has written and recorded. A setup apply retires a recorded folder
+    that is gone. Never raises: a problem is a line."""
+    run = CopyRun(None, notes)
+    try:
+        retire = setup and root is None and gone_root(plan.state)
+        if root is not None:
+            copy = plan_copies(home, plan, root)
+            done = write_copies(home, plan, copy, backup)
+            done.notes = run.notes
+            run = done
+        record_copies(home, run, retire)
+    except Exception as exc:  # the copies are an addition: no fault here may undo or fail the ~/.claude step
+        run.notes.append(f"copies not finished ({type(exc).__name__}: {exc})")
+    return run
+
+
+def copy_lines(copy: CopyPlan, home: Path, written=None) -> list:
+    """The summary line of the copies and one line per copy that is not `same` or `unchosen`."""
+    counts = " ".join(f"{k}={copy.count(k)}" for k in FILE_KINDS if k != "kept-user-file")
+    writes = copy.writes if written is None else written
+    lines = [f"copies {shown(copy.root, home)} {counts} block={copy.block.state} writes={writes}"]
+    return lines + [f"copy {it.kind} {it.target}{f' ({it.note})' if it.note else ''}"
+                    for it in copy.items if it.kind not in ("same", "unchosen")]
+
+
+def copy_problems(copy: CopyPlan, home: Path) -> list:
+    """The doctor's line for each copy that is missing, differs, is older than the bundle or cannot be read."""
+    where, lines = shown(copy.root, home), []
+    said = {"new": "is missing", "user-removed": "is missing", "update": "is older than the bundle",
+            "conflict-modified": "differs from what setup placed",
+            "conflict-unrecorded": "differs from what setup placed"}
+    for it in copy.items:
+        if it.kind in said:
+            lines.append(f"copy at {where}: {it.target} {said[it.kind]}")
+        elif it.kind == "skipped" and it.note:
+            lines.append(f"copy at {where}: {it.target} is skipped: {it.note}")
+    block = copy.block
+    if block.note:
+        lines.append(f"copy at {where}: CLAUDE.md is skipped: {block.note}")
+    elif block.state == "new":
+        lines.append(f"copy at {where}: the CLAUDE.md block is missing")
+    elif block.state == "update":
+        lines.append(f"copy at {where}: the CLAUDE.md block is older than the bundle")
+    elif block.state == "remove":
+        lines.append(f"copy at {where}: the CLAUDE.md block is there but no block item is chosen")
+    return lines
+
+
+def old_copy_lines(state: dict, home: Path) -> list:
+    """One line for each earlier copy folder that still holds files or the block setup placed there. A folder that is
+    now a link, or the same folder as the current one, is not an old copy."""
+    lines, current = [], state.get("copies")
+    now = current.get("root") if isinstance(current, dict) and isinstance(current.get("root"), str) else None
+    for cell in [c for c in copy_cells(state) if c is not current]:
+        root = Path(cell["root"])
+        if not root.is_absolute() or root.is_symlink():
+            continue
+        try:
+            if now is not None:
+                # os.stat on the characters as written: Path.samefile drops a closing "/" and, from 3.12, reads "" as "."
+                mine, theirs = os.stat(root), os.stat(now)
+                if (mine.st_dev, mine.st_ino) == (theirs.st_dev, theirs.st_ino):
+                    continue
+        except (OSError, ValueError):
+            pass
+        held = [f"{n} file(s)" for n in [sum(1 for t in cell["files"] if (root / t).is_file())] if n]
+        if cell.get("block_hash"):
+            try:
+                text = read_regular(root / "CLAUDE.md").decode("utf-8", "replace")
+            except OSError:
+                text = ""
+            if any(ln.startswith(START_PREFIX) for ln in text.splitlines()):
+                held.append("the CLAUDE.md block")
+        if held:
+            lines.append(f"old copy left at {shown(root, home)} ({', '.join(held)} setup placed there earlier): setup "
+                         f"no longer updates it and never deletes it; delete it yourself if you do not use it")
+    return lines
+
+
 # --- entry points shared with the hook and the doctor ------------------------------------------------------
 def summary(plan: Plan, mode: str) -> str:
     counts = " ".join(f"{k}={plan.count(k)}" for k in FILE_KINDS)
@@ -1040,6 +1499,9 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
             new_state.update(version=bundle.version, applied_at=now_utc(), selection=plan.selection,
                              groups=plan.groups)
             write_state(home, new_state)
+        # ~/.claude is placed and recorded; the copies follow the recorded folder (the variable is not read)
+        root, notes = copy_target(home, plan.state)
+        run = copy_step(home, plan, root, notes, backup)
     parts = []
     if plan.writes:
         names = [f"{kind}: {', '.join(it.target for it in plan.items if it.kind == kind)}"
@@ -1048,6 +1510,16 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
             names.append(f"CLAUDE.md block {plan.block.state}")
         parts.append(f"applied new={plan.count('new')} update={plan.count('update')} block={plan.block.state} "
                      f"({'; '.join(names)})")
+    if run.written or run.block == "written":
+        kinds = {it.target: it.kind for it in run.copy.items}
+        parts.append(f"copies updated at {shown(run.copy.root, home)}: "
+                     f"new={sum(kinds[t] == 'new' for t in run.written)} "
+                     f"update={sum(kinds[t] == 'update' for t in run.written)} "
+                     f"block={run.copy.block.state if run.block == 'written' else 'unchanged'}")
+    parts += run.notes
+    if run.problems:
+        parts.append(f"{len(run.problems)} copy problem(s) at {shown(run.copy.root, home)} (kept, skipped or not "
+                     f"written; ~/.claude is updated); /devenv:setup lists them")
     if plan.count("user-removed"):
         parts.append(f"{plan.count('user-removed')} file(s) the user removed stay removed")
     if plan.layer.warnings:
@@ -1061,6 +1533,7 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
                      f"review them with /devenv:setup")
     if not parts:
         return None
+    backup = backup or run.backup
     where = f"; backup {shown(backup, home)}" if backup else ""
     return f"{head}: {'; '.join(parts)}{where}"
 
@@ -1084,6 +1557,28 @@ def drift(home: Path, bundle_dir: Path) -> tuple:
     if state.get("version") != bundle.version or plan.conflicts or plan.unseen or plan.new_groups or plan.writes:
         return "WARN", f"{head}; review it with /devenv:setup"
     return "PASS", head
+
+
+def copy_drift(home: Path, bundle_dir: Path) -> list:
+    """The doctor's lines about the copies in a moved configuration folder (empty when setup recorded none). Uses
+    the recorded folder only; the variable is not read."""
+    bundle = load_bundle(bundle_dir)
+    if bundle.empty:
+        return []
+    state = read_state(home)
+    if state.get("copies") is None and not state.get("old_copies"):
+        return []
+    try:
+        plan = make_plan(home, bundle_dir)
+    except GroupsUnknown:
+        return []
+    try:  # a copy fault is one more line; the ~/.claude result of the doctor stays its own
+        root, lines = copy_target(home, state)
+        if root is not None:
+            lines += copy_problems(plan_copies(home, plan, root), home)
+        return lines + old_copy_lines(state, home)
+    except Exception as exc:
+        return [f"copies not checked ({type(exc).__name__}: {exc})"]
 
 
 # --- CLI ---------------------------------------------------------------------------------------------------
@@ -1179,18 +1674,31 @@ def main(argv=None) -> int:
         if not args.apply:
             plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, take_all=args.take_all,
                              groups=groups, sections=sections)
-            print("\n".join(report(plan, "dry-run")))
+            lines = report(plan, "dry-run")
+            if args.home is None and not plan.bundle.empty:  # the recorded folder; the variable is not read
+                lines += [f"copy-note: {n}" if i else n for i, n in dry_run_copies(home, plan)]
+            print("\n".join(lines))
             return 0
+        run = None
         with Lock(home):
             plan = make_plan(home, bundle_dir, take=args.take, drops=args.drop, select=select, apply=True,
                              take_all=args.take_all, groups=groups, sections=sections)
             backup = None if plan.bundle.empty else apply_plan(
                 home, plan, select_given=select is not None or sections is not None, groups_given=groups is not None)
+            if args.home is None and not plan.bundle.empty:  # an explicit home writes no copy
+                root, notes = copy_target(home, plan.state, read_env=True)  # the one read of the variable
+                run = copy_step(home, plan, root, notes, backup, setup=True)
         lines = report(plan, "apply")
         if plan.bundle.empty:
             lines.append("the bundle is empty; nothing to consent to, nothing recorded")
         if backup:
             lines.append(f"backup {shown(backup, home)}")
+        if run is not None:
+            if run.copy is not None:
+                lines += copy_lines(run.copy, home, len(run.written) + (run.block == "written"))
+            lines += [f"copy-note: {n}" for n in run.notes + run.problems]
+            if run.backup is not None and run.backup != backup:
+                lines.append(f"copy backup {shown(run.backup, home)}")
         print("\n".join(lines))
         return 0
     except SyncError as exc:
