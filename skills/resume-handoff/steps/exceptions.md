@@ -196,3 +196,13 @@ current project key (entries of other projects do not count), `lean-mode: on (si
 `lean-mode: off (by the user, since <UTC time>)` after the user's `/devenv:lean-off`, or `lean-mode: unknown`
 when the file cannot be read (the hooks then judge as on). When it prints `lean-mode: on`, the resumed session
 follows the lean skill's operating rules.
+
+## Lost subagent items
+
+Under a `live subagent:` line whose state starts with `lost` the script may print one more line,
+`  resume-from: <working tree> · <return file or none> · <remaining steps>`, the value the handoff recorded for that
+lane, and a `WARNING: lost subagent <name> has resume-from: continue it from there, not from the start` line (at most 3,
+then `WARNING: … and N more lost subagent(s) with resume-from`) that is a briefing warning. When it is there, re-dispatch the lost lane from it: work in that working tree (`tree=none` means it had none),
+start from the return file when it names one, and hand over only the remaining steps, not the whole task from the
+beginning. A handoff written before this key existed has no such line; re-dispatch from `after-return` and the
+Decisions Made row as before. A `returned`, `running?` or `unknown` item never gets the line.

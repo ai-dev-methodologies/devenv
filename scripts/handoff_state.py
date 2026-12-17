@@ -203,6 +203,7 @@ import subprocess
 import sys
 import time
 import traceback
+import unicodedata
 from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
@@ -229,6 +230,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 SINCE_WARN = 10
 SUBAGENT_CAP = 5
+RESUME_WARN_CAP = 3  # `WARNING:` lines for lost subagents that carry resume-from; the rest are counted on one line
 TAIL_BYTES = 256 * 1024
 ACTIVE_SECONDS = 15 * 60
 STALE_SECONDS = 60 * 60
@@ -998,6 +1000,13 @@ def subagent_state(item: dict) -> str:
     return f"running? (idle {int(age // 60)}m)"
 
 
+def shown(mod, text: str) -> str:
+    """`text` for a line this script adds (the resume-from value and its warning): secret-like values redacted, and
+    every control character and line or paragraph separator written as \\uXXXX, so no value can start another line."""
+    text = mod.redact(text)
+    return "".join(f"\\u{ord(ch):04x}" if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in text)
+
+
 def live_subagent_lines(path: Path) -> None:
     """One `live subagent:` line per Live subagents item of the handoff (at most SUBAGENT_CAP lines)."""
     mod = checker_module()
@@ -1006,11 +1015,26 @@ def live_subagent_lines(path: Path) -> None:
     body = mod.section_body(path.read_text(encoding="utf-8", errors="replace").split("\n"), "Session State")
     field = mod.session_fields(body).get("Live subagents") if body else None
     items = mod.live_items(field[1]) if field else []
-    out = [f"live subagent: {item.get('name', '').strip()} -> {subagent_state(item)}" for item in items]
+    out, warn = [], []  # out: (line, resume-from value); only a `lost` line shows the value, one line under it
+    for item in items:
+        state = subagent_state(item)
+        name = item.get("name", "").strip()
+        resume = shown(mod, item.get("resume-from", "").strip()) if state.startswith("lost") else ""
+        out.append((f"live subagent: {name} -> {state}", resume))
+        if resume:
+            warn.append(f"WARNING: lost subagent {shown(mod, name)} has resume-from: "
+                        "continue it from there, not from the start")
     if len(out) > SUBAGENT_CAP:
-        out = out[:SUBAGENT_CAP - 1] + [f"live subagent: … and {len(out) - SUBAGENT_CAP + 1} more"]
-    for ln in out:
+        out = out[:SUBAGENT_CAP - 1] + [(f"live subagent: … and {len(out) - SUBAGENT_CAP + 1} more", "")]
+    for ln, resume in out:
         print(ln)
+        if resume:
+            print(f"  resume-from: {resume}")
+    # the warning makes the resume skill read steps/exceptions.md (its Step 4 reads it when a WARNING: line is there)
+    for ln in warn[:RESUME_WARN_CAP]:
+        print(ln)
+    if len(warn) > RESUME_WARN_CAP:
+        print(f"WARNING: … and {len(warn) - RESUME_WARN_CAP} more lost subagent(s) with resume-from")
 
 
 def line_tokens(line: str) -> int:

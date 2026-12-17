@@ -235,3 +235,18 @@ section is absent. One line per item the checker lists, as it shows it, with wha
 
 - 「[user message verbatim]」 → decision: [what changed and how | unchanged]
 ```
+
+A `Live subagents` item also carries `resume-from`, three cells joined by ` · ` (working tree absolute path or
+`tree=none`, return file absolute path or `none`, remaining steps; see `steps/live.md`). Runner and scheduled items do
+not. For example, the subagent item of the template above, written for a session that ends with the lane cut off:
+
+```
+- **Live subagents:**
+  - name: review-high (a1b2c3d4)
+    does: reviews the retry diff
+    decision: Add retry with backoff
+    result: /home/u/handoffs/results/review-high.md
+    done-when: result.md exists and its last line is DONE
+    after-return: fold the findings into the Decisions table
+    resume-from: /work/trees/review-a · none · restart the review from step 1 on the same tree
+```

@@ -280,7 +280,7 @@ Pass `$ARGUMENTS` through exactly as given.
      - 경로를 직접 주면 그 파일을 쓴다. 다른 프로젝트의 파일이면 `continue: no (project mismatch)`를 낸다.
    - 인자에 `--c`·`--continue`·`계속`이 있을 때만 `continue: yes`를 낸다.
    - 고른 파일과 같거나 더 새로운 파일이 빠지면 `WARNING: newer handoff skipped (<reason>): <파일 이름>`과 `continue: no (newer handoff skipped)`를 낸다. `--c`가 있어도 계속하지 않는다. 이유는 `no usable Exact Next Step`·`empty file`·`project unknown`·`not valid UTF-8` 중 하나다. 다른 프로젝트로 확인된 파일은 올리지 않고, 경로 인자에는 영향이 없다.
-   - 서브에이전트마다 `live subagent: … -> returned / running? / lost / unknown`을 최대 5줄 낸다.
+   - 서브에이전트마다 `live subagent: … -> returned / running? / lost / unknown`을 최대 5줄 낸다. `lost` 줄 아래에는 핸드오프에 값이 있으면 그 항목의 `resume-from:` 값(작업 트리 · 반환 파일 또는 `none` · 남은 단계)을 낸다. 그 항목마다 `WARNING: lost subagent <name> has resume-from: …` 한 줄도 낸다(최대 3줄, 그 뒤는 `… and N more`). 끊긴 레인을 처음부터가 아니라 거기서 이어 맡기기 위해서다. `/devenv:handoff`는 쓸 때 `Live subagents` 항목마다 `resume-from`을 필수로 요구하고(`contract-resume-from`), 러너·예약 항목에는 이 칸이 없으며, 이 칸이 없는 옛 파일은 전과 같이 이어 읽는다.
 2. 규칙 파일(0~2개)을 읽은 뒤 읽기 계획대로 핸드오프 파일을 읽는다. `read plan: <k>/<n> file=… offset=… limit=…` 범위를 순서대로 한 번씩 읽는다. 한 범위는 어림값으로 20,000토큰 이하이고, 되도록 `## ` 머리글에서 끝난다. 2,000자를 넘는 줄은 혼자 한 범위가 된다. 25,000토큰을 넘는 줄은 `~/.claude/handoffs/.state/<파일 이름>.long.txt`에 나눠 쓴 조각으로 읽는다.
 3. 돌고 있는 작업의 상태를 읽기 전용으로 확인한다.
    - 서브에이전트: `ListAgents`와 `live subagent:` 줄로 정한다.
