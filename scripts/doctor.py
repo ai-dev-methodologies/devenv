@@ -41,7 +41,10 @@ Checks:
            a section over 2000 characters), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
            the baseline is not set up, was declined, was applied for another plugin version, has open
            conflicts, has block items added since the last choice, or has writes pending (a placed file older than
-           the bundle at the same version); FAIL when the sync would refuse, an
+           the bundle at the same version, and one more WARN line for each copy in a moved configuration folder that is
+           missing, differs, is older than the bundle or is skipped, for a recorded folder that is gone or no longer
+           passes the copy folder check, and for an earlier folder that still holds copies or the block, read from
+           the folder setup recorded, never from CLAUDE_CONFIG_DIR); FAIL when the sync would refuse, an
            unusable CLAUDE.md for one), work-paths (`## paths` resolved through the layers; WARN for a bad
            value, when the improve_root folder exists but git does not ignore it, and when the engine default
            records_root folder exists but git ignores it; a records_root a layer wrote is not judged),
@@ -850,10 +853,20 @@ def check_worker_rules(ctx):
 
 def check_baseline_drift(ctx):
     sync = sibling("baseline_sync")
+    bundle = ctx.plugin_root / "baseline"
     try:
-        return sync.drift(ctx.home, ctx.plugin_root / "baseline")
+        found = sync.drift(ctx.home, bundle)
     except sync.SyncError as exc:
         return "FAIL", f"baseline sync would refuse: {exc}"
+    try:
+        copies = sync.copy_drift(ctx.home, bundle)  # the recorded folder only; the variable is never read here
+    except sync.SyncError:
+        copies = []
+    if not copies:
+        return found
+    # one WARN result for each copy that is missing, differs or is old, so that none folds away or is cut
+    return [Result("baseline-drift", found[0], one_line(found[1]))] + [
+        Result("baseline-drift", "WARN", one_line(line)) for line in copies]
 
 
 STATIC = (("python-version", check_python), ("plugin-version", check_plugin_version),
