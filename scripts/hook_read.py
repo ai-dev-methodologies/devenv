@@ -685,11 +685,144 @@ PREFIX_WORDS = {"sudo", "command", "env", "nohup", "xargs", "exec", "time", "nic
 
 
 def collapse(token):
-    """A path token with `//` and `/./` folded, a leading `of=` dropped."""
-    token = token[3:] if token.startswith("of=") else token
+    """A path token with `//` and `/./` folded, a leading `of=` (in any case) dropped."""
+    token = token[3:] if token[:3].lower() == "of=" else token
     while "/./" in token or "//" in token:
         token = token.replace("/./", "/").replace("//", "/")
     return token
+
+
+def fold_dots(token):
+    """A path token (collapse) with its `.` and `..` parts folded as written, no link followed (C-45). The first part
+    stays as spelled when it is `~`, `~<name>` or `home` (`$HOME` normalized), or `/` of an absolute path (`/..` is
+    `/`); the token comes back as collapse spells it when a `..` climbs above a `~` or `home` first part (another
+    home: judged as written). A relative token folded to a first part `home` or `~...` keeps a leading `./`, so it
+    is not read as the home. A trailing `/` is kept."""
+    token = collapse(token)
+    if "." not in token:
+        return token
+    parts = token.split("/")
+    head = "/" if token.startswith("/") else parts[0] if parts[0].startswith("~") or parts[0] == "home" else None
+    kept = []
+    for part in parts[1:] if head is not None else parts:
+        if part in ("", "."):
+            continue
+        if part != "..":
+            kept.append(part)
+        elif kept and kept[-1] != "..":
+            kept.pop()
+        elif head is None:
+            kept.append(part)
+        elif head != "/":
+            return token  # above the home sign
+    body = "/".join(kept)
+    if head is None and kept and (kept[0] == "home" or kept[0].startswith("~")):
+        body = "./" + body  # a relative folder named `home` or `~x` (`./home`) is no home sign (second cross review H4)
+    folded = ("/" + body if head == "/" else head + "/" + body if body else head) if head is not None else body or "."
+    return folded + "/" if token.endswith("/") and not folded.endswith("/") else folded
+
+
+def either_spelling(accepts):
+    """`accepts` (a token matcher of writes_to) asked of a token as written and, when they differ, as fold_dots spells
+    it: accepted when either is (order hookreadpath decision 1). A folder matcher's `targets`, `source` and `unpack`
+    are carried over, `source` judged the same way."""
+    def both(token):
+        if accepts(token):
+            return True
+        folded = fold_dots(token)
+        return folded != collapse(token) and accepts(folded)
+    for name in ("targets", "unpack"):
+        if hasattr(accepts, name):
+            setattr(both, name, getattr(accepts, name))
+    if hasattr(accepts, "source"):
+        both.source = either_spelling(accepts.source)
+    return both
+
+
+COPY_TOOLS = ("cp", "mv", "install", "ln")  # the GNU tools that take a target folder as `-t` / `--target-directory`
+TARGET_OPTION = "--target-directory"  # getopt takes a prefix of it from `--t` on: none of the four has another `--t`
+# The options that take the next word as their value (GNU coreutils), read from the words as written: in lower case
+# `-S` (a suffix, with a value) would be `-s` (a symbolic link, a strip) and `-T` (no target folder) `-t`. The long
+# ones take it unless written with `=`; a prefix of one counts, but not install's own `--strip`.
+COPY_VALUE_LETTERS = {"cp": "S", "mv": "S", "ln": "S", "install": "gmoS"}
+COPY_VALUE_OPTIONS = {"cp": ("--suffix", "--sparse", "--no-preserve"), "mv": ("--suffix",), "ln": ("--suffix",),
+                      "install": ("--suffix", "--mode", "--owner", "--group", "--strip-program")}
+
+
+def copy_operands(cmd, args, cased):
+    """(target folders, operands) of a cp, mv, install or ln command, its words `args` normalized (lower case) and
+    `cased` the same words as written: words after `--` are operands; `-t DIR`, `-tDIR`, a `t` in a bundle (`-vt
+    DIR`) and `--target-directory[=]DIR` or a prefix of it name a target folder; an option's value is no operand; `-T`
+    is no target folder. None when `cased` is not `args` as written (not given, or not the same words in lower case)
+    and a bundle holds an `s` or a `t`, whose case decides the reading (copy_pairs then judges every reading)."""
+    if cased is None or len(cased) != len(args) or any(c.lower() != a for c, a in zip(cased, args)):
+        if any(a.startswith("-") and not a.startswith("--") and ("s" in a or "t" in a) for a in args):
+            return None
+        cased = args  # no letter whose case decides
+    letters, longs = COPY_VALUE_LETTERS.get(cmd, ""), COPY_VALUE_OPTIONS.get(cmd, ())
+    dirs, ops, i, ended = [], [], 0, False
+    while i < len(args):
+        word = cased[i]
+        if ended or word == "-" or not word.startswith("-"):
+            ops.append(args[i])
+            i += 1
+        elif word == "--":
+            ended, i = True, i + 1
+        elif word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if len(name) >= 3 and TARGET_OPTION.startswith(name):
+                dirs.extend([value.lower()] if eq else args[i + 1:i + 2])
+                i += 1 if eq else 2
+            elif not eq and name != "--strip" and len(name) >= 3 and any(o.startswith(name) for o in longs):
+                i += 2
+            else:
+                i += 1
+        else:
+            i += 1
+            for k in range(1, len(word)):
+                if word[k] == "t" or word[k] in letters:
+                    value = word[k + 1:].lower()
+                    if not value:
+                        value, i = "".join(args[i:i + 1]), i + 1
+                    if word[k] == "t" and value:
+                        dirs.append(value)
+                    break
+    return dirs, ops
+
+
+def copy_pairs(cmd, args, cased, pieces=frozenset()):
+    """The (target, sources) pairs of a cp, mv, install or ln command (copy_operands): with a target folder the
+    folder itself (all operands its sources) and `<folder>/<name of each operand>`, without one the last operand
+    (the others its sources). An operand in `pieces` (a part of a quoted word with a blank, split by the text
+    reading) gives no `<folder>/<name>`. When the words as written are not known (copy_operands None), the pairs
+    of both case readings (every `s` and `t` lower, then upper) and every operand as a target, the others its
+    sources (order hookreadpath fix pass 2: an unreadable command never ends the judgement). These pairs only add
+    refusals to the rules that read the last word (`plain[-1]`) as before (fix pass 1)."""
+    found = copy_operands(cmd, args, cased)
+    if found is None:
+        upper = [a if a.startswith("--") or not a.startswith("-") else a.replace("s", "S").replace("t", "T")
+                 for a in args]
+        plain = [a for a in args if not a.startswith("-")]
+        return (copy_pairs(cmd, args, args, pieces) + copy_pairs(cmd, args, upper, pieces) +
+                [(a, plain[:k] + plain[k + 1:]) for k, a in enumerate(plain)])
+    dirs, ops = found
+    pairs = []
+    for d in dirs:
+        pairs.append((d, ops))
+        pairs += [(d.rstrip("/") + "/" + o.rstrip("/").rsplit("/", 1)[-1], [o]) for o in ops if o not in pieces]
+    if not dirs and ops:
+        pairs.append((ops[-1], ops[:-1]))
+    return pairs
+
+
+# a quoted word with a blank in it (or a blank after a backslash): the text reading splits it into pieces
+QUOTED_BLANK = re.compile(r"'[^']*\s[^']*'|\"[^\"]*\s[^\"]*\"|\S*\\\s\S*")
+
+
+def quoted_pieces(command, spell):
+    """The words (spelled by `spell`, then collapse) that the text reading splits out of one quoted shell word with
+    a blank in it: they are no whole name, so copy_pairs joins no `<folder>/<name>` with them."""
+    return frozenset(collapse(w) for q in QUOTED_BLANK.findall(command) for w in spell(q).split())
 
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "oksh", "pdksh", "yash", "ash", "hush", "rbash", "posh", "csh",
@@ -733,29 +866,54 @@ def flag_values(cmd, args, flags=None):
     return found
 
 
-def segment_writes(words, matches, folder, ancestors, depth):
-    """True when one simple command (its words, normalized) writes to a path `matches` accepts."""
-    while words and (words[0] in PREFIX_WORDS or re.match(r"^\w+=", words[0]) or words[0].startswith("-")):
-        words = words[1:]  # `env -i /bin/sh ...`: a prefix word's options are skipped too
+def segment_writes(words, matches, folder, ancestors, depth, cased=None, pieces=frozenset()):
+    """True when one simple command (its words, normalized) writes to a path `matches` accepts. `cased`, the same
+    words as written (before lower case), lets copy_operands read the options of cp, mv, install and ln; `pieces`
+    are the parts of quoted words with a blank (quoted_pieces)."""
+    lead = 0
+    while lead < len(words) and (words[lead] in PREFIX_WORDS or re.match(r"^\w+=", words[lead])
+                                 or words[lead].startswith("-")):
+        lead += 1  # `env -i /bin/sh ...`: a prefix word's options are skipped too
+    words = words[lead:]
+    cased = cased[lead:] if cased is not None and len(cased) == len(words) + lead else None
     if not words:
         return False
     cmd, args = os.path.basename(words[0]), [collapse(w) for w in words[1:]]
+    cargs = [collapse(w) for w in cased[1:]] if cased is not None else None
+
+    def inner(start):  # the words from args[start] on, as text and as written, for a text run again
+        return " ".join(words[1 + start:]), " ".join(cased[1 + start:]) if cased is not None else None
     if depth < 3 and cmd == "eval":  # eval runs the rest as a shell script
-        return writes_to(" ".join(words[1:]), matches, folder, ancestors, depth + 1)
+        text, written = inner(0)
+        return writes_to(text, matches, folder, ancestors, depth + 1, cased=written, pieces=pieces)
     flags_c = [k for k, a in enumerate(args) if re.fullmatch(r"-[a-z]*c[a-z]*", a)]  # `-c`, `-lc`, `-xc`
     if depth < 3 and cmd in SHELLS and flags_c:  # judge the script a shell is given
-        return writes_to(" ".join(words[1:][flags_c[0] + 1:]), matches, folder, ancestors, depth + 1)
+        text, written = inner(flags_c[0] + 1)
+        return writes_to(text, matches, folder, ancestors, depth + 1, cased=written, pieces=pieces)
     if depth < 3 and cmd in RUNNERS:  # `uv run [options] <command>`: judge the command
-        rest = args[1:] if RUNNERS[cmd] and args[:1] == [RUNNERS[cmd]] else args
-        while rest and rest[0].startswith("-"):
-            rest = rest[1:]
-        return bool(rest) and writes_to(" ".join(rest), matches, folder, ancestors, depth + 1)
+        start = 1 if RUNNERS[cmd] and args[:1] == [RUNNERS[cmd]] else 0
+        while start < len(args) and args[start].startswith("-"):
+            start += 1
+        return start < len(args) and writes_to(" ".join(args[start:]), matches, folder, ancestors, depth + 1,
+                                               cased=" ".join(cargs[start:]) if cargs is not None else None,
+                                               pieces=pieces)
     plain = [a for a in args if not a.startswith("-")]
-    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS and any(a.rstrip("/") in ancestors for a in plain):
+    if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS and any(
+            spelled.rstrip("/") in ancestors for a in plain for spelled in (a, fold_dots(a))):
         return True  # removing or moving a folder that holds what is guarded
     if folder is not None and cmd in getattr(folder, "targets", MOVE_COMMANDS | TARGET_COMMANDS) and len(plain) >= 2 \
             and folder(plain[-1]) and any(getattr(folder, "source", matches)(a) for a in plain[:-1]):
         return True  # a folder matcher with its own `targets` and `source` (state_folder_token) widens this rule
+    if cmd in COPY_TOOLS:  # the target folder and operands read once (copy_pairs): refusals added to the rules here
+        pairs = copy_pairs(cmd, args, cargs, pieces)
+        if folder is not None and cmd in getattr(folder, "targets", MOVE_COMMANDS | TARGET_COMMANDS) and any(
+                sources and folder(target) and any(getattr(folder, "source", matches)(a) for a in sources)
+                for target, sources in pairs):
+            return True
+        if any(matches(target) for target, _ in pairs):
+            return True  # `-t DIR`, `--target-directory=DIR`: the folder and `DIR/<name of each source>`
+        if cmd == "ln" and any(matches(a) for _, sources in pairs for a in sources):
+            return True  # a link to a guarded file, its sources read with the target folder options
     unpack = getattr(folder, "unpack", None) if folder is not None else None
     if unpack and cmd in unpack and not (cmd in TAR_TOOLS and tar_creates(args)) and \
             any(folder(v) for v in flag_values(cmd, args, unpack[cmd])):
@@ -783,16 +941,30 @@ def segment_writes(words, matches, folder, ancestors, depth):
     return False
 
 
-def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0, reading=None):
+def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0, reading=None, cased=None,
+              pieces=frozenset()):
     """True when a Bash command writes to a path `matches(token)` accepts (the text is normalized first).
     `folder(token)`, when given, also accepts a cp/mv/install target folder holding a source with the file name
     `matches` looks for; `ancestors` are folders whose removal or move removes what is guarded. `reading`, the
-    shared reading of the call's text, adds what it reads exactly (shell_write_hit); it is not passed further down."""
-    text = normalized(re.sub(r"\\[ntr]", " ", command)) if depth == 0 else command
+    shared reading of the call's text, adds what it reads exactly (shell_write_hit); it is not passed further down.
+    Each token is judged as written and with its `.` and `..` folded (either_spelling). `cased`, below the top
+    level, is the text as written (normalized without lower case) for the options segment_writes reads."""
+    if depth == 0:
+        matches, folder = either_spelling(matches), either_spelling(folder) if folder is not None else None
+        bare = re.sub(r"\\[ntr]", " ", command)
+        text, cased = normalized(bare), normalized(bare, lower=False)
+        pieces = quoted_pieces(bare, normalized)
+    else:
+        text = command
+    segments = SEGMENT_BREAK.split(text)
+    written = SEGMENT_BREAK.split(cased) if cased is not None else None
+    if written is not None and len(written) != len(segments):
+        written = None  # copy_operands refuses to guess the options then
     if any(matches(collapse(m.group(1))) for m in REDIRECT.finditer(text)):
         return True
-    for seg in SEGMENT_BREAK.split(text):
-        if segment_writes(seg.split(), matches, folder, ancestors, depth):
+    for k, seg in enumerate(segments):
+        if segment_writes(seg.split(), matches, folder, ancestors, depth,
+                          written[k].split() if written is not None else None, pieces):
             return True
     if reading is not None and depth == 0 and shell_write_hit(reading, matches, folder, ancestors):
         return True
@@ -1030,11 +1202,12 @@ def wipe_layout(cwd, root):
     return sorted({key_path(base / improve) for base in (top, main_tree) if base is not None})
 
 
-def wipe_text(command):
-    """The command as the removal checks read it: lines joined, lower case, `{a,b}` lists expanded, a brace word
-    left (`{a..z}`) read as a glob, an empty `{}` (find and xargs placeholders), quotes, backslashes and commas
-    dropped, redirections taken out (writes_to judges those)."""
-    text = command.replace("\\\r\n", "").replace("\\\n", "").lower()
+def wipe_text(command, lower=True):
+    """The command as the removal checks read it: lines joined, lower case (unless `lower` is false), `{a,b}` lists
+    expanded, a brace word left (`{a..z}`) read as a glob, an empty `{}` (find and xargs placeholders), quotes,
+    backslashes and commas dropped, redirections taken out (writes_to judges those)."""
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    text = text.lower() if lower else text
     text = re.sub(r"\{[^{}\s]*\}", "*", expand_braces(text).replace("{}", ""))
     return REDIRECTION.sub(" ", re.sub(r"[\"'\\,]", "", text))
 
@@ -1184,11 +1357,15 @@ def wipe_pieces(command, cwd, imps):
     """state_wipe's reading of one text: each piece of its wipe_text between `;`, `&&`, `||`, `&`, `|`, `|&` and line
     breaks by wipe_segment, a piped piece with the words of the piece before it."""
     pieces = WIPE_PIECES.split(wipe_text(command))
+    written = WIPE_PIECES.split(wipe_text(command, lower=False))
+    written = written if len(written) == len(pieces) else None  # copy_pairs judges every reading then
+    split = quoted_pieces(command, wipe_text)
     fed = None
     for k in range(0, len(pieces), 2):
         words = pieces[k].split()
         piped = k > 0 and pieces[k - 1] in ("|", "|&")
-        hit = wipe_segment(words, fed if piped else None, cwd, imps, 0)
+        hit = wipe_segment(words, fed if piped else None, cwd, imps, 0,
+                           written[k].split() if written is not None else None, split)
         if hit:
             return hit
         fed = words
@@ -1241,9 +1418,10 @@ def wipe_start(word, cwd, imps):
     return any(under(real, imp) or under(imp, real) for imp in imps)
 
 
-def wipe_segment(words, fed, cwd, imps, depth):
+def wipe_segment(words, fed, cwd, imps, depth, cased=None, pieces=frozenset()):
     """The guard state_wipe gives one simple command (its words, wipe_text), 0 when none; `fed` holds the words of
-    the command piped into it."""
+    the command piped into it, `cased` its words as written (copy_operands), `pieces` the parts of quoted words
+    with a blank (quoted_pieces)."""
     i = 0
     while i < len(words) and (words[i] in PREFIX_WORDS - {"xargs"} or re.match(r"^\w+=", words[i])
                               or words[i].startswith("-") or words[i].isdigit()):
@@ -1251,13 +1429,17 @@ def wipe_segment(words, fed, cwd, imps, depth):
     if i >= len(words):
         return 0
     cmd, args = os.path.basename(words[i]), words[i + 1:]
+    cargs = cased[i + 1:] if cased is not None and len(cased) == len(words) else None
     plain = [a for a in args if not a.startswith("-")]
     if depth < 3 and cmd == "eval":
-        return wipe_segment(args, None, cwd, imps, depth + 1)
+        return wipe_segment(args, None, cwd, imps, depth + 1, cargs, pieces)
     flags_c = [k for k, a in enumerate(args) if re.fullmatch(r"-[a-z]*c[a-z]*", a)]
     if depth < 3 and cmd in SHELLS and flags_c:
+        written = WIPE_PIECES.split(" ".join(cargs[flags_c[0] + 1:])) if cargs is not None else None
         for k in range(0, len(parts := WIPE_PIECES.split(" ".join(args[flags_c[0] + 1:]))), 2):
-            hit = wipe_segment(parts[k].split(), None, cwd, imps, depth + 1)
+            hit = wipe_segment(parts[k].split(), None, cwd, imps, depth + 1,
+                               written[k].split() if written is not None and len(written) == len(parts) else None,
+                               pieces)
             if hit:
                 return hit
         return 0
@@ -1270,7 +1452,7 @@ def wipe_segment(words, fed, cwd, imps, depth):
                 starts.append(".")  # `ls`, `find` with no start: the working folder
             if any(wipe_start(a, cwd, imps) for a in starts):
                 return 4
-        return wipe_segment(args, None, cwd, imps, depth) if args else 0
+        return wipe_segment(args, None, cwd, imps, depth, cargs, pieces) if args else 0
     if cmd in WRITE_COMMANDS | MOVE_COMMANDS | ATTR_COMMANDS:
         for a in plain:
             hit = wipe_name(a, cwd, imps)
@@ -1280,6 +1462,11 @@ def wipe_segment(words, fed, cwd, imps, depth):
         hit = wipe_name(plain[-1], cwd, imps, folders=False)
         if hit:
             return hit
+    if cmd in COPY_TOOLS:  # the target folder and operands read once, as segment_writes adds them (copy_pairs)
+        for target, sources in copy_pairs(cmd, args, cargs, pieces):
+            hit = wipe_name(target, cwd, imps, folders=False) if sources else 0
+            if hit:
+                return hit
     if cmd == "rsync" and len(plain) >= 2:
         if wipe_start(plain[-1], cwd, imps) or ("--remove-source-files" in args and any(
                 wipe_start(a, cwd, imps) and not any(under(imp, key_path(wipe_resolve(a, cwd))) for imp in imps)
@@ -1530,8 +1717,11 @@ def guarded_text(tool, tool_input, root=None):
     text = text if isinstance(text, str) else ""
     claude = claude_dir(root)
     needles = GUARDED_NEEDLES + ("home/.claude", str(claude).lower(), os.path.realpath(claude).lower())
-    # also the text with quotes, `$` and braces dropped, so `"$HOME"/.claude` and `~/".claude"` are seen
-    return any(n in variant for variant in (text.lower(), normalized(text)) for n in needles)
+    # also the text with quotes, `$` and braces dropped, so `"$HOME"/.claude` and `~/".claude"` are seen, and its
+    # words folded as the matchers fold them (collapse, fold_dots), so `~//.claude` and `~/x/../.claude` are seen
+    plain = normalized(text)
+    folded = " ".join(fold_dots(w) for w in plain.split())
+    return any(n in variant for variant in (text.lower(), plain, folded) for n in needles)
 
 
 GATE_FILES_REASON = ("[devenv] Denied: the Agent gate reads the baseline state and the agent definitions the "
@@ -1865,8 +2055,9 @@ def hook_state_token(root):
 def state_folder_token(root):
     """Accepts a normalized target token that is the shared state folder <claude>/state itself, which holds the lean
     state file among other files: the token with `//` and `/./` folded and a trailing `/`, `//` or `/.` taken off (a
-    `..` is not resolved). Refused by default, whatever the source (segment_writes reads these attributes): a copy,
-    move, install, link or sync whose last word is the folder (`targets`, any `source`), and an unpack into it
+    `..` is folded by writes_to, which asks it again). Refused by default, whatever the source (segment_writes reads
+    these attributes): a copy, move, install, link or sync whose last word or target folder (`-t`, copy_pairs) is the
+    folder (`targets`, any `source`), and an unpack into it
     (`unpack`: the folder flags of each tool; a tar-family command in create mode reads the folder, tar_creates). A
     target written out to its file name is judged by that name by the hook state guard."""
     bases = {p + "/state" for p in claude_prefixes(root)}
@@ -2771,11 +2962,11 @@ def expand_braces(text):
     return text
 
 
-def normalized(command):
-    """Command text with line continuations joined, lower case, brace lists expanded, and quotes, `$`,
-    backslashes, backticks, braces and commas dropped."""
-    text = command.replace("\\\r\n", "").replace("\\\n", "").lower()
-    return DROPPED.sub("", expand_braces(text))
+def normalized(command, lower=True):
+    """Command text with line continuations joined, lower case (unless `lower` is false), brace lists expanded, and
+    quotes, `$`, backslashes, backticks, braces and commas dropped."""
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    return DROPPED.sub("", expand_braces(text.lower() if lower else text))
 
 
 # The shared reading of a shell command (shell_commands and its helpers). It reads the command text left to right
@@ -4375,6 +4566,12 @@ SPELL_SPLIT = re.compile(r"[\s;&|<>()=]+")  # the pieces of the text without dat
 ZSH_OPTION_WORD = re.compile(r"=~|(?<![$@])\{[^}]*\}|''")  # not `${NAME}` or git's `@{u}`
 
 
+def written_words(words, known):
+    """The words of the shared reading as written, case kept, beside their lower case reading: the value where the
+    reading knows one (`known`), else the word normalized without lower case (segment_writes `cased`)."""
+    return [w["value"] if known and w["lower"] else normalized(w["raw"], lower=False) for w in words]
+
+
 def shell_write_hit(reading, matches, folder, ancestors):
     """The class of the first write the shared reading `reading` finds to a path `matches` accepts, else an empty
     text. What it reads exactly comes first: `known-target` for a command of the text itself, `known-inner` for one
@@ -4406,19 +4603,18 @@ def shell_write_hit(reading, matches, folder, ancestors):
                 continue
             known = [w["lower"] or normalized(w["raw"]) for w in words]
             spelled = [normalized(w["raw"]) for w in words]
-            for spelling in [known] if known == spelled else [known, spelled]:
-                listed = spelling
-                for _ in range(3):  # a runner (`uv run`) is taken off as segment_writes would, up to its three levels
-                    if not listed or os.path.basename(listed[0]) not in RUNNERS:
+            for spelling, cased in [(known, written_words(words, True))] if known == spelled else \
+                    [(known, written_words(words, True)), (spelled, written_words(words, False))]:
+                at = 0  # a runner (`uv run`) is taken off as segment_writes would, up to its three levels
+                for _ in range(3):
+                    if at >= len(spelling) or os.path.basename(spelling[at]) not in RUNNERS:
                         break
-                    rest = listed[1:]
-                    if RUNNERS[os.path.basename(listed[0])] and rest[:1] == [RUNNERS[os.path.basename(listed[0])]]:
-                        rest = rest[1:]
-                    while rest and rest[0].startswith("-"):
-                        rest = rest[1:]
-                    listed = rest
+                    sub_word = RUNNERS[os.path.basename(spelling[at])]
+                    at += 2 if sub_word and spelling[at + 1:at + 2] == [sub_word] else 1
+                    while at < len(spelling) and spelling[at].startswith("-"):
+                        at += 1
                 # depth 3: segment_writes joins no word back into text (its eval, shell -c, runner arms need depth < 3)
-                if listed and segment_writes(listed, matches, folder, ancestors, 3):
+                if spelling[at:] and segment_writes(spelling[at:], matches, folder, ancestors, 3, cased[at:]):
                     return klass
         need = WRITE_CLASSES[3] if reading["unknown"] else ""  # the class the spelling decides, the first found
         for c in reading["commands"]:
@@ -4450,8 +4646,10 @@ def shell_write_hit(reading, matches, folder, ancestors):
                 continue  # read exactly above
             known = [w["lower"] or normalized(w["raw"]) for w in words]  # an unknown word keeps its place as written
             spelled = [normalized(w["raw"]) for w in words]
-            if name is not None and any(segment_writes(s, matches, folder, ancestors, 3)
-                                        for s in ([known] if known == spelled else [known, spelled])):
+            if name is not None and any(segment_writes(s, matches, folder, ancestors, 3, c)
+                                        for s, c in ([(known, written_words(words, True))] if known == spelled else
+                                                     [(known, written_words(words, True)),
+                                                      (spelled, written_words(words, False))])):
                 return WRITE_CLASSES[2] if unsure or unknown or odd else klass
             if unsure or name is None:
                 need = need or WRITE_CLASSES[2]
