@@ -91,7 +91,8 @@ recorded `on: false`); the guards below act in every project.
     no such path, so it passes. Counter `guard` 10.
   - Entry script and hook state: a Write or Edit of the fixed entry script ~/.claude/scripts/devenv_engine.py
     (counter `guard` 12), or of anything under ~/.claude/state/context-guard/ (the context stop's block counts),
-    ~/.claude/state/agent-gate-off/ (the Agent gate's off-notice markers), ~/.claude/state/evidence-seal/ (the
+    ~/.claude/state/agent-gate-off/ and ~/.claude/state/agent-naming-off/ (the Agent gate's once-per-session notice
+    markers), ~/.claude/state/evidence-seal/ (the
     seals the stop compares the evidence files against, evidence_seal.py), the lean state file
     ~/.claude/state/lean-mode.json (lean mode on or off; `devenv_state.py lean on` names no such path and passes; a
     copy, move, install, sync or unpack whose target is the state folder itself is refused whatever its source, with
@@ -1805,8 +1806,9 @@ ENGINE_REASON = ("[devenv] Denied: the fixed entry script ~/.claude/scripts/deve
                  "a variable or a runner option before the command word, find -exec) is refused when it names this "
                  "script; call the engine in one plain command.")
 HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by the hooks, so a tool call may not change "
-                     "it: the context stop's block counts (~/.claude/state/context-guard), the Agent gate's off-notice "
-                     "markers (~/.claude/state/agent-gate-off), the evidence check's seals "
+                     "it: the context stop's block counts (~/.claude/state/context-guard), the Agent gate's notice "
+                     "markers (~/.claude/state/agent-gate-off, ~/.claude/state/agent-naming-off), the evidence check's "
+                     "seals "
                      "(~/.claude/state/evidence-seal), the report-turn markers and read plans "
                      "(~/.claude/state/report-turn, ~/.claude/state/read-plan), the return gate's saved returns "
                      "(~/.claude/state/returns) and its once-only markers (the plugin data folder's handback/), and "
@@ -1816,8 +1818,8 @@ HOOK_STATE_FOLDER_REASON = (HOOK_STATE_REASON + " A copy, move, install, sync or
                             "(~/.claude/state/<name>) and it is judged by that name.")
 ENGINE_NAME = "devenv_engine.py"
 LEAN_STATE = "lean-mode.json"  # the lean state file: the one file (not a folder) in HOOK_STATE_FOLDERS
-HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "evidence-seal", "report-turn", "read-plan",
-                      "returns", LEAN_STATE)  # <claude>/state
+HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "agent-naming-off", "evidence-seal", "report-turn",
+                      "read-plan", "returns", LEAN_STATE)  # <claude>/state
 HANDBACK = "handback"  # under <claude>/plugins/data/<plugin data folder>
 
 

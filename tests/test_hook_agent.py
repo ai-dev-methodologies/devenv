@@ -50,6 +50,10 @@ def definition(name, model=None, effort=None):
 
 class Case(unittest.TestCase):
     def setUp(self):
+        patcher = mock.patch.dict(os.environ)  # this machine's CLAUDE_CONFIG_DIR never reaches a test or its runs
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
