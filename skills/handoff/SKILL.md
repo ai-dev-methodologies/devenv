@@ -41,6 +41,8 @@ devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py <cwd> --py ${user_confi
 
 Then Read, before anything else, the rules files it names (`user rules file:`, then `rules file:`; skip `none`) and `steps/collect.md`, which explains the output and covers Steps 1 and 2.
 
+When the repository has more than one worktree the block also has a `worktrees:` clause (per worktree: branch, HEAD, staged / unstaged / untracked counts, write-tree id; a worktree not read in time shows its cached value with `(stale <time>)` or `(not read)`), and a `recent returns:` clause lists this session's saved returns by name, size and time; copy what they show into Session State as the handoff format asks, and never collect these by hand.
+
 When the `handoff folder:` line says `refused`, write nothing in any later step, results included:
 show the reason to the user and stop.
 
