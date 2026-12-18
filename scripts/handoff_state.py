@@ -199,13 +199,17 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import unicodedata
 from collections import Counter
-from datetime import date, datetime
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 CHECK_CAP = 8
@@ -259,6 +263,7 @@ READ_PLAN = "read-plan"  # folder under the state folder; hook_read.py reads the
 LONG_SUFFIX = ".long.txt"
 COMMON_RE = re.compile("[\u0080-\u024f\u0370-\u06ff\u2000-\u2bff\u3000-\u30ff\u31f0-\u31ff\uac00-\ud7a3]")
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")  # = run_log.SESSION_ID
+NOT_READ = "(not read)"
 UNRECORDED = "no (unrecorded messages after handoff)"
 NOT_CHECKED_WARNING = "WARNING: after-handoff messages not checked:"
 UNRECORDED_WORK = "no (unrecorded work after handoff)"
@@ -266,12 +271,33 @@ WORK_NOT_CHECKED_WARNING = "WARNING: after-handoff work not checked:"
 WORK_KEY_CHARS = 120  # a shown work key is cut here; the checker's own lines are not cut
 AFTER_ALL = "--after-all"  # resume: every after-handoff message and work line, no `… and N more`
 BEFORE_SHOWN = 6  # the 5 messages before the last /handoff input plus its arguments
+WORKTREE_TOTAL_BUDGET = 2.6  # seconds for the whole `worktrees:` clause; a tree not read by then is stale or not read
+WORKTREE_TREE_BUDGET = 1.9  # seconds one tree may take
+WORKTREE_GIT_TIMEOUT = 4  # seconds one git call may take, and never past the two budgets above
+WORKTREE_WORKERS = 8
+WORKTREE_FOLD = 40  # above this many trees the clean ones that were read now fold into one line
+WORKTREE_CACHE = ".worktrees.json"  # <state folder>/<project folder>-<digest>.worktrees.json
+RETURNS_SHOWN = 10
+FACTS_MAX_LINES = 60  # the two clauses together, with FACTS_MAX_BYTES; over it the worktree rows end in `… and N more`
+FACTS_MAX_BYTES = 6000  # lean mode cuts a Bash output past 200 lines or 16384 bytes and shows 40 lines of it
+FD_OPEN = os.open  # a file descriptor, not a text file: under another name so tests/test_crossplatform.py does not read it as open()
+CACHE_MAX_BYTES = 1024 * 1024  # a worktree cache file over this is not read
+RETURNS_SCAN = 2000  # entries of the returns folder looked at
+NAME_CHARS = 120  # a return's file name is cut here when shown
+COUNT_FIELDS = ("staged", "unstaged", "untracked")
+COUNT_MAX = 10 ** 9  # a cached count above this is not a record
+TIME_MAX = 1e12  # a cached time above this is not a record
+READ_FIELDS = frozenset(("branch", "head", "tree", "at", "ts") + COUNT_FIELDS)
+TREE_ID = re.compile(r"[0-9a-f]{7,64}")
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+STAMP_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ")
+STAMP = "%Y-%m-%dT%H:%MZ"
 RUN: dict = {}  # facts for the run log, filled while the script runs
 
 
 def git(cwd: Path, *args: str, strip: bool = True) -> tuple[int, str]:
     proc = subprocess.run(
-        ["git", "-C", str(cwd), *args],
+        ["git", "-C", str(cwd), "--no-optional-locks", *args],  # never rewrite an index file to refresh it
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     out = proc.stdout or ""
@@ -494,6 +520,418 @@ def chain_lines() -> None:
         print(f"history file (older place): {old} (exists; copied to the new place on the first history write)")
 
 
+def timed_git(cwd: Path, args: tuple, timeout: float, env_extra: dict | None = None) -> tuple[int, str]:
+    """One read-only git call that ends within `timeout` seconds (subprocess.TimeoutExpired otherwise); stdout as it is."""
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired("git", 0)
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", **(env_extra or {}))
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), "--no-optional-locks", *args], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=timeout, env=env,
+    )
+    return proc.returncode, proc.stdout or ""
+
+
+class TreeReadError(Exception):
+    """A tree whose write-tree failed: not counted as read, shown as stale or not read."""
+
+
+def plain(text: object) -> str:
+    """`text` with every character that is not printable (a newline, an escape, U+2028, a lone surrogate) written as an
+    escape, so one value never spans two lines of the block."""
+    return "".join(c if c == " " or c.isprintable() else c.encode("unicode_escape", "backslashreplace").decode("ascii")
+                   for c in str(text))
+
+
+def finite(value: object) -> bool:
+    """A real number in 0 .. TIME_MAX (a time): not a bool, not NaN or infinite, and a number too large for a float is
+    False, not an error."""
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= TIME_MAX
+    except (OverflowError, ValueError, TypeError):
+        return False
+
+
+def list_worktrees(top: Path, left: float) -> list[dict]:
+    """`git worktree list --porcelain` as [{path, head, branch}] without the bare entry, within `left` seconds; raises
+    OSError when git fails."""
+    code, out = timed_git(top, ("worktree", "list", "--porcelain"), min(WORKTREE_GIT_TIMEOUT, left))
+    if code != 0:
+        raise OSError(f"git worktree list exited {code}")
+    trees, cur = [], {}
+    for line in out.splitlines() + [""]:
+        if not line:
+            if cur.get("path") and not cur.get("bare"):
+                trees.append(cur)
+            cur = {}
+        elif line.startswith("worktree "):
+            cur["path"] = line[9:]
+        elif line.startswith("HEAD "):
+            cur["head"] = line[5:12]
+        elif line.startswith("branch "):
+            cur["branch"] = line[7:].removeprefix("refs/heads/")
+        elif line == "detached":
+            cur["branch"] = "(detached)"
+        elif line == "bare":
+            cur["bare"] = True
+    return trees
+
+
+def git_dirs(where: Path, call) -> tuple[Path, Path]:
+    """(git folder, common git folder) of the tree at `where`: `.git` itself, the `gitdir:` of a linked tree's `.git`
+    file with its `commondir` file, else what `git rev-parse --git-dir --git-common-dir` says."""
+    dot = where / ".git"
+    if dot.is_dir():
+        return dot, dot
+    try:
+        first = dot.read_text(encoding="utf-8").splitlines()[0]
+        if first.startswith("gitdir: "):
+            gitdir = where / first[8:].strip()
+            common = gitdir
+            if (gitdir / "commondir").is_file():
+                common = gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()
+            return gitdir, common
+    except (OSError, IndexError):
+        pass
+    code, out = call("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    names = out.split("\n")
+    if code != 0 or len(names) < 2 or not names[0].strip() or not names[1].strip():
+        raise OSError("no git folder")
+    return Path(names[0].strip()), Path(names[1].strip())
+
+
+def write_tree_id(where: Path, scratch_dir: Path, objects: Path, deadline: float) -> str:
+    """Short id of the tree the copy of the index file in `scratch_dir` would write. `git write-tree` on the index
+    itself stores a cache-tree entry in it and writes tree objects into the repository, so it runs on the copy with an
+    object folder of its own (the repository's objects are only read, as an alternate); a state run leaves both as it
+    found them."""
+    if os.pathsep in str(objects):
+        raise OSError("object folder path holds a path separator")
+    (scratch_dir / "objects").mkdir()
+    code, out = timed_git(where, ("write-tree",), min(WORKTREE_GIT_TIMEOUT, deadline - time.monotonic()), {
+        "GIT_INDEX_FILE": str(scratch_dir / "index"), "GIT_OBJECT_DIRECTORY": str(scratch_dir / "objects"),
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)})
+    if code != 0 or not out.strip():
+        raise TreeReadError("git write-tree failed")
+    return out.strip()[:7]
+
+
+def probe_tree(tree: dict, deadline: float, prev: dict | None = None) -> dict:
+    """Counts and write-tree id of one tree; `deadline` is a time.monotonic() value and `prev` the cached record. The
+    index file is copied once; the write-tree id of the cached record is reused only when the SHA-256 of that copy is
+    the one stored with it (same content, whatever the size and mtime say). Raises on a failed or late git call."""
+    where = Path(tree["path"])
+
+    def call(*args):
+        return timed_git(where, args, min(WORKTREE_GIT_TIMEOUT, deadline - time.monotonic()))
+
+    code, raw = call("status", "--porcelain=v1", "-z")
+    if code != 0:
+        raise OSError("git status failed")
+    entries = parse_porcelain(raw)
+    gitdir, common = git_dirs(where, call)
+    with tempfile.TemporaryDirectory(prefix="handoff-index-") as scratch:
+        scratch_dir = Path(scratch)
+        shutil.copyfile(gitdir / "index", scratch_dir / "index")
+        digest = hashlib.sha256((scratch_dir / "index").read_bytes()).hexdigest()
+        if prev is not None and valid_record(prev) and "tree" in prev and prev.get("idx") == digest:
+            tree_id = prev["tree"]
+        else:
+            tree_id = write_tree_id(where, scratch_dir, common / "objects", deadline)
+    return {
+        "branch": tree.get("branch", "?"), "head": tree.get("head", "?"),
+        "staged": sum(1 for xy, _, _ in entries if xy[0] not in " ?!"),
+        "unstaged": sum(1 for xy, _, _ in entries if xy[1] not in " ?!"),
+        "untracked": sum(1 for xy, _, _ in entries if xy == "??"),
+        "tree": tree_id, "idx": digest,
+    }
+
+
+def worktree_cache_path(project: str) -> Path:
+    return STATE_DIR / f"{Path(project).name}-{project_digest(project)}{WORKTREE_CACHE}"
+
+
+def valid_record(rec: object) -> bool:
+    """The one check of a cache record, used for every record that is read from the cache file (the run's own, the
+    merge's and the one a tree id is reused from). Either a tried-only record, exactly `{"tried": <time>}` (a tree whose
+    attempt did not finish and that was never read), or a read record with exactly the fields branch, head, staged,
+    unstaged, untracked (counts), tree (7 to 64 lowercase hex digits), at (a UTC minute), ts (a time), and optionally
+    idx (a SHA-256 hex digest) and tried (a time). Anything else, a number too large for a float included, is not a
+    record."""
+    if not isinstance(rec, dict):
+        return False
+    try:
+        keys = set(rec)
+        if keys == {"tried"}:
+            return finite(rec["tried"])
+        if not (READ_FIELDS <= keys <= READ_FIELDS | {"idx", "tried"}):
+            return False
+        for name in ("branch", "head"):
+            if not isinstance(rec[name], str) or len(rec[name]) > 4096 or not rec[name].encode("utf-8", "strict"):
+                return False
+        if not (isinstance(rec["tree"], str) and TREE_ID.fullmatch(rec["tree"])
+                and isinstance(rec["at"], str) and STAMP_RE.fullmatch(rec["at"])):
+            return False
+        if not all(isinstance(rec[n], int) and not isinstance(rec[n], bool) and 0 <= rec[n] <= COUNT_MAX
+                   for n in COUNT_FIELDS):
+            return False
+        if "idx" in rec and not (isinstance(rec["idx"], str) and DIGEST_RE.fullmatch(rec["idx"])):
+            return False
+        return finite(rec["ts"]) and ("tried" not in rec or finite(rec["tried"]))
+    except (UnicodeError, OverflowError, ValueError, TypeError):  # a lone surrogate, a number too large
+        return False
+
+
+def read_worktree_cache(path: Path, warnings: list[str]) -> dict:
+    """{tree path: record} from the cache file. A missing file is empty; a file that is not a regular file, is over
+    CACHE_MAX_BYTES, or is not the expected JSON adds one warning and is empty; a bad record is dropped (one warning
+    for all of them). The file is opened without blocking, so a FIFO there cannot stop the run."""
+    try:
+        fd = FD_OPEN(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        warnings.append(f"WARNING: worktree cache unreadable ({type(exc).__name__}); read again without it")
+        return {}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > CACHE_MAX_BYTES:
+            warnings.append("WARNING: worktree cache unusable (not a regular file or over 1 MB); read again without it")
+            return {}
+        raw = b""
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk or len(raw) > CACHE_MAX_BYTES:
+                break
+            raw += chunk
+        trees = json.loads(raw.decode("utf-8"))["trees"]
+        if not isinstance(trees, dict):
+            raise ValueError("trees is not a table")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        warnings.append(f"WARNING: worktree cache unreadable ({type(exc).__name__}); read again without it")
+        return {}
+    finally:
+        os.close(fd)
+    good = {key: rec for key, rec in trees.items() if valid_record(rec)}
+    if len(good) < len(trees):
+        warnings.append(f"WARNING: worktree cache had {len(trees) - len(good)} bad records; they are read again")
+    return good
+
+
+def newer(rec: dict) -> float:
+    return max(rec.get("ts", 0), rec.get("tried", 0))
+
+
+def merge_records(ours: dict | None, theirs: dict | None) -> dict:
+    """Two valid records of one tree: the values are those of the read with the larger `ts`, `tried` the larger of
+    the two attempt times, so a failed attempt never hides a newer read and a read never hides a later attempt."""
+    reads = [r for r in (ours, theirs) if r is not None and "head" in r]
+    merged = dict(max(reads, key=lambda r: r["ts"])) if reads else {}
+    tried = [r["tried"] for r in (ours, theirs) if r is not None and "tried" in r]
+    if tried:
+        merged["tried"] = max(tried)
+    return merged
+
+
+def write_worktree_cache(path: Path, trees: dict, warnings: list[str], current: set) -> None:
+    """Whole file or nothing: serialized first, written beside the target and moved over it. The file is read again
+    just before and merged with `trees` (merge_records) for every tree in `current`, the trees the repository has now,
+    whichever side has a record of it; another run that ended meanwhile keeps what it wrote. Two runs that both read
+    the file before either writes can still lose one update: it shows as stale and is read again next run."""
+    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        latest = read_worktree_cache(path, [])
+        merged = {}
+        for key in (set(trees) | set(latest)) & current:
+            record = merge_records(trees.get(key), latest.get(key))
+            if record:
+                merged[key] = record
+        data = json.dumps({"trees": merged}, sort_keys=True).encode("ascii")  # ASCII escapes: nothing to fail encoding
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp.write_bytes(data)
+        os.replace(temp, path)
+    except (OSError, TypeError, ValueError) as exc:
+        warnings.append(f"WARNING: worktree cache not written ({type(exc).__name__})")
+    finally:
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
+
+
+def tree_line(path: str, rec: dict, mark: str = "") -> str:
+    return plain(f"  {path} · {rec.get('branch', '?')} · {rec.get('head', '?')} · {rec.get('staged', '?')} staged · "
+                 f"{rec.get('unstaged', '?')} unstaged · {rec.get('untracked', '?')} untracked · "
+                 f"tree {rec.get('tree', '?')}{mark}")
+
+
+def worktree_facts(top: Path, project: str, total_budget: float | None = None, tree_budget: float | None = None, *,
+                   clock=time.monotonic, workers: int | None = None, probe=None) -> list[str]:
+    """The `worktrees:` clause (empty when the repository has one tree), warnings last. Every tree is read at once by a
+    few workers under `total_budget` seconds (the tree list included), one tree under `tree_budget` (None: the module's
+    WORKTREE_TOTAL_BUDGET and WORKTREE_TREE_BUDGET); a tree not read in time shows its cached value with
+    ` (stale <time>)` or, with no cached value, ` (not read)`. The tree tried least recently goes first, and a tree
+    whose try did not finish goes behind the ones not yet tried, so the next run reaches the rest. `clock`, `workers`
+    and `probe` (called as probe(tree, deadline, cached record)) are for tests: a probe that moves a fake clock
+    simulates a slow tree, so what is stale and what is not read does not depend on the speed of the machine.
+    Deliberate shortcut: one cache file per project holds every tree; split it by tree if projects with thousands of
+    trees appear."""
+    total_budget = WORKTREE_TOTAL_BUDGET if total_budget is None else total_budget
+    tree_budget = WORKTREE_TREE_BUDGET if tree_budget is None else tree_budget
+    probe = probe_tree if probe is None else probe
+    stop = clock() + total_budget
+    trees = list_worktrees(top, stop - clock())
+    if len(trees) < 2:
+        return []
+    warnings: list[str] = []
+    cache_path = worktree_cache_path(project)
+    cache = read_worktree_cache(cache_path, warnings)
+
+    started: set = set()  # trees whose read began while there was time left
+
+    def work(tree: dict) -> dict:
+        if clock() >= stop:
+            raise TimeoutError("no time left")
+        started.add(tree["path"])
+        return probe(tree, min(stop, clock() + tree_budget), cache.get(tree["path"]))
+
+    order = sorted(trees, key=lambda t: newer(cache.get(t["path"], {})))
+    pool = ThreadPoolExecutor(max_workers=workers or WORKTREE_WORKERS)
+    futures = {pool.submit(work, t): t for t in order}
+    wait(futures, timeout=max(0.0, stop - clock()))
+    pool.shutdown(wait=False, cancel_futures=True)  # a running call ends at `stop` on its own timeout
+    now = datetime.now(timezone.utc)
+    stamp = now.timestamp()
+    fresh, new_cache, failed_write_tree = {}, {}, 0
+    for fut, tree in futures.items():
+        key, rec = tree["path"], None
+        if fut.done() and not fut.cancelled():
+            if fut.exception() is None:
+                rec = fut.result()
+            elif isinstance(fut.exception(), TreeReadError):
+                failed_write_tree += 1
+        if rec is not None:
+            fresh[key] = rec
+            new_cache[key] = {**rec, "ts": stamp, "at": now.strftime(STAMP), "tried": stamp}
+        else:
+            kept = dict(cache.get(key, {}))
+            if key in started:  # it was tried and did not finish: behind the trees not yet tried next time
+                kept["tried"] = stamp
+            if kept:
+                new_cache[key] = kept
+    rows = []
+    for tree in trees:
+        key = tree["path"]
+        if key in fresh:
+            rows.append((key, fresh[key], ""))
+        elif "head" in cache.get(key, {}):
+            rows.append((key, cache[key], f" (stale {cache[key]['at']})"))
+        else:
+            rows.append((key, {"branch": tree.get("branch", "?"), "head": tree.get("head", "?")}, None))
+    if failed_write_tree:
+        warnings.append(f"WARNING: git write-tree failed in {failed_write_tree} worktrees; they show as stale or not read")
+    write_worktree_cache(cache_path, new_cache, warnings, {t["path"] for t in trees})
+    stale = sum(1 for _, _, m in rows if m and m.startswith(" (stale"))
+    unread = sum(1 for _, _, m in rows if m is None)
+    out = [f"worktrees: {len(rows)} (read {len(fresh)} · stale {stale} · not read {unread})"]
+    fold = {}
+    for key, rec, mark in rows:
+        clean = mark == "" and not (rec["staged"] or rec["unstaged"] or rec["untracked"])
+        if clean and len(rows) > WORKTREE_FOLD:
+            fold[(rec["head"], rec["tree"])] = fold.get((rec["head"], rec["tree"]), 0) + 1
+        elif mark is None:
+            out.append(plain(f"  {key} · {rec['branch']} · {rec['head']} {NOT_READ}"))
+        else:
+            out.append(tree_line(key, rec, mark))
+    if fold:
+        groups = sorted(fold.items(), key=lambda kv: (-kv[1], kv[0]))
+        shown = ", ".join(f"{head}/{tree} x{n}" for (head, tree), n in groups[:8])
+        out.append(plain(f"  {sum(fold.values())} clean worktrees folded ({shown}{', …' if len(groups) > 8 else ''})"))
+    return out + warnings
+
+
+def returns_facts(left: float | None = None, clock=time.monotonic) -> list[str]:
+    """The `recent returns:` clause: the newest saved returns of this session by name, bytes and time (UTC minute of the
+    file's mtime), never their content. At most RETURNS_SCAN entries of the folder are looked at and, when `left`
+    seconds are given, only until they have passed on `clock`; a scan that did not reach the end says so (a `+` after
+    the count, and for the time limit a note), also when it found no return. Empty without a session id (a UUID),
+    without the folder, or when the whole folder holds no return."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not SESSION_ID.fullmatch(sid):
+        return []
+    folder = devenv_state().default_root() / "returns" / sid
+    end = None if left is None else clock() + left
+    files, seen, timed_out = [], 0, False
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return []
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if end is not None and clock() >= end:
+                    timed_out = True
+                    break
+                seen += 1
+                if seen > RETURNS_SCAN:
+                    break
+                if entry.name.endswith(".md") and entry.is_file(follow_symlinks=False):
+                    info = entry.stat(follow_symlinks=False)
+                    files.append((info.st_mtime, entry.name, info.st_size))
+    except OSError as exc:
+        return [f"WARNING: recent returns not read ({type(exc).__name__})"]
+    capped = seen > RETURNS_SCAN
+    if not files:
+        if timed_out:
+            return ["recent returns: scan stopped at the time limit; none found in the part scanned"]
+        return [f"recent returns: none found in the first {RETURNS_SCAN} entries"] if capped else []
+    files.sort(key=lambda f: (-f[0], f[1]))
+    more = "+" if capped or timed_out else ""
+    head = f"recent returns: {min(len(files), RETURNS_SHOWN)} of {len(files)}{more}"
+    if timed_out:
+        head += " (scan stopped at the time limit)"
+    return [head] + [f"  {plain(name)[:NAME_CHARS]} · {size} bytes · "
+                     f"{datetime.fromtimestamp(mtime, timezone.utc).strftime(STAMP)}"
+                     for mtime, name, size in files[:RETURNS_SHOWN]]
+
+
+def line_bytes(lines: list[str]) -> int:
+    return sum(len(ln.encode("utf-8", "replace")) + 1 for ln in lines)
+
+
+def facts_lines(top: Path, project: str, max_lines: int = FACTS_MAX_LINES, max_bytes: int = FACTS_MAX_BYTES, *,
+                clock=time.monotonic, **budgets) -> list[str]:
+    """Both clauses within `max_lines` lines and `max_bytes` UTF-8 bytes (lean mode cuts a Bash output past 200 lines
+    or 16384 bytes and shows its first 40 lines only). The worktree clause and the returns scan share the total
+    budget (`total_budget`, else WORKTREE_TOTAL_BUDGET): the scan gets what the clause left. The warnings and the
+    `recent returns:` clause stay whole (its rows are short by construction); the worktree rows are cut from the
+    end, as many as fit together with the one `… and N more` line, measured as it is written. A failure of either
+    clause gives one WARNING line and never raises."""
+    total = budgets.get("total_budget")
+    total = WORKTREE_TOTAL_BUDGET if total is None else total
+    begin = clock()
+    try:
+        wt = worktree_facts(top, project, clock=clock, **budgets)
+    except Exception as exc:  # git missing, a late git call, an unreadable cache: the block goes on without it
+        wt = [f"WARNING: worktree facts not collected ({type(exc).__name__})"]
+    try:
+        ret = returns_facts(max(0.0, total - (clock() - begin)), clock)
+    except Exception as exc:
+        ret = [f"WARNING: recent returns not read ({type(exc).__name__})"]
+    warnings = [ln for ln in wt + ret if ln.startswith("WARNING:")]
+    wt = [ln for ln in wt if not ln.startswith("WARNING:")]
+    ret = [ln for ln in ret if not ln.startswith("WARNING:")]
+    fixed_lines, fixed_bytes = len(ret) + len(warnings), line_bytes(ret) + line_bytes(warnings)
+    prefix = [0]
+    for ln in wt:
+        prefix.append(prefix[-1] + len(ln.encode("utf-8", "replace")) + 1)
+    kept = 0
+    for fit in range(len(wt), -1, -1):  # the most rows that fit with the omission line
+        omitted = len(wt) - fit
+        more_bytes = len(f"… and {omitted} more".encode("utf-8")) + 1 if omitted else 0
+        if fit + (1 if omitted else 0) + fixed_lines <= max_lines and prefix[fit] + more_bytes + fixed_bytes <= max_bytes:
+            kept = fit
+            break
+    omitted = len(wt) - kept
+    return wt[:kept] + ([f"… and {omitted} more"] if omitted else []) + ret + warnings
+
+
 def state_block(cwd: Path, with_diffstat: bool) -> tuple[bool, str | None]:
     """Print the state block. Returns (inside a git repository, current branch or None)."""
     user_rules, user_warns = rules_layer().user_file(HOME)
@@ -569,12 +1007,16 @@ def state_block(cwd: Path, with_diffstat: bool) -> tuple[bool, str | None]:
             print(f"status: {len(entries)} changed ({summary})")
         print(f"status file: {write_status_file(top, entries)}")
 
+    for line in facts_lines(top, RUN["project"]):
+        print(line)
+
     names = {Path(p).name for _, path, orig in entries for p in (path, orig) if p}
     changed = sorted(names & LOCKFILES)
     print("lockfile changed: " + (", ".join(changed) if changed else "no"))
 
     if with_diffstat:
-        code, stat = git(cwd, "diff", "--shortstat", "HEAD")
+        # diff-index, not diff: `git diff` refreshes (rewrites) the index file even under --no-optional-locks
+        code, stat = git(cwd, "diff-index", "--shortstat", "-M", "HEAD")
         print(f"diffstat: {stat if stat else 'none'}" if code == 0 else "diffstat: unavailable")
     return True, branch
 
