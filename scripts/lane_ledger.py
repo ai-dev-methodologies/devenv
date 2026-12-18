@@ -14,7 +14,8 @@ session folder.
                    session's main transcript stopped after the lane's last prompt record (stop_proof: the call names
                    its agent id, or its name when no other lane of the session has it; a success by name counts only
                    when its command is the lane's description; a `No task found` answer counts for a teammate's name
-                   only; with two or more main transcripts of the session it is refused). It is handled up to that
+                   only; with two or more main transcripts of the session in the projects folder of the one read, or
+                   with that one not among them, it is refused). It is handled up to that
                    TaskStop: a prompt to the lane after it opens the lane again, a return after it is a return to
                    handle, and the next stop shows the note.
   pending <lane> --note <why>   a returned lane that will be woken again: running for blockers, not a return to
@@ -52,7 +53,8 @@ It never blocks and is never counted as a block or an unresolved name; it shows 
 no lane signal too, and a subagent stop, `off` in `## lane-ledger` and `lane-check` in `## project-off` turn it off.
 The session is CLAUDE_CODE_SESSION_ID (a UUID). The project is the session's working folder (the newest `cwd` in
 its main transcript, the folder the Stop hook judges), else the folder the command runs in. The home is HOME.
-Exit: 0 done · 1 the ledger could not be written · 2 usage · 3 no session id · 5 no such row or lane, or `done` on a
+Exit: 0 done · 1 the ledger could not be written · 2 usage, or a `done` or `pending` target that lanes share as
+their description · 3 no session id · 5 no such row or lane, or `done` on a
 lane that has not returned, or a refused `done --stopped` · 6 no blocker holds (add, defer), or check found a row or a
 return to fix · 7 watch timed out.
 Exit 8 (return): the lane returned but its text cannot be printed whole.
@@ -75,9 +77,16 @@ transcript. A meta with parentAgentId is a nested lane and is left out.
   be read, or a meta with no agentType. A row naming such a lane by agent id is not blocked; a notice says why.
   While a marker is inside its START_GRACE with no meta yet (a lane dispatched this turn has no name yet), a row
   naming a lane found nowhere is not blocked either; after the grace it is.
-A lane is found by its meta name, then the agent id prefix a<name>-, then its meta description, then its agent id
-(a running lane before others in each step). A waiting row is bound to the newest lane found by the row's name
-that started at or after the row was added; from then on the row is that lane.
+A lane is found by its agent id, then its meta name, then the agent id prefix a<name>-, then its meta description
+(lane_match with MATCH_STEPS, the order `return` uses too; a running lane before others in each step). A waiting row
+is bound to the newest lane found by the row's name that started at or after the row was added, by meta name, then
+prefix, then agent id, then description (BIND_STEPS); from then on the row is that lane.
+Two or more lanes found by their description alone (after that start time, whatever their state) are ambiguous
+(lane_match): the row is bound to none of them and a block on it says so with the ways out, a lane or files blocker naming that description does
+not hold (a lane blocker naming a waiting row follows that row first), `done` and `pending` refuse it (exit 2), and a message to it wakes none of them.
+The session folder is looked for in `projects/` of CLAUDE_CONFIG_DIR when it names a folder, else in, or when it
+holds none of the session, ~/.claude/projects (projects_folders; never both). The Stop hook reads the folder next
+to its transcript_path.
 
 Blockers (a row may carry several; it is blocked while one of them holds):
   lane      evidence: a lane or a waiting row, optional needs: a path. The lane is running and not stale, or the
@@ -90,7 +99,8 @@ Blockers (a row may carry several; it is blocked while one of them holds):
             leading list numbers dropped). A user input after the row's last add or defer ends it. At a stop it also
             needs the question in this turn's main assistant text or the last message outside a table (a table line
             inside a code fence too), or in an AskUserQuestion input.
-  busy      evidence: a log file that changed within busy-minutes.
+  busy      evidence: a log file that changed within busy-minutes; never a file under ~/.claude or the projects folder
+            of CLAUDE_CONFIG_DIR (session records).
   capacity  no evidence needed. Holds while the running background lanes reach max-running: at a stop, the stop input's
             background_tasks entries with status running; in the commands (no stop input), the session folder's
             running main-thread lanes. A larger max-running is the stricter value.
@@ -736,18 +746,57 @@ def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_
     return lanes, notices
 
 
+FIND_STEPS = ("name", "prefix", "description", "agent id")  # find_lane's order (hook_context reads it so)
+MATCH_STEPS = ("agent id", "name", "prefix", "description")  # lane_match for a lane named on purpose, as `return`
+BIND_STEPS = ("name", "prefix", "agent id", "description")  # lane_match for a waiting row: its name, as it was added
+
+
+def lane_hits(lanes, target: str, after: float | None = None, steps=FIND_STEPS) -> tuple[str | None, list]:
+    """(the step that found lanes, those lanes) for `target`: of `steps` (meta name, agent id prefix a<name>-,
+    description, agent id), the first with a hit; (None, []) for none. With `after`, only lanes that started then or
+    later."""
+    if not target:
+        return None, []
+    pool = [l for l in lanes if after is None or (l["started"] is not None and l["started"] >= after)]
+    tests = {"name": lambda l: l["name"] == target,
+             "prefix": lambda l: l["agent_id"].startswith(f"a{target}-"),
+             "description": lambda l: l["description"] == target,
+             "agent id": lambda l: l["agent_id"] == target}
+    for step in steps:
+        hits = [l for l in pool if tests[step](l)]
+        if hits:
+            return step, hits
+    return None, []
+
+
 def find_lane(lanes, target: str, after: float | None = None):
     """The lane `target` names: meta name, agent id prefix a<name>-, description, agent id; a running lane first,
-    then the newest start. With `after`, only lanes that started then or later."""
-    if not target:
-        return None
-    pool = [l for l in lanes if after is None or (l["started"] is not None and l["started"] >= after)]
-    for test in (lambda l: l["name"] == target, lambda l: l["agent_id"].startswith(f"a{target}-"),
-                 lambda l: l["description"] == target, lambda l: l["agent_id"] == target):
-        hits = [l for l in pool if test(l)]
-        if hits:
-            return max(hits, key=lambda l: (l["state"] == RUNNING, l["started"] or 0.0))
-    return None
+    then the newest start. With `after`, only lanes that started then or later. Lanes that share a description give
+    one lane here too (hook_context reads it so); the ledger's own lookups use lane_match."""
+    return pick_lane(lane_hits(lanes, target, after)[1])
+
+
+def pick_lane(hits):
+    return max(hits, key=lambda l: (l["state"] == RUNNING, l["started"] or 0.0)) if hits else None
+
+
+def lane_match(lanes, target: str, after: float | None = None, steps=MATCH_STEPS) -> tuple:
+    """(the lane `target` names, []): the first of `steps` with a hit, a running lane first, then the newest start;
+    or (None, the lanes, oldest start first) when they were found by their description alone and are two or more
+    after `after`, whatever their state: such a target is ambiguous. MATCH_STEPS (a lane named on purpose: done,
+    pending, a blocker, a message) takes an exact agent id before a name, a prefix or a description equal to it, as
+    return_lane does; BIND_STEPS (a waiting row's own name) takes the name and the prefix before an agent id."""
+    step, hits = lane_hits(lanes, target, after, steps)
+    if step == "description" and len(hits) > 1:
+        return None, sorted(hits, key=lambda l: l["started"] or 0.0)
+    return pick_lane(hits), []
+
+
+def ambiguous_text(target: str, hits) -> str:
+    """`'<target>' is ambiguous: N lanes share that description; name the agent id (<id> <state>, ...)`, on one line
+    (one_line)."""
+    return (f"'{one_line(target)}' is ambiguous: {len(hits)} lanes share that description; name the agent id ("
+            + ", ".join(f"{one_line(l['agent_id'])} {l['state']}" for l in hits) + ")")
 
 
 def lane_label(lane: dict) -> str:
@@ -780,8 +829,10 @@ def stop_proof(ctx, lane) -> tuple:
     this session has that name, and its tool_result is in a main-thread user record whose time is at or after the last
     prompt: a result whose JSON message starts with STOP_DONE (for the name, only when its JSON command is the lane's
     meta description, so a lane without one is never closed by name), or, for the name only, the error
-    `No task found with ID: <that name>` (STOP_GONE) when the lane is a teammate. With two or more main transcripts
-    of this session (`*/<session id>.jsonl` under ~/.claude/projects) it is refused.
+    `No task found with ID: <that name>` (STOP_GONE) when the lane is a teammate. It is refused unless the main
+    transcript read (the Stop hook's transcript_path, or the one find_session found) is the one main transcript of
+    this session in its projects folder (main_transcripts: regular files `*/<session id>.jsonl`), so with two or more
+    there it is refused.
     The main transcript is read from its end in windows four times larger each time until one holds a record older
     than the last prompt or is the whole file, so every record since that prompt is read."""
     wake = last_prompt(lane)
@@ -789,9 +840,12 @@ def stop_proof(ctx, lane) -> tuple:
         return None, "the lane's transcript has no prompt record with a time"
     if ctx.transcript is None:
         return None, "this session's main transcript is not found"
-    copies = len(list((ctx.home / ".claude" / "projects").glob(f"*/{ctx.sid}.jsonl")))
-    if copies > 1:
-        return None, f"this session has {copies} main transcripts, so none of them is trusted"
+    copies = main_transcripts(Path(ctx.transcript).parent.parent, ctx.sid)  # beside the transcript read, not elsewhere
+    if len(copies) > 1:
+        return None, f"this session has {len(copies)} main transcripts, so none of them is trusted"
+    if copies != [Path(ctx.transcript)]:
+        return None, (f"the main transcript read ({one_line(ctx.transcript)}) is not this session's one main "
+                      f"transcript in its projects folder")
     name = lane["name"] if lane["name"] and [l["name"] for l in ctx.lanes].count(lane["name"]) == 1 else None
     size = MAIN_TAIL_BYTES
     while True:
@@ -921,13 +975,16 @@ class Context:
                                         f"again for {int(still // 60)} min; `{cmd} done {lane['agent_id']}` closes it "
                                         f"when it is finished, `{cmd} pending {lane['agent_id']} --note \"<why>\"` "
                                         f"renews it while it will still be woken")
-        self.bound, self.waiting = {}, {}
+        self.bound, self.waiting, self.ambiguous = {}, {}, {}
         for name, row in self.rows.items():
-            lane = find_lane(self.lanes, name, after=row["created"])  # dispatched after the row, never before
+            # dispatched after the row, never before; by the row's name first (BIND_STEPS)
+            lane, shared = lane_match(self.lanes, name, after=row["created"], steps=BIND_STEPS)
             if lane is not None:
                 self.bound[name] = lane
             else:
                 self.waiting[name] = row
+                if shared:  # bound to none of them: the row waits, and its block says why
+                    self.ambiguous[name] = shared
         self.transcript, self.last_message = transcript, last_message
         self.background_tasks = background_tasks
         self._turn = None
@@ -1083,6 +1140,9 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
     if kind == "busy":
         if ev and inside(canon(str(ctx.home / ".claude")), canon(ev)):  # one form per file, as for every path
             return INVALID, f"busy: files under ~/.claude are session records, not a runner log ({ev})", None
+        for projects in projects_folders(ctx.home)[:-1]:  # the CLAUDE_CONFIG_DIR one, when it names a folder
+            if ev and inside(canon(str(projects)), canon(ev)):
+                return INVALID, f"busy: files under {projects} are session records, not a runner log ({ev})", None
         changed = mtime(ev) if ev else None
         if changed is None or not Path(ev).is_file():
             return INVALID, f"busy: no such log file {ev!r}", None
@@ -1108,19 +1168,24 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
     # lane, files
     if ev == row["name"]:
         return INVALID, f"{kind}: the row names itself", None
-    lane = find_lane(ctx.lanes, ev)
+    lane, shared = lane_match(ctx.lanes, ev)
     if (lane is None or lane["state"] != RUNNING) and ev in ctx.waiting and kind == "lane":
+        mine = sorted((l for l in ctx.lanes if l["description"] == ev), key=lambda l: l["started"] or 0.0)
+        ids = ("; lanes with that description, by agent id: "
+               + ", ".join(f"{one_line(l['agent_id'])} {l['state']}" for l in mine)) if mine else ""
         if b.get("needs"):
-            return INVALID, f"lane: --needs needs a dispatched lane; {ev} is a waiting row", None
+            return INVALID, f"lane: --needs needs a dispatched lane; {ev} is a waiting row{ids}", None
         if ev in seen:
-            return INVALID, f"lane: cycle through {ev}", None
+            return INVALID, f"lane: cycle through {ev}{ids}", None
         if depth + 1 > MAX_DEPTH:
-            return INVALID, f"lane: chain deeper than {MAX_DEPTH}", None
+            return INVALID, f"lane: chain deeper than {MAX_DEPTH}{ids}", None
         status, why, until = judge_row(ctx, ctx.waiting[ev], depth + 1, seen + (row["name"],))
         if status == OK:
             return OK, "", until
-        return status, f"lane: waiting row {ev} does not hold ({why})", None
-    starting = [l["agent_id"] for l in ctx.unjudged_lanes() if l["reason"] == "starting"]
+        return status, f"lane: waiting row {ev} does not hold ({why}){ids}", None
+    if shared:  # after the waiting row's chain: a waiting row's name is judged by the row, never as ambiguous
+        return INVALID, f"{kind}: {ambiguous_text(ev, shared)}", None
+    starting =[l["agent_id"] for l in ctx.unjudged_lanes() if l["reason"] == "starting"]
     if lane is None and ctx.markers_unreadable:  # a starting lane may be there, unseen
         return UNJUDGED, f"{kind}: {ev} is found nowhere and the start markers cannot be read", None
     if lane is None and starting:  # a lane dispatched this turn has no meta (and no name) for up to START_GRACE
@@ -1218,13 +1283,27 @@ def unhandled(ctx) -> list[dict]:
     return out
 
 
+def ambiguous_row(name: str, hits, cmd: str) -> str:
+    """What a block on a waiting row adds when lanes that started after it share its name as their description (one
+    lane of them is not picked): the lanes and the ways out, as commands that run (`cmd`, lanes_command; the row name
+    shell-quoted). A lane blocker holds only while its lane runs or is pending, so a returned lane is closed with done
+    and the row with drop."""
+    row = shlex.quote(name)
+    return (f"; ambiguous: {len(hits)} lanes started after the row share its name as their description ("
+            + ", ".join(f"{one_line(l['agent_id'])} {l['state']}" for l in hits)
+            + f"), so it is bound to none; for a running lane `{cmd} defer {row} --blocker lane --evidence <agent id>`"
+            f" holds the row only while that lane runs (once it returns the row is blocked again), for a returned one "
+            f"`{cmd} done <agent id>` closes the lane and `{cmd} drop {row} --note <why>` the row")
+
+
 def evaluate(ctx) -> dict:
     """{"invalid": [(row name, reason)], "unhandled": [lane], "notices": [text]} for this session."""
-    invalid = []
+    invalid, cmd = [], lanes_command(ctx.home)
     for name, row in ctx.waiting.items():
         status, why, _ = judge_row(ctx, row)
         if status == INVALID:
-            invalid.append((name, why))
+            invalid.append((name, why + (ambiguous_row(name, ctx.ambiguous[name], cmd) if name in ctx.ambiguous
+                                         else "")))
     return {"invalid": invalid, "unhandled": unhandled(ctx), "notices": list(ctx.notices)}
 
 
@@ -2732,17 +2811,31 @@ def parse_return(args) -> tuple:
     return args[0], found.get("--lines"), found.get("--page")
 
 
+def projects_folders(home) -> list[Path]:
+    """The `projects` folders a session is looked for in, in order (check_handoff.projects_folders, the rule of the
+    handoff gates): CLAUDE_CONFIG_DIR's when it names a folder, read at every call, then `home`'s ~/.claude one. A
+    search takes the first that holds the session and never joins two."""
+    return sibling("check_handoff").projects_folders(Path(home))
+
+
+def main_transcripts(projects, sid: str) -> list[Path]:
+    """The main transcripts `<projects>/*/<sid>.jsonl` that are files (a link counts when it reaches one, as in
+    check_handoff), in glob order: a folder of that name is no transcript."""
+    return [p for p in Path(projects).glob(f"*/{sid}.jsonl") if p.is_file()]
+
+
 def find_session(home: Path, sid: str):
-    """(subagents folder, main transcript) of the session in ~/.claude/projects, newest copy; (None, None)."""
-    projects = Path(home) / ".claude" / "projects"
-    found = []
-    for path in projects.glob(f"*/{sid}.jsonl"):
-        found.append((mtime(path) or 0.0, path))
-    if found:
-        transcript = max(found)[1]
-        return transcript.with_suffix("") / "subagents", transcript
-    folders = [(mtime(p) or 0.0, p) for p in projects.glob(f"*/{sid}/subagents")]
-    return (max(folders)[1], None) if folders else (None, None)
+    """(subagents folder, main transcript) of the session, newest copy, in the first projects folder
+    (projects_folders) that holds its main transcript (a file) or its subagents folder (a folder); (None, None)."""
+    for projects in projects_folders(home):
+        found = [(mtime(path) or 0.0, path) for path in main_transcripts(projects, sid)]
+        if found:
+            transcript = max(found)[1]
+            return transcript.with_suffix("") / "subagents", transcript
+        folders = [(mtime(p) or 0.0, p) for p in projects.glob(f"*/{sid}/subagents") if p.is_dir()]
+        if folders:
+            return max(folders)[1], None
+    return None, None
 
 
 def session_cwd(transcript):
@@ -2848,7 +2941,10 @@ def cmd_row(ctx, cmd, parsed) -> int:
 
 
 def cmd_done(ctx, target, note=None) -> int:
-    lane = find_lane(ctx.lanes, target)
+    lane, shared = lane_match(ctx.lanes, target)
+    if shared:
+        say(f"lanes: {ambiguous_text(target, shared)}", err=True)
+        return EXIT_USAGE
     event, why = done_check(lane, target, note, ctx)
     if event is None:
         say(f"lanes: {why}", err=True)
@@ -2862,7 +2958,10 @@ def cmd_done(ctx, target, note=None) -> int:
 def cmd_pending(ctx, target, note) -> int:
     """A return that is not the end: the lane will be woken again (it waits for its own background work). Until it
     returns again it counts as running (pending) for blockers and is not a return to handle."""
-    lane = find_lane(ctx.lanes, target)
+    lane, shared = lane_match(ctx.lanes, target)
+    if shared:
+        say(f"lanes: {ambiguous_text(target, shared)}", err=True)
+        return EXIT_USAGE
     event, why = pending_check(lane, target, note)
     if event is None:
         say(f"lanes: {why}", err=True)
@@ -2930,8 +3029,9 @@ def cmd_check(ctx) -> int:
         if current and not readable:  # only records with no head (V5): the stop notices them and never blocks
             continue
         problems += 1
-        say(f"lanes: returned lane {lane_label(lane)}: not handled (lanes done {lane_label(lane)}, or lanes pending "
-            f"{lane_label(lane)} --note \"<why>\" when it will be woken again)"
+        target = lane["agent_id"]  # never the label: a name or a description can name another lane, or several
+        say(f"lanes: returned lane {lane_label(lane)}: not handled (lanes done {target}, or lanes pending "
+            f"{target} --note \"<why>\" when it will be woken again)"
             + (f" · {len(readable)} return(s) not shown yet" if current else ""))
     for lane in returns_open(ctx):  # handled by the shown records alone: the same state as a hand mark, marked
         if lane not in found["unhandled"]:
@@ -2947,7 +3047,8 @@ def cmd_check(ctx) -> int:
 # --- `return`: a lane's last text ------------------------------------------------------------------------------
 def return_lane(ctx, target):
     """(the lane `return` reads, None) or (None, (exit code, message)): the lane whose agent id is `target`; else, for
-    a ledger row name, the lane the row is bound to (exit 5 while it has none); else the one lane found by meta name,
+    a ledger row name, the lane the row is bound to (exit 5 while it has none, exit 2 with each agent id while lanes
+    after it share its name as their description); else the one lane found by meta name,
     then agent id prefix a<name>-, then description. Two or more in one step is exit 2 with each agent id: unlike
     find_lane, no lane is picked for the caller."""
     by_id = [l for l in ctx.lanes if l["agent_id"] == target]
@@ -2956,6 +3057,9 @@ def return_lane(ctx, target):
     if target in ctx.rows:
         if target in ctx.bound:
             return ctx.bound[target], None
+        if target in ctx.ambiguous:  # lanes after the row share its name: it is bound to none of them
+            return None, (EXIT_USAGE, f"lanes: row {target} is bound to no lane: "
+                                      f"{ambiguous_text(target, ctx.ambiguous[target])}")
         return None, (EXIT_NOT_FOUND, f"lanes: row {target} has no lane yet")
     for test in (lambda l: l["name"] == target, lambda l: l["agent_id"].startswith(f"a{target}-"),
                  lambda l: l["description"] == target):
@@ -2994,7 +3098,7 @@ def woken_at(ctx, lane, back) -> float | None:
         if sent is None or (back is not None and sent <= back):
             continue
         for to in sent_to(rec):
-            hit = find_lane(ctx.lanes, to)
+            hit = lane_match(ctx.lanes, to)[0]  # a description lanes share names none of them
             if hit is not None and hit["agent_id"] == lane["agent_id"] and (activity is None or activity < sent):
                 found = sent
     return found

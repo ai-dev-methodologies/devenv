@@ -531,6 +531,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 프롬프트에 `FORK_REASON: conversation-context` 줄이 없는 `fork` 호출 | 더할 줄 |
 | `name`이 있는데 타입 정의가 `model`과 `effort`를 둘 다 고정하지 않은 호출(정의 없음, 하나만 고정, `model: inherit`). 이런 타입은 이름 없이 띄운다 | 이름과 타입 |
 | `<task>-<model>-<effort>` 형식(소문자·숫자·하이픈 하나씩, 64자 이하)이 아니거나 model·effort 토큰이 고정값과 다른 `name` | 이름과 이름에 들어갈 값 |
+| 프로젝트 층 `## naming`에 `description: required`가 있을 때, 정의가 `model`과 `effort`를 둘 다 고정한 타입을 `name` 없이(없거나 공백) 부르는 호출 가운데 `description`이 비었거나 공백뿐이거나 위 행의 이름 검사를 통과하지 못하는 호출(`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`가 켜져 있으면 강제 모델의 토큰으로 대조하고, 켜져 있는데 `CLAUDE_CODE_SUBAGENT_MODEL`이 없으면 어떤 호출도 막지 않는다. 도는 모델이 `opus[1m]`이나 Bedrock id처럼 이름 토큰이 될 수 없을 때도 막지 않는다. 이때는 세션의 첫 그런 호출에서 `WARNING:` 한 줄로 그 모델과, description을 검사받는 길인 이름 토큰이 되는 모델 별칭을 알린다) | description의 무엇이 틀렸는지와 고치는 길: `name`을 넘기거나 description을 `<task>-<model>-<effort>`로 쓴다 |
 | 정의에 `devenv-requires-line: <label>`이 있는 타입을 프롬프트 줄 `<label>: <번호>` 정확히 1개 없이 부른 호출. 기본 묶음은 상향 tier에 `Upgrade basis` 표지를 둔다 | 표지와 프롬프트에 있는 것 |
 | 검토 호출(프롬프트 줄 `Verdict file: <경로>`)인데 그 경로의 판정문이 그 key로 기록되지 않았거나, 같은 key의 예약된 회차가 판정문을 쓰고 기록되지 않았거나, `## review-rounds` 상한을 넘었는데 그 회차의 면제가 없거나(상한에 닿은 회차가 H 1 이상이면 뒤따르는 확인 회차 1회는 넘은 것이 아니다), 같은 key의 앞 호출이 아직 실행 중임 | key, 회차, 실행할 명령(「검토 회차」 참고) |
 | 프롬프트 줄 `Order file: <절대 경로>`가 있는 호출에서 `## dispatch-check` 명령이 0이 아닌 코드로 끝나거나 실행되지 못함 | 명령, 그 층, 종료 코드, 출력 앞 3줄(「발주문 검사」 참고) |
@@ -548,7 +549,8 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 상태 파일의 `consent`가 참·거짓이 아니거나 `groups`가 이름 목록이 아니어도 조용히 꺼지지 않고 위와 같이 거부한다. 상태 파일과 기본 묶음이 놓은 에이전트 정의를 바꾸는 도구 호출은 증거 보호가 거부한다(「증거 보호」 참고).
 - 기본 묶음이 놓은 정의와 이름이 같은 다른 정의(프로젝트 `.claude/agents/`나 `~/.claude/agents/` 아래 다른 파일)가 고정값을 빼거나 바꿔도 게이트는 느슨해지지 않는다. 놓인 정의의 고정값과 `devenv-requires-line`·`devenv-requires-order-line`으로 판정하고, 고정값이 다르면 가린 파일을 적은 경고 1줄을 낸다. 손으로 고친 놓인 파일 자체는 기준이다.
 - 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고). 그 저장소에서 세션이 처음 판정을 건너뛸 때 게이트가 꺼져 있다는 알림을 1번 보인다. `~/.claude/state/agent-gate-off/` 아래 표지 파일이 세션마다 그 사실을 기억한다. 세션 id가 없거나 표지 파일을 쓸 수 없으면 매 호출마다 알림을 보인다.
-- 메시지: 게이트는 통과시킨 이름 있는 레인마다 `<improve_root>/state/lane-units.tsv`에 줄 하나(이름과 `Order file:`·`Verdict file:` 줄의 단위)를 덧붙이고, 그 파일에서 가장 새 줄이 구조 검토가 거부하는 단위를 가리키는 레인으로 가는 메인 세션의 SendMessage를 거부한다(「검토 회차」 참고). 한계: 레인의 줄은 이름으로만 찾고 세션이나 시각으로 거르지 않으므로, 같은 이름의 다른 세션으로 가는 메시지도 옛 단위로 판정될 수 있다. 발주 때와 다른 저장소의 폴더에서 보낸 메시지는 판정하지 않는다. 이 파일은 지우지 않고 계속 자란다. 이 게이트가 통과시킨 뒤 다른 훅이 거부한 발주의 줄도 남는다.
+- 메시지: 게이트는 통과시킨 이름 있는 레인마다 `<improve_root>/state/lane-units.tsv`에 줄 하나(이름과 `Order file:`·`Verdict file:` 줄의 단위)를 덧붙이고, 그 파일에서 가장 새 줄이 구조 검토가 거부하는 단위를 가리키는 레인으로 가는 메인 세션의 SendMessage를 거부한다(「검토 회차」 참고). 한계: 레인의 줄은 이름으로만 찾고 세션이나 시각으로 거르지 않으므로, 같은 이름의 다른 세션으로 가는 메시지도 옛 단위로 판정될 수 있다. 발주 때와 다른 저장소의 폴더에서 보낸 메시지는 판정하지 않는다. 이 파일은 지우지 않고 계속 자란다. 이 게이트가 통과시킨 뒤 다른 훅이 거부한 발주의 줄도 남는다. 이름 없는 레인은 줄이 생기지 않으므로 이 메시지 검사와 구조 검토의 레인 짝 대상이 아니다.
+- 게이트가 읽는 `## naming`의 줄은 `description: required` 하나이고, 프로젝트 층에서만 읽는다. 사용자 층에 둔 그 키나 다른 값은 `WARNING:` 한 줄을 내고 적용하지 않는다. 그 절의 다른 줄은 cycle 스킬이 읽는 글이라 경고하지 않는다. `CLAUDE_CONFIG_DIR` 폴더에만 둔 정의의 타입은 게이트에 정의가 없다(게이트는 `~/.claude`를 읽는다). 그래서 고정값 없는 타입으로 보여 이 검사가 걸리지 않는다. 게이트는 이 줄을 위해 규칙 파일을 이 검사가 잡을 수 있는 호출 가운데 description이 규칙을 지키지 못하는 호출(`name` 없음, 둘 다 고정한 타입, 모델 없는 `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`가 아님)에서만 읽는다. 그 밖의 호출은 규칙 파일 없이 판정한다. 그 호출에서 프로젝트 층을 읽지 못하면 그 파일 경로와 고치는 길(파일을 고치거나 `name`을 넘긴다)을 말하며 거부한다. 사용자 층을 읽지 못하면 `WARNING:` 한 줄만 낸다. 프로젝트 층 후보가 사용자 층 파일 자체이면(git 밖 HOME이 작업 폴더일 때, 링크를 따라간 것 포함) 프로젝트 층으로 읽지 않는다.
 - 보지 않는 것: managed 설정과 `--agents` 플래그의 정의, 호출이 적은 모델이 실제로 돌았는지.
 
 #### 검토 회차
@@ -795,7 +797,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 | 검토 회차 장부 `<improve_root>/state/review-rounds.tsv`, 실행 중 회차 `review-running.tsv`, `<improve_root>/state/review-archive/` 아래 보관본 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `review-rounds.tsv`·`review-running.tsv` 이름의 경로나 `review-archive` 폴더가 든 경로에 위 방식으로 쓰거나, 그 이름의 파일을 `<improve_root>/state/`로 복사·이동하는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `review record`·`review status`. 읽기 |
 | `<improve_root>/state/dispatch-seal/` 아래 발주 봉인과 종결 표지, 병합 기록 | 그 파일의 Write·Edit. improve_root는 면제 파일과 같이 정한다. `dispatch-seal` 폴더가 든 경로에 위 방식으로 쓰는 Bash(`state/` 뒤 부분의 glob 포함), 면제 파일처럼 위 폴더를 지우거나 옮기는 Bash, `cd`·`pushd`로 봉인 폴더·`state` 폴더·improve root에 들어가 쓰는 Bash | 진입 스크립트나 플러그인 스크립트로 부른 `dispatch order`·`close`·`merge`·`audit`. 읽기 |
 | 레인 장부 폴더 `~/.claude/state/lanes/`: 장부, SubagentStart 표지, 정지 횟수 파일 | 그 안 파일의 Write·Edit. 그 안에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 진입 스크립트로 부른 `lanes` 명령. 명령 줄에 그 안의 파일을 적지 않기 때문이다. 읽기 |
-| 고정 진입 스크립트 `~/.claude/scripts/devenv_engine.py`와 훅의 상태: `~/.claude/state/context-guard/`·`~/.claude/state/agent-gate-off/`·`~/.claude/state/returns/`·`<플러그인 데이터>/handback/` | 그 파일의 Write·Edit. 그곳에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 훅이 직접 쓰는 자기 파일, `/devenv:setup`이 놓는 진입 스크립트, 진입 스크립트 실행. 읽기 |
+| 고정 진입 스크립트 `~/.claude/scripts/devenv_engine.py`와 훅의 상태: `~/.claude/state/context-guard/`·`~/.claude/state/agent-gate-off/`·`~/.claude/state/agent-naming-off/`·`~/.claude/state/returns/`·`<플러그인 데이터>/handback/` | 그 파일의 Write·Edit. 그곳에 쓰거나 그 폴더나 위 폴더를 지우거나 옮기는 Bash | 훅이 직접 쓰는 자기 파일, `/devenv:setup`이 놓는 진입 스크립트, 진입 스크립트 실행. 읽기 |
 | Agent 게이트가 읽는 것: `~/.claude/state/devenv-baseline.json`, 게이트가 켜진 동안에는 기본 묶음이 `~/.claude/agents/`에 놓은 에이전트 정의 | 그 파일의 Write·Edit, 그 파일에 쓰거나 위 폴더를 지우거나 옮기는 Bash | `/devenv:setup`과 기본 묶음 스크립트(명령 줄에 그 파일을 적지 않는다). 읽기. 사용자의 다른 에이전트 정의 |
 
 - 거부 사유는 대신 할 일을 적는다. 「Session transcripts are evidence; a tool call may not change them.」와 「Write exemption rows with the exempt-record command.」다.
@@ -1066,7 +1068,8 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 
 - 모든 명령은 어디서 부르든 세션의 작업 폴더(세션 전사의 마지막 `cwd`, Stop 훅이 판정하는 폴더)를 기준으로 동작한다. 그래서 `(cd <other> && …)`로 불러도 Stop이 읽는 장부에 쓴다.
 - 실행 중인 레인과 반환한 레인은 손으로 더하지 않는다. 표는 세션 폴더의 `subagents/agent-<id>.meta.json`에서 읽고, agent id 하나에 행 하나를 낸다.
-- 대기 행 이름과 같은 레인이 그 행을 더한 뒤에 발주되면, 그 행은 그 레인의 행이 된다.
+- 대기 행 이름과 같은 레인이 그 행을 더한 뒤에 발주되면, 그 행은 그 레인의 행이 된다. 이름 없는 레인은 description으로 맞춘다. 행을 더한 뒤 발주된 레인 가운데 description으로만 맞는 레인이 둘 이상이면 상태와 관계없이 모호함이다. 그 행은 대기로 남고, 그 행 때문에 막을 때 `ambiguous`와 레인들, 고치는 길을 말한다(도는 레인이면 그 agent id를 `lane` 근거로 `defer`. 이것은 그 레인이 도는 동안만 행을 잡는다. 돌아온 레인이면 레인은 `done <agent id>`, 행은 `drop`). 고치는 길은 행 이름을 셸 인용한, 바로 실행할 수 있는 명령으로 적는다. 여러 레인이 함께 쓰는 description을 가리키는 `lane`·`files` 차단 사유는 맞지 않고(대기 행 이름을 가리키는 `lane` 차단 사유는 그 행을 먼저 따르고, 그 행이 잡지 못하거나 따를 수 없으면(`--needs`, 순환, 너무 깊은 사슬) 거부 문구에 그 description을 쓰는 레인들의 agent id를 붙인다), 그 description으로 부른 `done`·`pending`은 한 줄을 내고 종료 코드 2로 끝난다. agent id를 쓴다. 정확한 agent id는 그와 같은 name, agent id 접두, description보다 먼저 자기 레인을 가리킨다. `return`처럼 모든 명령에서 그렇다. 대기 행을 레인에 묶을 때는 여전히 행 이름과 같은 name을 먼저 본다. `check`는 돌아온 레인마다 `done`·`pending`을 그 agent id로 권하고, 모호한 행의 `return <행>`은 모호함을 말하고 종료 코드 2로 끝난다.
+- 명령은 세션 폴더를 `CLAUDE_CONFIG_DIR`이 폴더를 가리키면 그 `projects/`에서 찾고, 거기에 그 세션이 없을 때만 `~/.claude/projects/`에서 찾는다. 두 곳을 합치지 않는다. 주 전사는 파일만, subagents는 폴더만 센다. Stop 훅은 받은 전사 옆의 폴더를 읽는다. `done --stopped`는 읽은 주 전사(Stop 훅이 받은 것, 또는 명령이 찾은 것)가 그 `projects` 폴더에서 그 세션의 유일한 주 전사일 때만 믿는다.
 - 레인은 meta에 `finished: true`가 있으면 반환이다. 그 키가 없으면 전사로 판정한다. 마지막 프롬프트 뒤에 `end_turn` 기록이 있으면 반환이고, 다시 깨우면 다시 실행 중이 된다. 예: 팀원, 그 키를 쓰지 않는 버전. `requestShape`가 없는 meta는 백그라운드 레인으로 센다.
 - 이 세션 장부가 agent id로 적은 레인(`done`·`baseline`, 근거로 적은 agent id)은 같은 프로젝트의 다른 세션 폴더에서도 찾는다. 그래서 세션이 바뀐 뒤에도 도는 레인을 판정한다.
 - 장부는 `~/.claude/state/lanes/<프로젝트 폴더>-<해시>.jsonl`이다. 한 저장소의 작업 트리는 모두 이 파일 하나를 쓴다.
@@ -1074,7 +1077,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 종료 코드는 다음과 같다.
   - 0: 완료
   - 1: 장부를 쓰지 못함
-  - 2: 사용법 오류
+  - 2: 사용법 오류. 여러 레인이 함께 쓰는 description으로 부른 `done`·`pending`과, 그 레인들 때문에 모호한 행의 `return`도 포함
   - 3: 세션 id 없음
   - 5: 그런 행이나 레인이 없음. 반환하지 않은 레인에 `done`을 부른 경우와 거부된 `done --stopped`도 포함
   - 6: 맞는 차단 사유가 없음. `check`가 문제를 찾은 경우도 포함
@@ -1087,7 +1090,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 | `lane` | 레인이나 대기 행, 선택으로 `--needs <경로>` | 레인이 실행 중이고 stale이 아니다. 또는 대기 행의 차단 사유가 맞다(10단계까지, 순환과 자기 자신 제외). `--needs`를 주면 그 경로 자체(또는 그것을 담은 폴더)가 레인의 첫 프롬프트에 있어야 한다. `a.py.bak`처럼 더 긴 이름은 치지 않는다 |
 | `files` | 레인과 행의 `--files` | 레인이 실행 중이고, 행의 파일이 레인의 파일과 겹친다. 레인의 파일은 첫 프롬프트의 경로와 Write·Edit 호출의 경로다. 폴더는 그 아래를 덮고, `shared-files`는 뺀다 |
 | `user` | 질문 문장 | 질문(15자 이상)이 이번 턴 보고의 표 밖이나 AskUserQuestion 입력에 있다. 행을 더하거나 미룬 뒤 사용자가 답하지 않았다. 입력한 메시지, 대기열로 전달된 메시지, 질문 창의 답이 모두 답이다 |
-| `busy` | `~/.claude` 밖의 로그 파일. 그 안의 세션 전사는 늘 바뀌기 때문이다. 경로는 링크를 풀고, 대소문자를 구분하지 않는 시스템에서는 대소문자를 맞춰 비교한다 | 그 파일이 `busy-minutes`(10) 안에 바뀌었다 |
+| `busy` | `~/.claude` 밖이고 `CLAUDE_CONFIG_DIR`의 `projects/` 밖인 로그 파일. 그 안의 세션 전사는 늘 바뀌기 때문이다. 경로는 링크를 풀고, 대소문자를 구분하지 않는 시스템에서는 대소문자를 맞춰 비교한다 | 그 파일이 `busy-minutes`(10) 안에 바뀌었다 |
 | `declared` | 15자 이상의 문장 | 마지막 `add`·`defer`부터 `declared-minutes`(60) 동안이다. 한 이름은 세션당 1 + `declared-renewals`(2)회까지 받는다. `drop`해도 횟수는 이어지고, 그 뒤에는 `user`만 행을 지킨다 |
 | `capacity` | 필요 없음 | 실행 중인 백그라운드 레인 수가 `max-running`(10)에 닿았다. Stop 때는 입력 `background_tasks`에서 종류가 `subagent`이고 상태가 running인 항목을 센다. 백그라운드 셸은 레인이 아니다. `add`·`table`·`check`는 Stop 입력이 없어서 세션 폴더의 실행 중 레인을 센다 |
 | `none` | | 언제나 무효다 |
@@ -1325,7 +1328,7 @@ flowchart TD
 | `priority-queue` | 남은 작업 표의 우선순위 열에 쓰는 값 | `/devenv:cycle` | 없음 |
 | `lane-ledger` | 레인 장부가 읽는 `key: value` 줄. 프로젝트 층은 더 엄격한 쪽으로만 바꾼다. [lane-ledger 설정](#lane-ledger-설정) 참고 | `lanes` 명령 · 레인 검사 · `/devenv:doctor`의 `lane-ledger` 줄 | 60, 2, 10, 30, 10, 없음 |
 | `limits` | 동시 에이전트 수와, 나아지지 않은 채 멈추기 전까지의 반복 수 | `/devenv:cycle` | 10, 2 |
-| `naming` | 에이전트 이름 규칙 | `/devenv:cycle` · 위임 구조 묶음이 설치된 곳의 Agent 게이트 | 그곳에서는 Agent 게이트가 검사하고, 다른 곳에서는 검사하지 않는다 |
+| `naming` | 에이전트 이름 규칙, 그리고 이름 없는 호출을 description으로 그 규칙에 묶는 `description: required` 줄(프로젝트 층만) | `/devenv:cycle` · 위임 구조 묶음이 설치된 곳의 Agent 게이트 | 이름은 그곳에서 Agent 게이트가 검사하고, 다른 곳에서는 검사하지 않는다. 이름 없는 호출은 description이 무엇이든 통과한다 |
 | `adapters` | 프로젝트가 사이클에 끼우는 선택 도구 | `/devenv:cycle` | 없음 |
 | `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars`·`peer_return_lines`(5)·`peer_return_chars`(300) | 훅 | 엔진 상한: read_bytes 32768, read_lines 400, bash_bytes 16384, bash_lines 200, bash_head_lines 40, return_lines 30, return_chars 2500 |
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 | improve_root .improve, artifacts_root scratch, records_root .claude/reports |

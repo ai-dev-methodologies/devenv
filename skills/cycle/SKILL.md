@@ -207,7 +207,7 @@ below (the engine holds the same text).
 | `priority-queue` | the values of the priority column in the remaining-work table | none |
 | `lane-ledger` | values the engine's lane ledger reads (`devenv_engine.py lanes`, the Stop hook's lane check): `declared-minutes`, `declared-renewals`, `busy-minutes`, `stale-minutes`, `max-running`, `shared-files`, `footer`, `hand-footer`, `label-<column>`; the project layer only makes them stricter, and `off: true` is read from the user layer only | 60, 2, 10, 30, 10, none |
 | `limits` | concurrent agents, and iterations without improvement before stopping | 10, 2 |
-| `naming` | the agent naming rule; where the delegation group is installed the Agent gate checks `<task>-<model>-<effort>` against the pinned values, and a type that does not pin both is spawned without a name | checked by the Agent gate there, not elsewhere |
+| `naming` | the agent naming rule; where the delegation group is installed the Agent gate checks `<task>-<model>-<effort>` against the pinned values, and a type that does not pin both is spawned without a name; a `description: required` line in the project layer makes the gate hold a call without a name to the same rule through its description | names checked by the Agent gate there, not elsewhere; a call without a name passes whatever its description |
 | `adapters` | optional tools the project plugs into the cycle | none |
 
 What no layer changes: model and effort are named on every agent call.

@@ -836,7 +836,7 @@ class ReplayTests(DoctorCase):
 
     def test_agent_replay_fails_when_names_or_order_checks_are_let_through(self):
         mutate(self.plugin / "scripts" / "hook_agent.py",
-               '        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"), forced)\n',
+               '        problem = name_problem(name, kind, pins, found.get("path"), forced)\n',
                "        problem = None\n")
         r = self.assertReplay("FAIL", "replay-agent")["replay-agent"]
         self.assertIn("deny other name tokens", r.evidence)

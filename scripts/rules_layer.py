@@ -76,6 +76,10 @@ that cannot be used (in the table too: a table without a plain key for each of t
 that is the only staleness check), the section in the older file name, an unreadable file and a placed table that
 cannot be checked are problems with the line number: `lanes-for` exits 3 and never falls back to the default.
 
+`## naming` is the cycle skill's text, except one key (naming; project layer only): a `description: required` line
+makes the Agent gate hold a call without a name to the naming rule through its description. That key in the user
+layer, or with another value, warns and is not applied.
+
 `## context-guard` (context_guard: `warn`, `block`, `max-blocks`, `off` and `window` lines),
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
 (USER_ONLY_IDS, read by doctor.py) and `## project-off` are read from the user layer only. They are not override
@@ -181,7 +185,7 @@ LEFT_ALONE = {
     "priority-queue": "none",
     "lane-ledger": "60, 2, 10, 30, 10, none",
     "limits": "10, 2",
-    "naming": "checked by the Agent gate there, not elsewhere",
+    "naming": "names checked by the Agent gate there, not elsewhere; a call without a name passes whatever its description",
     "adapters": "none",
     "lean-limits": "the engine limits: " + ", ".join(f"{k} {v}" for k, v in DEFAULT_LIMITS.items()),
     "paths": ", ".join(f"{k} {v}" for k, v in PATH_DEFAULTS.items()),
@@ -462,6 +466,31 @@ def section_lines(path, section):
             if m:
                 out.append((m.group(1), m.group(2), ln))
     return out
+
+
+NAMING_KEY, NAMING_REQUIRED = "description", "required"
+
+
+def naming(user, project) -> tuple[bool, list[str]]:
+    """(True when the project layer's `## naming` holds a `description: required` line, warnings): the one key of
+    that section the Agent gate reads. A `description:` line in the user layer and a value other than `required` warn
+    and are not applied; every other line of the section is the cycle skill's text and is left alone. Only files named
+    devenv.local.md are read. Raises OSError or UnicodeDecodeError for a file it cannot read."""
+    required, warns = False, []
+    for path, layer in ((user, "user"), (project, "project")):
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        for key, raw, _ in section_lines(path, "naming"):
+            if key != NAMING_KEY:
+                continue
+            if layer == "user":
+                warns.append(f"WARNING: naming {NAMING_KEY} in {path}: only the project layer sets it; not applied")
+            elif raw == NAMING_REQUIRED:
+                required = True
+            else:
+                warns.append(f"WARNING: naming {NAMING_KEY} in {path}: unknown value {raw!r} (the one value is "
+                             f"{NAMING_REQUIRED}); not applied")
+    return required, warns
 
 
 def relative_path(raw: str) -> str | None:
@@ -1535,6 +1564,7 @@ READ_BY = {**{sid: ("the handoff skills, through handoff_state.py", "tree") for 
            **{sid: ("the cycle skill", "tree") for sid in CYCLE_IDS},
            "review-rounds": ("review record (review_rounds.py)", "tree"),
            "dispatch-check": ("the Agent gate", "tree"),
+           "naming": ("the cycle skill and the Agent gate (description: required)", "tree"),
            "lane-ledger": ("the lane ledger (lane_ledger.py)", "tree"),
            "lean-limits": ("the lean hooks", "tree"),
            "paths": ("paths", "tree"),
@@ -1685,6 +1715,8 @@ def point_value(sid: str, ctx: dict) -> str:
         if problem is not None:
             return f"invalid: {INVALID_REASONS[sid]}"
         return ", ".join(f"{key} {kind} ({layer})" for key, kind, _, _, layer in rows)
+    elif sid == "naming" and naming(user, project)[0]:  # the Agent gate's one key; other lines are the skill's text
+        return f"{NAMING_KEY} {NAMING_REQUIRED} (project)"
     # a point that can hold a path, a command or free text: the lines of the sections it reads
     n = read_lines(ctx, sid, project)
     return NOT_SET if n is None else set_lines(n)

@@ -25,6 +25,19 @@ Denied:
      (no definition, one pin, or `model: inherit`): such a type is spawned without a name. With both pins, a name
      that is not `<task>-<model>-<effort>` (NAME_RE, at most NAME_MAX characters) or whose tokens are not the pinned
      values (the model token is the alias, `opus` for `claude-opus-5-5`).
+  3c. Where the project layer's `## naming` holds `description: required` (rules_layer.naming), a call without a name
+     (absent or blank) of a type whose definition pins both `model` and `effort`, unless FORCE is on with no
+     CLAUDE_CODE_SUBAGENT_MODEL (forced_model() ""), whose description is empty, blank or fails the checks of rule 3
+     (with FORCE on and a model, its model token is that model): description_problem. That key in the user layer, or
+     with another value, gives one `WARNING:` line in `systemMessage` and is not applied; the section's other lines
+     are the cycle skill's text. A type defined only in the CLAUDE_CONFIG_DIR folder has no definition here (the gate
+     reads ~/.claude), so it is not held. The rules files are read for `## naming` only in a call this rule can hold
+     (naming_rule): there an unreadable project layer is refused with its path, an unreadable user layer gives one
+     `WARNING:` line, and a project candidate that is the user file is not read as the project layer. A model whose
+     model_alias is no name token (MODEL_TOKEN_RE: `opus[1m]`, a Bedrock id) is not held either; where the project
+     layer holds the line, the first such call of a session gives one `WARNING:` line in `systemMessage` naming the
+     model (naming_off_notice; a project layer it cannot read gives none). Its marker <root>/state/agent-naming-off/
+     <session id> is written only when the line goes out, so a call the gate cannot judge leaves it to the next call.
   3b. A call of a type whose definition sets `devenv-requires-line: <label>` (LINE_KEY; for a placed tier the placed
      file is read, so another definition of that name cannot drop it) without exactly one prompt line
      `<label>: <value>` (a `- ` or `* ` marker allowed) whose value starts with a criterion number (CRITERION: ① to
@@ -174,6 +187,7 @@ EXEMPT = ("statusline-setup",)
 FORK_LINE = "FORK_REASON: conversation-context"  # the one prompt line a fork is called with
 DEFAULT_TYPE = "general-purpose"
 OFF_NOTICE_PARTS = ("state", "agent-gate-off")  # one empty-ish marker per session that has seen the off notice
+NAMING_OFF_PARTS = ("state", "agent-naming-off")  # the same, for the notice that rule 3c holds no call (no name token)
 SESSION_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 LINE_KEY = "devenv-requires-line"  # a definition key: the label of one prompt line every call of that type carries
 CRITERION = re.compile(r"[\u2460-\u2473]|[0-9]")  # the line's value starts with a criterion number (① or 1)
@@ -196,6 +210,9 @@ ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it
 # `<task>-<model>-<effort>`: the model token is a family word (checked against the pin), the effort one of Claude
 # Code's levels. The task is lower-case words joined by single hyphens.
 NAME_RE = re.compile(r"(?P<task>[a-z0-9]+(?:-[a-z0-9]+)*)-(?P<model>[a-z]+)-(?P<effort>low|medium|high|xhigh|max)")
+# NAME_RE's model token: a model whose model_alias is not one (`opus[1m]`, a Bedrock id) cannot be carried by a
+# description, so rule 3c does not hold its calls (as with a forced model the gate cannot read)
+MODEL_TOKEN_RE = re.compile(r"[a-z]+")
 
 
 class Skip(Exception):
@@ -307,24 +324,48 @@ def off_notice(data: dict, claude: Path, repo: str):
     cannot be remembered (no usable session id, or a marker that cannot be written) gets the notice on every call."""
     text = (f"[devenv] Agent gate off in this repository ({repo}): `## project-off` in ~/.claude/devenv.local.md "
             f"lists it with agent-gate, so subagent calls here are not checked.")
-    session = data.get("session_id")
+    tail = once_per_session(claude, OFF_NOTICE_PARTS, data.get("session_id"), repo)
+    return None if tail is None else {"systemMessage": text + " " + tail}
+
+
+def once_per_session(claude: Path, parts: tuple, session, body: str) -> str | None:
+    """None when `session` has a marker under `parts` already; else the sentence that ends the notice: it writes the
+    marker (`body` in it) and says the notice shows once, or says why it cannot remember the session (no usable
+    session id, or a marker that cannot be written) and that the notice shows on every call."""
     if not isinstance(session, str) or not SESSION_KEY.fullmatch(session):
-        return {"systemMessage": text + " No session id to remember this notice by, so it shows on every call."}
-    marker = claude.joinpath(*OFF_NOTICE_PARTS, session)
+        return "No session id to remember this notice by, so it shows on every call."
+    marker = claude.joinpath(*parts, session)
     try:
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)  # a file in the folder's place raises here, not below
         except FileExistsError as exc:
             raise OSError(f"not a folder: {marker.parent}") from exc
         with open(marker, "x", encoding="utf-8", newline="\n") as fh:
-            fh.write(repo + "\n")
+            fh.write(body + "\n")
     except FileExistsError:
-        return None if marker.is_file() else {"systemMessage": text + " Could not remember this notice (the marker "
-                                                                      "is not a file), so it shows on every call."}
+        return None if marker.is_file() else ("Could not remember this notice (the marker is not a file), so it shows "
+                                              "on every call.")
     except OSError as exc:
-        return {"systemMessage": text + f" Could not remember this notice in {marker.parent} ({type(exc).__name__}), "
-                                        f"so it shows on every call."}
-    return {"systemMessage": text + " Shown once per session."}
+        return f"Could not remember this notice in {marker.parent} ({type(exc).__name__}), so it shows on every call."
+    return "Shown once per session."
+
+
+def naming_off_notice(data: dict, claude: Path, cwd: Path, model: str) -> str | None:
+    """The `WARNING:` line, without its last sentence, for a call rule 3c would hold but for its model, whose
+    model_alias is no name token (`opus[1m]`, a Bedrock id), where the project layer holds `description: required`
+    and the session has no NAMING_OFF_PARTS marker yet; else None. A project layer it cannot read gives none and
+    refuses nothing. It writes no marker: the caller does (once_per_session) only when the line goes out."""
+    session = data.get("session_id")
+    if isinstance(session, str) and SESSION_KEY.fullmatch(session) \
+            and claude.joinpath(*NAMING_OFF_PARTS, session).is_file():
+        return None
+    required, _, problem = naming_rule(claude, cwd)
+    if problem or not required:
+        return None
+    return (f"WARNING: `description: required` (the project layer's `## naming`) is not applied to calls without a "
+            f"`name` here: their model {model!r} gives no name token for `<task>-<model>-<effort>`. Use a model "
+            f"alias that does (opus, sonnet, haiku or a claude-<family>-... id) in CLAUDE_CODE_SUBAGENT_MODEL or the "
+            f"definition's `model` to have descriptions checked.")
 
 
 def model_matches(pinned: str, given: str) -> bool:
@@ -385,6 +426,30 @@ def name_problem(name, kind: str, pins: dict, where, forced=None) -> str | None:
         return (f"[devenv] Denied: the name `{name}` says model {m.group('model')}, effort {m.group('effort')}; "
                 f"subagent_type {kind} runs with model {model}, effort {effort} ({where}). The name carries the "
                 f"values that run.")
+    return None
+
+
+def description_problem(description, kind: str, pins: dict, where) -> str | None:
+    """Rule 3c: the reason a call without a name is refused where the project layer's `## naming` sets
+    `description: required`, or None: its description, stripped, must pass the checks a name passes (NAME_RE, at most
+    NAME_MAX characters, the model and effort tokens of `pins`). The caller asks only for a type whose definition pins
+    both and when the model is known (forced_model() is not "") and its model_alias is a model token
+    (MODEL_TOKEN_RE)."""
+    model, effort = model_alias(pins["model"]), pins["effort"].lower()
+    head = (f"[devenv] Denied: this Agent call has no `name`, and the project layer's `## naming` sets "
+            f"`description: required`, so its description carries the name: ")
+    fix = (f" Pass a `name`, or write the description as `<task>-<model>-<effort>` with the values that run "
+           f"(for example `fix-auth-{model}-{effort}`).")
+    text = description.strip() if isinstance(description, str) else ""
+    if not text:
+        return head + "the description is empty." + fix
+    m = NAME_RE.fullmatch(text)
+    if m is None or len(text) > NAME_MAX:
+        return (head + f"`{text}` is not `<task>-<model>-<effort>` (lower-case letters, digits and single hyphens, "
+                       f"at most {NAME_MAX} characters)." + fix)
+    if m.group("model") != model or m.group("effort") != effort:
+        return (head + f"`{text}` says model {m.group('model')}, effort {m.group('effort')}; subagent_type {kind} "
+                       f"runs with model {model}, effort {effort} ({where})." + fix)
     return None
 
 
@@ -464,6 +529,32 @@ def dispatch_commands(rules, layers) -> list:
         out += [(layer, path, raw) for key, raw, _ in found if key == "command"]
     user = {command_key(raw) for layer, _, raw in out if layer == "user"}
     return [c for c in out if c[0] == "user" or command_key(c[2]) is None or command_key(c[2]) not in user]
+
+
+def naming_rule(claude: Path, cwd: Path) -> tuple:
+    """(required, warnings, refusal or None) of `## naming` (rules_layer.naming) for a call rule 3c can hold whose
+    description is off the rule (description_problem), the one call whose decision that section can change. A
+    project candidate that is the user file (the same file by identity, a link or another path to it: a cwd of HOME
+    outside git) is not the project layer. The project layer unreadable is a refusal naming the file; the user layer,
+    whose `## naming` only warns, unreadable is one warning."""
+    rules, _, ((_, user), (_, project)) = layer_files(claude, cwd)
+    try:
+        if project is not None and Path(project).samefile(user):
+            project = None
+    except OSError:  # one of them is missing: not the same file
+        pass
+    try:
+        warns = rules.naming(user, None)[1]
+    except (OSError, UnicodeDecodeError) as exc:
+        warns = [f"WARNING: rules file unreadable: {user} ({type(exc).__name__}); its `## naming` was not read"]
+    try:
+        required, more = rules.naming(None, project)
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, warns, (f"[devenv] Denied: the Agent gate cannot judge this call: the project layer {project} "
+                              f"cannot be read ({type(exc).__name__}), and its `## naming` decides whether a call "
+                              f"without a `name` is held to the naming rule. Fix that file, or pass a `name` "
+                              f"(`<task>-<model>-<effort>`).")
+    return required, warns + more, None
 
 
 DISPATCH_SUBCOMMANDS = ("order", "close", "audit")
@@ -1035,7 +1126,7 @@ def decide(data: dict, claude: Path):
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
         raise Skip(f"definition of {kind} unreadable: {found.get('reason')}")
-    warn, reference, notices, advice = None, None, [], []
+    warn, reference, notices, advice, naming_off = None, None, [], [], None
     if found.get("found"):
         reference = placed_reference(kind, claude, ad)
         if reference is not None and Path(found["path"]).resolve() != reference[0].resolve() \
@@ -1045,6 +1136,7 @@ def decide(data: dict, claude: Path):
                     f"({reference[0]}); this call is judged on the placed pins.")
             found = dict(found, path=str(reference[0]), **{k: reference[1].get(k) for k in ("model", "effort")})
     pins = pinned_values(found) if found.get("found") else {"model": None, "effort": None}
+    both = bool(pins["model"] and pins["effort"])  # the definition pins both (rule 3c), before FORCE replaces the model
     if forced is not None:  # the definition's model is ignored: the forced one (or the main model, unknown) runs
         pins["model"] = forced or None
     bad = []
@@ -1059,7 +1151,19 @@ def decide(data: dict, claude: Path):
                    f"values, or use another "
                    f"type.")
     else:
-        problem = name_problem(tool_input.get("name"), kind, pins, found.get("path"), forced)
+        name = tool_input.get("name")
+        problem = name_problem(name, kind, pins, found.get("path"), forced)
+        if not problem and both and forced != "" and (name is None or (isinstance(name, str) and not name.strip())):
+            if not MODEL_TOKEN_RE.fullmatch(model_alias(pins["model"])):  # rule 3c cannot hold it: say so once
+                naming_off = naming_off_notice(data, claude, cwd.resolve(), pins["model"])
+            else:
+                # rule 3c: only a description off the rule lets `## naming` change the decision, so only then is it read
+                off_rule = description_problem(tool_input.get("description"), kind, pins, found.get("path"))
+                if off_rule:
+                    required, warns, problem = naming_rule(claude, cwd.resolve())
+                    notices += warns  # its warnings go to the user
+                    if not problem and required:
+                        problem = off_rule
         label = None if problem else required_line(kind, found, reference, ad)
         order_label = None if problem else required_line(kind, found, reference, ad, ORDER_KEY)
         where = reference[0] if reference is not None else found.get("path")
@@ -1075,6 +1179,10 @@ def decide(data: dict, claude: Path):
         problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices,
                                             data.get("session_id"), bool(data.get("agent_id")), advice)
         out = deny(problem) if problem else None
+    if naming_off:  # every check is done (a Skip above leaves the output to cannot()): the line goes out with it
+        tail = once_per_session(claude, NAMING_OFF_PARTS, data.get("session_id"), str(cwd.resolve()))
+        if tail is not None:
+            notices.append(f"{naming_off} {tail}")
     shown = [warn] if warn else []
     if shown or notices:
         out = dict(out or {}, systemMessage="\n".join(shown + notices))
