@@ -356,6 +356,7 @@ out: the fixed entry script uses it for "engine not found".
 """
 from __future__ import annotations
 
+import errno
 import fnmatch
 import glob
 import hashlib
@@ -416,7 +417,7 @@ PROGRAMS = ("test", "grep", "python", "git")  # and `uv run` before one of them
 SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
 KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:", "rule_line": "규칙 문장:", "keep_type": "지키는 유형:", "act_type": "동작 유형:", "lowered": "등급 내림:"}
-KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}, "context_heading": "## 맥락", "decisions_heading": "## 메인 결정", "return_heading": "## 반환 형식", "return_lines": ("첫 줄은 받은 추가 지시 수다.", "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.", "마지막 두 줄은 「{decisions}」와 「{better}」로 시작한다.")}
+KO_WORDS = {"stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}, "whole_c1": "C1은 `--only` 없이 모든 시험 파일을 돌린다. 종결은 `dispatch close`에 `--timeout {timeout}`을 주어 돌린다.", "context_heading": "## 맥락", "decisions_heading": "## 메인 결정", "return_heading": "## 반환 형식", "return_lines": ("첫 줄은 받은 추가 지시 수다.", "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.", "마지막 두 줄은 「{decisions}」와 「{better}」로 시작한다.")}
 # The warning line W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py) imports
 # these to hand exactly these lines to the model (gradeplan G3 took W1 to W3 out: the order check fails instead).
 GRADE_WARNINGS = ("WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)",)
@@ -3601,7 +3602,8 @@ def plan_lanes(top: Path, home, grade: str) -> tuple:
 
 def plan_tests(where: Path, paths) -> list:
     """The test files the C1 row runs (`--only`): a given path `tests/<test_*.py>` of the tree, and for a code path
-    `<dir>/<name>.py` the file `tests/test_<name>.py` when the tree holds it. No other file of the tests folder."""
+    `<dir>/<name>.py` the file `tests/test_<name>.py` when the tree holds it (one that cannot be stat'ed is named too,
+    as plan_more does). No other file of the tests folder."""
     out = []
     for text in paths:
         try:
@@ -3615,13 +3617,109 @@ def plan_tests(where: Path, paths) -> list:
         elif rel.suffix == ".py" and not path_class(rel.as_posix(), False)["test"] \
                 and not TEST_NAME.fullmatch(rel.name):
             name = f"test_{rel.stem}.py"
-            if not PLAN_TEST.fullmatch(name) or not (where / "tests" / name).is_file():
+            if not PLAN_TEST.fullmatch(name):
                 continue
+            try:
+                if not stat.S_ISREG((where / "tests" / name).stat().st_mode):
+                    continue
+            except OSError as exc:
+                if exc.errno in NOT_THERE:
+                    continue  # a companion that cannot be stat'ed otherwise is named: leaving it out is the risk
         else:
             continue
         if name not in out:
             out.append(name)
     return out
+
+
+# plantests: the tests that read the whole scripts folder (one names a script only in pieces, as "co" + "dex_quota.py")
+PLAN_SCRIPTS_TESTS = ("test_crossplatform.py", "test_docs.py", "test_baseline.py")
+# The close `--timeout` a C1 of every test file needs: full runs of this repository's 80 files took 27 to 37 minutes
+# (2026-12-18/19, 2 jobs), past DEFAULT_TIMEOUT. A fixed value, not one measured per tree: raise it when a full run
+# comes near 45 minutes.
+PLAN_WHOLE_TIMEOUT = 2700
+NOT_THERE = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)  # no file here: pathlib's is_file says False too
+
+
+def plan_more(where: Path, paths, files: list) -> tuple:
+    """(the C1 files, the `plan: C1` line or None): `files` (plan_tests's, in their order), then by name each
+    `tests/test_*.py` of the tree whose text names a write-list path that is no test file (a test file: a `.py` under
+    a TEST_DIRS folder whose name TEST_NAME takes; `scripts/test_runner.py`, a fixture or a helper is a source) by its
+    file name, and the stem of a `.py`, as a whole word (a file that cannot be stat'ed or read joins too), the tests of
+    PLAN_SCRIPTS_TESTS the tree holds when a code path lies under a `scripts` folder, and `test_docs.py` for a `.md`
+    path. With no such path no test file is read. When files are added and they all come to more than half of the
+    tree's test files (each `tests/test_*.py` of the write list not made yet counted as held, a name PLAN_TEST
+    refuses too), or a file joins whose name PLAN_TEST refuses, the files are None: C1 runs every test file."""
+    sources, fixed, planned = {}, set(), set()  # sources: a path's file name to the words that name it
+    for text in paths:
+        try:
+            p = Path(text).expanduser()
+            rel = PurePosixPath(p.resolve().relative_to(where).as_posix() if p.is_absolute() else text)
+        except (*RESOLVE_ERRORS, ValueError):
+            continue
+        parts, folder = rel.parts, text.endswith("/")
+        if not folder and len(parts) == 2 and parts[0] == "tests" and fnmatch.fnmatchcase(parts[1], "test_*.py"):
+            planned.add(parts[1])  # a test file of the half, whatever PLAN_TEST says of its name
+        if not folder and rel.suffix == ".py" and path_class(rel.as_posix(), False)["test"] \
+                and TEST_NAME.fullmatch(rel.name):
+            continue  # a test file; PLAN_TEST only says which names `--only` takes
+        if not rel.name:
+            continue
+        stem = [rel.stem] if not folder and rel.suffix == ".py" else []
+        sources.setdefault(rel.name, set()).update([rel.name, *stem])
+        if "scripts" in (parts if folder else parts[:-1]) and (folder or path_class(rel.as_posix(), False)["code"]):
+            fixed.update(PLAN_SCRIPTS_TESTS)
+        if not folder and rel.suffix == ".md":
+            fixed.add("test_docs.py")
+    if not sources:
+        return files, None
+    tests = where / "tests"
+    every, unread = [], []
+    for item in sorted(tests.glob("test_*.py")) if tests.is_dir() else []:
+        try:
+            if not stat.S_ISREG(item.stat().st_mode):
+                continue
+        except OSError as exc:
+            if exc.errno in NOT_THERE:
+                continue
+            unread.append(item.name)  # a file that cannot be stat'ed joins: leaving it out is the risk
+        every.append(item.name)
+    words = sorted(set().union(*sources.values()), key=lambda w: (-len(w), w))  # the longer word first
+    word = re.compile("(?<![A-Za-z0-9_])(?:" + "|".join(map(re.escape, words)) + ")(?![A-Za-z0-9_])")
+    unread = [t for t in unread if t not in files]
+    named, matched = [], set()
+    for test in every:
+        if test in files or test in unread:
+            continue
+        try:
+            found = set(word.findall((tests / test).read_text(encoding="utf-8")))
+        except (OSError, UnicodeError):  # a file that cannot be read joins: leaving it out is the risk
+            unread.append(test)
+            continue
+        if found:
+            named.append(test)
+            matched.update(n for n, ws in sources.items() if ws & found)
+    whole = [t for t in sorted(fixed) if t in every and t not in files and t not in named and t not in unread]
+    added = sorted(named + unread + whole)
+    if not added:
+        return files, None
+    why = []
+    if named:
+        many = len(named) > 1
+        why.append(f"{len(named)} test file{'s' * many} that name{'' if many else 's'} "
+                   f"{', '.join(n for n in sources if n in matched)}")
+    if unread:
+        why.append(f"{len(unread)} test file{'s' * (len(unread) > 1)} that cannot be read")
+    if whole:
+        why.append(", ".join(whole))
+    line = f"plan: C1 adds {one_line(', and '.join(why))}"
+    out = files + added
+    held = len(set(every) | set(files) | planned)  # a planned test file not made yet is one the tree will hold
+    if 2 * len(out) > held or not all(PLAN_TEST.fullmatch(t) for t in added):
+        return None, (f"{line}; that is {len(out)} of {held} test files (more than half, or a name --only cannot "
+                      f"take), so C1 runs every test file (no --only); close this order with --timeout "
+                      f"{PLAN_WHOLE_TIMEOUT}")
+    return out, line
 
 
 def plan_template(area: str, name: str, grade: str, reason: str, role: str, write: str, tree: str, branch: str,
@@ -3725,7 +3823,9 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
     paths = list(dict.fromkeys(listed))
     branch = branch_of(where) if where.is_dir() else None
     branch = branch if branch and re.fullmatch(BRANCH_NAME, branch) else "<<branch>>"
-    files = plan_tests(where, paths) if (where / "scripts" / "test_runner.py").is_file() else []
+    files, added = [], None
+    if (where / "scripts" / "test_runner.py").is_file():
+        files, added = plan_more(where, paths, plan_tests(where, paths))
     ret = PurePosixPath(records_rel, area, f"{name}{RETURN_SUFFIX}").as_posix()
     items = [f"`{p}`" for p in paths] + [f"{KO_WORDS['branch']} `{branch}`({KO_WORDS['commit']} 1{KO_WORDS['count']})"]
     if tree != "." and not os.path.lexists(where):  # fix pass F1: the worktree the lane makes is a write list item
@@ -3736,8 +3836,9 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
 
     def build(grade, reason, role=ROLE_HOLDER):
         prior = PurePosixPath(records_rel, area, f"{name}-goal-verdict.md").as_posix() if grade in "③④" else None
-        rows = [("run", f"`uv run --no-project --directory {tree} python scripts/test_runner.py --root . --only "
-                        f"{' '.join(files)}`" if files else TEST_HOLDER.format(tree=tree), "exit 0")]
+        runner = f"`uv run --no-project --directory {tree} python scripts/test_runner.py --root ."
+        rows = [("run", f"{runner}`" if files is None else f"{runner} --only {' '.join(files)}`" if files else
+                 TEST_HOLDER.format(tree=tree), "exit 0")]
         if tree != ".":
             rows.append(("run", f"`git -C {tree} branch --show-current`", f"`{branch}`"))
         if grade != "①":
@@ -3746,6 +3847,8 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
             rows.append(("verdict", f"`{PurePosixPath(records_rel, area, f'{name}-judge-verdict.md').as_posix()}`",
                          "H 0"))
         rows = [f"- C{n} · {kind}: {body} → {expect}" for n, (kind, body, expect) in enumerate(rows, 1)]
+        if files is None:  # the close needs more than DEFAULT_TIMEOUT for every test file; no `- ` row, so no check
+            rows.insert(1, KO_WORDS["whole_c1"].format(timeout=PLAN_WHOLE_TIMEOUT))  # reads it as one
         # the role line: the grade's implementation lane from the lanes (rolelane), else the placeholder to fill
         return plan_template(area, name, grade, reason, role, write, tree, branch, prior, rows), prior
 
@@ -3788,7 +3891,7 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
         if step == "second-judgment":  # fix pass F4: the confirming round stays whether the lane is read or not
             line += f" {plan_second(top, home) or 'unavailable'}"
         procedure.append(line)
-    out = notes + grade_line(o) + procedure + lane_lines
+    out = notes + grade_line(o) + procedure + lane_lines + ([added] if added else [])
     if dry:
         return 0, out + [f"plan: DRY-RUN PASS {name} (nothing written)", text[:-1]]
     try:
