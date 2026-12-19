@@ -3913,6 +3913,7 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
 # `plan --role` (revplan): the review key ending of each role, and the fixed second line it prints. That line leaves
 # the return to the lane's definition and never says an order may not write the return rules again.
 ROLE_ENDINGS = {"review": "", "judge": "-judge", "goal": "-goal"}
+STRUCTURE_ROLE = "structure"  # `plan --role structure` (structplan): plan_structure, for the main session
 ROLE_RETURN = ("Return: the `## Return` section of the lane's agent definition sets the return when the lane's type "
                "is a review type that reads the `Verdict file:` line; an order that writes the return rules again "
                "keeps line 2 as `H n · M n · L n`.")
@@ -3920,18 +3921,22 @@ ROLE_RETURN = ("Return: the `## Return` section of the lane's agent definition s
 PATH_BREAKS = frozenset("\t\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 
-def plan_role(folder: Path, name: str, role: str) -> tuple:
+def plan_role(folder: Path, name: str, role: str, home=None) -> tuple:
     """`plan --role`: (exit code, lines). The `Verdict file:` line of the next round of the role's review key in the
     area folder (review_rounds.key_of reads the keys of its regular files: round 1 is `<key>-verdict.md`, round n
     `<key>-verdict.r<n>.md`, the next one after the largest there) and ROLE_RETURN. Reads the folder, writes nothing.
     It prints only what the Agent gate takes before it reserves a round (a key review_rounds.KEY_RE takes, a path with
-    no tab or line break) and a place it saw free; anything it cannot read or check is a usage error with its reason."""
-    if role not in ROLE_ENDINGS:
-        return EXIT_USAGE, [f"plan: --role takes review, judge or goal, not {one_line(role)!r}"]
-    why = plan_name_problem(name)
+    no tab or line break) and a place it saw free; anything it cannot read or check is a usage error with its reason.
+    `--role structure` prints plan_structure's lines instead (`home`: the `--home` of the call) and takes the units
+    review_rounds.structure_unit_problem takes, not the order name rule."""
+    if role not in ROLE_ENDINGS and role != STRUCTURE_ROLE:
+        return EXIT_USAGE, [f"plan: --role takes review, judge or goal, or structure for the main session, not "
+                            f"{one_line(role)!r}"]
+    rr = load_sibling("review_rounds")
+    why = rr.structure_unit_problem(name) if role == STRUCTURE_ROLE else plan_name_problem(name)
     if why:
         return EXIT_USAGE, [f"plan: {why}"]
-    rr, key = load_sibling("review_rounds"), name + ROLE_ENDINGS[role]
+    key = name + (rr.STRUCTURE_ENDING if role == STRUCTURE_ROLE else ROLE_ENDINGS[role])
     if not rr.KEY_RE.fullmatch(key):
         return EXIT_USAGE, [f"plan: {key} is not a review key the Agent gate takes (a letter or digit first, at most "
                             f"200 characters)"]
@@ -3941,6 +3946,8 @@ def plan_role(folder: Path, name: str, role: str) -> tuple:
         here = folder.resolve()
     except RESOLVE_ERRORS as exc:
         return EXIT_USAGE, [f"plan: not a folder: {one_line(folder)} ({type(exc).__name__})"]
+    if role == STRUCTURE_ROLE:
+        return plan_structure(rr, here, name, home)
     last = 0
     try:
         for entry in os.listdir(here):
@@ -3965,6 +3972,53 @@ def plan_role(folder: Path, name: str, role: str) -> tuple:
                         f"was read)"]
 
 
+def plan_structure(rr, here: Path, name: str, home) -> tuple:
+    """`plan --role structure`: (exit code, lines) for unit `name` with the area folder `here` (resolved): the
+    `Verdict file:` line of the unit's next structure verdict, the folder and review_rounds.unit_state's
+    `next_verdict` (the name the structure gate and the record read from the ledger, not the files there), then
+    review_rounds.STRUCTURE_RETURN_RULES, then the return template (one `<<...>>` form of placeholder): line 1 in its
+    two forms, line 2, a finding line per H of each counted verdict, the common cause, two options and the pick, each
+    line from line 3 on ending in a method mark slot. The ledger is the one of the repository holding the current
+    folder, as the structure gate (hook_agent, state_location(cwd)) and `review record <cwd>` read it, wherever the
+    area folder is; the state is the one of the key `<name>-structure`, so its unit is `name` itself. A ledger it
+    cannot read, a unit that does not stand (`standing`) or an entry at the path is a usage error with one line;
+    writes nothing."""
+    try:
+        top, state = rr.state_location(Path.cwd(), home)
+        rows = rr.read_rows(state / rr.LEDGER_NAME, top)
+    except rr.Stop as exc:
+        return EXIT_USAGE, [f"plan: the round ledger cannot be read for {name}: {one_line(exc.reason)}"]
+    except OSError as exc:  # the current folder is gone
+        return EXIT_USAGE, [f"plan: the round ledger cannot be read for {name}: the current folder cannot be read "
+                            f"({type(exc).__name__})"]
+    st = rr.unit_state(rows, name + rr.STRUCTURE_ENDING)
+    if not st["standing"]:
+        return EXIT_USAGE, [f"plan: {name} does not need a structure review: {len(st['counted'])} verdicts with H "
+                            f"above 0 since its last structure review, and it needs {rr.STRUCTURE_AT}"]
+    target = here / st["next_verdict"]
+    if any(c in PATH_BREAKS for c in str(target)):
+        return EXIT_USAGE, [f"plan: the area folder {one_line(here)} holds a tab or line break; the Agent gate "
+                            f"refuses such a verdict path"]
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        pass
+    except RESOLVE_ERRORS as exc:
+        return EXIT_USAGE, [f"plan: whether {one_line(target)} is free cannot be checked ({type(exc).__name__})"]
+    else:
+        return EXIT_USAGE, [f"plan: {one_line(target)} is already there; a structure verdict is recorded only from "
+                            f"its saved return, and the record refuses while an entry is at that path"]
+    ko, mark = rr.KO_STRUCTURE, " (<<method mark>>)"
+    template = [f"<<{ko['found']}|{ko['none']}>>", "H <<n>> · M <<n>> · L <<n>>"]
+    template += [f"{ko['finding']} {row[0]} r{row[1]} · <<finding>>{mark}" for row in st["counted"]
+                 for _ in range(row[2])]
+    template += [f"{ko['cause']} <<cause>>{mark}"]
+    template += [f"{ko['option']} {n}: <<option>> · {ko['cost']} <<cost>>{mark}" for n in (1, 2)]
+    template += [f"{ko['pick']} <<{ko['option']} n, or with {ko['none']} what to do>>{mark}"]
+    return 0, ([f"Verdict file: {target}", *rr.STRUCTURE_RETURN_RULES,
+                "Return template (replace each <<...>>; line 1 takes one of its two forms):"] + template)
+
+
 USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <reason>] [--home <dir>]\n"
          "       dispatch_check.py close <order file> [--judged C<n>[,C<n>...]] [--order-amended] "
          "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]\n"
@@ -3972,7 +4026,7 @@ USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <rea
          "       dispatch_check.py merge <order file> [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py plan <area folder> <name> --tree <worktree | .> --paths <path>[,<path>...] "
          "[--raise <grade>] [--dry-run] [--home <dir>]\n"
-         "       dispatch_check.py plan <area folder> <name> --role review|judge|goal [--dry-run] [--home <dir>]\n"
+         "       dispatch_check.py plan <area folder> <name> --role review|judge|goal|structure [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py audit <area folder> [--home <dir>]")
 TAKES = {"order": {"--dry-run", "--reseal"},
          "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon", "--dry-run"},
@@ -4078,7 +4132,7 @@ def main(argv=None) -> int:
             print("\n".join(lines))
             return code
         if plan_call and "--role" in seen:  # the same lines with --dry-run: it writes nothing either way
-            code, lines = plan_role(target, rest[2], planned["--role"])
+            code, lines = plan_role(target, rest[2], planned["--role"], home)
             print("\n".join(lines))
             return code
         if plan_call:
