@@ -99,7 +99,7 @@ messages only.
 
 Then continue the task that was in progress. A user message that arrives after this report gets one
 line in `## After Handoff` (Edit, append only), and the checker runs again. A return, a dispatch or a write
-after this report makes the next resume stop with `continue: no (unrecorded work after handoff)`: add its line
+after this report makes the next resume stop with `continue: no (unrecorded work after handoff)` (unless it is given `--c`): add its line
 to `## Work After Handoff` (Edit, append only) and run the checker again. If the user later points
 out a mistake in the file, append its line to `## After Handoff` with the correction after
 `→ decision:`; Edit the body only for a wrong fact (path, id, command), never Write the whole file, and

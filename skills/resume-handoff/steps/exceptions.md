@@ -103,7 +103,7 @@ A file chosen from the `sessions/` folder of a handoff folder whose `handoff fol
 `continue: no (handoff folder refused: <reason>)`, even with `--c`; a file chosen from `~/.claude/handoffs/` does not.
 
 The `continue:` line carries one reason. When several apply, the order is
-`project mismatch` > `handoff folder refused` > `newer handoff skipped` > `unrecorded messages after handoff` > `unrecorded work after handoff`. The unrecorded-messages WARNING and
+`project mismatch` > `handoff folder refused` > `newer handoff skipped` > `unrecorded messages after handoff` > `unrecorded work after handoff`, the order without a continue argument: with one, the two unrecorded reasons do not occur and `continue:` is `yes (<token>)` unless one of the first three applies. The unrecorded-messages WARNING and
 its quoted lines are printed whichever reason wins, and so are the work WARNING and its lines; `--c` does not change any of them.
 
 ## Step 5 Unrecorded messages and work
@@ -115,12 +115,16 @@ appends a line to `## After Handoff` for every message the checker lists (Edit, 
 reruns the checker until it exits 0; running `/handoff` there instead would move the baseline past
 the unrecorded messages. When the user says to continue here, the unrecorded lines are the latest
 decisions: apply them before Exact Next Step, and where one contradicts the file, it wins.
+With a continue argument this reason does not occur: `continue:` is `yes (<token>)`, the WARNING and its
+lines are printed, and the continue-here handling above is done automatically, before Exact Next Step.
 
-Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue, whatever the
+Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue on the lines shown, whatever the
 `continue:` reason: the rest are not visible here. Run the Step 0 script once more with `--after-all` added to
-the same arguments; it prints every message and work line. Show them all and wait. After that full list, the
-user may record them in the old session or say to continue here, and continuing here applies the
+the same arguments; it prints every message and work line. Show them all. Unless `continue:` is `yes (<token>)`, wait:
+the user may then record them in the old session or say to continue here, and continuing here applies the
 `unrecorded messages after handoff` paragraph above and the two work paragraphs below to every listed line.
+With `continue: yes (<token>)`, do not wait: apply those paragraphs to every listed line and carry on in the same turn.
+With any other `continue: no (...)` the full list is shown and the session waits, even with a continue argument.
 Even the full list leaves out what the checker does not count (`rm`, a `>` redirect into a work file,
 `gh pr merge`, a file a script wrote): check `git status` and the old session's last steps for those.
 
@@ -130,10 +134,13 @@ to the old session (`claude --resume <the **Session:** id>`), appends a line `- 
 it>` to `## Work After Handoff` for every item the checker lists (Edit, append only), and reruns the checker
 until it exits 0; running `/handoff` there instead is not a fix. When the work lines end with `… and N more`,
 first get the full list with `--after-all`, as for the message lines.
+With a continue argument this reason does not occur: `continue:` is `yes (<token>)`, the WARNING and its
+lines are printed, and the handling below is done automatically.
 
 Whenever the script printed `WARNING: N work item(s) after the last /handoff are not in the handoff file`,
-whatever the `continue:` reason (a message and work together give `unrecorded messages after handoff`), the
-listed work was already done after the file once the user says to continue here: for a return, read its
+whatever the `continue:` reason (a message and work together give `unrecorded messages after handoff`, without a
+continue argument), the listed work was already done after the file once the user says to continue here or a
+continue argument was given: for a return, read its
 result; for a dispatch or a resent message, check that lane's state; for a write, check the file and
 `git log`; then carry out Exact Next Step. Never dispatch again what a listed dispatch already started.
 

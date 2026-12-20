@@ -242,13 +242,13 @@ flowchart TD
     F --> RS["세션 B: /devenv:resume-handoff"]
     RS --> HS["handoff_state.py --resume<br/>이 프로젝트의 최신 파일을 고르고 continue를 출력한다"]
     HS --> C{"continue"}
-    C -->|"yes: --c 있음, 기록 안 된 메시지 없음"| GO["브리핑 뒤 Exact Next Step 실행"]
+    C -->|"yes: --c 있음, 기록 안 된 줄이 있어도"| GO["브리핑 뒤 Exact Next Step 실행"]
     C -->|"no"| WAIT["브리핑 뒤 사용자를 기다린다"]
 ```
 
 - block 수준의 기본값은 94%다. Claude Code의 자동 압축 지점이 더 이르면 그 2포인트 앞으로 낮아진다. 채움 주기마다 2번까지 막는다. 채움 주기는 사용량이 `warn` 수준 미만으로 읽힌 정지에서 끝난다(`/compact`나 `/clear` 뒤).
 - `continue: yes`는 인자(`--c`·`--continue`)만 만든다. 핸드오프 본문의 문장은 근거가 아니다.
-- `/handoff` 시작 뒤 사용자가 보낸 메시지를 파일이 인용하지 않으면 `continue`는 no가 된다.
+- `/handoff` 시작 뒤 사용자가 보낸 메시지를 파일이 인용하지 않거나, 그 뒤에 한 일을 파일이 담지 않으면, 계속 인자가 없을 때만 `continue`가 no가 된다. 계속 인자가 있으면 `continue`는 `yes (<token>)`이고 재개가 그 줄을 먼저 처리한다.
 
 ### 4.5 레인 수명: 대기 행마다 근거가 있다
 
@@ -657,7 +657,7 @@ claude plugin marketplace remove devenv
 | 컨텍스트 정지(`hook_context.py`) | 메인 세션의 모든 Stop. lean 모드와 관계없다 | block 수준의 턴 종료. 채움 주기마다 `max-blocks`(2)번까지(사용량이 `warn` 미만으로 읽힌 정지에서 새 주기가 시작된다) | 사용량을 모르면 stderr 한 줄과 함께 종료를 진행한다. 설정을 읽지 못하면 창 크기의 자체 압축 지점을 쓰고 doctor가 경고한다 | 사용자 층 `## context-guard` `off: true` | 턴 끝에 재지만 Claude Code는 턴 중간에도 압축할 수 있다. `window`를 적지 않으면 창 크기를 추정한다. 사용자 층 파일을 `cp`·`mv`로 바꾸면 `off: true`를 넣을 수 있다(doctor가 보여 준다) |
 | 레인 검사(`hook_context.py`) | 서브에이전트를 시작했거나, 레인 meta 파일·장부 줄이 있거나, 표 끝 줄이나 남은 작업 표로 끝나는 세션의 메인 Stop | 맞는 차단 사유가 없는 대기 행, 처리 표시도 없고 아직 보여 주지도 않은 반환(기록된 반환은 막는 글이 앞부분을 한 번 보여 주고, 기록이 없는 반환은 손 표시가 필요하다), 현재 해시가 없거나 행 수가 다른 표 끝 줄, 끝 줄 없는 남은 작업 표. 한 턴에 세 번까지 | 오류가 나면 종료를 진행하고 매 종료마다 `[devenv] lane check error …`를 보여 준다. 깨진 장부 줄은 알림에 적는다. 2분 안에 meta 파일이 없는 레인은 판정하지 못했다고 알린다. 앞부분을 읽을 수 없는 기록된 반환은 막지 않고 알림 한 줄을 낸다 | 사용자 층 `## lane-ledger` `off: true`나 `## project-off` `lane-check` | 어디에도 적지 않은 일, 거짓 `declared` 사유는 정한 시간 동안 맞는 것으로 친다, 실제 이유가 아닌데 맞는 근거, 행 수를 맞춘 손 표, 앞 세션의 행은 넘어오지 않는다, 보임 기록을 쓴 뒤 하네스가 잃은 막는 글의 반환은 보지 못한 채 처리된 것이 된다 |
 | worker-rules(`hook_subagent_start.py`) | 정의에 `omitClaudeMd: true`가 있는 에이전트, 또는 그 정의의 고정값으로 이름 붙인 레인(`<task>-<model>-<effort>`)이 시작함 | 막지 않는다. 사용자 층과 프로젝트 층의 `## worker-rules`를 더한다 | 4000자를 넘으면 아무것도 더하지 않고 stderr 한 줄을 남긴다. doctor가 경고한다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 | 내장 type과 플러그인 type에는 type 이름으로는 더하지 않는다. 이름 붙은 레인은 type과 관계없이 이름의 토큰으로 판정한다. 다른 모양의 이름을 붙인 레인에는 더하지 않는다. 메인 세션으로 돌린 에이전트에서는 `omitClaudeMd`가 무시된다 |
-| 핸드오프 게이트(`check_handoff.py`·`handoff_state.py --resume`) | `CLAUDE_CODE_SESSION_ID`나 파일의 `**Session:**`이 UUID | `/handoff` 뒤 사용자 메시지·Before Handoff 줄·검토 행을 빠뜨린 핸드오프 파일. 기록 안 된 메시지가 있는 동안의 `continue: yes` | `WARNING: … not checked: <reason>`. 종료 코드와 `continue:`는 바뀌지 않는다 | 스위치가 없다 | 플러그인 이름 `/devenv:handoff`로 부른 호출은 보지 못한다. 결정했지만 입력하지 않은 것은 잡지 못한다 |
+| 핸드오프 게이트(`check_handoff.py`·`handoff_state.py --resume`) | `CLAUDE_CODE_SESSION_ID`나 파일의 `**Session:**`이 UUID | `/handoff` 뒤 사용자 메시지·Before Handoff 줄·검토 행을 빠뜨린 핸드오프 파일. 기록 안 된 메시지가 있는 동안의 `continue: yes`(계속 인자가 없을 때) | `WARNING: … not checked: <reason>`. 종료 코드와 `continue:`는 바뀌지 않는다 | 스위치가 없다 | 플러그인 이름 `/devenv:handoff`로 부른 호출은 보지 못한다. 결정했지만 입력하지 않은 것은 잡지 못한다 |
 | 검토 회차 면제(`exempt-check`) | 상한을 넘은 검토 호출에서 Agent 게이트가 부른다. 프로젝트 게이트나 메인 세션도 부를 수 있다 | 정확히 맞는 행이 없는 회차(상한 회차가 H 1 이상을 남긴 뒤의 확인 회차 하나에는 Agent 게이트가 행을 요구하지 않는다). 게이트의 `--require-key-in-question`에서는 key와 회차를 적은 질문에 `Run round <N> once`로 답한 기록이 없는 회차 | 종료 코드 3·5·7. Agent 게이트는 거부하고, 프로젝트 게이트는 차단으로 바꾼다 | Agent 게이트의 호출은 `## project-off` `agent-gate`. 프로젝트 게이트는 스스로 정한다 | 파일이 모델이 쓸 수 있는 폴더에 있다. 증거 보호가 읽지 못하는 경로로는 행을 더할 수 있다. 같은 답이 다른 저장소의 행을 뒷받침할 수 있다 |
 
 각 행의 한계는 [훅이 막지 못하는 것](../README.ko.md#훅이-막지-못하는-것)·[레인 검사가 잡지 못하는 것](../README.ko.md#레인-검사가-잡지-못하는-것)·[Agent 게이트](../README.ko.md#agent-게이트)·[발주문 검사](../README.ko.md#발주문-검사)·[한계](../README.ko.md#한계)에서 왔다. 전체 문장은 그 절에 있다.

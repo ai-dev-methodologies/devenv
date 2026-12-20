@@ -3294,11 +3294,11 @@ class ResumeGateTests(StateTestCase):
             j += 1
         return out[i:j], out[:i]
 
-    def test_AH21_resume_gate_overrides_continue(self):
+    def test_AH21_resume_gate_does_not_stop_a_continue_argument(self):
         put_transcript(self.home, FULL, [m3_line()])
         self.write_handoff("2026-11-01-work-session.tmp", self.text(M1, M2, A1))
         proc = self.resume("--c")
-        self.assertEqual(self.continue_line(proc), f"continue: {UNRECORDED}")
+        self.assertEqual(self.continue_line(proc), "continue: yes (--c)")
         block, before = self.gate_lines(proc)
         self.assertEqual(block, ["WARNING: 1 user message(s) after the last /handoff are not in the handoff file",
                                  f"  「{M3}」 (07:00:00Z)"], proc.stdout)
@@ -3309,7 +3309,7 @@ class ResumeGateTests(StateTestCase):
         put_transcript(self.home, FULL, [m3_line()])
         self.write_handoff("2026-11-01-work-session.tmp", self.text(M1, M2, M3))
         proc = self.resume("--c")
-        self.assertEqual(self.continue_line(proc), f"continue: {UNRECORDED}")
+        self.assertEqual(self.continue_line(proc), "continue: yes (--c)")
         self.assertEqual(self.gate_lines(proc)[0][1:], [f"  「{A1}」 (06:56:30Z)"], proc.stdout)
 
     def test_AH21c_resume_queued_message_with_image(self):
@@ -3317,7 +3317,7 @@ class ResumeGateTests(StateTestCase):
         put_transcript(self.home, CUT_BEFORE, [image_queued_line(said)])
         self.write_handoff("2026-11-01-work-session.tmp", self.text())
         proc = self.resume("--c")
-        self.assertEqual(self.continue_line(proc), f"continue: {UNRECORDED}")
+        self.assertEqual(self.continue_line(proc), "continue: yes (--c)")
         self.assertEqual(self.gate_lines(proc)[0][1:], [f"  「{said}」 (06:55:42Z)"], proc.stdout)
 
     def test_AH22_resume_all_quoted(self):
@@ -3384,7 +3384,7 @@ class ResumeGateTests(StateTestCase):
         self.assertEqual(self.gate_lines(proc)[0][1:], [f"  「{M3}」 (07:00:00Z)"], proc.stdout)
 
         (self.handoffs / "2026-11-02-new-session.tmp").unlink()
-        self.assertEqual(self.continue_line(self.resume("--c")), f"continue: {UNRECORDED}")
+        self.assertEqual(self.continue_line(self.resume("--c")), "continue: yes (--c)")
         self.assertEqual(self.continue_line(self.resume()), f"continue: {UNRECORDED}")
 
     def test_AH25_old_handoff_unchanged(self):
@@ -3433,7 +3433,7 @@ class ResumeGateTests(StateTestCase):
         self.assertEqual(log.count("part D out"), 0)
         recs = [json.loads(ln) for ln in log.splitlines()]
         (rec,) = [r for r in recs if r["script"] == "handoff_state.py"]
-        self.assertEqual(rec["continue"], UNRECORDED)
+        self.assertEqual(rec["continue"], "yes (--c)")
         self.assertIn("WARNING: 1 user message(s) after the last /handoff are not in the handoff file", rec["warnings"])
         self.assertEqual({len(r) for r in recs}, {26})
 
@@ -3510,7 +3510,7 @@ class ResumeBeforeTests(StateTestCase):
         self.put(extra=extra)
         self.handoff()
         proc = self.resume("--c")
-        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
         out = proc.stdout.splitlines()
         where = [next(n for n, ln in enumerate(out) if ln.startswith(prefix)) for prefix in
                  ("handoff: ", "WARNING: 1 user message(s) after the last /handoff", "before handoff:", "handoff age:")]
@@ -3660,21 +3660,21 @@ class WorkGateTests(StateTestCase):
             j += 1
         return out[i:j], out[:i]
 
-    def test_M4_work_sets_continue_no_even_with_c(self):
+    def test_M4_work_with_c_continues_and_prints_the_list(self):
         self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
         self.write_handoff("2026-11-12-work-session.tmp", self.text())
         proc = self.resume("--c")
-        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {WORK_UNRECORDED}"], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
         block, before = self.block(proc)
         self.assertEqual(block, [WORK_WARNING.format(n=1), "  agent farewell-sonnet-high (a000000000000001) (13:40:59Z)"], proc.stdout)
         self.assertTrue(before[-1].startswith("handoff: "), proc.stdout)
         self.assertIn("handoff check: exit 0", proc.stdout)
 
-    def test_M4_messages_reason_wins(self):
+    def test_M4_messages_and_work_with_c_continue_and_print_both(self):
         self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"), said_after=M3)
         self.write_handoff("2026-11-12-work-session.tmp", self.text())
         proc = self.resume("--c")
-        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
         out = proc.stdout.splitlines()
         msg = out.index("WARNING: 1 user message(s) after the last /handoff are not in the handoff file")
         work = out.index(WORK_WARNING.format(n=1))
@@ -3696,6 +3696,60 @@ class WorkGateTests(StateTestCase):
         proc = self.resume("--c")
         self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: no (newer handoff skipped)"], proc.stdout)
         self.assertEqual(self.block(proc)[0][0], WORK_WARNING.format(n=1), proc.stdout)
+
+    # contc: a continue argument means "continue here", so unrecorded messages or work no longer stop the resume
+    def test_contc_c_with_unrecorded_work_continues(self):
+        for token in ("--c", "--continue"):
+            with self.subTest(token=token):
+                self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+                self.write_handoff("2026-11-12-work-session.tmp", self.text())
+                proc = self.resume(token)
+                self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: yes ({token})"], proc.stdout)
+                block, before = self.block(proc)
+                self.assertEqual(block, [WORK_WARNING.format(n=1),
+                                         "  agent farewell-sonnet-high (a000000000000001) (13:40:59Z)"], proc.stdout)
+                self.assertTrue(before[-1].startswith("handoff: "), proc.stdout)
+
+    def test_contc_c_with_unrecorded_messages_continues(self):
+        self.put(said_after=M3)
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
+        out = proc.stdout.splitlines()
+        msg = out.index("WARNING: 1 user message(s) after the last /handoff are not in the handoff file")
+        self.assertEqual(out[msg + 1], f"  「{M3}」 (13:50:00Z)", proc.stdout)
+        self.assertTrue(out[msg - 1].startswith("handoff: "), proc.stdout)
+
+    def test_contc_c_with_both_continues_and_prints_both_lists(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"), said_after=M3)
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
+        self.assertIn("WARNING: 1 user message(s) after the last /handoff are not in the handoff file", proc.stdout)
+        self.assertIn(WORK_WARNING.format(n=1), proc.stdout)
+
+    def test_contc_without_a_continue_argument_still_stops(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
+        self.write_handoff("2026-11-12-work-session.tmp", self.text())
+        proc = self.resume()
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {WORK_UNRECORDED}"], proc.stdout)
+        self.put(said_after=M3)
+        proc = self.resume()
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+
+    def test_contc_c_does_not_pass_a_skipped_newer_handoff_or_a_mismatch(self):
+        self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"), said_after=M3)
+        other = self.tmp / "other"
+        other.mkdir()
+        explicit = self.tmp / "2026-11-12-other-session.tmp"
+        explicit.write_text(self.text(toplevel=other.as_posix()), encoding="utf-8", newline="\n")
+        proc = self.resume(str(explicit), "--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: no (project mismatch)"], proc.stdout)
+        self.write_handoff("2026-11-01-old-session.tmp", self.text(), mtime=1_700_000_000)
+        self.write_handoff("2026-11-02-new-session.tmp", self.text().replace(
+            "Run the unit tests and read the first failure.", "[next step]"), mtime=1_800_000_000)
+        proc = self.resume("--c")
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: no (newer handoff skipped)"], proc.stdout)
 
     def test_M4_recorded_work_keeps_continue(self):
         self.put(work_agent(1, "farewell-sonnet-high", "2026-11-12T13:40:59.000Z"))
@@ -3737,7 +3791,7 @@ class WorkGateTests(StateTestCase):
         self.resume("--c")
         recs = [json.loads(ln) for ln in self.log.read_text(encoding="utf-8").splitlines()]
         (rec,) = [r for r in recs if r["script"] == "handoff_state.py"]
-        self.assertEqual(rec["continue"], WORK_UNRECORDED)
+        self.assertEqual(rec["continue"], "yes (--c)")
         self.assertIn(WORK_WARNING.format(n=1), rec["warnings"])
         self.assertNotIn("farewell", json.dumps(recs))
         self.assertEqual({len(r) for r in recs}, {26})
@@ -3804,12 +3858,12 @@ class WorkGateTests(StateTestCase):
         self.put(self.dead_after(msg))  # exp2_state M1
         self.write_handoff("2026-11-12-work-session.tmp", self.text())
         proc = self.resume("--c")
-        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
         self.assertIn("  「stop the merge, use plan B」 (13:45:00Z)", proc.stdout.splitlines())
         self.assertEqual(self.lines_with(proc.stdout, "before handoff:"), ["before handoff: 1 user message(s)"], proc.stdout)
         self.put(self.dead_after(*work_agent(1, "lane1-sonnet-high", "2026-11-12T13:41:00.000Z"), msg))  # M2
         proc = self.resume("--c")
-        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {UNRECORDED}"], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
         out = proc.stdout.splitlines()
         self.assertIn("  「stop the merge, use plan B」 (13:45:00Z)", out)
         self.assertIn("  agent lane1-sonnet-high (a000000000000001) (13:41:00Z)", out)
@@ -3822,7 +3876,7 @@ class WorkGateTests(StateTestCase):
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               env=self.env(), cwd=str(self.tmp))
         self.assertEqual(proc.returncode, 0, self.combined(proc))
-        self.assertEqual(self.lines_with(proc.stdout, "continue:"), [f"continue: {WORK_UNRECORDED}"], proc.stdout)
+        self.assertEqual(self.lines_with(proc.stdout, "continue:"), ["continue: yes (--c)"], proc.stdout)
         self.assertEqual(self.block(proc)[0][-1], "  agent lane7-sonnet-high (a000000000000007) (13:47:00Z)", proc.stdout)
         recs = [json.loads(ln) for ln in self.log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(recs[-1]["mode"], "resume")

@@ -79,8 +79,9 @@ variable there are no such lines.
 
 In resume mode, when the chosen handoff's head carries `**Session:** <UUID>`, that session's transcript
 is read again: the messages the user gave it after its baseline /handoff input (below) that the file's
-`## After Handoff` section does not quote make `continue: no (unrecorded messages after handoff)`, even
-with `--c`. A `project mismatch`, `handoff folder refused` or `newer handoff skipped` reason wins over it, but either way
+`## After Handoff` section does not quote make `continue: no (unrecorded messages after handoff)`, unless
+a continue argument is given (then `continue: yes (<token>)`; the resume handles them as the user's latest words).
+A `project mismatch`, `handoff folder refused` or `newer handoff skipped` reason wins over it, even with a continue argument, and either way
 `WARNING: N user message(s) after the last /handoff are not in the handoff file` and one indented
 `「<message>」 (HH:MM:SSZ)` line per message (at most 5, then `… and N more`) follow the `handoff:` line.
 When the transcript cannot be judged, `WARNING: after-handoff messages not checked: <reason>` takes that
@@ -92,8 +93,8 @@ or an append not counting; without one, the one before the first call naming the
 either, the last one, with `WARNING: after-handoff work: baseline not confirmed, last /handoff input used` when
 there were two or more; so a later /handoff that wrote nothing does not move it; and its work_after_handoff:
 returns, dispatches, writes, runners and schedules the file's Live fields and `## Work After Handoff` do not
-record). Any such work makes `continue: no (unrecorded work after handoff)`, even with `--c`, after the three
-reasons above; `WARNING: N work item(s) after the last /handoff are not in the handoff file` and one indented
+record). Any such work makes `continue: no (unrecorded work after handoff)`, after the three
+reasons above and unless a continue argument is given (then `continue: yes (<token>)`); `WARNING: N work item(s) after the last /handoff are not in the handoff file` and one indented
 `<kind> <key> (HH:MM:SSZ)` line per item (a lane or runner as `<name> (<id>)`, the key cut to 120 characters, at
 most 5 lines, then `… and N more`) follow the after-handoff message lines. When it cannot be judged,
 `WARNING: after-handoff work not checked: <reason>` takes that place and `continue:` is unchanged; a reason equal
@@ -1703,12 +1704,14 @@ def resume_block(args: list[str], branch: str | None, in_git: bool) -> int:
         RUN["continue"] = f"no (handoff folder refused: {refused})"
     elif skipped:
         RUN["continue"] = "no (newer handoff skipped)"
+    elif token:  # a continue argument says "continue here": unrecorded messages and work are handled, not a stop
+        RUN["continue"] = f"yes ({token})"
     elif unrecorded:
         RUN["continue"] = UNRECORDED
     elif unrecorded_work:
         RUN["continue"] = UNRECORDED_WORK
     else:
-        RUN["continue"] = f"yes ({token})" if token else "no"
+        RUN["continue"] = "no"
     print(f"continue: {RUN['continue']}")
     if ignored:
         print(f"WARNING: ignored argument words: {' '.join(ignored)}")
