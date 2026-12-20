@@ -548,6 +548,17 @@ class EvidenceGuardTests(HookReadCase):
         self.assertDenied(self.write(self.proj / ".work" / "state" / "review-exemptions.tsv"))
         self.assertAllowed(self.write(self.ledger), )
 
+    def test_improve_root_from_the_tracked_project_file(self):
+        # C-45: a `## paths` only the tracked file `.claude/devenv.md` holds moves the guarded ledger too
+        (self.proj / ".claude").mkdir()
+        (self.proj / ".claude" / "devenv.md").write_text("## paths\nimprove_root: .work\n", encoding="utf-8")
+        moved = self.proj / ".work" / "state" / "review-exemptions.tsv"
+        self.assertDenied(self.write(moved))
+        self.assertAllowed(self.write(self.ledger))
+        (self.proj / ".claude" / "devenv.local.md").write_text("## paths\nledger: l.tsv\n", encoding="utf-8")
+        self.assertAllowed(self.write(moved))  # the local file holds the section: the tracked one is not read
+        self.assertDenied(self.write(self.ledger))
+
     def test_applies_with_lean_on_and_in_subagents(self):
         self.lean_on()
         self.assertDenied(self.write(self.transcript))

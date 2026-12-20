@@ -353,6 +353,35 @@ class TestGatePaths(Case):
                 proc = self.dry(self.order("④", stage="탐색"))
                 self.assertEqual(0, proc.returncode, proc.stdout)
 
+    def test_the_tracked_project_file_declares_gate_paths_the_local_file_does_not(self):
+        # C-45: `## grade-gates` of `.claude/devenv.md` in the main worktree; a local section wins whole
+        (self.top / ".claude" / "devenv.md").write_text("## grade-gates\ngate: scripts/dispatch_*.py\n",
+                                                        encoding="utf-8")
+        self.assertEqual("grade: proposed ④ (1 gate path) · header ④", self.proposed("scripts/dispatch_check.py"))
+        self.gates("gate: scripts/hook_*.py")
+        self.assertEqual("grade: proposed ② (1 code path) · header ④", self.proposed("scripts/dispatch_check.py"))
+        self.assertEqual("grade: proposed ④ (1 gate path) · header ④", self.proposed("scripts/hook_agent.py"))
+        (self.top / ".claude" / "devenv.md").write_text("## grade-gates\ngate: ../x.py\n", encoding="utf-8")
+        (self.top / ".claude" / "devenv.local.md").write_text(LAYER, encoding="utf-8")
+        out = self.fails(self.order("④"), "devenv.md line 2")
+        self.assertIn("grade: proposed unavailable (grade-gates not read) · header ④", out.splitlines())
+
+    def test_an_empty_local_section_hiding_the_tracked_gates_prints_a_note(self):
+        # fix pass 1 (judge M): the local section still wins whole, and `order: note:` names both files
+        tracked = self.top / ".claude" / "devenv.md"
+        tracked.write_text("## grade-gates\ngate: scripts/dispatch_*.py\n", encoding="utf-8")
+        self.gates()
+        proc = self.dry(self.order("④"))
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertIn("grade: proposed ② (1 code path) · header ④", proc.stdout.splitlines())
+        notes = [ln for ln in proc.stdout.splitlines() if ln.startswith("order: note:")]
+        self.assertEqual(1, len(notes), proc.stdout)
+        self.assertIn(f"`## grade-gates` in {tracked} is not read;", notes[0])
+        self.assertIn("devenv.local.md holds the section", notes[0])
+        (self.top / ".claude" / "devenv.local.md").write_text(LAYER, encoding="utf-8")
+        proc = self.dry(self.order("④"))
+        self.assertFalse([ln for ln in proc.stdout.splitlines() if ln.startswith("order: note:")], proc.stdout)
+
     def test_the_user_layer_section_is_not_read_and_a_note_says_so(self):
         (self.home / ".claude").mkdir()
         (self.home / ".claude" / "devenv.local.md").write_text("## grade-gates\ngate: scripts/x.py\n",

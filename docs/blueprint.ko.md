@@ -74,6 +74,7 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 | `grade-gates` | 프로젝트 층에서만 읽는다. 사용자 층의 절은 읽지 않고 알림 줄을 낸다 |
 | `lanes` | 프로젝트 층에서만 읽고, 기본 묶음에 든 엔진 기본표 위에 덮는다. 사용자 층의 절은 읽지 않고 경고한다 |
 
+- **프로젝트 층의 두 절은 추적 파일에 둘 수 있다.** 프로젝트 층의 `## paths`와 `## grade-gates`는 git이 추적하는 `.claude/devenv.md`에도 둘 수 있어서, 모든 클론이 그 저장소의 기록 자리와 게이트 경로를 얻는다. 이 파일은 주 작업 트리의 것을 읽고(연결된 작업 트리에서도 그렇다), git 밖에서는 읽지 않는다. 두 절은 저마다 로컬 `.claude/devenv.local.md`에 그 절이 없을 때만 이 파일에서 읽는다. 이 파일의 다른 절은 읽지 않는다.
 - **가드를 끄거나 약하게 하는 설정은 사용자 층에서만 읽는다.** 해당하는 설정은 다음과 같다. 프로젝트 파일에서는 읽지 않는다. 프로젝트 파일은 모델이 날마다 고치는 저장소에 있기 때문이다.
   - `## context-guard`·`## project-off`·`## lean-full-keywords`·`## doctor-settings`·`## cross-critic`
   - `## lane-ledger`의 `off: true`, `## worker-rules`의 `project: off`

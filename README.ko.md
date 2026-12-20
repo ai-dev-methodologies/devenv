@@ -645,7 +645,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 확장자로 코드가 아닌 문서·규칙 문서는 문서다. 그 밖은 모두 코드다(코드 확장자, 가를 수 없는 확장자, settings 파일).
   - 등급 안은 게이트 경로가 하나라도 있으면 ④, 아니면 코드 경로 둘 이상 ③, 코드 경로 하나나 시험만 ②, 그 밖은 ①이다.
   - 발주문이 이름한 작업 트리의 폴더가 아직 없으면 경로의 글자만으로 가르고, 폴더 항목인지는 끝의 `/`로만 본다. 경로만 읽고 파일 내용은 읽지 않는다.
-- 게이트 경로: 프로젝트가 자기 프로젝트 층 `.claude/devenv.local.md`에 한 줄에 glob 하나씩, 저장소 최상위 기준 상대 경로로 선언한다.
+- 게이트 경로: 프로젝트가 자기 프로젝트 층 `.claude/devenv.local.md`에, 또는 로컬 파일에 그 절이 없으면 주 작업 트리의 추적 프로젝트 파일 `.claude/devenv.md`에(「규칙 층」 참고) 한 줄에 glob 하나씩, 저장소 최상위 기준 상대 경로로 선언한다.
   ```
   ## grade-gates
   gate: scripts/dispatch_*.py
@@ -1281,6 +1281,8 @@ lean 모드는 기본으로 켜져 있다. 사용자가 `/devenv:lean-off`를 �
 | 사용자 층 | `~/.claude/devenv.local.md`(없으면 옛 이름 `~/.claude/handoff-rules.local.md`) | 이 사용자의 모든 프로젝트. 절 제한이 없다 |
 | 프로젝트 층 | `<프로젝트 최상위>/.claude/devenv.local.md`(없으면 옛 이름 `.claude/handoff-rules.local.md`) | 그 프로젝트. 목록의 덮어쓰기 지점만 쓴다 |
 
+프로젝트 층의 `## paths`와 `## grade-gates`는 git이 추적하는 추적 프로젝트 파일 `.claude/devenv.md`에도 둘 수 있다. 그러면 모든 클론이 로컬 파일 없이 그 저장소의 기록 자리와 게이트 경로를 얻는다. 이 파일은 주 작업 트리의 것을 읽는다. 연결된 작업 트리에서도 그렇다(한 브랜치가 이 파일을 고쳐도 그 브랜치의 기록 자리와 등급 안은 바뀌지 않는다). git 밖에서는 읽지 않는다. 두 절은 저마다 로컬 프로젝트 파일 `.claude/devenv.local.md`에 그 절이 없을 때만 이 파일에서 읽는다. 로컬 파일이 가진 절은 통째로 로컬 것이 이기고, `## paths` 안에서 사용자 층은 여전히 키마다 프로젝트 층 아래에 있다. 추적 파일의 다른 절은 읽지 않는다. 그 파일의 잘못된 줄은 로컬 파일에서와 같이 알리되 추적 파일의 이름을 찍는다. 두 파일이 모두 그 절을 가지면(로컬 절이 비어 있어도) 두 파일 이름을 찍고 추적 파일의 절은 읽지 않는다고 말하는 한 줄이 나온다. `## grade-gates`는 `dispatch order`의 `order: note:` 줄로, `## paths`는 `paths`의 `WARNING:` 줄로 나온다.
+
 `handoff_state.py`는 `user rules file:`와 `rules file:` 2줄로 두 규칙 파일의 경로를 알린다. 한 층에 두 이름이 모두 있으면 `WARNING: both .claude/devenv.local.md and .claude/handoff-rules.local.md exist; using devenv.local.md`를 낸다. 옛 이름의 파일은 핸드오프 지점 4개만 쓴다. 두 파일이 함께 있으면 `devenv.local.md`만 읽는다. 옛 파일의 내용을 새 파일로 옮기고 옛 파일을 지운다.
 
 ```mermaid
@@ -1352,6 +1354,7 @@ flowchart TD
 #### 프로젝트의 모든 지점을 한 표로
 `<python> ~/.claude/scripts/devenv_engine.py points <toplevel> [--home <dir>]`는 그 폴더를 담은 프로젝트에 대해 머리 줄, `set`의 뜻을 적은 줄, 덮어쓰기 지점마다 한 줄 `<지점> · <값> · project: <표시> · user: <표시> · <그대로 두면>`을 위 표의 순서대로 출력한다. 그 뒤에 사용자 층 자신의 줄 `<이름> · <값> · project: <표시> · user-only · <그대로 두면>`이 온다: `context-guard`·`lean-full-keywords`·`doctor-settings`·`project-off`·`cross-critic`·`cross-verify`·`lane-ledger (off)`·`worker-rules (project: off)`. 보여 주기만 하고 값을 쓰지 않는다. `/devenv:doctor init-project`는 파일을 만든 뒤 종료 코드 0인 모든 길에서 같은 표를 출력한다. 표를 만들 수 없거나 출력의 인코딩이 표의 글자를 받지 못하면 그 앞의 줄과 종료 코드는 그대로 두고 stderr에 한 줄을 낸다.
 - 표시는 그 층에 그 지점의 절이 있는지와 그 지점이 그 층을 읽는지만 말한다: `none`, `set`, `set (not read here)`(사용자 층에 적은 프로젝트 전용 지점 `second-judgment`·`grade-gates`·`lanes`, 프로젝트 파일에 적은 사용자 층 전용 절, 그 지점의 읽기가 건너뛰는 옛 이름 파일, 사용자 층의 `worker-rules`에 `project: off` 줄이 있을 때 프로젝트 층의 `worker-rules`, 프로젝트 층의 절이 먼저 답하는 `priority`의 사용자 층 절). 파일을 읽지 못한 층은 그 쪽만 `unreadable`이고, 그 줄은 `points: <n> invalid`에 센다. `set`은 그 절의 줄이 적용됐다는 뜻이 아니다. `lane-ledger`를 느슨하게 하거나 `rounds:`를 올리는 프로젝트 값도 `set`이고, 값 칸은 읽기가 남긴 값을 보인다. 표는 값이 어느 층에서 왔는지 말하지 않는다.
+- `paths`와 `grade-gates`는 추적 프로젝트 파일 `.claude/devenv.md`가 그 절을 갖고 그 지점이 그것을 읽으면 `project:` 칸에 `, tracked: set`을, 로컬 프로젝트 파일도 그 절을 가지면 `, tracked: set (not read here)`를 덧붙인다. 그때 줄 수는 추적 파일에서 읽은 줄도 센다. 추적 파일에 그 둘 밖의 절이 있으면 `set` 줄 뒤에 한 줄을 낸다: `tracked file .claude/devenv.md: <n> section(s) not read from this file; only paths and grade-gates are read there`.
 - 값은 그 지점의 기준 소비자가 쓰는 읽기의 답이다(`second-judgment`는 명령 자신의 판정을 돌린다). 답과 함께 층을 돌려주는 읽기(`second-judgment`·`lanes`·`priority`)는 그 층을 값 옆에 붙인다. 그 지점의 명령이 멈추는 경우에는 그 줄이 `invalid: <까닭>`이 된다. 파일과 줄은 그 명령을 돌려 확인한다. 읽기가 실패하면 그 줄만 `invalid: reader failed`다. 나머지 줄은 이어서 나오고, 마지막 줄은 언제나 `points: <n> invalid`이며(0일 때도 내서 잘린 출력과 구별한다), 종료 코드는 0이다. 스킬 글만 읽는 지점은 `set (<n> lines)`나 `(not set)`이다.
 - 지점마다 그 기준 소비자가 읽는 프로젝트 파일을 읽는다. `grade-gates`와 `premise`는 발주문 검사처럼 main worktree의 파일을, 나머지는 그 worktree의 파일을, 없으면 main worktree의 파일을 읽는다. 연결된 worktree와 main worktree 둘 다에 파일이 있으면 머리 줄 하나가 그 worktree의 읽기가 고른 파일을 밝힌다(이 worktree의 파일이 옛 이름이면 main worktree의 파일). 고른 파일이 이 worktree의 것이면 main worktree의 파일에서 읽은 줄 끝에 `(read from the main worktree)`가 붙는다.
 - 수와 참/거짓은 값 그대로 보이고, `project-off`는 이 저장소에서 꺼진 장치만 보인다. 경로·명령·자유 글이 올 수 있는 지점은 그 지점이 읽는 절을 읽기가 받아들이는 대로 센 줄 수 `set (<n> lines)`만 보이므로(`worker-rules`는 울타리 안 줄을 넣고 사용자 층의 `project: off`를 뺀다) 표에는 홈 경로와 다른 프로젝트의 경로가 실리지 않는다. `second-judgment`와 `lanes`는 그 명령이 출력하는 레인 타입 이름을 보인다.
@@ -1408,7 +1411,7 @@ flowchart TD
 - Agent 게이트는 아직 호출의 타입을 발주문의 역할 줄과 견주지 않는다.
 
 ### 프로젝트 파일을 git 밖에 두기
-프로젝트 규칙 파일은 코드에 관한 사실이 아니라 한 사람이 그 저장소에서 일하는 방식을 적는다. 그래서 git 밖에 둔다. `.gitignore`에 `.claude/devenv.local.md`를 넣는다. `/devenv:doctor init-project`는 모든 지점을 예시 제목으로 담은 파일을 만든다. git이 아직 그 파일을 무시하지 않으면 `.gitignore` 줄을 출력하고, 이어서 `points` 표를 출력한다(「프로젝트의 모든 지점을 한 표로」 참고). 파일이 무시되지 않는 동안 doctor의 `rules-ignored` 줄이 경고한다.
+프로젝트 규칙 파일은 코드에 관한 사실이 아니라 한 사람이 그 저장소에서 일하는 방식을 적는다. 그래서 git 밖에 둔다. `.gitignore`에 `.claude/devenv.local.md`를 넣는다. 모든 클론에 필요한 저장소 자신의 사실, 곧 기록 자리와 게이트 경로는 대신 추적 프로젝트 파일 `.claude/devenv.md`에 둘 수 있다(「규칙 층」 참고). `/devenv:doctor init-project`는 모든 지점을 예시 제목으로 담은 파일을 만든다. git이 아직 그 파일을 무시하지 않으면 `.gitignore` 줄을 출력하고, 이어서 `points` 표를 출력한다(「프로젝트의 모든 지점을 한 표로」 참고). 파일이 무시되지 않는 동안 doctor의 `rules-ignored` 줄이 경고한다.
 
 ### 무엇은 적으면 안 되는가
 - **엔진 규칙의 재진술.** 스킬 문서가 이미 정한 내용을 다시 적지 않는다. 엔진이 바뀔 때 두 곳이 어긋난다.
@@ -1417,7 +1420,7 @@ flowchart TD
 - **목록 밖의 절(프로젝트 층).** 목록의 식별자가 아닌 절은 적용되지 않는다.
 
 ### 프로젝트 경로
-`## paths` 절은 프로젝트가 개선 작업 파일을 두는 곳을 정한다. 도구는 경로를 코드에 박지 않고 이 절에서 읽는다. 두 층 모두 이 절을 둘 수 있고 프로젝트 층이 이긴다.
+`## paths` 절은 프로젝트가 개선 작업 파일을 두는 곳을 정한다. 도구는 경로를 코드에 박지 않고 이 절에서 읽는다. 두 층 모두 이 절을 둘 수 있고 프로젝트 층이 이긴다. 프로젝트 층의 절은 추적 프로젝트 파일 `.claude/devenv.md`에 대신 둘 수 있다(「규칙 층」 참고).
 
 | 키 | 엔진 기본값 | 가리키는 것 |
 |---|---|---|

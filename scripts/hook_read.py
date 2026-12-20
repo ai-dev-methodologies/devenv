@@ -1027,7 +1027,7 @@ def ledger_folder(cwd, root):
         top, main_tree = rules.git_layers(Path(cwd))
         if top is not None:
             project, _ = rules.project_file(main_tree or top)
-            values, _ = rules.paths([user_layer(root), project])
+            values, _ = rules.paths([user_layer(root), project], tracked=rules.tracked_file(top, main_tree))
             rel = (values["improve_root"][0].rstrip("/") + "/state").lower()
 
     def matches(token):
@@ -1049,7 +1049,7 @@ def ledger_ancestors(cwd, root):
     if top is None:
         return frozenset()
     project, _ = rules.project_file(main_tree or top)
-    values, _ = rules.paths([user_layer(root), project])
+    values, _ = rules.paths([user_layer(root), project], tracked=rules.tracked_file(top, main_tree))
     improve = values["improve_root"][0].strip("/").lower()
     bases = {str(base).rstrip("/") for base in (top, main_tree) if base is not None}
     here, real = cwd.rstrip("/"), os.path.realpath(cwd)
@@ -1078,7 +1078,7 @@ def state_folders(path, root):
         return []
     base = main_tree or top
     project, _ = rules.project_file(base)
-    values, _ = rules.paths([user_layer(root), project])
+    values, _ = rules.paths([user_layer(root), project], tracked=rules.tracked_file(top, main_tree))
     rel = Path(values["improve_root"][0]) / "state"
     return [base / rel, top / rel]
 
@@ -1225,7 +1225,7 @@ def wipe_layout(cwd, root):
     if top is None:
         return []
     project, _ = rules.project_file(main_tree or top)
-    values, _ = rules.paths([user_layer(root), project])
+    values, _ = rules.paths([user_layer(root), project], tracked=rules.tracked_file(top, main_tree))
     improve = values["improve_root"][0].strip("/")
     return sorted({key_path(base / improve) for base in (top, main_tree) if base is not None})
 
@@ -1633,7 +1633,7 @@ def repo_sealed(top, main_tree, root):
     rels = {DEFAULT_RECORDS[1]}
     for base in bases:
         project, _ = rules.project_file(base)
-        values, _ = rules.paths([user_layer(root), project])
+        values, _ = rules.paths([user_layer(root), project], tracked=rules.tracked_file(top, main_tree))
         rels.add(values["improve_root"][0].strip("/"))
     for base in bases:
         if any(seal_at(os.path.join(base, rel)) for rel in rels):
@@ -4791,12 +4791,13 @@ def state_rel(cwd, root):
     """`<improve_root>/state` (lower case) for the repository at `cwd` (user layer and the main worktree's project
     layer), or from the user layer alone outside a repository."""
     rules = load_sibling("rules_layer")
-    project = None
+    project = tracked = None
     if isinstance(cwd, str) and os.path.isdir(cwd):
         top, main_tree = rules.git_layers(Path(cwd))
         if top is not None:
             project, _ = rules.project_file(main_tree or top)
-    values, _ = rules.paths([user_layer(root), project])
+            tracked = rules.tracked_file(top, main_tree)
+    values, _ = rules.paths([user_layer(root), project], tracked=tracked)
     return values["improve_root"][0].strip("/").lower() + "/state"
 
 
@@ -4956,7 +4957,7 @@ def repo_records(path, root, cache):
     rels = set(DEFAULT_RECORDS)
     for base in {top, main_tree or top}:
         project, _ = rules.project_file(base)
-        values, _ = rules.paths([user_layer(root), project])
+        values, _ = rules.paths([user_layer(root), project], tracked=rules.tracked_file(top, main_tree))
         rels |= {values["records_root"][0], values["improve_root"][0]}
     areas = sorted({key_path(base / rel.strip("/")) for base in (top, main_tree) if base is not None for rel in rels})
     cache["repos"].append((key_path(top), areas))

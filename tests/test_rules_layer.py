@@ -1063,5 +1063,146 @@ class GradeGatesTests(Case):
         self.assertTrue(problems)
 
 
+TRACKED = ".claude/devenv.md"
+
+
+class TrackedFileTests(Case):
+    """C-45: `## paths` and `## grade-gates` may stand in the tracked project file `.claude/devenv.md` of the main
+    worktree; the local project file wins a section it holds, and no other section is read from the tracked file."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_repo()
+
+    def tracked(self, text, repo=None):
+        return self.put((repo or self.repo) / TRACKED, text)
+
+    def local(self, text):
+        return self.put(self.repo / NEW, text)
+
+    def test_the_tracked_file_alone_gives_both_sections(self):
+        tracked = self.tracked("A file of repository facts.\n\n## paths\nrecords_root: .improve\n\n"
+                               "## grade-gates\ngate: scripts/a.py\ngate: scripts/b/\n")
+        self.assertEqual(tracked, self.rl.tracked_file(self.repo))
+        values, warns = self.rl.paths([None, None], tracked=tracked)
+        self.assertEqual([], warns)
+        self.assertEqual((".improve", "project"), values["records_root"])
+        self.assertEqual(("scratch", "engine"), values["artifacts_root"])
+        self.assertEqual((["scripts/a.py", "scripts/b/**"], [], []), self.rl.grade_gates(None, None, tracked))
+        found = self.rl.describe_paths(self.repo, self.home)
+        self.assertEqual((".improve", "project"), found["values"]["records_root"])
+        self.assertEqual([], found["issues"])
+        proc = self.run_cli("paths", str(self.repo), "--key", "records_root", "--strict")
+        self.assertEqual((0, f"{self.repo / '.improve'}\n"), (proc.returncode, proc.stdout), proc.stderr)
+
+    def test_the_local_file_wins_a_section_it_holds_whole(self):
+        tracked = self.tracked("## paths\nrecords_root: .improve\nledger: t.tsv\n\n"
+                               "## grade-gates\ngate: scripts/a.py\n")
+        local = self.local("## paths\nimprove_root: work\n\n## grade-gates\ngate: src/b.py\n")
+        values, _ = self.rl.paths([None, local], tracked=tracked)
+        self.assertEqual({"improve_root": ("work", "project"), "artifacts_root": ("scratch", "engine"),
+                          "records_root": (".claude/reports", "engine")}, values,
+                         "the tracked section is not read at all, key by key or otherwise")
+        self.assertEqual(["src/b.py"], self.rl.grade_gates(None, local, tracked)[0])
+        self.assertEqual(("work", "project"), self.rl.describe_paths(self.repo, self.home)["values"]["improve_root"])
+        self.assertNotIn("ledger", self.rl.describe_paths(self.repo, self.home)["values"])
+
+    def test_a_local_section_that_hides_the_tracked_one_says_so(self):
+        # fix pass 1 (judge M): an empty local section still wins whole; a note names both files
+        tracked = self.tracked("## paths\nrecords_root: .improve\n\n## grade-gates\ngate: scripts/a.py\n")
+        local = self.local("## grade-gates\n\n## paths\n")
+        globs, notes, problems = self.rl.grade_gates(None, local, tracked)
+        self.assertEqual(([], []), (globs, problems), "the local section is still the one read")
+        self.assertEqual([f"`## grade-gates` in {tracked} is not read; {local} holds the section"], notes)
+        found = self.rl.describe_paths(self.repo, self.home)
+        self.assertEqual((".claude/reports", "engine"), found["values"]["records_root"])
+        self.assertEqual([f"WARNING: paths: `## paths` in {tracked} is not read; {local} holds the section"],
+                         found["warnings"])
+        self.assertEqual([], found["issues"], "a warning, not a --strict stop")
+
+    def test_no_local_section_gives_no_hiding_note(self):
+        tracked = self.tracked("## paths\nrecords_root: .improve\n\n## grade-gates\ngate: scripts/a.py\n")
+        local = self.local("## lanes\nimplement: t-impl\n")
+        self.assertEqual((["scripts/a.py"], [], []), self.rl.grade_gates(None, local, tracked))
+        self.assertEqual([], self.rl.describe_paths(self.repo, self.home)["warnings"])
+        self.tracked("A file without the two sections.\n")
+        self.local("## grade-gates\ngate: src/b.py\n\n## paths\nimprove_root: work\n")
+        self.assertEqual([], self.rl.grade_gates(None, local, self.rl.tracked_file(self.repo))[1])
+        self.assertEqual([], self.rl.describe_paths(self.repo, self.home)["warnings"])
+
+    def test_a_local_file_without_the_section_leaves_it_to_the_tracked_file(self):
+        tracked = self.tracked("## paths\nrecords_root: .improve\n\n## grade-gates\ngate: scripts/a.py\n")
+        local = self.local("## lanes\nimplement: t-impl\n")
+        self.assertEqual((".improve", "project"), self.rl.paths([None, local], tracked=tracked)[0]["records_root"])
+        self.assertEqual(["scripts/a.py"], self.rl.grade_gates(None, local, tracked)[0])
+        only_paths = self.local("## paths\nimprove_root: work\n")  # holds paths only: grade-gates stays tracked
+        self.assertEqual(["scripts/a.py"], self.rl.grade_gates(None, only_paths, tracked)[0])
+        self.assertEqual((".claude/reports", "engine"),
+                         self.rl.paths([None, only_paths], tracked=tracked)[0]["records_root"])
+
+    def test_the_user_layer_stays_below_the_project_layer_key_by_key(self):
+        user = self.put(self.home / NEW, "## paths\nimprove_root: u\nartifacts_root: ua\n\n"
+                                          "## grade-gates\ngate: x.py\n")
+        tracked = self.tracked("## paths\nimprove_root: t\n")
+        values, _ = self.rl.paths([user, None], tracked=tracked)
+        self.assertEqual(("t", "project"), values["improve_root"])
+        self.assertEqual(("ua", "user"), values["artifacts_root"])
+        self.assertEqual(("t", "project"), self.rl.describe_paths(self.repo, self.home)["values"]["improve_root"])
+        globs, notes, problems = self.rl.grade_gates(user, None, self.tracked("## grade-gates\ngate: y.py\n"))
+        self.assertEqual((["y.py"], []), (globs, problems))
+        self.assertEqual(1, len(notes), "the user layer's section is still not read")
+
+    def test_no_tracked_file_leaves_everything_as_it_was(self):
+        self.assertIsNone(self.rl.tracked_file(self.repo))
+        local = self.local("## paths\nimprove_root: work\n\n## grade-gates\ngate: src/b.py\n")
+        self.assertEqual(self.rl.paths([None, local]), self.rl.paths([None, local], tracked=None))
+        self.assertEqual(self.rl.grade_gates(None, local), self.rl.grade_gates(None, local, None))
+        self.assertEqual(([], [], []), self.rl.grade_gates(None, None, None))
+
+    def test_a_linked_worktree_reads_the_main_worktrees_tracked_file(self):
+        tree = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(tree))
+        main = self.tracked("## paths\nrecords_root: .improve\n\n## grade-gates\ngate: scripts/a.py\n")
+        self.tracked("## paths\nrecords_root: lowered\n\n## grade-gates\ngate: nothing/\n", repo=tree)
+        self.assertEqual(main, self.rl.tracked_file(tree, self.repo))
+        self.assertEqual(main, self.rl.tracked_file(self.repo))
+        self.assertEqual((".improve", "project"), self.rl.describe_paths(tree, self.home)["values"]["records_root"])
+        self.assertEqual((".improve", "project"),
+                         self.rl.describe_paths(tree, self.home, main_worktree=True)["values"]["records_root"])
+        (self.repo / TRACKED).unlink()
+        self.assertIsNone(self.rl.tracked_file(tree, self.repo), "the worktree's own copy is never read")
+        self.assertEqual((".claude/reports", "engine"),
+                         self.rl.describe_paths(tree, self.home)["values"]["records_root"])
+
+    def test_a_problem_in_the_tracked_file_names_that_file(self):
+        tracked = self.tracked("## paths\nrecords_root: /abs\n\n## grade-gates\ngate: ../x.py\n")
+        values, warns = self.rl.paths([None, None], tracked=tracked)
+        self.assertEqual((".claude/reports", "engine"), values["records_root"])
+        self.assertEqual(1, len(warns), warns)
+        self.assertIn(f"in {tracked}:", warns[0])
+        globs, _, problems = self.rl.grade_gates(None, None, tracked)
+        self.assertEqual([], globs)
+        self.assertEqual([f"`## grade-gates` in {tracked} line 5: the glob has a .. part"], problems)
+        proc = self.run_cli("paths", str(self.repo), "--strict")
+        self.assertEqual(3, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(f"project layer {tracked}", proc.stderr)
+
+    def test_no_other_section_is_read_from_the_tracked_file(self):
+        self.tracked("## naming\ndescription: required\n\n## second-judgment\nlane: judge-med\n\n"
+                     "## lean-limits\nread_lines: 10\n\n## priority\n1. a: b\n")
+        self.assertEqual((None, []), self.rl.project_file(self.repo), "the tracked file is no project layer file")
+        project = self.rl.project_file(self.repo)[0]
+        self.assertFalse(self.rl.naming(None, project)[0])
+        self.assertEqual(self.rl.DEFAULT_LIMITS, self.rl.limits([None, project])[0])
+        self.assertEqual(self.rl.SECOND_JUDGMENT_DEFAULT, self.rl.second_judgment(None, project)[0])
+        self.assertIsNone(self.rl.priority(None, project)[0])
+
+    def test_outside_git_no_tracked_file_is_read(self):
+        plain = self.tmp / "plain"
+        self.tracked("## paths\nrecords_root: .improve\n", repo=plain)
+        self.assertEqual((".claude/reports", "engine"),
+                         self.rl.describe_paths(plain, self.home)["values"]["records_root"])
+
+
 if __name__ == "__main__":
     unittest.main()
