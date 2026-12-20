@@ -136,6 +136,13 @@ read.
 
 `status` prints `<key> TAB <rounds> TAB r1 H h · M m · L l, ...` per key, then `cap: <n>`.
 
+The finding lines are never read by `record`. evidence_lines is the one reader of the H finding line the
+review and judge definitions ask for, and hook_return.py's return gate uses it: `{H, …}` at the start of the
+line (H_LINE: after an optional `- `, a round tag such as `[H new]` allowed before the `{` or right after it),
+its outer `}` ending the line but for one mark such as `(read)`, and the next line none, blank, a `#` heading or
+another finding line's head (NEXT_HEAD); a field is `regress:`, `quote:`, or `class:` with `origin:` in that
+line (EVIDENCE_RE).
+
 Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
   0  record: written, or already recorded · status: printed
   2  usage: a missing or unknown argument, a folder that does not exist, a verdict that cannot be read as UTF-8 or
@@ -186,6 +193,17 @@ COPY_HASH = 32  # hex digits of the key's sha256 in a kept copy's name
 HEADER = "# devenv review rounds: key, round, H, M, L, sha256 of the verdict, UTC time, kept copy; one row per verdict\n"
 KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")  # the exemption keys (review_exempt.KEY_RE)
 COUNT_RE = re.compile(r"H (\d+) · M (\d+) · L (\d+)")
+# The H finding line the review and judge definitions ask for (evidence_lines): `{H,` at the very start of the line,
+# after an optional `- `, with a round tag allowed before the `{` or right after it, and the finding's outer closing
+# `}` at the end of the line (only a space and one mark in parentheses such as `(read)` may follow it). The finding is
+# that one line; any other line is no such line.
+ROUND_TAG = r"\[H (?:new|not closed|same cause)\]"
+H_LINE = re.compile(rf"(?:- )?(?:{ROUND_TAG} *)?\{{ *(?:{ROUND_TAG} *)?H *,.*\}}(?: +\([a-z]+\))? *$")
+# A line that may follow such a line when that line is the whole finding: none, a blank line, a `#` heading, or the head
+# of another finding line (`{`, `- {`, a round tag then `{`); any other text there continues the finding.
+NEXT_HEAD = re.compile(rf"(?:- )?(?:{ROUND_TAG} *)?\{{")
+EVIDENCE_RE = re.compile(r"(?<![A-Za-z0-9_-])(regress|quote|class|origin):")
+LINES_SHOWN = 10  # line numbers shown_lines names
 ROUND_RE = re.compile(r"[1-9][0-9]{0,5}")
 NUMBER_RE = re.compile(r"0|[1-9][0-9]{0,5}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -681,6 +699,30 @@ def verdict_counts(data: bytes, path: Path) -> tuple:
         raise Stop(USAGE, f"a count on the verdict's second line is above {COUNT_MAX}, more than the ledger holds: "
                           f"{path}")
     return (data,) + counts
+
+
+def evidence_lines(text: str) -> tuple:
+    """(H lines, H lines without an evidence field) of the verdict `text`: the 0-based indexes, from line 3 on, of each
+    line in the shape the definitions ask for (H_LINE) that is the whole finding (the next line is none, blank, a `#`
+    heading or NEXT_HEAD), and of those, each that holds neither `regress:` nor `quote:` nor both `class:` and
+    `origin:` (EVIDENCE_RE) in that line. The one reader of that shape: hook_return.py's return gate loads it from
+    here."""
+    found, bare = [], []
+    lines = text.splitlines()
+    for i, line in enumerate(lines[2:], 2):
+        after = lines[i + 1] if i + 1 < len(lines) else ""
+        if H_LINE.match(line) and (not after.strip() or after.startswith("#") or NEXT_HEAD.match(after)):
+            found.append(i)
+            fields = {m.group(1) for m in EVIDENCE_RE.finditer(line)}
+            if not ({"regress", "quote"} & fields or {"class", "origin"} <= fields):
+                bare.append(i)
+    return found, bare
+
+
+def shown_lines(numbers: list) -> str:
+    """`line <n>` (1-based) of at most LINES_SHOWN of the 0-based `numbers`, and how many more."""
+    more = len(numbers) - LINES_SHOWN
+    return ", ".join(f"line {i + 1}" for i in numbers[:LINES_SHOWN]) + (f" and {more} more" if more > 0 else "")
 
 
 def copy_name(key: str, rnd: int) -> str:

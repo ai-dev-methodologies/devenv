@@ -340,7 +340,7 @@ flowchart TD
 ```
 
 - 회차 key는 판정문 파일 이름에서 `.md`와 끝의 `-verdict`를 뗀 값이다. `plan-review-verdict.md`의 key는 `plan-review`다. 회차 번호는 그 key의 행 수에 1을 더한 값이다.
-- `review record`는 판정문 둘째 줄의 `H n · M n · L n`을 읽는다. 등급별 지적 수이고, H 지적은 다음 단계를 막는다.
+- `review record`는 판정문 둘째 줄의 `H n · M n · L n`을 읽는다. 등급별 지적 수이고, H 지적은 다음 단계를 막는다. H 지적은 증거 칸(`regress:`, `origin:`과 함께 쓴 `class:`, `quote:`)이 있는 지적이다. H 지적은 `{H, …}` 한 줄로 쓴다. 판정문 파일의 H 줄에 칸이 없거나 그 수가 둘째 줄의 H와 다르면 반환 게이트가 줄 번호를 대며 검토 레인을 한 번 돌려보낼 수 있다. `review record`는 둘째 줄을 그대로 적으므로 칸 없이 남은 H는 H로 남는다. 확인 회차는 앞 회차의 고정된 H 목록이 닫혔는지 답한다.
 - 기록은 `<improve_root>/state/review-rounds.tsv`에 1행을 쓰고 `<improve_root>/state/review-archive/` 아래 사본을 보관한다. 같은 판정문을 두 번 기록해도 한 회차다.
 - 상한은 `## review-rounds`의 `rounds:`다. 범위는 1~10이고 기본값은 1이다. 상한에 닿는 회차를 H 1 이상으로 기록하면 다음 회차는 그 확인 회차 하나다. 확인 회차는 그 지적이 닫혔는지만 보고, 상한에 세지 않고, 면제가 필요 없다. 그 뒤에도 H가 남으면 그 단위는 닫히지 않고(`verdict` 종결 행은 H 0을 기대한다), 한 회차를 더 돌리려면 사용자의 예가 필요하다.
 - 상한을 넘으면 Agent 게이트가 다음 회차 번호로 `exempt-check --require-key-in-question`을 실행한다. key와 회차를 적은 질문 창의 답만 인정하고, 「예」는 고정 라벨 `Run round <N> once`다. 그 질문과 행 기록은 `/devenv:cycle`이 한다.
