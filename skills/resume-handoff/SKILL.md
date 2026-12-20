@@ -222,12 +222,12 @@ Decisions Made or Requirement Changes does not count.
 
 | `continue:` line | Action |
 |---|---|
-| `continue: yes (<token>)` | Print the briefing, then in the same turn: for every `returned` item, run its `after-return` first; leave `running` and `running?` items alone and wait for them; for every `lost` item, re-dispatch it from its `after-return` and the Decisions Made row its `decision` names; then carry out "Exact Next Step". Never end that turn with a question dialog |
+| `continue: yes (<token>)` | Print the briefing, then in the same turn: after an after-handoff `WARNING:`, first do the continue-here handling in `steps/exceptions.md` `## Step 5`; for every `returned` item, run its `after-return` first; leave `running` and `running?` items alone and wait for them; for every `lost` item, re-dispatch it from its `after-return` and the Decisions Made row its `decision` names; then carry out "Exact Next Step". Never end that turn with a question dialog |
 | `continue: no`, `continue: no (project mismatch)`, `continue: no (handoff folder refused: <reason>)`, `continue: no (newer handoff skipped)`, `continue: no (unrecorded messages after handoff)`, or `continue: no (unrecorded work after handoff)` | Print the briefing and wait. Do not start working and do not touch files. When the user says to continue, act as in the row above; for `unrecorded messages after handoff` or `unrecorded work after handoff`, first follow the paragraph below for it |
 
-For `continue: no (unrecorded messages after handoff)` or `continue: no (unrecorded work after handoff)`, follow `steps/exceptions.md` (`## Step 5`), read in Step 4, before you act.
+The two `unrecorded` reasons occur only without a continue argument. For `continue: no (unrecorded messages after handoff)` or `continue: no (unrecorded work after handoff)`, follow `steps/exceptions.md` (`## Step 5`), read in Step 4, before you act.
 
-Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue, whatever the `continue:` reason: the rest are not visible here. Run the Step 0 script once more with `--after-all` added to the same arguments; it prints every message and work line. Show them all and wait.
+Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue on the lines shown, whatever the `continue:` reason: the rest are not visible here. Run the Step 0 script once more with `--after-all` added to the same arguments; it prints every message and work line. Show them all. Unless `continue: yes (<token>)`, wait; with it, handle them as in `## Step 5`, go on.
 
 ## Notes
 

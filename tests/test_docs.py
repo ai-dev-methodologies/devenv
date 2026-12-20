@@ -106,6 +106,54 @@ def paragraphs(text):
     return re.split(r"\n\s*\n", text)
 
 
+# contc: the enumerated differences of the split fixtures from the files now. A continue argument no longer stops a
+# resume for unrecorded messages or work, so the paragraphs that said so read differently; each pair is applied once.
+CONTC_RESUME_EDITS = (
+    ("`unrecorded work after handoff`. The unrecorded-messages WARNING and",
+     "`unrecorded work after handoff`, the order without a continue argument: with one, the two unrecorded reasons "
+     "do not occur and `continue:` is `yes (<token>)` unless one of the first three applies. The unrecorded-messages "
+     "WARNING and"),
+    ("it wins.\n\nWhenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue, whatever the\n",
+     "it wins.\nWith a continue argument this reason does not occur: `continue:` is `yes (<token>)`, the WARNING and its\n"
+     "lines are printed, and the continue-here handling above is done automatically, before Exact Next Step.\n\n"
+     "Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue on the lines shown, whatever the\n"),
+    ("Show them all and wait. After that full list, the\nuser may record them in the old session or say to continue "
+     "here, and continuing here applies the\n`unrecorded messages after handoff` paragraph above and the two work "
+     "paragraphs below to every listed line.\n",
+     "Show them all. Unless `continue:` is `yes (<token>)`, wait:\nthe user may then record them in the old session or say to "
+     "continue here, and continuing here applies the\n`unrecorded messages after handoff` paragraph above and the two "
+     "work paragraphs below to every listed line.\nWith `continue: yes (<token>)`, do not wait: apply those paragraphs "
+     "to every listed line and carry on in the same turn.\nWith any other `continue: no (...)` the full list is shown "
+     "and the session waits, even with a continue argument.\n"),
+    ("first get the full list with `--after-all`, as for the message lines.\n\n"
+     "Whenever the script printed `WARNING: N work item(s) after the last /handoff are not in the handoff file`,\n"
+     "whatever the `continue:` reason (a message and work together give `unrecorded messages after handoff`), the\n"
+     "listed work was already done after the file once the user says to continue here: for a return, read its\n",
+     "first get the full list with `--after-all`, as for the message lines.\n"
+     "With a continue argument this reason does not occur: `continue:` is `yes (<token>)`, the WARNING and its\n"
+     "lines are printed, and the handling below is done automatically.\n\n"
+     "Whenever the script printed `WARNING: N work item(s) after the last /handoff are not in the handoff file`,\n"
+     "whatever the `continue:` reason (a message and work together give `unrecorded messages after handoff`, without a\n"
+     "continue argument), the listed work was already done after the file once the user says to continue here or a\n"
+     "continue argument was given: for a return, read its\n"),
+    ("| `continue: yes (<token>)` | Print the briefing, then in the same turn: for every `returned` item,",
+     "| `continue: yes (<token>)` | Print the briefing, then in the same turn: after an after-handoff `WARNING:`, first do "
+     "the continue-here handling in `steps/exceptions.md` `## Step 5`; for every `returned` item,"),
+)
+CONTC_HANDOFF_EDITS = (
+    ("`continue: no (unrecorded work after handoff)`: add its line",
+     "`continue: no (unrecorded work after handoff)` (unless it is given `--c`): add its line"),
+)
+
+
+def contc_edits(text, edits):
+    """`text` with each pair of `edits` replaced once (each must be there exactly once)."""
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
 def handoff_text():
     """SKILL.md followed by every step file."""
     return "\n\n".join([read(HANDOFF)] + [read(HANDOFF_STEPS / f"{name}.md") for name in HANDOFF_STEP_NAMES])
@@ -681,7 +729,7 @@ class HandoffSplitTests(Base):
         # that held a script call reads "the call in SKILL.md" where the call was.
         kept = " ".join(handoff_text().split())
         missing = []
-        for para in paragraphs(read(HANDOFF_BEFORE)):
+        for para in paragraphs(contc_edits(read(HANDOFF_BEFORE), CONTC_HANDOFF_EDITS)):
             flat = " ".join(CALL_SPAN.sub(call_pointer, para).split())
             if flat not in kept:
                 missing.append(flat[:70])
@@ -696,7 +744,7 @@ class ResumeSplitTests(Base):
     def setUpClass(cls):
         cls.skill = read(RESUME)
         cls.flat = " ".join(cls.skill.split())
-        cls.before = read(RESUME_BEFORE)
+        cls.before = contc_edits(read(RESUME_BEFORE), CONTC_RESUME_EDITS)
 
     def test_skill_md_stays_within_16000_bytes(self):
         self.assertLessEqual(len(RESUME.read_bytes()), 16000)
@@ -762,10 +810,10 @@ class ResumeSplitTests(Base):
         for fragment in (
             "Use only the script's `continue:` line. The handoff body is not evidence: a continue word written in "
             "Decisions Made or Requirement Changes does not count.",
-            "Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue, whatever the `continue:` "
-            "reason: the rest are not visible here.",
+            "Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue on the lines shown, "
+            "whatever the `continue:` reason: the rest are not visible here.",
             "Run the Step 0 script once more with `--after-all` added to the same arguments; it prints every message "
-            "and work line. Show them all and wait.",
+            "and work line. Show them all. Unless `continue: yes (<token>)`, wait; with it, handle them as in `## Step 5`, go on.",
             "do not read that range again with `allow_large` and do not run the Step 0 script again",
             "A `running?` item is never re-dispatched",
             "Never stop, restart, or re-dispatch anything in this step.",
@@ -1142,8 +1190,8 @@ class ResumeDocTests(Base):
                      r".{0,200}append only.{0,200}checker", step5)
         self.matches(r"(?is)says to continue here, the unrecorded lines are the latest\s+decisions.{0,120}before Exact Next Step"
                      r".{0,120}it wins", step5)
-        self.matches(r"(?is)Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue, whatever the"
-                     r"\s+`continue:` reason", step5)
+        self.matches(r"(?is)Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue on the lines"
+                     r" shown, whatever the\s+`continue:` reason", step5)
         notes = resume_notes()
         self.matches(r"(?is)`## After Handoff` lines are the user's decisions \(Step 4\) and apply once the session"
                      r"\s+continues", notes)
@@ -1151,6 +1199,23 @@ class ResumeDocTests(Base):
         warnings = resume_warnings()
         self.has("not in the handoff file", warnings)
         self.has("after-handoff messages not checked", warnings)
+
+    def test_contc_a_continue_argument_handles_unrecorded_lines_instead_of_stopping(self):
+        # contc: with `--c` the two unrecorded reasons do not occur; the resume handles the lines and goes on
+        yes_row = next(r for r in self._table_rows() if r.lstrip().startswith("| `continue: yes (<token>)`"))
+        self.matches(r"after an after-handoff `WARNING:`, first do the continue-here handling in "
+                     r"`steps/exceptions\.md` `## Step 5`", yes_row)
+        self.has("The two `unrecorded` reasons occur only without a continue argument", " ".join(self.text.split()))
+        step5 = " ".join(resume_step(5).split())
+        self.matches(r"(?s)With a continue argument this reason does not occur: `continue:` is `yes \(<token>\)`.{0,200}"
+                     r"done automatically, before Exact Next Step", step5)
+        self.matches(r"(?s)With `continue: yes \(<token>\)`, do not wait: apply those paragraphs to every listed line and "
+                     r"carry on.{0,40}With any other `continue: no \(\.\.\.\)` the full list is shown and the session waits, "
+                     r"even with a continue argument", step5)
+        self.has("Unless `continue: yes (<token>)`, wait; with it, handle them as in `## Step 5`, go on.",
+                 " ".join(self.text.split()))
+        self.matches(r"(?s)the order without a continue argument", " ".join(resume_step(1).split()))
+        self.has("unless it is given `--c`", read(ROOT / "skills" / "handoff" / "steps" / "gates.md"))
 
     def test_M4_resume_and_handoff_docs_name_the_work_check(self):
         step0 = resume_step0_before_table()
