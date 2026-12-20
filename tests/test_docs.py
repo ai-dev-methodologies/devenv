@@ -1772,14 +1772,14 @@ class SecondJudgmentDocTests(unittest.TestCase):
         for phrase in ("The second judgment lane, in one place", "<repository>/.claude/devenv.local.md",  # judgedef-u2:
                        "lane: judge-med", "the engine default, runs on opus at extra-high effort",  # judgedef-u2:
                        "at the same extra-high effort as the default", "differs from the default only in that model",  # judgedef-u2:
-                       "is refused for now and opens in a later unit", "is not read; it only warns",  # judgedef-u2:
+                       "no Agent call runs it, the cross-verify runner does", "is not read; it only warns",  # judgedef-u2:
                        "it never falls back to the default", "the session never edits the section",  # judgedef-u2:
                        "the user sets `lane: judge-xhigh` or removes the section"):  # judgedef-u2:
             with self.subTest(file=README.name, phrase=phrase):  # judgedef-u2:
                 self.assertIn(phrase, en)  # judgedef-u2:
         for phrase in ("둘째 판정 레인을 한 자리에 모으면", "<저장소>/.claude/devenv.local.md", "lane: judge-med",  # judgedef-u2:
                        "opus로 extra-high effort에서 돈다", "기본값과 같은 extra-high effort", "차이는 모델뿐이다",  # judgedef-u2:
-                       "묶음 정의 파일", "지금은 거부하고 뒤 단위가 연다", "읽지 않고 경고만 한다", "기본값으로 가지 않는다",  # judgedef-u2:
+                       "묶음 정의 파일", "Agent 호출이 아니라 교차 검증 실행기가 돌린다", "읽지 않고 경고만 한다", "기본값으로 가지 않는다",  # judgedef-u2:
                        "세션은 이 절을 고치지 않는다", "`lane: judge-xhigh`로 바꾸거나 절을 지우면"):  # judgedef-u2:
             with self.subTest(file=README_KO.name, phrase=phrase):  # judgedef-u2:
                 self.assertIn(phrase, ko)  # judgedef-u2:

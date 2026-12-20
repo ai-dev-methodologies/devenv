@@ -89,6 +89,13 @@ recorded `on: false`); the guards below act in every project.
     above, or copies or moves a file of that name into `<improve_root>/state/`, or removes or moves the folders above
     as for the exemption file (counted as `guard` 4, which is judged first). The engine's `review` command names
     no such path, so it passes. Counter `guard` 10.
+  - Cross-verify runner ledger: in every session, main or subagent, a Write or Edit of a file whose name (as given or
+    as its real path) ends in `-xv-ledger.jsonl` (XV_FILE: the runner's hash-chained ledger, which `review record`
+    checks a second judgment on the outside review tool against), in any folder, and a Bash command that writes to a
+    path whose last part is such a name, or a glob whose part after `-xv-` can match `ledger.jsonl`, in the ways
+    above. Reading passes, a copy out included; the runner writes it from its own process. The runner's stage outputs
+    are not guarded (a verdict is checked by hash, and the skill renames an output it did not accept). Counter
+    `guard` 21.
   - Entry script and hook state: a Write or Edit of the fixed entry script ~/.claude/scripts/devenv_engine.py
     (counter `guard` 12), or of anything under ~/.claude/state/context-guard/ (the context stop's block counts),
     ~/.claude/state/agent-gate-off/ and ~/.claude/state/agent-naming-off/ (the Agent gate's once-per-session notice
@@ -671,6 +678,13 @@ SEAL_REASON = ("[devenv] Denied: the order seals and closed markers (<improve_ro
 ROUNDS_REASON = ("[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies "
                  "(review-archive/) are written only by the engine. Record a verdict with the review record command. "
                  "It runs as `~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`.")
+# The cross-verify runner's hash-chained ledger, the one file review_rounds.py trusts for a second judgment on the
+# outside review tool (the outside second-judgment order, 3a and its fix pass 1). The stage outputs are not guarded: a
+# verdict is checked against the ledger's answer_sha256, and the skill renames an output it did not accept.
+XV_FILE = re.compile(r"-xv-ledger\.jsonl\Z", re.I)
+XV_REASON = ("[devenv] Denied: the cross-verify runner's ledger (<stem>-xv-ledger.jsonl) is evidence: only the "
+             "cross-verify runner writes it, and `review record` checks a second judgment against it. Reading it is "
+             "allowed. Run the runner (cross_verify_run.py) again for a new answer.")
 WRITE_COMMANDS = {"rm", "rmdir", "truncate", "shred", "unlink", "tee"}
 MOVE_COMMANDS = {"mv"}  # either end counts: moving a file away removes it
 TARGET_COMMANDS = {"cp", "install", "ln", "rsync", "ditto"}  # only the target counts: copying out is a read
@@ -1078,6 +1092,20 @@ def rounds_token(token):
     """Accepts a normalized path token naming the review round ledger or the kept copies folder (or a file in it)."""
     token = collapse(token).rstrip("/")
     return any(name in token for name in ROUNDS_FILES) or ARCHIVE_SEGMENT.search(token) is not None
+
+
+def xv_name(name):
+    """True when a file name ends as the runner's ledger does (XV_FILE, case ignored)."""
+    return XV_FILE.search(name) is not None
+
+
+def xv_token(token):
+    """Accepts a normalized path token whose last part names the runner's ledger in any folder, or is a glob whose
+    part after its last `-xv-` can match `ledger.jsonl` (a glob that names one file is the file the shell writes)."""
+    last = collapse(token).rstrip("/").rsplit("/", 1)[-1]
+    tail = last.lower().rsplit("-xv-", 1)[-1] if "-xv-" in last.lower() else None
+    return xv_name(last) or (tail is not None and any(c in tail for c in "*?[")
+                             and fnmatch.fnmatchcase("ledger.jsonl", tail))
 
 
 def rounds_path(real, root):
@@ -2774,7 +2802,7 @@ def evidence_hit(tool, tool_input, root, cwd=None):
     """3 for a change to a session transcript (a subagent meta file included), 4 for a change to the review exemption
     file, 5 for a change to what the Agent gate reads (the baseline state, the agent definitions the baseline
     placed), 6 for a change in the lane ledger folder, 10 for a change to the review round ledger or its kept copies,
-    18 for a change to a file the baseline placed or ships under the claude folder or to the devenv block of its
+    21 for a change to the cross-verify runner's ledger (XV_FILE, in any folder), 18 for a change to a file the baseline placed or ships under the claude folder or to the devenv block of its
     CLAUDE.md (placed_targets, claude_md_hit), else 0."""
     if tool == "Bash":
         whole = tool_input.get("command") or ""
@@ -2862,6 +2890,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             return 4
         if writes_to(command, rounds_token, ledger_folder(cwd, root), ledger_anc, reading=reading):
             return 10
+        if writes_to(command, xv_token, reading=reading):
+            return 21
         marked = re.sub(r"[$`{}]", "#", command)  # a glob built at run time or by braces stays unlike the shell's
         if any(writes_to(c, seal_token, ledger_folder(cwd, root), ledger_anc, reading=reading)
                for c in (command, marked)) or \
@@ -2923,6 +2953,8 @@ def evidence_hit(tool, tool_input, root, cwd=None):
         return 4
     if rounds_path(real, root):
         return 10
+    if xv_name(os.path.basename(path)) or xv_name(os.path.basename(real)):
+        return 21
     if seal_path(real, root):
         return 14
     claude = claude_dir(root)
@@ -5926,6 +5958,8 @@ def decide(data, root):
         return deny(LINK_REASON), {"guard": 9, "unknown": 0}, None
     if hit == 10:
         return deny(ROUNDS_REASON), {"guard": 10, "unknown": 0}, None
+    if hit == 21:
+        return deny(XV_REASON), {"guard": 21, "unknown": 0}, None
     if hit == 12:
         return deny(ENGINE_REASON), {"guard": 12, "unknown": 0}, None
     if hit == 13:

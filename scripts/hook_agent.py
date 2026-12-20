@@ -110,7 +110,10 @@ Denied:
      (review_rounds.key_of: `<name>-judge-verdict.md`, `<name>-judge-verdict.r<N>.md`, `<name>-judge.md` and
      `<name>-judge` all give `<name>-judge`) ends in review_rounds.JUDGE_SUFFIX (case ignored), whose type is not the
      lane that `rules_layer.py second-judgment <cwd>` prints. Where that command exits 3 (the lane cannot be read),
-     every such call is denied with its reason; it never falls back to the default lane. A call of a second-judgment
+     every such call is denied with its reason; it never falls back to the default lane. Where the lane is the outside
+     review tool (rules_layer SECOND_JUDGMENT_OUTSIDE), no Agent call is the lane: every such call is denied, whatever
+     its type, with OUTSIDE_JUDGE_NOTE added, and no round is reserved (review_rounds.py takes that judgment from the
+     cross-verify runner's ledger instead). A call of a second-judgment
      type also carries exactly one such `Verdict file:` line, so the round it reserves is the one review_rounds.py
      records (round 1 of a `-judge` key is recorded only with that reservation). The final judge's calls name
      verdict files of other keys and pass this rule.
@@ -206,6 +209,17 @@ ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cu
 # and round (196 and 6 characters).
 STRUCTURE_NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
+# Rule 6's added fixed text where the project's second-judgment lane is the outside review tool (no Agent call runs
+# it): where the runner runs, how the answer is recorded, and the two checks the main session makes around the runner
+# (the same as /devenv:cross-verify's search before a call and its events file check, step 7)
+OUTSIDE_JUDGE_NOTE = ("This project's second judgment runs on the outside review tool, not as an Agent call: run "
+                      "stage 1 of the cross-verify runner (cross_verify_run.py) with `--area <verdict folder>/.xv` and "
+                      "`--name <name>-judge` (`<name>-judge-r<N>` for round N), then record the verdict file with "
+                      "`review record`, which takes the runner's answer from its ledger. "
+                      "Before `call`, search every file in the call's work folder for the home folder path, the git "
+                      "user name, the git user email and secret-shaped values, and send nothing if one is found. "
+                      "Before `record`, read the events file of the completed attempt and record nothing if it read a "
+                      "file outside the work folder.")
 ACCOUNT_HOME = None  # the account's home for the exemption check; None reads it from the account database (tests set it)
 # `<task>-<model>-<effort>`: the model token is a family word (checked against the pin), the effort one of Claude
 # Code's levels. The task is lower-case words joined by single hyphens.
@@ -664,14 +678,16 @@ def second_judgment_problem(kind: str, prompt, claude: Path, cwd: Path) -> str |
     parts = out.getvalue().split()
     if code != 0 or len(parts) != 3 or parts[0] != "lane:" or parts[2] not in ("(engine)", "(project)"):
         raise Skip(f"second-judgment lane unreadable for {cwd} (exit {code})")
-    if kind.casefold() == parts[1].casefold():
+    outside = parts[1] == rules.SECOND_JUDGMENT_OUTSIDE  # no Agent call is that lane, whatever its type is named
+    if kind.casefold() == parts[1].casefold() and not outside:
         return None
     return (f"[devenv] Denied: this call is the second judgment of a unit ({why}); the second-judgment lane here is "
             f"{parts[1]} {parts[2]}, as `rules_layer.py second-judgment` prints it for {cwd}, and this call's "
             f"subagent_type is {kind}. The project's lane is set by the user in the `## second-judgment` section of "
             f"the project layer and this session does not edit that section: run the second judgment as {parts[1]}, "
             f"or if it cannot run so (its model is not available, for one), show this reason to the user and stop "
-            f"the second judgment; if the setting needs a change, tell the user why and let the user make it.")
+            f"the second judgment; if the setting needs a change, tell the user why and let the user make it."
+            + (" " + OUTSIDE_JUDGE_NOTE if outside else ""))
 
 
 def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
@@ -717,6 +733,32 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str 
         raise Skip(f"review round ledger: {exc.reason}")
 
 
+def cap_problem(own: list, cap: int, top: Path, key: str, session) -> str | None:
+    """The cap rule of round_problem (also review_rounds.py's for a second judgment on the outside review tool): with
+    `own` the recorded rows of `key`, the next round past the cap (one confirmation round after a round that reached it
+    with H above 0) needs the user's exemption for that round (exempt_problem); the reason without the `[devenv]
+    Denied:` lead, or None."""
+    done = len(own)
+    last_h = max(own, key=lambda r: r[1])[2] if own else 0
+    if done > cap or (done == cap and last_h == 0):
+        confirmed = any(r[1] == cap + 1 for r in own) and any(r[1] == cap and r[2] > 0 for r in own)
+        why = exempt_problem(top, key, done + 1)
+        if why is not None:
+            n, label = done + 1, f"Run round {done + 1} once"
+            sid = session if session and session != "-" else "<session id>"
+            record = (f"<python> ~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
+                      f"{shlex.quote(key)} --round {n} --quote \"{label}\" --session {sid} --require-key-in-question")
+            return (f"review target {key} has used its {cap} review round{'s' if cap != 1 else ''}"
+                    f"{' and its confirmation round' if confirmed else ''} (`## review-rounds`); round {n} runs "
+                    f"only with the user's exemption for that round, and the exempt check says: {why}. To get the "
+                    f"exemption: ask the user in a question dialog "
+                    f"(AskUserQuestion) whose question names `{key}` and `round {n}`, first option labeled exactly "
+                    f"`{label}`; only on that answer run `{record}`, then call again; otherwise stop at the cap and "
+                    f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
+                    f"rounds past the cap\"; it is not a skill to call).")
+    return None
+
+
 def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice=None) -> str | None:
     """review_problem's judgement under the ledger's lock: an unrecorded verdict, a reserved round of the key whose
     verdict was written but not recorded, the cap (one confirmation round after a round that reached it with H above
@@ -758,23 +800,9 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
     why = rr.gate_problem(rows, state, top, key, path.parent, lambda k, r: exempt_problem(top, k, r), True)
     if why:
         return f"[devenv] Denied: {why}"
-    last_h = max(own, key=lambda r: r[1])[2] if own else 0
-    if done > cap or (done == cap and last_h == 0):
-        confirmed = any(r[1] == cap + 1 for r in own) and any(r[1] == cap and r[2] > 0 for r in own)
-        why = exempt_problem(top, key, done + 1)
-        if why is not None:
-            n, label = done + 1, f"Run round {done + 1} once"
-            sid = session if session and session != "-" else "<session id>"
-            record = (f"<python> ~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
-                      f"{shlex.quote(key)} --round {n} --quote \"{label}\" --session {sid} --require-key-in-question")
-            return (f"[devenv] Denied: review target {key} has used its {cap} review round{'s' if cap != 1 else ''}"
-                    f"{' and its confirmation round' if confirmed else ''} (`## review-rounds`); round {n} runs "
-                    f"only with the user's exemption for that round, and the exempt check says: {why}. To get the "
-                    f"exemption: ask the user in a question dialog "
-                    f"(AskUserQuestion) whose question names `{key}` and `round {n}`, first option labeled exactly "
-                    f"`{label}`; only on that answer run `{record}`, then call again; otherwise stop at the cap and "
-                    f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
-                    f"rounds past the cap\"; it is not a skill to call).")
+    why = cap_problem(own, cap, top, key, session)
+    if why:
+        return f"[devenv] Denied: {why}"
     mine = next((r for r, _ in live if r[0] == key), None)
     if mine is not None:
         until = time.strftime("%H:%M UTC", time.gmtime(mine[5] + rr.RESERVE_SECONDS))

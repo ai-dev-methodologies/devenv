@@ -251,6 +251,33 @@ class SectionTests(Case):
             f"WARNING: lean-limits read_lines in {proj}: 1601 is over the cap 1600 (4 x the default); using 1600"])
 
 
+class OutsideJudgmentValueTests(Case):
+    """The outside second-judgment order, decision 1: the project layer's `## second-judgment` may name the outside review tool. The
+    value is kept apart from the Claude lane types, and the command and the points table print it as they print a
+    lane."""
+
+    OUTSIDE = "cross-" + "critic"
+
+    def test_the_outside_tool_value_is_open_apart_from_the_lane_types(self):
+        self.assertEqual(self.OUTSIDE, self.rl.SECOND_JUDGMENT_OUTSIDE)
+        self.assertEqual(("judge-xhigh", "judge-med", "judge-unit-max"), self.rl.SECOND_JUDGMENT_LANES)
+        self.init_repo()
+        self.put(self.repo / NEW, f"## second-judgment\nlane: {self.OUTSIDE}\n")
+        proc = self.run_cli("second-judgment", str(self.repo), "--home", str(self.home))
+        self.assertEqual((0, f"lane: {self.OUTSIDE} (project)\n", ""), (proc.returncode, proc.stdout, proc.stderr))
+        proc = self.run_cli("points", str(self.repo), "--home", str(self.home))
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        row = [ln for ln in proc.stdout.splitlines() if ln.startswith("second-judgment · ")]
+        self.assertEqual(1, len(row), proc.stdout)
+        self.assertTrue(row[0].startswith(f"second-judgment · {self.OUTSIDE} (project) · project: set"), row[0])
+        # the user layer's section is still not read: the engine default with one warning
+        (self.repo / NEW).unlink()
+        self.put(self.home / NEW, f"## second-judgment\nlane: {self.OUTSIDE}\n")
+        proc = self.run_cli("second-judgment", str(self.repo), "--home", str(self.home))
+        self.assertEqual((0, "lane: judge-xhigh (engine)\n"), (proc.returncode, proc.stdout))
+        self.assertIn("is not read", proc.stderr)
+
+
 class IgnoreStateTests(Case):
     def test_ignore_state_three_ways(self):
         rl = self.rl

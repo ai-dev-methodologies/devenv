@@ -1210,7 +1210,7 @@ class SecondJudgmentLaneTests(Case):
         rules = self.script("rules_layer")
         self.lanes = list(rules.SECOND_JUDGMENT_LANES)
         self.default = rules.SECOND_JUDGMENT_DEFAULT
-        self.closed = rules.SECOND_JUDGMENT_CLOSED
+        self.outside = rules.SECOND_JUDGMENT_OUTSIDE
         self.others = [lane for lane in self.lanes if lane != self.default]
         self.assertEqual(2, len(self.others))
         for name in self.lanes + [self.FINAL, self.WIDE]:
@@ -1399,11 +1399,12 @@ class SecondJudgmentLaneTests(Case):
 
     def test_a_lane_the_project_cannot_give_refuses_every_second_judgment_call_and_nothing_else(self):
         plain = self.ask("pinned-agent")
-        self.project(f"## second-judgment\nlane: {self.closed}\n")
+        self.project(f"## second-judgment\nlane: {self.outside.upper()}\n")
         for n, lane in enumerate(self.lanes):
             with self.subTest(lane=lane):
                 reason = self.denied(self.ask(lane, f"d{n}-judge-verdict.md"))
-                for needle in ("second-judgment: ", "not open", "does not fall back", "show this reason to the user",
+                for needle in ("second-judgment: ", "is not one of", "does not fall back",
+                               "show this reason to the user",
                                "is set by the user in the `## second-judgment` section"):
                     self.assertIn(needle, reason)
                 self.assertNotIn("then call again", reason)
@@ -1415,6 +1416,43 @@ class SecondJudgmentLaneTests(Case):
         (self.proj / ".claude" / "devenv.local.md").mkdir()
         self.assertIn("unreadable", self.denied(self.ask(self.default, "e2-judge-verdict.md")))
         self.assertIsNone(self.passed(plain))
+
+    def test_the_outside_tool_lane_refuses_every_second_judgment_call_and_reserves_nothing(self):
+        """The outside second-judgment order, decision 2: where the project's lane is the outside review tool, every second-judgment
+        call is refused as a lane and type that differ, with the fixed sentence that names the runner and the
+        record command; no round is reserved. Other calls pass as before."""
+        running = self.proj / ".improve" / "state" / "review-running.tsv"
+        note = self.script("hook_agent").OUTSIDE_JUDGE_NOTE
+        # fix pass 2: the runner's dot-folder area, and the two checks the main session makes around the runner
+        for needle in ("`--area <verdict folder>/.xv`", "`--name <name>-judge`", "Before `call`", "home folder path",
+                       "git user name", "git user email", "secret-shaped", "Before `record`", "events file"):
+            self.assertIn(needle, note)
+        plain = self.ask("pinned-agent")
+        self.project(f"## second-judgment\nlane: {self.outside}\n")
+        calls = [(lane, f"o{n}-judge-verdict.md") for n, lane in enumerate(self.lanes)]
+        calls += [("pinned-agent", "o5-judge-verdict.md"), (self.outside, "o6-judge-verdict.md"),
+                  (self.outside.upper(), "o7-judge-verdict.r2.md")]
+        for kind, verdict in calls:
+            with self.subTest(kind=kind, verdict=verdict):
+                reason = self.denied(self.ask(kind, verdict))
+                for needle in (f"the second-judgment lane here is {self.outside} (project)",
+                               f"this call's subagent_type is {kind}", "show this reason to the user", note):
+                    self.assertIn(needle, reason)
+                self.assertEqual(1, reason.count(note))
+                self.assertNotIn("then call again", reason)
+        rows = running.read_text(encoding="utf-8").splitlines() if running.exists() else []
+        self.assertEqual([], [ln for ln in rows if ln and not ln.startswith("#")])
+        self.assertIsNone(self.passed(plain))
+        self.assertIsNone(self.passed(self.ask("pinned-agent", "o8-verdict.md")))
+        # another lane value is judged as before: no note, the lane passes
+        for lane in self.lanes:
+            with self.subTest(lane=lane):
+                self.project(f"## second-judgment\nlane: {lane}\n")
+                self.assertIsNone(self.passed(self.ask(lane, f"p-{lane}-judge-verdict.md")))
+                other = next(x for x in self.lanes if x != lane)
+                reason = self.denied(self.ask(other, f"q-{lane}-judge-verdict.md"))
+                self.assertNotIn(note, reason)
+                self.assertNotIn("cross_verify_run", reason)
 
     def test_the_lane_check_runs_first_in_subagents_too_and_is_off_where_the_gate_is_off(self):
         other = self.others[0]

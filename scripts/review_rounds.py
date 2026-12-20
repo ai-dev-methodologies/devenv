@@ -68,6 +68,22 @@ listed with agent-gate under `## project-off`), judged from `~/.claude` of the h
 (review_exempt.account_home), it holds. A refusal is exit 2 and is judged before anything is read, copied or written
 (judge_round_problem).
 
+Second judgment on the outside review tool: where the project's `## second-judgment` lane is `cross-critic`
+(rules_layer SECOND_JUDGMENT_OUTSIDE, read for <dir>), the Agent gate reserves no round, and every round of a `-judge`
+key is judged by outside_judge_problem instead of the rule above, whether the gate is on or off and whether round 1 is
+recorded: the verdict file `<name>-judge-verdict.md` (round N: `<name>-judge-verdict.r<N>.md`) maps to the
+cross-verify runner's name `<name>-judge` (`<name>-judge-r<N>`), which must be of the runner's form
+`^[a-z0-9][a-z0-9-]*$`. The verdict file's round (no `.r`: 1) must be the key's recorded rounds plus one, and that
+round passes what the Agent gate judges before a judge lane's round: the structure gate (gate_problem), then the cap
+with the user's exemption for a round past it (hook_agent.cap_problem). In the runner's area `<verdict folder>/.xv`
+(XV_AREA), the runner's ledger `<stem>-xv-ledger.jsonl` of that name must hold exactly one completed stage 1
+attempt-end line, and the verdict file's bytes must hash to its answer_sha256 (the ledger is the one trust anchor). A
+verdict file that is not there yet is made from the runner's stage 1 output in that area (never over a file or
+through a link) when those bytes pass the same check, then recorded. A verdict file whose bytes already have a row of
+its key is `already recorded`, as for any key. With --from-file, another verdict file name, or a name that is not of
+that form, the record is refused (exit 2) and nothing is written. Any other lane value, one that cannot be used
+included, keeps the rule above.
+
 After recording it prints the next step: `next: proceed` (H 0), `next: fix pass, then review round <r+1> of <cap>`
 (H above 0, rounds left), the confirmation line (H above 0 in the round that reaches the cap): one confirmation round
 <r+1> checks only that these findings are closed and is not counted against the cap, or the cap line (H above 0 past
@@ -124,7 +140,8 @@ Exit codes (one `review_rounds: <reason>` line on stderr for every code but 0):
      has no `H <n> · M <n> · L <n>` second line, or a key that is not a key; with --from-file also a saved return
      outside the returns folder or not a regular file, a --line2 that is missing or differs, a rewrite name, an earlier
      larger saved return with the same second line, or a verdict file that is already there; round 1 of a `-judge` key
-     with no reservation, or a `-judge` verdict file recorded under another key; a structure verdict whose lane is not
+     with no reservation, or a `-judge` verdict file recorded under another key; where the second-judgment lane is the
+     outside review tool, a `-judge` round the runner's ledger does not back; a structure verdict whose lane is not
      new (new_lane_problem), or a structure key that is not its verdict file's own key
   3  configuration: the paths do not resolve (rules_layer.py paths --strict --main-worktree), or not in git
   5  ledger: unreadable, a line that does not parse, or a kept copy with other bytes; the lane record or the start
@@ -173,6 +190,10 @@ SHA_RE = re.compile(r"[0-9a-f]{64}")
 UTC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 VERDICT_SUFFIX = "-verdict"
 JUDGE_SUFFIX = "-judge"
+XV_STAGE = 1  # the cross-verify runner's stage whose answer is a second judgment on the outside review tool
+# The runner's area beside the verdict file: a dot folder, which the closing check passes over as tool state, so the
+# runner's files under the order's name do not stand in the order's area folder
+XV_AREA = ".xv"
 NUMBERED_RE = re.compile(r"(.+)-verdict\.r[1-9][0-9]*\.md")  # the next round of the same review lane
 SECTION = "review-rounds"
 ROUNDS_DEFAULT = 1  # the engine default of `## review-rounds` (skills/cycle/SKILL.md)
@@ -550,6 +571,19 @@ def gate_problem(rows: list, state: Path, top: Path, key: str, area: Path, decid
                     f"once\" --session <session id> --require-key-in-question`, then call again (the exempt check "
                     f"says: {why})")
     return None
+
+
+def make_verdict(path: Path, data: bytes) -> None:
+    """Writes a verdict file that is not there yet (never through a link, never over a file). Raises Stop."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    except FileExistsError:
+        raise Stop(USAGE, f"the verdict file {path} appeared while the runner's answer was checked; record again "
+                          f"(nothing recorded)")
+    except OSError as exc:
+        raise Stop(FILE_ERROR, f"verdict file not written: {path} ({type(exc).__name__}) (nothing recorded)")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
 
 
 def read_verdict(path: Path) -> tuple:
@@ -973,16 +1007,127 @@ def new_lane_problem(args, key: str, state: Path, top: Path, home: Path) -> str 
     return None
 
 
-def judge_round_problem(args, key: str, state: Path, top: Path) -> str | None:
+def outside_judge_problem(args, key: str, lane: str, taken: list | None, state: Path, top: Path) -> str | None:
+    """The refusal reason for a second-judgment verdict of a project whose lane is the outside review tool, else None
+    with (the runner's answer bytes, whether the verdict file is still to be made) added to `taken`. The verdict file
+    `<name>-judge-verdict.md` (round N: `<name>-judge-verdict.r<N>.md`) maps to the runner's name `<name>-judge`
+    (`<name>-judge-r<N>`), which must be of the runner's form (cross_verify_run.NAME_RE). A verdict file whose bytes
+    already have a row of the key passes (record answers `already recorded`). Otherwise its round (no `.r`: 1) must be
+    the key's recorded rounds plus one, and the round must pass what the Agent gate judges before a judge lane's round
+    (gate_problem, then hook_agent.cap_problem with the user's exemption). In the runner's area XV_AREA beside the
+    verdict file, the runner's ledger of that name (the one trust anchor; the evidence guard keeps every session from
+    writing it) must hold exactly one completed stage XV_STAGE attempt-end line, and the verdict file's bytes must hash
+    to its answer_sha256 (the runner hashes the whole answer file, its end line included, and writes its output with
+    the same bytes). A verdict file that is not there yet is to be made from the runner's stage output in that area,
+    whose bytes pass the same hash check. Reads, never writes."""
+    xv = load_sibling("cross_verify_run")
+    verdict = Path(args.verdict)
+    lead = f"{key} is a second judgment of a project whose second-judgment lane is {lane}, the outside review tool: "
+    if args.from_file is not None:
+        return lead + ("its verdict is the cross-verify runner's stage 1 answer, never a saved lane return; record it "
+                       "without --from-file and --line2 (nothing recorded)")
+    named = re.fullmatch(r"(.+)-verdict(?:\.r([1-9][0-9]*))?\.md", verdict.name)
+    if named is None or named.group(1) != key:
+        return lead + (f"its verdict file is named `<name>-judge-verdict.md` (round N: `<name>-judge-verdict.r<N>.md`), "
+                       f"which maps to the runner's name `<name>-judge` (`<name>-judge-r<N>`); {verdict.name} is not "
+                       f"(nothing recorded)")
+    stem = key + (f"-r{named.group(2)}" if named.group(2) else "")
+    if not xv.NAME_RE.fullmatch(stem):
+        return lead + (f"the runner takes only a name of the form {xv.NAME_RE.pattern} (lowercase letters, digits and "
+                       f"hyphens), and this verdict maps to {stem}; name the unit in that form (nothing recorded)")
+    rows = [r for r in read_rows(state / LEDGER_NAME, top) if r[0] == key]
+    make = not os.path.lexists(verdict)
+    if not make:
+        try:
+            again = hashlib.sha256(verdict.read_bytes()).hexdigest() in {r[5] for r in rows}
+        except OSError as exc:
+            return lead + f"{verdict} cannot be read ({type(exc).__name__}) (nothing recorded)"
+        if again:  # the same bytes recorded again: record answers `already recorded` as for any key
+            return outside_take(verdict, taken)
+    rnd = int(named.group(2) or 1)
+    if rnd != len(rows) + 1:
+        return lead + (f"{verdict.name} is round {rnd}, but {key} has {len(rows)} recorded round"
+                       f"{'s' if len(rows) != 1 else ''}, so the next verdict file is round {len(rows) + 1} "
+                       f"({key}-verdict{'' if not rows else f'.r{len(rows) + 1}'}.md); a round is never skipped "
+                       f"(nothing recorded)")
+    # the judgment the Agent gate makes before a judge lane's round (hook_agent.round_problem): the structure gate, then
+    # the cap with the user's exemption for a round past it, by the same functions
+    ha = load_sibling("hook_agent")
+    why = gate_problem(read_rows(state / LEDGER_NAME, top), state, top, key, verdict.parent,
+                       lambda k, r: ha.exempt_problem(top, k, r), True)
+    if not why:
+        user, project = layer_files(Path(args.dir), args.home)
+        why = ha.cap_problem(rows, rounds_cap(user, project)[0], top, key, "-")
+    if why:
+        return lead + f"round {rnd} is judged as the Agent gate judges a judge lane's round: {why} (nothing recorded)"
+    area = verdict.parent / XV_AREA
+    ledger = xv.ledger_file(area, stem)
+    output = area / f"{stem}-xv-{xv.OUTPUT_PARTS[XV_STAGE]}.md"
+    run = (f"run stage {XV_STAGE} of the cross-verify runner (cross_verify_run.py) with --area {area} --name {stem}, "
+           f"then record again (nothing recorded)")
+    if ledger.is_symlink() or not ledger.is_file():
+        return lead + f"the runner's ledger {ledger} is not there as a regular file; {run}"
+    try:
+        records = xv.ledger_read(area, stem)
+    except xv.LedgerError as exc:
+        return lead + f"the runner's ledger cannot be read ({exc}); {run}"
+    ends = [r for r in records if r.get("kind") == "attempt-end" and r.get("stage") == f"S{XV_STAGE}"
+            and r.get("lane") == xv.TOOL and r.get("outcome") == "completed"]
+    if len(ends) > 1:
+        return lead + (f"the runner's ledger {ledger} holds {len(ends)} completed stage {XV_STAGE} answers; one name "
+                       f"has one completed answer, so none of them is recorded. Show this to the user (nothing "
+                       f"recorded)")
+    digest = ends[0].get("answer_sha256") if ends else None
+    if not (isinstance(digest, str) and SHA_RE.fullmatch(digest)):
+        return lead + f"the runner's ledger {ledger} holds no completed stage {XV_STAGE} attempt-end line; {run}"
+    source = output if make else verdict  # a verdict file not there yet is made from the runner's output
+    if make and (output.is_symlink() or not output.is_file()):
+        return lead + (f"neither the verdict file nor the runner's stage {XV_STAGE} output {output} is there as a "
+                       f"regular file; {run}")
+    try:
+        data = source.read_bytes()
+    except OSError as exc:
+        return lead + f"{source} cannot be read ({type(exc).__name__}) (nothing recorded)"
+    if hashlib.sha256(data).hexdigest() != digest:
+        return lead + (f"the sha256 of {source.name} is not the answer_sha256 of the completed stage {XV_STAGE} "
+                       f"line of the runner's ledger {ledger.name}: the text is not the runner's answer as it gave "
+                       f"it, so it is not recorded. Remove a changed verdict file and record again (record copies the "
+                       f"runner's output when that output is unchanged), or {run}")
+    if taken is not None:
+        taken.append((data, make))
+    return None
+
+
+def outside_take(verdict: Path, taken: list | None) -> None:
+    """outside_judge_problem's pass for a verdict file whose bytes already have a row of its key: `taken` gets them,
+    so record answers `already recorded` as it does for any key."""
+    if taken is not None:
+        taken.append((verdict.read_bytes(), False))
+    return None
+
+
+def judge_round_problem(args, key: str, state: Path, top: Path, taken: list | None = None) -> str | None:
     """The refusal reason when round 1 of a second-judgment key (JUDGE_SUFFIX, case ignored; the key recorded or the
-    verdict file's own key) has no reservation of the Agent gate where that gate is on, else None. Reads, never
-    writes. Raises Stop(FILE_ERROR) for a ledger or running rounds file that cannot be read."""
+    verdict file's own key) has no reservation of the Agent gate where that gate is on, else None. Where the project's
+    second-judgment lane (rules_layer.second_judgment_here for the record's folder) is the outside review tool, every
+    round of such a key is judged by outside_judge_problem instead, before the later-round and the gate-off passes,
+    and `taken` gets the runner's answer; a lane that cannot be read is the reservation rule, a read that fails is a
+    refusal. Reads, never writes. Raises Stop(FILE_ERROR) for a ledger or running rounds file that cannot be read."""
     own = key_of(Path(args.verdict))
     if not any(k.casefold().endswith(JUDGE_SUFFIX) for k in (key, own)):
         return None
     if own.casefold().endswith(JUDGE_SUFFIX) and key != own:
         return (f"the verdict file {Path(args.verdict).name} is a second-judgment verdict (its key {own} ends in "
                 f"`-judge`) and is recorded under that key only: --key {key} is refused. Record it without --key.")
+    try:
+        rl = load_sibling("rules_layer")
+        lane = rl.second_judgment_here(Path(args.dir).expanduser(), args.home)[0]
+    except Exception as exc:  # fail-closed: whether the outside tool's check applies is not known
+        return (f"the second-judgment lane of {args.dir} could not be read ({type(exc).__name__}), so no round of "
+                f"second-judgment key {key} is recorded; run `second-judgment` for that folder and show its answer "
+                f"to the user")
+    if lane == rl.SECOND_JUDGMENT_OUTSIDE:
+        return outside_judge_problem(args, key, lane, taken, state, top)
     if any(r[0] == key for r in read_rows(state / LEDGER_NAME, top)):
         return None  # a later round of a key whose round 1 is recorded
     if any(r[0] == key and r[1] == 1 for r in read_running(state, top)):
@@ -1064,10 +1209,15 @@ def record_steps(args, state: Path, top: Path, copied: list) -> str:
         if real is None or (args.home is not None and Path(args.home).resolve() != Path(real).resolve()):
             raise Stop(USAGE, f"{key} is a structure verdict: its saved return is read only under the account's home "
                               f"folder, so --home must be that folder or left out (nothing recorded)")
-    unreserved = judge_round_problem(args, key, state, top)
+    taken = []
+    unreserved = judge_round_problem(args, key, state, top, taken)
     if unreserved:
         raise Stop(USAGE, unreserved)
-    if args.from_file is None:
+    if taken:  # the outside review tool's answer, checked against the runner's ledger
+        data, h, m, l = verdict_counts(taken[0][0], Path(args.verdict))
+        if taken[0][1]:
+            make_verdict(Path(args.verdict), data)
+    elif args.from_file is None:
         data, h, m, l = read_verdict(Path(args.verdict))
     elif structure:
         stale = new_lane_problem(args, key, state, top, Path(real))

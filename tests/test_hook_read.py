@@ -2328,5 +2328,97 @@ class SubagentBackgroundBashTests(HookReadCase):
                 self.assertIn(words, reason)
 
 
+class RunnerFilesGuardTests(HookReadCase):
+    """The outside second-judgment order, decision 3a with its fix pass 1: the cross-verify runner's hash-chained
+    ledger `<stem>-xv-ledger.jsonl` is what `review record` checks a second judgment on the outside review tool
+    against, so no session (main or subagent) changes it with Write, Edit or a Bash write (counter `guard` 21); reads
+    pass, and so do the runner's stage outputs `<stem>-xv-<tool>-<k>.md` (the skill renames an output it did not
+    accept) and files whose names only look alike. The tool's name is the runner's own (cross_critic.TOOL)."""
+
+    TOOL = load("cross_critic").TOOL
+    SUB = "a0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        self.area = self.proj / ".improve" / "engine"
+        self.area.mkdir(parents=True)
+        self.ledger = self.area / "x-judge-xv-ledger.jsonl"
+        self.out = self.area / f"x-judge-xv-{self.TOOL}-1.md"
+
+    def write(self, path, agent=None):
+        data = self.payload("write", file_path=str(path), content="x\n")
+        if agent:
+            data["agent_id"] = agent
+        return data
+
+    def edit(self, path, agent=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old\n", encoding="utf-8")
+        data = self.payload("edit", file_path=str(path), old_string="old", new_string="new")
+        if agent:
+            data["agent_id"] = agent
+        return data
+
+    def sub_bash(self, command):
+        data = self.bash(command)
+        data["agent_id"] = self.SUB
+        return data
+
+    def test_write_and_edit_of_the_ledger_are_denied_in_every_session(self):
+        elsewhere = self.tmp / "elsewhere" / "y-xv-ledger.jsonl"  # any folder: the name is the runner's
+        for data in (self.write(self.ledger), self.edit(self.ledger), self.write(self.ledger, self.SUB),
+                     self.edit(self.ledger, self.SUB), self.write(elsewhere),
+                     self.write(self.area / "X-JUDGE-XV-LEDGER.JSONL")):
+            with self.subTest(path=data["tool_input"]["file_path"], agent=data.get("agent_id")):
+                reason = self.assertDenied(data)
+                self.assertIn("only the cross-verify runner writes", reason)
+
+    def test_a_ledger_in_the_runner_dot_folder_is_guarded_too(self):
+        """Fix pass 2: the runner's area is `<verdict folder>/.xv`; the guard matches the name, so it holds there."""
+        ledger = self.area / ".xv" / "x-judge-xv-ledger.jsonl"
+        for data in (self.write(ledger), self.edit(ledger), self.write(ledger, self.SUB),
+                     self.bash("echo '{}' >> .improve/engine/.xv/x-judge-xv-ledger.jsonl"),
+                     self.sub_bash("rm .improve/engine/.xv/x-judge-xv-ledger.jsonl")):
+            with self.subTest(data=data["tool_input"]):
+                self.assertDenied(data)
+        self.assertAllowed(self.bash("cat .improve/engine/.xv/x-judge-xv-ledger.jsonl"))
+        self.assertAllowed(self.write(self.area / ".xv" / f"x-judge-xv-{self.TOOL}-1.md"))
+
+    def test_bash_writes_removals_and_moves_of_the_ledger_are_denied(self):
+        ledger = ".improve/engine/x-judge-xv-ledger.jsonl"
+        for cmd in (f"echo '{{}}' >> {ledger}", f"cp /tmp/forged.jsonl {ledger}", f"mv /tmp/forged.jsonl {self.ledger}",
+                    f"tee {ledger} < /tmp/forged.jsonl", f"sed -i '' 1d {ledger}", f"rm {ledger}",
+                    f"truncate -s 0 {ledger}", f"mv {ledger} /tmp/away.jsonl",
+                    "cp /tmp/forged.jsonl .improve/engine/x-judge-xv-led*", "rm .improve/engine/x-judge-xv-*"):
+            for data in (self.bash(cmd), self.sub_bash(cmd)):
+                with self.subTest(cmd=cmd, agent=data.get("agent_id")):
+                    reason = self.assertDenied(data)
+                    if "agent_id" not in data:
+                        self.assertIn("only the cross-verify runner writes", reason)
+
+    def test_the_stage_outputs_reads_the_runner_and_look_alike_names_pass(self):
+        out = f".improve/engine/x-judge-xv-{self.TOOL}-1.md"
+        for cmd in (f"mv {out} .improve/engine/x-judge-xv-{self.TOOL}-1.rej1.md",  # the skill's rename
+                    f"printf 'pass\\n' > {out}", f"rm {out}", f"cp /tmp/x.md .improve/engine/x-judge-xv-*-1.md",
+                    f"cat {out}", "head -3 .improve/engine/x-judge-xv-ledger.jsonl",
+                    "grep attempt-end .improve/engine/x-judge-xv-ledger.jsonl", f"cp {out} /tmp/copy.md",
+                    "uv run --no-project python scripts/cross_verify_run.py call --area .improve/engine "
+                    "--name x-judge --stage 1 --model m --effort e",
+                    "echo x > .improve/engine/x-judge-xv-claude-1.md", "rm .improve/engine/x-judge-xv-ledger.lock",
+                    f"echo x > .improve/engine/x-judge-xv-{self.TOOL}-1.md.bak",
+                    "echo x > .improve/engine/x-judge-xv-ledger.jsonl.old"):
+            with self.subTest(cmd=cmd):
+                self.assertAllowed(self.bash(cmd))
+        for data in (self.write(self.out), self.edit(self.out), self.write(self.out, self.SUB)):
+            with self.subTest(path=data["tool_input"]["file_path"], agent=data.get("agent_id")):
+                self.assertAllowed(data)
+        for name in ("x-judge-xv-claude-1.md", f"x-judge-xv-{self.TOOL}-1.rej1.md", f"x-judge-xv-{self.TOOL}.md",
+                     f"x-judge-xv-S1-{self.TOOL}-a1-answer.md", "x-judge-xv-draft.md", "x-judge-xv-ledger.json",
+                     "x-judge-verdict.md"):
+            with self.subTest(name=name):
+                self.assertAllowed(self.write(self.area / name))
+
+
 if __name__ == "__main__":
     unittest.main()

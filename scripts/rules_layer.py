@@ -48,11 +48,11 @@ add: each takes its first PREMISE_FILES relative paths of at most PREMISE_ITEM_C
 (`off`, a key that removes a file) and every item left out warns and is not applied.
 
 `## second-judgment` (second_judgment; project layer only) holds one `lane:` line naming the agent type that runs
-the second judgment of a unit after implementation: one of SECOND_JUDGMENT_LANES, SECOND_JUDGMENT_DEFAULT when no
-project file sets it. The section in the user layer is not read and warns. A value outside the list
-(SECOND_JUDGMENT_CLOSED, the lane of the outside review tool, included), no or a second `lane:` line, any other key
-or line, the section in the older file name and an unreadable project file are problems: the `second-judgment`
-command exits 3 and never falls back to the default.
+the second judgment of a unit after implementation: one of SECOND_JUDGMENT_LANES, or SECOND_JUDGMENT_OUTSIDE (the
+outside review tool: no Agent call runs it, the cross-verify runner does and review_rounds.py records its answer),
+SECOND_JUDGMENT_DEFAULT when no project file sets it. The section in the user layer is not read and warns. Any other
+value, no or a second `lane:` line, any other key or line, the section in the older file name and an unreadable
+project file are problems: the `second-judgment` command exits 3 and never falls back to the default.
 
 `## grade-gates` (grade_gates; project layer only) holds `gate: <glob>` lines, one gate path glob of the repository per
 line (relative to the repository root; `*` and `?` stay within one path part, `**` crosses them; a value ending in
@@ -153,10 +153,11 @@ LANE_PART = re.compile(r"[^Â·\s]+")  # one part of the order's role line `<id> Â
 # Read from the user layer only (doctor.py); not an override point, so a project file gets the warning.
 USER_ONLY_IDS = ("doctor-settings", "project-off")
 KNOWN_SECTIONS = HANDOFF_IDS + CYCLE_IDS + ENGINE_IDS
-# The outside review tool's lane is known and refused until the unit that defines its call and verdict opens it.
+# The Claude lane types of the second judgment, and apart from them the outside review tool's value: it names no agent
+# type, so no Agent call of that type runs and the Agent gate reserves no round for it (hook_agent.py rule 6).
 SECOND_JUDGMENT_DEFAULT = "judge-xhigh"
 SECOND_JUDGMENT_LANES = ("judge-xhigh", "judge-med", "judge-unit-max")
-SECOND_JUDGMENT_CLOSED = "cross-critic"
+SECOND_JUDGMENT_OUTSIDE = "cross-critic"
 DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "bash_lines": 200,
                   "bash_head_lines": 40, "return_lines": 30, "return_chars": 2500}
 # The return gate's limits for a teammate's peer handoff turn (hook_return.py): read from `## lean-limits` by
@@ -597,11 +598,11 @@ def priority(user, project) -> tuple:
 
 def second_judgment(user, project) -> tuple:
     """(lane or None, layer, warnings, problem or None) of `## second-judgment`: the project layer's one `lane:` line
-    names the agent type of the second judgment of a unit, the engine default when no project file sets it. The user
-    layer's section is not read and warns. Every other case (a value outside SECOND_JUDGMENT_LANES, the closed
-    outside-tool value included, a heading that only looks like the section, the older file name, a line that is
-    not `key: value`, another key, no or a second `lane:` line, an unreadable file) is a problem with lane None:
-    the caller stops and never falls back to the default."""
+    names the agent type of the second judgment of a unit, or SECOND_JUDGMENT_OUTSIDE, the outside review tool; the
+    engine default when no project file sets it. The user layer's section is not read and warns. Every other case (a
+    value outside SECOND_JUDGMENT_LANES and SECOND_JUDGMENT_OUTSIDE, a heading that only looks like the section, the
+    older file name, a line that is not `key: value`, another key, no or a second `lane:` line, an unreadable file) is
+    a problem with lane None: the caller stops and never falls back to the default."""
     warns = []
     if user is not None and Path(user).is_file():
         try:
@@ -654,11 +655,9 @@ def second_judgment(user, project) -> tuple:
     if len(lines) != 1:
         return problem(f"`## second-judgment` in {project} holds {len(lines)} `lane:` lines; write exactly one")
     value = lines[0][1]
-    if value == SECOND_JUDGMENT_CLOSED:
-        return problem(f"lane {value!r} in {project} is the outside review tool, which is not open as a "
-                       f"second-judgment lane yet; set one of {', '.join(SECOND_JUDGMENT_LANES)} or remove the section")
-    if value not in SECOND_JUDGMENT_LANES:
-        return problem(f"lane {value!r} in {project} is not one of {', '.join(SECOND_JUDGMENT_LANES)}")
+    if value not in SECOND_JUDGMENT_LANES + (SECOND_JUDGMENT_OUTSIDE,):
+        return problem(f"lane {value!r} in {project} is not one of "
+                       f"{', '.join(SECOND_JUDGMENT_LANES + (SECOND_JUDGMENT_OUTSIDE,))}")
     return value, "project", warns, None
 
 
