@@ -331,6 +331,15 @@ class UsageTests(RunnerCase):
                 self.assertEqual(2, proc.returncode, proc.stderr)
                 self.assertEqual("", proc.stdout)
 
+    def test_the_default_limit_per_file_is_1800_seconds_and_timeout_overrides_it(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("test_runner_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(1800.0, module.DEFAULT_TIMEOUT)
+        self.assertEqual(1800.0, module.parse_args(["--root", str(self.repo)]).timeout)
+        self.assertEqual(3.0, module.parse_args(["--root", str(self.repo), "--timeout", "3"]).timeout)
+
     def test_the_default_log_is_outside_the_root(self):
         self.add("test_a.py")
         proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.repo)],

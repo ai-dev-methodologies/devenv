@@ -12,7 +12,7 @@
 --jobs     files run at the same time (default 2, so other work on the machine keeps its CPU; never above the number
            of files, whatever the value).
 --serial   one file at a time (same as --jobs 1).
---timeout  seconds one file may run (default 600). A file past it is stopped with everything it started and logged as
+--timeout  seconds one file may run (default 1800). A file past it is stopped with everything it started and logged as
            `timeout`.
 --log      the log file (default: a new `devenv-test-<date>-<pid>.log` in the system temp folder, outside the root).
            Every run writes the log anew and empties `<log>.d/` of `*.txt` first, so a path can be used again. A path
@@ -58,7 +58,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_TIMEOUT = 600.0
+DEFAULT_TIMEOUT = 1800.0
 DEFAULT_JOBS = 2
 NICE = shutil.which("nice")
 RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
