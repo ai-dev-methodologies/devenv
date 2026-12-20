@@ -27,7 +27,7 @@ This agent does not load CLAUDE.md or the user's rules files. The dispatch promp
 - `git stash` push and pop are standalone calls after `git stash list`, never inside `&&` chains.
 - Shell: never name a variable `path`, `status` or `PATH`; zsh does not word-split an unquoted variable, so hold a command in a function or an array; quote any URL that holds `?` or `&`.
 - Never test a secret with an expansion that prints it; use `[ -n "${VAR:-}" ] && echo set || echo unset`. Passwords and tokens never go into a command as literals; if one appears, say once that it needs rotation.
-- A command that can outlast the tool's time limit runs detached with a log file; watch it until it ends before you return. Network commands and loops get a generous timeout.
+- A command that can outlast the tool's time limit is split so that each foreground call ends inside the limit, and the parts run one after another; a subagent's Bash call with `run_in_background` is refused, and a foreground call that outruns its timeout is moved to the background, after which you are not woken. Network commands and loops get a generous timeout.
 - Do not rely on the working directory between calls: use absolute paths or `(cd <dir> && …)`, and run `pwd` before believing "package missing".
 
 ## Return

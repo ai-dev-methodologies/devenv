@@ -1604,7 +1604,7 @@ class ShippedBundleTests(unittest.TestCase):
         for name in ("executor" + "-med", "executor" + "-high", "executor" + "-max"):
             for needle in ("Tests first", "Touch only what the order needs", "Smallest thing that works",
                            "Never simplify away", "only when the order asks", "before the first edit",
-                           "`git stash`", "`PATH`", "literals", "detached with a log file", "`pwd`"):
+                           "`git stash`", "`PATH`", "literals", "each foreground call ends inside the limit", "`pwd`"):
                 self.assertIn(needle, bodies[name], (name, needle))
         for name in ("reviewer" + "-high", "reviewer" + "-xhigh", "judge" + "-max"):
             for needle in ("A green gate is a claim", "fails alone", "\"done\" is a claim", "UNVERIFIED", "literals"):
@@ -1672,7 +1672,11 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertNotIn("persists between calls", body)
                 if not name.startswith("explorer"):
                     self.assertIn("Never leave work running in the background when you return", body)
-                    self.assertIn("watch it until it ends before you return", body)
+                    if name.startswith("executor"):
+                        self.assertIn("each foreground call ends inside the limit", body)
+                        self.assertIn("a subagent's Bash call with `run_in_background` is refused", body)
+                    else:
+                        self.assertIn("watch it until it ends before you return", body)
 
     def test_work_order_rule_holds_the_default_order(self):
         src = dict((t, s) for s, t in self.bundle.files)["rules/parallel-first-main-role.md"]
