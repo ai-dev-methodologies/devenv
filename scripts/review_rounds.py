@@ -114,7 +114,9 @@ lane record `<improve_root>/state/lane-units.tsv` names this verdict file. A lan
 written, and a new lane under a new name is dispatched instead.
 Recorded while the state stands, it starts the count again and the next step asks for the chosen option line in
 main-<unit>.md (and the user's decision from the second structure review of a unit on). The Agent gate does not read
-this state yet.
+this state yet. The `next: structure review` line and the structure gate's refusal end with one sentence naming
+`dispatch_check.py plan <area> <unit> --role structure` (it prints the counted verdicts and the path) and the return
+rules of a structure verdict, STRUCTURE_RETURN_RULES, the only copy of them.
 
 Structure gate (gate_problem; the Agent gate calls it for an `Order file:` order and a `Verdict file:` round, and
 `dispatch_check.py order` for a seal, a reseal and `--dry-run`), in order: a key that ends in `-structure` passes; a
@@ -225,6 +227,76 @@ KO_STRUCTURE = {
              "\N{HANGUL SYLLABLE GO}\N{HANGUL SYLLABLE CIN}\N{HANGUL SYLLABLE DA}",
     "chosen": "\N{HANGUL SYLLABLE GO}\N{HANGUL SYLLABLE REUN} \N{HANGUL SYLLABLE AN}:",
 }
+# The return rules of a structure verdict, the only copy: the structure gate's refusal (gate_problem), the
+# `next: structure review` line of record and `dispatch_check.py plan <area> <unit> --role structure` print these
+# lines, drawn from the checks a saved return meets: copy_saved (no verdict file at the path, line 2, `full text:`),
+# structure_problem (line 1, the finding lines, cause, options, pick), the new-lane check (a new lane with its
+# `Verdict file:` line) and the return gate's mark check (hook_return.needs_mark). The labels come from KO_STRUCTURE.
+STRUCTURE_RETURN_RULES = (
+    "Structure verdict return: write no verdict file; the verdict is recorded from the saved return, and a file at "
+    "the verdict path refuses the record.",
+    f"Line 1 is exactly `{KO_STRUCTURE['found']}` or `{KO_STRUCTURE['none']}` (instead of `Additional instructions "
+    f"received: n`) and line 2 is `H n · M n · L n`; nothing else on these two lines, no method mark.",
+    f"For each counted verdict, as many lines `{KO_STRUCTURE['finding']} <key> r<round> · <finding>` as its H; the "
+    f"cap on findings, the `{{severity, claim, evidence, location}}` line shape and the line 3 verdict of the "
+    f"definition do not apply here; give each finding as a one-line gist so the return stays within the length "
+    f"limit.",
+    f"One line `{KO_STRUCTURE['cause']} <cause>`; with `{KO_STRUCTURE['found']}`, two or more lines "
+    f"`{KO_STRUCTURE['option']} <n>: <option> · {KO_STRUCTURE['cost']} <cost>` with distinct option numbers <n> from "
+    f"1 to 99, where neither the option nor the cost holds `{KO_STRUCTURE['again']}` or the label "
+    f"`{KO_STRUCTURE['cost']}` a second time, then one line `{KO_STRUCTURE['pick']} {KO_STRUCTURE['option']} <n>` "
+    f"whose <n> is one of the option numbers above; with `{KO_STRUCTURE['none']}`, one line "
+    f"`{KO_STRUCTURE['pick']} <what to do>`.",
+    "The order is a new Agent call under a new name with the line `Verdict file: <path>` and no `Order file:` line "
+    "of the unit; record the saved return with `review record <dir> <verdict path> --from-file <saved return> "
+    "--line2 '<saved line 2>'`, <dir> the current folder and <saved line 2> the saved return's line 2; when the "
+    "return was sent back for length, record with `review record <dir> <verdict path> --from-file <saved full text> "
+    "--line2 '<saved line 2>'`, <saved full text> the file its `full text:` line names, not the short reply.",
+    "Lines from line 3 on (findings, cause, options, pick) may end with the method mark the definition asks for, "
+    "and the return holds at least one.",
+)
+
+
+def structure_unit_problem(unit: str) -> str | None:
+    """Why `dispatch_check.py plan <area> <unit> --role structure` does not take `unit`, else None: the unit's
+    structure verdict file `<unit>-structure-verdict.md` is one file name in the area folder only when its key
+    `<unit>-structure` is one KEY_RE takes (so no tab or line break) and the unit holds no '/'. The unit is shown
+    quoted (repr), so the reason stays on one line."""
+    if KEY_RE.fullmatch(unit + STRUCTURE_ENDING) and "/" not in unit:
+        return None
+    return (f"--role structure does not take {unit!r}: its structure verdict file is one file name in the area "
+            f"folder only for a unit with no '/' whose key <unit>{STRUCTURE_ENDING} is a review key (a letter or digit "
+            f"first, then letters, digits and ._:@+-, at most 200 characters)")
+
+
+def structure_rules_tail(area: Path, unit: str, top: Path) -> str:
+    """The end of the structure gate's refusal and of the `next: structure review` line, for the ledger of the
+    repository whose toplevel is `top`: for a unit structure_unit_problem does not take, its reason and that the
+    ledger key needs correcting, nothing else (no structure verdict of it can be ordered or recorded); else where the
+    counted verdicts and the path come from, then STRUCTURE_RETURN_RULES. `plan --role structure` and the record read
+    the ledger of the current folder's repository, so when that is not the one of `top` (another main worktree, or the
+    current folder is outside git or gone) the command changes to `top` first and the record is run from there."""
+    why = structure_unit_problem(unit)
+    if why:
+        return f". {why}; no structure verdict of {unit} can be ordered or recorded, so correct the ledger key first"
+    try:
+        here = Path.cwd()
+        rl = load_sibling("rules_layer")
+        (ours, our_main), (theirs, their_main) = rl.git_layers(here), rl.git_layers(Path(top))
+        same = (ours is not None and theirs is not None
+                and (our_main or ours).resolve() == (their_main or theirs).resolve())
+        place = area if Path(area).is_absolute() else here / area
+    except OSError:  # the current folder is gone
+        same, place = False, area
+    command = f"dispatch_check.py plan {shlex.quote(str(place))} {unit} --role structure"
+    if same:
+        return (f". The counted verdicts (key, round, H) and the verdict path come from `{command}`. "
+                + " ".join(STRUCTURE_RETURN_RULES))
+    return (f". The counted verdicts (key, round, H) and the verdict path come from the ledger of {top}, not the one "
+            f"of the current folder: `cd {shlex.quote(str(top))} && {command}`, and record the saved return from "
+            f"there too, <dir> being {top}. " + " ".join(STRUCTURE_RETURN_RULES))
+
+
 # The exemption keys of the structure gate (gate_problem): the user's decision after a unit's second structure review
 # on, and the user's word that opens a unit that needs a structure review.
 DECISION_ENDING = "-structure-decision"
@@ -545,7 +617,7 @@ def gate_problem(rows: list, state: Path, top: Path, key: str, area: Path, decid
             why += (f". The user's word does not open {unit} here: {project} has {many} lines naming user-open, and "
                     f"that way is on only with one line `user-open: on` in `## {SECTION}` of a devenv.local.md "
                     f"(or none)")
-        return why
+        return why + structure_rules_tail(area, unit, top)
     if not st["chosen"]:
         # the round `chosen` is matched against (unit_state's count again, unchanged): the ledger round of the latest
         # structure verdict recorded while the state stood, not the number of such verdicts
@@ -1249,7 +1321,7 @@ def record_steps(args, state: Path, top: Path, copied: list) -> str:
         if st["needs_user"]:
             line += (f". This is structure review {st['structures'] + 1} of {st['unit']}: it clears only with the "
                      f"user's decision recorded as well")
-        return line
+        return line + structure_rules_tail(Path(args.verdict).resolve(strict=False).parent, st["unit"], top)
 
     with locked_ledger(state, top) as (fh, rows):
         same = next((r for r in rows if r[0] == key and r[5] == digest), None)
