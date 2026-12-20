@@ -66,7 +66,7 @@ uv run --no-project python scripts/test_runner.py --root .
 ```
 
 - The whole suite does not run per work unit. A unit runs the files it touches with `--only`; the whole suite runs once on the merged tree.
-- The runner stops a file at 600 seconds. `test_hook_read.py` and `test_handoff_state.py` take 5 to 7 minutes on a quiet machine, so under heavy load they end as `timeout N` with exit 1. Check the load (`uptime`) before reading that as a failure.
+- The runner stops a file at 1800 seconds. `test_hook_read.py` and `test_handoff_state.py` take 5 to 7 minutes on a quiet machine and about 20 minutes under heavy load, so on a machine loaded even more they end as `timeout N` with exit 1. Check the load (`uptime`) before reading that as a failure.
 - There is no lint or build step. `tests/test_docs.py` checks the documents (forbidden strings, Hangul only where it is allowed), and `tests/test_baseline.py` pins the baseline files.
 
 # Architecture
