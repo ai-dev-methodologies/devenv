@@ -462,9 +462,12 @@ REQUIRED_LINES = [
     ("A target is `--doc <path>` (a design document, repeatable) or `--range <base>..<tip>` (a"
      " code change), or both."),
     ("The output folder is `<records_root>/<area>/`, where `records_root` is the key of that name"
-     " in the `## paths` section of the rules files, read as the rules layer reads it (the project"
-     " file over the user file), or `.claude/reports` when no layer sets it; create the folder"
-     " when it is missing."),
+     " in the `## paths` section of the rules files, read as the `paths` command of the rules"
+     " layer prints it (`rules_layer.py paths <top folder of the work tree> --key records_root`,"
+     " run through `devenv-py` with `--py ${user_config.python}` like the commands below; the"
+     " local project file, then the tracked file `.claude/devenv.md` of the main worktree, then"
+     " the user file), or `.claude/reports` when no layer sets it; create the folder when it is"
+     " missing."),
     ("The user file is `~/.claude/devenv.local.md`; the project file is `.claude/devenv.local.md`"
      " under the top folder of the work tree, or under the main work tree when the session is in a"
      " linked work tree and the first one is missing; a `records_root` value that is empty, starts"
