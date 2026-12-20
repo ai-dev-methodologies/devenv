@@ -72,6 +72,11 @@ class SecondJudgmentLaneTests(unittest.TestCase):
         self.assertEqual(("judge-unit-max", "project", [], None), rl.second_judgment(None, project))
         project = self.project("## second-judgment: why\nlane: judge-med\n")
         self.assertEqual(("judge-med", "project", [], None), rl.second_judgment(None, project))
+        # (b2) the outside review tool is a value the project layer may pick too; it is not a Claude lane type
+        project = self.project(f"## second-judgment\nlane: {OUTSIDE_TOOL}\n")
+        self.assertEqual((OUTSIDE_TOOL, "project", [], None), rl.second_judgment(None, project))
+        self.assertNotIn(OUTSIDE_TOOL, rl.SECOND_JUDGMENT_LANES)
+        self.assertEqual(LANES, rl.SECOND_JUDGMENT_LANES)
         # (c) a section only inside a fence is not read
         project = self.project("```\n## second-judgment\nlane: judge-med\n```\n")
         self.assertEqual(("judge-xhigh", "engine", [], None), rl.second_judgment(None, project))
@@ -91,7 +96,8 @@ class SecondJudgmentLaneTests(unittest.TestCase):
         cases = [
             ("## second-judgment\nlane: opus\n", NEW, "is not one of"),
             ("## second-judgment\nlane: " + FINAL + "\n", NEW, "is not one of"),
-            (f"## second-judgment\nlane: {OUTSIDE_TOOL}\n", NEW, "not open"),
+            (f"## second-judgment\nlane: {OUTSIDE_TOOL.upper()}\n", NEW, "is not one of"),
+            (f"## second-judgment\nlane: {OUTSIDE_TOOL}\n", "handoff-rules.local.md", "older file name"),
             ("## second-judgment\nlane:\n", NEW, "is not one of"),
             ("## second-judgment\nlane: `judge-med`\n", NEW, "is not one of"),
             ("## second-judgment\nlane: judge-med\nlane: judge-xhigh\n", NEW, "holds 2"),
@@ -124,6 +130,9 @@ class SecondJudgmentLaneTests(unittest.TestCase):
         project.unlink()
         self.assertEqual((0, "lane: judge-xhigh (engine)\n", ""), self.run_command(self.repo, "--home", self.home))
         self.project(f"## second-judgment\nlane: {OUTSIDE_TOOL}\n")
+        self.assertEqual((0, f"lane: {OUTSIDE_TOOL} (project)\n", ""),
+                         self.run_command(self.repo, "--home", self.home))
+        self.project("## second-judgment\nlane: opus\n")
         code, out, err = self.run_command(self.repo, "--home", self.home)
         self.assertEqual((3, ""), (code, out))
         self.assertEqual(1, len(err.splitlines()), err)

@@ -16,6 +16,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "review_rounds.py"
@@ -281,6 +282,283 @@ class StatusTests(RoundsCase):
         self.assertIn(f"plan-review\t2\tr1 H 1 · M 1 · L 0 · sha256 {first}, r2 H 0 · M 0 · L 2 · sha256 {second}",
                       proc.stdout)
         self.assertIn("cap: 1", proc.stdout)
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(f"{name}_for_rounds_tests", ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+XV = load_script("cross_verify_run")  # the runner: its ledger writer, tool name and output part are used as they are
+OUTSIDE = "cross-" + "critic"
+
+
+def answer(h=0, first=None, body="the change holds", attempt="a1"):
+    """A stage 1 answer of the runner's shape: first line, count line, one item line per finding, the end line."""
+    head = first if first is not None else ("pass" if h == 0 else "needs changes")
+    items = "".join(f"H{i} · finding {i}\n" for i in range(1, h + 1))
+    return f"{head}\nH {h} · M 0 · L 0\n{items}{body}\nend S1 {attempt}\n"
+
+
+class OutsideJudgeTests(RoundsCase):
+    """The outside second-judgment order, decision 3: in a project whose `## second-judgment` lane is the outside review tool, a `-judge`
+    verdict is recorded with no Agent gate reservation only when the runner's ledger of the mapped name (`<name>-judge`,
+    later rounds `<name>-judge-r<N>`) beside it holds a completed stage 1 attempt-end line whose answer_sha256 is the
+    sha256 of the verdict file (fix pass 1: by hash only; copied by record from the runner's stage 1 output when it is
+    not there yet, those bytes passing the same check). The check runs for every round, whether the Agent gate is on or off. The Agent gate is on here: the
+    account's home and HOME are the test home, which holds a baseline state with the tier group chosen."""
+
+    def setUp(self):
+        super().setUp()
+        self.area = self.repo / "work"
+        self.xv = self.area / ".xv"  # fix pass 2: the runner's area is the dot folder beside the verdict file
+        self.xv.mkdir()
+        self.project(f"## second-judgment\nlane: {OUTSIDE}\n")
+        self.gate(True)
+
+    def gate(self, on):
+        _, groups = load_script("baseline_sync").read_manifest(ROOT / "baseline")
+        tier = sorted({g for t, g in groups.items() if t.startswith("agents/")})
+        state = self.home / ".claude" / "state"
+        state.mkdir(exist_ok=True)
+        (state / "devenv-baseline.json").write_text(
+            '{"version": "x", "consent": true, "groups": %s}' % ("[\"" + tier[0] + "\"]" if on else "[]"),
+            encoding="utf-8")
+
+    def run_tool(self, *args):
+        env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+        with mock.patch.dict(os.environ, env), mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_dir=str(self.home))):
+            return super().run_tool(*args)
+
+    def runner(self, stem, text, outcome="completed", stage="S1", output=True, digest=None, area=None):
+        """The runner's ledger line of one ended attempt (written by the runner's own ledger writer) and, when
+        `output`, its stage output file, in the runner's area (the dot folder unless `area` names another)."""
+        area = area or self.xv
+        XV.ledger_append(area, stem, {"stage": stage, "lane": XV.TOOL, "kind": "attempt-end", "attempt": "a1",
+                                      "outcome": outcome,
+                                      "answer_sha256": digest or hashlib.sha256(text.encode()).hexdigest()})
+        if output:
+            self.output(stem, area).write_bytes(text.encode("utf-8"))
+
+    def output(self, stem, area=None):
+        return (area or self.xv) / f"{stem}-xv-{XV.OUTPUT_PARTS[1]}.md"
+
+    def judge(self, name="x-judge-verdict.md"):
+        return self.area / name
+
+    def refused(self, proc, needle, *keys):
+        self.assertEqual(USAGE, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(needle, proc.stderr)
+        for key in keys or ("x-judge",):
+            self.assertEqual([], [r for r in self.rows() if r[0] == key])
+
+    def test_the_runner_answer_is_copied_into_the_missing_verdict_file_and_recorded(self):
+        text = answer(1)
+        self.runner("x-judge", text)
+        proc = self.record(path=self.judge())
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("recorded: x-judge round 1: H 1 · M 0 · L 0", proc.stdout)
+        self.assertEqual(text.encode(), self.judge().read_bytes())
+        self.assertEqual([("x-judge", "1", "1", hashlib.sha256(text.encode()).hexdigest())],
+                         [(r[0], r[1], r[2], r[5]) for r in self.rows()])
+
+    def test_a_verdict_file_with_the_same_bytes_is_recorded_without_a_copy_and_pass_is_taken(self):
+        text = answer(0)
+        self.assertTrue(text.startswith("pass\n"))
+        self.runner("x-judge", text)
+        self.judge().write_bytes(text.encode())
+        proc = self.record(path=self.judge())
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("recorded: x-judge round 1: H 0 · M 0 · L 0", proc.stdout)
+        self.assertIn("next: proceed", proc.stdout)
+
+    def test_later_rounds_need_their_own_runner_name_and_the_check_runs_for_them_too(self):
+        self.runner("x-judge", answer(1))
+        self.assertEqual(OK, self.record(path=self.judge()).returncode)
+        later = self.judge("x-judge-verdict.r2.md")
+        # round 1 is recorded, yet round 2 is not taken from round 1's runner files or as a plain file
+        later.write_bytes(answer(0, body="written by hand").encode())
+        self.refused(self.record(path=later), "x-judge-r2-xv-ledger.jsonl", "x-judge-r2")
+        self.assertEqual(1, len(self.rows()))
+        later.unlink()
+        text = answer(0, body="the fix holds")
+        self.runner("x-judge-r2", text)
+        proc = self.record(path=later)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("recorded: x-judge round 2: H 0 · M 0 · L 0", proc.stdout)
+        self.assertEqual(text.encode(), later.read_bytes())
+
+    def test_the_check_holds_where_the_gate_of_agent_calls_is_off(self):
+        self.gate(False)
+        self.judge().write_bytes(answer(0).encode())
+        self.refused(self.record(path=self.judge()), "x-judge-xv-ledger.jsonl")
+
+    def test_no_runner_ledger_is_refused_and_nothing_is_written(self):
+        self.output("x-judge").write_bytes(answer(0).encode())
+        proc = self.record(path=self.judge())
+        self.refused(proc, "x-judge-xv-ledger.jsonl")
+        self.assertIn("cross_verify_run.py", proc.stderr)
+        self.assertFalse(self.judge().exists())
+        self.assertFalse(self.ledger.exists())
+
+    def test_no_completed_stage_1_line_is_refused(self):
+        text = answer(0)
+        for name, kw in (("transient", {"outcome": "transient"}), ("stage 2", {"stage": "S2"}),
+                         ("content problem", {"outcome": "content-problem"})):
+            with self.subTest(name=name):
+                for p in self.xv.glob("x-judge-xv-*"):
+                    p.unlink()
+                self.runner("x-judge", text, **kw)
+                self.refused(self.record(path=self.judge()), "completed stage 1")
+                self.assertFalse(self.judge().exists())
+
+    def test_an_output_whose_hash_is_not_the_ledger_line_is_refused(self):
+        self.runner("x-judge", answer(1), digest=hashlib.sha256(answer(0).encode()).hexdigest())
+        self.refused(self.record(path=self.judge()), "answer_sha256")
+        self.assertFalse(self.judge().exists())
+
+    def test_an_output_edited_by_hand_is_not_copied_or_recorded(self):
+        """Fix pass 1: the stage output is not guarded, so its copied bytes pass the ledger's hash check too."""
+        self.runner("x-judge", answer(1))
+        self.output("x-judge").write_bytes(answer(0).encode())  # H 1 turned into H 0 by hand
+        self.refused(self.record(path=self.judge()), "answer_sha256")
+        self.assertFalse(self.judge().exists())
+
+    def test_no_verdict_file_and_no_output_is_refused(self):
+        self.runner("x-judge", answer(0), output=False)
+        self.refused(self.record(path=self.judge()), "x-judge-xv-")
+        self.assertFalse(self.judge().exists())
+
+    def test_the_check_is_by_hash_only_so_a_renamed_output_does_not_matter(self):
+        """Fix pass 1: the verdict file's sha256 against the ledger is the whole check; the output may be gone (the
+        skill renamed it) or differ."""
+        text = answer(1)
+        self.runner("x-judge", text)
+        self.judge().write_bytes(text.encode())
+        self.output("x-judge").rename(self.xv / "x-judge-xv-out.rej1.md")
+        proc = self.record(path=self.judge())
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("recorded: x-judge round 1: H 1 · M 0 · L 0", proc.stdout)
+
+    def test_a_verdict_file_that_is_not_the_runner_answer_is_refused_and_left_as_it_is(self):
+        text = answer(1)
+        self.runner("x-judge", text)
+        edited = answer(0)  # the main session rewrote the verdict: H 1 became H 0
+        self.judge().write_bytes(edited.encode())
+        self.refused(self.record(path=self.judge()), "answer_sha256")
+        self.assertEqual(edited.encode(), self.judge().read_bytes())
+
+    def test_a_save_from_a_lane_return_is_refused(self):
+        self.runner("x-judge", answer(0))
+        saved = self.home / ".claude" / "state" / "returns" / "s" / "a1-1.md"
+        saved.parent.mkdir(parents=True)
+        saved.write_text(answer(0), encoding="utf-8")
+        proc = self.record(None, "--from-file", saved, "--line2", "H 0 · M 0 · L 0", path=self.judge())
+        self.refused(proc, "--from-file")
+
+    def test_a_unit_name_the_runner_cannot_take_is_refused_with_the_form(self):
+        for name, key in (("X-judge-verdict.md", "X-judge"), ("x.y-judge-verdict.md", "x.y-judge"),
+                          ("x-JUDGE-verdict.md", "x-JUDGE")):
+            with self.subTest(name=name):
+                self.judge(name).write_bytes(answer(0).encode())
+                self.refused(self.record(path=self.judge(name)), "^[a-z0-9][a-z0-9-]*$", key)
+        # a `-judge` key from a file name that does not map to a runner name
+        other = self.judge("x-judge.md")
+        other.write_bytes(answer(0).encode())
+        self.refused(self.record(path=other), "-judge-verdict.md")
+
+    def test_the_runner_files_are_read_from_the_dot_folder_only(self):
+        """Fix pass 2 (H): the runner's area is `<verdict folder>/.xv`, so its files never stand in the order's area;
+        runner files beside the verdict file are not read."""
+        self.runner("x-judge", answer(0), area=self.area)
+        proc = self.record(path=self.judge())
+        self.refused(proc, str(self.xv / "x-judge-xv-ledger.jsonl"))
+        self.assertIn("--area " + str(self.xv), proc.stderr)
+        self.assertFalse(self.judge().exists())
+
+    def test_two_completed_answers_under_one_name_are_refused(self):
+        """Fix pass 2 (M): a second completed stage 1 answer under the same name would let an answer with H be
+        dropped unrecorded, so no answer of that name is recorded."""
+        self.runner("x-judge", answer(1))
+        self.runner("x-judge", answer(0, body="the second roll"))
+        for present in (False, True):
+            with self.subTest(verdict_file=present):
+                if present:
+                    self.judge().write_bytes(answer(0, body="the second roll").encode())
+                self.refused(self.record(path=self.judge()), "one name has one completed answer")
+
+    def test_a_round_is_never_skipped(self):
+        """Fix pass 2 (M): the verdict file's round must be the key's recorded rounds plus one."""
+        self.runner("x-judge-r2", answer(0))
+        later = self.judge("x-judge-verdict.r2.md")
+        proc = self.record(path=later)
+        self.refused(proc, "never skipped")
+        self.assertIn("x-judge-verdict.md", proc.stderr)
+        self.assertFalse(later.exists())
+        # round 1 recorded, then a round-1 file with other bytes (a new roll of round 1) is refused too
+        self.runner("x-judge", answer(1))
+        self.assertEqual(OK, self.record(path=self.judge()).returncode)
+        self.judge().write_bytes(answer(0, body="rolled again").encode())
+        self.refused(self.record(path=self.judge()), "never skipped", "x-judge-none")
+        self.assertEqual(1, len(self.rows()))
+        # the same bytes recorded again stay `already recorded`
+        self.judge().write_bytes(answer(1).encode())
+        proc = self.record(path=self.judge())
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertIn("already recorded: x-judge round 1", proc.stdout)
+
+    def test_a_round_past_the_cap_needs_the_users_exemption(self):
+        """Fix pass 2 (M): the cap and the exemption the Agent gate applies to a judge lane's round apply here: with
+        the engine cap of 1, round 1 with H, then its confirmation round with H, then round 3 has no exemption."""
+        self.runner("x-judge", answer(1))
+        self.assertEqual(OK, self.record(path=self.judge()).returncode)
+        self.runner("x-judge-r2", answer(1, body="still open"))
+        proc = self.record(path=self.judge("x-judge-verdict.r2.md"))
+        self.assertEqual(OK, proc.returncode, proc.stderr)  # the confirmation round
+        self.runner("x-judge-r3", answer(0, body="closed at last"))
+        third = self.judge("x-judge-verdict.r3.md")
+        proc = self.record(path=third)
+        self.refused(proc, "the user's exemption for that round", "x-judge-none")
+        self.assertIn("exempt-record", proc.stderr)
+        self.assertEqual(2, len(self.rows()))
+        self.assertFalse(third.exists())
+
+    def test_a_unit_that_needs_a_structure_review_takes_no_judge_round(self):
+        """Fix pass 2 (M): the structure gate the Agent gate applies to a judge lane's round applies here: three
+        verdicts with H of unit x stand it for a structure review."""
+        for n in range(3):
+            plain = self.judge("x-verdict.md" if n == 0 else f"x-verdict.r{n + 1}.md")
+            self.assertEqual(OK, self.record(verdict(1, body=f"review {n}"), path=plain).returncode)
+        self.runner("x-judge", answer(0))
+        self.refused(self.record(path=self.judge()), "needs a structure review")
+        self.assertFalse(self.judge().exists())
+
+    def test_a_reservation_is_no_way_in_here(self):
+        """The gate never reserves a `-judge` round in such a project; a reservation row found anyway is not taken."""
+        self.judge().write_bytes(answer(0).encode())
+        running = self.repo / STATE / "review-running.tsv"
+        running.parent.mkdir(parents=True, exist_ok=True)
+        running.write_text("# header\n" + "\t".join(["x-judge", "1", str(self.judge()), "-", "-", "9999999999"])
+                           + "\n", encoding="utf-8")
+        self.refused(self.record(path=self.judge()), "x-judge-xv-ledger.jsonl")
+
+    def test_another_lane_keeps_the_reservation_rule_and_takes_no_runner_answer(self):
+        """R1: with the runner's files all in place, a project on a Claude lane (or the engine default, or a lane
+        that cannot be read) still needs the Agent gate's reservation for round 1."""
+        self.runner("x-judge", answer(0))
+        for text in ("## second-judgment\nlane: judge-med\n", "## paths\nimprove_root: .improve\n",
+                     f"## second-judgment\nlane: {OUTSIDE.upper()}\n"):
+            with self.subTest(text=text):
+                self.project(text)
+                self.judge().write_bytes(answer(0).encode())
+                self.refused(self.record(path=self.judge()), "no reservation")
+        # with the gate off, such a project records any `-judge` verdict as before
+        self.gate(False)
+        self.project("## second-judgment\nlane: judge-med\n")
+        self.judge().write_bytes(answer(0, body="any text").encode())
+        self.assertEqual(OK, self.record(path=self.judge()).returncode)
 
 
 if __name__ == "__main__":
