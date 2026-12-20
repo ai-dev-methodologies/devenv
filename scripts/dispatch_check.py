@@ -244,7 +244,8 @@ Close (`close`, X0 to X8): the main session runs it after the return, before it 
       stderr line starts with OK) and `OK · Ran >= <n>`; `<n>` lines of stdout; stdout trimmed equal to `<n>` or
       to the backticked text, these three with exit 0. grep0 passes on exit 1 only. files0 passes when no path or
       glob matches. No row runs without a seal or after the order changed without `--order-amended`.
-  X4  the return file has a line that starts (after `- `) with each of the two closing labels, and one that starts
+  X4  the return file has a line that starts (after `- `) with each of the two closing labels or its English pair
+      (CLOSING_ENGLISH; a failure names the Korean label), and one that starts
       with `C<n>` for every run, grep0 and files0 row.
   X5  verdict rows: the latest file of the row's lane (the largest `.r<N>`) has a round ledger row under its key
       with its sha256, the ledger's last round of that key (the largest round) is that file, and it says H 0
@@ -402,6 +403,8 @@ SETTINGS_FILES = ("settings.json", "settings.local.json")  # rule files, and cod
 TEST_NAME = re.compile(r"test_.*\.py|.+_test\.[^.]+|.+\.(?:test|spec)\.[^.]+")  # G1: a test file by its name
 WILDCARD = re.compile(r"[*?\[]")  # a glob part with one of these is not part of the glob's fixed head (G2)
 UPGRADE_ENGLISH = "Upgrade basis:"  # the English label of the upgrade line (the Korean one is KO_LABELS "upgrade")
+# X4: the English pair of each closing head, as the agent definitions' `## Return` asks for it (tests pin the text)
+CLOSING_ENGLISH = {"decisions": "Key decision and why", "better": "Order wrong or better way"}
 CODE_SUFFIXES = (".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java",
                  ".rb", ".json", ".toml", ".yml", ".yaml")  # ceiling: a list of suffixes, no content is read
 DOC_SUFFIXES = (".md", ".txt", ".rst")
@@ -2859,7 +2862,7 @@ def return_problems(o: Order) -> list:
     lines = [ln.strip() for ln in text.splitlines()]
     lines = [ln[2:] if ln.startswith("- ") else ln for ln in lines]
     out = [f"close: return lacks {KO_LABELS[k]}" for k in ("decisions", "better")
-           if not any(ln.startswith(KO_LABELS[k]) for ln in lines)]
+           if not any(ln.startswith((KO_LABELS[k], CLOSING_ENGLISH[k])) for ln in lines)]
     for row in o.rows:
         m = ROW.match(row)
         if m and m.group(2) in ("run", "grep0", "files0") and \
