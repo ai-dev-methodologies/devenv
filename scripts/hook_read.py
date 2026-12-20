@@ -4709,6 +4709,13 @@ VERDICT_REASON = ("[devenv] Denied: an implementation tier (its definition sets 
 SUBAGENT_UNJUDGED_REASON = ("[devenv] Denied: this subagent call could not be judged ({}), so it does not go ahead. "
                             "Report the command in your return; a defect of the guard is not a reason to work around "
                             "it.")
+SUBAGENT_BACKGROUND_REASON = ("[devenv] Denied: a subagent may not start a Bash command with `run_in_background`. A "
+                              "lane that ends its turn while its own background command runs is not woken when that "
+                              "command ends, so the work stops. Run the same command in the foreground and wait for it "
+                              "to end; if one call does not finish it, split the run so that each call ends inside "
+                              "the tool's timeout; a call that outruns its timeout is moved to the background and "
+                              "stalls the same way. A process that must stay up while you work is started by the shell "
+                              "inside a foreground command and ended before you return.")
 TIME_LIMIT = 5.0  # seconds for the judgement of one subagent call (main decision 6); POSIX only (SIGALRM)
 # The names that close a subagent command (main decision 16): the engine scripts, the seal folder, a verdict file.
 ENGINE_SCRIPTS = ("devenv_engine.py", "dispatch_check.py", "review_rounds.py", "lane_ledger.py", "records.py",
@@ -5929,6 +5936,9 @@ def decide(data, root):
         return deny(SEAL_REASON), {"guard": 14, "unknown": 0}, None
     if hit == 18:
         return deny(PLACED_REASON), {"guard": 18, "unknown": 0}, None
+    # a subagent's background Bash is refused, lean mode on or off: the lane is not woken when it ends (order lanebg)
+    if tool == "Bash" and isinstance(agent, str) and agent and tool_input.get("run_in_background"):
+        return deny(SUBAGENT_BACKGROUND_REASON), {"guard": 20, "unknown": 0}, None
     sub_bash = tool == "Bash" and isinstance(agent, str) and bool(agent)
     # a review lane's verdict heredoc (one `cat > <name>-verdict*.md <<'DEVENV_VERDICT_EOF'`): its body is data, so the
     # subagent guards below do not read it (main decision 17); the target path was judged above

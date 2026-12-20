@@ -2265,5 +2265,68 @@ class ReadOutputWriteTests(HookReadCase):
                 self.assertIn("/nonexistent/f" + name, reason)
 
 
+class SubagentBackgroundBashTests(HookReadCase):
+    """Order lanebg: a subagent Bash call with `run_in_background` set is refused (counter `guard` 20), lean mode on
+    or off; a main session call and a subagent call without the flag are decided as before."""
+
+    COMMANDS = ("ls -la", "make test")
+
+    def bash_call(self, command, agent=None, **flag):
+        data = self.bash(command)
+        data["tool_input"].update(flag)
+        if agent is not None:
+            data["agent_id"] = agent
+        return data
+
+    def reason(self):
+        return load("hook_read").SUBAGENT_BACKGROUND_REASON
+
+    def test_a_subagent_background_call_is_refused_with_the_fixed_reason(self):  # (a)
+        self.lean_on()
+        self.dev_on()  # events are recorded in developer mode only
+        for cmd in self.COMMANDS:
+            with self.subTest(cmd=cmd):
+                reason = self.assertDenied(self.bash_call(cmd, "a0123456789abcdef", run_in_background=True))
+                self.assertEqual(self.reason(), reason)
+                self.assertNotIn(cmd, reason)
+        self.assertEqual([20, 20], [e.get("guard") for e in self.events() if e.get("kind") == "read_deny"])
+
+    def test_b_a_subagent_call_without_the_flag_is_decided_as_before(self):  # (b)
+        self.lean_on()
+        self.dev_on()  # events are recorded in developer mode only
+        for flag in ({}, {"run_in_background": False}, {"run_in_background": None}):
+            for cmd in self.COMMANDS:
+                with self.subTest(cmd=cmd, flag=flag):
+                    self.assertAllowed(self.bash_call(cmd, "a0123456789abcdef", **flag))
+        self.assertEqual([], self.events())
+
+    def test_c_a_main_session_background_call_is_decided_as_before(self):  # (c)
+        self.lean_on()
+        self.dev_on()  # events are recorded in developer mode only
+        for agent in (None, ""):
+            for cmd in self.COMMANDS:
+                with self.subTest(cmd=cmd, agent=agent):
+                    self.assertAllowed(self.bash_call(cmd, agent, run_in_background=True))
+        self.assertEqual([], self.events())
+
+    def test_d_lean_off_does_not_lift_the_refusal(self):  # (d)
+        devenv_state.lean_set(False, str(self.proj), root=self.root)
+        reason = self.assertDenied(self.bash_call("ls -la", "a0123456789abcdef", run_in_background=True))
+        self.assertEqual(self.reason(), reason)
+
+    def test_e_a_true_value_that_is_not_a_bool_is_refused(self):  # (e)
+        for value in ("true", "false", 1, ["x"], {"a": 1}):
+            with self.subTest(value=value):
+                reason = self.assertDenied(self.bash_call("ls -la", "a0123456789abcdef", run_in_background=value))
+                self.assertEqual(self.reason(), reason)
+
+    def test_the_reason_says_what_why_and_how(self):
+        reason = self.reason()
+        self.assertTrue(reason.startswith("[devenv] Denied: "), reason)
+        for words in ("subagent", "run_in_background", "not woken", "foreground", "timeout", "before you return"):
+            with self.subTest(words=words):
+                self.assertIn(words, reason)
+
+
 if __name__ == "__main__":
     unittest.main()
