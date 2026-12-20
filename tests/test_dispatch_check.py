@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock  # judgedef-u2:
@@ -27,6 +28,8 @@ SCRIPT = ROOT / "scripts" / "dispatch_check.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "dispatch" / "order.md"
 CLOSE_FIXTURE = ROOT / "tests" / "fixtures" / "dispatch" / "close.md"
 RETURN = "수신한 추가 지시 0건\nC1 PASS\nC2 PASS\nC3 PASS\nC4 PASS\n- 주요 결정과 이유: 견본\n- 더 나은 길: 없음\n"
+RETURN_EN = RETURN.replace("- 주요 결정과 이유: 견본", "- Key decision and why: sample").replace(
+    "- 더 나은 길: 없음", "- Order wrong or better way: none")
 VERDICT = "# verdict\nH 0 · M 0 · L 0\n"
 GOAL = "# goal review\nH 0 · M 1 · L 0\n"
 SAMPLE_GRADE = "grade: proposed ② (1 code path) · header ④"  # gradeplan G5: the sample order's write list
@@ -823,6 +826,28 @@ class CloseRowTests(CloseCase):
         ret.unlink()
         self.refuses(path, "close: return lacks the file .improve/engine/demo-return.md")
 
+    def test_return_english_closing_heads_close(self):  # closefmt (a): the heads the agent definitions ask for
+        path = self.dispatch()
+        self.work(ret=RETURN_EN)
+        self.review()
+        self.assertNotIn("return lacks", self.closes(path, "--judged", "C8"))
+
+    def test_return_mixed_closing_heads_close(self):  # closefmt (c)
+        path = self.dispatch()
+        self.work(ret=RETURN.replace("- 더 나은 길: 없음", "- Order wrong or better way: none"))
+        self.review()
+        self.assertNotIn("return lacks", self.closes(path, "--judged", "C8"))
+
+    def test_return_without_closing_heads_keeps_failure_texts(self):  # closefmt (d) and (e)
+        path = self.ready()
+        ret = self.area / "demo-return.md"
+        ret.write_text(RETURN.replace("- 주요 결정과 이유: 견본\n- 더 나은 길: 없음\n", ""), encoding="utf-8")
+        self.refuses(path, "close: return lacks 주요 결정과 이유\n", "close: return lacks 더 나은 길\n")
+        ret.write_text(RETURN_EN.replace("- Order wrong or better way: none\n", ""), encoding="utf-8")
+        self.assertNotIn("주요 결정과 이유", self.refuses(path, "close: return lacks 더 나은 길\n"))
+        ret.write_text(RETURN_EN.replace("- Key decision and why: sample\n", ""), encoding="utf-8")
+        self.assertNotIn("더 나은 길", self.refuses(path, "close: return lacks 주요 결정과 이유\n"))
+
     def test_verdict_latest_must_match_ledger_row(self):
         path = self.dispatch()
         self.work()
@@ -855,6 +880,43 @@ class CloseRowTests(CloseCase):
         self.work()
         self.review()
         self.assertIn("close: resealed: why", self.closes(path, "--judged", "C8"))
+
+
+class ReturnHeadTests(unittest.TestCase):
+    """closefmt: return_problems takes each closing line with the Korean head or its English pair, in process."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("dispatch_check_closefmt", SCRIPT)
+        cls.dc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.dc)
+
+    def problems(self, text):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        area = Path(tmp.name)
+        (area / "demo-return.md").write_text(text, encoding="utf-8")
+        return self.dc.return_problems(types.SimpleNamespace(area=area, name="demo", rows=[], top=area))
+
+    def test_closing_heads(self):  # (a) to (e) of the order, and a case-sensitive English head
+        ko_d, ko_b = "- 주요 결정과 이유: x\n", "- 더 나은 길: 없음\n"
+        en_d, en_b = "Key decision and why: x\n", "  - Order wrong or better way: none\n"
+        lack_d, lack_b = "close: return lacks 주요 결정과 이유", "close: return lacks 더 나은 길"
+        for text, want in ((en_d + en_b, []), (ko_d + ko_b, []), (ko_d + en_b, []), (en_d + ko_b, []),
+                           ("C1 PASS\n", [lack_d, lack_b]), (en_d, [lack_b]), (en_b, [lack_d]),
+                           ("key decision and why: x\n" + en_b, [lack_d]),
+                           ("Decision: Key decision and why: x\n" + ko_b, [lack_d])):
+            with self.subTest(text=text):
+                self.assertEqual(want, self.problems(text))
+
+    def test_english_heads_match_the_agent_definitions(self):  # (f): a changed definition kills this test
+        self.assertEqual({"decisions", "better"}, set(self.dc.CLOSING_ENGLISH))
+        for name in (f"executor-{tier}.md" for tier in ("high", "med", "max")):  # role ids split for test_docs A9
+            text = (ROOT / "baseline" / "files" / "agents" / name).read_text(encoding="utf-8")
+            section = text.split("\n## Return\n", 1)[1].split("\n## ", 1)[0]
+            for head in self.dc.CLOSING_ENGLISH.values():
+                with self.subTest(name=name, head=head):
+                    self.assertIn(f"`{head}: ", section)
 
 
 class CloseAreaTests(CloseCase):
