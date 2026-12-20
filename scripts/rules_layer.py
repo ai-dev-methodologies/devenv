@@ -135,6 +135,10 @@ from pathlib import Path, PurePosixPath
 
 NEW_NAME = "devenv.local.md"
 LEGACY_NAME = "handoff-rules.local.md"
+# The tracked project file (C-45): `.claude/devenv.md` of the main worktree, which git tracks, holds the repository's
+# facts. Only TRACKED_IDS are read from it, each only when the local project file holds no such section.
+TRACKED_NAME = "devenv.md"
+TRACKED_IDS = ("paths", "grade-gates")
 HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
@@ -338,6 +342,42 @@ def project_file(top: Path, main_tree: Path | None = None) -> tuple[Path | None,
                 f".claude/{NEW_NAME}", f".claude/{LEGACY_NAME}")
 
 
+def tracked_file(top, main_tree=None) -> Path | None:
+    """The tracked project file `.claude/devenv.md` of the main worktree (of `top` when there is no separate main
+    worktree), or None when it is not a file. A linked worktree's own copy is never read, so a unit that changes the
+    file on its branch does not change its own records place or grade proposal."""
+    path = Path(main_tree if main_tree is not None else top) / ".claude" / TRACKED_NAME
+    return path if path.is_file() else None
+
+
+def project_source(section: str, local, tracked):
+    """The file the project layer's `## <section>` (one of TRACKED_IDS) is read from: the local project file when it
+    holds that section, else the tracked file. A local file that cannot be read counts as holding it, so its problem
+    is reported and not passed over."""
+    if tracked is None:
+        return local
+    try:
+        if section in present(local, (section,)):
+            return local
+    except (OSError, UnicodeDecodeError):
+        return local
+    return tracked
+
+
+def hidden_note(section: str, local, tracked) -> str | None:
+    """The one line saying that the local project file's `## <section>` (an empty one too) hides the tracked file's,
+    or None: the local section still wins whole (project_source); this only says so. A file that cannot be read gives
+    no line, since its reader reports it."""
+    if tracked is None or local is None:
+        return None
+    try:
+        if section not in present(tracked, (section,)) or section not in present(local, (section,)):
+            return None
+    except (OSError, UnicodeDecodeError):
+        return None
+    return f"`## {section}` in {tracked} is not read; {local} holds the section"
+
+
 # --- reading sections ----------------------------------------------------------------------------------
 def known_ids(path: Path) -> tuple:
     return HANDOFF_IDS if Path(path).name == LEGACY_NAME else KNOWN_SECTIONS
@@ -516,16 +556,21 @@ def stray_lines(path, section):
     return out
 
 
-def paths(layer_files, issues=None) -> tuple[dict, list[str]]:
+def paths(layer_files, issues=None, tracked=None) -> tuple[dict, list[str]]:
     """{key: (relative path or None, "engine" | "user" | "project")} from `## paths` in the given files
     (user layer first, then project layer; None, missing files and the older file name are skipped).
+    `tracked`, the tracked project file (tracked_file), stands in for the project layer file when that holds no
+    `## paths` (project_source); its values are the project layer's.
     `issues`, when a list, receives (layer, file, key or None, reason) for every problem, the ones the default
     mode only warns about and lines that are not `key: value` lines (`paths --strict` stops on them)."""
     values = {key: (value, "engine") for key, value in PATH_DEFAULTS.items()}
     warns = []
     issues = [] if issues is None else issues
+    layer_files = list(layer_files)
+    if tracked is not None:
+        layer_files[1] = project_source("paths", layer_files[1], tracked)
     for path, layer in zip(layer_files, ("user", "project")):
-        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+        if path is None or not Path(path).is_file() or (Path(path).name != NEW_NAME and path != tracked):
             continue
         try:
             found = section_lines(path, "paths")
@@ -661,14 +706,19 @@ def second_judgment(user, project) -> tuple:
     return value, "project", warns, None
 
 
-def grade_gates(user, project) -> tuple:
+def grade_gates(user, project, tracked=None) -> tuple:
     """(globs, notes, problems) of `## grade-gates`: the project layer's `gate: <glob>` lines (one per line, the glob
     relative to the repository root with `/` separators; a leading `./` is dropped, a value ending in `/` reads as
     `<value>**`) in file order. The user layer's section is not read and gives one note. Any other non-blank line of
     the section (a list marker included), an empty value, an absolute value, a value with a `..` part and a value
     with a space is a problem naming its line number; so are an
-    unreadable project file and the section in the older file name. No file or no section is no gate."""
+    unreadable project file and the section in the older file name. No file or no section is no gate. `tracked`, the
+    tracked project file (tracked_file), is read instead when the project file holds no section (project_source); when
+    both hold one, a note says the tracked file's is not read (hidden_note)."""
     notes, problems = [], []
+    hidden = hidden_note("grade-gates", project, tracked)
+    notes += [hidden] if hidden else []
+    project = project_source("grade-gates", project, tracked)
     if user is not None and Path(user).is_file():
         try:
             if any(section_id(title, ("grade-gates",)) is not None for title, _ in sections(user)):
@@ -685,7 +735,7 @@ def grade_gates(user, project) -> tuple:
     for n, (ln, fenced) in enumerate(unfenced(lines), 1):
         if not fenced and ln.startswith("## "):
             inside = section_id(ln[3:].strip(), ("grade-gates",)) is not None
-            if inside and Path(project).name != NEW_NAME:
+            if inside and Path(project).name != NEW_NAME and project != tracked:
                 return [], notes, [f"`## grade-gates` is not read from the older file name; rename {project} to "
                                    f"{NEW_NAME}"]
             continue
@@ -1483,7 +1533,8 @@ def records_root_problem(value: str, improve: str, artifacts: str) -> str | None
 def describe_paths(folder: Path, home: Path | None = None, main_worktree: bool = False) -> dict:
     """Everything `paths` knows for the project holding `folder`: {"toplevel", "git", "main_worktree",
     "linked_worktree", "values": {key: (relative value, layer)}, "warnings", "issues"}. With `main_worktree`,
-    both the base folder and the project file are the main worktree's, even from a linked one."""
+    both the base folder and the project file are the main worktree's, even from a linked one. The tracked project
+    file is always the main worktree's, and none outside git."""
     folder = Path(folder).resolve()
     top, main_tree = git_layers(folder)
     git_ok = top is not None
@@ -1497,8 +1548,11 @@ def describe_paths(folder: Path, home: Path | None = None, main_worktree: bool =
     base = (main_top if main_worktree else top) if git_ok else folder
     user, uw = user_file(home)
     issues = []
-    values, vw = paths([user, project], issues)
+    tracked = tracked_file(top, main_tree) if git_ok else None
+    values, vw = paths([user, project], issues, tracked)
     warns = uw + pw + vw
+    hidden = hidden_note("paths", project, tracked)
+    warns += [f"WARNING: paths: {hidden}"] if hidden else []
     for layer, path in (("user", user), ("project", project)):
         if path is None or Path(path).name != LEGACY_NAME:
             continue
@@ -1579,6 +1633,7 @@ POINTS_BOTH_FILES = ("project file: this worktree's; the main worktree holds one
 # In a linked worktree that holds only an older-name file, `pick` takes the main worktree's newer-name file instead.
 POINTS_MAIN_FILE = "project file: the main worktree's; this worktree holds one too, under the older name"
 MAIN_NOTE = "(read from the main worktree)"
+TRACKED_MARK = ", tracked: "  # added inside the `project:` cell of TRACKED_IDS (tracked_mark)
 UNREADABLE = "unreadable"  # a layer whose mark cannot be read: its row counts in `points: <n> invalid`
 TABLE_FAILED = "init-project: the points table could not be printed"
 # The rule of review_rounds.rounds_cap (`rounds:` of `## review-rounds`), kept here so this module does not load it.
@@ -1608,8 +1663,9 @@ def section_body(path, section, fenced_too: bool = False) -> list[str]:
 
 def point_layers(folder: Path, home: Path | None) -> dict:
     """The files `points` reads for the project holding `folder`: the user layer file, the project file each kind of
-    consumer reads ("tree", "main"), whether `folder` is in a linked worktree, and the head line that says which
-    worktree's file the "tree" readers picked when that worktree and the main worktree each hold one (else None)."""
+    consumer reads ("tree", "main"), whether `folder` is in a linked worktree, the head line that says which
+    worktree's file the "tree" readers picked when that worktree and the main worktree each hold one (else None), and
+    the tracked project file (tracked_file; None outside git)."""
     folder = Path(folder).resolve()
     top, main_tree = git_layers(folder)
     main_top = (main_tree or top) if top else folder
@@ -1619,7 +1675,7 @@ def point_layers(folder: Path, home: Path | None) -> dict:
     both = linked and project_file(top)[0] is not None and main is not None
     tree_in_main = tree is not None and Path(tree).parent.parent == Path(main_top)
     return {"folder": folder, "home": home, "top": top, "main_top": main_top, "user": user_file(home)[0],
-            "tree": tree, "main": main, "linked": linked,
+            "tree": tree, "main": main, "linked": linked, "tracked": tracked_file(top, main_tree) if top else None,
             "head": (POINTS_MAIN_FILE if tree_in_main else POINTS_BOTH_FILES) if both else None}
 
 
@@ -1669,7 +1725,30 @@ def read_lines(ctx: dict, sid: str, project) -> int | None:
                           if not (layer == "user" and PROJECT_OFF.fullmatch(ln))])
         else:
             found.append(section_body(path, sid))
+    if tracked_mark(sid, ctx["tracked"], project) == TRACKED_MARK + "set":
+        found.append(section_body(ctx["tracked"], sid))
     return sum(len(lines) for lines in found) if found else None
+
+
+def tracked_mark(sid: str, tracked, project) -> str:
+    """What the `project:` cell of point `sid` adds for the tracked project file: nothing unless the point is one of
+    TRACKED_IDS and the tracked file holds its section, else `, tracked: set` when the reader takes it (the project
+    file `project` holds no such section, project_source) or `, tracked: set (not read here)`."""
+    if sid not in TRACKED_IDS or sid not in present(tracked, (sid,)):
+        return ""
+    return TRACKED_MARK + ("set" if project_source(sid, project, tracked) == tracked else "set (not read here)")
+
+
+def tracked_outside(tracked) -> str | None:
+    """The `points` head line for the sections of the tracked project file outside TRACKED_IDS, or None."""
+    if tracked is None:
+        return None
+    try:
+        n = sum(1 for title, _ in sections(tracked) if section_id(title, TRACKED_IDS) is None)
+    except (OSError, UnicodeDecodeError):
+        return None  # the two rows that read the file say it is unreadable
+    return (f"tracked file .claude/{TRACKED_NAME}: {n} section{'' if n == 1 else 's'} not read from this file; only "
+            f"{' and '.join(TRACKED_IDS)} are read there") if n else None
 
 
 def new_only(path):
@@ -1707,7 +1786,7 @@ def point_value(sid: str, ctx: dict) -> str:
         lane, layer, _, problem = second_judgment_here(ctx["folder"], ctx["home"])
         return f"invalid: {INVALID_REASONS[sid]}" if problem is not None else f"{lane} ({layer})"
     elif sid == "grade-gates":
-        if grade_gates(user, project)[2]:
+        if grade_gates(user, project, ctx["tracked"])[2]:
             return f"invalid: {INVALID_REASONS[sid]}"
     elif sid == "lanes":
         rows, _, problem = lanes(ctx["folder"], ctx["home"])
@@ -1755,7 +1834,9 @@ def points(folder: Path, home: Path | None = None) -> tuple[list[tuple], list[st
     reader gives (with the layer it names, for a reader that names one); a point whose own command stops shows
     `invalid: <reason>`, and anything that can hold a path, a command or free text (the points only the skill text
     reads included) shows only `set (n lines)`. The marks say, for each layer, whether it holds a section for the point
-    and whether the point reads that layer (mark); they never say which layer's value applied. The project file is the
+    and whether the point reads that layer (mark); they never say which layer's value applied. For TRACKED_IDS the
+    `project:` cell also marks the tracked project file when it holds the section (tracked_mark), and a head line counts
+    its sections that are not read (tracked_outside). The project file is the
     one the point's reference consumer reads (READ_BY); in a linked worktree where both worktrees hold one, a head line
     names the file the worktree's readers picked, and when that is this worktree's, a row read from the main
     worktree's says MAIN_NOTE. Each row and each mark is read on its own: a reader that raises gives READER_FAILED on
@@ -1776,7 +1857,8 @@ def points(folder: Path, home: Path | None = None) -> tuple[list[tuple], list[st
         value = guarded(lambda: point_value(sid, ctx), READER_FAILED)
         project = guarded(lambda: ctx[READ_BY[sid][1]], None)
         # each layer's mark on its own: a layer that cannot be read leaves the other's mark as it is
-        pmark = guarded(lambda: mark(sid, project, "project", ctx["user"]), UNREADABLE)
+        pmark = guarded(lambda: mark(sid, project, "project", ctx["user"])
+                        + tracked_mark(sid, ctx["tracked"], project), UNREADABLE)
         umark = guarded(lambda: mark(sid, ctx["user"], "user", project), UNREADABLE)
         # a row read from the main worktree while the head line names this worktree's file
         note = guarded(lambda: MAIN_NOTE if ctx["head"] == POINTS_BOTH_FILES and project is not None
@@ -1787,7 +1869,8 @@ def points(folder: Path, home: Path | None = None) -> tuple[list[tuple], list[st
         held = guarded(lambda: "set (not read here)" if user_only_held(name, ctx["tree"]) else "none", UNREADABLE)
         out.append((name, value, f"project: {held}", "user-only", phrase, ""))
     head = [ctx["head"]] if ctx is not None and ctx["head"] else []
-    return out, head
+    outside = guarded(lambda: tracked_outside(ctx["tracked"]), None)
+    return out, head + ([outside] if outside else [])
 
 
 def point_lines(folder: Path, home: Path | None = None) -> list[str]:

@@ -562,6 +562,46 @@ class PointsTests(Case):
         self.assertEqual((2, ""), (code, out))
         self.assertNotIn("Traceback", err)
 
+    def test_25_the_tracked_file_marks_the_two_points_inside_the_project_cell(self):
+        # C-45: `.claude/devenv.md` may hold `## paths` and `## grade-gates`; the local file wins a section it holds
+        tracked = self.repo / ".claude" / "devenv.md"
+        self.put(tracked, "Repository facts.\n\n## paths\nrecords_root: .improve\n\n## grade-gates\ngate: a.py\n"
+                          "gate: b/\n")
+        out = self.points()
+        rows = self.rows(out)
+        self.assertEqual(["set (1 line)", "project: none, tracked: set", "user: none"], rows["paths"][:3])
+        self.assertEqual(["set (2 lines)", "project: none, tracked: set", "user: none"], rows["grade-gates"][:3])
+        self.assert_marks_none_except(rows, "paths", "grade-gates")
+        self.assertFalse([ln for ln in out.splitlines() if ln.startswith("tracked file")], out)
+        self.project("## paths\nimprove_root: work\nledger: l.tsv\n\n## values\n- mine\n")
+        rows = self.rows()
+        self.assertEqual(["set (2 lines)", "project: set, tracked: set (not read here)"], rows["paths"][:2])
+        self.assertEqual(["set (2 lines)", "project: none, tracked: set"], rows["grade-gates"][:2])
+        self.project("## grade-gates\nnot a gate line\n")
+        rows = self.rows()
+        self.assertTrue(rows["grade-gates"][0].startswith("invalid: "), rows["grade-gates"])
+        self.assertEqual("project: set, tracked: set (not read here)", rows["grade-gates"][1])
+        self.assertEqual(["set (1 line)", "project: none, tracked: set"], rows["paths"][:2])
+        self.put(tracked, "## grade-gates\ngate: ../x.py\n")
+        self.project("## values\n- mine\n")
+        rows = self.rows()
+        self.assertTrue(rows["grade-gates"][0].startswith("invalid: "), "a wrong tracked line is the reader's stop")
+        self.assertEqual(["(not set)", "project: none"], rows["paths"][:2], "no tracked mark without the section")
+
+    def test_26_a_tracked_section_outside_the_two_points_gives_one_line(self):
+        tracked = self.repo / ".claude" / "devenv.md"
+        self.put(tracked, "## paths\nrecords_root: .improve\n\n## naming\ndescription: required\n\n"
+                          "## anything else\nx\n")
+        out = self.points()
+        lines = [ln for ln in out.splitlines() if ln.startswith("tracked file")]
+        self.assertEqual(1, len(lines), out)
+        self.assertIn("2 sections", lines[0])
+        self.assertIn("not read from this file", lines[0])
+        self.assertIn(lines[0], out.splitlines()[2:4], "a head line, before the rows")
+        rows = self.rows(out)
+        self.assertEqual(["(not set)", "project: none", "user: none"], rows["naming"][:3])
+        self.assertEqual(["set (1 line)", "project: none, tracked: set"], rows["paths"][:2])
+
     def test_the_rounds_value_follows_the_round_ledger_rule(self):
         rr = load("review_rounds")
         for user, project, expected in (("", "", 1), ("rounds: 4\n", "", 4), ("rounds: 4\n", "rounds: 2\n", 2),

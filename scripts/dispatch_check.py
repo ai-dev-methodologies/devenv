@@ -1295,7 +1295,8 @@ def check_grade(o: Order, out: list):
     if o.stage != KO_WORDS["implementation"]:
         return
     rl = load_sibling("rules_layer")
-    globs, o.gate_notes, problems = rl.grade_gates(rl.user_file(o.home)[0], rl.project_file(o.top)[0])
+    globs, o.gate_notes, problems = rl.grade_gates(rl.user_file(o.home)[0], rl.project_file(o.top)[0],
+                                                   rl.tracked_file(o.top))
     if problems:
         o.proposal = (None, "grade-gates not read")
         out += [f"order: {one_line(p)}; the grade cannot be proposed (write one gate: <glob> per line)"

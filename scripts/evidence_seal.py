@@ -179,7 +179,7 @@ def improve_state_folders(cwd, home):
         return []
     base = main_tree or top
     project, _ = rules.project_file(base)
-    values, _ = rules.paths([rules.user_file(home)[0], project])
+    values, _ = rules.paths([rules.user_file(home)[0], project], tracked=rules.tracked_file(top, main_tree))
     rel = Path(values["improve_root"][0]) / "state"
     found = []
     for folder in (base / rel, top / rel):

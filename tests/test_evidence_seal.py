@@ -751,6 +751,21 @@ class DispatchSealTests(SealCase):
         self.assertEqual({str(self.order_seal): "removed", str(self.closed): "removed"}, self.changes(before))
 
 
+class TrackedProjectFileTests(SealCase):
+    """C-45: improve_root from the tracked project file `.claude/devenv.md` places the sealed review ledgers."""
+
+    def test_improve_root_only_the_tracked_file_sets_is_sealed(self):
+        self.put(self.repo / ".claude" / "devenv.md", "## paths\nimprove_root: .work\n")
+        moved = self.put(self.repo / ".work" / "state" / "review-rounds.tsv", "key\tround\n")
+        files = self.files()
+        self.assertEqual("append", files.get(str(moved)))
+        self.assertNotIn(str(self.rounds), files, "the project layer wins over the user layer's .improve")
+        self.put(self.repo / ".claude" / "devenv.local.md", "## paths\nimprove_root: .improve\n")
+        files = self.files()
+        self.assertNotIn(str(moved), files, "the local file holds the section: the tracked one is not read")
+        self.assertEqual("append", files.get(str(self.rounds)))
+
+
 class DeviceNumberTests(SealCase):
     """A restart may give the same volume another device number: a seal made before it holds the old one. Only the
     inode says whether a file was replaced; its bytes are still judged by its size and its edge hashes."""
