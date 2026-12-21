@@ -703,7 +703,7 @@ class MethodMarkTests(LeanReturnCase):
 class RecordFromFileTests(LeanReturnCase):
     """D3: review_rounds.py record --from-file copies a saved return into the verdict path byte for byte."""
 
-    VERDICT = "Additional instructions received: 0\nH 1 · M 0 · L 2\n{H, a, b, c} (ran)\nKey decision and why: x\n"
+    VERDICT = "Additional instructions received: 0\nH 1 · M 0 · L 2\n{H, a, regress: b, c} (ran)\nKey decision and why: x\n"
 
     def setUp(self):
         super().setUp()
@@ -841,7 +841,7 @@ class RecordFromFileTests(LeanReturnCase):
 
     # --- order leanfix3-u2: a rewrite name and an earlier larger save are refused ---------------------------------
     BIG = VERDICT + "extra line (ran)\n" * 40
-    SMALL = "Additional instructions received: 0\nH 1 · M 0 · L 2\nshort (ran)\n"
+    SMALL = "Additional instructions received: 0\nH 1 · M 0 · L 2\n{H, short, regress: x} (ran)\n"
     TINY = "x\nH 1 · M 0 · L 2\n"
     LINE2 = "H 1 · M 0 · L 2"
 

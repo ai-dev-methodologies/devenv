@@ -48,6 +48,18 @@ rewritten pointer that passes on `stop_hook_active` is never checked for its pat
 request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
 second line alone writes none. Whether the file holds this round's return is not checked.
 
+Evidence check (the stop point only): a stop with `stop_hook_active` false whose reply the judgement above lets
+through (no peer handoff turn, no length, mark or pointer hit) and that is a verdict-file reply (the mark check's
+exemption: a type found as above whose `## Return` section has `(unverified)` and VERDICT_RULE, its path line naming
+an existing `-verdict` file) has its verdict file read (a regular file of at most SAVE_MAX bytes, UTF-8, not a
+`-structure` key). When its line 2 says H 1 or more, the reply goes back when the lines in the definitions' shape
+`{H, …}` (review_rounds.evidence_lines, the one reader of that shape) are not as many as that H, or one of them
+holds no evidence field (evidence_reason: the line numbers and the counts, never the verdict's words). A verdict file
+that cannot be read or has no count line, or a review_rounds that cannot be loaded, is not checked. A stop with
+`stop_hook_active` true passes as before, so a chain of stops sends back at most once: a reply sent back for length,
+marks or the pointer is not checked for evidence. `review record` writes line 2 as it is, so an H the lane leaves
+without a field counts as H. The handback point does not run this check.
+
 Peer handoff turn (the stop point only): while lean mode is on (an unreadable lean state keeps the usual judgement),
 a teammate's reply (its meta file, found as agent_def.meta_type finds it, has `taskKind` TEAMMATE) with no line
 starting with `return file:` is checked against the teammate's transcript (agent_transcript_path, else
@@ -309,18 +321,23 @@ def verdict_file_reply(text: str, section: str, cwd=None) -> bool:
     path line (at most three words, the last ending in .md once quotes are stripped), then at most two lines (the
     closing lines, in any language); line 1 is not read. The path line must also name an existing file
     (verdict_file_exists). Such a reply has no result line to mark."""
+    return verdict_reply_place(text, section, cwd) is not None
+
+
+def verdict_reply_place(text: str, section: str, cwd=None):
+    """The verdict file's path of a verdict-file reply (verdict_file_reply), or None for any other reply."""
     if VERDICT_RULE not in section:
-        return False
+        return None
     lines = [ln.strip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
     middle = 2 if VERDICT_LINE_RULE in section else 1
     if len(lines) < 2 + middle or not COUNT_LINE.fullmatch(lines[1]):
-        return False
+        return None
     words = lines[1 + middle].split()
     if len(words) > 3 or not words[-1].strip("`'\"").endswith(".md"):
-        return False
+        return None
     if len(lines) - (2 + middle) > 2:
-        return False
-    return verdict_file_exists(words[-1].strip("`'\""), cwd)
+        return None
+    return verdict_place(words[-1].strip("`'\""), cwd)
 
 
 def verdict_file_exists(name: str, cwd) -> bool:
@@ -329,17 +346,22 @@ def verdict_file_exists(name: str, cwd) -> bool:
     the harness passes an absolute `cwd`, and a relative `cwd` string would resolve from the hook process's folder).
     The file is never opened. Any error (a NUL in the path, a path too long, any other) is False, so the reply is
     judged as an ordinary one and an exception can never let it through."""
+    return verdict_place(name, cwd) is not None
+
+
+def verdict_place(name: str, cwd):
+    """The path verdict_file_exists finds for `name`, or None."""
     try:
         place = Path(name)
         if "-verdict" not in place.name:
-            return False
+            return None
         if not place.is_absolute():
             if not (isinstance(cwd, str) and cwd and Path(cwd).is_dir()):
-                return False
+                return None
             place = Path(cwd) / place
-        return stat.S_ISREG(os.stat(place).st_mode)
+        return place if stat.S_ISREG(os.stat(place).st_mode) else None
     except Exception:  # a hook that raises cannot block: closing here keeps the gate shut
-        return False
+        return None
 
 
 def pointer_rule(found) -> bool:
@@ -946,6 +968,53 @@ def found_by_meta(payload) -> bool:
     return isinstance(found, dict) and bool(found.get("found"))
 
 
+def evidence_reason(text: str, found, cwd) -> str | None:
+    """The evidence send-back for a verdict-file reply (needs_mark's exemption: the definition's `## Return` section
+    has `(unverified)` and VERDICT_RULE, and verdict_reply_place finds the file), else None. The verdict file, read
+    as a regular file of at most SAVE_MAX bytes, must say H 1 or more on line 2 (review_rounds.verdict_counts) and not
+    be a structure verdict (review_rounds.key_of); then it goes back when the lines in the definitions' shape
+    (review_rounds.evidence_lines, the reader the record uses) are not as many as that H, or one of them holds no
+    evidence field. Anything that cannot be read or loaded is None: such a verdict is left to the record. The reason
+    gives line numbers and counts, never the verdict's words."""
+    section = return_section(found)
+    if section is None or "(unverified)" not in section:
+        return None
+    place = verdict_reply_place(text, section, cwd)
+    if place is None:
+        return None
+    try:
+        rr = load_sibling("review_rounds")
+        if rr.key_of(place).endswith(rr.STRUCTURE_ENDING):
+            return None
+        with devenv_state.regular_open(str(place)) as fh:
+            data = fh.read(SAVE_MAX + 1)
+        if len(data) > SAVE_MAX:
+            return None
+        _, h, _, _ = rr.verdict_counts(data, place)
+        lines, bare = rr.evidence_lines(data.decode("utf-8"))
+        shown = rr.shown_lines(bare)
+    except Exception:  # unreadable, no count line or a module that cannot load: left to the record as before
+        return None
+    if h == 0 or (len(lines) == h and not bare):
+        return None
+    parts = []
+    if len(lines) != h:
+        parts.append(f"Its line 2 says H {h} but {len(lines)} line{'' if len(lines) == 1 else 's'} of the verdict file "
+                     f"{'holds' if len(lines) == 1 else 'hold'} an H finding in the shape `{{H, …}}`.")
+    if bare:
+        parts.append(f"The H finding line{'' if len(bare) == 1 else 's'} at {shown} of the verdict file "
+                     f"{'holds' if len(bare) == 1 else 'hold'} no evidence field.")
+    return (f"{HOOK_MARK} {' '.join(parts)} Write each H finding as one line `{{H, claim, <field>, location}}` (only a "
+            f"`- ` and a round tag such as `[H new]` may stand before the `{{`, the closing `}}` ends the line but for "
+            f"one mark such as `(read)`, and the finding is not wrapped onto the next line), with its field in that "
+            f"line: "
+            f"`regress:` (behavior the order did not ask to change differs from the parent commit), `class:` (data "
+            f"loss, secret, gate opens wrongly or stall) together with `origin: <path:line>`, or `quote:` (two quoted "
+            f"lines that contradict each other). Add the field, or lower the finding to M and fix line 2's counts, "
+            f"write the verdict file again, then finish again with the same reply. `review record` writes line 2 as "
+            f"it is, so an H left without a field counts as H.")
+
+
 def decide_stop(payload, root):
     text = text_or_none(payload.get("last_assistant_message"))
     if text is None:
@@ -973,6 +1042,10 @@ def decide_stop(payload, root):
         mark_sent_back(payload, root)
         return {"decision": "block", "reason": peer_reason_text(hits, limits, saved)}
     hits, limits, found, pointer = hits_for(text, payload)
+    reason = None if hits else evidence_reason(text, found, payload.get("cwd"))  # nothing else to send back
+    if reason is not None:
+        record("return_block", shown_on, root, lines=count_lines(text), bytes=size, chars=chars, no_evidence=1, **flags)
+        return with_warning({"decision": "block", "reason": reason}, warning)
     if not hits:
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)

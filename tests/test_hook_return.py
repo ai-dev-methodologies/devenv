@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -495,6 +496,183 @@ class ReturnRecordTests(HookCase):
         self.assertIsNone(out)
         self.assertEqual(1, len(proc.stderr.strip().splitlines()), proc.stderr)
         self.assertIn("hook_return: return record not written", proc.stderr)
+
+
+class EvidenceGateTests(HookCase):
+    """The evidence order, fix pass 2 (P2): at the stop point, a review lane's verdict-file reply (the replies the mark
+    check exempts, under the same conditions) whose verdict file says H 1 or more on line 2 goes back once when the
+    lines in the definitions' shape `{H, …}` (review_rounds.evidence_lines) are not as many as that H, or when one of
+    them holds no evidence field. The reason names line numbers, never the verdict's words. Fix pass 5: the check
+    runs only on a stop with stop_hook_active false, after the gate's own judgement found nothing to send back and
+    never for a peer handoff turn; a stop with stop_hook_active true passes as on the parent, so a chain of stops
+    sends back at most once."""
+
+    SID = "00000000-0000-4000-8000-0000000000e1"
+    REVIEWER = "reviewer" + "-high"
+    SECRET = "zq-verdict-words"
+    CLOSING = "Key decision and why: none\nOrder wrong or better way: none"
+
+    def setUp(self):
+        super().setUp()
+        self.lean_on()
+        folder = self.home / ".claude" / "agents"
+        folder.mkdir(parents=True)
+        shutil.copy(ROOT / "baseline" / "files" / "agents" / f"{self.REVIEWER}.md", folder)
+
+    def verdict(self, line2, *lines, name="plan-review" + "-verdict.md"):
+        path = self.proj / name
+        path.write_text(f"Additional instructions received: 0\n{line2}\n" + "".join(f"{ln}\n" for ln in lines),
+                        encoding="utf-8")
+        return path
+
+    def stop(self, path=None, line2="H 1 · M 0 · L 0", text=None, **changes):
+        text = text if text is not None else (f"Additional instructions received: 0\n{line2}\n{path}\n"
+                                              f"{self.CLOSING}")
+        changes = {"agent_type": self.REVIEWER, "session_id": self.SID, **changes}
+        return self.run_hook("stop", self.stop_input(text, **changes))
+
+    def test_a_field_less_h_line_goes_back_once_with_its_line_number(self):
+        path = self.verdict("H 2 · M 0 · L 0", "{H, a, regress: x, y.py:1} (ran)",
+                            f"- [H new] {{H, {self.SECRET}, no field, y.py:3}} (read)")
+        reason = self.assert_blocked(*self.stop(path, "H 2 · M 0 · L 0"))
+        for words in ("line 4", "`regress:`", "`class:`", "`origin:", "`quote:`", "`{H, ", "M", "line 2",
+                      "verdict file"):
+            self.assertIn(words, reason)
+        self.assertNotIn("line 3", reason)
+        self.assertNotIn(self.SECRET, reason)
+        self.assertIn("`review record` writes line 2 as it is", reason)  # fix pass 7, V3
+        self.assertNotIn("counts such a line as M", reason)
+        self.assert_passed(*self.stop(path, "H 2 · M 0 · L 0", stop_hook_active=True))
+
+    def test_a_count_that_differs_from_line_2_goes_back_once(self):
+        for line2, lines, said in (("H 2 · M 0 · L 0", ["{H, a, regress: x}", "", "H2 · b · regress: x"], "1 line"),
+                                   ("H 1 · M 0 · L 0", ["- H1 · closed · fixed (ran)", "1. {H, a, regress: x}"],
+                                    "0 lines")):
+            with self.subTest(lines=lines):
+                shutil.rmtree(self.root / "returns", ignore_errors=True)
+                path = self.verdict(line2, *lines)
+                reason = self.assert_blocked(*self.stop(path, line2))
+                self.assertIn(f"line 2 says {line2.split(' · ')[0]} but {said}", reason)
+                self.assert_passed(*self.stop(path, line2, stop_hook_active=True))
+
+    def test_a_finding_wrapped_over_two_lines_goes_back_once(self):  # fix pass 4, judge r2 H1
+        path = self.verdict("H 1 · M 0 · L 0", "{H, writes overwrite the original,",
+                            "class: data loss, origin: save.py:42} (read)")
+        reason = self.assert_blocked(*self.stop(path))
+        self.assertIn("line 2 says H 1 but 0 lines", reason)
+        self.assert_passed(*self.stop(path, stop_hook_active=True))
+
+    def test_a_brace_inside_a_wrapped_finding_does_not_make_it_one_line(self):  # fix pass 5, judge r3 H1
+        path = self.verdict("H 1 · M 0 · L 0", "{H, saving {} overwrites the original,",
+                            "class: data loss, origin: save.py:42} (read)")
+        self.assertIn("line 2 says H 1 but 0 lines", self.assert_blocked(*self.stop(path)))
+
+    def test_a_finding_wrapped_after_an_inner_brace_goes_back_once(self):  # fix pass 6, T1
+        path = self.verdict("H 1 · M 0 · L 0", "{H, saving an empty object {}",
+                            "overwrites the original, class: data loss, origin: save.py:42} (read)")
+        self.assertIn("line 2 says H 1 but 0 lines", self.assert_blocked(*self.stop(path)))
+
+    def test_fields_on_every_h_line_or_h_0_pass(self):
+        for line2, lines in (("H 1 · M 0 · L 0", ["{H, a, class: stall, origin: y.py:3} (read)"]),
+                             ("H 0 · M 1 · L 0", ["{H, a, no field}", "{M, b}"])):
+            with self.subTest(line2=line2):
+                self.assert_passed(*self.stop(self.verdict(line2, *lines), line2))
+
+    def test_an_unreadable_verdict_a_structure_verdict_or_no_count_line_is_left_to_the_record(self):
+        bad = self.proj / ("bad-review" + "-verdict.md")
+        bad.write_bytes(b"x\nH 1 \xff M 0 \xff L 0\n{H, a}\n")
+        cases = (self.verdict("no count line", "{H, a}"), bad,
+                 self.verdict("H 1 · M 0 · L 0", "{H, a, no field}", name="x-structure" + "-verdict.md"))
+        for path in cases:
+            with self.subTest(path=path.name):
+                self.assert_passed(*self.stop(path))
+
+    def test_lean_off_an_ordinary_reply_and_another_type_are_not_checked(self):
+        path = self.verdict("H 1 · M 0 · L 0", "{H, a, no field}")
+        self.assert_passed(*self.stop(path, agent_type="general-purpose"))
+        self.assert_passed(*self.stop(text=f"H 1 · M 0 · L 0\n{{H, a, no field}} (read)"))
+        self.lean_off()
+        self.assert_passed(*self.stop(path))
+
+    def test_a_stop_hook_chain_this_gate_did_not_start_passes_as_before(self):
+        path = self.verdict("H 1 · M 0 · L 0", "{H, a, no field}")
+        self.assert_passed(*self.stop(path, stop_hook_active=True))
+
+    def test_an_active_stop_passes_whatever_the_verdict_file_holds_and_prints_nothing(self):  # fix pass 5, S2 (1)
+        cases = (self.verdict("H 1 · M 0 · L 0", "{H, a, no field}"),
+                 self.verdict("H 2 · M 0 · L 0", "{H, a, regress: x}", name="b-review" + "-verdict.md"))
+        self.assert_blocked(*self.stop(cases[0]))  # the chain's one send-back, for evidence
+        for path in cases:
+            for text in (None, f"Additional instructions received: 0\nH 1 · M 0 · L 0\n{path}\n{body(40)}"):
+                with self.subTest(path=path.name, long=text is not None):
+                    proc, out = self.stop(path, text=text, stop_hook_active=True)
+                    self.assert_passed(proc, out)
+                    self.assertIsNone(out)
+                    self.assertEqual("", proc.stderr)
+
+    def test_a_reply_the_gate_sends_back_gets_its_reason_not_the_evidence_one(self):  # fix pass 5, S2 (2)
+        path = self.verdict("H 1 · M 0 · L 0", "{H, a, no field}")
+        text = f"Additional instructions received: 0 {'x' * 3000}\nH 1 · M 0 · L 0\n{path}\n{self.CLOSING}"
+        reason = self.assert_blocked(*self.stop(path, text=text))
+        self.assertIn("-character", reason)
+        self.assertNotIn("evidence field", reason)
+        self.assert_passed(*self.stop(path, stop_hook_active=True))  # the chain's one send-back went out
+
+    def test_a_peer_handoff_turn_is_not_checked_for_evidence(self):  # fix pass 5, S2 (3)
+        path = self.verdict("H 1 · M 0 · L 0", "{H, a, no field}")
+        payload = self.stop_input(f"Additional instructions received: 0\nH 1 · M 0 · L 0\n{path}\n{self.CLOSING}",
+                                  agent_type=self.REVIEWER, session_id=self.SID)
+        hook = load("hook_return")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            self.assertIsNotNone(hook.decide_stop(copy.deepcopy(payload), str(self.root)))  # not a peer turn
+            with mock.patch.object(hook, "peer_turn", return_value=True):
+                self.assertIsNone(hook.decide_stop(copy.deepcopy(payload), str(self.root)))
+
+    def test_no_record_file_is_made_in_the_session_folder(self):  # fix pass 5, S2 (4)
+        path = self.verdict("H 1 · M 0 · L 0", "{H, a, no field}")
+        self.assert_blocked(*self.stop(path))
+        self.assert_passed(*self.stop(path, stop_hook_active=True))
+        self.assert_blocked(*self.stop(text=body(40) + " (ran)"))
+        self.assert_passed(*self.stop(text=body(40) + " (ran)", stop_hook_active=True))
+        names = sorted(p.name for p in (self.root / "returns" / self.SID).iterdir())
+        saved = re.compile(r"a0123456789abcdef-[0-9]+(-rewrite)?\.md")
+        self.assertEqual([], [n for n in names if not saved.fullmatch(n) and not n.endswith(".sent-back")], names)
+
+    def test_after_a_length_send_back_a_reply_that_is_no_verdict_file_reply_passes_with_no_new_line(self):
+        """Fix pass 4, judge r2 H2: as on the parent, the stop after the gate's send-back passes a reply that is no
+        verdict-file reply before any peer turn or layer check, so it prints no stderr line again."""
+        (self.home / ".claude" / "devenv.local.md").write_text("## lean-limits\nreturn_lines: many\n",
+                                                               encoding="utf-8")
+        proc, out = self.stop(text=body(40) + " (ran)")
+        self.assert_blocked(proc, out)
+        self.assertIn("hook_return: ", proc.stderr)  # the layer warning, printed once by the chain's first stop
+        for text in (body(40) + " (ran)", "Additional instructions received: 0\ndone (ran)"):
+            with self.subTest(text=text[:20]):
+                proc, out = self.stop(text=text, stop_hook_active=True)
+                self.assert_passed(proc, out)
+                self.assertEqual("", proc.stderr)
+
+    def test_after_a_length_send_back_a_teammate_with_no_transcript_gets_no_second_line(self):
+        sub = self.tmp / "sess" / "subagents"
+        sub.mkdir(parents=True)
+        agent = "a0123456789abcdef"
+        (sub / f"agent-{agent}.meta.json").write_text(json.dumps(
+            {"agentType": "worker-lane", "taskKind": "in_process_teammate", "customAgentType": self.REVIEWER}),
+            encoding="utf-8")
+        where = {"agent_type": "worker-lane", "agent_id": agent, "transcript_path": str(self.tmp / "sess.jsonl"),
+                 "agent_transcript_path": str(sub / f"agent-{agent}.jsonl")}
+        proc, out = self.stop(text=body(40) + " (ran)", **where)
+        self.assert_blocked(proc, out)
+        self.assertIn("peer turn not judged (transcript missing)", proc.stderr)
+        proc, out = self.stop(text="Additional instructions received: 0\ndone (ran)", stop_hook_active=True, **where)
+        self.assert_passed(proc, out)
+        self.assertEqual("", proc.stderr)
+
+    def test_a_new_chain_checks_again(self):
+        path = self.verdict("H 1 · M 0 · L 0", "{H, a, no field}")
+        self.assert_blocked(*self.stop(path))
+        self.assert_passed(*self.stop(path, stop_hook_active=True))
+        self.assert_blocked(*self.stop(path))
 
 
 if __name__ == "__main__":

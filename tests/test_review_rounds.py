@@ -284,6 +284,97 @@ class StatusTests(RoundsCase):
         self.assertIn("cap: 1", proc.stdout)
 
 
+def counted(h, *lines, m=0, l=0):
+    """A verdict whose second line says H `h` and whose findings are `lines`, as the lanes write them."""
+    return f"Additional instructions received: 0\nH {h} · M {m} · L {l}\n" + "".join(f"{ln}\n" for ln in lines)
+
+
+class EvidenceTests(RoundsCase):
+    """The evidence order, fix pass 7 (V1): `record` writes line 2's counts as they are, as on the parent; it never
+    reads the findings, so an H line without an evidence field is recorded as H (the return gate is the one place that
+    reads them)."""
+
+    def test_a_field_less_h_line_is_recorded_as_line_2_says(self):
+        for lines, h, m in ((["{H, a, b, c}"], 1, 0), (["{H, a, b, c} (read)", "{H, d, e} (read)", "{M, f} (read)"], 2, 1),
+                            (["{H, a, regress: x} (read)"], 1, 0)):
+            with self.subTest(lines=lines):
+                shutil.rmtree(self.repo / ".improve", ignore_errors=True)
+                proc = self.record(counted(h, *lines, m=m))
+                self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn(f"recorded: plan-review round 1: H {h} · M {m} · L 0", proc.stdout)
+                self.assertEqual([str(h), str(m), "0"], self.rows()[-1][2:5])
+                self.assertNotIn("counted as M", proc.stdout)
+                self.assertNotIn("evidence field", proc.stdout + proc.stderr)
+
+    def test_with_from_file_too(self):
+        text = counted(1, "{H, a, no field}")
+        saved = self.home / ".claude" / "state" / "returns" / "s1" / "aplan-0123456789abcdef-1.md"
+        saved.parent.mkdir(parents=True)
+        saved.write_text(text, encoding="utf-8")
+        proc = self.run_tool("record", self.repo, self.file, "--from-file", saved, "--line2", text.splitlines()[1])
+        self.assertEqual(OK, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("recorded: plan-review round 1: H 1 · M 0 · L 0", proc.stdout)
+        self.assertEqual(text, self.file.read_text(encoding="utf-8"))
+
+
+class EvidenceLinesTests(unittest.TestCase):
+    """review_rounds.evidence_lines, the one reader of the definitions' H line that hook_return.py's gate uses:
+    (H lines, H lines without an evidence field), 0-based indexes from line 3 on. A line counts when it is `{H, …}` at
+    the start of the line (a `- ` and a round tag before the `{` or right after it), its outer `}` ends the line but for
+    one mark, and the next line is none, blank, a `#` heading or another finding line's head."""
+
+    rr = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rr = load_script("review_rounds")
+
+    def read(self, *lines):
+        return self.rr.evidence_lines(counted(1, *lines))
+
+    def test_each_of_the_three_fields_is_a_field_and_class_needs_origin(self):
+        for field in ("regress: same test on both trees", "class: stall · origin: scripts/x.py:12",
+                      "quote: order.md:3 against order.md:9"):
+            with self.subTest(field=field):
+                self.assertEqual(([2], []), self.read(f"{{H, claim, {field}, x.py:1}} (ran)"))
+        self.assertEqual(([2], [2]), self.read("{H, a, class: stall, y.py:3}"))
+
+    def test_the_defined_shape_with_a_dash_and_a_round_tag(self):
+        for line in ("{H, a, regress: x, y.py:1} (ran)", "- {H, a, regress: x}", "[H new] {H, a, regress: x}",
+                     "- [H not closed] {H, a, quote: a.md:1 / b.md:2}",
+                     "{[H same cause] H, a, class: data loss, origin: y.py:4}", "- {[H new] H, a, regress: x}"):
+            with self.subTest(line=line):
+                self.assertEqual(([2], []), self.read(line, "{M, b, c, d}"))
+                bare = line.replace("regress:", "regress").replace("quote:", "quote").replace("class:", "class")
+                self.assertEqual(([2], [2]), self.read(bare, "{M, b, c, d}"))
+
+    def test_other_shapes_are_not_read(self):
+        for line in ("- H1 · closed · the input passes now (ran)", "{H1, closed, the input passes now} (ran)",
+                     "1. {H, a, no field}", "H1 · a · no field", "[H] a, no field", "### H1 a", "  {H, a, no field}",
+                     "text {H, a, no field}", "{M, a, b}"):
+            with self.subTest(line=line):
+                self.assertEqual(([], []), self.read(line))
+
+    def test_the_outer_closing_brace_ends_the_line(self):
+        for line, found in (("{H, a {x} b, regress: x, loc} (read)", [2]), ("{H, a, b, c}", [2]),
+                            ("{H, a, b, c} trailing words", []), ("{H, a, b, c} (read) more", []),
+                            ("{H, saving {} overwrites the original,", [])):
+            with self.subTest(line=line):
+                self.assertEqual(found, self.read(line)[0])
+
+    def test_a_line_counts_only_when_it_is_the_whole_finding(self):
+        self.assertEqual(([], []), self.read("{H, saving an empty object {}",
+                                             "overwrites the original, class: data loss, origin: save.py:42} (read)"))
+        self.assertEqual(([], []), self.read("{H, writes overwrite the original,",
+                                             "class: data loss, origin: save.py:42} (read)"))
+        self.assertEqual(([], []), self.read("{H, a, b, c}", "more words of the finding"))
+        for after in (None, "", "## Notes", "{M, b, c}", "- {L, e}", "[H new] {H, f, regress: x}"):
+            with self.subTest(after=after):
+                self.assertIn(2, self.read("{H, a, b, c}", *([] if after is None else [after]))[0])
+        self.assertEqual(([2, 3], [3]), self.read("{H, a, regress: x} (read)", "{H, b, no field} (read)",
+                                                  "{M, c} (read)"))
+
+
 def load_script(name):
     spec = importlib.util.spec_from_file_location(f"{name}_for_rounds_tests", ROOT / "scripts" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)

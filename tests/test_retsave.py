@@ -153,7 +153,7 @@ class RetsaveTests(RetsaveCase):
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         target = repo / "work" / "plan-review-verdict.md"
         target.parent.mkdir()
-        verdict = "Additional instructions received: 0\nH 1 · M 0 · L 2\n{H, a, b, c} (ran)\nKey decision and why: x\n"
+        verdict = "Additional instructions received: 0\nH 1 · M 0 · L 2\n{H, a, regress: b, c} (ran)\nKey decision and why: x\n"
         self.lean_off()
         self.assert_passed(*self.run_hook("stop", self.stop_input(verdict)))
         saved = self.saved(1)

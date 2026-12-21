@@ -1574,6 +1574,28 @@ class ShippedBundleTests(unittest.TestCase):
         for name in expected:
             self.assertIn(f"files/agents/{name}.md -> agents/{name}.md [delegation]", listed)
 
+    def test_the_six_review_and_judge_definitions_define_h_by_its_evidence_fields(self):  # evidence order
+        agents = BUNDLE / "files" / "agents"
+        for name in (kind + "-" + effort for kind, effort in (  # split so the public scan sees no lane name
+                ("reviewer", "high"), ("reviewer", "xhigh"), ("judge", "xhigh"), ("judge", "med"),
+                ("judge", "unit-max"), ("judge", "max"))):
+            with self.subTest(agent=name):
+                text = (agents / f"{name}.md").read_text(encoding="utf-8")
+                for words in ("`regress:`", "`class:` (data loss, secret, gate opens wrongly or stall) together with "
+                              "`origin: <path:line>`", "`quote:`", "is M or L",
+                              "a finding outside them is H only with such a field",
+                              "the narrowest change that blocks", "the fixed list of earlier H",
+                              "Write each H finding as one line `{H, claim, <field>, location}` with its field in that "
+                              "line, never wrapped onto the next line",
+                              "the closing `}` ends the line but for one mark such as `(read)`",
+                              "the return gate can send a verdict file whose H line has no field back once (not after "
+                              "another send-back of the same chain of stops, nor in auto mode)",
+                              "`review record` writes line 2 as it is, so an H left without a field counts as H "
+                              "and holds the close"):
+                    self.assertIn(words, text)
+                self.assertNotIn("a rule for the whole class of such inputs", text)
+                self.assertNotIn("counts such a line as M", text)  # fix pass 7, V4
+
     def agent_bodies(self):
         for src, target in self.bundle.files:
             if target.startswith("agents/"):

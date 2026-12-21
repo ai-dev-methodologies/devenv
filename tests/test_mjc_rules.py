@@ -171,6 +171,20 @@ class ScopeRule(RuleTestCase):
                          "Until the order check reads the tags, the main session keeps this rule itself", "`[H new]`")
         self.assert_line(body, NOT_CLOSED)
 
+    def test_reviews_and_rounds_say_h_needs_an_evidence_field(self):  # evidence order, decision 5
+        body = section(self.text, "## Reviews and rounds")
+        self.assert_line(body, "A revision after a review holds the verdict's fix sentences",
+                         "An H finding is one that carries an evidence field (`regress:`, `class:` with `origin:`, or "
+                         "`quote:`) in its one `{H, …}` line, which its closing `}` ends",
+                         "the return gate can send a verdict file",
+                         "back once (not after another send-back of the same chain of stops, nor in auto mode)",
+                         "`review record` writes line 2 as it is, so an H left without a field, in any shape, counts "
+                         "as H and holds the close")
+        self.assertNotIn("counts such a line as M", body)  # fix pass 7, V4
+        self.assert_line(body, "A goal review and a review after implementation each get one confirm round",
+                         "A review or judge order asks closed questions",
+                         "the fixed list of earlier H, each with its input and expected result")
+
     def test_what_the_user_decides_items(self):
         body = section(self.text, "## What the user decides")
         self.assert_line(body, "loosens a control by even one line")
