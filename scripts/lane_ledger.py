@@ -43,7 +43,8 @@ the checks the command uses (done and pending also refuse a lane woken again aft
 Idle check (idle_problem), at the stop only: a background run (a background_tasks entry with type shell and status
 running) while no lane of this session is running (running_lanes) and its ledger holds no waiting record (a waiting
 row that is not invalid, a pending lane that is not stale) blocks the stop as `main idle`, judged after the close
-lines are written; `lane-idle` in the user layer's `## project-off` turns only this check off for a repository.
+lines are written; its ways out include a row that waits for the run (`add <name> --blocker run --evidence <run
+id>`); `lane-idle` in the user layer's `## project-off` turns only this check off for a repository.
 Cite notice (cite_notices), at the stop only: a rules file line the last message cites as path.md:line outside code
 fences (the files and forms of the premise check, rules_layer.rule_cites and read_cite) while the message does not
 hold that whole line shows the notice `lane check: cite: <path>:<line> ...`, at most three a stop, read from the
@@ -108,6 +109,13 @@ Blockers (a row may carry several; it is blocked while one of them holds):
             add or defer. One session gives one name a declared blocker at most 1 + declared-renewals times, a drop
             included; a declared event past that never holds (at add, check and the stop), even when another blocker
             carried it into the ledger. After that only the user kind keeps the row.
+  run       evidence: the id of a background run (a background_tasks id; empty or with whitespace is invalid). Judged
+            at the stop only: with a background_tasks list it holds while the list has a shell entry with that id and
+            status running (no end, no renewal count; a subagent or teammate entry with the id does not count);
+            without the list it is not judged, with a notice (a row whose lane blocker follows it too), for
+            declared-minutes after the name's first run add of this session (a defer, or an add after a drop, does
+            not start it again), then it is invalid. The commands (add, defer, table, check) do not judge it; check
+            names such a row and a row following it as unjudged and leaves them out of the rows that hold.
   none      never holds.
 
 A return not handled: a background lane (teammates included) that returned after its last `done` and after the
@@ -142,7 +150,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
-KINDS = ("lane", "files", "user", "busy", "declared", "capacity", "none")
+KINDS = ("lane", "files", "user", "busy", "declared", "capacity", "run", "none")
 MUTATING = ("add", "defer", "done", "drop", "baseline", "pending")
 COMMANDS = MUTATING + ("table", "check", "watch", "return")
 WATCH_TIMEOUT_MIN, WATCH_POLL_SECONDS = 40, 15
@@ -297,7 +305,7 @@ def fold(events, sid: str) -> dict:
     """This session's ledger: open rows by name, done times by agent id, the last baseline, declared counts by name,
     and the drop events. done --stopped closes by agent id with their TaskStop times, and those events."""
     rows, done, declared, drops, baselines, baseline, pending = {}, {}, {}, [], [], 0.0, {}
-    stopped, stops = {}, []
+    stopped, stops, run_since = {}, [], {}
     for ev, _ in events:
         if ev["session"] != sid:
             continue
@@ -315,6 +323,10 @@ def fold(events, sid: str) -> dict:
             if any(b.get("kind") == "declared" for b in blockers):
                 declared[name] = declared.get(name, 0) + 1
                 row["declared_n"] = declared[name]  # the order of this declared among the name's declared events
+            if any(b.get("kind") == "run" for b in blockers):
+                run_since.setdefault(name, ts)  # the name's first run event: a defer or a drop and add keep it
+            if name in run_since:
+                row["run_since"] = run_since[name]
         elif op == "drop" and isinstance(name, str):
             rows.pop(name, None)
             drops.append(ev)
@@ -333,7 +345,7 @@ def fold(events, sid: str) -> dict:
             baseline = max(baseline, ts)
             baselines.append(ev)
     return {"rows": rows, "done": done, "baseline": baseline, "declared": declared, "drops": drops,
-            "baselines": baselines, "pending": pending, "stopped": stopped, "stops": stops}
+            "baselines": baselines, "pending": pending, "stopped": stopped, "stops": stops, "run_since": run_since}
 
 
 def other_open_rows(events, sid: str) -> int:
@@ -692,7 +704,8 @@ def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_
     running_ids = None
     if at_stop:
         if isinstance(background_tasks, list):
-            running_ids = {t.get("id") for t in background_tasks if isinstance(t, dict) and t.get("status") == "running"}
+            running_ids = {t.get("id") for t in background_tasks if isinstance(t, dict) and t.get("status") == "running"
+                           and isinstance(t.get("id"), str)}  # an id that is no text (a list, a dict) names no lane
         else:
             notices.append("lane check could not judge: the stop input has no background_tasks list; running "
                            "background lanes are judged by their transcripts")
@@ -1126,6 +1139,8 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
     s = ctx.settings
     if kind not in KINDS or kind == "none":
         return INVALID, "none: never a blocker", None
+    if kind == "run":
+        return judge_run(ctx, row, ev)
     if kind == "declared":
         if len(normalize(ev)) < MIN_TEXT:
             return INVALID, f"declared: shorter than {MIN_TEXT} characters", None
@@ -1212,6 +1227,56 @@ def judge_blocker(ctx, row, b, depth=0, seen=()) -> tuple[str, str, float | None
     return OK, "", None
 
 
+RUN_SHAPE = "run: the evidence is the id of a background run (a background_tasks id, no whitespace)"
+RUN_AT_STOP = "run: judged at the stop, from the stop input's background_tasks"  # a command's reason for a run
+RUN_UNLISTED = "run: the stop input has no background_tasks list"  # the start of an unjudged run's reason at a stop
+RUN_SHOWN = 5  # the running ids a reason names at most
+
+
+def judge_run(ctx, row, ev) -> tuple[str, str, float | None]:
+    """A run blocker: its evidence is the id of a background run. At a stop with a background_tasks list it holds,
+    with no end and no renewal count, while the list has a shell entry with that id and status running; a subagent or
+    teammate entry with the id does not count. At a stop without the list it is not judged (RUN_UNLISTED) for
+    declared-minutes after the name's first run event of this session (`run_since` of fold: a defer, or an add after
+    a drop, does not start it again), then invalid. The commands have no stop input: not judged (RUN_AT_STOP)."""
+    if not ev or any(c.isspace() for c in ev):
+        return INVALID, RUN_SHAPE, None
+    if not ctx.at_stop:
+        return UNJUDGED, RUN_AT_STOP, None
+    if not isinstance(ctx.background_tasks, list):
+        minutes = ctx.settings["declared-minutes"]
+        until = row.get("run_since", row["last"]) + minutes * 60
+        if ctx.now > until:
+            return INVALID, f"{RUN_UNLISTED}, and {minutes} min passed at {clock(until)}", None
+        return UNJUDGED, f"{RUN_UNLISTED}, so run {ev} is not judged until {clock(until)} ({minutes} min)", None
+    tasks = [t for t in ctx.background_tasks if isinstance(t, dict)]
+    shells = [t for t in tasks if t.get("type") == "shell"]
+    mine = [t for t in shells if t.get("id") == ev]
+    if any(t.get("status") == "running" for t in mine):
+        return OK, "", None
+    if mine:
+        return INVALID, (f"run {ev} ended ({idle_word(mine[0].get('status')) or '?'}); handle its result, then "
+                         f"dispatch or drop the row"), None
+    running = [idle_word(t.get("id")) or "?" for t in shells if t.get("status") == "running"]
+    more = f" and {len(running) - RUN_SHOWN} more" if len(running) > RUN_SHOWN else ""
+    now = f"running now: {', '.join(running[:RUN_SHOWN])}{more}" if running else "no background run is running now"
+    others = list(dict.fromkeys(idle_word(t.get("type")) or "?" for t in tasks if t.get("id") == ev))
+    if others:  # the id is listed, but not as a shell entry
+        return INVALID, (f"run {ev}: the stop input's background_tasks has no shell entry with that id (an entry of "
+                         f"type {', '.join(others)} has it); {now}"), None
+    return INVALID, f"run {ev} is not in the stop input's background_tasks: it ended or the id is wrong; {now}", None
+
+
+def run_unjudged(why: str, starts=(RUN_AT_STOP, RUN_UNLISTED)) -> bool:
+    """True for the reason of a row unjudged because of a run blocker (`starts`): its own, or a lane blocker's that
+    follows waiting rows to one (`lane: waiting row <name> does not hold (` before it, once per step)."""
+    while True:
+        step = re.match(r"lane: waiting row .*? does not hold \(", why)
+        if step is None:
+            return why.startswith(starts)
+        why = why[step.end():]
+
+
 def running_count(ctx) -> int:
     """Running background lanes: at a stop with a background_tasks list, its entries with status running (teammates
     included when the harness lists them); elsewhere (the commands have no stop input), the main-thread lanes of the
@@ -1225,7 +1290,8 @@ def running_count(ctx) -> int:
 def judge_new(ctx, name: str, blockers, files=None) -> tuple[str, str]:
     """(ok | invalid | unjudged, reason) of an add or defer before it is written: the same judgment, with a declared
     blocker past its renewals invalid."""
-    row = {"name": name, "created": ctx.now, "last": ctx.now, "blockers": list(blockers), "files": list(files or [])}
+    row = {"name": name, "created": ctx.now, "last": ctx.now, "blockers": list(blockers), "files": list(files or []),
+           "run_since": ctx.folded["run_since"].get(name, ctx.now)}
     count = ctx.folded["declared"].get(name, 0)
     limit = 1 + ctx.settings["declared-renewals"]
     results = []
@@ -1297,14 +1363,20 @@ def ambiguous_row(name: str, hits, cmd: str) -> str:
 
 
 def evaluate(ctx) -> dict:
-    """{"invalid": [(row name, reason)], "unhandled": [lane], "notices": [text]} for this session."""
-    invalid, cmd = [], lanes_command(ctx.home)
+    """{"invalid": [(row name, reason)], "unhandled": [lane], "notices": [text], "run_unjudged": [(row name, reason)]}
+    for this session; run_unjudged holds the rows unjudged because of a run blocker (run_unjudged), and each of them a
+    stop without the background_tasks list cannot judge gets a notice."""
+    invalid, cmd, notices, waits = [], lanes_command(ctx.home), list(ctx.notices), []
     for name, row in ctx.waiting.items():
         status, why, _ = judge_row(ctx, row)
         if status == INVALID:
             invalid.append((name, why + (ambiguous_row(name, ctx.ambiguous[name], cmd) if name in ctx.ambiguous
                                          else "")))
-    return {"invalid": invalid, "unhandled": unhandled(ctx), "notices": list(ctx.notices)}
+        elif status == UNJUDGED and run_unjudged(why):
+            waits.append((name, why))
+            if run_unjudged(why, (RUN_UNLISTED,)):  # a run row, or one that follows it, a stop without the list
+                notices.append(f"lane check could not judge: waiting row {name}: {why}")
+    return {"invalid": invalid, "unhandled": unhandled(ctx), "notices": notices, "run_unjudged": waits}
 
 
 # --- the table's end line ----------------------------------------------------------------------------------
@@ -2254,7 +2326,8 @@ def idle_problem(ctx):
     cmd = lanes_command(ctx.home)
     line = (f"main idle: {idle_runs(runs)} running, no lane is running, and the ledger has no waiting row; dispatch a "
             f"lane for work that does not need its result, or record what waits for it: `{cmd} add <name> --blocker "
-            f"<kind> --evidence <...>` (a lane that waits for it: `{cmd} pending <agent id> --note \"<why>\"`); where "
+            f"<kind> --evidence <...>` (a row that waits for the run: `{cmd} add <name> --blocker run --evidence <run "
+            f"id>`; a lane that waits for it: `{cmd} pending <agent id> --note \"<why>\"`); where "
             f"the command cannot run, write `lane-close: ` and the same arguments on a line of its own")
     line += IDLE_STOPPED
     mates = shared_mates(ctx)
@@ -3038,9 +3111,12 @@ def cmd_check(ctx) -> int:
             say(f"lanes: returned lane {lane_label(lane)} ({lane['agent_id']}): shown")
     for notice in found["notices"]:
         say(f"lanes: {notice}")
+    for name, why in found["run_unjudged"]:  # a run is judged at the stop only: named, not counted as holding
+        say(f"lanes: waiting row {name}: unjudged: {why}")
     if found["invalid"] or problems:
         return EXIT_INVALID
-    say(f"lanes: check ok ({len(ctx.waiting)} waiting rows hold)")
+    waits = len(found["run_unjudged"])
+    say(f"lanes: check ok ({len(ctx.waiting) - waits} waiting rows hold" + (f", {waits} unjudged)" if waits else ")"))
     return 0
 
 

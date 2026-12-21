@@ -2285,7 +2285,7 @@ class LaneLedgerDocTests(unittest.TestCase):
     """Both READMEs document the lane ledger: commands, blockers, the turn-end check, settings, the guard, limits."""
 
     COMMON = ("devenv_engine.py lanes add", "lanes defer", "lanes done", "lanes drop", "lanes baseline", "lanes table",
-              "lanes check", "`lane`", "`files`", "`user`", "`busy`", "`declared`", "`capacity`", "`none`",
+              "lanes check", "`lane`", "`files`", "`user`", "`busy`", "`declared`", "`capacity`", "`run`", "`none`",
               "lane check blocked 3 times this turn; unresolved: <names>",
               "remaining N min · done by HH:MM · rows R · ledger <hash>", "`hand-footer: <phrase>`",
               "other sessions: N open rows",
@@ -2294,7 +2294,7 @@ class LaneLedgerDocTests(unittest.TestCase):
               "`lane-ledger`", "`replay-context`", "`replay-read`", "`stop_hook_active`")
     HEADINGS = {README: ("## Lane Ledger", "### Lane Check at the End of a Turn", "### lane-ledger Settings",
                          "### What the Lane Check Does Not Catch", "### Moving From Your Own Lane Tool",
-                         "The running background lanes reach `max-running`", "the seven kinds",
+                         "The running background lanes reach `max-running`", "the eight kinds",
                          "`<python> <engine>/scripts/lane_ledger.py …`", "by its agent id", "is not an end line", "lanes watch",
                          "remaining ? min · done by ?", "`label-<value>`",
                          "| `pending` |", "or a remaining-work table", "Work after a handoff",
@@ -2305,7 +2305,7 @@ class LaneLedgerDocTests(unittest.TestCase):
                          "For two minutes after a subagent starts"),
                 README_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
                             "### 자체 레인 도구에서 옮기기", "실행 중인 백그라운드 레인 수가 `max-running`",
-                            "일곱 종류", "`<python> <engine>/scripts/lane_ledger.py …`", "agent id로", "끝 줄이 아니다", "lanes watch",
+                            "여덟 종류", "`<python> <engine>/scripts/lane_ledger.py …`", "agent id로", "끝 줄이 아니다", "lanes watch",
                             "remaining ? min · done by ?", "`label-<값>`",
                             "| `pending` |", "남은 작업 표는 머리줄에", "핸드오프 뒤의 일",
                             "다른 세션 폴더에서도",
