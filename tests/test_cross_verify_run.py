@@ -1190,6 +1190,33 @@ class LedgerAndRefusalTests(RunnerTestBase):
                 self.assertEqual(0, fx.call_count())
                 self.assertEqual(2, len(fx.records()))
 
+    def test_a_bad_area_names_its_reason_on_stderr(self):
+        """msgfix decision 2: a relative `--area` or one that is no existing folder prints one `notice:` line with
+        the value before the usage result; the exit code, the result line and the ledger stay as they were."""
+        for label, value, words in (("relative", "area", "not an absolute path"),
+                                    ("missing", None, "not an existing folder")):
+            with self.subTest(label):
+                fx = self.fixture([completed()])
+                value = value or str(fx.root / "no-such-area")
+                args = fx.args()
+                args[args.index("--area") + 1] = value
+                before = fx.ledger_path.read_bytes()
+                proc = fx.call(args=args)
+                self.assertEqual(2, proc.returncode)
+                self.assertResult(proc.stdout, "user-action", "usage", stage="none")
+                lines = proc.stderr.splitlines()
+                self.assertEqual(1, len(lines), proc.stderr)
+                self.assertTrue(lines[0].startswith("notice: --area "), lines[0])
+                for needle in (value, words):
+                    self.assertIn(needle, lines[0])
+                self.assertEqual(before, fx.ledger_path.read_bytes())
+                self.assertEqual(0, fx.call_count())
+        with self.subTest("other usage errors print no notice"):
+            fx = self.fixture([completed()])
+            args = fx.args()
+            args[args.index("--stage") + 1] = "4"
+            self.assertEqual("", fx.call(args=args).stderr)
+
     def test_call_checks_the_work_folder_list_hash(self):
         with self.subTest("a"):
             fx = self.fixture([completed()])
@@ -2041,6 +2068,54 @@ class SlimRunnerTests(RunnerTestBase):
         for label, (k, text) in cases.items():
             with self.subTest(label):
                 self.assertEqual("bad-shape", self.check(work, k, text))
+
+    def test_check_answer_reads_a_round_tag_on_an_h_finding_line(self):
+        """msgfix decision 1: one round tag on an H finding line, right after its head or at the very start of the
+        line, keeps it the finding line of that number; on an M line in either place it is no finding line."""
+        work = self.check_folder()
+        h_line = "H1 · runner · a defect (read)"
+        for tag in ("[H new]", "[H not closed]", "[H same cause]"):
+            with self.subTest(tag=tag, place="after the head"):
+                self.assertIsNone(self.check(work, 1, S1_OK.replace(h_line, f"H1 {tag} · runner · a defect (read)")))
+            with self.subTest(tag=tag, place="start of the line"):
+                self.assertIsNone(self.check(work, 1, S1_OK.replace(h_line, f"{tag} {h_line}")))
+        m_line = "M1 · tests · a gap (read)"
+        for label, old, new in (("M after the head", m_line, "M1 [H new] · tests · a gap (read)"),
+                                ("M at the start", m_line, f"[H new] {m_line}"),
+                                ("two tags", h_line, "[H new] H1 [H new] · runner · a defect (read)"),
+                                ("another tag", h_line, "H1 [H old] · runner · a defect (read)")):
+            with self.subTest(label):
+                self.assertEqual("bad-shape", self.check(work, 1, S1_OK.replace(old, new)))
+        with self.subTest("no tag as before"):
+            self.assertIsNone(self.check(work, 1, S1_OK))
+        with self.subTest("a tagged first verdict is the context of stage 2"):
+            write(work / f"{STEM}-xv-claude-1.md", CHECK_FILES[f"{STEM}-xv-claude-1.md"].replace(
+                "H1 · runner", "[H same cause] H1 · runner"))
+            self.assertIsNone(self.check(work, 2, S2_OK))
+
+    def test_a_tagged_answer_counts_each_grade(self):
+        """msgfix fix pass 1 F1: an answer with a tagged finding line matches line 2 grade by grade; an answer
+        without one is matched on the sum as on the parent."""
+        work = self.check_folder()
+
+        def s1(second, *lines):
+            return "\n".join(["needs changes", second, *lines]) + "\n{END}\n"
+
+        cases = {
+            "a tagged H counted as M": (s1("H 0 · M 1 · L 0", "H1 [H new] · runner · defect (read)"), "bad-shape"),
+            "a tag at the start": (s1("H 1 · M 0 · L 0", "[H new] H1 · runner · defect (read)"), None),
+            "a tag after the head and an M line": (s1("H 1 · M 1 · L 0", "H1 [H same cause] · runner · defect (read)",
+                                                      "M1 · tests · a gap (read)"), None),
+            "no tag: the sum only, as before": (s1("H 2 · M 0 · L 0", "H1 · a", "M1 · b"), None),
+        }
+        for label, (text, expected) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(expected, self.check(work, 1, text))
+
+    def test_finding_ids_reads_the_number_of_a_tagged_h_line(self):
+        text = ("needs changes\nH 3 · M 2 · L 0\nH1 [H same cause] · a\n[H new] H2 · b\nH3 · c\nM1 · d\n"
+                "M2 [H new] · e\n[H new] M3 · f\n")
+        self.assertEqual(["H1", "H2", "H3", "M1"], self.mod.finding_ids(text))
 
     def test_check_answer_wrong_context(self):
         work = self.check_folder()

@@ -210,12 +210,15 @@ ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cu
 STRUCTURE_NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
 # Rule 6's added fixed text where the project's second-judgment lane is the outside review tool (no Agent call runs
-# it): where the runner runs, how the answer is recorded, and the two checks the main session makes around the runner
+# it): where the runner runs (its area folder made first), how the answer is recorded, and the two checks the main
+# session makes around the runner
 # (the same as /devenv:cross-verify's search before a call and its events file check, step 7)
 OUTSIDE_JUDGE_NOTE = ("This project's second judgment runs on the outside review tool, not as an Agent call: run "
                       "stage 1 of the cross-verify runner (cross_verify_run.py) with `--area <verdict folder>/.xv` and "
                       "`--name <name>-judge` (`<name>-judge-r<N>` for round N), then record the verdict file with "
                       "`review record`, which takes the runner's answer from its ledger. "
+                      "If the `<verdict folder>/.xv` folder does not exist, create it first: the runner refuses an "
+                      "`--area` that is not an existing folder. "
                       "Before `call`, search every file in the call's work folder for the home folder path, the git "
                       "user name, the git user email and secret-shaped values, and send nothing if one is found. "
                       "Before `record`, read the events file of the completed attempt and record nothing if it read a "
@@ -755,7 +758,11 @@ def cap_problem(own: list, cap: int, top: Path, key: str, session) -> str | None
                     f"(AskUserQuestion) whose question names `{key}` and `round {n}`, first option labeled exactly "
                     f"`{label}`; only on that answer run `{record}`, then call again; otherwise stop at the cap and "
                     f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
-                    f"rounds past the cap\"; it is not a skill to call).")
+                    f"rounds past the cap\"; it is not a skill to call). Only an answer in that dialog that is "
+                    f"exactly the label counts: a sentence typed in the conversation, or any other answer, does not "
+                    f"count. Without the dialog, the user may raise `rounds:` (1 to 10) in `## review-rounds` of the "
+                    f"user layer file by hand, and rounds up to that number need no exemption, unless the project "
+                    f"layer's `rounds:` is lower, which is then the cap; this session does not edit that value.")
     return None
 
 

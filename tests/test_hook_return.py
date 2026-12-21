@@ -542,6 +542,11 @@ class EvidenceGateTests(HookCase):
         self.assertNotIn(self.SECRET, reason)
         self.assertIn("`review record` writes line 2 as it is", reason)  # fix pass 7, V3
         self.assertNotIn("counts such a line as M", reason)
+        # msgfix decision 5: the reply is sent again in its shape, its count line as the fixed line 2
+        for words in ("finish again with a reply of the same shape", "its count line the same as line 2 of the "
+                      "fixed verdict file"):
+            self.assertIn(words, reason)
+        self.assertNotIn("with the same reply", reason)
         self.assert_passed(*self.stop(path, "H 2 · M 0 · L 0", stop_hook_active=True))
 
     def test_a_count_that_differs_from_line_2_goes_back_once(self):

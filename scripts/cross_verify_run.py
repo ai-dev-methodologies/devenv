@@ -26,7 +26,8 @@ with os.killpg; Windows is not supported.
     stdout: exactly one result line (start and open print it too)
       outcome=<outcome> reason=<word> stage=<k|none> attempt=<a<n>|none> exit=<code|deadline|cutoff|signal-NAME|none>
       next=<call|none>
-    stderr: notice lines, `notice: <text>`; the ledger's notice line holds the same text.
+    stderr: notice lines, `notice: <text>`; the ledger's notice line holds the same text (a relative or missing
+      `--area` has no ledger, and its one notice line names the value and why).
 Exit: 0 the end is written in the ledger · 2 usage, a refusal that writes nothing, or no ledger to write to · 3 the
 ledger could not be read or written. The skill /devenv:cross-verify runs start once for a stem, open once for a stage
 in each of its runs, and call.
@@ -228,7 +229,12 @@ SHAPES = {
     5: (("confirmed", "objections"), re.compile(r"confirmed ([0-9]+) · objections ([0-9]+)"), 60, 6000),
     6: (("confirmed", "objections"), re.compile(r"confirmed ([0-9]+) · objections ([0-9]+)"), 60, 6000),
 }
-FINDING_RE = re.compile(r"^([HML][0-9]+) · ")
+# A finding line of a first verdict: its head and number (group 1). An H line may carry one round tag of the review
+# and judge definitions, right after its head (`H1 [H same cause] · `) or at the very start of the line
+# (`[H new] H1 · `); the lookahead admits only those shapes, so an M or L line with a tag is no finding line.
+ROUND_TAG = r"\[H (?:new|not closed|same cause)\]"
+FINDING_RE = re.compile(rf"^(?=[HML][0-9]+ · |{ROUND_TAG} H[0-9]+ · |H[0-9]+ {ROUND_TAG} · )"
+                        rf"(?:{ROUND_TAG} )?([HML][0-9]+)(?: {ROUND_TAG})? · ")
 REPLY_RE = re.compile(r"^claude#([HML][0-9]+) · (agree|disagree|conditional) · ")
 AGREED_ITEM_RE = re.compile(r"^A[0-9]+ · ")
 OPEN_ITEM_RE = re.compile(r"^O[0-9]+ · ")
@@ -280,7 +286,10 @@ def shape_holds(k, body):
         return False
     numbers = [int(value) for value in second.groups()]
     if k == 1:
-        return count(FINDING_RE, body) == sum(numbers)
+        found = [m for m in map(FINDING_RE.match, body) if m]
+        if any(m.group(0) != m.group(1) + " · " for m in found):  # a tagged line: each grade matches line 2
+            return [sum(m.group(1)[0] == grade for m in found) for grade in "HML"] == numbers
+        return len(found) == sum(numbers)
     if k == 2:
         return count(REPLY_RE, body) == sum(numbers)
     if k == 3:
@@ -1030,6 +1039,11 @@ class Call:
             raise End("user-action", "usage", code=2)
         area = Path(args.area)
         if not area.is_absolute() or not area.is_dir():
+            # a refusal that writes nothing: the reason goes to stderr only, never to a ledger
+            why = ("is not an absolute path; give the absolute path of the folder" if not area.is_absolute() else
+                   "is not an existing folder; create it first, then run the command again")
+            if sys.stderr is not None:
+                quietly(lambda: print(f"notice: --area {args.area} {why}", file=sys.stderr, flush=True))
             raise End("user-action", "usage", code=2)
         self.area, self.stem = area, args.name
         if args.command != "start":
