@@ -1471,6 +1471,40 @@ def items_report(home: Path, bundle_dir: Path) -> list:
     return lines
 
 
+def installed_folder(home: Path, bundle_dir: Path) -> str:
+    """Whether this bundle belongs to the installed plugin: "yes", "other" or "unknown".
+
+    Reads the install record by the rule of the placed entry script (`devenv_engine.py install_path`): the entries
+    whose key starts with `devenv@`; with several, the one of user scope. No record file or no devenv entry is "yes"
+    (a user of `--plugin-dir` alone is not held back); a record or entry that cannot be judged is "unknown".
+    """
+    record = claude_dir(home) / "plugins" / "installed_plugins.json"
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+        values = [value for key, value in data["plugins"].items() if key.startswith("devenv@")]
+    except FileNotFoundError:
+        return "yes"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "unknown"
+    entries = [e for value in values if isinstance(value, list) for e in value]
+    if (any(not isinstance(value, list) for value in values)
+            or any(not isinstance(e, dict) for e in entries)):  # a shape nobody can judge is not "no entry"
+        return "unknown"
+    if not entries:
+        return "yes"
+    if len(entries) > 1:
+        entries = [e for e in entries if e.get("scope") == "user"]
+        if len(entries) != 1:
+            return "unknown"
+    where = entries[0].get("installPath")
+    if not isinstance(where, str) or not where:
+        return "unknown"
+    try:
+        return "yes" if Path(where).resolve() == Path(bundle_dir).parent.resolve() else "other"
+    except (OSError, RuntimeError, ValueError):
+        return "unknown"
+
+
 def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
     """The SessionStart step: one notice line, or None. Raises SyncError for a refusal."""
     bundle = load_bundle(bundle_dir)
@@ -1484,6 +1518,14 @@ def auto_apply(home: Path, bundle_dir: Path = DEFAULT_BUNDLE) -> str | None:
         return f"{head}: not set up on this machine; the user can review and apply it with /devenv:setup"
     if state.get("version") == bundle.version:
         return None
+    # a session whose plugin is not the installed one (a development copy read with --plugin-dir) never places the
+    # default bundle in the folder every project shares; /devenv:setup (the user's own call) still can
+    belongs = installed_folder(home, bundle_dir)
+    if belongs != "yes":
+        why = ("this session's plugin is not the installed plugin's folder" if belongs == "other"
+               else "the install record cannot be judged")
+        return (f"{head}: {why}, so the default bundle is not placed; placed version {state.get('version')}, this "
+                f"bundle's version {bundle.version}; the user can place it with /devenv:setup")
     with Lock(home):
         try:
             plan = make_plan(home, bundle_dir)

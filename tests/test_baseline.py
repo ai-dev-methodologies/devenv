@@ -979,6 +979,145 @@ class HookTests(Fixture):
         self.assertIn("devenv baseline", self.context(out) or out.get("systemMessage", ""))
 
 
+class InstalledPluginTests(Fixture):
+    """The SessionStart step writes nothing when the install record names a devenv folder that is not this bundle's
+    plugin (a `--plugin-dir` development copy); with no devenv entry in the record it applies as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.one_file(b"v1\n")
+        self.ok("--apply")
+        self.one_file(b"v2\n")
+        self.set_version("2030.01.02-1")
+        self.other = self.tmp / "installed"
+        self.other.mkdir()
+
+    def record(self, *entries, raw=None):
+        path = self.claude / "plugins" / "installed_plugins.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if raw is not None:
+            path.write_bytes(raw)
+            return
+        plugins = {"devenv@devenv": [dict(scope=scope, installPath=str(where)) for scope, where in entries]}
+        path.write_text(json.dumps({"version": 2, "plugins": plugins}), encoding="utf-8")
+
+    def snapshot(self):
+        return {str(p.relative_to(self.home)): p.read_bytes() for p in sorted(self.home.rglob("*")) if p.is_file()}
+
+    def notice(self):
+        return HookTests.context(HookTests.run_hook(self))
+
+    def assert_applied(self):
+        self.assertIn("update=1", self.notice())
+        self.assertEqual(b"v2\n", (self.claude / "rules" / "one.md").read_bytes())
+        self.assertEqual("2030.01.02-1", self.state()["version"])
+
+    def assert_not_written(self, expect):
+        before = self.snapshot()
+        ctx = self.notice()
+        self.assertEqual(before, self.snapshot(), "nothing in the home folder may change")
+        self.assertEqual(1, len(ctx.splitlines()), ctx)
+        self.assertTrue(ctx.startswith("devenv baseline 2030.01.02-1: "), ctx)
+        self.assertIn(expect, ctx)
+        self.assertIn("/devenv:setup", ctx)
+        self.assertNotIn(str(self.tmp), ctx)
+        self.assertNotIn(str(self.home), ctx)
+        return ctx
+
+    def test_no_install_record_applies_as_before(self):
+        self.assert_applied()
+
+    def test_record_without_a_devenv_entry_applies_as_before(self):
+        path = self.claude / "plugins" / "installed_plugins.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"version": 2, "plugins": {"other@x": [{"scope": "user",
+                                                                             "installPath": str(self.other)}]}}),
+                        encoding="utf-8")
+        self.assert_applied()
+
+    def test_install_path_of_this_plugin_applies(self):
+        self.record(("user", self.plugin))
+        self.assert_applied()
+
+    def test_install_path_of_another_folder_writes_nothing_and_says_so(self):
+        self.record(("user", self.other))
+        ctx = self.assert_not_written("is not the installed plugin's folder")
+        self.assertIn("2030.01.01-1", ctx)
+        self.assertEqual(b"v1\n", (self.claude / "rules" / "one.md").read_bytes())
+        self.assertEqual("2030.01.01-1", self.state()["version"])
+
+    def test_the_lock_is_not_taken_when_nothing_is_written(self):
+        self.record(("user", self.other))
+        with (self.claude / "state" / "devenv-baseline.lock").open("a", encoding="utf-8", newline="\n") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ctx = self.notice()
+        self.assertNotIn("another baseline sync is running", ctx)
+        self.assertIn("is not the installed plugin's folder", ctx)
+
+    def test_another_folder_with_the_same_version_is_quiet(self):
+        self.record(("user", self.other))
+        self.set_version("2030.01.01-1")
+        self.one_file(b"v1\n")
+        before = self.snapshot()
+        self.assertEqual({}, HookTests.run_hook(self))
+        self.assertEqual(before, self.snapshot())
+
+    def test_unreadable_install_record_writes_nothing_and_says_so(self):
+        self.record(raw=b"{not json")
+        self.assert_not_written("install record cannot be judged")
+
+    def test_entry_without_an_install_path_writes_nothing_and_says_so(self):
+        path = self.claude / "plugins" / "installed_plugins.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"plugins": {"devenv@x": [{"scope": "user"}]}}), encoding="utf-8")
+        self.assert_not_written("install record cannot be judged")
+
+    def test_two_entries_are_judged_by_the_one_user_scope_entry(self):
+        self.record(("project", self.other), ("user", self.plugin))
+        self.assert_applied()
+
+    def test_two_entries_whose_user_scope_entry_is_elsewhere_write_nothing(self):
+        self.record(("project", self.plugin), ("user", self.other))
+        self.assert_not_written("is not the installed plugin's folder")
+
+    def test_two_entries_without_one_user_scope_entry_write_nothing_and_say_so(self):
+        for scopes in (("project", "local"), ("user", "user")):
+            with self.subTest(scopes=scopes):
+                self.record((scopes[0], self.plugin), (scopes[1], self.plugin))
+                self.assert_not_written("install record cannot be judged")
+
+    def test_install_path_that_is_a_link_is_compared_resolved(self):
+        link = self.tmp / "link-to-plugin"
+        link.symlink_to(self.plugin)
+        self.record(("user", link))
+        self.assert_applied()
+
+    def test_install_path_link_to_another_folder_writes_nothing(self):
+        link = self.tmp / "link-to-other"
+        link.symlink_to(self.other)
+        self.record(("user", link))
+        self.assert_not_written("is not the installed plugin's folder")
+
+    def devenv_value(self, value):
+        path = self.claude / "plugins" / "installed_plugins.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": 2, "plugins": {"devenv@devenv": value}}), encoding="utf-8")
+
+    def test_devenv_value_that_is_not_a_list_writes_nothing_and_says_so(self):
+        for value in ({"scope": "user", "installPath": str(self.plugin)}, "user"):
+            with self.subTest(value=value):
+                self.devenv_value(value)
+                self.assert_not_written("install record cannot be judged")
+
+    def test_devenv_list_with_a_non_dict_element_writes_nothing_and_says_so(self):
+        self.devenv_value([{"scope": "user", "installPath": str(self.plugin)}, "stray"])
+        self.assert_not_written("install record cannot be judged")
+
+    def test_devenv_empty_list_applies_as_before(self):
+        self.devenv_value([])
+        self.assert_applied()
+
+
 def grouped_entry(line_id, text, section, group):
     """One block item that comes with a group."""
     return f"id: {line_id}\nsection: {section}\nrequires: {group}\ntext: {text}\n"
