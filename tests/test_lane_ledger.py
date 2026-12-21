@@ -3635,7 +3635,8 @@ class IdleCheckTests(Case):  # idlecheck U1: a background run with no running la
         cmd = self.ll.lanes_command(self.home)
         return (f"main idle: {runs} {verb} running, no lane is running, and the ledger has no waiting row; dispatch a "
                 f"lane for work that does not need its result, or record what waits for it: `{cmd} add <name> "
-                f"--blocker <kind> --evidence <...>` (a lane that waits for it: `{cmd} pending <agent id> --note "
+                f"--blocker <kind> --evidence <...>` (a row that waits for the run: `{cmd} add <name> --blocker run "
+                f"--evidence <run id>`; a lane that waits for it: `{cmd} pending <agent id> --note "
                 f"\"<why>\"`); where the command cannot run, write `lane-close: ` and the same arguments on a line of "
                 f"its own{self.STOPPED}")
 
@@ -5056,6 +5057,243 @@ class LaneSeenTests(CliCase):  # laneseen: a return the stop showed once is hand
         evs = self.ops("shown")
         self.assertEqual(["r1", "r2"], [e["id"] for e in evs])
         self.assertTrue(all(e["stop"] == self.now and e["ts"] >= self.now for e in evs), evs)
+
+
+class RunBlockerTests(CliCase):  # runwait: a waiting row waits for a background run by its id (blocker kind run)
+    RUN, OTHER_RUN = "brun1", "bother"
+    WAIT = "lane check could not judge: waiting row "
+
+    def fresh(self):
+        """A new temporary home, repository and session for the next sub-case."""
+        self.setUp()
+
+    @staticmethod
+    def task(aid, kind="shell", status="running"):
+        return {"id": aid, "type": kind, "status": status, "command": "python scripts/test_runner.py"}
+
+    def run_row(self, name="wait-run", evidence=RUN, **kw):
+        self.add(name, {"kind": "run", "evidence": evidence}, **kw)
+
+    def stop(self, last="", tasks=(), now=None):
+        """A main-session Stop; `tasks` None leaves the background_tasks key out."""
+        payload = {"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                   "last_assistant_message": last}
+        if tasks is not None:
+            payload["background_tasks"] = [dict(t) for t in tasks]
+        return self.ll.stop_verdict(payload, root=self.root, home=self.home, settings=self.settings,
+                                    now=self.now if now is None else now)
+
+    def judged(self, name, tasks, now=None):
+        ctx = self.ctx(at_stop=True, background_tasks=None if tasks is None else [dict(t) for t in tasks], now=now)
+        return self.ll.judge_row(ctx, ctx.rows[name])
+
+    @staticmethod
+    def row_blocks(out, name="wait-run"):
+        return [b for b in out["block"] if b.startswith(f"waiting row {name}: ")]
+
+    def test_a_running_shell_with_the_id_holds_and_the_stop_passes(self):  # (a)
+        self.run_row()
+        self.assertEqual(("ok", "", None), self.judged("wait-run", [self.task(self.RUN)]))
+        out = self.stop(tasks=[self.task(self.RUN)])
+        self.assertTrue(out["active"])
+        self.assertEqual([], out["block"], "the row holds, so the idle check has a waiting record too")
+
+    def test_a_run_not_running_or_not_a_shell_is_invalid_with_two_kinds_of_reason(self):  # (b)
+        other = self.task(self.OTHER_RUN)
+        for label, tasks, ended in (
+                ("missing", [other], False),
+                ("ended", [self.task(self.RUN, status="completed"), other], True),
+                ("subagent", [self.task(self.RUN, kind="subagent"), other], False),
+                ("teammate", [self.task(self.RUN, kind="teammate"), other], False)):
+            with self.subTest(label):
+                self.fresh()
+                self.run_row()
+                status, why, _ = self.judged("wait-run", tasks)
+                self.assertEqual("invalid", status)
+                if ended:  # case A: the run's own end, no other run named
+                    self.assertEqual(f"run {self.RUN} ended (completed); handle its result, then dispatch or drop the "
+                                     "row", why)
+                    self.assertNotIn(self.OTHER_RUN, why)
+                else:  # case B: no shell entry with the id, with the runs that are running now
+                    if label == "missing":
+                        self.assertIn(f"run {self.RUN} is not in the stop input's background_tasks", why)
+                        self.assertIn("it ended or the id is wrong", why)
+                    else:  # an entry of another type has the id: no shell entry, never "not in the list"
+                        self.assertIn(f"run {self.RUN}: the stop input's background_tasks has no shell entry with that "
+                                      f"id (an entry of type {label} has it)", why)
+                        self.assertNotIn("is not in the stop input", why)
+                    self.assertTrue(why.endswith(f"running now: {self.OTHER_RUN}"), why)
+                out = self.stop(tasks=tasks)
+                self.assertEqual([f"waiting row wait-run: {why}"], self.row_blocks(out), out["block"])
+                self.assertIn("wait-run", out["unresolved"])
+
+    def test_no_list_does_not_block_with_a_notice_until_declared_minutes(self):  # (c)
+        self.run_row()
+        status, why, _ = self.judged("wait-run", None)
+        self.assertEqual("unjudged", status)
+        out = self.stop(tasks=None)
+        self.assertEqual([], self.row_blocks(out), out["block"])
+        said = [n for n in out["notices"] if n.startswith(self.WAIT + "wait-run: ")]
+        self.assertEqual(1, len(said), out["notices"])
+        self.assertIn("no background_tasks list", said[0])
+        late = self.now + (self.settings["declared-minutes"] + 1) * 60
+        self.assertEqual("invalid", self.judged("wait-run", None, now=late)[0])
+        out = self.stop(tasks=None, now=late)
+        self.assertEqual(1, len(self.row_blocks(out)), out["block"])
+        self.assertIn(f"{self.settings['declared-minutes']} min", self.row_blocks(out)[0])
+        self.assertEqual([], [n for n in out["notices"] if n.startswith(self.WAIT)])
+
+    def test_the_commands_do_not_judge_it(self):  # (d)
+        proc = self.cli("add", "wait-run", "--blocker", "run", "--evidence", self.RUN)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("judged at the stop", proc.stderr)
+        self.assertEqual([("add", [{"kind": "run", "evidence": self.RUN}])],
+                         [(json.loads(l)["op"], json.loads(l)["blockers"]) for l in self.lines()])
+        proc = self.cli("defer", "wait-run", "--blocker", "run", "--evidence", self.RUN)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        proc = self.cli("table")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        row = next(l for l in proc.stdout.splitlines() if "wait-run" in l)
+        self.assertIn("unjudged: run: judged at the stop", row)
+        proc = self.cli("check")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("check ok (0 waiting rows hold, 1 unjudged)", proc.stdout)  # named as unjudged, no problem
+
+    def test_an_empty_evidence_or_one_with_whitespace_is_refused(self):  # (e)
+        proc = self.cli("add", "wait-run", "--blocker", "run", "--evidence", "")
+        self.assertEqual(2, proc.returncode, proc.stderr)
+        for evidence in ("b run1", " brun1", "brun1\n", "brun1\t"):
+            with self.subTest(evidence=evidence):
+                proc = self.cli("add", "wait-run", "--blocker", "run", "--evidence", evidence)
+                self.assertEqual(6, proc.returncode, proc.stderr)
+                self.assertIn("the evidence is the id of a background run", proc.stderr)
+        self.assertEqual([], self.lines())
+        for evidence in ("", "b run1"):
+            with self.subTest(ledger=evidence):
+                self.fresh()
+                self.run_row(evidence=evidence)
+                for tasks in (None, [self.task(evidence)]):
+                    status, why, _ = self.judged("wait-run", tasks)
+                    self.assertEqual("invalid", status)
+                    self.assertIn("the evidence is the id of a background run", why)
+
+    def test_a_lane_blocker_follows_a_run_row(self):  # (f)
+        self.run_row()
+        self.add("next", lane("wait-run"))
+        self.assertEqual("ok", self.judged("next", [self.task(self.RUN)])[0])
+        status, why, _ = self.judged("next", [self.task(self.RUN, status="killed")])
+        self.assertEqual("invalid", status)
+        self.assertIn(f"lane: waiting row wait-run does not hold (run {self.RUN} ended (killed)", why)
+
+    def test_the_idle_block_names_the_run_way_out(self):  # (g)
+        self.lane("a1111111111111111", name="sig", finished=True, started=self.now - 300, age=120)
+        self.event("done", "sig", agent_id="a1111111111111111", returned_at=self.now - 120)
+        out = self.stop(tasks=[self.task(self.RUN)])
+        idle = [b for b in out["block"] if b.startswith("main idle: ")]
+        self.assertEqual(1, len(idle), out["block"])
+        cmd = self.ll.lanes_command(self.home)
+        self.assertIn(f"background run {self.RUN} (python scripts/test_runner.py) is running", idle[0])
+        self.assertIn(f"`{cmd} add <name> --blocker run --evidence <run id>`", idle[0])
+
+    def test_no_expiry_and_no_renewal_cap_while_the_run_runs(self):  # (h)
+        self.run_row()
+        late = self.now + (self.settings["declared-minutes"] + 1) * 60
+        self.assertEqual("ok", self.judged("wait-run", [self.task(self.RUN)], now=late)[0])
+        self.assertEqual([], self.row_blocks(self.stop(tasks=[self.task(self.RUN)], now=late)))
+        for i in range(4):
+            self.run_row(op="defer", ago=-i)
+        self.assertEqual("ok", self.judged("wait-run", [self.task(self.RUN)])[0])
+        ctx = self.ctx(at_stop=True, background_tasks=[self.task(self.RUN)])
+        self.assertEqual("ok", self.ll.judge_new(ctx, "wait-run", [{"kind": "run", "evidence": self.RUN}])[0])
+        self.assertEqual([], self.row_blocks(self.stop(tasks=[self.task(self.RUN)])))
+
+    def test_a_close_line_records_a_running_id_and_refuses_another(self):  # (i)
+        line = f"lane-close: add wait-run --blocker run --evidence {self.RUN}"
+        self.main_records(self.user_input(self.now - 60))
+        out = self.stop(last=f"Report.\n\n{line}\n", tasks=[self.task(self.RUN)])
+        written = [ev for ev, _ in self.ll.read_events(self.ledger()) if ev.get("via") == "stop-text"]
+        self.assertEqual([("add", "wait-run", [{"kind": "run", "evidence": self.RUN}])],
+                         [(e["op"], e["name"], e["blockers"]) for e in written])
+        self.assertEqual([], out["block"])
+        self.fresh()
+        self.main_records(self.user_input(self.now - 60))
+        out = self.stop(last=f"Report.\n\nlane-close: add wait-run --blocker run --evidence bgone\n",
+                        tasks=[self.task(self.RUN)])
+        self.assertEqual([], [ev for ev, _ in self.ll.read_events(self.ledger())])
+        close = [b for b in out["block"] if b.startswith("close line not applied (")]
+        self.assertEqual(1, len(close), out["block"])
+        self.assertIn("): no blocker holds: run bgone is not in the stop input's background_tasks", close[0])
+        self.assertIn("close line", out["unresolved"])
+
+    def test_an_empty_list_says_no_run_is_running(self):  # (j)
+        self.run_row()
+        status, why, _ = self.judged("wait-run", [])
+        self.assertEqual("invalid", status)
+        self.assertIn(f"run {self.RUN} is not in the stop input's background_tasks", why)
+        self.assertTrue(why.endswith("no background run is running now"), why)
+        self.assertEqual([f"waiting row wait-run: {why}"], self.row_blocks(self.stop(tasks=[])))
+
+    def test_check_names_run_rows_as_unjudged_and_leaves_them_out_of_the_holds(self):  # fix pass 1, F1
+        self.assertEqual(0, self.cli("add", "wait-run", "--blocker", "run", "--evidence", self.RUN).returncode)
+        self.assertEqual(0, self.cli("add", "next", "--blocker", "lane", "--evidence", "wait-run").returncode)
+        self.assertEqual(0, self.cli("add", "other", "--blocker", "declared", "--evidence",
+                                     DeclaredTests.REASON).returncode)
+        proc = self.cli("check")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertEqual([
+            "lanes: waiting row wait-run: unjudged: run: judged at the stop, from the stop input's background_tasks",
+            "lanes: waiting row next: unjudged: lane: waiting row wait-run does not hold (run: judged at the stop, "
+            "from the stop input's background_tasks)",
+            "lanes: check ok (1 waiting rows hold, 2 unjudged)"], lines)
+
+    def test_a_row_following_a_run_row_gets_the_no_list_notice(self):  # fix pass 1, F1
+        self.run_row()
+        self.add("next", lane("wait-run"))
+        out = self.stop(tasks=None)
+        self.assertEqual([], [b for b in out["block"] if b.startswith("waiting row")], out["block"])
+        said = [n for n in out["notices"] if n.startswith(self.WAIT)]
+        self.assertEqual(2, len(said), said)
+        self.assertTrue(said[0].startswith(self.WAIT + "wait-run: run: the stop input has no"), said)
+        self.assertTrue(said[1].startswith(self.WAIT + "next: "), said)
+        self.assertIn("lane: waiting row wait-run does not hold (run: the stop input has no background_tasks list",
+                      said[1])
+
+    def test_ids_that_are_not_text_do_not_break_the_stop(self):  # fix pass 1, F2
+        self.run_row()
+        odd = [{"id": ["x"], "type": "shell", "status": "running"}, {"id": {"a": 1}, "type": "subagent",
+                                                                       "status": "running"}]
+        out = self.stop(tasks=odd)
+        self.assertTrue(out["active"])
+        blocks = self.row_blocks(out)
+        self.assertEqual(1, len(blocks), out["block"])
+        self.assertIn(f"run {self.RUN} is not in the stop input's background_tasks", blocks[0])
+
+    def test_the_no_list_limit_counts_from_the_first_run_add_of_the_name(self):  # fix pass 1, F3
+        minutes = self.settings["declared-minutes"]
+        self.run_row(ago=(2 * minutes - 2) * 60)
+        self.run_row(op="defer", ago=(minutes - 1) * 60)  # a defer does not start the limit again
+        self.assertEqual("invalid", self.judged("wait-run", None)[0])
+        self.assertEqual(1, len(self.row_blocks(self.stop(tasks=None))))
+        self.fresh()
+        self.run_row(ago=(2 * minutes - 2) * 60)
+        self.event("drop", "wait-run", note="redo", ago=(minutes + 30) * 60)
+        self.run_row(ago=60)  # an add after a drop does not start it again either
+        status, why, _ = self.judged("wait-run", None)
+        self.assertEqual("invalid", status)
+        self.assertIn(f"{minutes} min passed", why)
+        self.fresh()
+        self.run_row(ago=(minutes - 1) * 60)
+        self.assertEqual("unjudged", self.judged("wait-run", None)[0], "inside the limit it is not judged")
+        self.assertEqual("ok", self.judged("wait-run", [self.task(self.RUN)])[0], "a list still decides alone")
+
+    def test_the_running_ids_are_cut_at_five(self):  # fix pass 1, F5
+        self.run_row()
+        runs = [self.task(f"r{i}") for i in range(1, 8)]
+        why = self.judged("wait-run", runs)[1]
+        self.assertTrue(why.endswith("running now: r1, r2, r3, r4, r5 and 2 more"), why)
+        why = self.judged("wait-run", runs[:5])[1]
+        self.assertTrue(why.endswith("running now: r1, r2, r3, r4, r5"), why)
 
 
 if __name__ == "__main__":

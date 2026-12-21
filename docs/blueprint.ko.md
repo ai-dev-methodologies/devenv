@@ -280,7 +280,7 @@ flowchart TD
     K -->|"아니오, 또는 끝 줄 없는 표"| BLK3["Stop 차단: 현재 lanes table을 싣는다"]
 ```
 
-- 차단 사유는 일곱 종류다. `lane`·`files`·`user`·`busy`·`declared`·`capacity`·`none`이다. 메인 세션이 바쁘다는 것은 차단 사유가 아니다.
+- 차단 사유는 여덟 종류다. `lane`·`files`·`user`·`busy`·`declared`·`capacity`·`run`·`none`이다. 메인 세션이 바쁘다는 것은 차단 사유가 아니다.
 - `capacity`는 실행 중인 백그라운드 레인 수가 `max-running`(10)에 닿은 동안 맞다. Stop 때는 Stop 입력 `background_tasks`에서 실행 중인 `subagent` 항목을 센다.
 - 실행 중인 레인과 반환된 레인은 세션 폴더에서 읽는다. 손으로 더하는 것은 대기 행뿐이다.
 - 이 세션의 장부가 agent id로 적은 레인은 프로젝트의 다른 세션 폴더에서도 읽는다. 그래서 세션이 바뀐 뒤에도 살아 있는 레인을 판정한다.

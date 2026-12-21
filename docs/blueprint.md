@@ -273,7 +273,7 @@ flowchart TD
     K -->|"no, or a table with no end line"| BLK3["Stop blocked: show the current lanes table"]
 ```
 
-- The seven blocker kinds are `lane`, `files`, `user`, `busy`, `declared`, `capacity` and `none`; the main session being busy is not one of them. `capacity` holds while the running background lanes reach `max-running` (10): at a stop they are the running `subagent` entries of the stop input's `background_tasks`.
+- The eight blocker kinds are `lane`, `files`, `user`, `busy`, `declared`, `capacity`, `run` and `none`; the main session being busy is not one of them. `capacity` holds while the running background lanes reach `max-running` (10): at a stop they are the running `subagent` entries of the stop input's `background_tasks`.
 - Running and returned lanes come from the session folder; only waiting rows are added by hand. A lane that this session's ledger names by agent id is also read from the project's other session folders, so a lane that outlived a session change is still judged.
 - `lanes pending` marks a return that is not the end: the lane waits for its own background work and will be woken again. Until it returns again it holds blockers like a running lane and is no return to handle. `lanes watch` waits for a background lane to return; run it in the background.
 - The end line reads `remaining N min · done by HH:MM · rows R · ledger <hash>`. When no open row has an expected duration, it reads `remaining ? min · done by ?`.
