@@ -1087,7 +1087,11 @@ class CloseAreaTests(CloseCase):
     def test_seal_after_return_fails(self):
         path = self.ready()
         os.utime(self.area / "demo-return.md", ns=(10 ** 9, 10 ** 9))
-        self.refuses(path, "close: seal is newer than the return")
+        out = self.refuses(path, "close: seal is newer than the return")
+        # msgfix decision 6 (b): what it means and the way on
+        for needle in ("not written after the latest seal entry", "reseal before the lane writes its last return",
+                       "have the lane write the return file again"):  # fix pass 1 F2: the condition is <=
+            self.assertIn(needle, out)
 
     def test_order_amend_needs_flag(self):
         path = self.ready()
@@ -1328,6 +1332,14 @@ class CloseJudgeTests(CloseCase):
         path = self.ready()
         shutil.move(str(self.wt), str(self.tmp / "wt-moved"))
         self.refuses(path, "close: ../wt: cannot be checked (tree is gone)")
+
+    def test_a_head_without_the_sealed_commit_names_the_way_on(self):  # msgfix decision 6 (a)
+        path = self.ready()
+        self.git_c(self.wt, "commit", "-q", "--amend", "-m", "init rewritten")
+        out = self.refuses(path, "close: ../wt: cannot be checked (HEAD no longer holds the sealed commit ")
+        for needle in ("a rebase, amend or reset rewrote the branch", "another branch is checked out",
+                       "merge it, never rebase", "dispatch order <order> --reseal <reason>"):
+            self.assertIn(needle, out)
 
     def test_a_broken_index_cannot_be_checked(self):  # judge H3 (S3)
         path = self.ready()
@@ -1694,7 +1706,11 @@ class ClosePreOrderTests(Case):
                 edited = text
                 for word in gone:
                     edited = edited.replace(word, "다른 말")
-                out = self.fails(self.order(text=edited), f"order: the order text lacks {named};", "the close fails")
+                out = self.fails(self.order(text=edited), f"order: the order text lacks {named};", "the close fails",
+                                 "Key decision and why", "Order wrong or better way")  # msgfix decision 6 (c)
+                # fix pass 1 F3: the step survives the Agent gate's 200-character cut of each line
+                line = next(ln for ln in out.splitlines() if "the order text lacks" in ln)
+                self.assertIn("return format", line[:200])
                 self.assertEqual(1, sum("the order text lacks" in ln for ln in out.splitlines()), out)
         # without --dry-run it is the same failure and no seal is written
         proc = self.run_check("order", str(self.order(text=text.replace(BETTER, "다른 말"))))

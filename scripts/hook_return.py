@@ -973,7 +973,8 @@ def evidence_reason(text: str, found, cwd) -> str | None:
     has `(unverified)` and VERDICT_RULE, and verdict_reply_place finds the file), else None. The verdict file, read
     as a regular file of at most SAVE_MAX bytes, must say H 1 or more on line 2 (review_rounds.verdict_counts) and not
     be a structure verdict (review_rounds.key_of); then it goes back when the lines in the definitions' shape
-    (review_rounds.evidence_lines, the reader the record uses) are not as many as that H, or one of them holds no
+    (review_rounds.evidence_lines, the one reader of that shape; `review record` reads no finding line) are not as
+    many as that H, or one of them holds no
     evidence field. Anything that cannot be read or loaded is None: such a verdict is left to the record. The reason
     gives line numbers and counts, never the verdict's words."""
     section = return_section(found)
@@ -1011,8 +1012,9 @@ def evidence_reason(text: str, found, cwd) -> str | None:
             f"`regress:` (behavior the order did not ask to change differs from the parent commit), `class:` (data "
             f"loss, secret, gate opens wrongly or stall) together with `origin: <path:line>`, or `quote:` (two quoted "
             f"lines that contradict each other). Add the field, or lower the finding to M and fix line 2's counts, "
-            f"write the verdict file again, then finish again with the same reply. `review record` writes line 2 as "
-            f"it is, so an H left without a field counts as H.")
+            f"write the verdict file again, then finish again with a reply of the same shape, its count line the "
+            f"same as line 2 of the fixed verdict file. `review record` writes line 2 as it is, so an H left without "
+            f"a field counts as H.")
 
 
 def decide_stop(payload, root):

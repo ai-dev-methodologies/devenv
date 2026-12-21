@@ -740,6 +740,11 @@ class ReviewRoundTests(Case):
                        "--require-key-in-question", "question dialog", "not a skill to call",
                        f"exempt-record {shlex.quote(str(self.proj))} "):
             self.assertIn(needle, reason)
+        # msgfix decision 4: which answer counts, and the user's own way past the dialog
+        for needle in ("exactly the label", "a sentence typed in the conversation", "does not count",
+                       "`rounds:` (1 to 10)", "user layer", "project layer's `rounds:` is lower",
+                       "this session does not edit"):
+            self.assertIn(needle, reason)
 
     def test_the_record_command_quotes_a_toplevel_with_a_space_and_a_quote(self):  # G-1 review L (C8)
         self.proj = self.tmp / "a dir" / "it's repo"
@@ -1426,6 +1431,9 @@ class SecondJudgmentLaneTests(Case):
         # fix pass 2: the runner's dot-folder area, and the two checks the main session makes around the runner
         for needle in ("`--area <verdict folder>/.xv`", "`--name <name>-judge`", "Before `call`", "home folder path",
                        "git user name", "git user email", "secret-shaped", "Before `record`", "events file"):
+            self.assertIn(needle, note)
+        # msgfix decision 3: the area folder is made first, since the runner refuses one that does not exist
+        for needle in ("does not exist, create it first", "the runner refuses an `--area`"):
             self.assertIn(needle, note)
         plain = self.ask("pinned-agent")
         self.project(f"## second-judgment\nlane: {self.outside}\n")

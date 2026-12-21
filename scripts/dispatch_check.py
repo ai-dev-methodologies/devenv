@@ -955,9 +955,11 @@ def check_return_heads(o: Order, out: list):
     for (X4), so the lane is told to write them."""
     missing = [KO_LABELS[k] for k in ("decisions", "better") if KO_LABELS[k] not in o.text]
     if missing:
-        out.append(f"order: the order text lacks {' and '.join(missing)}; the return needs lines that start with "
-                   f"{KO_LABELS['decisions']} and {KO_LABELS['better']}, and the close fails without them (ask for "
-                   f"them in the return format)")
+        # the step comes first, so the Agent gate's cut of each line to 200 characters keeps it
+        out.append(f"order: the order text lacks {' and '.join(missing)}; ask for them in the return format: the "
+                   f"return needs lines that start with {KO_LABELS['decisions']} and {KO_LABELS['better']}, each or "
+                   f"its English head in the definitions ({CLOSING_ENGLISH['decisions']}, "
+                   f"{CLOSING_ENGLISH['better']}), and the close fails without them")
 
 
 def check_layer(o: Order, out: list):
@@ -2261,7 +2263,10 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> 
     line feeds alone included), holds a carriage return or is not UTF-8 (F6, G7); the close then
     confirms no path line of the tree on its own."""
     if git_out(where, "merge-base", "--is-ancestor", start, at) is None:
-        return None, None, f"HEAD no longer holds the sealed commit {start[:12]}", True
+        return None, None, (f"HEAD no longer holds the sealed commit {start[:12]}: a rebase, amend or reset rewrote "
+                            f"the branch after the seal, or another branch is checked out in that tree; to take in "
+                            f"the integration branch, merge it, never rebase; once the branch is rewritten, seal "
+                            f"again with `dispatch order <order> --reseal <reason>`"), True
     log = git_bytes(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", at, "--not",
                     start, *values)
     now = status_paths(where)
@@ -3064,7 +3069,9 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         failures += bad
         ret = o.area / f"{o.name}{RETURN_SUFFIX}"
         if ret.is_file() and ret.stat().st_mtime_ns <= entry.get("made_ns", 0):
-            failures.append("close: seal is newer than the return")
+            failures.append("close: seal is newer than the return: the return file was not written after the latest "
+                            "seal entry (a reseal included); reseal before the lane writes its last return, and once "
+                            "resealed, have the lane write the return file again")
         fails, sort, changed = area_changes(o, entry, amended)
         failures += fails
         here = common_dir(o.top)  # K1
