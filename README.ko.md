@@ -417,16 +417,23 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 
 무엇을 쓸지는 사용자가 고른다. 한 번 묻고 `~/.claude/devenv.local.md`의 `## cross-critic` 절에 남긴다(사용자 층 전용).
 
-- 묻는 때: `/devenv:setup` Step 1의 넷째 질문에서 묻고 Step 6에서 저장한다. 유효한 선택이 없는 채로 cycle이 교차 비판을 처음 부를 때도 묻는다. setup은 `cross_critic.py recommend`가 내는 줄(`/devenv:cross-verify`의 엔진 기본값)을 보여 주고 사용자가 고른다. Codex는 astra 6.3 모델에 effort `medium`(권장) 또는 `high`, Claude 모델은 교차 비판으로 고를 때와 대신 쓸 때 모두 `opus`에 `xhigh`다. 사용자가 말하지 않은 값은 채우지 않고 묻는다. 답은 `## cross-critic`에만 저장된다. `/devenv:cross-verify`는 `## cross-verify`를 읽으므로 Codex effort는 `medium`에서 시작하고, 게이트·훅·상태 전이를 다루면 스킬의 사다리가 한 칸 올린다. 고정하려면 그 절에 `codex-effort`를 손으로 쓴다.
+- 묻는 때: `/devenv:setup` Step 1의 넷째 질문에서 묻고 Step 6에서 저장한다. 유효한 선택이 없는 채로 cycle이 교차 비판을 처음 부를 때도 묻는다. setup은 `cross_critic.py recommend`가 내는 줄(`/devenv:cross-verify`의 엔진 기본값)을 보여 주고 사용자가 고른다. Codex는 `astra`(Codex의 목록에 있는 가장 새 astra, 아래 참고)에 effort `medium`(권장) 또는 `high`, Claude 모델은 교차 비판으로 고를 때와 대신 쓸 때 모두 `opus`에 `xhigh`다. 사용자가 말하지 않은 값은 채우지 않고 묻는다. 답은 `## cross-critic`에만 저장된다. `/devenv:cross-verify`는 `## cross-verify`를 읽으므로 Codex effort는 `medium`에서 시작하고, 게이트·훅·상태 전이를 다루면 스킬의 사다리가 한 칸 올린다. 고정하려면 그 절에 `codex-effort`를 손으로 쓴다.
 - 선택지:
   - `provider: codex`: Codex 모델과 effort를 적는다. 한도 확인이 실패할 때 쓸 Claude `fallback-model`과 `fallback-effort`도 적는다. 그때 레인을 두지 않으려면 `fallback-model: none`을 적는다.
   - `provider: claude`: 모델 별칭과 effort를 적는다. effort는 `low`·`medium`·`high`·`xhigh`·`max` 가운데 하나다.
   - `provider: none`: 교차 비판을 쓰지 않는다.
+- Codex 모델 이름 `astra`는 계열 이름이다. 파일에는 적은 그대로 남고, 뜻은 Codex가 가진 모델 목록(`CODEX_HOME`의 `models_cache.json`, 없으면 `~/.codex`의 것)에 있는 가장 새 astra 판이다.
+  - 쓰는 자리: `## cross-critic`의 `model:`, `## cross-verify`의 `codex-models:`, 호출의 `--codex-model`(풀린 판이 후보에 있을 때). `codex-models`가 없으면 `/devenv:cross-verify`도 이 이름을 쓴다.
+  - 실행기나 Codex에 넘길 이름은 `astra`가 아니라 `cross_verify.py resolve` 또는 `cross_critic.py get`이 낸 판이다.
+  - 목록에 보이는(`visibility`가 `list`) `…-<판>-astra` 항목만 보고, 판은 숫자로 견준다.
+  - 목록에서 고르지 못하면(파일이 없거나 읽을 수 없거나 맞는 항목이 없으면) 엔진의 대체값인 astra 6.3 판을 쓰고 `WARNING:` 한 줄을 낸다.
+  - 정확한 모델 이름으로 저장한 선택은 그 모델을 그대로 쓴다. 새 판을 따라가려면 그 줄을 `astra`로 바꾼다.
+  - 한계: 목록은 Codex가 마지막으로 받아 둔 것이고 Codex가 문서로 약속한 파일이 아니다. 끊긴 실행을 나중에 이어 가면 그때의 최신 판을 쓴다.
 - `scripts/cross_critic.py`의 명령은 다섯 가지다.
-  - `get`: 한 줄을 낸다. 선택이 있으면 `provider=…`(exit 0)이다. 없거나 잘못됐으면 `unset: ask the user` 또는 `invalid: <reason>; ask the user`(exit 3)이다.
-  - `set`: 값을 검사한 뒤 절을 쓴다. 파일의 다른 줄은 그대로 둔다.
+  - `get`: 한 줄을 낸다. 선택이 있으면 `provider=…`(exit 0)이다. 없거나 잘못됐으면 `unset: ask the user` 또는 `invalid: <reason>; ask the user`(exit 3)이다. 저장된 `astra`는 고른 판의 이름으로 낸다.
+  - `set`: 값을 검사한 뒤 절을 쓴다(`astra`는 `astra`로 쓴다). 파일의 다른 줄은 그대로 둔다.
   - `detect`: PATH만 찾아 `codex=found` 또는 `codex=missing`을 낸다.
-  - `recommend`: `/devenv:cross-verify`의 엔진 기본값에서 읽은 레인별 권장 모델과 effort를 내고, 아무것도 쓰지 않는다.
+  - `recommend`: `/devenv:cross-verify`의 엔진 기본값에서 읽은 레인별 권장 모델과 effort를 내고(Codex 모델은 `astra`), 아무것도 쓰지 않는다.
   - `check`: 한도 확인 스크립트를 실행한다.
 - 한도 확인 스크립트(`~/.claude/scripts/codex_quota.py`)는 `codex app-server`를 한 번 띄운다. `initialize`·`initialized`·`account/rateLimits/read`만 보낸다. 모델 턴을 보내지 않으므로 토큰을 쓰지 않는다.
 - 종료 코드: 0은 모든 창이 100% 미만이고 한도 도달 표시가 없다는 뜻이다. 이때 호출할 수 있다. 2는 그 밖 전부다.
@@ -1381,7 +1388,7 @@ flowchart TD
 
 바깥 검토 도구로 도는 둘째 판정(`lane: cross-critic`):
 - Agent 게이트는 이 프로젝트의 둘째 판정 호출을 타입과 관계없이 모두 거부하고, 실행기와 그 영역, `review record`, 아래 두 검사를 알려 주는 고정 문장을 붙이며, 회차를 예약하지 않는다.
-- 메인 세션은 회차마다 교차 검증 실행기 `cross_verify_run.py`의 1단계를 한 번 돌린다. `--area`는 `<verdict folder>/.xv`(`.xv` 폴더가 없으면 먼저 만든다. 실행기는 없는 `--area` 폴더를 받지 않는다), `--name`은 `<name>-judge`(N회차는 `<name>-judge-r<N>`)다. 그다음 `review record <dir> <name>-judge-verdict.md`(N회차는 `<name>-judge-verdict.r<N>.md`)를 돌린다. 실행기 파일은 그 점 폴더에 남고, 종결 검사는 점 폴더를 도구 상태로 보고 건너뛰므로 발주 영역 폴더에 서지 않는다.
+- 메인 세션은 회차마다 교차 검증 실행기 `cross_verify_run.py`의 1단계를 한 번 돌린다. `--area`는 `<verdict folder>/.xv`(`.xv` 폴더가 없으면 먼저 만든다. 실행기는 없는 `--area` 폴더를 받지 않는다), `--name`은 `<name>-judge`(N회차는 `<name>-judge-r<N>`)다. `--model`과 `--effort`는 `cross_critic.py get`이 낸 줄의 값이다. 그다음 `review record <dir> <name>-judge-verdict.md`(N회차는 `<name>-judge-verdict.r<N>.md`)를 돌린다. 실행기 파일은 그 점 폴더에 남고, 종결 검사는 점 폴더를 도구 상태로 보고 건너뛰므로 발주 영역 폴더에 서지 않는다.
 - `call` 전에 그 호출의 작업 폴더에 있는 모든 파일에서 홈 폴더 경로, git 사용자 이름, git 사용자 이메일, 비밀 형태를 찾고, 하나라도 나오면 아무것도 보내지 않는다. `record` 전에 completed 시도의 events 파일을 읽고, 작업 폴더 밖 파일을 읽었으면 기록하지 않는다. /devenv:cross-verify가 호출 둘레에서 하는 두 검사와 같다.
 - `review record`는 `.xv`의 실행기 원장 `<stem>-xv-ledger.jsonl`에 1단계가 completed인 attempt-end 줄이 꼭 하나 있고, 판정문 파일의 sha256이 그 줄의 `answer_sha256`과 같을 때만 기록한다. 믿음의 닻은 원장 하나다. 한 이름에 완료된 답은 하나다. 둘인 원장은 거부하고 사용자에게 보이므로 H가 있는 답을 다시 뽑을 수 없다. 판정문 파일의 회차(`.r`이 없으면 1)는 그 키에 기록된 회차 수 + 1이어야 하므로 회차를 건너뛸 수 없고, 그 회차는 Agent 게이트가 판정 레인 호출 전에 하는 것과 같은 상한·면제·구조 검토 판정을 지난다. 같은 바이트를 다시 기록하면 `already recorded`로 남는다. 판정문 파일이 아직 없으면 실행기 출력 `<stem>-xv-codex-1.md`를 판정문 파일로 복사한 뒤 기록하되, 그 바이트도 같은 해시 확인을 지나야 한다(손으로 고친 출력은 거부한다). 이 확인은 Agent 게이트가 켜져 있든 꺼져 있든 모든 회차에 돌고, 어긋나면 거부하고 아무것도 쓰지 않는다. 판정문의 첫 줄은 `pass` 또는 `needs changes`이고, 개수는 둘째 줄 `H n · M n · L n`에서 읽는다.
 - 실행기는 소문자·숫자·하이픈으로 된 이름만 받는다. 그래서 `cross-critic`을 쓰는 프로젝트의 단위 이름은 소문자·숫자·하이픈이고, `review record`는 다른 이름을 그 형식을 알려 주며 거부한다.

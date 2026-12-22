@@ -15,7 +15,11 @@ and model run is the user's call. Whether a project calls the cross critic at al
   asked: <date>             written by `set`; informational
 
 Nothing has a default. A missing section is `unset` and a bad one is `invalid`: the caller asks the user once,
-saves the answer with `set`, and goes on. The engine never picks a model or an effort.
+saves the answer with `set`, and goes on. The engine never picks a model or an effort, with one exception the user
+asks for by name: `model: astra` (codex) is a family name, stored as written, and `get` and `set` print the newest
+release of it that the tool's model list shows (model_names of cross_verify.py; the engine default name and a
+WARNING on stderr when the list gives none). The printed name is the one to hand to the tool. An exact name stays as
+written, so a choice saved with one follows the newest release only after that line is changed to `astra`.
 
 CLI (`--home DIR` replaces the home folder, for tests):
   cross_critic.py get       one line on stdout:
@@ -25,7 +29,7 @@ CLI (`--home DIR` replaces the home folder, for tests):
                               provider=none
                               unset: ask the user                      (exit 3)
                               invalid: <reason>; ask the user          (exit 3)
-                            warnings (unknown or repeated keys) go to stderr.
+                            warnings (unknown or repeated keys, a model list that gives no release) go to stderr.
   cross_critic.py set --provider P [--model M --effort E] [--fallback-model F [--fallback-effort G]]
                             validates, then writes the section (replacing every `## cross-critic` section, the
                             first in place) and prints the `get` line. Every other byte of the file is kept.
@@ -33,7 +37,8 @@ CLI (`--home DIR` replaces the home folder, for tests):
   cross_critic.py recommend one line on stdout, read-only: the engine defaults of /devenv:cross-verify, which setup
                             shows as the recommended values of its question 4:
                               recommend: codex model=M effort=E \u00b7 claude model=A effort=F
-                            (the values are read from ENGINE_DEFAULTS in cross_verify.py, never written twice).
+                            (the values are read from ENGINE_DEFAULTS in cross_verify.py, never written twice; the
+                            codex model is the family name split off its default, so that setup stores that).
   cross_critic.py check     runs the bundled quota script (baseline/files/scripts/codex_quota.py, the same file the
                             baseline places at ~/.claude/scripts/codex_quota.py) and returns its exit code: 0 calls
                             are possible, 2 anything else (fail-closed). Calling the tool itself is the caller's.
@@ -132,6 +137,24 @@ def line_of(choice: dict) -> str:
 
 
 # --- get -----------------------------------------------------------------------------------------------
+def load_cross_verify():
+    """cross_verify.py by its path, read only when a command needs it (it loads this file)."""
+    spec = importlib.util.spec_from_file_location("devenv_cross_critic_cross_verify", SCRIPTS / "cross_verify.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def shown(home: Path | None, choice: dict) -> tuple[str, list[str]]:
+    """(the line `get` and `set` print for a valid choice, warnings): a codex family name is printed as its newest
+    release."""
+    warns = []
+    if choice["provider"] == TOOL:
+        (model,), warns = load_cross_verify().model_names([choice["model"]], home)
+        choice = {**choice, "model": model}
+    return line_of(choice), warns
+
+
 def get(home: Path | None) -> tuple[int, str, list[str]]:
     """(exit code, stdout line, stderr warnings)."""
     path = user_path(home)
@@ -152,9 +175,11 @@ def get(home: Path | None) -> tuple[int, str, list[str]]:
             warns.append(f"WARNING: cross-critic {key} given twice in {path}; the last one is used")
         values[key] = raw
     try:
-        return EXIT_OK, line_of(validate(values)), warns
+        choice = validate(values)
     except Invalid as exc:
         return EXIT_ASK, f"invalid: {exc}; ask the user", warns
+    line, more = shown(home, choice)
+    return EXIT_OK, line, warns + more
 
 
 # --- set -----------------------------------------------------------------------------------------------
@@ -245,20 +270,20 @@ def write_choice(home: Path | None, choice: dict) -> tuple[int, str]:
     return EXIT_OK, ""
 
 
-def set_choice(home: Path | None, args) -> tuple[int, str]:
-    """(exit code, stdout line or stderr error)."""
+def set_choice(home: Path | None, args) -> tuple[int, str, list[str]]:
+    """(exit code, stdout line or stderr error, stderr warnings)."""
     given = {"provider": args.provider, "model": args.model, "effort": args.effort,
              "fallback-model": args.fallback_model, "fallback-effort": args.fallback_effort}
     try:
         choice = validate(given)
     except Invalid as exc:
-        return EXIT_USAGE, f"cross_critic: {exc}"
+        return EXIT_USAGE, f"cross_critic: {exc}", []
     extra = [key for key, value in given.items() if value is not None and key not in choice]
     if extra:
         return EXIT_USAGE, (f"cross_critic: {', '.join('--' + k for k in extra)} not used with provider "
-                            f"{choice['provider']}" + (" and this fallback" if choice["provider"] == TOOL else ""))
+                            f"{choice['provider']}" + (" and this fallback" if choice["provider"] == TOOL else "")), []
     code, error = write_choice(home, choice)
-    return (code, error) if code else (EXIT_OK, line_of(choice))
+    return (code, error, []) if code else (EXIT_OK, *shown(home, choice))
 
 
 # --- detect and check ----------------------------------------------------------------------------------
@@ -279,11 +304,9 @@ def check() -> int:
 
 
 def recommend() -> str:
-    spec = importlib.util.spec_from_file_location("devenv_cross_critic_cross_verify", SCRIPTS / "cross_verify.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_cross_verify()
     codex, claude = module.ENGINE_DEFAULTS[TOOL], module.ENGINE_DEFAULTS["claude"]
-    return (f"recommend: {TOOL} model={codex['model']} effort={codex['effort']} \u00b7 "
+    return (f"recommend: {TOOL} model={module.FAMILY} effort={codex['effort']} \u00b7 "
             f"claude model={claude['model']} effort={claude['effort']}")
 
 
@@ -309,7 +332,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(line + "\n")
         return code
     if args.command == "set":
-        code, line = set_choice(home, args)
+        code, line, warns = set_choice(home, args)
+        for warn in warns:
+            sys.stderr.write(warn + "\n")
         (sys.stderr if code else sys.stdout).write(line + "\n")
         return code
     if args.command == "detect":
