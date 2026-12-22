@@ -42,6 +42,7 @@ Not built yet (section 1 holds the goal-to-device table, section 8 the list):
 - Choosing a grade from a request. The main session writes the write list and the header grade; `dispatch order` proposes a grade from the write list's paths and refuses a lower header grade without a reason.
 - The procedure and the order frame for a stage other than implementation. `dispatch plan` prints the steps of an implementation order's grade and writes its frame, and with `--role` prints a review lane's `Verdict file:` line; the rest of any other order is written by the main session.
 - Checking that a call's type matches the role line of its order. `lanes-for` gives each role's lane from the bundle's default table and `## lanes`, and `dispatch plan` fills the role line with it; the Agent gate does not compare them.
+- Handling a return by the engine, and a guide that resumes a cut lane. The main session types `review record`, and `lanes done` for a return the return length hook did not record.
 - A project setup that asks for a value and writes it. `points` shows every override point with the answer its reader gives, whether each layer holds a section for it, and what happens when it is left alone; it only shows, and does not say which layer a value came from.
 
 Where to read: the order-to-close flow is section 6.9, every guard with its limits is section 7, and what devenv does not do is section 8.
@@ -76,7 +77,7 @@ devenv is a Claude Code plugin (`.claude-plugin/`, eight skills, nine hook regis
 ## Three kinds of code
 
 - **Skills** (`skills/<name>/SKILL.md`): `handoff`, `resume-handoff`, `lean`, `lean-off`, `cycle`, `cross-verify`, `doctor`, `setup`. A skill document is a procedure; the judging is done by the scripts in `scripts/` that it calls.
-- **Hooks** (`hooks/hooks.json` → `scripts/hook_*.py`): the devices that keep a rule by refusing, not by a sentence. Under `PreToolUse`, Read, Write, Edit and Bash go to `hook_read.py` and `hook_bash.py`, and Agent and SendMessage go to `hook_agent.py` (the Agent gate). The end of a turn goes to `hook_context.py` (context stop, lane check), and a subagent's return to `hook_return.py`.
+- **Hooks** (`hooks/hooks.json` → `scripts/hook_*.py`): the devices that keep a rule by refusing, not by a sentence. Under `PreToolUse`, Read, Write, Edit and Bash go to `hook_read.py`, and Agent and SendMessage go to `hook_agent.py` (the Agent gate); Bash output goes to `hook_bash.py` under `PostToolUse`. The end of a turn goes to `hook_context.py` (context stop, lane check), and a subagent's return to `hook_return.py`.
 - **Baseline** (`baseline/`): the source of the rules files, agent definitions, entry script and `CLAUDE.md` block that `/devenv:setup` places under `~/.claude`. `scripts/baseline_sync.py` places them by `baseline/manifest` and refreshes them at each plugin version.
 
 ## From order to close (a flow across several files)
