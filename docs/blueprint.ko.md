@@ -28,7 +28,7 @@
 
 엔진 기본은 바깥 것 없이도 완결된 틀이다. 메인 세션이 발주하고 등록부에 기록하고, 회차 장부가 피드백 루프를 세고, 스크립트가 기계로 검사하고 검증하고, 등급에 따라 둘째 레인이 올라간다. 다른 벤더의 검토자나 외부 오케스트레이션 도구 같은 외부 수단은 그 틀 안에 자리와 가이드만 있다. 엔진 기본이 아니다. 사용자나 프로젝트가 setup에서 하나씩 고르고, 기본값은 모두 「선택 안 함」이다. 프로젝트가 세우는 것은 이 기본 위에 서고, 기본의 빈 곳을 메우지 않는다.
 
-devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이다. 여러 머신·여러 프로젝트에서 Claude Code를 쓰며 어디서나 같은 작업 환경을 원하는 사람을 위한 것이다. 네 가지 일은 세 가지 수단으로 이룬다.
+devenv는 스킬 8개와 훅 등록 11개를 담은 Claude Code 플러그인이다. 여러 머신·여러 프로젝트에서 Claude Code를 쓰며 어디서나 같은 작업 환경을 원하는 사람을 위한 것이다. 네 가지 일은 세 가지 수단으로 이룬다.
 
 - 공용 기본 묶음을 `~/.claude`에 놓고 플러그인 버전마다 최신으로 유지한다. 묶음은 규칙 파일·에이전트 정의·연결 명령 1개·진입 스크립트·`CLAUDE.md` 표시 블록이다. 사용자가 동의한 뒤에만 놓는다. 넷째 일의 수단이다.
 - 작업 규칙을 장치로 바꾼다. 장치는 거부하거나 막는 훅과 검사하는 스크립트다. 지침 파일에 문장으로만 있는 규칙에는 기대지 않는다. 첫째와 둘째 일의 수단이다.
@@ -142,7 +142,7 @@ flowchart LR
         SD["doctor"]
         SS["setup"]
     end
-    subgraph HOOKS["훅 스크립트 (8)"]
+    subgraph HOOKS["훅 스크립트 (9)"]
         HR["hook_read"]
         HB["hook_bash"]
         HRT["hook_return"]
@@ -151,6 +151,7 @@ flowchart LR
         HC["hook_context"]
         HSA["hook_subagent_start"]
         HA["hook_agent"]
+        HU["hook_usage"]
     end
     subgraph SCRIPTS["엔진 스크립트"]
         ST["handoff_state · check_handoff · run_log"]
@@ -195,7 +196,7 @@ flowchart LR
 ```
 
 - 스킬은 설치 때 지정한 인터프리터로 `bin/devenv-py`를 거쳐 엔진 스크립트를 부른다.
-- 모든 훅은 `rules_layer`로 설정을 읽는다. Stop 훅은 `lane_ledger`의 레인 검사를 돌린다.
+- 모든 훅은 `rules_layer`로 설정을 읽는다. 예외로 `hook_usage`는 설정을 읽지 않는다. Stop 훅은 `lane_ledger`의 레인 검사를 돌린다.
 - 상태 파일마다 쓰는 스크립트가 정해져 있다. 보호 대상 파일을 바꾸는 도구 호출은 증거 보호와 lean 끄기 보호가 거부한다.
 - `dispatch_check`는 `dispatch order`·`close`·`merge`·`audit`를 담는다. 회차 장부와 층(`## grade-gates` 줄 포함)을 읽는다. Agent 게이트는 층이 적은 `## dispatch-check` 명령(`dispatch order`가 그 하나다)으로 이 스크립트를 돌리고, 봉인 확인(규칙 5b)과 넘기는 경고 줄을 위해 스스로도 불러 읽는다.
 
@@ -347,7 +348,7 @@ flowchart TD
 - 회차는 메인 세션만 기록한다. 서브에이전트의 `review record`는 거부하고, 장부와 보관본은 증거다. git 저장소 밖에서는 회차를 세지 않는다.
 - 한 단위(`-goal`·`-judge`·`-structure` 끝을 뗀 key)에 마지막 구조 판정 뒤 H 1 이상 판정이 셋이면 구조 검토를 받아야 한다. 그 판정을 기록하고 고른 선택지를 `main-<unit>.md`에 적기 전에는(두 번째 구조 검토부터는 사용자의 결정도 받기 전에는) 그 단위의 발주·검토 회차·면제가 나가지 않는다. 질문 창의 사용자 답으로 그 단위를 열 수 있고, 프로젝트 층이 그 길을 끌 수 있다.
 
-## 5. 구성 요소: 스킬 8개, 훅 등록 9개, 기본 묶음 하나, 상태 파일
+## 5. 구성 요소: 스킬 8개, 훅 등록 11개, 기본 묶음 하나, 상태 파일
 
 ### 5.1 스킬
 
@@ -377,6 +378,7 @@ flowchart TD
 | Stop | `hook_context.py` | 컨텍스트 사용량, 레인 장부, 세션 폴더, Stop 입력의 `background_tasks`, 그 턴의 남은 작업 표와 끝 줄, 증거 파일 | block 수준의 턴 종료. 그 미만에서는 레인 문제나 유휴 백그라운드 실행이 남은 동안의 턴 종료, 증거 파일이 바뀐 뒤 턴마다 한 번 | `## context-guard` `off: true`. `## lane-ledger` `off: true`나 `## project-off` `lane-check`·`lane-idle`(사용자 층). 증거 검사는 끄는 곳이 없다 |
 | SubagentStop | `hook_return.py stop` | 서브에이전트의 마지막 회신, 그 판정문 파일, 그 type이 파일을 쓸 수 있는지 | handback 행과 같은 회신, H 줄에 증거 칸이 없거나 그 수가 H 수와 다른 판정문 회신. 한 번 돌려보낸다. 파일을 쓰는 도구가 없는 type에는 줄이라고만 요청한다 | lean 모드 끄기 |
 | SubagentStart | `hook_subagent_start.py` | 에이전트 type과 두 층의 `## worker-rules` | 막지 않는다. 정의에 omitClaudeMd가 있는 에이전트에 worker-rules를 더하고 레인 표지를 남긴다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 |
+| UserPromptExpansion, PreToolUse(Skill) | `hook_usage.py` | 사용자가 치거나 모델이 부른 스킬의 이름 | 아무것도 막거나 바꾸지 않는다. 개발자 모드에서 devenv 스킬 호출마다 사용 기록 1줄을 남긴다 | 개발자 모드 끄기, `DEVENV_USAGE_LOG=off` |
 
 자세한 내용: [훅이 강제하는 것](../README.ko.md#훅이-강제하는-것).
 
@@ -402,6 +404,7 @@ flowchart TD
 | `<main worktree>/.devenv-handoff/`(git 밖에서는 `~/.claude/handoffs/`) | 핸드오프 파일, 이력 줄, 저장한 결과 | `/devenv:handoff` |
 | `~/.claude/handoffs/.state/` | 상태 파일과 개발자 모드 기록 | `handoff_state.py`·실행 기록과 사건 기록 스크립트 |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | 프로젝트·세션별 lean 모드, 개발자 모드 | `devenv_state.py` |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 개발자 모드의 사용 기록. 엔진 스크립트 실행과 devenv 스킬 호출마다 1줄 | `usage_log.py`·`hook_usage.py` |
 | `~/.claude/state/lanes/` | 레인 장부, 서브에이전트 시작 표지, 차단 횟수 | `lane_ledger.py`·SubagentStart 훅·Stop 훅·반환 길이 훅 |
 | `~/.claude/state/returns/` | 서브에이전트 반환 전문(비밀 값은 가린다) | `hook_return.py` |
 | `~/.claude/state/evidence-seal/` | 세션 증거 파일의 지문 | SessionStart 훅·Stop 훅 |

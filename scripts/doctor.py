@@ -74,15 +74,18 @@ Checks:
            type without both pins is denied, a type whose definition requires a prompt line is denied without it and
            passes with it, a call it cannot judge is denied, and in the project made a git repository an unrecorded
            verdict file and an order whose `## dispatch-check` command exits 3 are denied; a `## project-off` list
-           under --root naming another repository still denies, and one naming this repository passes. A
-           replay line proves the script, the interpreter and the registered command line only.
+           under --root naming another repository still denies, and one naming this repository passes. The two
+           skill replays (replay-skill-typed for UserPromptExpansion, replay-skill-model for the Skill tool) run with
+           DEVENV_USAGE_LOG set to a folder inside the replay's temporary folder: a call of a skill of this plugin
+           passes with no output and leaves one usage line under --root while developer mode is on there, and none
+           while it is off. A replay line proves the script, the interpreter and the registered command line only.
   live     One line per hook: a firing of the current version in the developer mode record
            (events.jsonl), else `SKIP (no live firing recorded)`.
 
 --python  the interpreter the hooks run with (the userConfig `python` value); default this interpreter.
 --home    replaces the home folder for every file the doctor reads (tests). The replay writes only inside
-          its own temporary folder; isolation goes through command line arguments only, never through an
-          environment variable.
+          its own temporary folder; isolation goes through command line arguments. The skill replays also set
+          DEVENV_USAGE_LOG to a folder there: --root overrides it, and a hook that misses --root writes only there.
 `dev report` summarizes events.jsonl (counts per version and kind, returned bytes) and the run log
 (run_report.py). Turning developer mode off is not guarded by the lean-off guard.
 """
@@ -117,13 +120,13 @@ CONTEXT_HOOK = "hook_context.py"
 WORKER_HOOK = "hook_subagent_start.py"
 AGENT_HOOK = "hook_agent.py"
 HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py", CONTEXT_HOOK, WORKER_HOOK,
-                AGENT_HOOK)
+                AGENT_HOOK, "hook_usage.py")
 HANDBACK_TOOL = "SubagentHandback"
 READ_TOOLS = ("Read", "Write", "Edit", "Bash")
 # The Bash output shape the harness accepts (measured): these keys with these types, every original key kept.
 BASH_KEYS = {"stdout": str, "stderr": str, "interrupted": bool, "isImage": bool}
 REPLAYS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
-           "replay-prompt", "replay-subagent-start", "replay-agent")
+           "replay-prompt", "replay-subagent-start", "replay-agent", "replay-skill-typed", "replay-skill-model")
 LIVE = (("live-session-start", "session_start"), ("live-read", "read_deny"), ("live-handback", "handback_deny"),
         ("live-bash", "bash_replace"), ("live-stop", "return_block"))
 PATH_RE = re.compile(r"~/\.claude(?:/[A-Za-z0-9._\-*?<>{}$@+=%~/]*)?")
@@ -934,6 +937,10 @@ def replay_of(event, matcher):
         return "replay-read"
     if event == "PreToolUse" and matches(matcher, HANDBACK_TOOL):
         return "replay-handback"
+    if event == "UserPromptExpansion":
+        return "replay-skill-typed"
+    if event == "PreToolUse" and matches(matcher, "Skill"):
+        return "replay-skill-model"
     return None
 
 
@@ -948,10 +955,10 @@ def text_lines(n: int) -> str:
     return "".join(f"line {i}\n" for i in range(1, n + 1))
 
 
-def run_hook(argv, payload, cwd):
+def run_hook(argv, payload, cwd, env=None):
     try:
         proc = subprocess.run(argv, input=json.dumps(payload).encode("utf-8"), capture_output=True,
-                              timeout=TIMEOUT, cwd=str(cwd))
+                              timeout=TIMEOUT, cwd=str(cwd), env=env)
     except FileNotFoundError:
         raise ReplayError(f"interpreter not found: {argv[0]}")
     except subprocess.TimeoutExpired:
@@ -1004,7 +1011,10 @@ def limits_for(user_file, cwd: Path):
 
 
 def event_rows(root: Path):
-    path = root / "events.jsonl"
+    return event_rows_of(root / "events.jsonl")
+
+
+def event_rows_of(path: Path):
     rows = []
     if path.is_file():
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -1030,6 +1040,7 @@ class Replay:
         self.ds = sibling("devenv_state")
         self.ds.dev_set(True, root=self.root)  # the replay checks that its own events are recorded
         self.lean(True)
+        self.env = None  # the doctor's own
         self.cases = []
 
     def lean(self, on: bool):
@@ -1044,7 +1055,7 @@ class Replay:
     def case(self, name, payload, expect, extra=()):
         """Run one input; `expect(out)` returns None when right, else the problem."""
         try:
-            out = run_hook(self.argv + list(extra), payload, self.proj)
+            out = run_hook(self.argv + list(extra), payload, self.proj, self.env)
             problem = expect(out)
         except ReplayError as exc:
             problem = str(exc)
@@ -1414,10 +1425,52 @@ def replay_agent(ctx, handler, base, matcher):
     return r.cases
 
 
+def replay_skill(ctx, handler, base, mode):
+    """A skill call under --root with DEVENV_USAGE_LOG set to a temporary folder (a hook that misses --root cannot reach
+    the real record): no output, one usage line of the skill in the folder where developer mode is on, none where it is
+    off."""
+    skills = sorted(p.parent.name for p in (ctx.plugin_root / "skills").glob("*/SKILL.md"))
+    if not skills:
+        return [("a skill to call", "no skills/*/SKILL.md in the plugin")]
+    cases = []
+    for on, name in ((True, "leave one line while developer mode is on"),
+                     (False, "leave no line while developer mode is off")):
+        r = Replay(ctx, handler, base / ("on" if on else "off"))
+        r.ds.dev_set(on, root=r.root)
+        r.env = {**os.environ, "DEVENV_USAGE_LOG": str(r.base / "stray-usage")}
+        called = "devenv:" + skills[0]
+        if mode == "typed":
+            payload = r.payload("UserPromptExpansion", expansion_type="slash_command", command_name=called,
+                                command_source="plugin", command_args="", prompt="/" + called)
+        else:
+            payload = r.payload("PreToolUse", tool_name="Skill", tool_use_id="toolu_doctor",
+                                tool_input={"skill": called})
+
+        def expect(out, root=r.root, want=[("skill", skills[0], mode)] if on else []):
+            found = [(row.get("kind"), row.get("name"), row.get("mode"))
+                     for path in sorted((root / "usage").glob("*.jsonl")) for row in event_rows_of(path)]
+            if found != want:
+                return f"usage lines {found}, not {want}"
+            return expect_silent(out)
+
+        r.case(name, payload, expect)
+        cases += r.cases
+    return cases
+
+
+def replay_skill_typed(ctx, handler, base, matcher):
+    return replay_skill(ctx, handler, base, "typed")
+
+
+def replay_skill_model(ctx, handler, base, matcher):
+    return replay_skill(ctx, handler, base, "model")
+
+
 REPLAY_FN = {"replay-session-start": replay_session_start, "replay-read": replay_read,
              "replay-handback": replay_handback, "replay-bash": replay_bash, "replay-stop": replay_stop,
              "replay-context": replay_context, "replay-prompt": replay_prompt,
-             "replay-subagent-start": replay_subagent_start, "replay-agent": replay_agent}
+             "replay-subagent-start": replay_subagent_start, "replay-agent": replay_agent,
+             "replay-skill-typed": replay_skill_typed, "replay-skill-model": replay_skill_model}
 
 
 def replay_checks(ctx, only=None):

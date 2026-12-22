@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import test_docs
 
@@ -26,7 +27,7 @@ SCOPE = "(proves: script, interpreter, registered command line)"
 LINE = re.compile(r"^DOCTOR (\S+) (PASS|WARN|FAIL|SKIP) (.*)$")
 SUMMARY = re.compile(r"^DOCTOR summary pass=(\d+) warn=(\d+) fail=(\d+) skip=(\d+)$")
 REPLAY_IDS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
-              "replay-prompt", "replay-subagent-start", "replay-agent")
+              "replay-prompt", "replay-subagent-start", "replay-agent", "replay-skill-typed", "replay-skill-model")
 LIVE_IDS = ("live-session-start", "live-read", "live-handback", "live-bash", "live-stop")
 
 
@@ -706,7 +707,7 @@ class ReplayTests(DoctorCase):
 
     def test_one_replay_line_per_registered_hook(self):
         found = self.replay()
-        self.assertEqual(9, len(doctor.registrations(self.plugin)))
+        self.assertEqual(11, len(doctor.registrations(self.plugin)))
         self.assertEqual(sorted(REPLAY_IDS), sorted(found))
 
     def test_new_hook_replays_name_their_cases(self):
@@ -913,13 +914,16 @@ class ReplayTests(DoctorCase):
         self.write(fake / ".claude" / "logs" / "context-budget.log", "")
         watched = [state, handoffs, fake / ".claude" / "logs"]
 
+        usage = state / "usage"  # the doctor's own run is recorded here: it is looked at line by line below
+
         def snapshot():
             return {str(p): (p.stat().st_mtime_ns, p.stat().st_size)
-                    for folder in watched for p in sorted(folder.rglob("*"))}
+                    for folder in watched for p in sorted(folder.rglob("*")) if p != usage and usage not in p.parents}
 
         before = snapshot()
         env = dict(os.environ, HOME=str(fake), USERPROFILE=str(fake))
         env.pop("HANDOFF_LOG", None)
+        env.pop("DEVENV_USAGE_LOG", None)  # the runner's `off` would hide a replay that writes here
         proc = subprocess.run([sys.executable, str(self.plugin / "scripts" / "doctor.py"), "--cwd", str(self.proj),
                                "--python", sys.executable, "--verbose"], capture_output=True, text=True,
                               encoding="utf-8", env=env, timeout=300)
@@ -927,6 +931,53 @@ class ReplayTests(DoctorCase):
         for cid in REPLAY_IDS:
             self.assertIn(f"DOCTOR {cid} PASS", proc.stdout)
         self.assertEqual(before, snapshot())
+        found = [(row["kind"], row["name"]) for row in map(json.loads, (
+            line for path in usage.glob("*.jsonl") for line in path.read_text(encoding="utf-8").splitlines() if line))]
+        self.assertEqual([("command", "doctor.py")], found)  # the doctor's own run and no `skill` line of a replay
+
+    def test_a_skill_hook_that_drops_root_fails_and_leaves_the_real_record_alone(self):
+        fake = self.tmp / "realhome"
+        self.write(fake / ".claude" / "state" / "devenv-dev.json",
+                   json.dumps({"on": True, "since": "2026-01-01T00:00:00Z"}))
+        mutate(self.plugin / "scripts" / "hook_usage.py", "root=argv[1] if argv else None)", "root=None)")
+        cids = ("replay-skill-typed", "replay-skill-model")
+        with mock.patch.dict(os.environ, {"HOME": str(fake), "USERPROFILE": str(fake)}):
+            self.assertReplay("FAIL", *cids)
+        rows = [line for path in (fake / ".claude" / "state" / "usage").glob("*.jsonl")
+                for line in path.read_text(encoding="utf-8").splitlines() if line]
+        self.assertEqual([], [line for line in rows if json.loads(line)["kind"] == "skill"])
+
+    def test_skill_replays_name_their_cases_and_fail_on_a_broken_hook(self):
+        cids = ("replay-skill-typed", "replay-skill-model")
+        found = self.replay(*cids)
+        for cid in cids:
+            self.assertIn("leave one line while developer mode is on", found[cid].evidence)
+            self.assertIn("leave no line while developer mode is off", found[cid].evidence)
+        for script, old, new, case in (
+                ("hook_usage.py", "    if skill is None:\n", "    if True:\n", "while developer mode is on"),
+                ("usage_log.py", '        if state.dev_status(root=root)["state"] != "on":\n', "        if False:\n",
+                 "while developer mode is off"),
+                ("hook_usage.py", '    cwd = data.get("cwd")\n', '    print(1)\n    cwd = data.get("cwd")\n',
+                 "leave one line")):
+            with self.subTest(new=new):
+                path = self.plugin / "scripts" / script
+                original = path.read_text(encoding="utf-8")
+                mutate(path, old, new)
+                try:
+                    for cid, r in self.assertReplay("FAIL", *cids).items():
+                        if cid in cids:
+                            self.assertIn(case, r.evidence)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+    def test_a_missing_skill_registration_fails_its_own_replay(self):
+        hooks = self.plugin / "hooks" / "hooks.json"
+        data = json.loads(hooks.read_text(encoding="utf-8"))
+        del data["hooks"]["UserPromptExpansion"]
+        hooks.write_text(json.dumps(data), encoding="utf-8")
+        found = self.replay("replay-skill-typed", "replay-skill-model")
+        self.assertEqual(("FAIL", "PASS"), (found["replay-skill-typed"].status, found["replay-skill-model"].status))
+        self.assertIn("not registered", found["replay-skill-typed"].evidence)
 
 
 # --- live ------------------------------------------------------------------------------------------------

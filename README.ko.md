@@ -32,7 +32,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 전체 설계는 청사진 [docs/blueprint.ko.md](docs/blueprint.ko.md)에 한데 모았다. 문제·원칙·다이어그램 7개·절차·가드별 한계를 담았다.
 
 ## devenv란
-devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이다. 수단은 다음 4가지다. 괄호에는 그 수단이 맡는 일을 적었다.
+devenv는 스킬 8개와 훅 등록 11개를 담은 Claude Code 플러그인이다. 수단은 다음 4가지다. 괄호에는 그 수단이 맡는 일을 적었다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`. 「세션 잇기」).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다(「계속 돌리기」).
@@ -141,7 +141,7 @@ flowchart TD
 | `scripts/cross_verify_run.py` | 교차 검증 단계의 codex 호출 한 번을 기한 안에서 돌리고, JSON 이벤트와 stderr를 두 파일로 따로 받고, 단계마다 답을 검사해(빈 값 · 단계의 형식 · 맥락) 통과한 답만 단계 출력 파일로 쓰고, 시도의 끝을 결말 여섯 가운데 하나로 가려 해시 사슬 장부에 덧붙인다. 일시 장애 · 검사에 떨어진 답 · 원인을 모르는 실패는 스크립트가 수명 안에서 스스로 두 번까지 다시 부르고 더 긴 기다림은 다음 `call`에 넘기며, 그 밖의 끝은 결과 줄을 내고 장부에 썼으면 마지막 알림 줄을 더한다. `start` · `open` 명령이 run-start · stage-open 줄을 쓰고 `/devenv:cross-verify`가 세 명령을 부른다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
-| `hooks/hooks.json` | 훅 스크립트 8개의 등록 9개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을 함께 맡는다 |
+| `hooks/hooks.json` | 훅 스크립트 9개의 등록 11개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을, `hook_usage.py`가 UserPromptExpansion과 Skill 도구를 함께 맡는다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸 뒤, 작업 트리가 둘 이상이면 `worktrees:` 절(트리마다 브랜치, HEAD, 스테이지 · 미스테이지 · 미추적 수, write-tree id 한 줄씩, 읽기 전용, 2.6초 안, 시간 안에 못 읽은 트리는 캐시 값을 `stale` 또는 `not read`로 표시)과 이 세션이 저장한 반환 최근 10개의 이름 · 크기 · 시각을 보이는 `recent returns:` 절(내용은 싣지 않는다)을 낸다. 두 절은 합쳐 60줄 · 6000바이트 안이다(트리 줄은 `… and N more`로 끝난다). 한계: git이나 파일 시스템이 멈추면 블록이 2.6초 예산을 넘을 수 있고, 동시에 도는 두 실행은 한쪽 갱신을 잃을 수 있다(다음 실행에서 회복). `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
@@ -151,7 +151,7 @@ flowchart TD
 | `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
 | `scripts/agent_def.py` | 서브에이전트 타입이 어느 정의 파일로 풀리는지와 그 정의가 고정한 값을 찾는다(「에이전트 정의 조회」 참고) |
 | `scripts/lane_ledger.py` | 레인 장부다. 명령, 차단 사유 판정, Stop 훅이 부르는 레인 검사를 맡는다(「레인 장부」 참고) |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」 참고) |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` · `scripts/hook_usage.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」·「개발자 모드와 실행 기록」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
@@ -171,6 +171,7 @@ flowchart TD
 | `~/.claude/handoffs/.state/runs.jsonl` | 두 핸드오프 스크립트, 개발자 모드일 때만 | 실행마다 출력·종료 코드·고른 파일 경로(본문 제외) |
 | `~/.claude/handoffs/.state/events.jsonl` | 훅, 개발자 모드일 때만 | 훅 판정마다 1줄, 개수만 |
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | 프로젝트·세션별 lean 모드와 개발자 모드 |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 엔진 스크립트와 `hook_usage.py`, 개발자 모드일 때만 | 스크립트 실행이나 스킬 호출마다 1줄: 이름·시각·세션·폴더. 인자와 글은 담지 않는다 |
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
 | `<플러그인 데이터>/handback/<agent id>` | 반환 길이 훅 | 보고를 한 번 돌려보낸 서브에이전트마다 표지 하나. 표지에는 그 세션과 에이전트를 적는다 |
@@ -521,12 +522,13 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | `hook_context.py` | Stop | lean 모드와 관계없다. 컨텍스트 정지(「컨텍스트 정지 훅」 참고)와 레인 검사(「턴 종료 레인 검사」 참고)를 하고, 메인 스레드의 턴이 끝나면 보고 턴 표지를 지운다 |
 | `hook_subagent_start.py` | SubagentStart | lean 모드와 관계없다. 정의에 `omitClaudeMd: true`가 있는 서브에이전트에 `## worker-rules`를 넘기고(「서브에이전트와 지침」 참고), 레인 표지 1줄을 남긴다. 둘 다 그 서브에이전트의 SubagentStart마다 일어나며 재개와 팀원에게 보낸 메시지도 포함한다 |
 | `hook_agent.py` | PreToolUse(Agent, Task) | lean 모드와 관계없다. 위임 구조 묶음을 설치한 곳에서 다음 서브에이전트 호출을 거부한다: `model`·`effort`가 없거나 정의가 고정한 값과 다른 호출, 규칙을 어긴 이름이나 fork, 판정문이 기록되지 않았거나 회차 상한을 넘었는데 면제가 없는 검토 호출(이때 `exempt-check`를 실행한다), `## dispatch-check` 명령이 실패한 발주문, 판정할 수 없는 호출(「Agent 게이트」 참고) |
+| `hook_usage.py` | UserPromptExpansion, PreToolUse(Skill) | lean 모드와 관계없고, 아무것도 막거나 바꾸지 않는다. 개발자 모드가 켜져 있는 동안 devenv 스킬이 불릴 때마다 사용 기록 1줄을 남긴다(「개발자 모드와 실행 기록」 참고) |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
 - 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다. 다른 큰 파일의 줄 범위는 400줄 이하이고 고른 줄이 32 KiB 이하일 때만 통과한다.
 - 기준값은 규칙 층의 `## lean-limits` 절에서 온다(「규칙 층」 참고).
 - 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. Read·Bash·회신 길이·프롬프트 훅은 켜짐처럼 판정하고 보이는 경고를 낸다(프롬프트 훅은 stderr 한 줄). 그래서 파일을 깨도 한도가 풀리지 않는다.
-- 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다.
+- 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다. `hook_usage.py`만 예외다. 언제나 아무것도 찍지 않고 exit 0으로 끝난다.
 
 ### Agent 게이트
 `hook_agent.py`는 서브에이전트 호출(`Agent` 도구와 옛 이름 `Task`)을 검사한다. `/devenv:setup`에서 위임 구조 묶음을 고른 설치에서만 동작한다. 그 선택은 `~/.claude/state/devenv-baseline.json`에서, 에이전트 정의가 속한 묶음은 묶음 manifest에서 실행 때 읽는다. 그 밖에서는 아무것도 하지 않는다. lean 모드와 관계없다.
@@ -1807,6 +1809,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 - `HANDOFF_LOG`는 다른 실행 기록 경로를 정하고, 개발자 모드와 관계없이 기록한다. `HANDOFF_LOG=off`면 아무것도 쓰지 않는다.
 - 훅 판정마다 `~/.claude/handoffs/.state/events.jsonl`에 1줄을 덧붙인다. 줄에는 버전, 종류(`read_deny`·`bash_replace`·`return_block`·`handback_deny`·`return_pass`·`session_start`), 정수 개수만 담는다.
 - SessionStart 훅은 모드와 관계없이 세션마다 `~/.claude/logs/context-budget.log`에 시작 로드 1줄을 덧붙인다.
+- 개발자 모드가 켜져 있으면 엔진 스크립트를 실행할 때마다, 그리고 devenv 스킬이 불릴 때마다(사용자가 친 것과 모델이 `devenv:<스킬>`이라는 온전한 이름으로 부른 것) `~/.claude/state/usage/<YYYY-MM>.jsonl`에 1줄을 덧붙인다. 담는 것은 이름, 부른 쪽(스킬은 `typed`나 `model`, 스크립트는 그것을 시작한 엔진 스크립트), 시각, 세션, 폴더이고, 스크립트는 하위 명령·종료 코드·걸린 시간도 담는다. 인자·출력·대화 글은 담지 않는다. `DEVENV_USAGE_LOG=off`면 이 기록을 멈추고, 절대 경로면 그 폴더로 옮긴다. `UserPromptExpansion` 이벤트가 없는 Claude Code에서는 사용자가 친 스킬이 기록되지 않는다. 모델이 `devenv:` 접두사 없이 부른 호출은 남지 않는다(같은 이름의 사용자 명령이 같은 입력을 보낸다). 에이전트 정의의 `skills:`로 미리 실린 스킬은 부른 것으로 세지 않는다.
 
 ### 실행 기록의 키
 기록 한 줄은 키 26개를 가진다. 아래 12개가 가장 새 키다. 값이 없는 키는 `null`이다. 옛 버전이 쓴 줄에는 이 키가 없고, 보고는 그런 줄을 Coverage에서 센다.
