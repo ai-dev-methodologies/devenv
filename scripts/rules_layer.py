@@ -1246,8 +1246,11 @@ def written_key(path: str, ds) -> str | None:
             real = Path(path).resolve()
         except (OSError, RuntimeError):
             return None
-        if any(os.path.islink(p) for p in (real, *real.parents)):  # Python 3.13 and later return a loop unresolved
-            return None
+        try:  # top down, so a link is seen before what is under it raises; Python 3.13+ returns a loop unresolved
+            if any(p.is_symlink() for p in (*reversed(real.parents), real)):
+                return None
+        except OSError:
+            pass
         path = str(real)
     return ds.usable_key(path) if ABSOLUTE.match(path) else None
 
