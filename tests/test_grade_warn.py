@@ -7,6 +7,7 @@ Every case builds a git repository in a temporary folder with an ignored improve
 once (the base commit), writes orders from tests/fixtures/dispatch/warn-order.md with the placeholders filled in, and
 runs the script with `--home` pointed at an empty folder. This module imports no other test module.
 """
+import hashlib
 import importlib.util
 import io
 import json
@@ -71,6 +72,10 @@ class Case(unittest.TestCase):
         (self.area / "_registry.md").write_text("# registry\n\n| report | status | summary |\n|---|---|---|\n",
                                                 encoding="utf-8")
         (self.area / "demo-plan-goal-verdict.md").write_text(GOAL, encoding="utf-8")
+        (self.area.parent / "state").mkdir()  # the round ledger row of that verdict
+        (self.area.parent / "state" / "review-rounds.tsv").write_text("\t".join((
+            "demo-plan-goal", "1", "0", "1", "0", hashlib.sha256(GOAL.encode("utf-8")).hexdigest(),
+            "2026-01-01T00:00:00Z", "review-archive/demo-plan-goal-r1.md")) + "\n", encoding="utf-8")
         (self.tmp / "wt" / "scripts").mkdir(parents=True)
         (self.top / "outside.txt").write_text("x\n", encoding="utf-8")
 

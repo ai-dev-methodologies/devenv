@@ -53,12 +53,14 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
   O9   implementation at grade ③ or ④: an inherits line names, by its name alone, an order of the same area that
        passes O9 (no loop), or the prior line names goal verdicts of the area folder itself (a name ending in
        `-goal-verdict.md` or `-goal-verdict.r<N>.md`), each of whose latest file (the largest `.r<N>`, the plain
-       file being 1) has line 2 `H 0 · M <n> · L <n>`. A latest file with H above 0 (held_problem; the grade is the
-       header grade of the order checked, along the inherits chain too): at grade ③ it passes when the area holds
-       the main note `main-<order>.md` of that verdict's order (its content is not read) and the round ledger
-       (review_rounds.py) holds that file's bytes under its key, at the seal and the close alike; at grade ④ it never
-       passes the seal, a reseal or a dry run, and the closing check keeps the rule of the round cap (policy 4b:
-       that note, that ledger row and at least as many rounds as the cap).
+       file being 1) has line 2 `H 0 · M <n> · L <n>` and is, by its sha256, the round ledger's last round of its key
+       (ledger_match, as X5). The closing check also takes the bytes the baseline seal entry of the order it closes
+       holds for that file, whatever the ledger says (sealed_files). A latest file with H above 0 (held_problem; the
+       grade is the header grade of the order checked, along the inherits chain too): at grade ③ it passes when the
+       area holds the main note `main-<order>.md` of that verdict's order (its content is not read) and the round
+       ledger (review_rounds.py) holds that file's bytes under its key, at the seal and the close alike; at grade ④
+       it never passes the seal, a reseal or a dry run, and the closing check keeps the rule of the round cap (policy
+       4b: that note, that ledger row and at least as many rounds as the cap).
   O10  the write list follows the grammar (fragments split by `;`, an optional tree head, items split by ` · `:
        a backticked path with an optional memo, a branch with its action, a new worktree; a tree head or path item
        that cannot be resolved, such as `~` of no user, fails naming it) and lists the return
@@ -281,6 +283,9 @@ to `<name>.close-fail` beside the seal (record_close_fail; a file of its own, no
 are the baseline and the Stop compare reads a changed seal header as a rewrite; the Stop compare watches the file
 as an append file). With `--dry-run`, an improve_root git does not ignore is one `order: note:` line. Text from files and arguments is printed on one line
 (one_line).
+A close of an order closed before first adds `undone` (the time) to its closed marker, before it reads the order file
+(undo_close; exit 3 and nothing checked when it cannot), and only a close that passes writes a marker without it: a
+close that fails, stops or is killed leaves the order not closed for `merge`, a Completed row and the registry checks.
 
 `close --abandon --reason <text>` (the main session gives up a sealed order that is not closed) writes the closed
 marker with `"abandoned": true` and the reason, and prints the registry command with the status Superseded: the
@@ -296,8 +301,8 @@ fail (the rows not run are not in f). It takes the options of `close` except `--
 `merge <order file>` (the main session, like `order` and `close`) merges the one branch of a closed order into the
 branch of the current tree (the toplevel of the folder it runs in, read whole) with a merge commit, after these
 checks, each failure one `merge: <reason>` line and exit 6 before anything is merged: M1 the order file is the one
-in its area folder (U6), the order is closed, not abandoned, and its marker names it (`order`, T5) and holds
-`common` equal to this repository's and `branches` with exactly one item whose `tip` is a full commit id (a tip the
+in its area folder (U6), the order is closed, not abandoned, and its marker is not `undone`, names it (`order`, T5) and
+holds `common` equal to this repository's and `branches` with exactly one item whose `tip` is a full commit id (a tip the
 close left null for changes not committed or files not tracked is told as such, T1, U1) and whose `tree` is not
 null; M2 the branch, read by its exact ref (`show-ref --verify`, Q5; a tag of
 that name is no branch), is at that tip; M3 the current tree is on a branch other than that one, with no merge,
@@ -337,7 +342,8 @@ lines after the grade line, the lane of each role for that grade (rules_layer.la
 `lanes:` lines after them, and the template (plan_template: a role line holding the grade's implementation lane
 `<type> · <model> · <effort>`, or, when the lanes cannot be read, the placeholders the main session fills and one
 `lanes:` line with the reason, the exit code unchanged; the closure rows, the return format, PLACEHOLDERS in the form each line takes) is checked from its bytes with SAMPLES in its placeholders (check_order with `raw`). It
-is written only when nothing fails but the goal verdict that does not exist yet (PRIOR_MISSING, the whole line); a
+is written only when nothing fails but the goal verdict that does not exist yet (PRIOR_MISSING, the whole line) or
+whose latest round has H left (o.held), told in one `plan: note:` line with what opens the seal at that grade; a
 failure of the area or the setup (o.env) is printed as it is, any other as an engine defect, and nothing is written.
 It never overwrites (an existing path, a link included, fails, `--dry-run` too) and writes no other file. A seal of
 the name another area owns, or one that cannot be read, refuses the name (exit 6). In the write list a path that is a
@@ -346,8 +352,8 @@ in every place (tree head, tree line, run rows), as no shell expands a run row. 
 `--dry-run` prints the template instead. Exit 0, 2 (an argument outside these rules), 3, or 6 (refused).
 
 `audit` lists, for one area folder, the closed orders without a registry row and the Completed registry rows of
-orders sealed for the area without a closed marker or with an abandoned one (each a failure), and the sealed
-orders not closed yet (shown only).
+orders sealed for the area without a closed marker or with an abandoned one (each a failure), and, shown only, the
+sealed orders not closed yet and those closed before whose last closing check did not pass (marker `undone`).
 
 `--home <dir>` replaces the home whose `.claude/devenv.local.md` is the user layer (tests and replay only).
 
@@ -551,6 +557,7 @@ class Order:
             raise Stop(f"order: cannot read {path} ({type(exc).__name__})")
         self.proposal, self.gate_notes = None, []  # G1: (proposed grade or None, reason); G2: notes of the gates
         self.env = []  # U2: failure lines of the area and the setup (goal verdicts, layer, registry, structure gate)
+        self.held = None  # O9: (goal verdict, its H, the failure line) when the latest round has H left (check_prior)
         self.lines = self.text.splitlines()
         rules = load_sibling("rules_layer")
         found = rules.describe_paths(path.parent, home, main_worktree=True)
@@ -820,9 +827,41 @@ def latest(path: Path):
     return best
 
 
-def prior_problem(o: Order, seen: tuple = (), grade=None, closing=False) -> str | None:
+def sealed_files(o: Order) -> dict:
+    """The files of the baseline entry of `o`'s own seal, {} without one that can be read for its area."""
+    seal = read_seal(seal_dir(o) / f"{o.name}.json") if o.name is not None and o.area is not None else None
+    if not isinstance(seal, dict) or seal.get("area") != str(o.area):
+        return {}
+    files = baseline(seal)[0].get("files")
+    return files if isinstance(files, dict) else {}
+
+
+def ledger_match(o: Order, last: Path) -> tuple:
+    """(None or why not, row, sha256) of the verdict file `last` against the round ledger: its bytes must be the last
+    round recorded under its key (the largest round, the later row on a tie), so removing or changing a later round
+    fails. The sha256 is there without a ledger that can be read too, None when the file itself cannot be read."""
+    rr, digest = load_sibling("review_rounds"), None
+    try:
+        digest = hashlib.sha256(last.read_bytes()).hexdigest()  # first: the close may take it without the ledger
+        top, state = rr.state_location(o.path.parent, o.home)
+        rows = rr.read_rows(state / rr.LEDGER_NAME, top)
+    except Exception as exc:  # review_rounds.Stop or an OS error: an unreadable ledger confirms nothing
+        return f"the round ledger cannot be read ({type(exc).__name__}: {exc})", None, digest
+    family = [r for r in rows if r[0] == rr.key_of(last)]
+    if not any(r[5] == digest for r in family):
+        return (f"not recorded in review-rounds.tsv; run review record {o.top} {shown(o, last)} after the verdict's "
+                f"last byte"), None, digest
+    top_row = max(enumerate(family), key=lambda pair: (pair[1][1], pair[0]))[1]
+    if top_row[5] != digest:
+        return (f"the ledger's last round {top_row[1]} is another file (a later verdict was removed or changed)",
+                top_row, digest)
+    return None, top_row, digest
+
+
+def prior_problem(o: Order, seen: tuple = (), grade=None, closing=False, sealed=None) -> str | None:
     """O9 for this order: None, or the reason. `grade` is the header grade of the order being checked, kept along the
-    inherits chain (G4); `closing` is the closing check, which keeps the round cap rule at grade ④."""
+    inherits chain (G4); `closing` is the closing check, which keeps the round cap rule at grade ④; `sealed`, for the
+    closing check, is sealed_files of the order it closes, kept along the chain too."""
     grade = o.grade if grade is None else grade
     inherits = o.value("inherits")
     if inherits is not None:
@@ -841,7 +880,7 @@ def prior_problem(o: Order, seen: tuple = (), grade=None, closing=False) -> str 
         except Stop as exc:
             return f"{label('inherits')} {parent}: {exc}"
         up.area = o.area
-        why = prior_problem(up, chain, grade, closing)
+        why = prior_problem(up, chain, grade, closing, sealed)
         return f"{label('inherits')} {parent}: {why}" if why else None
     found = [p for p in re.findall(r"`([^`]+)`", o.value("prior") or "")
              if GOAL_VERDICT.fullmatch(Path(p).name) and not Path(p).name.startswith(MAIN_NOTE_PREFIX)]
@@ -865,7 +904,13 @@ def prior_problem(o: Order, seen: tuple = (), grade=None, closing=False) -> str 
         if m.group(1) != "0":
             why = held_problem(o, last, grade, closing)
             if why:
+                o.held = (shown, m.group(1))  # check_prior adds the failure line
                 return f"{shown} line 2 says H {m.group(1)} ({why})"
+            continue
+        why, _, digest = ledger_match(o, last)
+        entry = (sealed or {}).get(str(o.area / last.name))
+        if why and not (digest and isinstance(entry, dict) and entry.get("sha") == digest):
+            return f"{shown}: {why}"
     return None
 
 
@@ -908,9 +953,11 @@ def cap_problem(o: Order, last: Path, cap=True) -> str | None:
 def check_prior(o: Order, out: list, closing=False):
     if o.stage != KO_WORDS["implementation"] or o.grade not in ("③", "④"):
         return
-    why = prior_problem(o, closing=closing)
+    why = prior_problem(o, closing=closing, sealed=sealed_files(o) if closing else None)
     if why:
         out.append(f"order: {why}")
+        if o.held:
+            o.held += (out[-1],)
 
 
 def check_write_list(o: Order, out: list) -> bool:
@@ -989,11 +1036,13 @@ def registry_heads(area: Path) -> set:
 
 
 def closed_without_row(seal: Path, area: Path) -> list:
-    """Names of the orders of `area` with a closed marker in `seal` and no registry row."""
+    """Names of the orders of `area` with a closed marker in `seal` that is not undone (undo_close) and no registry
+    row."""
     if not seal.is_dir():
         return []
     heads = registry_heads(area)
-    names = sorted(p.name[:-len(".closed")] for p in seal.iterdir() if p.name.endswith(".closed"))
+    names = sorted(p.name[:-len(".closed")] for p in seal.iterdir()
+                   if p.name.endswith(".closed") and "undone" not in marker_of(p))
     return [n for n in names if (area / f"{n}{ORDER_SUFFIX}").is_file()
             and n not in heads and f"{n}-order" not in heads]
 
@@ -1597,9 +1646,12 @@ def audit(folder: Path, home) -> tuple:
     if seal.is_dir():
         for p in sorted(seal.iterdir()):
             name = p.name[:-len(".json")]
-            if p.name.endswith(".json") and (folder / f"{name}{ORDER_SUFFIX}").is_file() \
-                    and not (seal / f"{name}.closed").exists():
-                lines.append(f"audit: open order {name} (sealed, not closed)")
+            if p.name.endswith(".json") and (folder / f"{name}{ORDER_SUFFIX}").is_file():
+                marker = seal / f"{name}.closed"
+                if not marker.exists():
+                    lines.append(f"audit: open order {name} (sealed, not closed)")
+                elif marker_of(marker).get("undone"):
+                    lines.append(f"audit: open order {name} (closed before, its last closing check did not pass)")
     lines.append(f"audit: FAIL {failed}" if failed else "audit: PASS")
     return (EXIT_FAIL if failed else 0), lines
 
@@ -2830,28 +2882,16 @@ def judge_run(expect: str, code: int, out: str, err: str) -> tuple:
 
 
 def verdict_check(o: Order, text: str, used=None) -> tuple:
-    """(passed, detail) of X5 for the verdict path `text`: the ledger's last round of the family (the largest round,
-    the later row on a tie) must be the latest file now (its sha256) and hold H 0, so removing or changing a later
-    round fails. The verdict a ledger row confirms is added to `used` as (path, round, sha256)."""
+    """(passed, detail) of X5 for the verdict path `text`: the ledger's last round of the family must be the latest
+    file now (ledger_match) and hold H 0. The verdict a ledger row confirms is added to `used` as (path, round,
+    sha256)."""
     path = under_top(o, text)
     last = latest(path)
     if last is None:
         return False, f"{shown(o, path)}: missing"
-    rr = load_sibling("review_rounds")
-    try:
-        top, state = rr.state_location(o.path.parent, o.home)
-        rows = rr.read_rows(state / rr.LEDGER_NAME, top)
-        digest = hashlib.sha256(last.read_bytes()).hexdigest()
-    except Exception as exc:  # review_rounds.Stop or an OS error: an unreadable ledger confirms nothing
-        return False, f"{shown(o, last)}: the round ledger cannot be read ({type(exc).__name__}: {exc})"
-    family = [r for r in rows if r[0] == rr.key_of(last)]
-    if not any(r[5] == digest for r in family):
-        return False, (f"{shown(o, last)}: not recorded in review-rounds.tsv; run review record {o.top} "
-                       f"{shown(o, last)} after the verdict's last byte")
-    top_row = max(enumerate(family), key=lambda pair: (pair[1][1], pair[0]))[1]
-    if top_row[5] != digest:
-        return False, (f"{shown(o, last)}: the ledger's last round {top_row[1]} is another file (a later verdict "
-                       f"was removed or changed)")
+    why, top_row, digest = ledger_match(o, last)
+    if why:
+        return False, f"{shown(o, last)}: {why}"
     if used is not None:
         used.append((shown(o, last), top_row[1], digest))
     if top_row[2] != 0:
@@ -3039,12 +3079,41 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
     return out
 
 
+def undo_close(path: Path, home) -> None:
+    """Adds `undone` to the closed marker of the order file `path`, found without reading that file: by the place it
+    is given at and the place it leads to (a link), each a name and a folder, the folder being the `area` of that
+    name's seal, so a copy elsewhere undoes nothing. An abandoned marker and one that cannot be read stay; a marker
+    without `first_closed` gets the time first_close reads, which this write moves. Raises Stop when it cannot write."""
+    for real in dict.fromkeys((Path(os.path.realpath(path.parent), path.name), Path(os.path.realpath(path)))):
+        if not real.name.endswith(ORDER_SUFFIX) or not real.parent.is_dir():
+            continue
+        found = load_sibling("rules_layer").describe_paths(real.parent, home, main_worktree=True)
+        folder = Path(found["toplevel"], found["values"]["improve_root"][0], *SEAL_PARTS)  # seal_dir
+        name = real.name[:-len(ORDER_SUFFIX)]
+        try:
+            ours = Path(read_seal(folder / f"{name}.json")["area"]).samefile(real.parent)
+        except (TypeError, KeyError, OSError, ValueError):  # no seal, or one that cannot be read
+            ours = False
+        marker = folder / f"{name}.closed"
+        data = marker_of(marker) if ours else {}
+        if not data or data.get("abandoned"):
+            continue
+        try:
+            data.setdefault("first_closed", marker.stat().st_mtime_ns)
+            data["undone"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            write_json(marker, data)
+        except (OSError, ValueError) as exc:
+            raise Stop(f"close: cannot undo the closed marker {marker} ({type(exc).__name__}); nothing was checked")
+
+
 def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_keys=(), reason=None,
           dry=False) -> tuple:
     """(exit code, lines) of `close`. `sorted_keys` (`--sorted`, with `--reason`) are X2 failures the main session
     sorted: each matching line is shown as CONFIRMED and does not fail; the closed marker keeps them. With `dry`
     (`--dry-run`) no run, grep0 or files0 row runs, the closed marker and the close-fail record are not written, and
     the last line is `close: DRY-RUN PASS|FAIL`."""
+    if not dry:
+        undo_close(path, home)  # first: whatever stops this close, only one that passes makes the order closed again
     failures, o = check_order(path, home, closing=True, amended=amended)
     elsewhere = repository_problem(o, Path.cwd())
     if elsewhere:
@@ -3383,6 +3452,9 @@ def merge_order(path: Path, home, dry: bool) -> tuple:
         return no(f"the closed marker of {name} names another order, or none")
     if data.get("abandoned"):
         return no(f"{name} was abandoned")
+    if "undone" in data:
+        return no(f"the last closing check of {name} did not pass after its closed marker was written; fix what it "
+                  f"named and close it again")
     basis = data.get("branches")
     if not isinstance(data.get("common"), str) or not isinstance(basis, dict):
         return no(f"the closed marker of {name} records no merge basis (closed before dispatch merge); close it "
@@ -3760,7 +3832,8 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
     """`plan`: (exit code, lines). The area and name are checked as O1 and O2 check an order's place, the proposed
     grade is check_grade's of the write list built from `tree` and `given` (read from the template's bytes, never
     from a file), the template is checked from its bytes with SAMPLES in its placeholders, and only a template that
-    fails nothing but its goal verdict not written yet is written, once, to `<area>/<name>-order.md`."""
+    fails nothing but its goal verdict, not written yet or with H left on its latest round (o.held, told in a note), is
+    written, once, to `<area>/<name>-order.md`."""
     why = plan_name_problem(name)
     if why:
         return EXIT_USAGE, [f"plan: {why}"]
@@ -3892,6 +3965,13 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
     left = [ln for ln in failures if ln != waits]
     if o.proposal != first.proposal:
         left.append(f"the proposed grade of the checked template {o.proposal} differs from {first.proposal}")
+    if o.held and left == [o.held[2]]:  # the next goal review needs the order: H left holds the seal, not the plan
+        left = []
+        opens = ("only after a recorded round with H 0" if grade == "④" else
+                 f"after a recorded round with H 0, or once the main note {MAIN_NOTE_PREFIX}{name}.md is there and the "
+                 f"round ledger holds this round")
+        notes.append(f"plan: note: goal verdict {one_line(o.held[0])} has H {o.held[1]} left; the order is sealed "
+                     f"{opens}")
     if left:
         env = set(o.env)
         return EXIT_FAIL, notes + [ln if ln in env else f"plan: engine defect: the template fails the order check: {ln}"

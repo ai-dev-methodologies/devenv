@@ -8,6 +8,7 @@ other test module; the entry script is run as a file and never imported (an impo
 inside the shipped bundle).
 """
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -498,7 +499,11 @@ class PlanTests(Case):
         self.assertIn("default table", self.lanes(proc)[0])
 
     def test_7_the_filled_template_passes_the_order_check_once_the_rest_is_filled(self):
-        self.put(self.area / "filled-goal-verdict.md", "# goal\nH 0 · M 0 · L 0\n")
+        verdict = self.area / "filled-goal-verdict.md"
+        self.put(verdict, "# goal\nH 0 · M 0 · L 0\n")
+        self.put(self.area.parent / "state" / "review-rounds.tsv", "\t".join((  # its round ledger row
+            "filled-goal", "1", "0", "0", "0", hashlib.sha256(verdict.read_bytes()).hexdigest(),
+            "2026-01-01T00:00:00Z", "review-archive/filled-goal-r1.md")) + "\n")
         proc = self.plan("filled", "scripts/x.py,scripts/y.py")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         path = self.area / "filled-order.md"

@@ -6,6 +6,7 @@ Every case builds a git repository in a temporary folder with an ignored improve
 linked worktree `../wt` on branch `fix/demo`, and runs the script with `--home` pointed at an empty folder. Each case
 writes its own order name, so no case reads a file another case wrote. This module imports no other test module.
 """
+import hashlib
 import importlib.util
 import io
 import json
@@ -91,6 +92,28 @@ class Case(unittest.TestCase):
     def plan(self, name, paths, *extra, tree="../wt", area=None, env=None):
         return self.run_script("plan", str(area or self.area), name, "--tree", tree, "--paths", paths, *extra,
                                env=env)
+
+    def fill(self, path, branch):
+        text = path.read_text(encoding="utf-8")
+        for holder, value in (("<<title>>", "t"), ("<<goal>>", "g"), ("<<clause>>", "1"), ("<<role-id>>", "lane-a"),
+                              ("<<role-model>>", "model-a"), ("<<role-effort>>", "high"), ("<<branch>>", branch),
+                              ("<<context>>", "c"), ("<<decisions>>", "d"), ("<<test-command>>", "x.py")):
+            text = text.replace(holder, value)
+        path.write_text(text, encoding="utf-8")
+
+    def goal(self, name, h, suffix="", record=True):
+        """Writes the goal verdict of `name` with `h` findings H and, with `record`, its round ledger row."""
+        path = self.area / f"{name}-goal-verdict{suffix}.md"
+        path.write_text(f"# goal\nH {h} · M 0 · L 0\n", encoding="utf-8")
+        if record:
+            ledger = self.top / ".improve" / "state" / "review-rounds.tsv"
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            text = ledger.read_text(encoding="utf-8") if ledger.exists() else ""
+            rnd = sum(ln.startswith(f"{name}-goal\t") for ln in text.splitlines()) + 1
+            row = (f"{name}-goal", rnd, h, 0, 0, hashlib.sha256(path.read_bytes()).hexdigest(),
+                   "2026-01-01T00:00:00Z", f"review-archive/{name}-goal-r{rnd}.md")
+            ledger.write_text(text + "\t".join(map(str, row)) + "\n", encoding="utf-8")
+        return path
 
     def dry(self, path):
         return self.run_script("order", "--dry-run", str(path))
@@ -460,16 +483,77 @@ class TestSelfCheck(Case):
 
     def test_a_goal_verdict_with_h_left_is_told_as_it_is(self):
         self.layer("## grade-gates\ngate: scripts/x.py\n")
-        (self.area / "held-goal-verdict.md").write_text("# goal\nH 1 · M 0 · L 0\n", encoding="utf-8")
-        proc = self.plan("held", "scripts/x.py")
-        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("line 2 says H 1", proc.stdout)
+        self.goal("held", 1)
+        proc = self.plan("held", "scripts/x.py")  # dispatchfix decision 1: the template is written, with a note
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([self.HELD_FOUR.format(name="held", h=1)], self.lines(proc, "plan: note:"))
+        self.assertNotIn("line 2 says H 1", proc.stdout)
         self.assertNotIn("engine defect", proc.stdout)
-        self.assertFalse(self.order_path("held").exists())
+        self.assertTrue(self.order_path("held").is_file())
+
+    HELD_FOUR = ("plan: note: goal verdict .improve/engine/{name}-goal-verdict.md has H {h} left; the order is sealed "
+                 "only after a recorded round with H 0")
+    HELD_THREE = ("plan: note: goal verdict .improve/engine/{name}-goal-verdict.md has H {h} left; the order is sealed "
+                  "after a recorded round with H 0, or once the main note main-{name}.md is there and the round ledger "
+                  "holds this round")
+
+    def test_a_unit_with_h_left_gets_its_template_and_no_seal(self):  # dispatchfix decision 5 (a) and (h)
+        for grade, name, paths, note in (("③", "left3", "scripts/x.py,scripts/y.py", self.HELD_THREE),
+                                         ("④", "left4", "scripts/x.py", self.HELD_FOUR)):
+            with self.subTest(grade=grade):
+                raised = ("--raise", grade)
+                self.goal(name, 2)
+                before = self.files()
+                proc = self.plan(name, paths, *raised, "--dry-run")
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                self.assertEqual([note.format(name=name, h=2)], self.lines(proc, "plan: note:"))
+                self.assertEqual(before, self.files())
+                proc = self.plan(name, paths, *raised)
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                self.assertEqual([note.format(name=name, h=2)], self.lines(proc, "plan: note:"))
+                path = self.order_path(name)
+                self.assertIn(f"plan: PASS {name} (", proc.stdout)
+                self.fill(path, "fix/demo")
+                sealed = self.run_script("order", str(path))
+                self.assertEqual(6, sealed.returncode, sealed.stdout + sealed.stderr)
+                [only] = self.failures(sealed)
+                self.assertIn(f"{name}-goal-verdict.md line 2 says H 2", only)
+                self.assertFalse((self.top / ".improve" / "state" / "dispatch-seal").exists())
+                # the way the note names opens the seal: a main note at grade three, a round with H 0 at both
+                if grade == "③":
+                    (self.area / f"main-{name}.md").write_text("# main\n", encoding="utf-8")
+                    self.assertEqual(0, self.dry(path).returncode)
+                    (self.area / f"main-{name}.md").unlink()
+                self.goal(name, 0, ".r2")
+                self.assertEqual(0, self.dry(path).returncode)
+
+    def test_a_unit_that_needs_a_structure_review_gets_no_template(self):  # dispatchfix decision 5 (b)
+        self.layer("## grade-gates\ngate: scripts/x.py\n")
+        for suffix, h in (("", 3), (".r2", 2), (".r3", 1)):
+            self.goal("stuck", h, suffix)
+        before = self.files()
+        proc = self.plan("stuck", "scripts/x.py")
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("order: stuck needs a structure review", proc.stdout)
+        self.assertIn("line 2 says H 1", proc.stdout)
+        self.assertIn("plan: FAIL 2 (nothing written)", proc.stdout)
+        self.assertEqual([], self.lines(proc, "plan: note:"))
+        self.assertEqual(before, self.files())
+
+    def test_an_h_0_verdict_the_ledger_lacks_gets_no_template(self):  # dispatchfix decision 1, last sentence
+        self.layer("## grade-gates\ngate: scripts/x.py\n")
+        self.goal("loose", 0, record=False)
+        before = self.files()
+        proc = self.plan("loose", "scripts/x.py")
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("order: .improve/engine/loose-goal-verdict.md: not recorded in review-rounds.tsv; run review "
+                      "record", proc.stdout)
+        self.assertNotIn("engine defect", proc.stdout)
+        self.assertEqual(before, self.files())
 
     def test_a_goal_verdict_with_h_0_passes(self):
         self.layer("## grade-gates\ngate: scripts/x.py\n")
-        (self.area / "clear-goal-verdict.md").write_text("# goal\nH 0 · M 0 · L 0\n", encoding="utf-8")
+        self.goal("clear", 0)
         proc = self.plan("clear", "scripts/x.py")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         checked = self.dry(self.order_path("clear"))
@@ -523,14 +607,6 @@ class TestFixPass1(Case):
     """Fix pass 1 (F1 to F6): a tree not made yet gets its worktree item, a folder path keeps its `/`, a seal of the
     same name in another area refuses, the second-judgment step keeps its confirming round, arguments that cannot be
     read are usage errors, and a `~` tree is written expanded where no shell expands it."""
-
-    def fill(self, path, branch):
-        text = path.read_text(encoding="utf-8")
-        for holder, value in (("<<title>>", "t"), ("<<goal>>", "g"), ("<<clause>>", "1"), ("<<role-id>>", "lane-a"),
-                              ("<<role-model>>", "model-a"), ("<<role-effort>>", "high"), ("<<branch>>", branch),
-                              ("<<context>>", "c"), ("<<decisions>>", "d"), ("<<test-command>>", "x.py")):
-            text = text.replace(holder, value)
-        path.write_text(text, encoding="utf-8")
 
     def test_f1_a_tree_not_made_yet_is_a_worktree_item_the_close_takes(self):
         proc = self.plan("newtree", "scripts/x.py", tree="../wt-new")
