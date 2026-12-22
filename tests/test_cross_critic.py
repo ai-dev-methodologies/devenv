@@ -2,6 +2,7 @@
 for it. The tool name is built from parts so the public scan of this file stays clean; no test runs the real
 tool (a fake executable stands alone on PATH)."""
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -16,6 +17,9 @@ SETUP = ROOT / "skills" / "setup" / "SKILL.md"
 CYCLE = ROOT / "skills" / "cycle" / "SKILL.md"
 TOOL = "co" + "dex"
 UNSET = "unset: ask the user"
+PREFIX = "g" + "pt-"
+FAMILY = "astra"
+CONSTANT = PREFIX + "6.3-" + FAMILY  # the fallback release: ENGINE_DEFAULTS of cross_verify.py
 
 OTHER = """# devenv.local.md
 
@@ -47,11 +51,18 @@ class Base(unittest.TestCase):
     def write(self, text, path=None):
         (path or self.user).write_bytes(text.encode("utf-8"))
 
-    def run_cc(self, *args, path=None):
+    def releases(self, *numbers, folder=None):
+        """The tool's model list file of the temporary home, or of `folder`, with these releases of the family."""
+        folder = folder or self.home / ("." + TOOL)
+        folder.mkdir(parents=True, exist_ok=True)
+        models = [{"slug": f"{PREFIX}{number}-{FAMILY}", "visibility": "list"} for number in numbers]
+        (folder / "models_cache.json").write_bytes(json.dumps({"models": models}).encode("utf-8"))
+
+    def run_cc(self, *args, path=None, extra_env=None, home=True):
         env = {"PATH": str(path or self.bin), "HOME": str(self.home), "TZ": "UTC", "PYTHONIOENCODING": "utf-8",
-               "FAKE_MODE": "ok"}
-        return subprocess.run([sys.executable, str(SCRIPT), *args, "--home", str(self.home)], capture_output=True,
-                              text=True, encoding="utf-8", env=env, timeout=60)
+               "FAKE_MODE": "ok", **(extra_env or {})}
+        cmd = [sys.executable, str(SCRIPT), *args, *(["--home", str(self.home)] if home else [])]
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
 
     def get(self):
         proc = self.run_cc("get")
@@ -185,6 +196,60 @@ class SetTests(Base):
         self.assertEqual(OTHER, real.read_text(encoding="utf-8"))
 
 
+class FamilyNameTests(Base):
+    def choice(self, model, provider=TOOL):
+        tail = "fallback-model: none\n" if provider == TOOL else ""
+        self.write(self.section(f"provider: {provider}\nmodel: {model}\neffort: high\n" + tail))
+
+    def line(self, model):
+        return f"provider={TOOL} model={model} effort=high fallback-model=none"
+
+    def test_get_prints_the_newest_release_and_the_home_flag_wins_over_the_variable(self):
+        self.releases("6.3", "6.4")
+        self.releases("6.9", folder=self.tmp / "moved")
+        self.choice(FAMILY)
+        proc = self.run_cc("get", extra_env={TOOL.upper() + "_HOME": str(self.tmp / "moved")})
+        self.assertEqual((0, self.line(PREFIX + "6.4-" + FAMILY) + "\n", ""),
+                         (proc.returncode, proc.stdout, proc.stderr))
+
+    def test_get_without_the_home_flag_reads_the_list_in_the_variable_folder(self):
+        self.releases("6.4")
+        self.releases("6.9", folder=self.tmp / "moved")
+        self.choice(FAMILY)
+        proc = self.run_cc("get", home=False, extra_env={TOOL.upper() + "_HOME": str(self.tmp / "moved"),
+                                                         "USERPROFILE": str(self.home)})  # HOME on Windows
+        self.assertEqual((0, self.line(PREFIX + "6.9-" + FAMILY) + "\n", ""),
+                         (proc.returncode, proc.stdout, proc.stderr))
+
+    def test_get_without_a_list_prints_the_fallback_release_and_warns(self):
+        self.choice(FAMILY)
+        code, out, err = self.get()
+        self.assertEqual((0, self.line(CONSTANT)), (code, out))
+        self.assertEqual(1, len(err.splitlines()), err)
+        self.assertTrue(err.startswith("WARNING: "), err)
+        self.assertIn(CONSTANT, err)
+
+    def test_an_exact_name_and_a_claude_choice_stay_as_written(self):
+        self.releases("7")
+        self.choice(CONSTANT)
+        self.assertEqual((0, self.line(CONSTANT), ""), self.get())
+        self.choice(FAMILY, provider="claude")
+        self.assertEqual((0, f"provider=claude model={FAMILY} effort=high", ""), self.get())
+
+    def test_set_stores_the_family_name_and_prints_the_newest_release(self):
+        args = ("set", "--provider", TOOL, "--model", FAMILY, "--effort", "high", "--fallback-model", "none")
+        self.releases("6.4")
+        proc = self.run_cc(*args)
+        self.assertEqual((0, self.line(PREFIX + "6.4-" + FAMILY) + "\n", ""),
+                         (proc.returncode, proc.stdout, proc.stderr))
+        self.assertIn(f"\nmodel: {FAMILY}\n", self.user.read_text(encoding="utf-8"))
+        (self.home / ("." + TOOL) / "models_cache.json").unlink()
+        proc = self.run_cc(*args)
+        self.assertEqual((0, self.line(CONSTANT) + "\n"), (proc.returncode, proc.stdout), proc.stderr)
+        self.assertTrue(proc.stderr.startswith("WARNING: "), proc.stderr)
+        self.assertIn(f"\nmodel: {FAMILY}\n", self.user.read_text(encoding="utf-8"))
+
+
 class DetectAndCheckTests(Base):
     def fake(self, body):
         fake = self.bin / TOOL
@@ -227,7 +292,7 @@ class DetectAndCheckTests(Base):
         cv = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cv)
         tool_lane, claude = cv.ENGINE_DEFAULTS[TOOL], cv.ENGINE_DEFAULTS["claude"]
-        want = (f"recommend: {TOOL} model={tool_lane['model']} effort={tool_lane['effort']} · "
+        want = (f"recommend: {TOOL} model={FAMILY} effort={tool_lane['effort']} · "
                 f"claude model={claude['model']} effort={claude['effort']}")
         before = sorted(p.name for p in self.home.rglob("*"))
         proc = self.run_cc("recommend")

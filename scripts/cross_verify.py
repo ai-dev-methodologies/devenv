@@ -17,6 +17,14 @@ default.
 
 A model named by the call must be one of its lane's candidates, compared as written; without the `*-models` key the
 one candidate is the engine default. The grammar of a name and of an effort is the one of cross_critic.py.
+The codex lane also knows a family name, `astra` (FAMILY, split off its engine default): the newest release of that
+family which the tool's own model list shows. It is the lane's default without `codex-models`, and it may stand among
+the candidates and in the call; it is replaced before they are compared, a repeated candidate is then listed once, and
+resolve prints the release, which is the name to hand to the runner or the tool. The list is models_cache.json in
+`--home`/.codex, else in CODEX_HOME (empty is unset), else in ~/.codex: what the tool last fetched, in a file it does
+not document, so a run that continues an interrupted one takes the newest release of that later moment. Only listed
+`<prefix>-<release>-astra` names count, releases compared as numbers. When the list gives none, the engine default
+name is used and one `WARNING:` line says why. An exact name stays as written: a newer release does not move it.
 `codex-reads` replaces the engine default CODEX_READS_DEFAULT (the empty list) as a whole. Its grammar: `none`, or 1
 to 10 comma-separated patterns, each starting with `~/`, whose first part after `~/` has no glob, with at least three
 parts, no `..`, no empty part and no `**`; `*` matches inside one part only. resolve checks the grammar only.
@@ -38,7 +46,7 @@ The script writes no file of its own; a run may leave bytecode caches of the scr
       claude model=<M> effort=<E> model-from=<call|user|engine> effort-from=<call|user|engine>
       codex model=<M> effort=<E> model-from=<call|user|engine> effort-from=<call|user|engine>
       candidates claude=<M1,M2> codex=<M1>
-    warnings (unknown or repeated keys) go to stderr.
+    warnings (unknown or repeated keys, a model list that gives no release) go to stderr.
 Exit: 0 resolved · 1 the user file is unreadable, not UTF-8 or a symbolic link (`error: ...`) · 2 a call value is
 refused (`refused: ...`) or the command line is wrong · 3 the user section is invalid (`invalid: <key>: ...`).
 The checks run in that order: the user file, the user section, then the call. On any exit but 0 stdout is empty.
@@ -48,6 +56,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import importlib.util
+import json
 import os
 import posixpath
 import re
@@ -71,6 +80,8 @@ SECTION = "cross-verify"
 TOOL = CRITIC.TOOL
 LANES = ("claude", TOOL)
 ENGINE_DEFAULTS = {"claude": {"model": "opus", "effort": "xhigh"}, TOOL: {"model": "gpt-6.3-astra", "effort": "medium"}}
+CODEX_PREFIX, _, FAMILY = ENGINE_DEFAULTS[TOOL]["model"].split("-")  # <prefix>-<release>-<family>
+RELEASE_RE = re.compile(re.escape(CODEX_PREFIX) + r"-([0-9]+(?:\.[0-9]+)*)-" + re.escape(FAMILY))
 READS_KEY = f"{TOOL}-reads"
 KEYS = tuple(f"{lane}-{field}" for lane in LANES for field in ("models", "effort")) + (READS_KEY,)
 MAX_CANDIDATES = 5
@@ -244,6 +255,39 @@ def read_allow_patterns(home):
     return patterns, "user"
 
 
+def newest_release(home: Path | None) -> tuple[str, list[str]]:
+    """(the newest FAMILY release in the tool's model list, warnings); the engine default name and one warning when
+    the list gives none. The file is only read, the tool is never run, and no content of it ends the run."""
+    moved = os.environ.get(f"{TOOL.upper()}_HOME") if home is None else None
+    folder = Path(moved) if moved else (Path.home() if home is None else Path(home)) / f".{TOOL}"
+    path, fallback = folder / "models_cache.json", ENGINE_DEFAULTS[TOOL]["model"]
+    releases, why = [], "is not a file"
+    try:
+        if path.is_file():  # a missing file, a folder or a pipe (whose read would block) is not opened
+            why = f"lists no {FAMILY} release"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            models = data.get("models") if isinstance(data, dict) else None
+            for item in models if isinstance(models, list) else ():
+                slug = item.get("slug") if isinstance(item, dict) and item.get("visibility") == "list" else None
+                match = isinstance(slug, str) and CRITIC.MODEL_RE.fullmatch(slug) and RELEASE_RE.fullmatch(slug)
+                if match:  # MODEL_RE first: it keeps a release number short enough for int()
+                    releases.append((tuple(int(part) for part in match[1].split(".")), slug))
+    except (OSError, ValueError, RecursionError) as exc:  # ValueError: not UTF-8, not JSON, a too long number
+        why = f"cannot be read ({type(exc).__name__})"
+    if releases:
+        return max(releases)[1], []
+    return fallback, [f"WARNING: {TOOL} model list {path} {why}; using {fallback}"]
+
+
+def model_names(names: list, home: Path | None) -> tuple[list, list[str]]:
+    """(codex model names with FAMILY replaced by newest_release, warnings); every other item stays as it is, and the
+    list is read only when FAMILY is among them."""
+    if FAMILY not in names:
+        return names, []
+    newest, warns = newest_release(home)
+    return [newest if name == FAMILY else name for name in names], warns
+
+
 def resolve(home: Path | None, call: dict) -> tuple[list[str], list[str]]:
     """(stdout lines, warnings) for the call's values {(lane, "model" | "effort"): value or None}.
     Raises Failure; its lines come before the warnings."""
@@ -256,7 +300,7 @@ def resolve(home: Path | None, call: dict) -> tuple[list[str], list[str]]:
             if why:
                 invalid.append(f"invalid: {key}: {why}")
         else:
-            candidates[lane] = [ENGINE_DEFAULTS[lane]["model"]]
+            candidates[lane] = [FAMILY if lane == TOOL else ENGINE_DEFAULTS[lane]["model"]]
         key = f"{lane}-effort"
         why = effort_error(lane, values[key]) if key in values else None
         if why:
@@ -266,13 +310,16 @@ def resolve(home: Path | None, call: dict) -> tuple[list[str], list[str]]:
         invalid.append(f"invalid: {READS_KEY}: {why}")
     if invalid:
         raise Failure(EXIT_INVALID, invalid + warns)
+    asked = {lane: call[(lane, "model")] for lane in LANES}
+    (*names, asked[TOOL]), more = model_names(candidates[TOOL] + [asked[TOOL]], home)
+    candidates[TOOL], warns = list(dict.fromkeys(names)), warns + more
     out, refused = [], []
     for lane in LANES:
         model, model_from = candidates[lane][0], ("user" if f"{lane}-models" in values else "engine")
         given = call[(lane, "model")]
         if given is not None:
-            if given in candidates[lane]:
-                model, model_from = given, "call"
+            if asked[lane] in candidates[lane]:
+                model, model_from = asked[lane], "call"
             else:
                 refused.append(f"refused: {lane} model {given} is not a candidate ({','.join(candidates[lane])})")
         effort, effort_from = ENGINE_DEFAULTS[lane]["effort"], "engine"
