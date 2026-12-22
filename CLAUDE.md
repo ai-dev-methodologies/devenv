@@ -30,7 +30,7 @@ Questions to answer before opening a work unit:
 
 - Common behavior lives in the engine; a project overrides values only.
 - Three layers, and the later layer wins.
-- A setting that turns a guard off or loosens it is read from the user layer only.
+- A setting that turns a guard off or loosens it is read from the user layer only, with one exception: `lean-limits`, which the project layer may raise to at most 4 times each default.
 - The user layer's guard settings are edited by hand only.
 - Evidence is written by engine commands only.
 - When a device cannot judge, it says so; it never goes silent.

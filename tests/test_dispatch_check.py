@@ -492,6 +492,14 @@ class PriorVerdictTests(Case):
         self.assertEqual([], prior(self.text(), True))
         self.assertTrue(prior(self.text(), False))
         self.assertEqual([], prior(self.three(), False))
+        with self.subTest("the line of this repository is the cap the close counts to"):
+            layer = self.home / ".claude" / "devenv.local.md"
+            layer.write_text(f"## review-rounds\nrounds: 2\n{self.top}: rounds 3\n", encoding="utf-8")
+            self.assertTrue(prior(self.text(), True))
+            layer.write_text(f"## review-rounds\nrounds: 3\n{self.top}: rounds 2\n", encoding="utf-8")
+            self.assertEqual([], prior(self.text(), True))
+            layer.write_text(f"## review-rounds\nrounds: 3\n{self.top}2: rounds 2\n", encoding="utf-8")
+            self.assertTrue(prior(self.text(), True))
 
     def ledger(self):
         return self.top / ".improve" / "state" / "review-rounds.tsv"
