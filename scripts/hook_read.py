@@ -14,13 +14,14 @@ recorded `on: false`); the guards below act in every project.
 - Report turn (main thread Read only, before the judgement above): while hook_prompt.py's marker
   `<state>/report-turn/<session_id>.json` is less than REPORT_TURN_SECONDS old, a Read passes on only when the
   session's read plan `<state>/read-plan/<session_id>.json` (handoff_state.py --resume) names it: a range of a
-  planned file under the handoffs folder (a handoff or its long-line file) that holds the whole offset/limit span,
-  or a planned rules file.
+  planned file under the handoffs folder (a handoff or its long-line file) or directly in a repository's
+  `.devenv-handoff/sessions/` (project_handoff) that holds the whole offset/limit span, or a planned rules file.
   Anything else is denied with REPORT_TURN_REASON (counter `report_turn` 1). When the plan is missing, unreadable,
-  or a planned file's size or mtime differs from the plan, a Read under the handoffs folder takes the ordinary
-  judgement instead and anything else is still denied. A marker that cannot be read (a FIFO, a folder, broken
-  JSON) counts as no marker. `<state>` is the --root folder, else devenv_state.default_root(): the folder the
-  writers use. A Bash read is outside this judgement.
+  or a planned file's size or mtime differs from the plan, a Read under the handoffs folder, or of a
+  `.devenv-handoff/sessions/` file of the project the call's folder is in, that project's `.git` being a folder
+  (own_handoff), takes the ordinary judgement instead and anything else is still denied. A marker that cannot be
+  read (a FIFO, a folder, broken JSON) counts as no marker. `<state>` is the --root folder, else
+  devenv_state.default_root(): the folder the writers use. A Bash read is outside this judgement.
 - Lean-off guard (lean mode on, off or unreadable, main thread and subagents): a Write or Edit of the lean state
   file is denied, and so is a
   Bash command whose normalized text names the state tool (the stem `devenv_stat`, so `devenv_stat?.py`,
@@ -138,7 +139,8 @@ recorded `on: false`); the guards below act in every project.
     python code folds from constant pieces (folded_strings) and one reached through a link (link_named) count too.
     A review tier's verdict heredoc (verdict_form, review_tier) skips guards 7, 11 and 15: its body is data.
   - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
-    `.r<N>.md`) by a subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
+    `.r<N>.md`, as the name written or of the real path; in_records, for the path as written and its real path) by a
+    subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
   - Teammates: a teammate's agent_type is its lane name, so for a call with an agent_id whose agent_type finds no
     definition (an empty agent_type included) the customAgentType of its meta file (agent_def.meta_type) names the
     type that guards 14 and 16 and the verdict heredoc exemption look at. No meta file, or one that cannot be read,
@@ -394,17 +396,41 @@ def usable_plan(root, session):
     return data
 
 
+def project_handoff(path):
+    """The folder whose fixed handoff folder holds the file `path` directly in its sessions/ (links followed), or None.
+    No git call: handoff_state.py stores a plan only for a file in the place it checked for its own project."""
+    ds = load_sibling("devenv_state")
+    place = (*ds.PLACE_PARTS, ds.PLACE_SESSIONS)
+    try:
+        folder = Path(os.path.realpath(path)).parent
+    except (OSError, ValueError):  # a NUL byte: names no file
+        return None
+    return folder.parents[len(place) - 1] if folder.parts[-len(place):] == place else None
+
+
+def own_handoff(path, cwd) -> bool:
+    """True when `path` is a handoff (project_handoff) of the project `cwd` is in: the nearest folder with a `.git` at
+    or above `cwd` is the one that holds the handoff folder, and its `.git` is a folder. So a call from a linked
+    worktree or a submodule (their `.git` is a file) or from a repository inside the project does not count, nor does
+    a `cwd` that is no absolute folder."""
+    if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+        return False
+    project, here = project_handoff(path), Path(os.path.realpath(cwd))
+    top = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+    return project is not None and top is not None and os.path.isdir(top / ".git") and same_path(top, project)
+
+
 def plan_allows(plan, path, tool_input, root) -> bool:
     """True when the Read is a planned rules file, or a span of a planned file under the handoffs folder (a handoff or
-    its long-line file) inside one of its ranges. A planned file elsewhere opens nothing: `--resume <path>` takes any
-    path, so a plan alone must not open the gate for it."""
+    its long-line file) or in a repository's (project_handoff), inside one of its ranges. A planned file elsewhere
+    opens nothing: `--resume <path>` takes any path, so a plan alone must not open the gate for it."""
     rules = plan.get("rules") if isinstance(plan.get("rules"), list) else []
     if any(isinstance(r, str) and same_path(path, r) for r in rules):
         return True
     offset, limit = tool_input.get("offset"), tool_input.get("limit")
     first = int(number(offset)) if (number(offset) or 0) >= 1 else 1
     count = int(number(limit)) if (number(limit) or 0) >= 1 else DEFAULT_READ_LINES
-    if not inside(path, handoffs_dir(root)):
+    if not inside(path, handoffs_dir(root)) and project_handoff(path) is None:
         return False
     last = None
     for rng in plan["ranges"]:
@@ -421,7 +447,7 @@ def plan_allows(plan, path, tool_input, root) -> bool:
     return False
 
 
-def report_turn_decision(tool_input, path, root, session):
+def report_turn_decision(tool_input, path, root, session, cwd):
     """(deny output, counters) when a report turn refuses this Read, (None, None) when it goes on to the ordinary
     judgement."""
     if not report_turn(root, session):
@@ -429,7 +455,7 @@ def report_turn_decision(tool_input, path, root, session):
     plan = usable_plan(root, session)
     if plan is not None and plan_allows(plan, path, tool_input, root):
         return None, None
-    if plan is None and inside(path, handoffs_dir(root)):
+    if plan is None and (inside(path, handoffs_dir(root)) or own_handoff(path, cwd)):
         return None, None  # no usable plan: a handoff stays readable (the user's decision 1)
     return deny(REPORT_TURN_REASON.format(path)), {"report_turn": 1, "guard": 0, "unknown": 0}
 
@@ -439,7 +465,7 @@ def read_decision(tool_input, cwd, root, session=None):
     path = tool_input.get("file_path")
     if not isinstance(path, str) or not path:
         raise ValueError("Read input has no file_path string")
-    out, counters = report_turn_decision(tool_input, path, root, session)
+    out, counters = report_turn_decision(tool_input, path, root, session, cwd)
     if out is not None:
         return out, counters
     if inside(path, handoffs_dir(root)):
@@ -4858,13 +4884,21 @@ def review_tier(data, root):
                                                else [str(f.get("disallowedTools") or "")]).lower()) for f in fields)
 
 
-def writes_verdict(tool_input, root):
-    """True when a Write or Edit path is a verdict file (VERDICT_FILE) inside an improve root of its repository."""
+def writes_verdict(tool_input, root, cwd):
+    """True when a Write or Edit path is a verdict file (VERDICT_FILE, by the name of the path as written or of its
+    real path) and the path as written or its real path is in a records area (in_records), or past its lookup cap.
+    in_records follows links, so the folder that holds a link of the path as written is judged too. Each has a lookup
+    cache of its own, so the real path is judged by its own repository and not by one around it that another path
+    brought in."""
     path = tool_input.get("file_path")
-    if not isinstance(path, str) or not path or "\x00" in path or not VERDICT_FILE.fullmatch(os.path.basename(path)):
+    if not isinstance(path, str) or not path or "\x00" in path:
         return False
     real = os.path.realpath(path)
-    return any(inside(real, str(folder.parent)) for folder in state_folders(real, root))
+    if not any(VERDICT_FILE.fullmatch(os.path.basename(p)) for p in (path, real)):
+        return False
+    usable, written = isinstance(cwd, str) and os.path.isdir(cwd), Path(path)
+    links = {str(p.parent) for p in (written, *written.parents) if os.path.islink(p)}
+    return any(in_records(p, root, {"cwd": cwd if usable else p}) is not False for p in {path, real, *links})
 
 
 VERDICT_MARK = "-verdict"  # the closed name of a verdict file, scoped to the records areas (order decision 0)
@@ -5996,8 +6030,8 @@ def decide(data, root):
             seal_scope(tool_input.get("command"), data.get("cwd"), root)):
         return deny(closed_refusal(tool_input.get("command"), data, root)), {"guard": 14, "unknown": 0}, None
     # a verdict is the review lane's: an implementation tier does not write one with Write or Edit (decision 12)
-    if tool in ("Write", "Edit") and isinstance(agent, str) and agent and writes_verdict(tool_input, root) \
-            and implementation_tier(data, root):
+    if tool in ("Write", "Edit") and isinstance(agent, str) and agent \
+            and writes_verdict(tool_input, root, data.get("cwd")) and implementation_tier(data, root):
         return deny(VERDICT_REASON), {"guard": 16, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
     section = settings_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else None
