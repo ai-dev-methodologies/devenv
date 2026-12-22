@@ -939,7 +939,7 @@ def cap_problem(o: Order, last: Path, cap=True) -> str | None:
     try:
         top, state = rr.state_location(o.path.parent, o.home)
         rows = [r for r in rr.read_rows(state / rr.LEDGER_NAME, top) if r[0] == key]
-        rounds = rr.rounds_cap(*rr.layer_files(o.path.parent, o.home))[0] if cap else 0
+        rounds = rr.rounds_cap(*rr.layer_files(o.path.parent, o.home), o.path.parent)[0] if cap else 0
         digest = hashlib.sha256(last.read_bytes()).hexdigest()
     except Exception as exc:  # review_rounds.Stop or an OS error: a ledger that cannot be read closes nothing
         return f"the round ledger cannot be read ({type(exc).__name__}: {exc})"

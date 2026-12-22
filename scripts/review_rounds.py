@@ -88,10 +88,10 @@ After recording it prints the next step: `next: proceed` (H 0), `next: fix pass,
 (H above 0, rounds left), the confirmation line (H above 0 in the round that reaches the cap): one confirmation round
 <r+1> checks only that these findings are closed and is not counted against the cap, or the cap line (H above 0 past
 the cap): another round needs the user's yes, kept with review_exempt.py for round <r+1>. The cap is `rounds: <n>`
-in `## review-rounds` (ROUNDS_RANGE, engine default ROUNDS_DEFAULT): the user layer sets it, the project layer may
-only lower it (a project file is in the repository the model edits), and a bad value keeps the layer below with a
-warning on stderr. The Agent gate (hook_agent.py) reads
-the same ledger and cap.
+in `## review-rounds` (rules_layer.rounds_cap, ROUNDS_RANGE, engine default ROUNDS_DEFAULT): the user layer sets it, for
+every repository or with `<absolute path>: rounds <n>` for one, the project layer may only lower it (a project file is
+in the repository the model edits), and a bad value keeps the layer below with a warning on stderr. The Agent gate
+(hook_agent.py) reads the same ledger and cap.
 
 Structure review (unit_state): a key's unit is the key without one `-goal`, `-judge` or `-structure` ending
 (UNIT_ENDINGS), so a goal review, a review and a second judgment of one unit count together. The rows of the unit, in
@@ -216,8 +216,6 @@ XV_STAGE = 1  # the cross-verify runner's stage whose answer is a second judgmen
 XV_AREA = ".xv"
 NUMBERED_RE = re.compile(r"(.+)-verdict\.r[1-9][0-9]*\.md")  # the next round of the same review lane
 SECTION = "review-rounds"
-ROUNDS_DEFAULT = 1  # the engine default of `## review-rounds` (skills/cycle/SKILL.md)
-ROUNDS_RANGE = (1, 10)
 # A key without one of UNIT_ENDINGS is its unit; `<unit>-structure` is the key of the unit's structure verdict; at
 # STRUCTURE_AT verdicts with H of one unit since its last structure verdict the unit needs a structure review.
 UNIT_ENDINGS = ("-goal", "-judge", "-structure")
@@ -450,31 +448,10 @@ def parse_rows(text: str, path: Path) -> list:
     return rows
 
 
-def rounds_cap(user, project) -> tuple:
-    """(cap, warnings) from `rounds:` in `## review-rounds` of the user layer file, then the project layer file
-    (None, a missing file or the older file name: skipped). The project layer may only lower the cap."""
-    rl = load_sibling("rules_layer")
-    cap, warns = ROUNDS_DEFAULT, []
-    low, high = ROUNDS_RANGE
-    for path, layer in ((user, "user"), (project, "project")):
-        if path is None or not Path(path).is_file() or Path(path).name != rl.NEW_NAME:
-            continue
-        try:
-            found = rl.section_lines(path, SECTION)
-        except (OSError, UnicodeDecodeError):
-            warns.append(f"WARNING: rules file unreadable: {path}")
-            continue
-        for key, raw, _ in found:
-            if key != "rounds":
-                continue
-            head = f"WARNING: review-rounds rounds in {path}:"
-            if not re.fullmatch(r"[0-9]+", raw) or not low <= int(raw) <= high:
-                warns.append(f"{head} not an integer from {low} to {high} ({raw!r}); keeping {cap}")
-            elif layer == "project" and int(raw) > cap:
-                warns.append(f"{head} the project layer can only lower it ({raw} > {cap}); keeping {cap}")
-            else:
-                cap = int(raw)
-    return cap, warns
+def rounds_cap(user, project, cwd=None) -> tuple:
+    """(cap, warnings) from `## review-rounds` of the user and project layer files for the repository holding `cwd`
+    (rules_layer.rounds_cap, which `points` reads too; None: the lines for one repository are not read)."""
+    return load_sibling("rules_layer").rounds_cap(user, project, cwd)
 
 
 def layer_files(folder: Path, home: Path | None) -> tuple:
@@ -1133,7 +1110,7 @@ def outside_judge_problem(args, key: str, lane: str, taken: list | None, state: 
     writing it) must hold exactly one completed stage XV_STAGE attempt-end line, and the verdict file's bytes must hash
     to its answer_sha256 (the runner hashes the whole answer file, its end line included, and writes its output with
     the same bytes). A verdict file that is not there yet is to be made from the runner's stage output in that area,
-    whose bytes pass the same hash check. Reads, never writes."""
+    whose bytes pass the same hash check. A refusal at the cap prints the cap's warnings first. Reads, never writes."""
     xv = load_sibling("cross_verify_run")
     verdict = Path(args.verdict)
     lead = f"{key} is a second judgment of a project whose second-judgment lane is {lane}, the outside review tool: "
@@ -1171,7 +1148,10 @@ def outside_judge_problem(args, key: str, lane: str, taken: list | None, state: 
                        lambda k, r: ha.exempt_problem(top, k, r), True)
     if not why:
         user, project = layer_files(Path(args.dir), args.home)
-        why = ha.cap_problem(rows, rounds_cap(user, project)[0], top, key, "-")
+        cap, warns = rounds_cap(user, project, Path(args.dir))
+        why = ha.cap_problem(rows, cap, top, key, "-")
+        for w in warns if why else ():  # a round that passes shows them once, in record_steps
+            print(w, file=sys.stderr)
     if why:
         return lead + f"round {rnd} is judged as the Agent gate judges a judge lane's round: {why} (nothing recorded)"
     area = verdict.parent / XV_AREA
@@ -1235,7 +1215,7 @@ def judge_round_problem(args, key: str, state: Path, top: Path, taken: list | No
                 f"`-judge`) and is recorded under that key only: --key {key} is refused. Record it without --key.")
     try:
         rl = load_sibling("rules_layer")
-        lane = rl.second_judgment_here(Path(args.dir).expanduser(), args.home)[0]
+        lane = rl.second_judgment_here(Path(args.dir), args.home)[0]
     except Exception as exc:  # fail-closed: whether the outside tool's check applies is not known
         return (f"the second-judgment lane of {args.dir} could not be read ({type(exc).__name__}), so no round of "
                 f"second-judgment key {key} is recorded; run `second-judgment` for that folder and show its answer "
@@ -1251,8 +1231,7 @@ def judge_round_problem(args, key: str, state: Path, top: Path, taken: list | No
         if real is None or Path.home().resolve() == Path(real).resolve():
             ha = load_sibling("hook_agent")
             claude = Path.home() / ".claude"
-            on = ha.gate_on(claude) and ha.project_off({"cwd": str(Path(args.dir).expanduser().resolve())},
-                                                       claude) is None
+            on = ha.gate_on(claude) and ha.project_off({"cwd": str(Path(args.dir).resolve())}, claude) is None
             if not on:
                 return None
     except Exception:  # fail-closed: a gate whose state cannot be read counts as on
@@ -1347,7 +1326,7 @@ def record_steps(args, state: Path, top: Path, copied: list) -> str:
     digest = hashlib.sha256(data).hexdigest()
     ledger = state / LEDGER_NAME
     user, project = layer_files(Path(args.dir), args.home)
-    cap, warns = rounds_cap(user, project)
+    cap, warns = rounds_cap(user, project, Path(args.dir))
     for w in warns:
         print(w, file=sys.stderr)
 
@@ -1410,7 +1389,7 @@ def record_steps(args, state: Path, top: Path, copied: list) -> str:
 def status(args, state: Path, top: Path) -> str:
     rows = [r for r in read_rows(state / LEDGER_NAME, top) if args.key is None or r[0] == args.key]
     user, project = layer_files(Path(args.dir), args.home)
-    cap, warns = rounds_cap(user, project)
+    cap, warns = rounds_cap(user, project, Path(args.dir))
     for w in warns:
         print(w, file=sys.stderr)
     out = []
@@ -1444,8 +1423,10 @@ def parse(argv: list) -> argparse.Namespace:
     if args.command == "record" and (args.from_file is None) != (args.line2 is None):
         raise Stop(USAGE, "--from-file and --line2 go together: the saved return and the second line of the return "
                           "you received")
-    if not Path(args.dir).expanduser().is_dir():
+    folder = Path(args.dir).expanduser()
+    if not folder.is_dir():
         raise Stop(USAGE, f"not a folder: {args.dir}")
+    args.dir = str(folder)  # the one expansion: the ledger, the layer files and the cap are all read for this folder
     args.home = Path(args.home).expanduser() if args.home else None
     return args
 
@@ -1456,7 +1437,7 @@ def main(argv: list | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         args = parse(list(sys.argv[1:] if argv is None else argv))
-        top, state = state_location(Path(args.dir).expanduser(), args.home)
+        top, state = state_location(Path(args.dir), args.home)
         print((record if args.command == "record" else status)(args, state, top))
         return OK
     except Stop as exc:
