@@ -10,6 +10,7 @@ Every test calls the functions in this process, in a temporary git repository wi
 HOME pointed at a temporary folder and the process in the repository's folder. The expected values are written out
 here, not taken from the implementation. Only made-up paths are used. This module imports no other test module.
 """
+import functools
 import importlib.util
 import os
 import string
@@ -37,6 +38,8 @@ PHRASE = ("a test run (python -m unittest; before the script, python takes only 
           "is allowed)")  # fix pass 1 (order change 1): the smaller uv table
 R = "uv run --no-project python scripts/test_runner.py --root ."
 RUN = "scripts/test_runner.py --root ."
+V = ".improve/engine/x-verdict.md"
+W = f"cp /tmp/v {V}"  # a write of evidence
 AGENT, SESSION = "a0123456789abcdef", "00000000-0000-4000-8000-000000000001"
 SCRIPT, CODE, UNKNOWN, MODULE = "script", "code or stdin", "unknown option", "module"
 
@@ -55,12 +58,29 @@ def make_project(top):
     return root, home, proj
 
 
+def ask_once(case):
+    """For the tests of `case`: git answers the same for one folder all through them and a sibling script loads the same,
+    so each is asked once (hundreds of judgements take seconds and not minutes)."""
+    real, answers = subprocess.run, {}
+
+    def once(args, *rest, **kw):
+        key = repr((args, rest, kw))
+        if args[:1] != ["git"]:
+            return real(args, *rest, **kw)
+        return answers[key] if key in answers else answers.setdefault(key, real(args, *rest, **kw))
+    for patch in (mock.patch.object(subprocess, "run", once),
+                  mock.patch.object(hook_read, "load_sibling", functools.lru_cache(None)(hook_read.load_sibling))):
+        patch.start()
+        case.addClassCleanup(patch.stop)
+
+
 class InProject(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.root, cls.home, cls.proj = make_project(Path(tmp.name).resolve())
+        ask_once(cls)
         env = mock.patch.dict(os.environ, {"HOME": str(cls.home), "USERPROFILE": str(cls.home)})
         env.start()
         cls.addClassCleanup(env.stop)
@@ -213,11 +233,10 @@ TIGHTENED = (  # passed at the parent, refused now
     ("uv run --index python3 /x/tests/test_a.py scripts/records.py add x", "option not in the table (--index)"),
     ("python3 -Bc /x/tests/test_a.py scripts/records.py add x", "known program in a form not on the list (python3)"),
     ("python3 -Im scripts/test_runner.py --root .", "known program in a form not on the list (python3)"),
-    ('python3 -X dev "$E" add x', "option not in the table (-X); $ character"),
-    ('python3 -W error "$E" add x', "option not in the table (-W); $ character"),
-    ('python3 -BX dev "$E" add x', "option not in the table (-X); $ character"),
-    ('python3 --check-hash-based-pycs always "$E" add x', "option not in the table (--check-hash-based-pycs); "
-     "$ character"),
+    ('python3 -X dev "$E" add x', "option not in the table (-X)"),
+    ('python3 -W error "$E" add x', "option not in the table (-W)"),
+    ('python3 -BX dev "$E" add x', "option not in the table (-X)"),
+    ('python3 --check-hash-based-pycs always "$E" add x', "option not in the table (--check-hash-based-pycs)"),
 )
 VERSIONS = (  # `--python` or `-p` whose value is no version
     (f"uv run --python /tmp/x/py python {RUN}", "option not in the table (--python)"),
@@ -276,13 +295,18 @@ JSON_TOOL = (  # fix pass 1 (order change 2): `-m json.tool` with an output file
                 (f"python3 -m json.tool {flag} scripts/records.py", None) if flag != "-" else
                 ("python3 -m json.tool - scripts/records.py", "known program in a form not on the list (python3)"))
 )
-SURE = (  # fix pass 1 (order change 4): the option word only when the reading is sure
-    ("python3 '<input' --private-note scripts/records.py", "option not in the table"),
-    ('python3 "-B" -O scripts/test_runner.py --root .', "option not in the table"),
+SURE = (  # fix pass 1 (order change 4): the option word only when the reading is sure; order hookfalse: the shared
+    # reading takes the quotes off, so `<input` is the script and `-O` an option
+    ("python3 '<input' --private-note scripts/records.py", None),
+    (f"python3 '<input' --private-note {V}", "known program in a form not on the list (python3)"),
+    ('python3 "-B" -O scripts/test_runner.py --root .', "option not in the table (-O)"),
     (f"python3 -O {RUN}", "option not in the table (-O)"),
 )
-QUOTED = (  # fix pass 1 (order change 5): quoted text read as an interpreter call with a `$` word, refused
-    ("printf '%s\\n' 'python3 -W ignore $example'", "segment not on the list (printf); $ character"),
+QUOTED = (  # fix pass 1 (order change 5): quoted text read as an interpreter call with a `$` word; order hookfalse: only
+    # printed it passes, saved beside a command that is no reader it is refused
+    ("printf '%s\\n' 'python3 -W ignore $example'", None),
+    (f"printf '%s\\n' '{W}' > /tmp/a.sh; sh /tmp/a.sh", "segment not on the list (printf)"),
+    ("printf '%s\\n' 'python3 $example' > /tmp/a.sh; sh /tmp/a.sh", "segment not on the list (printf)"),
 )
 OUTSIDE = (  # an option outside the table with an engine name in the command
     (f"python3 -O {RUN}", "option not in the table (-O)"),
@@ -312,14 +336,14 @@ WIDENED = (  # refused at the parent, passing now
     (f"timeout 2.5 nice -n 10 {R} --only test_docs.py", None),
 )
 TEXT_ONLY = (  # refused at the parent and now, the text changes
-    ("W=x timeout 5 cat scripts/records.py", "variable assignment"),
-    ("cat scripts/records.py > scripts/records.py; timeout 5 ls", "write into a guarded place"),
-    ("timeout 5 cat scripts/records.py > scripts/records.py", "write into a guarded place"),
+    (f"W={V} timeout 5 python3 /tmp/w.py", "variable assignment"),
+    (f"cat scripts/records.py > {V}; timeout 5 ls", "write into a guarded place"),
+    (f"timeout 5 cat scripts/records.py > {V}", "write into a guarded place"),
     (f"timeout 500 {R} > $LOG 2>&1", "$ character"),
-    ("W=x timeout 5 echo ok scripts/records.py", "variable assignment; echo outside the accepted form"),
+    (f"PATH=x timeout 5 echo '{W}' > /tmp/a.sh; sh /tmp/a.sh", "variable assignment; echo outside the accepted form"),
     (f"python3 -W ignore {RUN}", "option not in the table (-W)"),
     (f"uv run -p /tmp/x/py python {RUN}", "option not in the table (-p)"),
-    (f"python3 -O {RUN}; sed -i x scripts/records.py",
+    (f"python3 -O {RUN}; sed -i x {V}",
      "option not in the table (-O); known program in a form not on the list (sed)"),
 )
 UNCHANGED = (
@@ -343,6 +367,15 @@ UNCHANGED = (
     ("python3 scripts/devenv_engine.py dispatch audit", None),
     ("python3 -c 1 scripts/records.py", "known program in a form not on the list (python3)"),
     ("python3 -c 'import sys' scripts/records.py", "known program in a form not on the list (python3)"),
+)
+
+
+READ_ONLY = (  # refused in the tables above until order hookfalse: reads, and a change of the engine's own source
+    ("W=x timeout 5 cat scripts/records.py", None),
+    ("cat scripts/records.py > scripts/records.py; timeout 5 ls", None),
+    ("timeout 5 cat scripts/records.py > scripts/records.py", None),
+    ("W=x timeout 5 echo ok scripts/records.py", None),
+    ("sed -i x scripts/records.py", None),
 )
 
 
@@ -375,6 +408,9 @@ class TestJudgements(InProject):
 
     def test_refused_with_a_new_text(self):
         self.check(TEXT_ONLY)
+
+    def test_reads_behind_the_prefix_pass(self):
+        self.check(READ_ONLY)
 
     def test_unchanged(self):
         self.check(UNCHANGED)
@@ -447,10 +483,10 @@ PASSING = (
     'python3 scripts/devenv_engine.py dispatch audit',
 )
 REFUSED = (
-    'cat .improve/engine/x-verdict.md; echo $HOME',
+    'uniq /tmp/v .improve/engine/x-verdict.md; echo $HOME',
     'rm -rf .improve/state/dispatch-s*',
     'mv .improve/state/dispatch-sea? /tmp/away',
-    'cat top/.improve/engine/x-verdict.md & true',
+    'uniq /tmp/v top/.improve/engine/x-verdict.md & true',
     'rm .improve/state/[r]eview-rounds.tsv',
     'rm .improve/state/review-{r,x}*',
     'find .improve/state -exec rm {} +',
@@ -460,50 +496,71 @@ REFUSED = (
     'python3 -c "open(\'x-verdict.md\',\'w\').write(\'H 0\')"',
     'cat /tmp/v | tee notes/x-verdict.md',
     'tar -C .improve/engine -xf /tmp/a.tar x-verdict.md',
-    '(cd notes && cat x-verdict.md); echo ==',
+    'cd - && uniq /tmp/v x-verdict.md; echo ==',
     'python3 -c "import os; os.rename(\'.improve\', \'x\')"',
     'uv run --no-project python scripts/records.py add x',
     'uv run --no-project python scripts/dispatch_check.py plan .improve/engine demo --tree --role --paths P',
     'uv run --no-project python scripts/dispatch_check.py plan .improve/engine demo --role review --role judge',
     'uv run --index=/tmp/i/test_runner.py --index test_runner.py python3 scripts/records.py add x',
     'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo $?[a=3]',
-    'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo [a-z]',
+    'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo [a-z] > .improve/state/x',
     'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; \x0becho ok',
+    'cat scripts/records.py; cd a b && echo ok > .improve/state/x',
+    'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo $(uniq /tmp/v .improve/state/x)',
+    'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo x >> .improve/state/x',
+    'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; scripts/records.py add x',
+    'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo $?; cat $HOME/x > .improve/state/x',
+    "grep '$x' scripts/records.py > .improve/state/x",
+    'cat scripts/records.py &| true',
+    'sed -i s/a/b/ .improve/engine/x-verdict.md',
+    'records.py add x',
+    'grep -n H .improve/engine/x-verdict.md | /tmp/x/cut -c1-80; echo $?',
+    'cat scripts/records.py; $X y',
+    'W=x find . -delete scripts/records.py',
+    'python3 scripts/records.py add x; A=(privateval other)',
+    'a1 .improve/state/x; a2 x; a3 x; a4 x',
+)
+# held by REFUSED until order hookfalse: reads and echoes, judged alike behind the prefixes
+READ_NOW = (
+    'cat .improve/engine/x-verdict.md; echo $HOME',
+    'cat top/.improve/engine/x-verdict.md & true',
+    'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo [a-z]',
     'cat scripts/records.py; cd a b && echo ok',
     'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo $(cat f)',
     'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo x >> notes/a',
     'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo scripts/records.py add x',
     'uv run --no-project python scripts/test_runner.py --root . --only test_docs.py; echo $?; cat $HOME/x',
     "grep '$x' scripts/records.py",
-    'cat scripts/records.py &| true',
     'sed -i s/a/b/ scripts/records.py',
-    'records.py add x',
     'grep -n main scripts/dispatch_check.py | /tmp/x/cut -c1-80; echo $?',
-    'cat scripts/records.py; $X y',
-    'W=x find . -delete scripts/records.py',
-    'A=(privateval other); cat scripts/records.py',
     'a1 scripts/records.py; a2 x; a3 x; a4 x',
 )
 PREFIXES = ("timeout 5 ", "nice timeout 5 ", "timeout 2.5 nice -n 10 ")
-NOT_TAKEN = (  # timeout forms that are not taken off: refused, with the text
-    ("timeout 5s cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout 1m cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout .5 cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout -s KILL 5 cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout -k 1 5 cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout --foreground 5 cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout --preserve-status 5 cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout ５ cat scripts/records.py", "segment not on the list (timeout)"),
-    ("timeout 5 timeout 5 cat scripts/records.py", "segment not on the list (timeout)"),
-    ("nice timeout 5 nice cat scripts/records.py", "segment not on the list (nice)"),
-    ("/usr/bin/timeout 5 cat scripts/records.py", "segment not on the list"),
-    ("timeout 5; cat scripts/records.py", "segment not on the list"),
+NOT_TAKEN = (  # timeout forms that are not taken off: an engine script behind one is refused, with the text
+    (f"timeout 5s python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"timeout 1m python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"timeout .5 python3 {RUN}", "unreadable command; segment not on the list"),
+    (f"timeout -s KILL 5 python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"timeout -k 1 5 python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"timeout --foreground 5 python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"timeout --preserve-status 5 python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"timeout ５ python3 {RUN}", "unreadable command; segment not on the list"),
+    (f"timeout 5 timeout 5 python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"nice timeout 5 nice python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"/usr/bin/timeout 5 python3 {RUN}", "known program in a form not on the list (python3)"),
     ("timeout 5 sh -c 'cat scripts/records.py'", "segment not on the list (sh)"),
-    ("timeout 5 env cat scripts/records.py", "segment not on the list (env)"),
-    ("timeout 5 xargs cat scripts/records.py", "segment not on the list (xargs)"),
+    (f"timeout 5 env python3 {RUN}", "known program in a form not on the list (python3)"),
+    (f"timeout 5 xargs python3 {RUN}", "known program in a form not on the list (python3)"),
     ("timeout 5 python3 scripts/records.py add x", "known program in a form not on the list (python3)"),
-    ("timeout 5 echo ok; cat scripts/records.py", "echo outside the accepted form"),
-    ("nice timeout 5 echo scripts/records.py", "echo outside the accepted form"),
+    (f"timeout 5 echo '{W}' > /tmp/a.sh; sh /tmp/a.sh", "echo outside the accepted form"),
+)
+NOT_TAKEN_READS = (  # held by NOT_TAKEN until order hookfalse: a read passes behind any prefix the reading follows
+    "timeout 5s cat scripts/records.py", "timeout 1m cat scripts/records.py", "timeout -s KILL 5 cat scripts/records.py",
+    "timeout -k 1 5 cat scripts/records.py", "timeout --foreground 5 cat scripts/records.py",
+    "timeout --preserve-status 5 cat scripts/records.py", "timeout 5 timeout 5 cat scripts/records.py",
+    "nice timeout 5 nice cat scripts/records.py", "/usr/bin/timeout 5 cat scripts/records.py",
+    "timeout 5; cat scripts/records.py", "timeout 5 env cat scripts/records.py", "timeout 5 xargs cat scripts/records.py",
+    "timeout 5 echo ok; cat scripts/records.py", "nice timeout 5 echo scripts/records.py",
 )
 
 
@@ -514,16 +571,26 @@ class TestTimeoutPrefix(InProject):
         self.assertGreaterEqual(len(PASSING), 30)
         self.assertGreaterEqual(len(REFUSED), 30)
         wrong = []
-        for rows, want in ((PASSING, False), (REFUSED, True)):
+        for rows, want in ((PASSING + READ_NOW, False), (REFUSED, True)):
             for command in rows:
                 for prefix in ("",) + PREFIXES:
                     if self.closed(prefix + command) != want:
                         wrong.append(prefix + command)
         self.assertEqual([], wrong)
 
+    def test_a_group_takes_no_prefix(self):  # order hookfalse: the read of REFUSED's old row passes; a prefix breaks it
+        group = "(cd notes && cat x-verdict.md); echo =="
+        self.assertFalse(self.closed(group))
+        for prefix in PREFIXES:
+            with self.subTest(prefix=prefix):
+                self.assertTrue(self.closed(prefix + group))
+
     def test_an_echo_segment_takes_no_prefix(self):
         for prefix in PREFIXES:
             for command in ("echo ok; cat scripts/records.py", "echo done; " + R, "echo $?; " + R):
+                with self.subTest(command=prefix + command):
+                    self.assertFalse(self.closed(prefix + command))  # order hookfalse: an echo is a reader
+            for command in (f"echo ok > {V}; cat scripts/records.py", f"echo '{W}' > /tmp/a.sh; sh /tmp/a.sh; " + R):
                 with self.subTest(command=prefix + command):
                     self.assertTrue(self.closed(prefix + command))
 
@@ -535,6 +602,7 @@ class TestTimeoutPrefix(InProject):
                 wrong.append(f"{command!r}: {got}")
         self.assertEqual([], wrong)
         self.assertGreaterEqual(len(NOT_TAKEN), 10)
+        self.assertEqual([], [command for command in NOT_TAKEN_READS if self.closed(command)])
 
 
 # order change 7: the removal guards, sed and a `-m` test runner's `--log` are judged as at the parent commit 4e29d21.
@@ -562,7 +630,7 @@ AS_AT_THE_PARENT = (
 )
 # (command, closed_out at the parent commit 4e29d21)
 CLOSED_AS_AT_THE_PARENT = (
-    ("sed -n w.improve/state/out scripts/records.py", False),
+    ("sed -n w.improve/state/out scripts/records.py", True),  # order hookfalse, main decision 3: `w` with its file joined
     ("sed -n 1,20p workspace/devenv/scripts/records.py", False),
     ("sed -n 1,20p wendy/proj/scripts/test_runner.py", False),
     ("sed -n 1,20p Work/proj/scripts/devenv_engine.py", False),
