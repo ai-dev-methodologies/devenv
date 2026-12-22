@@ -13,6 +13,19 @@
         ]
       }
     ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_usage.py"
+            ]
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
@@ -63,6 +76,18 @@
               "handback",
               "--data",
               "${CLAUDE_PLUGIN_DATA}"
+            ]
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/hook_usage.py"
             ]
           }
         ]

@@ -28,7 +28,7 @@ A request flows along one line: request, grade, procedure, order, run, return, v
 
 The engine default is a frame that is complete without anything outside it: the main session dispatches and records in the registry, the round ledger counts the feedback loops, scripts check and verify mechanically, and the second lane rises with the grade. An outside tool, such as a reviewer from another vendor or an outside orchestration tool, has a place in that frame and a guide, and nothing more. It is not part of the default. The user or the project picks each one in setup, and the default is none. What a project builds stands on this default and does not fill gaps in it.
 
-devenv is a Claude Code plugin with 8 skills and 9 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It reaches the four jobs by three means:
+devenv is a Claude Code plugin with 8 skills and 11 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It reaches the four jobs by three means:
 
 - It places one shared baseline (rules files, agent definitions, a link command, an entry script, a marked block of `CLAUDE.md`) under `~/.claude`, only after your consent, and keeps it current with each plugin version. This is the means of the fourth job.
 - It turns working rules into devices: hooks that refuse or block, and scripts that check. A rule that exists only as a sentence in an instruction file is not counted on. These devices are the means of the first and second jobs.
@@ -136,7 +136,7 @@ flowchart LR
         SD["doctor"]
         SS["setup"]
     end
-    subgraph HOOKS["Hook scripts (8)"]
+    subgraph HOOKS["Hook scripts (9)"]
         HR["hook_read"]
         HB["hook_bash"]
         HRT["hook_return"]
@@ -145,6 +145,7 @@ flowchart LR
         HC["hook_context"]
         HSA["hook_subagent_start"]
         HA["hook_agent"]
+        HU["hook_usage"]
     end
     subgraph SCRIPTS["Engine scripts"]
         ST["handoff_state · check_handoff · run_log"]
@@ -189,7 +190,7 @@ flowchart LR
 ```
 
 - Skills call engine scripts through `bin/devenv-py` with the interpreter you named at install.
-- Every hook reads its settings through `rules_layer`; the Stop hook runs the lane check of `lane_ledger`.
+- Every hook reads its settings through `rules_layer`, except `hook_usage`, which reads no settings; the Stop hook runs the lane check of `lane_ledger`.
 - Each state file has its writer script; the evidence guard and the lean-off guard refuse tool calls that change the guarded ones.
 - `dispatch_check` holds `dispatch order`, `close`, `merge` and `audit`. It reads the round ledger and the layers (the `## grade-gates` lines among them). The Agent gate runs it through the `## dispatch-check` commands a layer lists (`dispatch order` is one), and loads it itself for the seal check (rule 5b) and the warning lines it hands on.
 
@@ -334,7 +335,7 @@ flowchart TD
 - Only the main session records a round: `review record` from a subagent is refused, and the ledger and its kept copies are evidence. Outside a git repository the round is not counted.
 - Three verdicts with H above 0 of one unit (a key without its `-goal`, `-judge` or `-structure` ending) since its last structure verdict require a structure review: until that verdict is recorded and the chosen option is written in `main-<unit>.md` (from the second structure review on, with the user's decision too), no order, review round or exemption of the unit goes ahead. The user's answer in a question dialog can open the unit, unless the project layer turns that way off.
 
-## 5. Components: Eight Skills, Nine Hook Registrations, One Bundle, and State Files
+## 5. Components: Eight Skills, Eleven Hook Registrations, One Bundle, and State Files
 
 ### 5.1 Skills
 
@@ -364,6 +365,7 @@ Full table: [Skills](../README.md#skills).
 | Stop | `hook_context.py` | Context usage, the lane ledger, the session folder, the stop input's `background_tasks`, the turn's remaining-work table and its end line, the evidence files | The end of a turn at the block level; under it, while a lane problem or an idle background run stands, and once per turn after an evidence file changed | `## context-guard` `off: true`; `## lane-ledger` `off: true` or `## project-off` `lane-check`, `lane-idle` (user layer). The evidence check has no switch |
 | SubagentStop | `hook_return.py stop` | The subagent's last reply, its verdict file, and whether its type can write files | The same replies as the handback row, and a verdict-file reply whose H lines lack an evidence field or are not as many as its H count; sent back once. A type with no tool that writes files is asked to shorten only | Lean mode off |
 | SubagentStart | `hook_subagent_start.py` | The agent type and both `## worker-rules` sections | Blocks nothing; adds worker rules to agents whose definition sets omitClaudeMd and leaves a lane marker | `project: off` in the user layer drops the project part |
+| UserPromptExpansion, PreToolUse (Skill) | `hook_usage.py` | The name of the skill the user typed or the model called | Blocks and changes nothing; in developer mode, one usage line per call of a devenv skill | Developer mode off, or `DEVENV_USAGE_LOG=off` |
 
 Details: [What the Hooks Enforce](../README.md#what-the-hooks-enforce).
 
@@ -389,6 +391,7 @@ Details: [Baseline](../README.md#baseline).
 | `<main worktree>/.devenv-handoff/` (outside git `~/.claude/handoffs/`) | Handoff files, history lines, saved results | `/devenv:handoff` |
 | `~/.claude/handoffs/.state/` | Status files and developer-mode logs | `handoff_state.py`, the run log and event scripts |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | Lean mode per project or session, developer mode | `devenv_state.py` |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | The usage record of developer mode: one line per engine script run and per devenv skill call | `usage_log.py`, `hook_usage.py` |
 | `~/.claude/state/lanes/` | The lane ledger, subagent start markers, block counts | `lane_ledger.py`, the SubagentStart hook, the Stop hook, the return length hook |
 | `~/.claude/state/returns/` | Each subagent return in full, secrets masked | `hook_return.py` |
 | `~/.claude/state/evidence-seal/` | Fingerprints of a session's evidence files | The SessionStart and Stop hooks |

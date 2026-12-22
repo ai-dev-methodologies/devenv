@@ -72,12 +72,12 @@ uv run --no-project python scripts/test_runner.py --root .
 
 # Architecture
 
-devenv is a Claude Code plugin (`.claude-plugin/`, eight skills, nine hook registrations). `docs/blueprint.md` owns the overall design, `README.md` owns arguments, exit codes and setting scopes, and `docs/article.md` explains why it behaves this way. The three link to each other and do not repeat each other. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table, and the one-line principles. The blueprint is their source, and this file and `README.md` carry the same text; this file carries the states only as a summary of what is not built yet.
+devenv is a Claude Code plugin (`.claude-plugin/`, eight skills, eleven hook registrations). `docs/blueprint.md` owns the overall design, `README.md` owns arguments, exit codes and setting scopes, and `docs/article.md` explains why it behaves this way. The three link to each other and do not repeat each other. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table, and the one-line principles. The blueprint is their source, and this file and `README.md` carry the same text; this file carries the states only as a summary of what is not built yet.
 
 ## Three kinds of code
 
 - **Skills** (`skills/<name>/SKILL.md`): `handoff`, `resume-handoff`, `lean`, `lean-off`, `cycle`, `cross-verify`, `doctor`, `setup`. A skill document is a procedure; the judging is done by the scripts in `scripts/` that it calls.
-- **Hooks** (`hooks/hooks.json` → `scripts/hook_*.py`): the devices that keep a rule by refusing, not by a sentence. Under `PreToolUse`, Read, Write, Edit and Bash go to `hook_read.py`, and Agent and SendMessage go to `hook_agent.py` (the Agent gate); Bash output goes to `hook_bash.py` under `PostToolUse`. The end of a turn goes to `hook_context.py` (context stop, lane check), and a subagent's return to `hook_return.py`.
+- **Hooks** (`hooks/hooks.json` → `scripts/hook_*.py`): the devices that keep a rule by refusing, not by a sentence. Under `PreToolUse`, Read, Write, Edit and Bash go to `hook_read.py`, and Agent and SendMessage go to `hook_agent.py` (the Agent gate); Bash output goes to `hook_bash.py` under `PostToolUse`. The end of a turn goes to `hook_context.py` (context stop, lane check), and a subagent's return to `hook_return.py`. A skill call, typed (`UserPromptExpansion`) or made through the Skill tool, goes to `hook_usage.py`, which only records it.
 - **Baseline** (`baseline/`): the source of the rules files, agent definitions, entry script and `CLAUDE.md` block that `/devenv:setup` places under `~/.claude`. `scripts/baseline_sync.py` places them by `baseline/manifest` and refreshes them at each plugin version.
 
 ## From order to close (a flow across several files)
