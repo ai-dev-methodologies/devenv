@@ -20,7 +20,7 @@
 | 일 | 장치 | 상태 | 읽을 곳 |
 |---|---|---|---|
 | 1. 발주 | 발주문의 틀(`dispatch plan`), 발주문 검사와 봉인(`dispatch order`), Agent 게이트, 종결 검사(`dispatch close`), 병합(`dispatch merge`), 등록부(`records`) | 일부만 된다. 쓰기 목록에서 등급 안을 내고, 그 절차의 단계와 역할마다의 레인을 내고 역할 줄을 채운 구현 발주문의 틀을 쓰고, 등급이 요구하는 검토 구조를 검사하고, 닫힌 발주를 병합해 기록한다. 만들지 않은 것: 요청에서 등급을 정하는 것, 호출의 타입이 발주문의 역할 줄과 맞는지 견주는 것 | 6.9절과 8절(「아직 만들지 않은 것」), [발주문 검사](../README.ko.md#발주문-검사) |
-| 2. 계속 돌리기 | 레인 장부와 Stop 훅의 레인 검사, 검토 회차 장부와 구조 검토, 회신 길이 게이트 | 된다. 회신 길이 게이트는 lean 모드가 켜진 동안만 동작한다 | 4.5절과 4.7절, [레인 장부](../README.ko.md#레인-장부), [검토 회차](../README.ko.md#검토-회차) |
+| 2. 계속 돌리기 | 레인 장부와 Stop 훅의 레인 검사, 검토 회차 장부와 구조 검토, 회신 길이 게이트 | 일부만 된다. 레인 검사·회차 장부·구조 검토는 되고, 회신 길이 게이트는 lean 모드가 켜진 동안만 동작한다. 만들지 않은 것: 끊긴 레인을 잇는 안내, 엔진의 반환 처리 | 4.5절과 4.7절, [레인 장부](../README.ko.md#레인-장부), [검토 회차](../README.ko.md#검토-회차) |
 | 3. 세션 잇기 | `/devenv:handoff`, `/devenv:resume-handoff`, 컨텍스트 정지 훅 | 된다. lean 모드와 상관없다 | 4.4절과 6.4절, [핸드오프와 재개](../README.ko.md#핸드오프와-재개) |
 | 4. 프로젝트가 올라설 자리 | 규칙 층과 덮어쓰기 지점, `/devenv:setup`이 놓는 기본 묶음, `## project-off`, 진입 스크립트 | 일부만 된다. 규칙 층·기본 묶음·기계 setup과 `points` 표(덮어쓰기 지점마다 지금 쓰이는 값과 그대로 두면 일어나는 일)는 된다. 만들지 않은 것: 값을 묻고 써 주는 프로젝트 setup | 3절, 6.2절, 6.5절, 6.6절, [규칙 층](../README.ko.md#규칙-층), [기본 묶음](../README.ko.md#기본-묶음) |
 
@@ -82,13 +82,13 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
   - 그 절을 바꾸는 모델의 Write·Edit 호출을 거부한다.
   - 사용자 층 파일과 그 절의 낱말을 함께 적은 Bash 명령도 거부한다. 서브에이전트에도 같다.
   - 프로젝트의 `.claude/devenv.local.md`는 계속 쓸 수 있다.
-- **증거는 엔진 명령만 쓴다.** 검토 회차 면제 행은 `exempt-record`가 쓴다. 회차 장부 행과 판정문 보관본은 `review record`가 쓴다. 레인 장부 줄은 `lanes` 명령이 쓴다. 기본 묶음 상태는 묶음 스크립트가 쓴다. 세션 전사는 Claude Code가 쓴다. 증거 보호는 이것을 바꾸는 도구 호출을 모두 거부한다.
+- **증거는 엔진 명령만 쓴다.** 검토 회차 면제 행은 `exempt-record`가 쓴다. 회차 장부 행과 판정문 보관본은 `review record`가 쓴다. 레인 장부 줄은 `lanes` 명령, 반환 길이 훅, Stop 훅이 쓴다. 기본 묶음 상태는 묶음 스크립트가 쓴다. 세션 전사는 Claude Code가 쓴다. 증거 보호는 이것을 바꾸는 도구 호출을 모두 거부한다.
   - 서브에이전트는 장부를 읽을 수만 있다. 회차 기록과 레인 장부 변경은 메인 세션만 한다.
 - **판정할 수 없으면 그렇다고 알린다. 조용히 넘어가지 않는다.** 무엇을 하는지는 잘못 통과시켰을 때의 비용에 따라 다르다.
 
 | 장치 | 판정할 수 없을 때 |
 |---|---|
-| 증거 보호 | 보호 대상(사용자의 `~/.claude`, 면제 파일, 회차 장부와 보관본, 묶음 상태)을 적은 호출은 거부한다. 다른 호출은 stderr 한 줄과 함께 진행한다 |
+| 증거 보호 | 보호 대상(사용자의 `~/.claude`, 면제 파일, 회차 장부와 보관본, 묶음 상태)을 적은 호출은 거부한다. 다른 호출은 stderr 한 줄과 함께 진행한다. 훅이 다른 곳에서 실패하거나 시간이 다한 서브에이전트 호출은 무엇을 적었든 거부한다 |
 | Agent 게이트 | `the Agent gate cannot judge this call:`과 무엇이 깨졌는지를 적고 호출을 거부한다. 판정 없이 진행하는 것은 게이트가 꺼진 곳과 묶음 상태 파일이 없는 곳뿐이다 |
 | 검토 회차 세기(Agent 게이트의 일부) | 읽을 수 없는 회차 장부나 판정문은 거부다. git 저장소 밖에는 장부를 둘 곳이 없어 회차를 세지 않고, 알림 한 줄과 함께 호출을 진행시킨다 |
 | 발주문 검사(Agent 게이트의 일부) | 시작하지 못하거나 훅 시작 뒤 300초 안에 끝나지 않은 명령은 거부다. 훅은 `timeout` 360초로 등록한다. PreToolUse 훅 자체가 시간 초과로 끝나면 Claude Code가 호출을 진행시키기 때문이다 |
@@ -97,7 +97,7 @@ devenv는 스킬 8개와 훅 등록 9개를 담은 Claude Code 플러그인이�
 | lean 훅 | 읽을 수 없는 lean 상태 파일은 꺼짐이 아니라 `unknown`이다. 훅은 켜짐처럼 판정하고 보이는 경고를 낸다. 회신 길이 게이트는 정의를 읽을 수 없는 에이전트를 파일을 쓸 수 있는 쪽으로 친다 |
 | 게이트 안의 진입 스크립트 | 종료 코드 4(엔진 없음)는 차단이다. `--gate`는 0이 아닌 종료 코드를 모두 2로 바꾼다. PreToolUse 훅은 2에서 막는다 |
 
-- **엔진은 특정 프로젝트의 이름을 갖지 않는다.** 엔진이 아는 경로 키는 `improve_root`·`artifacts_root` 두 개다. 프로젝트의 다른 파일 이름은 그 프로젝트 층이 정한다. tier 에이전트 이름은 실행할 때 묶음 manifest에서 읽으므로 엔진 코드에 적지 않는다. 공개될 모든 파일에서 한 사람이나 한 프로젝트에 속한 이름·경로를 찾는 시험이 있다.
+- **엔진은 특정 프로젝트의 이름을 갖지 않는다.** 엔진이 아는 경로 키는 `improve_root`·`artifacts_root`·`records_root` 세 개다. 프로젝트의 다른 파일 이름은 그 프로젝트 층이 정한다. tier 에이전트 파일은 실행할 때 묶음 manifest에서 읽는다. 엔진 코드에 적힌 tier 이름은 둘째 판정 레인(`judge-xhigh`·`judge-med`·`judge-unit-max`)이다. 공개될 모든 파일에서 한 사람이나 한 프로젝트에 속한 이름·경로를 찾는 시험이 있다.
 - **엔진 기본은 외부 수단 없이 완결되고, 외부 수단은 그 안에 자리만 있다. 사용자나 프로젝트가 켜고, 기본값은 없음이다.** `## cross-critic`에는 기본값이 없어 설정이 비어 있으면 엔진이 묻는다. cycle의 `external-critic` 지점은 어느 층이 켜기 전까지 꺼져 있다. `/devenv:cross-verify`는 사용자가 요청할 때만 돈다. 프로젝트는 둘째 판정을 바깥 검토 도구로 고를 수 있다(`## second-judgment`의 `lane: cross-critic`). 그러면 회차마다 교차 검증 실행기의 1단계가 답하고(`--area <verdict folder>/.xv`, `--name <name>-judge`, 뒤 회차 `<name>-judge-r<N>`), `review record`는 그 답을 실행기 원장에 남은 그대로일 때만, 판정 레인 회차와 같은 상한·면제·구조 검토 판정 아래에서 받으며, 실행기가 답을 내지 못하면 엔진은 다른 레인으로 떨어지지 않는다.
 
 ## 4. 다이어그램: 같은 시스템을 일곱 방향에서 본다
@@ -205,7 +205,7 @@ flowchart LR
 flowchart TD
     IN["사용자 메시지"] --> P["UserPromptSubmit: hook_prompt<br/>lean 켜짐: 전체 응답 키워드나 질문이면 줄 상한을 푼다<br/>반환 알림과 다른 에이전트의 메시지는 읽지 않는다"]
     P --> T{"도구 호출"}
-    T -->|"Read, Write, Edit, Bash"| R["PreToolUse: hook_read<br/>lean: 큰 Read, lean 끄기<br/>항상: 증거 보호, 보호 절 여섯, 서브에이전트의 장부 변경"]
+    T -->|"Read, Write, Edit, Bash"| R["PreToolUse: hook_read<br/>lean: 큰 Read<br/>항상: lean 끄기 보호, 증거 보호, 보호 절 여섯, 서브에이전트의 장부 변경"]
     R --> B["PostToolUse Bash: hook_bash<br/>lean: 큰 출력을 앞부분과 파일 경로로 바꾼다"]
     T -->|"Agent, Task"| A["PreToolUse: hook_agent<br/>위임 구조 선택 시: model, effort, 이름, fork 줄, 상향 근거 줄"]
     A --> RV["같은 훅: 검토 회차<br/>Verdict file 줄: 판정문 기록, 상한 안이거나 면제"]
@@ -216,7 +216,7 @@ flowchart TD
     E --> T
     T -->|"턴 종료"| ST["Stop: hook_context"]
     ST --> CX["컨텍스트 검사<br/>70퍼센트부터 알림, block 수준에서 차단"]
-    CX --> LC["레인 검사<br/>대기 행, 처리 안 된 반환, 끝 줄의 해시와 행 수, 손으로 쓴 표"]
+    CX --> LC["block 수준 미만: 증거 검사와 레인 검사<br/>대기 행, 처리 안 된 반환, 유휴 백그라운드 실행, 끝 줄의 해시와 행 수, 손으로 쓴 표"]
     LC --> DONE["턴이 끝나거나 사유와 함께 막힌다"]
 ```
 
@@ -311,7 +311,7 @@ flowchart TD
     U4 --> S1
 ```
 
-- 질문 네 개는 위임 구조 묶음, 메인 세션 묶음, `CLAUDE.md` 블록 절, 교차 비판, 둘째 판정 레인이다.
+- 질문 다섯 개는 위임 구조 묶음, 메인 세션 묶음, `CLAUDE.md` 블록 절, 교차 비판, 둘째 판정 레인이다.
 - 엔진이 기대는 것은 동의하면 묻지 않고 설치한다. 연결 명령 `/lean`·컨텍스트 정지 규칙·진입 스크립트·사용자 규칙 파일(없을 때만)이 그것이다.
 - 사용자가 고친 파일이나 기록 없이 원래 있던 파일은 충돌이다. `/devenv:setup`에서 고를 때만 덮어쓴다.
 
@@ -345,6 +345,7 @@ flowchart TD
 - 상한은 `## review-rounds`의 `rounds:`다. 범위는 1~10이고 기본값은 1이다. 상한에 닿는 회차를 H 1 이상으로 기록하면 다음 회차는 그 확인 회차 하나다. 확인 회차는 그 지적이 닫혔는지만 보고, 상한에 세지 않고, 면제가 필요 없다. 그 뒤에도 H가 남으면 그 단위는 닫히지 않고(`verdict` 종결 행은 H 0을 기대한다), 한 회차를 더 돌리려면 사용자의 예가 필요하다.
 - 상한을 넘으면 Agent 게이트가 다음 회차 번호로 `exempt-check --require-key-in-question`을 실행한다. key와 회차를 적은 질문 창의 답만 인정하고, 「예」는 고정 라벨 `Run round <N> once`다. 그 질문과 행 기록은 `/devenv:cycle`이 한다.
 - 회차는 메인 세션만 기록한다. 서브에이전트의 `review record`는 거부하고, 장부와 보관본은 증거다. git 저장소 밖에서는 회차를 세지 않는다.
+- 한 단위(`-goal`·`-judge`·`-structure` 끝을 뗀 key)에 마지막 구조 판정 뒤 H 1 이상 판정이 셋이면 구조 검토를 받아야 한다. 그 판정을 기록하고 고른 선택지를 `main-<unit>.md`에 적기 전에는(두 번째 구조 검토부터는 사용자의 결정도 받기 전에는) 그 단위의 발주·검토 회차·면제가 나가지 않는다. 질문 창의 사용자 답으로 그 단위를 열 수 있고, 프로젝트 층이 그 길을 끌 수 있다.
 
 ## 5. 구성 요소: 스킬 8개, 훅 등록 9개, 기본 묶음 하나, 상태 파일
 
@@ -369,12 +370,12 @@ flowchart TD
 |---|---|---|---|---|
 | UserPromptSubmit | `hook_prompt.py` | 사용자 메시지(붙여 넣은 글 제외). 턴을 다시 여는 반환 알림과 다른 에이전트의 메시지는 읽지 않는다 | 그 턴의 보고 줄 상한을 푸는 메모를 더한다 | lean 모드 끄기 |
 | SessionStart | `hook_session_start.py` | 지침 파일의 시작 부하, lean 상태, 묶음 버전, `## priority`, `## project-off` | 충돌 없는 묶음 갱신을 쓰고 알림을 더한다 | 끄지 않는다. 막는 것이 없다 |
-| PreToolUse(Read, Write, Edit, Bash) | `hook_read.py` | 파일 경로와 명령 문자열 | 큰 Read(lean), 모델의 lean 끄기(lean). 항상: 증거 변경(링크와 권한 변경 포함), 사용자 층 보호 절 여섯의 변경, 서브에이전트의 `lanes` 변경 명령과 `review record` | lean 부분은 lean 모드 끄기. 항상 부분은 끌 수 없다 |
-| PreToolUse(Agent, Task), `timeout` 360초 | `hook_agent.py` | `subagent_type`·`model`·`effort`·`name`, 정의의 고정값, 프롬프트의 `Verdict file:`·`Order file:` 줄 | `model`이나 `effort`가 없거나 고정값과 다른 호출, 규칙을 어긴 이름이나 fork, 빠진 상향 근거 줄, 기록 안 된 판정문, 면제 없이 상한을 넘은 회차, 검사에 실패한 발주문, 판정할 수 없는 호출 | `## project-off` `agent-gate`, 또는 위임 구조 묶음을 고르지 않음 |
-| PreToolUse(SubagentHandback) | `hook_return.py handback` | 서브에이전트의 보고, 그 type의 정의에 파일을 쓰는 도구가 있는지 | `return_lines`(30)를 넘는 보고. 에이전트마다 한 번 | lean 모드 끄기 |
+| PreToolUse(Read, Write, Edit, Bash) | `hook_read.py` | 파일 경로와 명령 문자열 | 큰 Read(lean). 항상: 모델의 lean 끄기, 증거 변경(링크와 권한 변경 포함), 사용자 층 보호 절 여섯의 변경, 서브에이전트의 `lanes` 변경 명령과 `review record`, 7절의 그 밖의 거부 | lean 부분은 lean 모드 끄기. 항상 부분은 끌 수 없다 |
+| PreToolUse(Agent, Task, SendMessage), `timeout` 360초 | `hook_agent.py` | `subagent_type`·`model`·`effort`·`name`, 정의의 고정값, 프롬프트의 `Verdict file:`·`Order file:` 줄, 메시지의 받는 쪽 | `model`이나 `effort`가 없거나 고정값과 다른 호출, 규칙을 어긴 이름이나 fork, 빠진 상향 근거 줄, 기록 안 된 판정문, 면제 없이 상한을 넘은 회차, 검사에 실패한 발주문, 다른 레인으로 보낸 둘째 판정, 판정할 수 없는 호출, 구조 검토가 필요한 단위의 레인에 메인 세션이 보내는 메시지 | `## project-off` `agent-gate`, 또는 위임 구조 묶음을 고르지 않음 |
+| PreToolUse(SubagentHandback) | `hook_return.py handback` | 서브에이전트의 보고, 그 type의 정의에 파일을 쓰는 도구가 있는지 | `return_lines`(30)나 `return_chars`(2,500)를 넘는 보고, 정의가 확인 표시를 요구하는데 없는 보고, 8줄이나 1,200자를 넘거나 파일을 가리키지 않는 포인터 회신. 에이전트마다 한 번 | lean 모드 끄기 |
 | PostToolUse(Bash) | `hook_bash.py` | Bash 출력 크기 | 16 KiB나 200줄을 넘는 출력을 앞 40줄과 파일 경로로 바꾼다 | lean 모드 끄기 |
-| Stop | `hook_context.py` | 컨텍스트 사용량, 레인 장부, 세션 폴더, Stop 입력의 `background_tasks`, 그 턴의 남은 작업 표와 끝 줄 | block 수준의 턴 종료, 레인 문제가 남은 동안의 턴 종료 | `## context-guard` `off: true`. `## lane-ledger` `off: true`나 `## project-off` `lane-check`(사용자 층) |
-| SubagentStop | `hook_return.py stop` | 서브에이전트의 마지막 회신, 그 type이 파일을 쓸 수 있는지 | `return_lines`를 넘는 회신을 한 번 돌려보낸다. 파일을 쓰는 도구가 없는 type에는 줄이라고만 요청한다 | lean 모드 끄기 |
+| Stop | `hook_context.py` | 컨텍스트 사용량, 레인 장부, 세션 폴더, Stop 입력의 `background_tasks`, 그 턴의 남은 작업 표와 끝 줄, 증거 파일 | block 수준의 턴 종료. 그 미만에서는 레인 문제나 유휴 백그라운드 실행이 남은 동안의 턴 종료, 증거 파일이 바뀐 뒤 턴마다 한 번 | `## context-guard` `off: true`. `## lane-ledger` `off: true`나 `## project-off` `lane-check`·`lane-idle`(사용자 층). 증거 검사는 끄는 곳이 없다 |
+| SubagentStop | `hook_return.py stop` | 서브에이전트의 마지막 회신, 그 판정문 파일, 그 type이 파일을 쓸 수 있는지 | handback 행과 같은 회신, H 줄에 증거 칸이 없거나 그 수가 H 수와 다른 판정문 회신. 한 번 돌려보낸다. 파일을 쓰는 도구가 없는 type에는 줄이라고만 요청한다 | lean 모드 끄기 |
 | SubagentStart | `hook_subagent_start.py` | 에이전트 type과 두 층의 `## worker-rules` | 막지 않는다. 정의에 omitClaudeMd가 있는 에이전트에 worker-rules를 더하고 레인 표지를 남긴다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 |
 
 자세한 내용: [훅이 강제하는 것](../README.ko.md#훅이-강제하는-것).
@@ -387,7 +388,7 @@ flowchart TD
 | 컨텍스트 정지 규칙 | `context-stop-handoff.md` | `~/.claude/rules/` | 항상 |
 | 고정 진입 스크립트 | `devenv_engine.py` | `~/.claude/scripts/` | 항상 |
 | 사용자 규칙 파일 | 핸드오프 추가 규칙과 `## doctor-settings`를 담은 `devenv.local.md` | `~/.claude/` | 항상. 없을 때만 놓고 추적하지 않는다 |
-| 위임 구조 묶음 | tier 에이전트 정의 10개(탐색 1·구현 3·검토 2·판정 4단계), `subagent-model-routing.md`, `main-session-scope.md`, 블록 항목 3개 | `~/.claude/agents/`·`~/.claude/rules/`·블록 | 고를 때. Agent 게이트도 켜진다 |
+| 위임 구조 묶음 | tier 에이전트 정의 10개(탐색 1·구현 3·검토 2·판정 4단계), `subagent-model-routing.md`, `main-session-scope.md`, 레인 기본표 `devenv_lanes.txt`, 블록 항목 3개 | `~/.claude/agents/`·`~/.claude/rules/`·`~/.claude/scripts/`·블록 | 고를 때. Agent 게이트도 켜진다 |
 | 메인 세션 묶음 | `parallel-first-main-role.md`·`user-input-visibility.md` | `~/.claude/rules/` | 고를 때 |
 | `CLAUDE.md` 블록 | `DEVENV:START`와 `DEVENV:END` 표지 사이의 항목 49개(절 10개) | `~/.claude/CLAUDE.md` | 고른 절과 항목만 |
 | 교차 비판 한도 확인 스크립트 | 교차 비판이 지정할 수 있는 외부 검토 도구용 스크립트 하나 | `~/.claude/scripts/` | 그 도구를 고를 때만 |
@@ -398,9 +399,17 @@ flowchart TD
 
 | 위치 | 내용 | 쓰는 쪽 |
 |---|---|---|
-| `~/.claude/handoffs/` | 핸드오프 파일, `history/` 줄, `.state/` 상태 파일과 개발자 모드 기록 | `/devenv:handoff`·`handoff_state.py`·실행 기록과 사건 기록 스크립트 |
+| `<main worktree>/.devenv-handoff/`(git 밖에서는 `~/.claude/handoffs/`) | 핸드오프 파일, 이력 줄, 저장한 결과 | `/devenv:handoff` |
+| `~/.claude/handoffs/.state/` | 상태 파일과 개발자 모드 기록 | `handoff_state.py`·실행 기록과 사건 기록 스크립트 |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | 프로젝트·세션별 lean 모드, 개발자 모드 | `devenv_state.py` |
-| `~/.claude/state/lanes/` | 레인 장부, 서브에이전트 시작 표지, 차단 횟수 | `lane_ledger.py`·SubagentStart 훅·Stop 훅 |
+| `~/.claude/state/lanes/` | 레인 장부, 서브에이전트 시작 표지, 차단 횟수 | `lane_ledger.py`·SubagentStart 훅·Stop 훅·반환 길이 훅 |
+| `~/.claude/state/returns/` | 서브에이전트 반환 전문(비밀 값은 가린다) | `hook_return.py` |
+| `~/.claude/state/evidence-seal/` | 세션 증거 파일의 지문 | SessionStart 훅·Stop 훅 |
+| `~/.claude/state/context-guard/` | 컨텍스트 정지의 차단 횟수 | `hook_context.py` |
+| `~/.claude/state/report-turn/` · `read-plan/` | 보고 턴 표지와 재개 읽기 계획 | `hook_prompt.py` · `handoff_state.py` |
+| `~/.claude/state/agent-naming-off/` | 이름 규칙이 걸리는 호출이 없다는 알림을 본 세션마다 표지 하나 | `hook_agent.py` |
+| `<improve_root>/state/dispatch-seal/` | 발주 봉인, 종결 표지, 실패한 종결 기록 | `dispatch order`·`dispatch close` |
+| `<improve_root>/state/review-running.tsv` · `lane-units.tsv` | 잡아 둔 검토 회차, 이름 붙은 레인마다의 단위 | Agent 게이트 |
 | `~/.claude/state/devenv-baseline.json` | 적용한 버전, 동의, 고른 묶음과 항목, 파일 해시. `CLAUDE_CONFIG_DIR`로 설정 폴더를 옮긴 환경에서는 복사본 폴더와 복사본의 해시(`copies`, 폴더가 바뀐 뒤에는 `old_copies`) | `baseline_sync.py` |
 | `~/.claude/backups/devenv-baseline/` | 묶음 적용이 덮어쓴 파일의 사본 | `baseline_sync.py` |
 | `<improve_root>/state/review-exemptions.tsv` | 검토 회차 면제 행 | `exempt-record` |
@@ -409,7 +418,7 @@ flowchart TD
 | `<plugin data>/bash-out/` | 바꿔 넣은 Bash 출력의 전문 | `hook_bash.py` |
 | `<plugin data>/handback/` | 보고를 한 번 돌려보낸 서브에이전트마다 빈 표지 하나 | `hook_return.py` |
 
-전체 목록: [실행하면 생기는 파일](../README.ko.md#실행하면-생기는-파일).
+자세한 내용: [실행하면 생기는 파일](../README.ko.md#실행하면-생기는-파일).
 
 ## 6. 절차: 명령을 실행 순서대로 적는다
 
@@ -453,7 +462,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 | 2. 레인 | 역할마다의 에이전트 타입은 프로젝트 층 `## lanes`(엔진 기본표 위에 덮는다). 둘째 판정 레인은 프로젝트 층 `## second-judgment`. 회차 상한은 `## review-rounds`의 `rounds:`(사용자 층이 정하고 프로젝트 층은 낮추기만 한다) | 엔진 기본표의 역할 레인과 엔진 기본 둘째 판정 레인. 검토 1회와 확인 1회 |
 | 3. 외부 수단 | `## cross-critic`(사용자 층, 질문 4), 사이클의 `external-critic`, `## cross-verify`(사용자 층), `## second-judgment`의 `lane: cross-critic`(프로젝트 층) | 없음. 어느 절차에서도 외부 수단이 돌지 않는다 |
 | 4. 검증 | 어느 층이든 `## dispatch-check` 명령. 발주문 파일을 적은 호출마다 검사를 더한다. 프로젝트 자체 시험은 발주문의 `run` 행 | 엔진의 종결 조건 행 밖에 더한 검사 없음 |
-| 5. 기록 | `## paths`(`records_root`, 기본값 `.claude/reports`)와 `/devenv:lean`과 그 `## lean-limits`. 핸드오프 폴더는 설정이 없다 | `.claude/reports` 아래 기록, 고정 핸드오프 폴더, lean 모드 꺼짐 |
+| 5. 기록 | `## paths`(`records_root`, 기본값 `.claude/reports`)와 `/devenv:lean`과 그 `## lean-limits`. 핸드오프 폴더는 설정이 없다 | `.claude/reports` 아래 기록, 고정 핸드오프 폴더, lean 모드 켜짐 |
 | 6. 끄기 | 사용자 층 `## project-off`. 자체 게이트가 있는 저장소를 저장소별로 | 아무것도 끄지 않는다 |
 
 이 묶음들을 한꺼번에 보여 주며 묻는 명령은 없다. 프로젝트 층은 `/devenv:doctor init-project`가 만드는 견본을 보고 손으로 쓰고(6.5), 가드를 느슨하게 하는 것(더 높은 회차 상한, `## project-off`)은 사용자 층에만 쓴다. `devenv_engine.py points <toplevel>`가 덮어쓰기 지점마다 그 읽기가 내는 답, 층마다 그 지점이 읽는 절이 있는지, 그대로 두면 일어나는 일을 보인다. 값이 어느 층에서 왔는지는 말하지 않고, 값을 묻거나 써 주지도 않는다.
@@ -466,7 +475,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
    - `name`은 둘 다 고정한 type에만 붙인다. 형식은 고정값을 담은 `<task>-<model>-<effort>`다.
    - `fork` 호출에는 프롬프트 줄 `FORK_REASON: conversation-context`를 넣는다.
    - 정의에 `devenv-requires-line: <label>`이 있는 type에는 프롬프트 줄 `<label>: <번호>`를 1개 넣는다. 기본 묶음은 상향 tier에 `Upgrade basis` 라벨을 둔다. 발주문 줄은 별도 키 `devenv-requires-order-line`이 요구한다(3번).
-3. 어느 층에 `## dispatch-check` 명령이 있으면 프롬프트에 `Order file: <absolute path>` 줄을 1개 넣는다. 그곳에서는 정의에 `devenv-requires-order-line: Order file`이 있는 type(기본 묶음의 위쪽 구현 tier 둘)을 이 줄 없이 부르면 거부하고, 이 줄을 단 서브에이전트의 호출도 거부한다. 게이트는 그 경로를 마지막 인자로 붙여 명령을 모두 실행하고, 0이 아닌 종료 코드면 호출을 거부한다. 발주문을 고친 뒤 다시 부른다.
+3. 어느 층에 `## dispatch-check` 명령이 있으면 프롬프트에 `Order file: <absolute path>` 줄을 1개 넣는다. 그곳에서는 정의에 `devenv-requires-order-line: Order file`이 있는 type(기본 묶음의 구현 tier 셋)을 이 줄 없이 부르면 거부하고, 이 줄을 단 서브에이전트의 호출도 거부한다. 게이트는 그 경로를 마지막 인자로 붙여 명령을 모두 실행하고, 0이 아닌 종료 코드면 호출을 거부한다. 발주문을 고친 뒤 다시 부른다.
 4. 검토 호출마다 `Verdict file: <path>` 줄을 1개 넣는다. 판정문이 돌아오면 같은 파일로 다음 검토를 부르기 전에 기록한다. `<python>`은 설치 때 지정한 인터프리터다.
 
    ```sh
@@ -507,7 +516,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 
 ### 6.4 세션 넘기기
 
-1. 세션 A에서 `/devenv:handoff`를 실행한다. 파일 경로와 `Resume: ready` 여부를 알린다.
+1. 세션 A에서 `/devenv:handoff`를 실행한다. 파일 경로와 `Resume: ready` 여부를 알린다. git 저장소에서는 `<main worktree>/.devenv-handoff/`에 쓴다. 이 폴더는 git이 무시해야 하고(`.gitignore`에 `.devenv-handoff/`를 넣는다), 무시하지 않는 동안은 아무것도 쓰지 않는다. git 밖에서는 `~/.claude/handoffs/`에 쓴다.
 2. 쓰는 동안 세션이 묻는 것에 답한다. `/handoff` 시작 뒤 보낸 메시지는 파일의 `## After Handoff`에 모두 인용해야 한다. 이 세션의 전사를 읽을 수 있으면 검사기는 빠진 파일을 실패시킨다.
 3. 같은 프로젝트의 세션 B에서 `/devenv:resume-handoff`를 실행하면 브리핑한 뒤 기다린다. `/devenv:resume-handoff --c`는 브리핑 뒤 `Exact Next Step`을 이어 간다.
 
@@ -542,7 +551,8 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 
 - `agent-gate`는 그 저장소에서 Agent 게이트의 검사를 모두 끈다. 검토 회차 세기와 발주문 검사도 꺼진다.
 - `lane-check`는 Stop 훅의 레인 검사를 끈다. `lanes` 명령과 SubagentStart 표지는 계속 동작한다.
-- 증거 보호와 보호 절 여섯은 켜진 채로 남는다. 여기서 끌 수 있는 것은 이 두 장치뿐이다.
+- `lane-idle`은 레인 검사 안의 유휴 검사만 끈다.
+- 증거 보호와 보호 절 여섯은 켜진 채로 남는다. 여기서 끌 수 있는 것은 이 세 장치뿐이다.
 - 꺼진 장치는 조용히 꺼지지 않는다.
   - 세션 시작 때 `[devenv] project-off: <devices> off for this repository`가 보인다.
   - 레인 검사가 꺼진 동안 그 저장소의 매 Stop이 레인 검사 알림을 보인다.
@@ -612,9 +622,9 @@ claude plugin marketplace remove devenv
 | 등급 | 쓰기 목록의 경로에서 낸 등급 안과 그 까닭 | 올릴지. 내리려면 까닭 줄 | `dispatch order`가 안을 내고, 까닭 없이 낮춘 머리 등급을 거부한다. 만들지 않은 것: 요청 자체에서 등급을 정하는 것 |
 | 절차 | 그 등급의 레인 구성(type·model·effort), 검토 횟수, 둘째 레인, 고른 외부 수단의 자리, 종결 조건 행 | 그 구성을 바꿀 까닭이 있는지 | `dispatch plan`이 구현 발주문 등급의 단계(역할 낱말, 확인 회차, 프로젝트가 정한 둘째 판정 레인)와, `lanes-for`가 기본 묶음의 기본표와 프로젝트의 `## lanes`에서 읽은 역할마다의 레인을 낸다. tier 에이전트 정의가 레인마다 model과 effort를 고정하고, 엔진은 등급이 요구하는 판정문 경로와 ③ · ④ 구현 앞의 목표 검토를 검사한다. 둘째 판정을 바깥 검토 도구로 고른 프로젝트는 ④에서 그것을 쓴다(실행기 1단계, 실행기 원장으로 기록). 만들지 않은 것: 그 밖의 단계에서 고른 외부 수단의 자리 |
 | 발주 | 발주문의 틀(머리 줄, 쓰기 목록 틀, 종결 조건 행, 반환 형식)과 봉인 | 목표, 결정, 맥락(등록부에서 고른 결과 셋) | `dispatch plan`이 구현 발주문의 틀을 쓰기 전에 검사하고 쓴다. `dispatch order`가 형식을 검사하고, 남은 자리 표시를 거부하고, 봉인한다. 만들지 않은 것: 다른 단계 발주문의 틀 |
-| 실행 | 레인 호출마다의 검사(model·effort·이름·발주문 줄·봉인)와 끊긴 레인을 잇는 안내 | 레인을 한 단계 올릴지 | setup에서 위임 구조 묶음을 고른 뒤의 Agent 게이트. 상향 근거 줄을 검사한다. 만들지 않은 것: 잇는 안내. 한 단계씩 올리는 것은 라우팅 규칙의 문장이다 |
+| 실행 | 레인 호출마다의 검사(model·effort·이름·발주문 줄·봉인)와 끊긴 레인을 잇는 안내 | 레인을 한 단계 올릴지 | setup에서 위임 구조 묶음을 고른 뒤의 Agent 게이트. 상향 근거 줄은 그 줄을 요구하는 type의 호출에서 검사한다. 만들지 않은 것: 잇는 안내. 한 단계씩 올리는 것은 라우팅 규칙의 문장이다 |
 | 반환 | 반환 저장, 판정문을 회차 장부에 회차와 함께 옮기는 것, 돌아온 레인의 처리 표시 | 반환을 읽고 원인을 판단하는 것 | 모든 프로젝트에서 반환을 저장하고(길이 검사는 lean 모드가 켜진 동안만 한다), 저장본은 공급자 토큰 형식과 개인 키의 표지·본문 조각을 가린 글이다. `review record --from-file`이 저장된 반환을 옮긴다. 반환 길이 훅이 받아들인 반환마다 기록하고, Stop 훅이 그 앞부분을 한 번 보여 준 뒤 처리된 것으로 본다. 손으로 하는 것: 메인 세션이 `review record`를 직접 치고, 기록이 없는 반환은 `lanes done`을 친다 |
-| 검증 | 닿는 시험, 변경과 쓰기 목록의 대조, 변이 표본, 고른 외부 판정의 호출 | H를 받아들일지, 다음 단계로 갈지 | `dispatch close`가 `run`·`grep0`·`files0` 행을 다시 돌리고 봉인 뒤 바뀐 것을 대조한다. `scripts/test_runner.py --only`가 이름 붙인 시험 파일을 돌린다. `/devenv:cross-verify`는 사용자가 요청하면 Claude 검토자와 외부 검토자 하나가 따로 판정하게 한다. 만들지 않은 것: 닿는 시험 고르기, 변이 표본, 외부 판정 브리프 |
+| 검증 | 닿는 시험, 변경과 쓰기 목록의 대조, 변이 표본, 고른 외부 판정의 호출 | H를 받아들일지, 다음 단계로 갈지 | 작업 트리에 `scripts/test_runner.py`가 있으면 `dispatch plan`이 쓰기 목록을 보고 C1의 시험 파일을 고른다. `dispatch close`가 `run`·`grep0`·`files0` 행을 다시 돌리고 봉인 뒤 바뀐 것을 대조한다. `scripts/test_runner.py --only`가 이름 붙인 시험 파일을 돌린다. `/devenv:cross-verify`는 사용자가 요청하면 Claude 검토자와 외부 검토자 하나가 따로 판정하게 한다. 만들지 않은 것: 실제 변경을 보고 시험 고르기, 변이 표본, 외부 판정 브리프 |
 | 기록 | 등록부 행과 닫힘 표지 | 한 줄 요약 | `records add`와 `records debt`. 봉인한 발주문의 Completed 행은 닫힘 표지가 생길 때까지 거부된다 |
 | 병합 | 병합과 병합 기록 | 병합할지 | 브랜치가 하나이고 충돌 없는 닫힌 발주의 `dispatch merge`. 나머지는 `--sorted`로 간다 |
 
@@ -633,10 +643,10 @@ claude plugin marketplace remove devenv
 
 | 등급 | 무엇이 그 등급인가 | 구현 앞 | 구현과 검토 | 지금 엔진이 검사하는 것 |
 |---|---|---|---|---|
-| ① | 동작이 바뀌지 않는 고침(문서·주석·형식). 엔진은 문서 경로만 있을 때 ①을 안으로 내고, 코드를 고치되 동작이 바뀌지 않는 변경은 더 높은 등급이 안으로 나오므로, 메인 세션이 ①로 판단하고 까닭을 적은 등급 내림 줄을 쓴다 | 없음 | 실행 레인 1. 종결 조건 행이 정한다 | 판정문 행을 허용하지 않는다 |
+| ① | 동작이 바뀌지 않는 고침(문서·주석·형식). 엔진은 문서 경로만 있을 때 ①을 안으로 내고, 코드를 고치되 동작이 바뀌지 않는 변경은 더 높은 등급이 안으로 나오므로, 메인 세션이 ①로 판단하고 까닭을 적은 등급 내림 줄을 쓴다 | 없음 | 실행 레인 1. 종결 조건 행이 정한다 | 판단 행(사람이 판단하는 종결 행)을 허용하지 않는다 |
 | ② | 코드 경로 하나의 동작 변경, 또는 시험만 | 없음. 발주문이 곧 계획이다 | 실행 레인 1, 검수 1 | 판정문 경로 하나 |
 | ③ | 코드 경로 둘 이상의 동작 변경 | 계획 레인 1과 목표 검토 1(H는 계획에 반영하고 재검토는 없다) | 실행 레인 1, 검수 1 | 판정문 경로 하나와, H 0인 목표 검토 또는 그 메인 메모와 회차 장부의 가장 늦은 회차 |
-| ④ | 게이트·훅·상태 전이: 프로젝트가 `## grade-gates`에 선언한 경로, 또는 메인 세션이 올린 등급 | 메인 세션이 쓰는 설계 메모와 목표 검토 1(1회 + 확인 1회. 그 뒤에도 H가 남으면 구현하지 않는다) | 상향된 실행 레인, 검수 1, 둘째 판정 1 | 판정문 경로 둘, H 0인 목표 검토, 둘째 판정 레인 type, 상향 근거 줄 |
+| ④ | 게이트·훅·상태 전이: 프로젝트가 `## grade-gates`에 선언한 경로, 또는 메인 세션이 올린 등급 | 메인 세션이 쓰는 설계 메모와 목표 검토 1(1회 + 확인 1회. 그 뒤에도 H가 남으면 구현하지 않는다) | 상향된 실행 레인, 검수 1, 둘째 판정 1 | 판정문 경로 둘과 H 0인 목표 검토. 둘째 판정 레인 type과 상향 근거 줄은 둘째 판정인 호출과 그 줄을 요구하는 type의 호출에서만 |
 
 ③의 계획 레인과 ④의 설계 메모는 라우팅 문장의 규칙이고 검사가 아니다. 등급마다의 비용 상한(메인 턴 수, 레인 수, 검토 회차)은 정하지 않았고 재는 것도 없다.
 
@@ -648,18 +658,28 @@ claude plugin marketplace remove devenv
 |---|---|---|---|---|---|
 | 큰 Read 거부(`hook_read.py`) | lean 모드 켜짐, 메인 스레드 | 기준 안의 줄 범위 없이 32 KiB나 400줄을 넘는 텍스트 파일 Read | 읽을 수 없는 lean 상태는 `unknown`이다. 켜짐처럼 판정하고 경고한다 | `/devenv:lean-off` | 바이너리 파일과 `~/.claude/handoffs/`는 거부하지 않는다. 서브에이전트는 제한 없이 읽는다. 출력 형식이 문서화되지 않은 도구의 큰 출력은 막지 않는다 |
 | Bash 출력 교체(`hook_bash.py`) | lean 모드 켜짐, 메인 스레드 | 16 KiB나 200줄을 넘는 출력을 앞 40줄과 파일 경로로 바꾼다 | 읽을 수 없는 lean 상태면 켜짐처럼 판정해 바꾸고 경고한다 | `/devenv:lean-off` | 형식이 틀린 교체는 Claude Code가 무시하고 디버그 파일에만 남긴다 |
-| 회신 길이 게이트(`hook_return.py`) | lean 모드 켜짐 | 30줄을 넘는 서브에이전트 회신이나 handback 보고를 한 번 돌려보낸다. 정의에 파일을 쓰는 도구가 없는 type에는 나머지를 파일에 두라고 하지 않고 줄이라고만 한다 | 읽을 수 없는 lean 상태는 켜짐처럼 판정하고 경고한다. 표지를 쓰지 못하면 거부하지 않는다. 읽을 수 없는 정의는 쓸 수 있는 쪽으로 친다 | `/devenv:lean-off`. `return_lines`는 4배까지 올린다 | 한 번만 돌려보낸다. auto 모드에서는 에이전트마다 긴 보고를 한 번 거부한다. 팀원의 상대 넘김 턴(받은 메시지가 모두 아는 상대의 것이고, 보낸 것이 모두 전달됐고 메인 세션에게 보낸 것이 없으며, 마지막 메시지 뒤에 아는 상대에게 보낸 턴)은 전사가 그것을 보여 줄 때만 SubagentStop에서 5줄과 300자를 받는다. 조금이라도 알 수 없으면 지금 한도를 받는다 |
+| 회신 길이 게이트(`hook_return.py`) | lean 모드 켜짐 | 30줄이나 2,500자를 넘는 서브에이전트 회신이나 handback 보고, 정의가 확인 표시를 요구하는데 없는 것, 8줄이나 1,200자를 넘거나 비어 있지 않은 파일을 가리키지 않는 포인터 회신, SubagentStop에서는 H 줄에 증거 칸이 없거나 그 수가 H 수와 다른 판정문 회신을 한 번 돌려보낸다. 정의에 파일을 쓰는 도구가 없는 type에는 나머지를 파일에 두라고 하지 않고 줄이라고만 한다 | 읽을 수 없는 lean 상태는 켜짐처럼 판정하고 경고한다. 표지를 쓰지 못하면 거부하지 않는다. 읽을 수 없는 정의는 쓸 수 있는 쪽으로 친다 | `/devenv:lean-off`. `return_lines`와 `return_chars`는 4배까지 올린다 | 한 번만 돌려보낸다. auto 모드에서는 에이전트마다 긴 보고를 한 번 거부한다. 팀원의 상대 넘김 턴(받은 메시지가 모두 아는 상대의 것이고, 보낸 것이 모두 전달됐고 메인 세션에게 보낸 것이 없으며, 마지막 메시지 뒤에 아는 상대에게 보낸 턴)은 전사가 그것을 보여 줄 때만 SubagentStop에서 5줄과 300자를 받는다. 조금이라도 알 수 없으면 지금 한도를 받는다 |
 | lean 끄기 보호(`hook_read.py`, 스킬 설정) | 늘, 서브에이전트에서도(lean 모드 켜짐·꺼짐 모두) | lean 상태 파일의 Write·Edit, 그 파일로 가는 Bash 리디렉션·`rm`·`mv`·`cp`, 상태 폴더 자체를 대상으로 한 복사·옮기기·설치·동기화·풀기(훅 상태 보호), 상태 도구의 `lean off`를 실행하는 Bash. 모델은 `/devenv:lean-off`를 부를 수 없다. 상태 도구의 `lean on`은 통과한다. 꺼져 있는 동안은 세션이 시작할 때마다 사용자에게도 알린다 | 거부한다 | 끄지 않는다 | 인터프리터나 셸을 한 겹 더 거쳐 실행 중에 만든 명령은 거부하지 않는다. 풀기 명령의 묶은 선택지나 긴 별칭(`-xC`·`--cd`·`-od`), 목록 밖의 풀기 도구도 거부하지 않는다(그래서 알림을 둔다). 상태 도구와 `lean`·`off`를 함께 적은 무해한 Bash는 모든 프로젝트에서 거부한다. 훅은 호출의 작업 폴더로 프로젝트를 정하므로, 꺼진 저장소 밖으로 폴더를 옮긴 호출은 그 끔을 따르지 않는다 |
-| 증거 보호(`hook_read.py`) | 언제나. 서브에이전트 포함 | 세션 전사와 서브에이전트 meta 파일, 검토 면제 파일, 검토 회차 장부와 보관본, 레인 장부 폴더, 플러그인 설치 기록 `installed_plugins.json`과 설치된 플러그인 코드, 묶음 상태의 변경. Agent 게이트가 켜진 동안 놓인 에이전트 정의의 변경. 이들의 권한·속성 변경(`chmod` 등), `mkdir`, 링크(`ln`)도 변경으로 친다. 서브에이전트(`agent_id`가 붙은 호출)의 `lanes` 변경 명령과 `review record` | 보호 대상을 적은 호출은 거부한다. 다른 호출은 stderr 한 줄과 함께 진행한다 | 끄지 않는다 | 실행 중에 만든 경로, `cd` 뒤 상대 이름 쓰기, 스크립트 파일, 변수에 통째로 담은 명령, 다른 인터프리터와 도구, 이 훅이 로드되지 않은 세션. 사용자가 요청한 정리도 거부한다 |
+| 증거 보호(`hook_read.py`) | 언제나. 서브에이전트 포함 | 세션 전사와 서브에이전트 meta 파일, 검토 면제 파일, 검토 회차 장부와 보관본, 레인 장부 폴더, 플러그인 설치 기록 `installed_plugins.json`과 설치된 플러그인 코드, 묶음 상태의 변경. Agent 게이트가 켜진 동안 놓인 에이전트 정의의 변경. 이들의 권한·속성 변경(`chmod` 등), `mkdir`, 링크(`ln`)도 변경으로 친다. 서브에이전트(`agent_id`가 붙은 호출)의 `lanes` 변경 명령과 `review record` | 보호 대상을 적은 호출은 거부한다. 다른 호출은 stderr 한 줄과 함께 진행한다. 훅이 다른 곳에서 실패하거나 시간이 다한 서브에이전트 호출은 무엇을 적었든 거부한다 | 끄지 않는다 | 실행 중에 만든 경로, `cd` 뒤 상대 이름 쓰기, 스크립트 파일, 변수에 통째로 담은 명령, 다른 인터프리터와 도구, 이 훅이 로드되지 않은 세션. 사용자가 요청한 정리도 거부한다 |
 | 사용자 층 보호 절(`hook_read.py`) | 언제나. 서브에이전트 포함 | `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds`·`## cross-verify`를 바꾸는 Write·Edit, 사용자 층 파일을 그 절의 낱말과 함께 적은 Bash | 증거 보호와 같다 | 끄지 않는다. 사용자가 손으로 고친다 | 파일을 바꿔치는 `cp`·`mv`, 실행 중에 만든 이름, 다른 도구는 거부하지 않는다. 그런 낱말을 적은 읽기용 Bash도 거부한다(받아들인 오판). 프로젝트의 `.claude/devenv.local.md`는 보호하지 않는다 |
 | 서브에이전트 백그라운드 Bash 거부(`hook_read.py`) | 서브에이전트(`agent_id`가 붙은 호출)에서 늘. lean 모드 켜짐·꺼짐 모두 | `run_in_background`를 참 값(`true`나 참으로 읽히는 다른 값)으로 둔 Bash 호출(카운터 `guard` 20). 자기 백그라운드 명령이 도는 동안 턴을 끝낸 레인은 그 명령이 끝나도 깨어나지 않는다. 거부 사유는 같은 명령을 앞에서 돌려 기다리고, 호출마다 도구의 timeout 안에 끝나게 나눠 돌리고, 떠 있어야 하는 프로세스는 앞 실행 명령 안에서 띄워 반환 전에 끝내라고 알린다 | 그 서브에이전트 호출을 「could not be judged」 사유로 거부한다(카운터 `guard` 17) | 끄지 않는다 | Monitor 도구와 앞 실행 명령 안의 셸 `&`·`nohup`은 거부하지 않는다. 도구의 timeout을 넘긴 앞 실행 호출을 하네스가 백그라운드로 옮기는 경우도 이 거부가 막지 않는다. 메인 세션 호출은 판정하지 않는다 |
-| Agent 게이트(`hook_agent.py`) | `/devenv:setup`에서 위임 구조 묶음을 고름. 메인 세션과 서브에이전트의 호출 | `model`이나 `effort`가 없거나 정의의 고정값과 다른 호출. 둘 다 고정하지 않은 type의 `name`, 고정값을 담은 `<task>-<model>-<effort>`가 아닌 이름. `FORK_REASON: conversation-context`가 없는 `fork`. 빠진 `devenv-requires-line: <label>` 줄 | `the Agent gate cannot judge this call:`과 무엇이 깨졌는지 적고 거부한다. 묶음 상태 파일이 없을 때만 판정 없이 진행한다 | `## project-off` `agent-gate`(저장소 하나) | managed settings와 `--agents` 플래그는 읽지 않는다. 적은 모델이 실제로 돌았는지는 확인하지 않는다 |
-| 검토 회차 세기(`hook_agent.py`·`review_rounds.py`) | Agent 게이트가 동작하는 곳에서, git 저장소 안의 `Verdict file: <path>` 줄 1개가 있는 호출 | 장부 행이 없는 판정문이 그 경로에 있음. `exempt-check --require-key-in-question`을 통과하지 못한 채 `## review-rounds`의 `rounds:`를 넘은 회차(상한 회차가 H 1 이상을 남긴 뒤의 확인 회차 하나는 넘은 것이 아니다) | 읽을 수 없는 장부나 판정문은 거부다. git 밖에서는 회차를 세지 않고 알림 한 줄과 함께 진행한다 | `## project-off` `agent-gate` | 그 줄이 없는 검토 호출은 세지 않는다. 증거 보호가 읽지 못하는 경로로는 장부 행을 쓸 수 있다. 지적 수는 판정문 둘째 줄이 적은 그대로다 |
-| 발주문 검사(`hook_agent.py`·`## dispatch-check`) | Agent 게이트가 동작하는 곳에서, 어느 층에 `command:` 줄이 있고 호출에 `Order file: <absolute path>` 줄이 1개 있음 | 0이 아닌 종료 코드, 시작하지 못하거나 300초 안에 끝나지 않은 명령, 발주문 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로 | 거부한다. 훅 자체의 360초 제한 시간보다 먼저 거부한다 | `command:` 줄을 지운다. `## project-off` `agent-gate` | 그 줄이 없는 호출은 검사하지 않는다. 프로젝트 층 파일의 명령은 모델이 바꾸거나 지울 수 있다. 반드시 지켜야 하는 검사는 사용자 층에 둔다 |
+| 서브에이전트 닫힌 허용 목록(`hook_read.py`) | 서브에이전트에서 늘. 발주 봉인 폴더가 있는 저장소에서, 또는 그런 저장소에 닿는 경로를 적은 때에, 엔진 스크립트 이름(이름에 맞는 glob 낱말 포함)·발주 봉인 폴더·`<improve_root>/state`·판정문 파일을 적은 Bash 명령 | 읽기, 시험 실행, 엔진 읽기, 단순한 `echo`, 판정문 heredoc이 아닌 모든 형태. 구현 tier의 판정문 heredoc은 어느 저장소에서나 거부한다 | 거부한다 | 끄지 않는다 | 잘못 막는 것: 스크립트 이름에 맞는 glob 낱말은 혼자 선 `*`나 `*.py`까지 센다. 그래서 `print(2 * 3)`이 든 heredoc이나 `for f in src/*; do wc -l $f; done` 반복문도 그곳에서는 거부한다. 인터프리터 뒤의 스크립트 낱말을 실행 중에 만든 것도 센다 |
+| 서브에이전트 dispatch 거부(`hook_read.py`) | 서브에이전트에서 늘 | `dispatch order`·`close`·`merge`·`plan`. `--reseal` 없는 `order --dry-run`, `plan --dry-run`, `audit`은 통과한다 | 거부한다 | 끄지 않는다 | 변수에 통째로 담았거나 스크립트 파일에 만든 명령은 잡지 못한다 |
+| 판정문 쓰기 거부(`hook_read.py`) | 늘, 구현 tier(정의가 발주문 줄을 요구함)의 서브에이전트 | improve root 안 판정문 파일의 Write·Edit. Bash에서는 닫힌 허용 목록이 거부한다 | 거부한다 | 끄지 않는다 | improve root 밖의 판정문(기본 records root 포함)은 거부하지 않는다. meta 파일을 읽을 수 없는 팀원은 type을 알 수 없다 |
+| 놓인 파일 보호(`hook_read.py`) | 늘, 메인 세션과 서브에이전트 | `/devenv:setup`이 `~/.claude` 아래 놓은 파일의 Write·Edit·Bash 쓰기, `~/.claude/CLAUDE.md`의 devenv 블록 변경 | 증거 보호와 같다 | 끄지 않는다. 묶음 파일을 고치고 `/devenv:setup`을 실행한다 | `CLAUDE.md`를 쓰는 Bash 명령은 통째로 거부한다. 호출에서 드러나지 않는 변경은 증거 검사만 찾는다 |
+| 진입 스크립트 보호(`hook_read.py`) | 늘, 메인 세션과 서브에이전트 | `~/.claude/scripts/devenv_engine.py`를 바꾸는 도구 호출 | 증거 보호와 같다 | 끄지 않는다. `/devenv:setup`이 놓는다 | 그 스크립트를 적었는데 정확히 읽을 수 없는 명령(명령 낱말 앞의 변수, `find -exec`)은 무해해도 거부한다 |
+| 교차 검증 장부 보호(`hook_read.py`) | 늘, 메인 세션과 서브에이전트 | 어느 폴더든 `*-xv-ledger.jsonl` 파일의 Write·Edit·Bash 쓰기 | 증거 보호와 같다 | 끄지 않는다 | 실행기의 단계 출력 파일은 보호하지 않는다 |
+| 보고 턴의 Read 거부(`hook_read.py`) | lean 모드 켜짐, 메인 스레드, 입력한 메시지에 보고 문구가 있는 턴 | `/devenv:resume-handoff`의 읽기 계획 밖의 Read(쓸 수 있는 계획이 없으면 `~/.claude/handoffs/` 밖의 Read). 턴이 끝날 때까지(그 턴에 띄우거나 깨운 서브에이전트가 있으면 그 반환 알림을 받는 턴까지), 길어도 60분 | 읽을 수 없는 lean 상태는 켜짐처럼 판정한다 | `/devenv:lean-off`. 다음 메시지를 보내면 끝난다 | Bash로 읽는 것은 거부하지 않는다. 메시지 어디에 있든 보고 문구가 보고 턴을 연다 |
+| Agent 게이트(`hook_agent.py`) | `/devenv:setup`에서 위임 구조 묶음을 고름. 메인 세션과 서브에이전트의 호출 | `model`이나 `effort`가 없거나 정의의 고정값과 다른 호출. 둘 다 고정하지 않은 type의 `name`, 고정값을 담은 `<task>-<model>-<effort>`가 아닌 이름. `FORK_REASON: conversation-context`가 없는 `fork`. 빠진 `devenv-requires-line: <label>` 줄 | `the Agent gate cannot judge this call:`과 무엇이 깨졌는지 적고 거부한다. 묶음 상태 파일이 없을 때만 판정 없이 진행한다 | `## project-off` `agent-gate`(저장소 하나) | managed settings와 `--agents` 플래그는 읽지 않는다. 적은 모델이 실제로 돌았는지는 확인하지 않는다. 인터프리터가 없으면 모든 훅(이 게이트 포함)이 막지 않는 오류로 끝나 호출이 진행된다 |
+| 둘째 판정 레인 검사(`hook_agent.py`) | Agent 게이트가 동작하는 곳의 둘째 판정 호출: 둘째 판정 목록의 type이거나, `Verdict file:`의 key가 `-judge`로 끝남 | 프로젝트의 레인이 아닌 type, 레인이 외부 검토 도구일 때는 그런 호출 전부, 목록 type의 호출에 그 줄이 정확히 1개가 아닌 것 | 거부한다. 기본 레인으로 떨어지지 않는다 | `## project-off` `agent-gate` | 다른 type이 `-judge` 없는 판정문 이름으로 한 둘째 판정은 알아보지 못한다 |
+| 검토 회차 세기(`hook_agent.py`·`review_rounds.py`) | Agent 게이트가 동작하는 곳에서, git 저장소 안의 `Verdict file: <path>` 줄 1개가 있는 호출 | 장부 행이 없는 판정문이 그 경로에 있음. `exempt-check --require-key-in-question`을 통과하지 못한 채 `## review-rounds`의 `rounds:`를 넘은 회차(상한 회차가 H 1 이상을 남긴 뒤의 확인 회차 하나는 넘은 것이 아니다). 구조 검토가 필요한 단위 | 읽을 수 없는 장부나 판정문은 거부다. git 밖에서는 회차를 세지 않고 알림 한 줄과 함께 진행한다 | `## project-off` `agent-gate` | 그 줄이 없는 검토 호출은 세지 않는다. 증거 보호가 읽지 못하는 경로로는 장부 행을 쓸 수 있다. 지적 수는 판정문 둘째 줄이 적은 그대로다. SendMessage로 다시 부른 검수는 회차 상한에 걸리지 않고, 회차 장부를 판정할 수 없을 때 메시지는 알림 없이 통과한다 |
+| 발주문 검사(`hook_agent.py`·`## dispatch-check`) | Agent 게이트가 동작하는 곳에서 `Order file: <absolute path>` 줄이 있는 호출. 명령은 어느 층에 `command:` 줄이 있을 때 돌고, 경로·구조·봉인 검사는 명령이 없어도 돈다 | 명령이 있을 때: 0이 아닌 종료 코드, 시작하지 못하거나 300초 안에 끝나지 않은 명령, 발주문 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로. 명령이 없어도: 읽을 파일을 가리키지 않는 `-order.md` 값, 구조 검토가 필요한 단위의 발주문, records root의 영역 폴더에 있는데 봉인이 없는 발주문 | 거부한다. 훅 자체의 360초 제한 시간보다 먼저 거부한다 | `command:` 줄을 지운다(세 검사는 남는다). `## project-off` `agent-gate` | 그 줄이 없는 호출은 검사하지 않는다. 프로젝트 층 파일의 명령은 모델이 바꾸거나 지울 수 있다. 반드시 지켜야 하는 검사는 사용자 층에 둔다 |
 | 컨텍스트 정지(`hook_context.py`) | 메인 세션의 모든 Stop. lean 모드와 관계없다 | block 수준의 턴 종료. 채움 주기마다 `max-blocks`(2)번까지(사용량이 `warn` 미만으로 읽힌 정지에서 새 주기가 시작된다) | 사용량을 모르면 stderr 한 줄과 함께 종료를 진행한다. 설정을 읽지 못하면 창 크기의 자체 압축 지점을 쓰고 doctor가 경고한다 | 사용자 층 `## context-guard` `off: true` | 턴 끝에 재지만 Claude Code는 턴 중간에도 압축할 수 있다. `window`를 적지 않으면 창 크기를 추정한다. 사용자 층 파일을 `cp`·`mv`로 바꾸면 `off: true`를 넣을 수 있다(doctor가 보여 준다) |
-| 레인 검사(`hook_context.py`) | 서브에이전트를 시작했거나, 레인 meta 파일·장부 줄이 있거나, 표 끝 줄이나 남은 작업 표로 끝나는 세션의 메인 Stop | 맞는 차단 사유가 없는 대기 행, 처리 표시도 없고 아직 보여 주지도 않은 반환(기록된 반환은 막는 글이 앞부분을 한 번 보여 주고, 기록이 없는 반환은 손 표시가 필요하다), 현재 해시가 없거나 행 수가 다른 표 끝 줄, 끝 줄 없는 남은 작업 표. 한 턴에 세 번까지 | 오류가 나면 종료를 진행하고 매 종료마다 `[devenv] lane check error …`를 보여 준다. 깨진 장부 줄은 알림에 적는다. 2분 안에 meta 파일이 없는 레인은 판정하지 못했다고 알린다. 앞부분을 읽을 수 없는 기록된 반환은 막지 않고 알림 한 줄을 낸다 | 사용자 층 `## lane-ledger` `off: true`나 `## project-off` `lane-check` | 어디에도 적지 않은 일, 거짓 `declared` 사유는 정한 시간 동안 맞는 것으로 친다, 실제 이유가 아닌데 맞는 근거, 행 수를 맞춘 손 표, 앞 세션의 행은 넘어오지 않는다, 보임 기록을 쓴 뒤 하네스가 잃은 막는 글의 반환은 보지 못한 채 처리된 것이 된다 |
+| 레인 검사(`hook_context.py`) | 서브에이전트를 시작했거나, 레인 meta 파일·장부 줄이 있거나, 표 끝 줄이나 남은 작업 표로 끝나는 세션의 메인 Stop | 맞는 차단 사유가 없는 대기 행, 처리 표시도 없고 아직 보여 주지도 않은 반환(기록된 반환은 막는 글이 앞부분을 한 번 보여 주고, 기록이 없는 반환은 손 표시가 필요하다), 현재 해시가 없거나 행 수가 다른 표 끝 줄, 끝 줄 없는 남은 작업 표. 한 턴에 세 번까지 | 오류가 나면 종료를 진행하고 매 종료마다 `[devenv] lane check error …`를 보여 준다. 깨진 장부 줄은 알림에 적는다. 2분 안에 meta 파일이 없는 레인은 판정하지 못했다고 알린다. 앞부분을 읽을 수 없는 기록된 반환은 막지 않고 알림 한 줄을 낸다 | 사용자 층 `## lane-ledger` `off: true`나 `## project-off` `lane-check` | 어디에도 적지 않은 일, 거짓 `declared` 사유는 정한 시간 동안 맞는 것으로 친다, 실제 이유가 아닌데 맞는 근거, 행 수를 맞춘 손 표, 앞 세션의 행은 넘어오지 않는다, 보임 기록을 쓴 뒤 하네스가 잃은 막는 글의 반환은 보지 못한 채 처리된 것이 된다. 컨텍스트 block 수준 이상에서는 검사가 돌지 않아, `max-blocks`를 다 썼거나 핸드오프를 쓴 뒤의 그런 종료는 알림 없이 통과한다 |
+| 유휴 검사(`hook_context.py`) | 백그라운드 셸 명령이 도는 동안, 레인 검사가 판정하는 메인 세션 Stop | 실행 중인 레인도 대기 행도 없는 턴 종료. 레인 검사의 세 번에 함께 센다 | 백그라운드 작업 목록이 없는 Stop 입력은 판정하지 않는다 | `## project-off` `lane-idle`·`lane-check`, 또는 `## lane-ledger` `off: true`(사용자 층) | `shell` 항목만 실행으로 센다. 기록이 계속 바뀌는 stale 레인은 실행 중으로 친다 |
+| 증거 검사(`hook_context.py`) | 컨텍스트 block 수준 미만의 메인 세션 Stop | 마지막 비교 뒤 바뀌었거나 줄었거나 지워진 증거 파일, 설치 기록과 다른 놓인 파일. 턴마다 한 번까지 막는다 | 오류가 나거나 지문을 쓰지 못하면 알리고 막지 않는다 | 끄지 않는다 | block 수준 이상의 종료(`max-blocks`를 다 쓰면 알림도 없다), 사용자 중단, 컨텍스트 한도 종료는 비교하지 않는다. 덧붙인 위조 줄, 새 파일, 파일 가운데의 같은 길이 변경은 보지 못한다 |
 | worker-rules(`hook_subagent_start.py`) | 정의에 `omitClaudeMd: true`가 있는 에이전트, 또는 그 정의의 고정값으로 이름 붙인 레인(`<task>-<model>-<effort>`)이 시작함 | 막지 않는다. 사용자 층과 프로젝트 층의 `## worker-rules`를 더한다 | 4000자를 넘으면 아무것도 더하지 않고 stderr 한 줄을 남긴다. doctor가 경고한다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 | 내장 type과 플러그인 type에는 type 이름으로는 더하지 않는다. 이름 붙은 레인은 type과 관계없이 이름의 토큰으로 판정한다. 다른 모양의 이름을 붙인 레인에는 더하지 않는다. 메인 세션으로 돌린 에이전트에서는 `omitClaudeMd`가 무시된다 |
-| 핸드오프 게이트(`check_handoff.py`·`handoff_state.py --resume`) | `CLAUDE_CODE_SESSION_ID`나 파일의 `**Session:**`이 UUID | `/handoff` 뒤 사용자 메시지·Before Handoff 줄·검토 행을 빠뜨린 핸드오프 파일. 기록 안 된 메시지가 있는 동안의 `continue: yes`(계속 인자가 없을 때) | `WARNING: … not checked: <reason>`. 종료 코드와 `continue:`는 바뀌지 않는다 | 스위치가 없다 | 플러그인 이름 `/devenv:handoff`로 부른 호출은 보지 못한다. 결정했지만 입력하지 않은 것은 잡지 못한다 |
+| 핸드오프 게이트(`check_handoff.py`·`handoff_state.py --resume`) | `CLAUDE_CODE_SESSION_ID`나 파일의 `**Session:**`이 UUID | `/handoff` 뒤 사용자 메시지·Before Handoff 줄·검토 행을 빠뜨린 핸드오프 파일. 기록 안 된 메시지가 있는 동안의 `continue: yes`(계속 인자가 없을 때) | `WARNING: … not checked: <reason>`. 종료 코드와 `continue:`는 바뀌지 않는다 | 스위치가 없다 | 결정했지만 입력하지 않은 것은 잡지 못한다 |
 | 검토 회차 면제(`exempt-check`) | 상한을 넘은 검토 호출에서 Agent 게이트가 부른다. 프로젝트 게이트나 메인 세션도 부를 수 있다 | 정확히 맞는 행이 없는 회차(상한 회차가 H 1 이상을 남긴 뒤의 확인 회차 하나에는 Agent 게이트가 행을 요구하지 않는다). 게이트의 `--require-key-in-question`에서는 key와 회차를 적은 질문에 `Run round <N> once`로 답한 기록이 없는 회차 | 종료 코드 3·5·7. Agent 게이트는 거부하고, 프로젝트 게이트는 차단으로 바꾼다 | Agent 게이트의 호출은 `## project-off` `agent-gate`. 프로젝트 게이트는 스스로 정한다 | 파일이 모델이 쓸 수 있는 폴더에 있다. 증거 보호가 읽지 못하는 경로로는 행을 더할 수 있다. 같은 답이 다른 저장소의 행을 뒷받침할 수 있다 |
 
 각 행의 한계는 [훅이 막지 못하는 것](../README.ko.md#훅이-막지-못하는-것)·[레인 검사가 잡지 못하는 것](../README.ko.md#레인-검사가-잡지-못하는-것)·[Agent 게이트](../README.ko.md#agent-게이트)·[발주문 검사](../README.ko.md#발주문-검사)·[한계](../README.ko.md#한계)에서 왔다. 전체 문장은 그 절에 있다.
@@ -673,17 +693,17 @@ devenv가 하지 않는 것:
 - 교차 비판의 외부 도구·model·effort를 고르지 않는다. 답은 사용자의 것이고 기본값은 없음이다. 프로젝트가 둘째 판정으로 고르지 않는 한 등급의 어느 절차도 외부 검토 도구를 부르지 않는다. `/devenv:cross-verify`는 사용자가 요청할 때만 부른다.
 - Windows에서 돌지 않는다.
 - 강제가 컨텍스트를 얼마나 아끼는지 재지 않는다. 개발자 모드는 강제가 동작한 횟수를 센다.
-- 게이트는 발주문 형식을 갖지 않는다. 무엇이 발주문이고 무엇을 담아야 하는지는 층이 `## dispatch-check`에 둔 명령이 정한다(엔진 자체 형식은 그런 명령 하나인 `dispatch order`가 판정한다). `Order file:` 줄이 없는 호출은 검사하지 않는다.
+- 게이트는 발주문 내용을 판정하지 않는다. 무엇이 발주문이고 무엇을 담아야 하는지는 층이 `## dispatch-check`에 둔 명령이 정한다(엔진 자체 형식은 그런 명령 하나인 `dispatch order`가 판정한다). `Order file:` 줄이 없는 호출은 검사하지 않는다. `-order.md`로 끝나는 값은 명령이 없어도 검사한다(파일, 그 단위의 구조 검토, records root의 영역 폴더에 있으면 봉인). 그래서 그곳에 둔 프로젝트 자체 발주문에는 엔진 봉인이 필요하다.
 - 판정문이나 답의 뜻을 읽지 않는다. 판정문은 `H n · M n · L n` 줄로만 센다. 검토 한 회차를 더 돌리는 「예」는 고정 라벨 `Run round <N> once`뿐이다.
 - 앞 세션의 대기 행을 새 세션으로 넘기지 않는다. 새 표는 `other sessions: N open rows`만 보인다. 넘기려면 `lanes add`로 다시 더한다.
 
-아직 만들지 않은 것(1절의 목표가 이것을 모두 포함한다. 그 절의 표는 첫째 일과 넷째 일을 일부만 된다고 적고 항목 일부만 이름 붙인다. 이 목록이 항목 전부를 담는다). 목록은 6.9절의 단계 순서대로 앞에서 뒤로 적고, 마지막에 프로젝트 쪽을 적는다.
+아직 만들지 않은 것(1절의 목표가 이것을 모두 포함한다. 그 절의 표는 첫째·둘째·넷째 일을 일부만 된다고 적고 항목 일부만 이름 붙인다. 이 목록이 항목 전부를 담는다). 목록은 6.9절의 단계 순서대로 앞에서 뒤로 적고, 마지막에 프로젝트 쪽을 적는다.
 
 - 요청에서 등급을 정하는 것. 쓰기 목록과 머리 줄의 등급은 메인 세션이 적는다. `dispatch order`는 구현 발주문의 쓰기 목록 경로에서 등급 안을 내고 까닭 없이 낮춘 머리 등급을 거부하지만, 요청을 쓰기 목록으로 바꾸는 것은 없다. `/devenv:cycle`의 `grading` 지점은 다른 척도다. 프로젝트의 위험 등급과 검증 레인을 적는 자리이고, 발주문의 등급 ① ~ ④가 아니다.
 - 구현이 아닌 단계의 절차와 발주문의 틀. `dispatch plan`은 구현 발주문 등급의 단계를 내고 그 틀(역할 줄을 채운 머리 줄, 쓰기 목록, 종결 조건 행, 반환 형식)을 쓰며 목표·결정·맥락은 메인 세션에 남긴다. `--role review|judge|goal`을 주면 검토 레인 발주 글의 `Verdict file:` 줄(회차는 엔진이 정한다)과 반환에 대한 고정 글 한 줄을 찍는다. 검토 레인 발주 글의 나머지는 메인 세션이 쓰고, 탐색·계획·검증·운영 단계의 발주문은 여전히 메인 세션이 전부 쓴다. `--role structure`(메인 세션 전용)를 주면 구조 검토가 필요한 단위에 대해 회차 장부에서 읽은 `Verdict file:` 줄, 구조 판정의 반환 규칙(한 곳에 두며 구조 관문의 거부 글과 `next: structure review` 줄도 같은 것을 찍는다), 세는 판정마다 H 수만큼의 지적 줄을 둔 반환 틀을 찍는다.
 - 호출의 타입이 발주문의 역할 줄과 맞는지 견주는 것. `lanes-for`는 기본 묶음의 기본표와 프로젝트의 `## lanes`에서 역할마다의 레인(타입·model·effort)을 내고, `dispatch plan`은 그 등급의 구현 레인을 역할 줄에 쓰지만, Agent 게이트는 호출을 그 줄과 견주지 않는다.
 - 엔진이 반환을 처리하는 것. 메인 세션이 `review record`(저장된 반환이면 `--from-file`)를 직접 치고, 반환 길이 훅이 기록하지 않은 반환은 `lanes done`을 친다(기록된 반환은 Stop 훅이 앞부분을 보여 준 뒤 처리된 것으로 본다). 끊긴 레인을 잇는 안내도 없다.
-- 종결 검사를 넘어선 엔진의 검증: 닿는 시험 고르기, 변이 표본, 외부 판정의 브리프와 호출. 외부 판정의 멈춤 규칙도 포함한다(자리마다 1회 + 확인 1회. 그 뒤 남는 것은 후속 목록으로 옮기고, 종결 조건은 그 목록에 실렸는가이다).
+- 종결 검사를 넘어선 엔진의 검증: 실제 변경을 보고 시험 고르기(`dispatch plan`은 작업 트리에 `scripts/test_runner.py`가 있을 때 쓰기 목록만 보고 C1의 시험 파일을 고른다), 변이 표본, 외부 판정의 브리프와 호출. 외부 판정의 멈춤 규칙도 포함한다(자리마다 1회 + 확인 1회. 그 뒤 남는 것은 후속 목록으로 옮기고, 종결 조건은 그 목록에 실렸는가이다).
 - 둘째 판정 밖에서 등급마다 절차에 외부 수단을 끼울 자리. 사이클의 `external-critic` 지점, `## cross-critic` 답, `/devenv:cross-verify`는 있다. 어느 등급의 절차도 그것들을 부르지 않고, 바깥 검토 도구로 돌 수 있는 것은 둘째 판정뿐이다(`lane: cross-critic`).
 - 등급마다의 비용 상한(메인 턴 수, 레인 수, 검토 회차)과 그것을 재는 것.
 - 값을 묻고 써 주는 프로젝트 setup. `points`(와 견본 뒤의 `init-project`)는 덮어쓰기 지점마다 그 읽기가 내는 답, 층마다 그 지점의 절이 있는지, 그대로 두면 일어나는 일을 보이고, 값이 어느 층에서 왔는지는 말하지 않는다. 6.2절의 여섯 묶음을 묶음으로 보이지는 않고, 묻지도 쓰지도 않는다.
