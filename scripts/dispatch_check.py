@@ -1519,7 +1519,8 @@ def check_order(path: Path, home, closing=False, amended=False, raw: bytes | Non
                         str(r), "--require-key-in-question"] + (["--home", str(o.home)] if o.home else [])
                 try:
                     proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                          encoding="utf-8", errors="replace", timeout=60)
+                                          encoding="utf-8", errors="replace", timeout=60,
+                                          env={**os.environ, "DEVENV_USAGE_CALLER": "dispatch_check.py"})
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     return f"the exempt check could not run ({type(exc).__name__})"
                 if proc.returncode == 0:
@@ -4181,4 +4182,10 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:  # one usage line per run (usage_log.py); without that file the run is the same
+        usage_spec = importlib.util.spec_from_file_location("usage_log", Path(__file__).with_name("usage_log.py"))
+        usage_log = importlib.util.module_from_spec(usage_spec)
+        usage_spec.loader.exec_module(usage_log)
+    except Exception:
+        usage_log = None
+    sys.exit(usage_log.command("dispatch_check.py", main) if usage_log else main())

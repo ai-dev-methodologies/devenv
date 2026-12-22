@@ -1032,6 +1032,7 @@ def budget_line(cwd: Path) -> None:
             [sys.executable, str(script), "--line"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=BUDGET_TIMEOUT, cwd=str(cwd),
+            env={**os.environ, "DEVENV_USAGE_CALLER": "handoff_state.py"},  # `caller` of its usage line
         )
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"WARNING: context-budget not run ({type(exc).__name__})")
@@ -1653,7 +1654,8 @@ def run_checker(path: Path, in_git: bool) -> int:
     proc = subprocess.run(
         [sys.executable, str(checker), str(path), "--git", "yes" if in_git else "no"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env={**os.environ, "HANDOFF_CALLER": "handoff_state.py"},  # marks the checker's run log record only
+        env={**os.environ, "HANDOFF_CALLER": "handoff_state.py",  # marks the checker's run log record only
+             "DEVENV_USAGE_CALLER": "handoff_state.py"},  # `caller` of its usage line
     )
     RUN["checker"] = proc.returncode
     out = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
@@ -2346,4 +2348,11 @@ if __name__ == "__main__":
         sys.stderr.write("handoff_state.py needs Python 3.9 or newer\n")
         raise SystemExit(2)
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
-    raise SystemExit(run(sys.argv[1:]))
+    try:  # one usage line per run (usage_log.py); without that file the run is the same
+        usage_spec = importlib.util.spec_from_file_location("usage_log", Path(__file__).with_name("usage_log.py"))
+        usage_log = importlib.util.module_from_spec(usage_spec)
+        usage_spec.loader.exec_module(usage_log)
+    except Exception:
+        usage_log = None
+    raise SystemExit(usage_log.command("handoff_state.py", lambda: run(sys.argv[1:])) if usage_log
+                     else run(sys.argv[1:]))
