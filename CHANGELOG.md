@@ -233,6 +233,7 @@ same value that every run writes to the run log as `version`.
   numbers stay valid. The context stop also finds this session's handoff in the new folder. The run log, the event
   log, the status file and the long-line files stay under `~/.claude/handoffs/.state/`.
   The lean read exemption for the new folder comes in a later unit, so this change is installed together with it.
+- `dispatch plan` now writes the frame of an order whose goal review still has H left on its latest round, with one `plan: note:` line that says what opens the seal at that grade (`dispatch order` refuses it as before); an H 0 goal verdict passes `dispatch order` and the close only as the round ledger's last round of its key, but for the bytes the closing order's own seal holds, so `plan` writes nothing for an H 0 verdict not recorded; and `dispatch merge` and a Completed row of `records add` are refused after a close of a closed order that did not pass, whatever stopped it (the close first marks the closed marker `undone`), until the order closes again (C-45).
 
 ## [2026.11.24-1] - 2026-11-24
 

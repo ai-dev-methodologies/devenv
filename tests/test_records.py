@@ -6,6 +6,7 @@ In-process calls pass a clock to records.main; the command line has no time argu
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -274,6 +275,88 @@ class AddTests(Case):
         code, out, err = self.call("add", self.repo, "engine", "a", "Active", "s")
         self.assertEqual(5, code, out + err)
         self.assertEqual("# Report registry (engine)\n", self.read(f"{AREA}/_registry.md"))
+
+
+class FailedRecloseTests(Case):
+    """dispatchfix fix pass 2: a Completed row waits while the closed marker of a sealed order is undone (a later
+    close began and did not pass); the marker and the seal are written here as dispatch close leaves them."""
+
+    def setUp(self):
+        super().setUp()
+        self.layer("records_root: .improve")
+        self.init()
+        self.seals = self.repo / ".improve" / "state" / "dispatch-seal"
+
+    def add(self, status="Completed", report="demo"):
+        code, out, err = self.call("add", self.repo, "engine", report, status, "x")
+        return code, err
+
+    def sealed(self, name, undone=False, **keys):
+        """An order `name` sealed for the area and closed, its marker undone by a later close with `undone`."""
+        self.put(self.seals / f"{name}.json", json.dumps({"area": str(self.repo / ".improve" / "engine")}))
+        keys = dict(keys, undone="2026-01-01T00:00:00Z") if undone else keys
+        self.put(self.seals / f"{name}.closed", json.dumps({"order": name, **keys}))
+
+    def held(self, report, name):
+        code, err = self.add(report=report)
+        self.assertEqual((6, f"records: {report}: the last closing check of {name} did not pass after its closed "
+                             f"marker was written; fix what it named and close it again (Active and Superseded rows "
+                             f"are taken)\n"), (code, err))
+
+    def test_an_undone_marker_holds_the_completed_row_only(self):
+        self.sealed("demo", undone=True)
+        self.held("demo", "demo")
+        self.assertEqual(0, self.add("Active", "demo-order")[0])
+        self.sealed("demo")
+        self.put(self.seals / "demo.close-fail", "x\n")  # the failed close record is not read here
+        self.assertEqual((0, ""), self.add())
+
+    def test_an_abandoned_order_keeps_its_own_reason(self):
+        self.sealed("demo", undone=True, abandoned=True)
+        self.assertIn("write its row as Superseded", self.add()[1])
+
+    def test_an_order_whose_own_name_ends_in_order_is_found(self):  # fix pass 1, F2
+        self.sealed("purchase-order", undone=True)
+        for report in ("purchase-order", "`purchase-order`", "purchase-order-order", "purchase-order-order.md"):
+            with self.subTest(report=report):
+                self.held(report, "purchase-order")
+        (self.seals / "purchase-order.closed").unlink()
+        self.assertIn("the order purchase-order is sealed and has no closed marker",
+                      self.add(report="purchase-order")[1])
+        self.sealed("purchase-order")
+        self.assertEqual((0, ""), self.add(report="purchase-order"))
+
+    def test_an_order_whose_own_name_ends_in_md_is_found(self):  # fix pass 2, G5 (i)
+        self.sealed("purchase.md", undone=True)
+        for report in ("purchase.md", "`purchase.md`", "purchase.md-order", "purchase.md-order.md"):
+            with self.subTest(report=report):
+                self.held(report, "purchase.md")
+        (self.seals / "purchase.md.closed").unlink()
+        for report in ("purchase.md", "purchase.md-order.md"):
+            with self.subTest(report=report, marker=False):
+                self.assertIn("the order purchase.md is sealed and has no closed marker", self.add(report=report)[1])
+        self.sealed("purchase.md")
+        self.assertEqual((0, ""), self.add(report="purchase.md"))
+        self.assertEqual((0, ""), self.add(report="purchase.md-order.md"))
+
+    def test_a_report_that_names_two_sealed_orders_waits_for_both(self):  # fix pass 1, F2
+        self.sealed("purchase")
+        self.sealed("purchase-order", undone=True)
+        self.held("purchase-order", "purchase-order")
+        self.assertEqual((0, ""), self.add(report="purchase"))
+        self.sealed("purchase", undone=True)
+        self.sealed("purchase-order")
+        self.held("purchase-order", "purchase")
+        self.sealed("purchase")
+        self.assertEqual((0, ""), self.add(report="purchase-order"))
+
+    def test_an_order_file_name_alone_reads_as_before(self):  # fix pass 1, F2: only `purchase` is sealed
+        self.sealed("purchase", undone=True)
+        for report in ("purchase", "purchase-order", "purchase-order.md"):
+            with self.subTest(report=report):
+                self.held(report, "purchase")
+        self.sealed("purchase")
+        self.assertEqual((0, ""), self.add(report="purchase-order"))
 
 
 class DebtTests(Case):

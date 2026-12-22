@@ -31,8 +31,11 @@ add      Appends `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |` with t
          for this area (`<improve_root>/state/dispatch-seal/<name>.json` of the main worktree; the report `<name>`,
          `<name>-order` or `<name>-order.md`, backticks dropped) is refused (exit 6) until `dispatch close` wrote its
          closed marker `<name>.closed` (a JSON object naming the order), and for good when that marker says the
-         order was abandoned (`close --abandon`: its row is Superseded). Active and Superseded rows are taken without
-         a marker. A row written into the registry file directly is not judged here (`dispatch audit` lists it).
+         order was abandoned (`close --abandon`: its row is Superseded). It is also refused while the marker is
+         `undone`: a later close of the order began and did not pass (dispatch_check.undo_close). A Completed row
+         written before that stays as it is, and `dispatch audit` does not list it. Active and Superseded rows are
+         taken without a marker. A row written into the registry file directly is not judged here (`dispatch audit`
+         lists it).
 debt     Puts `- [ ] **TD-NNN**: <text> <em dash> Impact: <t> · Source: <t> · Created: <YYYY-MM-DD>` after the last
          line above `## Resolved`. NNN is one more than the highest TD-<number> in the file (three digits at least);
          a linked worktree writes TD-NEW instead, so two branches never take one number. No `## Resolved` heading
@@ -368,14 +371,21 @@ def attributes(place: Place, append: bool, rl) -> tuple:
 
 def unclosed(place: Place, report: str, rl) -> str | None:
     """Why a Completed row of `report` is refused, or None. The report names an order as the registry reads its
-    first cell (backticks, a `.md` and an `-order` ending dropped, as dispatch_check.report_name). The seals are
-    the main worktree's (`<improve_root>/state/dispatch-seal/`, as the order check writes them, from a linked
-    worktree too). Refused: a seal of this area (its area is `<main toplevel>/<records_root>/<area>`; a seal that
-    cannot be read counts when the order file is in the area) and no closed marker, a marker that is not a JSON
-    object naming this order, or an abandoned one."""
-    name = report.strip().strip("`").strip()
-    name = name[:-len(".md")] if name.endswith(".md") else name
+    first cell (backticks, a `.md` and an `-order` ending dropped, as dispatch_check.report_name), and as it is
+    written (an order whose own name ends in `-order`); each of the two that is sealed is judged (unclosed_order)."""
+    written = report.strip().strip("`").strip()
+    name = written[:-len(".md")] if written.endswith(".md") else written
     name = name[:-len("-order")] if name.endswith("-order") else name
+    found = (unclosed_order(place, report, n, rl) for n in dict.fromkeys((name, written)))
+    return next((why for why in found if why), None)
+
+
+def unclosed_order(place: Place, report: str, name: str, rl) -> str | None:
+    """Why a Completed row of `report` is refused for the order `name`, or None. The seals are the main worktree's
+    (`<improve_root>/state/dispatch-seal/`, as the order check writes them, from a linked worktree too). Refused: a
+    seal of this area (its area is `<main toplevel>/<records_root>/<area>`; a seal that cannot be read counts when
+    the order file is in the area) and no closed marker, a marker that is not a JSON object naming this order, an
+    abandoned one, or one a later close undid (dispatch_check.undo_close)."""
     if not name or "/" in name or "\\" in name:
         return None
     main = rl.describe_paths(place.top, main_worktree=True)
@@ -403,6 +413,9 @@ def unclosed(place: Place, report: str, rl) -> str | None:
         return f"{report}: the closed marker of {name} is not one dispatch close wrote; report it to the user"
     if data.get("abandoned") is True:
         return f"{report}: the order {name} was abandoned (close --abandon); write its row as Superseded"
+    if "undone" in data:
+        return (f"{report}: the last closing check of {name} did not pass after its closed marker was written; fix "
+                f"what it named and close it again (Active and Superseded rows are taken)")
     return None
 
 

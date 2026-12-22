@@ -8,6 +8,7 @@ uses a neutral role id and relative tree paths only. The closing cases (CloseCas
 worktree `../wt` on branch `feat/x` and write orders from tests/fixtures/dispatch/close.md.
 """
 import contextlib  # judgedef-u2:
+import hashlib
 import importlib.util
 import io  # judgedef-u2:
 import json
@@ -41,6 +42,21 @@ def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True)
 
 
+def goal_rows(top, *paths):
+    """Appends the round ledger row `review record` writes for each goal verdict file of `paths` (its next round, its
+    counts and its sha256) to the ledger of `top`, so a prior H 0 verdict is a recorded one."""
+    ledger = top / ".improve" / "state" / "review-rounds.tsv"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    text = ledger.read_text(encoding="utf-8") if ledger.exists() else ""
+    for path in paths:
+        key = re.sub(r"-verdict(?:\.r\d+)?\.md$", "", path.name)
+        rnd = sum(ln.startswith(key + "\t") for ln in text.splitlines()) + 1
+        counts = re.findall(r"\d+", path.read_text(encoding="utf-8").splitlines()[1])
+        text += "\t".join((key, str(rnd), *counts, hashlib.sha256(path.read_bytes()).hexdigest(),
+                           "2026-01-01T00:00:00Z", f"review-archive/{key}-r{rnd}.md")) + "\n"
+    ledger.write_text(text, encoding="utf-8")
+
+
 class Case(unittest.TestCase):
     def sandbox(self) -> Path:
         """The empty folder the case builds in, removed after the test."""
@@ -63,6 +79,7 @@ class Case(unittest.TestCase):
         self.registry = self.area / "_registry.md"
         self.registry.write_text("# registry\n\n| report | status | summary |\n|---|---|---|\n", encoding="utf-8")
         (self.area / "demo-plan-goal-verdict.md").write_text(GOAL, encoding="utf-8")
+        goal_rows(self.top, self.area / "demo-plan-goal-verdict.md")
         (self.tmp / "wt" / "tests").mkdir(parents=True)
 
     def text(self, name="demo"):
@@ -196,6 +213,7 @@ class RepositoryTests(Case):
         area.mkdir(parents=True)
         git(other, "init", "-q")
         (area / "demo-plan-goal-verdict.md").write_text(GOAL, encoding="utf-8")
+        goal_rows(other, area / "demo-plan-goal-verdict.md")
         return other, self.order(text=self.text().replace(".improve/", ".claude/reports/"), folder=area)
 
     def test_an_order_of_another_repository_is_refused(self):
@@ -335,6 +353,7 @@ class PriorVerdictTests(Case):
         self.goal("", "H 1 · M 0 · L 0")
         self.fails(self.order(), "demo-plan-goal-verdict.md line 2 says H 1")
         self.goal(".r2", "H 0 · M 2 · L 0")
+        self.record(".r2")
         self.passes(self.order(), "--dry-run")
         self.goal(".r4", "H 2 · M 0 · L 0")  # r3 missing: the largest N is the latest
         self.fails(self.order(), "demo-plan-goal-verdict.r4.md line 2 says H 2")
@@ -359,6 +378,7 @@ class PriorVerdictTests(Case):
         self.goal("", "H 1 · M 0 · L 0")
         self.fails(self.order("fix", fix), "line 2 says H 1")
         self.goal("", "H 0 · M 0 · L 0")
+        self.record("")
         self.order("demo", self.text("demo").replace(prior, "이어받음: `fix`"))
         self.fails(self.order("fix", fix), "loop")
 
@@ -446,6 +466,7 @@ class PriorVerdictTests(Case):
                    "grade ④")
         self.passes(self.order("fix", self.three("fix").replace(prior, "이어받음: `demo`")), "--dry-run")
         self.goal(".r3", "H 0 · M 1 · L 0")
+        self.record(".r3")
         self.passes(self.order(), "--dry-run")
 
     def test_the_close_keeps_the_grade_four_cap_and_takes_grade_three_by_the_new_rule(self):
@@ -454,6 +475,7 @@ class PriorVerdictTests(Case):
         spec = importlib.util.spec_from_file_location("dispatch_check_g4", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        self.ledger().unlink()  # this case counts the rounds, so it starts from an empty ledger
         self.goal("", "H 3 · M 0 · L 0")
         self.goal(".r2", "H 2 · M 1 · L 0")
         (self.area / "main-demo-plan.md").write_text("# main\n", encoding="utf-8")
@@ -470,6 +492,56 @@ class PriorVerdictTests(Case):
         self.assertEqual([], prior(self.text(), True))
         self.assertTrue(prior(self.text(), False))
         self.assertEqual([], prior(self.three(), False))
+
+    def ledger(self):
+        return self.top / ".improve" / "state" / "review-rounds.tsv"
+
+    def refused_everywhere(self, path, *needles):
+        """The dry run and the seal refuse with `needles` in one line, and no seal is written."""
+        out = self.fails(path, *needles)
+        self.assertTrue(any(all(n in ln for n in needles) for ln in out.splitlines()), out)
+        proc = self.run_check("order", str(path))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertFalse((self.top / ".improve" / "state" / "dispatch-seal").exists())
+
+    def test_an_h_zero_goal_verdict_the_ledger_lacks_is_refused(self):  # dispatchfix decision 2 (c)
+        path = self.order()
+        for label, text in (("grade four", None), ("grade three", self.three())):
+            with self.subTest(label=label):
+                self.goal(".r2", "H 0 · M 0 · L 0")
+                self.refused_everywhere(self.order(text=text), "demo-plan-goal-verdict.r2.md", "not recorded in "
+                                        "review-rounds.tsv; run review record")
+        self.record(".r2")
+        self.passes(path, "--dry-run")
+        self.ledger().unlink()  # no ledger at all is no row
+        self.refused_everywhere(path, "demo-plan-goal-verdict.r2.md", "not recorded in review-rounds.tsv")
+
+    def test_an_h_zero_goal_verdict_changed_after_its_record_is_refused(self):  # dispatchfix decision 2 (c)
+        verdict = self.area / "demo-plan-goal-verdict.md"
+        verdict.write_text(GOAL.replace("# goal review", "# goal reviev"), encoding="utf-8")
+        self.refused_everywhere(self.order(), "demo-plan-goal-verdict.md", "not recorded in review-rounds.tsv")
+
+    def test_an_h_zero_goal_verdict_that_is_not_the_last_row_is_refused(self):  # dispatchfix decision 2 (c)
+        """A later round recorded and then removed: `review record` would only say `already recorded`, so the refusal
+        names the ledger's last round and not that command."""
+        self.goal(".r2", "H 1 · M 0 · L 0")
+        self.record(".r2")
+        (self.area / "demo-plan-goal-verdict.r2.md").unlink()
+        path = self.order()
+        self.refused_everywhere(path, "demo-plan-goal-verdict.md", "the ledger's last round 2 is another file")
+        self.assertNotIn("run review record", self.fails(path))
+
+    def test_the_recorded_goal_verdict_of_another_unit_is_taken(self):  # dispatchfix decision 2 (d)
+        other = self.area / "zz-goal-verdict.md"
+        other.write_text("# zz\nH 0 · M 0 · L 0\n", encoding="utf-8")
+        path = self.edited("demo-plan-goal-verdict.md", "zz-goal-verdict.md")
+        self.refused_everywhere(path, "zz-goal-verdict.md", "not recorded in review-rounds.tsv")
+        goal_rows(self.top, other)
+        self.passes(path)
+
+    def test_a_ledger_that_cannot_be_read_refuses_an_h_zero_goal_verdict(self):  # dispatchfix decision 2
+        self.ledger().write_text("no row\n", encoding="utf-8")
+        self.refused_everywhere(self.order(), "demo-plan-goal-verdict.md", "the round ledger cannot be read")
 
 
 class WriteListTests(Case):
@@ -552,6 +624,24 @@ class RegistryTests(Case):
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("audit: open order open (sealed, not closed)", proc.stdout)
         self.assertEqual(2, self.run_check("audit", str(self.top / ".improve")).returncode)
+
+    def test_audit_shows_an_order_whose_last_closing_check_did_not_pass(self):  # K1
+        self.closed("prev")
+        marker = self.top / ".improve" / "state" / "dispatch-seal" / "prev.closed"
+        passed = json.dumps({"order": "prev", "closed": "2026-01-01T10:00:00Z"})
+        marker.write_text(passed, encoding="utf-8")
+        (marker.parent / "prev.json").write_text(json.dumps({"area": str(self.area), "entries": [{}]}),
+                                                 encoding="utf-8")
+        with self.registry.open("a", encoding="utf-8") as fh:
+            fh.write("| prev | Completed 2026-01-01 10:00 | done |\n")
+        proc = self.run_check("close", str(self.area / "prev-order.md"))
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        line = "audit: open order prev (closed before, its last closing check did not pass)"
+        proc = self.run_check("audit", str(self.area))
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([line, "audit: PASS"], proc.stdout.splitlines())
+        marker.write_text(passed, encoding="utf-8")  # a close that passes writes the marker without `undone`
+        self.assertEqual(["audit: PASS"], self.run_check("audit", str(self.area)).stdout.splitlines())
 
 
 class UsageTests(Case):
@@ -1526,6 +1616,91 @@ class CloseJudgeTests(CloseCase):
         self.assertTrue(first)
         self.assertEqual(6, code, lines)
         self.assertIn("close: ../wt: cannot be checked (HEAD cannot be read)", lines)
+
+
+class ClosePriorTests(CloseCase):
+    """dispatchfix decision 2 (g): the close asks the round ledger for an H 0 goal verdict as the seal does, except
+    for the bytes its own order's baseline seal entry holds; a verdict with H left gets no such exception."""
+
+    NOT_RECORDED = "not recorded in review-rounds.tsv"
+
+    def forget(self):
+        """Drops the goal verdict's rows from the round ledger, as an order sealed before this check would have it."""
+        ledger = self.top / ".improve" / "state" / "review-rounds.tsv"
+        kept = [ln for ln in ledger.read_text(encoding="utf-8").splitlines() if not ln.startswith("demo-plan-goal\t")]
+        ledger.write_text("".join(f"{ln}\n" for ln in kept), encoding="utf-8")
+
+    def verdict(self, line2, suffix=""):
+        path = self.area / f"demo-plan-goal-verdict{suffix}.md"
+        path.write_text(f"# goal\n{line2}\n", encoding="utf-8")
+        return path
+
+    def test_the_h_zero_verdict_of_the_seal_closes_without_a_ledger_row(self):
+        path = self.ready()
+        self.forget()
+        self.closes(path, "--judged", "C8")
+        self.fails(path, "order: .improve/engine/demo-plan-goal-verdict.md", self.NOT_RECORDED)  # the seal check still asks
+
+    def test_an_h_zero_verdict_changed_or_new_since_the_seal_needs_its_row(self):
+        path = self.ready()
+        kept = (self.area / "demo-plan-goal-verdict.md").read_bytes()
+        self.verdict("H 0 · M 0 · L 1")
+        self.refuses(path, "order: .improve/engine/demo-plan-goal-verdict.md", self.NOT_RECORDED)
+        (self.area / "demo-plan-goal-verdict.md").write_bytes(kept)
+        self.forget()
+        later = self.verdict("H 0 · M 0 · L 0", ".r2")  # the latest file now, and no file of the seal
+        self.refuses(path, "order: .improve/engine/demo-plan-goal-verdict.r2.md", self.NOT_RECORDED)
+        goal_rows(self.top, later)
+        self.assertNotIn("order: ", self.close(path, "--judged", "C8").stdout)
+
+    def test_the_h_zero_verdict_of_the_seal_needs_no_readable_ledger(self):  # fix pass 1, F3
+        path = self.ready()
+        verdict = self.area / "demo-plan-goal-verdict.md"
+        (self.top / ".improve" / "state" / "review-rounds.tsv").write_text("no row\n", encoding="utf-8")
+        out = self.refuses(path, "C5 · verdict · FAIL", "the round ledger cannot be read")  # X5 asks the ledger still
+        self.assertNotIn("order: ", out)
+        self.verdict("H 0 · M 0 · L 1")
+        self.refuses(path, "order: .improve/engine/demo-plan-goal-verdict.md: the round ledger cannot be read")
+        verdict.write_bytes(b"# goal\nH 0 \xff\n")
+        self.refuses(path, "demo-plan-goal-verdict.md cannot be read (UnicodeDecodeError)")
+
+    def test_a_resealed_order_closes_on_the_verdict_of_its_baseline_entry(self):
+        path = self.dispatch()
+        first = (self.area / "demo-plan-goal-verdict.md").read_bytes()
+        goal_rows(self.top, self.verdict("H 0 · M 2 · L 0"))
+        self.assertEqual(0, self.run_check("order", "--reseal", "a new goal round", str(path)).returncode)
+        self.work()
+        self.review()
+        self.forget()
+        self.closes(path, "--judged", "C8")
+        (self.area / "demo-plan-goal-verdict.md").write_bytes(first)  # the first entry's bytes are no exception
+        self.refuses(path, "order: .improve/engine/demo-plan-goal-verdict.md", self.NOT_RECORDED)
+
+    def test_an_inheriting_order_closes_on_its_own_seal(self):
+        self.order("up")  # the parent, never sealed
+        text = self.text()
+        prior = next(ln for ln in text.splitlines() if ln.startswith("선행:"))
+        path = self.dispatch(text=text.replace(prior, "이어받음: `up`"))
+        self.work()
+        self.review()
+        self.forget()
+        self.closes(path, "--judged", "C8")
+        self.verdict("H 0 · M 0 · L 1")
+        self.refuses(path, "order: 이어받음 up: .improve/engine/demo-plan-goal-verdict.md", self.NOT_RECORDED)
+
+    def test_a_verdict_with_h_left_gets_no_exception(self):
+        """Sealed at grade ③ by its main note and ledger row: without the row, or without the note, the same bytes as
+        in the seal do not close it."""
+        goal_rows(self.top, self.verdict("H 2 · M 0 · L 0"))
+        note = self.area / "main-demo-plan.md"
+        note.write_text("# main\n", encoding="utf-8")
+        text = self.text().replace("등급: ④", "등급: ③")
+        path = self.dispatch(text="\n".join(ln for ln in text.splitlines() if not ln.startswith("- C6 ·")) + "\n")
+        self.work()
+        self.review()
+        self.closes(path, "--judged", "C8")
+        self.forget()
+        self.refuses(path, "line 2 says H 2 (not taken by a main note: ", "is not recorded under key demo-plan-goal")
 
 
 class CloseTrackedRecordsTests(CloseCase):
