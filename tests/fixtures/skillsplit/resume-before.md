@@ -237,10 +237,10 @@ exception to the call list and the read bound of the Steps 0–3 table above: it
 call count in the `TOOLS USED` line (so `read N` can be above `plan M`), and the briefing's warnings
 name each range read in halves and each line read by summary.
 In a lean report turn (a full table or report request), the hook refuses Reads outside the stored
-plan. A session with no usable stored plan (`CLAUDE_CODE_SESSION_ID` not a UUID, or a plan the file
-has changed since) can still read files under `~/.claude/handoffs/`, but its rules files are refused
-in that turn: read them in the next turn, or have a subagent report them. A handoff outside
-`~/.claude/handoffs/` (a path argument) is never planned for the hook, so it is refused in that turn.
+plan. A session with no usable plan (`CLAUDE_CODE_SESSION_ID` not a UUID, or a plan the file has
+changed since) can read files in `~/.claude/handoffs/` and the project's `.devenv-handoff/sessions/`
+(main worktree only), but its rules files are refused in that turn: read them in the next turn, or
+have a subagent report them. A handoff outside both (a path argument) is never planned, so it is refused.
 
 ### Step 3: Check the live work it lists
 

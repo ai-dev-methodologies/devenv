@@ -918,7 +918,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 다른 인터프리터(`node -e`·`perl -e`·`ruby -e`)가 만든 조각, 실행 중 계산(`chr`·base64·환경 변수), 한 호출에서 만들고 다음 호출에서 쓰는 링크는 잡지 못한다.
 - 기록 자리 밖의 판정문 이름 파일을 Write·Edit로 쓰는 것은 이 가드의 대상이 아니다.
 - 적용 범위(카운터 `guard` 14): 위의 이름을 적지 않은 삭제, `dispatch-seal`을 적지 않은 봉인 쓰기, 닫힌 허용 목록은 `<improve_root>/state/dispatch-seal`이 있는 저장소와 경로가 그런 저장소에 닿는 명령에서만 판정한다. 그 이름에 무엇이든 있거나 확인할 수 없으면 있는 것으로 본다.
-- 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). Bash 쓰기는 닫힌 허용 목록이 거부한다.
+- 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). 기록 영역은 위 닫힌 허용 목록과 같고, 적힌 경로와 실제 경로를 둘 다 본다. Bash 쓰기는 닫힌 허용 목록이 거부한다.
   - 구현 tier는 타입의 정의가 `devenv-requires-order-line`을 둔 서브에이전트다. 정의는 찾은 정의·놓인 파일·묶음 사본을 모두 본다.
   - 검수 tier(Write를 막은 정의)의 판정문 heredoc은 본문을 데이터로 본다. 본문에 엔진 경로나 봉인 폴더를 인용해도 같다.
 - 서브에이전트 호출은 5초 안에 판정한다. 제한 시간은 SIGALRM으로 재며 Windows에는 제한 시간이 없다.
@@ -1051,8 +1051,9 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
   - 그 턴이 끝날 때까지, 길어야 60분 동안 `hook_read.py`는 메인 스레드의 Read를 거부한다.
   - 메인 스레드의 턴이 끝나면 Stop 훅이 표지를 지운다. 다만 보고 턴에 띄우거나 깨운 서브에이전트가 아직 돌아오지 않았으면 그 반환 알림을 받은 턴이 끝날 때까지 표지를 남긴다. 판정할 수 없는 정지도 표지를 남긴다.
   - 예외는 그 세션 읽기 계획의 범위와 규칙 파일이다. 계획은 `CLAUDE_CODE_SESSION_ID`가 UUID일 때 `handoff_state.py --resume`이 `~/.claude/state/read-plan/<세션>.json`에 쓴다.
+  - 계획의 범위는 `~/.claude/handoffs/` 아래 파일과 저장소의 `.devenv-handoff/sessions/` 바로 안의 파일에만 통한다. 둘째 폴더의 범위가 보통 턴의 크기 한도를 넘으면 보통 턴처럼 거부되므로 나눠 읽는다.
   - 거부 문구는 표를 서브에이전트에 맡기라고 안내한다.
-  - 쓸 수 있는 계획이 없으면 `~/.claude/handoffs/` 아래 파일의 Read는 평소대로 판정한다.
+  - 쓸 수 있는 계획이 없으면 `~/.claude/handoffs/` 아래 파일의 Read는 평소대로 판정한다. `.devenv-handoff/sessions/`의 파일은 세션의 폴더가 그 폴더를 가진 프로젝트 안이고 그 프로젝트의 `.git`이 폴더일 때만 평소대로 판정한다(연결된 작업 트리, submodule, 다른 저장소에서는 거부한다).
   - 서브에이전트의 Read에는 걸지 않는다.
 
 ## 레인 장부
