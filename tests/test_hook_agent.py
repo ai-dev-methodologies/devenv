@@ -769,6 +769,37 @@ class ReviewRoundTests(Case):
         self.record(review_verdict(0, "second"))
         self.assertIn("2 review rounds", self.denied(self.review()))
 
+    def test_the_line_of_this_repository_opens_and_closes_the_gate(self):
+        self.user(f"## review-rounds\n{self.proj}2: rounds 9\n")
+        self.record(review_verdict(0))
+        self.assertIn("1 review round ", self.denied(self.review()))  # another repository's line opens nothing
+        self.project(f"## review-rounds\n{self.proj}: rounds 9\n")
+        self.assertIn("1 review round ", self.denied(self.review()))  # nor does a project file's
+        self.user(f"## review-rounds\nrounds: 1\n{self.proj}: rounds 2\n")
+        self.assertIsNone(self.passed(self.review()))
+        self.record(review_verdict(0, "second"))
+        self.assertIn("2 review rounds", self.denied(self.review()))
+
+    def test_the_refusal_names_the_line_of_this_repository_first(self):
+        subprocess.run(["git", "-C", str(self.proj), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                        "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        main, tree = self.proj, self.tmp / "tree"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "side", str(tree)], check=True)
+        for top in (main, tree):
+            with self.subTest(top=top.name):
+                self.proj = top
+                self.verdict = top / "work" / f"{top.name}-review-verdict.md"
+                self.verdict.parent.mkdir(exist_ok=True)
+                self.record(review_verdict(0))
+                reason = self.denied(self.review())
+                line = f"`{main}: rounds <n>`"  # the main worktree's path, the key the cap is looked up by
+                self.assertIn(line, reason)
+                self.assertLess(reason.index(line), reason.index("`rounds:` (1 to 10)"))
+                self.assertNotIn(f"`{tree}: rounds", reason)
+                self.assertIn("for the repository whose main worktree is that folder", reason)
+                self.assertNotIn("this repository only", reason)  # bare repositories in one folder share its line
+                self.assertIn("by hand", reason)
+
     def test_the_same_bytes_recorded_under_another_key_do_not_count_for_this_one(self):
         self.record(review_verdict(1))
         other = self.verdict.with_name("code-review-verdict.md")

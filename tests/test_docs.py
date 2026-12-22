@@ -2392,6 +2392,40 @@ class GuardedSectionDocTests(unittest.TestCase):
         self.assertEqual(5, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
 
 
+class LooseningPrincipleDocTests(unittest.TestCase):
+    """The principle "a setting that loosens a guard is read from the user layer only" names its one exception, the
+    project layer's `lean-limits`, in each document that states it; the cap line for one repository is documented."""
+
+    def test_each_document_names_the_lean_limits_exception(self):
+        docs = ROOT / "docs"
+        for path, head, words in (
+                (ROOT / "CLAUDE.md", "is read from the user layer only", ("exception", "project layer", "4 times")),
+                (README, "- A setting that turns a guard off", ("exception", "project layer", "4 times")),
+                (docs / "blueprint.md", "- **A setting that turns a guard off", ("exception", "project layer", "4 times")),
+                (README_KO, "- 가드를 끄거나 약하게 하는 설정은", ("예외", "프로젝트 층", "4배")),
+                (docs / "blueprint.ko.md", "- **가드를 끄거나 약하게 하는 설정은", ("예외", "프로젝트 층", "4배"))):
+            with self.subTest(path=path.name):
+                lines = [ln for ln in read(path).splitlines() if head in ln and ln.startswith("- ")]
+                self.assertEqual(1, len(lines), lines)
+                for word in ("`lean-limits`",) + words:
+                    self.assertIn(word, lines[0])
+
+    def test_the_round_cap_line_of_one_repository_is_documented(self):
+        docs = ROOT / "docs"
+        for path, form in ((README, "`<absolute path>: rounds <n>`"), (docs / "blueprint.md", "`<absolute path>: rounds <n>`"),
+                           (ROOT / "skills" / "cycle" / "SKILL.md", "`<absolute path>: rounds <n>`"),
+                           (README_KO, "`<절대 경로>: rounds <n>`"), (docs / "blueprint.ko.md", "`<절대 경로>: rounds <n>`")):
+            with self.subTest(path=path.name):
+                self.assertIn(form, read(path))
+        for path, limit, lowest in ((README, "  - Limit, the same as for `## project-off`", "the lowest of"),
+                                    (README_KO, "  - 한계는 `## project-off`와 같다", "가장 작은 값")):
+            with self.subTest(path=path.name, limit=True):
+                lines = [ln for ln in read(path).splitlines() if ln.startswith(limit)]
+                self.assertEqual(1, len(lines), lines)
+                self.assertIn("submodule", lines[0])
+                self.assertIn(lowest, read(path))
+
+
 class ChangelogFormatTests(unittest.TestCase):  # verify L-2
     def test_the_end_line_and_the_keys_are_current(self):
         pending = read(CHANGELOG).split("\n## [2026.11.14-1] - 2026-11-14\n", 1)[1].split("\n## [", 1)[0]

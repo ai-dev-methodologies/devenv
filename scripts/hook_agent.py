@@ -749,6 +749,7 @@ def cap_problem(own: list, cap: int, top: Path, key: str, session) -> str | None
         if why is not None:
             n, label = done + 1, f"Run round {done + 1} once"
             sid = session if session and session != "-" else "<session id>"
+            repo = load_sibling("rules_layer").repository_key(top) or "<absolute path of the main worktree>"
             record = (f"<python> ~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
                       f"{shlex.quote(key)} --round {n} --quote \"{label}\" --session {sid} --require-key-in-question")
             return (f"review target {key} has used its {cap} review round{'s' if cap != 1 else ''}"
@@ -760,9 +761,11 @@ def cap_problem(own: list, cap: int, top: Path, key: str, session) -> str | None
                     f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
                     f"rounds past the cap\"; it is not a skill to call). Only an answer in that dialog that is "
                     f"exactly the label counts: a sentence typed in the conversation, or any other answer, does not "
-                    f"count. Without the dialog, the user may raise `rounds:` (1 to 10) in `## review-rounds` of the "
-                    f"user layer file by hand, and rounds up to that number need no exemption, unless the project "
-                    f"layer's `rounds:` is lower, which is then the cap; this session does not edit that value.")
+                    f"count. Without the dialog, the user may raise the cap by hand in `## review-rounds` of the user "
+                    f"layer file: with the one line `{repo}: rounds <n>` (1 to 10) for the repository whose main "
+                    f"worktree is that folder, or with `rounds:` (1 to 10) for every repository without such a line. "
+                    f"Rounds up to that number need no exemption, unless the project layer's `rounds:` is lower, "
+                    f"which is then the cap; this session does not edit that section.")
     return None
 
 
@@ -783,7 +786,8 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
     own = [r for r in rows if r[0] == key]
     done = len(own)
     _, top, layers = layer_files(claude, cwd)
-    cap, _ = rr.rounds_cap(layers[0][1], layers[1][1])  # read before the reservations: one past the cap never lapses
+    # read before the reservations: one past the cap never lapses
+    cap, _ = rr.rounds_cap(layers[0][1], layers[1][1], cwd)
     running_file = state / rr.RUNNING_NAME
     lost = (f"write a new verdict with different bytes to that file and record it (it counts as a round), or ask the "
             f"user to delete {running_file} by hand.")

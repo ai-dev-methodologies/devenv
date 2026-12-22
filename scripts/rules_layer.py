@@ -41,6 +41,12 @@ without devices, and a line naming an unknown device warn and are dropped whole.
 devenv_state.path_key form (`/` separators, no trailing slash, Windows forms lower-cased), the same form as the project
 key.
 
+`## review-rounds` (rounds_cap) holds the review round cap: `rounds: <n>` in the user layer for every repository,
+`<absolute path>: rounds <n>` there for the one repository whose main worktree is that path (the path rules of
+`## project-off`), and `rounds: <n>` in the project layer, which may only lower it. A line for one repository that is
+wrong warns and is dropped; more than one for the same repository warns and may only lower the cap (rounds_by_path); in
+a project file it warns and is not read.
+
 `## premise` (premise) holds `rule-files: <path or glob>, ...` lines: rules files the premise check reads cited
 lines of (rule_cites, read_cite; dispatch_check.py reads them at the order check), added to the engine's list (a file
 in a folder named rules, a file named CLAUDE.md, and the user layer's closed list USER_RULE_PATHS). Both layers only
@@ -1230,6 +1236,31 @@ def devenv_state():
     return module
 
 
+def written_key(path: str, ds) -> str | None:
+    """The repository key a path written in a user layer line names (`## project-off`, `## review-rounds`), or None
+    when it is not an absolute path without `~` and `..`, or cannot be resolved (a link loop). `ds` is
+    devenv_state()."""
+    if path.startswith("/") and "\x00" not in path and ".." not in PurePosixPath(path).parts:
+        # a link (/tmp on macOS) names its real folder; a `..` path stays refused below
+        try:
+            real = Path(path).resolve()
+        except (OSError, RuntimeError):
+            return None
+        try:  # top down, so a link is seen before what is under it raises; Python 3.13+ returns a loop unresolved
+            if any(p.is_symlink() for p in (*reversed(real.parents), real)):
+                return None
+        except OSError:
+            pass
+        path = str(real)
+    return ds.usable_key(path) if ABSOLUTE.match(path) else None
+
+
+def repository_key(cwd) -> str | None:
+    """The key of the repository holding `cwd`: its main worktree (devenv_state.git_project)."""
+    ds = devenv_state()
+    return ds.usable_key(ds.git_project(str(cwd))["project"])
+
+
 def project_off(user) -> tuple[dict, list[str]]:
     """({repository key: {devices}}, warnings) from `## project-off` in the user layer file `user` (None, a missing
     file or the older file name: nothing). A project file is never read here."""
@@ -1255,10 +1286,7 @@ def project_off(user) -> tuple[dict, list[str]]:
                 continue
             path, _, listed = text.rpartition(":")
             path, devices = path.strip(), [d.strip() for d in listed.split(",") if d.strip()]
-            if path.startswith("/") and "\x00" not in path and ".." not in PurePosixPath(path).parts:
-                # a link (/tmp on macOS) names its real folder; a `..` path stays refused below
-                path = str(Path(path).resolve())
-            key = ds.usable_key(path) if ABSOLUTE.match(path) else None
+            key = written_key(path, ds)
             if key is None:
                 warns.append(f"{head} {path[:60]!r} is not an absolute path (no ~, no ..); dropped")
             elif not devices:
@@ -1274,9 +1302,109 @@ def project_off(user) -> tuple[dict, list[str]]:
 def project_off_here(user, cwd) -> tuple[set, str | None, list[str]]:
     """(devices off, the repository key, warnings) for the repository holding `cwd` (its main worktree)."""
     off, warns = project_off(user)
-    ds = devenv_state()
-    key = ds.usable_key(ds.git_project(str(cwd))["project"]) if cwd is not None else None
+    key = repository_key(cwd) if cwd is not None else None
     return (set(off.get(key, set())) if key else set()), key, warns
+
+
+ROUNDS_DEFAULT = 1  # the engine default of `## review-rounds` (skills/cycle/SKILL.md)
+ROUNDS_RANGE = (1, 10)
+ROUNDS_VALUE = re.compile(r"rounds\s+([0-9]{1,2})")
+ROUNDS_FIELD = re.compile(r"(.*?):\s*round")
+
+
+def rounds_path_line(text: str) -> list[tuple[str, int | None]]:
+    """The readings of a `## review-rounds` line written for one repository, `<absolute path>: rounds <n>`: each (the
+    path as written, the rounds or None for a value that is not one of ROUNDS_RANGE); [] for any other line
+    (`rounds:`, `user-open:`, free text). Such a line has text before its last colon and `rounds` after it. A line
+    that starts with an absolute path is also read at its first colon with `round` after it, as a wrong value; when
+    that names a shorter path the line has two readings, the shorter path's first. Spaces around a colon are free."""
+    text = re.sub(r"^[-*]\s+", "", text)
+    path, _, value = (part.strip() for part in text.rpartition(":"))
+    found = []
+    if path and value.startswith("rounds"):
+        m = ROUNDS_VALUE.fullmatch(value)
+        n = int(m.group(1)) if m else None
+        found.append((path, n if n is not None and ROUNDS_RANGE[0] <= n <= ROUNDS_RANGE[1] else None))
+    first = ROUNDS_FIELD.match(text) if ABSOLUTE.match(text) else None
+    if first and first.group(1).strip() not in [written for written, _ in found]:
+        found.insert(0, (first.group(1).strip(), None))
+    return found
+
+
+def rounds_by_path(user) -> tuple[dict, list[str]]:
+    """({repository key: (rounds, whether they may raise the cap)}, warnings) from the `<absolute path>: rounds <n>`
+    lines of `## review-rounds` in the user layer file `user`. Only the one clear line of a repository may raise its
+    cap. More than one line, a wrong one included, warns and leaves the lowest valid value, which may only lower the
+    cap, as may a line with two readings (rounds_path_line). A wrong line alone is dropped with a warning. Raises
+    OSError or UnicodeDecodeError."""
+    found, unclear, warns, ds = {}, set(), [], devenv_state()
+    head = f"WARNING: review-rounds line in {user}:"
+    for line in section_body(user, "review-rounds"):
+        readings = rounds_path_line(line)
+        keys = [(written_key(path, ds), n) for path, n in readings]
+        if not keys:
+            continue
+        if all(key is None for key, _ in keys):
+            warns.append(f"{head} {readings[0][0][:60]!r} is not an absolute path (no ~, no ..); dropped")
+            continue
+        if len(keys) > 1 or keys[0][1] is None:
+            warns.append(f"{head} not `<absolute path>: rounds <n>` with n from {ROUNDS_RANGE[0]} to "
+                         f"{ROUNDS_RANGE[1]} ({line[:200]!r}); dropped"
+                         f"{', but it may still lower a cap: it reads as two paths' if len(keys) > 1 else ''}")
+        for key, n in keys:
+            if key is not None:
+                found.setdefault(key, []).append(n)
+                if len(keys) > 1:
+                    unclear.add(key)
+    by_path = {}
+    for key, values in found.items():
+        if len(values) > 1:
+            warns.append(f"{head} {len(values)} lines name the repository {key[:200]!r}; the lowest of their valid "
+                         f"values and of `rounds:` is used")
+        valid = [n for n in values if n is not None]
+        if valid:
+            by_path[key] = (min(valid), len(values) == 1 and key not in unclear)
+    return by_path, warns
+
+
+def rounds_cap(user, project, cwd=None, strict: bool = False) -> tuple[int, list[str]]:
+    """(review round cap, warnings) from `## review-rounds`: ROUNDS_DEFAULT, then `rounds:` of the user layer file,
+    then the user layer's line for the repository holding `cwd` (rounds_by_path; None: no such line is read), then
+    `rounds:` of the project layer file, which may only lower the cap. A file that is None, missing or has the older
+    name is skipped. A line for one repository in the project file is never read and warns: that file is in the
+    repository the model edits. A file that cannot be read warns, or with `strict` raises OSError or
+    UnicodeDecodeError."""
+    cap, warns = ROUNDS_DEFAULT, []
+    low, high = ROUNDS_RANGE
+    for path, layer in ((user, "user"), (project, "project")):
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        try:
+            found = section_lines(path, "review-rounds")
+            lines = section_body(path, "review-rounds") if cwd is not None and layer == "project" else []
+            by_path, dropped = rounds_by_path(path) if cwd is not None and layer == "user" else ({}, [])
+        except (OSError, UnicodeDecodeError):
+            if strict:
+                raise
+            warns.append(f"WARNING: rules file unreadable: {path}")
+            continue
+        for key, raw, _ in found:
+            if key != "rounds":
+                continue
+            head = f"WARNING: review-rounds rounds in {path}:"
+            if not re.fullmatch(r"[0-9]+", raw) or not low <= int(raw) <= high:
+                warns.append(f"{head} not an integer from {low} to {high} ({raw!r}); keeping {cap}")
+            elif layer == "project" and int(raw) > cap:
+                warns.append(f"{head} the project layer can only lower it ({raw} > {cap}); keeping {cap}")
+            else:
+                cap = int(raw)
+        warns += dropped
+        if by_path:
+            n, may_raise = by_path.get(repository_key(cwd), (cap, True))
+            cap = n if may_raise else min(n, cap)
+        warns += [f"WARNING: review-rounds line in {path}: a cap for one repository is read from the user layer only "
+                  f"({line[:200]!r}); not read" for line in lines if rounds_path_line(line)]
+    return cap, warns
 
 
 def lean_full_keywords(path) -> tuple[list[str], bool, list[str]]:
@@ -1636,8 +1764,6 @@ MAIN_NOTE = "(read from the main worktree)"
 TRACKED_MARK = ", tracked: "  # added inside the `project:` cell of TRACKED_IDS (tracked_mark)
 UNREADABLE = "unreadable"  # a layer whose mark cannot be read: its row counts in `points: <n> invalid`
 TABLE_FAILED = "init-project: the points table could not be printed"
-# The rule of review_rounds.rounds_cap (`rounds:` of `## review-rounds`), kept here so this module does not load it.
-ROUNDS_DEFAULT, ROUNDS_RANGE = 1, (1, 10)
 
 
 def set_lines(n: int) -> str:
@@ -1760,16 +1886,8 @@ def point_value(sid: str, ctx: dict) -> str:
     whatever the reader raises."""
     user = ctx["user"]
     project = ctx[READ_BY[sid][1]]
-    if sid == "review-rounds":  # review_rounds.rounds_cap
-        cap = ROUNDS_DEFAULT
-        for layer, path in (("user", new_only(user)), ("project", new_only(project))):
-            if path is None:
-                continue
-            for key, raw, _ in section_lines(path, "review-rounds"):
-                if key == "rounds" and re.fullmatch(r"[0-9]+", raw) and ROUNDS_RANGE[0] <= int(raw) <= ROUNDS_RANGE[1] \
-                        and not (layer == "project" and int(raw) > cap):
-                    cap = int(raw)
-        return f"rounds {cap}"
+    if sid == "review-rounds":  # this repository's value only: another one's path is never shown
+        return f"rounds {rounds_cap(user, project, ctx['folder'], strict=True)[0]}"
     if sid == "lane-ledger":
         values = lane_ledger(user, project)[0]
         return ", ".join(f"{k} {values[k]}" for k in LANE_LEDGER_RANGES)
