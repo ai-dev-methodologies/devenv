@@ -1395,7 +1395,7 @@ class ReadmeKoTests(Base):
         self.matches(r"기본(으로)?[^.\n]{0,30}읽지 않는다", sec)
 
     def test_C14_role_list_counts_the_facts(self):
-        head = self.text.split("\n## ", 1)[0]
+        head = section(self.text, "## 이 README를 읽는 법")
         self.has("7가지", head)
         self.assertEqual(7, len([l for l in head.splitlines() if l.startswith("- ")]))
         self.has("맥락 이월", head)
@@ -1570,7 +1570,7 @@ class ReadmeTests(Base):
         self.matches(r"does not read[^.\n]{0,60}by default", sec)
 
     def test_C14_role_list_counts_the_facts(self):
-        head = self.text.split("\n## ", 1)[0]
+        head = section(self.text, "## How to Read This README")
         self.has("seven facts", head)
         self.assertEqual(7, len([l for l in head.splitlines() if l.startswith("- ")]))
         self.has("context carry-over", head)
