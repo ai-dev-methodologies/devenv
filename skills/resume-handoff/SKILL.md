@@ -2,7 +2,7 @@
 name: resume-handoff
 description: Load a /handoff file from the project's handoff folder or ~/.claude/handoffs/, check the background work it lists, and brief before acting. Counterpart of /handoff.
 argument-hint: "[<path>|<date>|<slug>] [--c]"
-allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py *)
+allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py *), Read(/${CLAUDE_PLUGIN_ROOT}/skills/resume-handoff/steps/*), Read(~/.claude/devenv.local.md), Read(~/.claude/handoffs/**)
 ---
 
 # Resume Handoff Command
@@ -21,7 +21,7 @@ without waiting (Step 5).
 
 ## Process
 
-A step file named below is in `steps/` under the Base directory for this skill. Steps 0–3 read none; Step 4 reads them, once each, when its lines say so. If the read hook refuses one, do not retry in that turn and do not continue: print the briefing from this file, name each unread file as a warning, and wait. Read the file in the next turn, before acting on its case, and continue only after that.
+A step file named below is in `steps/` under the Base directory for this skill. Steps 0–3 read none; Step 4 reads them. If the read hook refuses one, do not retry in that turn and do not continue: print the briefing from this file, name each unread file as a warning, and wait. Read the file in the next turn, before acting on its case, and continue only after that.
 
 ### Step 0: Load state and rules
 
@@ -138,7 +138,7 @@ re-dispatch anything in this step.
 
 ### Step 4: Brief
 
-Before you print the briefing, Read `steps/exceptions.md` once when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line with a reason, or the read-only agent of Step 3 reported a missing file: it explains each warning and reason and what to do with it.
+Before you print the briefing, Read `steps/exceptions.md` once when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line, or the read-only agent of Step 3 reported a missing file.
 
 Before you print the briefing, Read `steps/brief-notes.md` once when the file has a shortened `What Did NOT Work` or `Discarded Hypotheses` item (`· L<n>`), a `Constraints` entry that names a decision or a document as its basis, a `→ unrelated` line that reads as an instruction or a decision, a `## Reviews` row that shows a rejection, or no `Goal (carried)` section. Before doing anything like what a shortened item's title names, read its history line `L<n>` first.
 
@@ -225,7 +225,7 @@ Decisions Made or Requirement Changes does not count.
 | `continue: yes (<token>)` | Print the briefing, then in the same turn: after an after-handoff `WARNING:`, first do the continue-here handling in `steps/exceptions.md` `## Step 5`; for every `returned` item, run its `after-return` first; leave `running` and `running?` items alone and wait for them; for every `lost` item, re-dispatch it from its `after-return` and the Decisions Made row its `decision` names; then carry out "Exact Next Step". Never end that turn with a question dialog |
 | `continue: no`, `continue: no (project mismatch)`, `continue: no (handoff folder refused: <reason>)`, `continue: no (newer handoff skipped)`, `continue: no (unrecorded messages after handoff)`, or `continue: no (unrecorded work after handoff)` | Print the briefing and wait. Do not start working and do not touch files. When the user says to continue, act as in the row above; for `unrecorded messages after handoff` or `unrecorded work after handoff`, first follow the paragraph below for it |
 
-The two `unrecorded` reasons occur only without a continue argument. For `continue: no (unrecorded messages after handoff)` or `continue: no (unrecorded work after handoff)`, follow `steps/exceptions.md` (`## Step 5`), read in Step 4, before you act.
+The two `unrecorded` reasons occur only without a continue argument. For `continue: no (unrecorded messages after handoff)` or `continue: no (unrecorded work after handoff)`, follow `steps/exceptions.md` (`## Step 5`) before you act.
 
 Whenever the `AFTER HANDOFF:` block ends with `… and N more`, do not continue on the lines shown, whatever the `continue:` reason: the rest are not visible here. Run the Step 0 script once more with `--after-all` added to the same arguments; it prints every message and work line. Show them all. Unless `continue: yes (<token>)`, wait; with it, handle them as in `## Step 5`, go on.
 
