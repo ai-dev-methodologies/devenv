@@ -40,6 +40,7 @@ def load(name):
 
 hook_read = load("hook_read")
 seal = load("evidence_seal")
+hook_context = load("hook_context")
 sync = load("baseline_sync")
 
 
@@ -578,6 +579,256 @@ class PlacedFileGuardTests(unittest.TestCase):
                                                    {name: b"the user's own text\n"})
         result = self.seal_and_stop(home, state, data)
         self.assertEqual((result["changes"], result["reason"]), ([], None))
+
+
+class BaselineSkipTests(unittest.TestCase):
+    """The end of the turn for the placed files the user lists under `## baseline-skip`."""
+    setUp = PlacedFileGuardTests.setUp
+    record = PlacedFileGuardTests.record
+    seal_home = PlacedFileGuardTests.seal_home
+    seal_and_stop = PlacedFileGuardTests.seal_and_stop
+    recorded = staticmethod(PlacedFileGuardTests.recorded)
+    AGENT = shipped("agents")[0]
+    ENGINE = "scripts/devenv_engine.py"
+    RULE, COMMAND = KINDS[1], KINDS[2]
+    TEXTS = {k: f"placed {k}\n" for k in KINDS}
+
+    @staticmethod
+    def skip(claude, *keys):
+        """Lists `keys` under `## baseline-skip` of the user layer."""
+        return put(claude / "devenv.local.md", "## baseline-skip\n" + "".join(f"- file: {k}\n" for k in keys))
+
+    def commit(self, state, result):
+        self.assertIsNone(seal.commit(state, result["session"], result["files"], result["blocked"],
+                                      result["cleanup_days"]))
+
+    def turn(self, home, state, data, chained=False):
+        """One stop as the Stop hook runs it: the check, then the new seal unless the stop was capped."""
+        result = seal.check(dict(data, hook_event_name="Stop", stop_hook_active=chained), state, home)
+        if not result["capped"]:
+            self.commit(state, result)
+        return result
+
+    def listed_home(self, name, keys, files, texts=None):
+        """A home whose install record holds `texts`, with `files` on disk and `keys` listed, sealed and past one
+        quiet turn end."""
+        home, claude, state, data = self.seal_home(name, self.recorded(texts or self.TEXTS), files)
+        self.skip(claude, *keys)
+        first = self.seal_and_stop(home, state, data)
+        self.quiet(first)
+        self.commit(state, first)
+        return home, claude, state, data
+
+    def quiet(self, result):
+        self.assertEqual((result["changes"], result["reason"], result["message"]), ([], None, None))
+
+    def blocks_once(self, home, state, data, path, change="changed"):
+        """This turn's end blocks on `path` alone and the next turn's end does not."""
+        result = self.turn(home, state, data)
+        self.assertEqual(result["changes"], [(str(path), change)])
+        self.assertIsNotNone(result["reason"])
+        self.quiet(self.turn(home, state, data))
+
+    @staticmethod
+    def alter(path, how):
+        if how == "append":
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write("more\n")
+        elif how == "replace":
+            os.replace(put(path.with_name("swap"), "swapped\n"), path)
+        elif how == "remove":
+            path.unlink()
+        else:
+            put(path, "made by a session\n")
+
+    def test_a_listed_difference_older_than_the_session_blocks_no_turn_and_an_unlisted_one_blocks_every_turn(self):
+        mine = dict(self.TEXTS, **{self.RULE: "mine\n"})
+        home, claude, state, data = self.listed_home("listed", [self.RULE], mine)
+        self.quiet(self.turn(home, state, data))
+        home, claude, state, data = self.seal_home("both", self.recorded(self.TEXTS),
+                                                   dict(mine, **{self.COMMAND: "mine\n"}))
+        self.skip(claude, self.RULE)
+        first = self.seal_and_stop(home, state, data)
+        self.commit(state, first)
+        for result in (first, self.turn(home, state, data)):
+            self.assertEqual(result["changes"], [(str(claude / self.COMMAND), "changed")])
+            self.assertIsNotNone(result["reason"])
+
+    def test_a_listed_file_changed_during_the_session_blocks_that_turn_end_only(self):
+        for how in ("append", "replace", "remove", "make"):
+            with self.subTest(how=how):
+                files = dict(self.TEXTS, **{self.RULE: "mine\n"})
+                if how == "make":
+                    del files[self.RULE]
+                home, claude, state, data = self.listed_home(f"during-{how}", [self.RULE], files)
+                self.alter(claude / self.RULE, how)
+                self.blocks_once(home, state, data, claude / self.RULE, "removed" if how == "remove" else "changed")
+
+    def test_a_listed_file_changed_again_after_the_block_is_a_notice_and_blocks_the_next_turn_once(self):
+        home, claude, state, data = self.listed_home("capped", [self.RULE], dict(self.TEXTS, **{self.RULE: "mine\n"}))
+        path = claude / self.RULE
+        self.alter(path, "append")
+        self.assertIsNotNone(self.turn(home, state, data)["reason"])
+        self.alter(path, "append")
+        result = self.turn(home, state, data, chained=True)
+        self.assertEqual((result["changes"], result["reason"], result["capped"]),
+                         ([(str(path), "changed")], None, True))
+        self.assertIn(self.RULE, result["message"])
+        self.blocks_once(home, state, data, path)
+
+    def test_a_line_added_and_the_file_changed_in_one_turn_blocks_that_turn_end(self):
+        home, claude, state, data = self.seal_home("added", self.recorded(self.TEXTS), self.TEXTS)
+        first = self.seal_and_stop(home, state, data)
+        self.quiet(first)
+        self.commit(state, first)
+        self.skip(claude, self.RULE)
+        self.alter(claude / self.RULE, "append")
+        self.blocks_once(home, state, data, claude / self.RULE)
+
+    def test_a_turn_end_without_a_seal_compares_a_listed_file_with_the_install_record(self):
+        for how in ("lost", "damaged", "never written"):
+            with self.subTest(seal=how):
+                home, claude, state, data = self.listed_home(f"seal-{how[:4]}", [self.RULE],
+                                                             dict(self.TEXTS, **{self.RULE: "mine\n"}))
+                if how == "damaged":
+                    put(seal.seal_path(state, SID), "{}")
+                else:
+                    seal.seal_path(state, SID).unlink()
+                if how == "never written":
+                    seal.sealed_path(state, SID).unlink()
+                    seal.marker_path(state, SID).touch()
+                result = self.turn(home, state, data)
+                self.assertIn((str(claude / self.RULE), "changed"), result["changes"])
+                self.assertIn(seal.PLACED_STOP_REASON.format(self.RULE), result["reason"])
+                self.assertNotIn(seal.PLACED_LISTED_REASON.format(self.RULE), result["reason"])
+                self.quiet(self.turn(home, state, data))
+
+    def test_a_listed_agent_definition_or_entry_script_keeps_its_seal_compare(self):
+        for key in (self.AGENT, self.ENGINE):
+            texts = dict(self.TEXTS, **{key: "as recorded\n"})
+            for how in ("append", "replace", "remove", "make", "back to the record"):
+                with self.subTest(key=key, how=how):
+                    files = dict(texts, **{key: "mine\n"})
+                    if how == "make":
+                        del files[key]
+                    home, claude, state, data = self.listed_home(f"{key[:6]}-{how[:4]}", [key], files, texts)
+                    if how == "back to the record":  # reported, even when it is what was recorded
+                        put(claude / key, texts[key])
+                    else:
+                        self.alter(claude / key, how)
+                    self.blocks_once(home, state, data, claude / key, "removed" if how == "remove" else "changed")
+            with self.subTest(key=key, how="made with the recorded text"):
+                home, claude, state, data = self.listed_home(f"{key[:6]}-same", [key], self.TEXTS, texts)
+                put(claude / key, texts[key])
+                self.blocks_once(home, state, data, claude / key)
+
+    def test_the_list_changes_nothing_for_claude_md_other_evidence_and_names_only_the_bundle_lists(self):
+        changed, made = shipped("rules")[:2]
+        log, state_file = f"projects/-tmp-work/{SID}.jsonl", "state/devenv-baseline.json"
+        for in_record in ({}, {"CLAUDE.md": "as recorded\n"}):  # a record that names CLAUDE.md as a file too
+            seen = []
+            for listed in (False, True):
+                home, claude, state, data = self.seal_home(
+                    f"no-effect-{len(in_record)}-{listed}",
+                    self.recorded(dict(self.TEXTS, **in_record), block_hash=sync.inner_hash(INNER)), self.TEXTS,
+                    {changed: (BUNDLE / changed).read_bytes()}, claude_md=BLOCK.replace("item inside", "item edited"))
+                if listed:
+                    self.skip(claude, "CLAUDE.md", log, changed, made, state_file)
+
+                def change():
+                    put(claude / log, "")
+                    put(claude / changed, "edited\n")
+                    put(claude / made, "made by a session\n")
+                    put(claude / state_file, (claude / state_file).read_text(encoding="utf-8") + "\n")
+                first = self.seal_and_stop(home, state, data, change)
+                self.commit(state, first)
+                seen.append([(sorted((Path(p).relative_to(claude).as_posix(), c) for p, c in r["changes"]), r["reason"])
+                             for r in (first, self.turn(home, state, data))])
+            with self.subTest(in_record=in_record):
+                self.assertEqual(seen[0], seen[1])
+                self.assertEqual([p for p, _ in seen[1][0][0]],
+                                 sorted(["CLAUDE.md", log, changed, made, state_file]))
+                self.assertEqual(seen[1][1][0], [("CLAUDE.md", "changed")])
+
+    def test_a_user_layer_that_cannot_be_read_is_an_empty_list_and_the_block_says_so(self):
+        broken = {"devenv.local.md": f"## baseline-skip\n- file: {self.RULE}\n".encode("utf-8") + b"\xff\xfe\n"}
+        log = f"projects/-tmp-work/{SID}.jsonl"
+        home, claude, state, data = self.seal_home("unread", self.recorded(self.TEXTS),
+                                                   dict(self.TEXTS, **{self.RULE: "mine\n"}), broken)
+        result = self.seal_and_stop(home, state, data, lambda: put(claude / log, ""))
+        self.assertEqual(sorted(result["changes"]),
+                         sorted([(str(claude / self.RULE), "changed"), (str(claude / log), "truncated")]))
+        self.assertIn(seal.PLACED_STOP_REASON.format(self.RULE), result["reason"])
+        self.assertIn(seal.SKIP_UNREAD, result["reason"])
+        # no placed file among the changes (the transcript alone, or with the block of CLAUDE.md): no such sentence
+        for name, md, count in (("log", BLOCK, 1), ("block", BLOCK.replace("item inside", "item edited"), 2)):
+            home, claude, state, data = self.seal_home(
+                f"unread-{name}", self.recorded(self.TEXTS, block_hash=sync.inner_hash(INNER)), self.TEXTS, broken,
+                claude_md=md)
+            result = self.seal_and_stop(home, state, data, lambda: put(claude / log, ""))
+            with self.subTest(changed=name):
+                self.assertEqual(len(result["changes"]), count)
+                self.assertIsNotNone(result["reason"])
+                self.assertNotIn(seal.SKIP_UNREAD, result["reason"])
+        home, claude, state, data = self.seal_home("unread-quiet", self.recorded(self.TEXTS), self.TEXTS, broken)
+        self.quiet(self.seal_and_stop(home, state, data))
+
+    def test_a_listed_file_put_back_to_the_recorded_text_blocks_that_turn_end_only(self):
+        for there in (True, False):
+            with self.subTest(there_at_the_start=there):
+                files = dict(self.TEXTS, **{self.RULE: "mine\n"})
+                if not there:
+                    del files[self.RULE]
+                home, claude, state, data = self.listed_home(f"back-{there}", [self.RULE], files)
+                put(claude / self.RULE, self.TEXTS[self.RULE])
+                self.blocks_once(home, state, data, claude / self.RULE)
+
+    def test_the_block_names_each_file_in_the_text_that_fits_it(self):
+        stop, renewed = seal.PLACED_STOP_REASON, seal.PLACED_LISTED_REASON
+        for changed, there, absent in (
+                ((self.RULE,), [renewed.format(self.RULE)], stop),
+                ((self.COMMAND,), [stop.format(self.COMMAND)], renewed),
+                ((self.RULE, self.COMMAND), [renewed.format(self.RULE), stop.format(self.COMMAND)], None)):
+            with self.subTest(changed=changed):
+                home, claude, state, data = self.listed_home(f"text-{len(changed)}-{changed[0][:4]}", [self.RULE],
+                                                             self.TEXTS)
+                for key in changed:
+                    self.alter(claude / key, "append")
+                reason = self.turn(home, state, data)["reason"]
+                for text in there:
+                    self.assertIn(text, reason)
+                if absent is not None:
+                    self.assertNotIn(absent.split("{}")[0], reason)
+                self.assertNotIn("- file:", reason)  # no way to lift the block is offered
+
+    def test_a_listed_file_that_stops_being_readable_blocks_that_turn_end_only(self):
+        home, claude, state, data = self.listed_home("unreadable", [self.RULE],
+                                                     dict(self.TEXTS, **{self.RULE: "mine\n"}))
+        path = claude / self.RULE
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o644)
+        if os.access(path, os.R_OK):
+            self.skipTest("the file mode does not stop a read here")
+        self.blocks_once(home, state, data, path, "unreadable")
+
+    def test_the_stop_hook_blocks_a_listed_change_only_once_the_new_seal_is_written(self):
+        home, claude, state, data = self.listed_home("hook", [self.RULE], dict(self.TEXTS, **{self.RULE: "mine\n"}))
+        self.alter(claude / self.RULE, "append")
+
+        def stop():
+            with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                return hook_context.decide(dict(data, hook_event_name="Stop"), state, home) or {}
+        named = seal.PLACED_LISTED_REASON.format(self.RULE)
+        with mock.patch("tempfile.mkstemp", side_effect=OSError("no space")):
+            out = stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("could not write its seal", out["systemMessage"])
+        self.assertIn(named, out["systemMessage"])
+        out = stop()  # nothing was sealed, so the same change is compared again
+        self.assertEqual(out.get("decision"), "block")
+        self.assertIn(named, out["reason"])
+        self.assertNotIn("decision", stop())
 
 
 if __name__ == "__main__":
