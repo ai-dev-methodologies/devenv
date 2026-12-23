@@ -4,6 +4,103 @@ English | [Korean](README.ko.md)
 
 **devenv builds the foundation for a main session that dispatches work and keeps subagents running without stalls. A large project builds its own harness and multi-agent rules on this foundation and does not carve them out from scratch.**
 
+devenv is a Claude Code plugin that helps one session hand work to AI subagents, check what they return, and pass unfinished work on to the next session.
+
+[Modules](#modules) · [Quick Start](#quick-start) · [Evidence](#evidence) · [Blueprint](docs/blueprint.md) · [Article](docs/article.md)
+
+## The Problem and the Answer
+Long sessions have four problems, and each gets a device.
+
+| Problem in long sessions | devenv's answer |
+|---|---|
+| The main session's context fills with subagent results and large output | Hooks send a long subagent return back and replace a large output with its head and a file path |
+| Written instructions can be ignored | Hooks refuse calls that break the rules they check |
+| There is no way to check a subagent that says "done" | A sealed order, a closing check, and reviews whose rounds are recorded |
+| Decisions and running work are lost when the session changes | A handoff file that a script checks, and a resume that reads it back |
+
+In the seven days to 2026-12-23, of 2,722 judgments by the return gate on the author's machine, 666 were send-backs (a resubmitted answer counts as one too).
+
+## Modules
+devenv has ten modules.
+
+| Module | What it does | How you use it | State |
+|---|---|---|---|
+| Session handoff | Saves the state without stopping running work; the next session checks it, briefs and waits (`--c` continues at once) | `/devenv:handoff` · `/devenv:resume-handoff` | works |
+| Context saving (lean) | Cuts long subagent returns, large file reads and large command output; on by default | `/devenv:lean` · `/devenv:lean-off` | works |
+| Dispatch | An order template for the grade (① to ④, by how risky the change is), a format check and seal, a closing check, a recorded merge | `dispatch plan` · `dispatch order` · `dispatch close` · `dispatch merge` | partly |
+| Agent gate | Refuses a subagent call whose model, effort, name or order does not fit | automatic, once `/devenv:setup` installs the delegation group | partly |
+| Review rounds | Records each verdict and holds the cap on rounds (in a git repository with the Agent gate on, for review calls with a `Verdict file:` line); asks for a structure review when serious findings repeat | `review record` · `review status` | works |
+| Lane ledger | A table of running and waiting work, evidence for why a job waits, a check at the end of each turn | `lanes add` · `lanes table` · `lanes done` | partly |
+| Evidence seal | Always on: refuses the writes to ledgers, verdict copies and session records that it recognizes in Write, Edit and Bash ([some forms get past](#what-the-hooks-do-not-stop)), and reports a change made another way | automatic | works |
+| Cross-verify | Claude and Codex judge on their own, answer each other, and agree on one text | `/devenv:cross-verify` | works |
+| Rule layers and baseline | Users and projects override only values on top of engine defaults; rules files and agent definitions are installed after your consent | `/devenv:setup` | partly |
+| Doctor and publish check | Replays the hooks to check the install; finds personal traces before a push | `/devenv:doctor` · `publish-check` | works |
+
+Words used here: a *hook* is a script Claude Code runs around a tool call; a *gate* is a check that passes or refuses a call or a return; a *lane* is one running subagent; to *dispatch* is to hand a job to a subagent, and the *order* is the file that states that job; to *seal* is to record the state of the files at that moment; a *ledger* is a record file the engine appends to; a *handoff* is the file that joins one session to the next.
+
+`/devenv:cycle <task>` runs the default work order: plan, one critic review, revision, your approval, execution, then one adversarial check that fixes only blocking findings. Commands that do not start with `/` run through the entry script `devenv_engine.py`, which `/devenv:setup` places.
+
+## How One Request Flows
+```mermaid
+flowchart TD
+    R["Request"] --> O["Order with a grade, written by the main session"]
+    O --> P["Goal review before implementation (grade ③ · ④)"]
+    P --> S["Check and seal: dispatch order"]
+    S --> G["Agent gate: model, effort, name, order"]
+    G --> L["Subagent in its own git worktree"]
+    L --> T["Short return"]
+    T --> V["Review by grade: none at ①, a second judgment too at ④"]
+    V -->|"serious finding: fix"| G
+    V --> C["Closing check: dispatch close"]
+    C --> E["Entry in the registry: records"]
+    E --> M["Merge: dispatch merge"]
+```
+
+The engine decides what a script can check: the order's format and lowest grade, the model and effort of a call, the length of a return, the round count, the closing commands, and files changed outside the order's list.
+The model judges the rest: which files a request needs, the goal and decisions in the order, whether a finding is right, and whether to merge.
+
+## What Is Enforced
+- The main session reads a text file over 32 KiB or 400 lines (defaults) without a line range inside those limits → the read is refused; binary files and `~/.claude/handoffs/` are not (lean mode).
+- A Bash tool command of the main session prints over 16 KiB or 200 lines (defaults) → the output is replaced by its first 40 lines and a file path (lean mode).
+- A subagent returns more than 30 lines or 2,500 characters (defaults) → the return is sent back to be shortened, once per subagent (lean mode).
+- A subagent is called without a model or an effort → the call is refused (Agent gate).
+- In a git repository with the Agent gate on, a review call with a `Verdict file:` line comes while the last verdict is not recorded, or past the round cap without your yes → the call is refused.
+- A Write, Edit or Bash call is recognized as writing to a session record or a ledger → the call is refused (always on; [some forms get past](#what-the-hooks-do-not-stop)).
+- A turn ends near the point where Claude Code compacts the conversation → the end is refused and the session is told to hand off, up to two times by default.
+- A turn ends with a waiting job that nothing blocks → the end is refused and the session is told to send the job, up to three times in a turn.
+
+The hooks miss things too: see [What the Hooks Do Not Stop](#what-the-hooks-do-not-stop) and [Limits](#limits).
+
+## Evidence
+- Size: at commit f8b7b7e on 2026-12-23 there are 34 engine scripts (about 39,500 lines) and 84 test files (about 76,000 lines). Over 4,500 test functions is a count taken from the files. All 84 files were run, with 0 failures.
+- Use: In the seven days to 2026-12-23, of 2,722 judgments by the return gate on the author's machine, 666 were send-backs (a resubmitted answer counts as one too). Counted from the developer-mode event log.
+- Install check: `/devenv:doctor` runs the real command of every registered hook on temporary state and sees that it does its set action (block, replace, pass or only record).
+- Own use: changes to this repository are made with devenv: an order, review rounds, and a merge after the closing check.
+
+## Quick Start
+You need Python 3.10 or later on macOS or Linux. Windows is not supported.
+
+```sh
+claude plugin marketplace add ai-dev-methodologies/devenv
+claude plugin install devenv@devenv --scope user --config python=/path/to/python3
+```
+
+1. Replace `/path/to/python3` above with the absolute path of your interpreter.
+2. In a new session run `/devenv:doctor`. The last line must show `fail=0`; read the reason of any skipped (`SKIP`) item. On a machine with large personal rules files the `start-load` item can fail; it is about the size of the files read when a session opens (limit 48 KiB), not about the install.
+3. Run `/devenv:setup`. It shows what it would place in `~/.claude` and writes only after your yes.
+4. In a git repository, first add `/.devenv-handoff/` to `.gitignore` (without it `/devenv:handoff` writes nothing and stops with the reason). Then try `/devenv:handoff`. In the next session `/devenv:resume-handoff` briefs and waits; with `--c` it continues at once.
+
+## Status
+Session handoff works. Dispatch, keeping subagents running and the place for projects to stand on are partly built. Four things that are not there yet:
+
+- Choosing a grade from the request alone.
+- Order templates for stages other than implementation.
+- Handling a return without the main session: a hook saves the return text, but the main session still records review verdicts and clears a return that was not recorded.
+- A project setup that asks for a value and writes it.
+
+The full list is in [blueprint section 8](docs/blueprint.md#8-out-of-scope-and-next-what-devenv-does-not-do-and-what-is-not-checked). The version is in [plugin.json](.claude-plugin/plugin.json), and the changes are in [CHANGELOG.md](CHANGELOG.md).
+
+## How to Read This README
 devenv is a Claude Code plugin that passes what one session knew to the next session and keeps the main session's context small with lean mode. This README owns the human-facing order of steps for devenv.
 
 ```sh
@@ -25,7 +122,7 @@ The README covers what devenv is, how to install it, how to use it, and how to c
 
 The format of the handoff file and the step-by-step procedures are owned by `skills/handoff/SKILL.md` and `skills/resume-handoff/SKILL.md`. The goal sentence, the four jobs, the states in the goal-to-device table and the one-line principles are owned by the blueprint; this README and `CLAUDE.md` carry the same text, and `CLAUDE.md` carries the states only as a summary of what is not built yet.
 
-Contents: [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [Subagents and Instructions](#subagents-and-instructions) · [Work Order](#work-order) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
+Contents: [The Problem and the Answer](#the-problem-and-the-answer) · [Modules](#modules) · [How One Request Flows](#how-one-request-flows) · [What Is Enforced](#what-is-enforced) · [Evidence](#evidence) · [Quick Start](#quick-start) · [Status](#status) · [How to Read This README](#how-to-read-this-readme) · [What devenv Is](#what-devenv-is) · [Install](#install) · [Skills](#skills) · [Baseline](#baseline) · [Subagents and Instructions](#subagents-and-instructions) · [Work Order](#work-order) · [What the Hooks Enforce](#what-the-hooks-enforce) · [Turning Lean Mode Off](#turning-lean-mode-off) · [Rule Layers](#rule-layers) · [Developer Mode and the Run Log](#developer-mode-and-the-run-log) · [Reading the Doctor Output](#reading-the-doctor-output) · [Moving from the Older Standalone Install](#moving-from-the-older-standalone-install) · [Limits](#limits) · [License](#license)
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). The article [docs/article.md](docs/article.md) explains why devenv works this way.
 
