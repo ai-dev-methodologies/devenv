@@ -73,6 +73,8 @@ Denied:
      start (hooks.json gives this hook a longer `timeout`: Claude Code lets the call through when a PreToolUse hook
      itself times out, so the gate must refuse first); a command that
      cannot start or does not finish in time is a refusal too. The reason quotes the first CHECK_LINES output lines.
+     A project layer file that may come from the repository and not from the user (rules_layer.local_is_own) runs no
+     command: where it holds one, the call is refused before any layer's command runs.
      A prompt without the line runs no check: the gate cannot tell an order from any other prompt (the engine's own
      order format is judged by `dispatch order`, one command this section can hold; rule 3b makes the types that
      ask for the line carry it). Where a command is set, a call from a subagent (the input carries agent_id) whose
@@ -237,6 +239,18 @@ MODEL_TOKEN_RE = re.compile(r"[a-z]+")
 
 class Skip(Exception):
     """The gate cannot judge this call; where the gate is on, it is refused with the reason."""
+
+
+class NotOwn(Skip):
+    """The order check of a project layer file that may come from the repository (rules_layer.local_is_own): it is not
+    run, and the call is refused with this text. `path` is the file, `why` local_is_own's reason."""
+
+    def __init__(self, text, path, why):
+        super().__init__(text)
+        self.path, self.why = path, why
+
+
+TELL_USER, TELL_RETURN = "show this to the user, who", "say this in your return for the user, who"
 
 
 class Refusal(str):
@@ -550,8 +564,10 @@ def dispatch_commands(rules, layers) -> list:
     commands run: the project layer adds a check and cannot drop the user's. A project layer command that is the same
     check as a user layer one (command_key: the entry form `devenv_engine.py dispatch order` and the module form
     `dispatch_check.py order` are one) is left out, so `dispatch order`, which seals once, is not run twice (main
-    decision 4). Raises Skip for an unreadable file."""
-    out = []
+    decision 4). Raises Skip for an unreadable file, and NotOwn for a project layer file that holds a command and is
+    not the user's own (rules_layer.local_is_own), whatever the user layer holds. The user layer's file is the user's,
+    also where the project layer is that same file (a cwd of HOME)."""
+    out, user_file = [], dict(layers).get("user")
     for layer, path in layers:
         if path is None or not Path(path).is_file() or Path(path).name != rules.NEW_NAME:
             continue
@@ -559,7 +575,18 @@ def dispatch_commands(rules, layers) -> list:
             found = rules.section_lines(path, DISPATCH_SECTION)
         except (OSError, UnicodeDecodeError) as exc:
             raise Skip(f"rules file unreadable: {path} ({type(exc).__name__})")
-        out += [(layer, path, raw) for key, raw, _ in found if key == "command"]
+        commands, why = [(layer, path, raw) for key, raw, _ in found if key == "command"], []
+        if commands and layer == "project" and not rules.same_file(path, user_file) \
+                and not rules.local_is_own(path, why):
+            todo = ("makes git answer (the command above shows why it does not); then call again."
+                    if why[0].startswith(rules.NO_ANSWER) else
+                    f"reads the file's `## {DISPATCH_SECTION}` section and either deletes it or, to keep the check, "
+                    f"makes the file their own: a regular file in `.claude` at the top of the repository that git "
+                    f"does not track, with at least one line changed after reading it.")
+            raise NotOwn(f"the order check in {path} is not run: {why[0]}, so its command may come from the repository "
+                         f"and not from the user. This session changes neither the file nor what git tracks: "
+                         f"{TELL_USER} {todo}", path, why[0])
+        out += commands
     user = {command_key(raw) for layer, _, raw in out if layer == "user"}
     return [c for c in out if c[0] == "user" or command_key(c[2]) is None or command_key(c[2]) not in user]
 
@@ -1301,6 +1328,10 @@ def main(argv=None) -> int:
             out = cannot(bad_args or "stdin is not a JSON object", "bad-input") if gate_on(claude) else None
         else:
             out = decide(data, claude)
+    except NotOwn as exc:
+        text = str(exc).replace("\n", " ")
+        text = text.replace(TELL_USER, TELL_RETURN) if data.get("agent_id") else text
+        out = deny(coded("layer-not-own", f"[devenv] Denied: {text}"))
     except Skip as exc:
         out = cannot(str(exc).replace("\n", " "))
     except Exception as exc:  # fail-closed where the gate is on: a defect stops the call and says what broke
