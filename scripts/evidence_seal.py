@@ -40,9 +40,10 @@ engine entry script keep their seal compare as before, so a change to them is st
 /devenv:setup wrote it.
 A recorded file the user lists under `## baseline-skip` (skip_list, read once per check) is compared with the seal,
 not with the record: a difference from before the session never blocks, a change during it blocks that turn's stop
-once, and the next turn compares with the new content, whatever that content is (the recorded text too). The list
-counts for nothing else (CLAUDE.md, a file only the bundle lists, the other evidence), and it is not used at a stop
-without a seal or when the user layer cannot be read (a block that names a placed file then says so). Limit: a change
+once, whatever the new content is (the recorded text too), and once the check has written its new seal, the new
+content is what it compares with. The list counts for nothing else (CLAUDE.md, a file only the bundle lists, the
+other evidence), and it is not used at a stop without a seal or when the user layer cannot be read (a block that
+names a placed file then says so). Limit: a change
 to a listed file in a turn that is not compared (at or over the block level, a user abort, a context-limit end), or
 after the session's last turn end, is not reported when that session does not go on; the next session's seal starts
 from it.

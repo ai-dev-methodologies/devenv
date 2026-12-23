@@ -126,7 +126,7 @@ for all of them:
    blocks the end of each main session turn until /devenv:setup puts the bundle version back or the user lists it.
    Adding `- file: <target>` under `## baseline-skip` in `~/.claude/devenv.local.md` makes setup leave the file alone
    and no longer report it as a conflict (it shows as one `skipped` line), and stops that block. A listed file that
-   changes during a session still blocks the end of that turn once.
+   the install record holds still blocks the end of that turn once when it changes during a session.
 
 For each `user-removed <target>` line (a file the user deleted after it was placed), say that it stays
 removed, and ask whether to place it again; yes adds `--take <target>`.
