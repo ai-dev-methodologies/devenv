@@ -2509,9 +2509,10 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     first, with `close line` first in "unresolved". The idle check (idle_problem) is judged on the context after the
     close lines too; its block line comes after the returns and before the table end line, and `lane-idle` in
     `## project-off` turns it into one notice where it would have blocked. The texts returned ("block", "notices",
-    "reason", "unresolved") pass through writable. Raises on unexpected input; the caller keeps its own output."""
+    "reason", "unresolved") pass through writable. "codes" has the fixed reason code (usage_log.REASONS) of each kind
+    of problem in "block", never a name the user gave. Raises on unexpected input; the caller keeps its own output."""
     out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None,
-           "shown": [], "unread": [], "ledger": None}
+           "shown": [], "unread": [], "ledger": None, "codes": []}
     path = str(data.get("transcript_path") or "")
     if data.get("agent_id") or re.search(r"/subagents/agent-[^/]+\.jsonl$", path.replace("\\", "/")):
         return out
@@ -2576,6 +2577,8 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     block += [text for _, text in items]
     unresolved = (["close line"] if close_block else []) + [name for name, _ in found["invalid"]] + \
         [label for label, _ in items]
+    codes = [code for code, there in (("close-line", close_block), ("waiting-row", found["invalid"]),
+                                      ("returned-lane", items)) if there]
     idle_line, idle_notices = idle_problem(after)  # after the close lines: a row or a pending they wrote is a record
     if idle_off:  # `## project-off` lane-idle: never blocks, and says so only where it would have
         idle_notices = []  # the other idle notices stay out too
@@ -2584,6 +2587,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if idle_line:
         block.append(idle_line)
         unresolved.append(IDLE_NAME)
+        codes.append("main-idle")
     hand = settings.get("hand-footers", ())
     since_block = ctx.turn["recent"]  # a block's way out (another table, no table) is judged after that block
     marks = end_marks(settings)
@@ -2604,6 +2608,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     if problems:
         block += problems
         unresolved.append("table end line")
+        codes.append("table-end-line")
     notices = found["notices"] + close_notices + idle_notices
     if since is not None:
         notices += [f"lane dropped: {ev.get('name')} ({ev.get('note') or 'no note'})"
@@ -2615,7 +2620,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
         notices += unread_lines
     notices += cite_notes  # the cite notice comes last
     out.update(active=True, block=block, notices=notices, hash=ledger_hash(grown, sid), unresolved=unresolved,
-               turn=ctx.turn["key"], shown=shown, unread=unread, ledger=str(ctx.ledger))
+               turn=ctx.turn["key"], shown=shown, unread=unread, ledger=str(ctx.ledger), codes=codes)
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
                          + "\n".join(f"- {line}" for line in block) + "\n"

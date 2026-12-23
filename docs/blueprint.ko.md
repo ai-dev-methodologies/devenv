@@ -404,7 +404,7 @@ flowchart TD
 | `<main worktree>/.devenv-handoff/`(git 밖에서는 `~/.claude/handoffs/`) | 핸드오프 파일, 이력 줄, 저장한 결과 | `/devenv:handoff` |
 | `~/.claude/handoffs/.state/` | 상태 파일과 개발자 모드 기록 | `handoff_state.py`·실행 기록과 사건 기록 스크립트 |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | 프로젝트·세션별 lean 모드, 개발자 모드 | `devenv_state.py` |
-| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 개발자 모드의 사용 기록. 엔진 스크립트 실행과 devenv 스킬 호출마다 1줄 | `usage_log.py`·`hook_usage.py` |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 개발자 모드의 사용 기록. 엔진 스크립트 실행, devenv 스킬 호출, Agent 게이트·반환 게이트·Stop 훅이 판정한 호출마다 1줄. 거부한 줄에는 이유 코드가 있다 | `usage_log.py`·`hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py` |
 | `~/.claude/state/lanes/` | 레인 장부, 서브에이전트 시작 표지, 차단 횟수 | `lane_ledger.py`·SubagentStart 훅·Stop 훅·반환 길이 훅 |
 | `~/.claude/state/returns/` | 서브에이전트 반환 전문(비밀 값은 가린다) | `hook_return.py` |
 | `~/.claude/state/evidence-seal/` | 세션 증거 파일의 지문 | SessionStart 훅·Stop 훅 |
