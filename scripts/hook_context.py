@@ -125,6 +125,9 @@ returned and has no activity time, or a main transcript tail that does not reach
 it is a regular file (both seen with lstat); any other place is left with one stderr line, and a missing one is
 silence. An error inside this part prints one stderr line and keeps the stop's output and exit code.
 
+While developer mode is on, each stop judged here leaves one line with its reason codes (usage_log.verdict) once the
+answer is out.
+
 `--home DIR` (tests and replay only) replaces the home folder for the user rules layer, the handoffs folder,
 settings.json, the lane check (its `## lane-ledger` and `## project-off` values and the session folder search) and
 the evidence check's home folder.
@@ -194,6 +197,17 @@ class ArgumentError(Exception):
 class Parser(argparse.ArgumentParser):
     def error(self, message):  # argparse exits 2 by default, which would block the stop
         raise ArgumentError(message)
+
+
+class Refusal(str):
+    codes = ()  # its reason codes (usage_log.REASONS), read at the exit; the text prints as it is
+
+
+def coded(codes, text):
+    """`text` with the reason codes `codes`."""
+    text = Refusal(text)
+    text.codes = tuple(codes)
+    return text
 
 
 def load_sibling(name):
@@ -554,8 +568,8 @@ def context_part(data, root, settings, home=None):
         if not save_state(folder, key, state):
             return None, True
         return {"decision": "block",
-                "reason": block_reason(pct, window, block, state["blocks"], settings["max-blocks"],
-                                       settings["block"], compact)}, True
+                "reason": coded(["context"], block_reason(pct, window, block, state["blocks"], settings["max-blocks"],
+                                                          settings["block"], compact))}, True
     if pct >= warn_level:
         step = pct // 10
         if state["step"] == step:
@@ -642,7 +656,8 @@ def lane_part(data, root, home=None, started=None):
             return {"systemMessage": "\n".join(notices)}
         if count <= LANE_BLOCKS:
             out = {"decision": "block",
-                   "reason": f"{verdict['reason']}\n(lane block {count} of {LANE_BLOCKS} this turn)"}
+                   "reason": coded(verdict["codes"],
+                                   f"{verdict['reason']}\n(lane block {count} of {LANE_BLOCKS} this turn)")}
             shown(lanes, verdict, session, verdict["shown"] + verdict["unread"], started)  # the block goes out next
         else:  # past the cap nothing is shown, so nothing is recorded as shown
             notices.append(f"[devenv] lane check blocked {LANE_BLOCKS} times this turn; unresolved: "
@@ -690,6 +705,7 @@ def decide(data, root, home=None):
     agent = data.get("agent_id")
     if (isinstance(agent, str) and agent) or user_abort(data) or context_limit_stop(data):
         return None
+    data["devenv_judged"] = True
     out, high = context_part(data, root, settings, home)
     if high or (out is not None and out.get("decision") == "block"):
         return out
@@ -736,9 +752,10 @@ def evidence_event(found, failed, root):
 def joined(out, evidence_reason, evidence_notice, lane):
     """The evidence change first, then a lane block, as one block; notices in context, evidence, lane order."""
     merged = {}
+    evidence_reason = evidence_reason and coded(["evidence"], evidence_reason)
     reasons = [r for r in (evidence_reason, lane.get("reason") if lane.get("decision") == "block" else None) if r]
     if reasons:
-        merged.update(decision="block", reason="\n\n".join(reasons))
+        merged.update(decision="block", reason=coded([c for r in reasons for c in r.codes], "\n\n".join(reasons)))
     notices = [m for m in ((out or {}).get("systemMessage"), evidence_notice, lane.get("systemMessage")) if m]
     if notices:
         merged["systemMessage"] = "\n".join(notices)
@@ -871,6 +888,15 @@ def end_report_turn(data, root, home=None):
         drop_report_marker(marker)
 
 
+def note(data, out, root):
+    """The usage line of a stop this hook judged (usage_log.verdict)."""
+    try:
+        sys.stdout.flush()  # the answer leaves first: a record module that ends the process loses no block
+        load_sibling("usage_log").verdict("hook_context.py", data, out, root=root)
+    except BaseException:  # a broken record module, even one that exits, never changes the answer
+        pass
+
+
 def main(argv=None):
     try:
         parser = Parser(prog="hook_context.py", description="devenv Stop hook (context usage)")
@@ -903,6 +929,7 @@ def main(argv=None):
     if out is not None:
         # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the block
         print(json.dumps(out))
+    note(data, out, args.root)
     return 0
 
 

@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import test_dispatch_check as orders  # noqa: E402  the sandbox helpers; its test classes are not imported
 import test_hook_agent as gate  # noqa: E402  likewise
 
-FIELDS = ["ts", "version", "kind", "name", "mode", "exit", "elapsed_ms", "session_id", "cwd", "caller"]
+FIELDS = ["ts", "version", "kind", "name", "mode", "exit", "elapsed_ms", "session_id", "cwd", "caller", "reasons"]
 SWITCH, CALLER = "DEVENV_USAGE_LOG", "DEVENV_USAGE_CALLER"
 CLEARED = (SWITCH, CALLER, "HANDOFF_LOG", "HANDOFF_CALLER", "HANDOFF_CHECKER", "CLAUDE_CODE_SESSION_ID",
            "CLAUDE_CONFIG_DIR")
@@ -183,7 +183,7 @@ class LineTests(Case):
         self.assertIs(int, type(rec["elapsed_ms"]))
         self.assertGreaterEqual(rec["elapsed_ms"], 50)
         self.assertEqual({"version": load("run_log").VERSION, "kind": "command", "name": "fake.py", "mode": None,
-                          "exit": 6, "session_id": SESSION, "cwd": str(self.work), "caller": None},
+                          "exit": 6, "session_id": SESSION, "cwd": str(self.work), "caller": None, "reasons": None},
                          {k: v for k, v in rec.items() if k not in ("ts", "elapsed_ms")})
 
     def test_b_arguments_output_errors_and_environment_do_not_reach_the_line(self):
@@ -667,10 +667,10 @@ class PopulationTests(unittest.TestCase):
 
 
 class ModuleTests(unittest.TestCase):
-    def test_the_module_offers_two_functions(self):
+    def test_the_module_offers_three_functions(self):
         tree = ast.parse((SCRIPTS / "usage_log.py").read_text(encoding="utf-8"))
-        self.assertEqual({"command", "record"}, {n.name for n in tree.body if isinstance(n, ast.FunctionDef)
-                                                 and not n.name.startswith("_")})
+        self.assertEqual({"command", "record", "verdict"}, {n.name for n in tree.body if isinstance(n, ast.FunctionDef)
+                                                            and not n.name.startswith("_")})
 
     def test_the_test_runner_turns_the_record_off_and_keeps_a_given_value(self):
         with tempfile.TemporaryDirectory() as tmp:

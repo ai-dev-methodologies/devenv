@@ -125,6 +125,8 @@ on by default, off only where the user recorded `on: false`); they save the repl
 An unreadable lean state is judged as on: the hook saves the reply, judges it as with lean mode on and adds a
 `systemMessage` warning to its answer (a pass, a send-back or a denial).
 The limits come from rules_layer.limits (user layer, then project layer; defaults 30 lines and 2500 characters).
+While developer mode is on, each reply judged here leaves one line with its reason codes (usage_log.verdict) once the
+answer is out; a subagent's reply let through because `stop_hook_active` is true is a `pass` line with `retry`.
 
 `--root` (tests and replay only) replaces the state folder for devenv_state, events.record and the saved replies; no
 environment variable changes it. A broken stdin JSON passes. Usage errors and engine errors exit 1, never
@@ -186,6 +188,17 @@ POINTER_REASONS = {
             "from the working folder); write the return file and give its path in one `return file: <path>` line that "
             "holds the path only.",
 }
+
+
+class Refusal(str):
+    codes = ()  # its reason codes (usage_log.REASONS), read at the exit; the text prints as it is
+
+
+def coded(codes, text):
+    """`text` with the reason codes `codes`."""
+    text = Refusal(text)
+    text.codes = tuple(codes)
+    return text
 
 
 def load_sibling(name):
@@ -254,7 +267,9 @@ def reason_text(hits: dict, limits: tuple, retry: str, writes: bool = True, save
     if "method" in hits:
         parts.append("End each result line (what changed, was checked, was found or was judged) with how it was "
                      "checked: " + ", ".join(METHOD_MARKS[:-1]) + f" or {METHOD_MARKS[-1]}.")
-    return f"{HOOK_MARK} {' '.join(parts)} {retry}"
+    codes = [("pointer-" if pointer and name != "method" else "") + (hits[name] if name == "pointer" else name)
+             for name in hits]
+    return coded(codes, f"{HOOK_MARK} {' '.join(parts)} {retry}")
 
 
 def resolved(payload):
@@ -958,7 +973,7 @@ def peer_reason_text(hits: dict, limits: tuple, saved) -> str:
     if saved is not None:
         parts.append(f"The full text is saved in the file {saved}; put the line `full text: {saved}` in the rewrite "
                      "(it counts toward the limit).")
-    return f"{HOOK_MARK} {' '.join(parts)} Then finish again."
+    return coded([f"peer-{name}" for name in hits], f"{HOOK_MARK} {' '.join(parts)} Then finish again.")
 
 
 def found_by_meta(payload) -> bool:
@@ -1005,7 +1020,8 @@ def evidence_reason(text: str, found, cwd) -> str | None:
     if bare:
         parts.append(f"The H finding line{'' if len(bare) == 1 else 's'} at {shown} of the verdict file "
                      f"{'holds' if len(bare) == 1 else 'hold'} no evidence field.")
-    return (f"{HOOK_MARK} {' '.join(parts)} Write each H finding as one line `{{H, claim, <field>, location}}` (only a "
+    return coded(["evidence"],
+            f"{HOOK_MARK} {' '.join(parts)} Write each H finding as one line `{{H, claim, <field>, location}}` (only a "
             f"`- ` and a round tag such as `[H new]` may stand before the `{{`, the closing `}}` ends the line but for "
             f"one mark such as `(read)`, and the finding is not wrapped onto the next line), with its field in that "
             f"line: "
@@ -1028,10 +1044,15 @@ def decide_stop(payload, root):
     shown_on, flags = (None, {"lean_unknown": 1}) if warning else (lean_on, {})  # an unknown state is judged as on
     agent_type = payload.get("agent_type")
     typed = isinstance(agent_type, str) and bool(agent_type.strip())
-    if not lean_on or payload.get("stop_hook_active") is True or not (typed or found_by_meta(payload)):
+    retry = payload.get("stop_hook_active") is True
+    known = lean_on and (typed or found_by_meta(payload))
+    if retry or not known:
+        if known:  # let through unread after a send-back: still counted, as a `retry` pass
+            payload["devenv_judged"] = payload["devenv_retry"] = True
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
         return with_warning(None, warning)
+    payload["devenv_judged"] = True
     if warning is None and peer_turn(payload, text):  # an unreadable lean state keeps the usual judgement
         limits = peer_limit_for(payload.get("cwd"))
         lines = count_lines(text)
@@ -1128,6 +1149,7 @@ def decide_handback(payload, root, data):
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
         return None
+    payload["devenv_judged"] = True
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
@@ -1151,6 +1173,15 @@ class Parser(argparse.ArgumentParser):
         self.print_usage(sys.stderr)
         print(f"{self.prog}: error: {message}", file=sys.stderr)
         sys.exit(EXIT_ERROR)
+
+
+def note(data, out, root):
+    """The usage line of a reply this gate judged (usage_log.verdict)."""
+    try:
+        sys.stdout.flush()  # the answer leaves first: a record module that ends the process loses no refusal
+        load_sibling("usage_log").verdict("hook_return.py", data, out, root=root)
+    except BaseException:  # a broken record module, even one that exits, never changes the answer
+        pass
 
 
 def main(argv=None) -> int:
@@ -1179,6 +1210,7 @@ def main(argv=None) -> int:
     if out is not None:
         # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the decision
         sys.stdout.write(json.dumps(out) + "\n")
+    note(payload, out, args.root)
     return 0
 
 

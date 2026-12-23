@@ -271,7 +271,7 @@ class FormatTests(Case):
             self.assertEqual(self.documented_keys(), list(rec))
             self.assertRegex(rec["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
             self.assertEqual({"kind": "skill", "name": "lean", "mode": mode, "exit": None, "elapsed_ms": None,
-                              "session_id": SESSION, "cwd": str(self.tmp), "caller": None},
+                              "session_id": SESSION, "cwd": str(self.tmp), "caller": None, "reasons": None},
                              {k: v for k, v in rec.items() if k not in ("ts", "version")})
 
     def test_h_a_folder_that_is_no_text_and_an_id_that_is_no_uuid_are_null(self):

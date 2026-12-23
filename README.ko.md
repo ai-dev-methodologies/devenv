@@ -171,7 +171,7 @@ flowchart TD
 | `~/.claude/handoffs/.state/runs.jsonl` | 두 핸드오프 스크립트, 개발자 모드일 때만 | 실행마다 출력·종료 코드·고른 파일 경로(본문 제외) |
 | `~/.claude/handoffs/.state/events.jsonl` | 훅, 개발자 모드일 때만 | 훅 판정마다 1줄, 개수만 |
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | 프로젝트·세션별 lean 모드와 개발자 모드 |
-| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 엔진 스크립트와 `hook_usage.py`, 개발자 모드일 때만 | 스크립트 실행이나 스킬 호출마다 1줄: 이름·시각·세션·폴더. 인자와 글은 담지 않는다 |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 엔진 스크립트와 `hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py`, 개발자 모드일 때만 | 스크립트 실행, 스킬 호출, 뒤의 세 훅이 판정한 호출마다 1줄: 이름·시각·세션·폴더, 거부면 이유 코드. 인자와 글은 담지 않는다 |
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
 | `<플러그인 데이터>/handback/<agent id>` | 반환 길이 훅 | 보고를 한 번 돌려보낸 서브에이전트마다 표지 하나. 표지에는 그 세션과 에이전트를 적는다 |
@@ -1809,7 +1809,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 - `HANDOFF_LOG`는 다른 실행 기록 경로를 정하고, 개발자 모드와 관계없이 기록한다. `HANDOFF_LOG=off`면 아무것도 쓰지 않는다.
 - 훅 판정마다 `~/.claude/handoffs/.state/events.jsonl`에 1줄을 덧붙인다. 줄에는 버전, 종류(`read_deny`·`bash_replace`·`return_block`·`handback_deny`·`return_pass`·`session_start`), 정수 개수만 담는다.
 - SessionStart 훅은 모드와 관계없이 세션마다 `~/.claude/logs/context-budget.log`에 시작 로드 1줄을 덧붙인다.
-- 개발자 모드가 켜져 있으면 엔진 스크립트를 실행할 때마다, 그리고 devenv 스킬이 불릴 때마다(사용자가 친 것과 모델이 `devenv:<스킬>`이라는 온전한 이름으로 부른 것) `~/.claude/state/usage/<YYYY-MM>.jsonl`에 1줄을 덧붙인다. 담는 것은 이름, 부른 쪽(스킬은 `typed`나 `model`, 스크립트는 그것을 시작한 엔진 스크립트), 시각, 세션, 폴더이고, 스크립트는 하위 명령·종료 코드·걸린 시간도 담는다. 인자·출력·대화 글은 담지 않는다. `DEVENV_USAGE_LOG=off`면 이 기록을 멈추고, 절대 경로면 그 폴더로 옮긴다. `UserPromptExpansion` 이벤트가 없는 Claude Code에서는 사용자가 친 스킬이 기록되지 않는다. 모델이 `devenv:` 접두사 없이 부른 호출은 남지 않는다(같은 이름의 사용자 명령이 같은 입력을 보낸다). 에이전트 정의의 `skills:`로 미리 실린 스킬은 부른 것으로 세지 않는다.
+- 개발자 모드가 켜져 있으면 엔진 스크립트를 실행할 때마다, 그리고 devenv 스킬이 불릴 때마다(사용자가 친 것과 모델이 `devenv:<스킬>`이라는 온전한 이름으로 부른 것) `~/.claude/state/usage/<YYYY-MM>.jsonl`에 1줄을 덧붙인다. 담는 것은 이름, 부른 쪽(스킬은 `typed`나 `model`, 스크립트는 그것을 시작한 엔진 스크립트), 시각, 세션, 폴더이고, 스크립트는 하위 명령·종료 코드·걸린 시간도 담는다. Agent 게이트, 반환 게이트, Stop 훅이 판정한 호출도 1줄씩 남는다. 담는 것은 훅 이름, `pass`나 `block`, 막았을 때의 고정된 이유 코드, 시각, 세션, 폴더여서, 어느 훅이 몇 번 판정했고 무엇을 까닭으로 몇 번 막았는지를 그 줄만으로 셀 수 있다. 되돌림 뒤에 다시 온 서브에이전트의 답은 반환 게이트가 읽지 않고 통과시키며 `pass`와 코드 `retry`로 남으므로, 길이와 상관없이 그 수도 셀 수 있다. 인자·출력·대화 글은 담지 않는다. `DEVENV_USAGE_LOG=off`면 이 기록을 멈추고, 절대 경로면 그 폴더로 옮긴다. `UserPromptExpansion` 이벤트가 없는 Claude Code에서는 사용자가 친 스킬이 기록되지 않는다. 모델이 `devenv:` 접두사 없이 부른 호출은 남지 않는다(같은 이름의 사용자 명령이 같은 입력을 보낸다). 에이전트 정의의 `skills:`로 미리 실린 스킬은 부른 것으로 세지 않는다.
 
 ### 실행 기록의 키
 기록 한 줄은 키 26개를 가진다. 아래 12개가 가장 새 키다. 값이 없는 키는 `null`이다. 옛 버전이 쓴 줄에는 이 키가 없고, 보고는 그런 줄을 Coverage에서 센다.
