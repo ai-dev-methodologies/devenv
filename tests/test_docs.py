@@ -146,6 +146,14 @@ CONTC_HANDOFF_EDITS = (
 )
 
 
+def read_rule_edits(name):
+    """The one difference of the frontmatter from the text before the split: the Read rules at the end of
+    `allowed-tools` (a skill may read its own step files, the user rules file and the handoffs)."""
+    return (("/scripts/run_report.py *)\n---\n",
+             "/scripts/run_report.py *), Read(/${CLAUDE_PLUGIN_ROOT}/skills/" + name + "/steps/*), "
+             "Read(~/.claude/devenv.local.md), Read(~/.claude/handoffs/**)\n---\n"),)
+
+
 def contc_edits(text, edits):
     """`text` with each pair of `edits` replaced once (each must be there exactly once)."""
     for old, new in edits:
@@ -729,7 +737,7 @@ class HandoffSplitTests(Base):
         # that held a script call reads "the call in SKILL.md" where the call was.
         kept = " ".join(handoff_text().split())
         missing = []
-        for para in paragraphs(contc_edits(read(HANDOFF_BEFORE), CONTC_HANDOFF_EDITS)):
+        for para in paragraphs(contc_edits(read(HANDOFF_BEFORE), CONTC_HANDOFF_EDITS + read_rule_edits("handoff"))):
             flat = " ".join(CALL_SPAN.sub(call_pointer, para).split())
             if flat not in kept:
                 missing.append(flat[:70])
@@ -744,7 +752,7 @@ class ResumeSplitTests(Base):
     def setUpClass(cls):
         cls.skill = read(RESUME)
         cls.flat = " ".join(cls.skill.split())
-        cls.before = contc_edits(read(RESUME_BEFORE), CONTC_RESUME_EDITS)
+        cls.before = contc_edits(read(RESUME_BEFORE), CONTC_RESUME_EDITS + read_rule_edits("resume-handoff"))
 
     def test_skill_md_stays_within_16000_bytes(self):
         self.assertLessEqual(len(RESUME.read_bytes()), 16000)
@@ -1983,6 +1991,16 @@ class SkillFrontmatterTests(unittest.TestCase):
                 self.assertIn("env -u CLAUDE_CODE_SESSION_ID " + SCRIPT_PREFIX + "check_handoff.py", text)
             with self.subTest(skill=name):
                 self.assertEqual(expected, set(allowed_rules(frontmatter(text).get("allowed-tools"))))
+
+    def test_a_skill_with_step_files_may_read_them(self):
+        # The plugin folder is outside the working folder, so a default-permission session is refused a Read of a
+        # step file without a rule; `//` starts an absolute path rule, hence the one `/` before the variable.
+        stepped = sorted(path.parent.name for path in ROOT.glob("skills/*/steps"))
+        self.assertEqual(["handoff", "resume-handoff"], stepped)
+        for name in stepped:
+            value = frontmatter(self.texts[name]).get("allowed-tools") or ""
+            with self.subTest(skill=name):
+                self.assertIn("Read(/${CLAUDE_PLUGIN_ROOT}/skills/" + name + "/steps/*)", value.split(", "))
 
     def test_not_pre_approved_holds_only_the_cross_verify_runner(self):
         self.assertEqual({"cross-verify": {"cross_verify_run.py"}}, NOT_PRE_APPROVED)

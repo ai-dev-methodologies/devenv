@@ -52,6 +52,10 @@ same value that every run writes to the run log as `version`.
 - The user layer can set the review round cap for one repository with the line `<absolute path>: rounds <n>` (1 to 10) in `## review-rounds`, by the path rules of `## project-off`, so raising it there leaves every other repository's cap as it is; the project layer may still only lower it. A wrong line and such a line in a project file are not applied and warn; more than one line for one repository warns, and the lowest of their valid values and of `rounds:` is the cap, so a wrong or doubled line never raises a cap the user lowered. The Agent gate, `review record`, `review status`, the close check and `points` read the same value, and the gate's refusal at the cap names the line for this repository. A `## project-off` line whose path is a link loop is now dropped with a warning and no longer stops the reader. The blueprint, README and `CLAUDE.md` now name the one exception to "a setting that loosens a guard is read from the user layer only": the project layer's `lean-limits`, up to 4 times each default (C-45).
 - A report turn now lets the main session read the repository's own handoff (`.devenv-handoff/sessions/`) by the ranges of its read plan (a range over the ordinary size limit is refused as in any turn), and with no usable plan judges it as usual when the session's folder is in that project; an implementation tier's Write or Edit of a verdict file is refused in every records area (the default `.claude/reports` and the `records_root` a project sets, in a linked worktree too), not only under the improve root (C-45).
 
+### Fixed
+
+- `/devenv:handoff` and `/devenv:resume-handoff` may now read their own `steps/` files, `~/.claude/devenv.local.md` and `~/.claude/handoffs/` without a permission prompt: a session with default permissions was refused those reads, so a handoff was not written (C-45).
+
 ## [2026.12.08-3] - 2026-12-08
 
 ### Changed
