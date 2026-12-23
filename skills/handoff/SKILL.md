@@ -1,7 +1,7 @@
 ---
 name: handoff
 description: Write a session handoff file to the project's handoff folder (.devenv-handoff/ of a git repository, which git must ignore; ~/.claude/handoffs/ outside git) without stopping any running work, so a future session can resume with full context. Read back with /resume-handoff.
-allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py *), Bash(env -u CLAUDE_CODE_SESSION_ID devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py *)
+allowed-tools: Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/handoff_state.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py *), Bash(env -u CLAUDE_CODE_SESSION_ID devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/check_handoff.py *), Bash(devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/run_report.py *), Read(/${CLAUDE_PLUGIN_ROOT}/skills/handoff/steps/*), Read(~/.claude/devenv.local.md), Read(~/.claude/handoffs/**)
 ---
 
 # Handoff Command
