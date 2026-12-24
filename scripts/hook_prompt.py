@@ -36,6 +36,12 @@ less than 60 minutes old, the main thread's Reads are limited to the session's r
 session id outside `^[A-Za-z0-9_-]{1,128}$` gets no marker. A marker that cannot be removed or written costs one
 stderr line; the prompt still passes. These phrases are separate from the full-answer keywords.
 
+Full-text turn: a prompt that asks for a text itself (TEXT_PHRASES, or TEXT_PHRASES_KO with no NOT_WORDS_KO, the Korean
+"do not", right after it) writes a second marker, `<state folder>/report-turn/<session_id>.full.json`, removed and left
+alone by the same prompts as the first. While it is less than 60 minutes old, a text a subagent wrote comes under the
+general limits only: no digest and no part limit (lane_text.py, hook_bash.py, hook_read.py). The hook's output does not
+change, and neither the full-answer keywords nor the report phrases write this marker.
+
 Lean mode is on by default (off only where the user recorded `on: false`). An unreadable lean state is judged as on,
 with one stderr line. `--root DIR` (tests and replay only; no environment
 variable changes it) replaces the state folder for devenv_state; the user rules layer follows the home folder.
@@ -76,8 +82,13 @@ EN_REPORT_PHRASES = ("full table", "full plan report", "full plan table", "full 
 KO_REPORT_PHRASES = ("전체 표", "전체표", "전체 계획 보고", "전체 계획 표", "전체 계획표", "전체 보고")  # Korean input literals: full table, full plan report, full plan table, full report
 KO_REPORT_FOLLOWERS = "를은는이가도만로좀와과에의해하줘주"  # Korean input literals: particles and verb starts allowed right after a phrase
 KO_INNER_PARTICLES = "을를의"  # Korean input literals: one particle allowed after an inner word of a three-word phrase
+# The words that ask for a text itself: for this turn the digest and the part limit of lane_text.py stay out of the way.
+TEXT_PHRASES = ("full text", "verbatim")
+TEXT_PHRASES_KO = ("전문 보여", "전문을 보여", "전문 그대로", "원문 그대로", "통째로 보여")  # Korean input literals
+NOT_WORDS_KO = r"\s?주?\s?지\s?(?:마|말)"  # Korean input literals: "do not" right after such a phrase
 SESSION_NAME = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 REPORT_TURN = "report-turn"  # folder under the state folder; hook_read.py reads the same name
+REPORT_MARK, TEXT_MARK = ".json", ".full.json"  # a session's two markers in it; lane_text.full_turn reads the second
 FULL_CONTEXT = ("[devenv lean] The user asked for a full answer: give the full table of remaining work without "
                 "shortening it, but do not build it by reading sources, handoff files or return cards here. Have a "
                 "subagent that can write files build the table (a file plus its first lines and path when it is "
@@ -174,30 +185,40 @@ def has_report_phrase(text):
     return False
 
 
-def marker_path(session, root):
-    """This session's report-turn marker, or None for a session id outside SESSION_NAME."""
+def has_text_phrase(text):
+    """True when `text` (normalized) asks for a text itself: a TEXT_PHRASES phrase (word edges), or a TEXT_PHRASES_KO
+    phrase, with or without its space, that no "do not" follows (NOT_WORDS_KO)."""
+    return any(has_word(text, p) for p in TEXT_PHRASES) or any(
+        re.search(p.replace(" ", r"\s?") + f"(?!{NOT_WORDS_KO})", text) for p in TEXT_PHRASES_KO)
+
+
+def marker_path(session, root, mark=REPORT_MARK):
+    """This session's report-turn marker (TEXT_MARK: its full-text marker), or None for a session id outside
+    SESSION_NAME."""
     if not isinstance(session, str) or not SESSION_NAME.fullmatch(session):
         return None
     folder = Path(root) if root is not None else load_sibling("devenv_state").default_root()
-    return folder / REPORT_TURN / f"{session}.json"
+    return folder / REPORT_TURN / f"{session}{mark}"
 
 
 def clear_report_turn(session, root):
-    """Remove this session's report-turn marker (a missing one is fine)."""
-    path = marker_path(session, root)
-    if path is None:
-        return
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        warn(f"report-turn marker not removed ({type(exc).__name__}: {exc})")
+    """Remove this session's report-turn and full-text markers (a missing one is fine)."""
+    for mark in (REPORT_MARK, TEXT_MARK):
+        path = marker_path(session, root, mark)
+        if path is None:
+            return
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            warn(f"report-turn marker not removed ({type(exc).__name__}: {exc})")
 
 
-def write_report_turn(session, root):
-    """Write this session's report-turn marker ({"at": epoch seconds, "written": UTC time})."""
-    path = marker_path(session, root)
+def write_report_turn(session, root, mark=REPORT_MARK):
+    """Write this session's report-turn marker (TEXT_MARK: its full-text marker) ({"at": epoch seconds, "written": UTC
+    time})."""
+    path = marker_path(session, root, mark)
     if path is None:
         return
     state = load_sibling("devenv_state")
@@ -231,6 +252,8 @@ def decide(data, root):
     if raw is None or not raw.strip():  # a notice reopened the turn (the marker stays), or nothing was typed
         return None
     text = normalized(raw)
+    if has_text_phrase(text):
+        write_report_turn(session, root, TEXT_MARK)
     if has_report_phrase(text):
         write_report_turn(session, root)
         return REPORT_CONTEXT
