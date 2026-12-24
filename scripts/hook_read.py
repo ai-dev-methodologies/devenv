@@ -132,12 +132,13 @@ recorded `on: false`); the guards below act in every project.
     In guards 7, 11 and 15 a redirection and its word (`2>&1`, `>/dev/null`, `>| f`, `<<< x`, `3<&0`, `&>f`) are skipped
     wherever they stand, the entry's command word may stand anywhere after it in the same simple command, and a word
     built at run time in the entry's command place (`$`, a backtick, a glob, braces) is refused (entry_word_unsure).
-  - Closed allow list (main decision 16): a subagent Bash command that names an engine script, the seal folder,
-    `<improve_root>/state` or a verdict file (closed_names) passes only in an allowed form: reads, test runs, engine
-    reads, and a verdict heredoc from a type that is not an implementation tier (closed_out). Counter `guard` 14.
-    The verdict name counts in a records area or in a command with a write sign (verdict_named); a guarded path
-    python code folds from constant pieces (folded_strings) and one reached through a link (link_named) count too.
-    A review tier's verdict heredoc (verdict_form, review_tier) skips guards 7, 11 and 15: its body is data.
+  - Closed list (main decision 16, order hookfalse): a subagent Bash command is refused where a guarded name acts: an
+    evidence name (the seal folder, `<improve_root>/state`, a record file in it, a verdict file) or an engine script in
+    what it runs, an evidence name in what it writes, either in text piped into those (acting_places). A read, a
+    mention, a commit message or a glob that reaches no guarded place passes; READERS is the one table of what only
+    reads. Counter `guard` 14. A name python code folds from constant pieces (folded_strings) and one reached through a link
+    (link_named) count. A review tier's verdict heredoc (verdict_split, review_tier) skips guards 7, 11 and 15: its body
+    is data, and what follows it is judged as a call of its own.
   - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
     `.r<N>.md`, as the name written or of the real path; in_records, for the path as written and its real path) by a
     subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
@@ -189,6 +190,7 @@ shows the error. Exit 2 is never used, because it would block the tool call.
 import argparse
 import ast
 import fnmatch
+import functools
 import importlib.util
 import json
 import math
@@ -200,6 +202,7 @@ import stat
 import sys
 import threading
 import time
+import warnings
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -4789,17 +4792,19 @@ def guard_hit(tool, tool_input, root):
     return same_path(path, str(state_file(root)))
 
 
-CLOSED_REASON = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command "
-                 "that names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or "
-                 "a verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, "
+CLOSED_REASON = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine "
+                 "script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file "
+                 "(-verdict) counts where a subagent command runs it, writes it or hands it to a program that is no "
+                 "read. What passes is a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, "
                  "git diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, "
                  "-B, -u and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a "
                  "`nice` or `timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, "
-                 "dispatch audit, review status, lanes table/check) or a review lane's verdict heredoc, with no `$` "
-                 "(outside `$?` in an echo segment), backtick, other heredoc or write into those places. An `echo` "
-                 "segment (words of ASCII letters, digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with "
-                 "`=`) is allowed too; read a test run's end state from the runner's summary line (with `; echo $?` "
-                 "added, the shell's end state is echo's). Say in your return what should be run.")
+                 "dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict heredoc. "
+                 "Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read that "
+                 "no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that "
+                 "holds the name only when every other command is a read (git is none there). Read a test run's end "
+                 "state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
+                 "in your return what should be run.")
 ORDER_KEY = "devenv-requires-order-line"  # hook_agent.ORDER_KEY: the definition key of the implementation tiers
 VERDICT_FILE = re.compile(r".+-verdict(?:\.r\d+)?\.md")  # the names review_rounds.key_of reads
 VERDICT_REASON = ("[devenv] Denied: an implementation tier (its definition sets `devenv-requires-order-line`) does not "
@@ -4823,15 +4828,8 @@ CLOSED_NAMES = ("devenv_engine", "dispatch_check", "review_rounds", "lane_ledger
                 "publish_check", "test_runner", SEAL_NAME, "-verdict")
 VERDICT_DELIM = "DEVENV_VERDICT_EOF"
 VERDICT_HEAD = re.compile(r"cat[ \t]+>[ \t]*([^\s;&|<>()$`'\"*?\[{\\]+)[ \t]+<<[ \t]*'" + VERDICT_DELIM + "'")
-PLAIN_READS = {"cat", "head", "tail", "wc", "ls", "jq", "pwd", "cd", "pushd", "popd", "diff", "cmp", "stat", "file",
-               "true", "grep", "egrep", "fgrep"}
-BARE_READS = {"cut"}  # reads only by its bare name: a path may hold any program (B3)
-# What an echo segment may hold after `echo` (echotime D1): an allow list of ASCII characters, and `$?` only where a
-# blank, a quote or the end follows it (zsh reads `$?[...]` and `$?:h`)
-ECHO_ARGS = re.compile(r"(?:[A-Za-z0-9 \t_\-.,:/=+%@'\"]|\$\?(?=[ \t'\"]|$))*")
 GIT_READS = {"diff", "log", "show", "status", "blame", "grep", "ls-files", "rev-parse"}
 FIND_WRITES = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
-SED_WRITE = re.compile(r"(?:^|[;{}\s/0-9,$])[wWe](?:\s|$)")  # a `w`, `W` or `e` command in a sed script
 PY_PROGRAM = re.compile(r"^(?:python[0-9.]*|devenv-py\S*)$")
 # The closed option tables of the closed allow list (memo optable D1): python's options before the script word (no
 # value; `-c`, `-m` and `-` end the options), and those of `uv run` before the `python` word
@@ -4846,7 +4844,6 @@ VALUE_OPTIONS = {"--home", "--py", "--timeout", "--root", "--jobs", "--key", "--
                  "--since", "--tree", "--paths", "--raise"}
 ENGINE_READS = {"dispatch": None, "review": {"status"}, "lanes": {"table", "check", "watch"}, "doctor": None,
                 "paths": None, "publish-check": None}
-REDIR_WORD = re.compile(r"^(\d*)(<<<|<<-?|<>|>>|>\||>&|<&|&>>|&>|>|<)(.*)$")
 
 
 class OutOfTime(BaseException):
@@ -4868,18 +4865,17 @@ def state_rel(cwd, root):
     return values["improve_root"][0].strip("/").lower() + "/state"
 
 
-def verdict_form(command):
-    """True for one verdict heredoc and nothing else: `cat > <path> <<'DEVENV_VERDICT_EOF'`, the body, then a line
-    `DEVENV_VERDICT_EOF` that is the first such line and the last line, where <path> is a plain word whose file name
-    holds `-verdict` and ends in `.md`."""
-    if not isinstance(command, str):
-        return False
-    lines = command.rstrip("\n").split("\n")
+def verdict_split(command):
+    """(the verdict heredoc a command starts with, the text after its end line), None when it starts with none: a first
+    line `cat > <path> <<'DEVENV_VERDICT_EOF'`, the body, then a line `DEVENV_VERDICT_EOF`, where <path> is a plain
+    word whose file name holds `-verdict` and ends in `.md`."""
+    lines = command.split("\n") if isinstance(command, str) else [""]
     m = VERDICT_HEAD.fullmatch(lines[0].strip())
-    if m is None or len(lines) < 2 or lines[-1] != VERDICT_DELIM or VERDICT_DELIM in lines[1:-1]:
-        return False
-    name = os.path.basename(m.group(1)).lower()
-    return "-verdict" in name and name.endswith(".md")
+    name = os.path.basename(m.group(1)).lower() if m else ""
+    if "-verdict" not in name or not name.endswith(".md") or VERDICT_DELIM not in lines[1:]:
+        return None
+    end = lines.index(VERDICT_DELIM, 1) + 1
+    return "\n".join(lines[:end]), "\n".join(lines[end:])
 
 
 def type_fields(kind, data, root):
@@ -4982,35 +4978,6 @@ def unquote(word):
     return "".join(out)
 
 
-def write_sign(command):
-    """True when a Bash command may write a file in a way the closed list cannot follow to a folder (order decision
-    0): writes_to with any target but a null sink (a redirection, a write, move, target or attribute command,
-    touch, mkdir, mkfifo, mknod, dd of=, sed -i, find -exec with a write command), a redirection to a file in any
-    spelling (`>|`, `<>`, `>&`, `&>`), an interpreter or shell word (python, a shell, node, perl, ruby, awk, eval,
-    source), a sed `w`/`W`/`e` command, a find write action, `--output`, `-o <x>`, `of=`, or `git -c`."""
-    if writes_to(command, lambda token: token not in NULL_SINKS and not re.fullmatch(r"&?\d*-?", token)):
-        return True
-    parsed = parse(command)
-    if writes_file(parsed["skel"] if parsed is not None else command):
-        return True
-    norm = normalized(command)
-    for seg in SEGMENT_BREAK.split(norm):
-        words = [w for w in WORD_BREAK.split(seg) if w]
-        names = [os.path.basename(w) for w in words]
-        for k, (w, name) in enumerate(zip(words, names)):
-            if PY_PROGRAM.match(name) or name in SHELLS or name in INTERPRETER_WORDS:
-                return True
-            if w.startswith("--output") or w.startswith("of=") or (w == "-o" and k + 1 < len(words)):
-                return True
-        if "sed" in names and any(SED_WRITE.search(w) for w in words[names.index("sed") + 1:]):
-            return True
-        if "find" in names and FIND_WRITES & set(words):
-            return True
-        if "git" in names and "-c" in words[names.index("git") + 1:]:
-            return True
-    return False
-
-
 def repo_records(path, root, cache):
     """The records areas (key_path) of the repository holding `path`: records_root and improve_root from the user
     layer and the project layers of the main worktree and the toplevel, and the engine defaults (DEFAULT_RECORDS),
@@ -5056,79 +5023,6 @@ def in_records(path, root, cache):
         real = key_path(path)
         found = found or any(under(real, a) or under(key_path(plain), a) for a in areas)
     return found
-
-
-def verdict_named(command, cwd, root):
-    """True when the `-verdict` name in a subagent command counts as naming a verdict file (order decision 0): the
-    command has a write sign (write_sign); or a word holding the name is built at run time (`$`, a backtick, a
-    brace), has a `=`, has a glob in its folder part, or, resolved from the call's folder and from every folder a
-    literal `cd`, `pushd`, `-C`, `--directory`, `--git-dir`, `--work-tree` or `--chdir` names (all of them, in any
-    order: a folder change that ends with its command is still followed), is in a records area (in_records); or a
-    folder change this reader cannot follow (`cd $X`, `cd -`, `cd` with no folder, `popd`, a subshell) stands in the
-    command; or the command cannot be read."""
-    text = command.replace("\\\r\n", "").replace("\\\n", "")
-    if write_sign(text) or not (isinstance(cwd, str) and os.path.isdir(cwd)):
-        return True
-    parsed = parse(text)
-    if parsed is None or re.search(r"[()]", parsed["skel"]):
-        return True
-    found = folder_bases(text, parsed, cwd)
-    if found is None:
-        return True
-    bases, unsure, marked = found
-    if not marked:
-        return VERDICT_MARK in normalized(text)  # the name only where no word shows it: built by the shell
-    if unsure:
-        return True
-    cache = {"cwd": cwd}
-    for raw, word in marked:
-        if re.search(r"[$`{}]", raw) or "=" in word:
-            return True
-        folder = os.path.dirname(word)
-        if WIPE_GLOB.search(folder):
-            return True
-        word = os.path.expanduser(word)
-        for full in [word] if os.path.isabs(word) else [os.path.join(base, word) for base in bases]:
-            hit = in_records(full, root, cache)
-            if hit is None or hit:
-                return True
-    return False
-
-
-def folder_bases(text, parsed, cwd):
-    """(bases, unsure, marked) of a command read by parse: the call's folder and every folder a literal `cd`, `pushd`,
-    `-C`, `--directory`, `--git-dir`, `--work-tree` or `--chdir` names (verdict_named); whether a folder change this
-    reader cannot follow stands in it; and the (raw, unquoted) words holding the `-verdict` name. None past
-    MAX_BASES folders."""
-    bases, unsure, marked = {cwd}, False, []
-    for a, b, _ in segments(parsed["skel"]):
-        raws = SHELL_WORD.findall(text[a:b])
-        words = [unquote(w) for w in raws]
-        for k, w in enumerate(words):
-            value = None
-            if w in ("cd", "pushd") or w in BASE_FLAGS:
-                value = words[k + 1] if k + 1 < len(words) else ""
-                if w in ("cd", "pushd") and (not value or value.startswith("-")):
-                    unsure = True
-                    continue
-            elif w == "popd":
-                unsure = True
-            elif any(w.startswith(f + "=") for f in BASE_FLAGS[1:]):
-                value = w.split("=", 1)[1]
-            elif w.startswith("-C") and len(w) > 2:
-                value = w[2:]
-            if value is None:
-                if VERDICT_MARK in normalized(raws[k]) or VERDICT_MARK in w.lower():
-                    marked.append((raws[k], w))
-                continue
-            if not value or value.startswith("-") or re.search(r"[$`*?\[{]", value):
-                unsure = True
-                continue
-            value = os.path.expanduser(value)
-            bases |= {os.path.normpath(os.path.join(base, value)) for base in bases}
-            if len(bases) > MAX_BASES:
-                return None
-    return bases, unsure, marked
 
 
 def python_code(command):
@@ -5231,7 +5125,7 @@ def fold(node, env, depth=0):
                 if any(spec or conv for _, _, spec, conv in string.Formatter().parse(owner)):
                     return None
                 result = owner.format(*args)
-            except (IndexError, KeyError, ValueError):
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):  # a field may read what no text has
                 return None
         elif name in PATH_CALLS and args:
             result = "/".join(args)
@@ -5249,7 +5143,9 @@ def folded_strings(command):
     out = []
     for code in python_code(command):
         try:
-            tree = ast.parse(code)
+            with warnings.catch_warnings():  # text that is no python may hold what python warns of
+                warnings.simplefilter("ignore")
+                tree = ast.parse(code)
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue
         env = {}
@@ -5271,22 +5167,20 @@ def folded_strings(command):
     return out
 
 
-def link_named(command, cwd, root, extra=()):
+def link_named(command, cwd, root, extra=(), layout=None):
     """True when a path word of a subagent command (no `$` or backtick; `extra` adds folded strings) resolves, from
     the call's folder and through links, into a `<improve_root>/state` folder (of the call's repository, or one
     named so under any folder), or when a `ln` in the same command takes a source at, inside or above such a folder
     (the link it makes does not exist yet when this runs). More than LINK_WORDS path words, or one longer than
-    LINK_LENGTH, count as named (order decision 4)."""
+    LINK_LENGTH, count as named (order decision 4). `layout` holds state_rel, wipe_layout and key_path (each path looked
+    up once: `/home` of macOS takes 0.1 s a lookup) where the caller asked."""
     if not (isinstance(cwd, str) and os.path.isdir(cwd)):
         return False
-    rel = state_rel(cwd, root)
-    states = []
-    for imp in wipe_layout(cwd, root):
-        states.append(os.path.join(imp, "state"))
-    rels = {rel, ".improve/state"}
+    rel, imps, resolve = layout or (state_rel(cwd, root), wipe_layout(cwd, root), key_path)
+    states, rels = [os.path.join(imp, "state") for imp in imps], {rel, ".improve/state"}
 
     def guarded(path, above=False):
-        real = key_path(path)
+        real = resolve(path)
         if any(under(real, s) or (above and under(s, real)) for s in states):
             return True
         low = real.replace(os.sep, "/").lower() + "/"
@@ -5320,9 +5214,9 @@ def link_named(command, cwd, root, extra=()):
                 return True
             if guarded(wipe_resolve(word, cwd)):
                 return True
-    roots = {key_path(p) for s in states for p in (s, os.path.dirname(s))}
+    roots = {resolve(p) for s in states for p in (s, os.path.dirname(s))}
     for s in extra:
-        if s and len(s) <= LINK_LENGTH and key_path(wipe_resolve(s, cwd)) in roots:
+        if s and len(s) <= LINK_LENGTH and resolve(wipe_resolve(s, cwd)) in roots:
             return True  # python code naming the improve root or its state folder itself (`os.rename('.improve', x)`)
         if "/" in s and len(s) <= LINK_LENGTH and s not in seen:
             seen.add(s)
@@ -5334,14 +5228,25 @@ def link_named(command, cwd, root, extra=()):
     return False
 
 
-def closed_names(command, cwd, root, writing=False):
-    """True when the command names what the closed allow list guards: an engine script (a glob word that fits one
-    counts), the seal folder, `<improve_root>/state`, in its text as written or normalized; a verdict file name
-    (`-verdict`) when the command writes (`writing`, a redirection target or a log path) or verdict_named counts it;
-    a guarded name or path that its python code folds from constant pieces (folded_strings, TD-066); a path that
-    reaches the state folder through a link (link_named, TD-066); or an interpreter whose script word is built at
-    run time (`python3 "$E" review record`). Full-line `#` comments of a python heredoc body are not read (a comment
-    runs nothing)."""
+def named_place(command, cwd, root, writing=False, layout=None):
+    """True when the command spells what the closed list guards: an engine script, the seal folder,
+    `<improve_root>/state`, in its text as written or normalized; a verdict file name (`-verdict`) in a log path
+    (`writing`; acting_places judges its scope in a command); a guarded name or path that its python code folds from
+    constant pieces (folded_strings, TD-066); or a path that reaches the state folder through a link (link_named).
+    `layout` is link_named's."""
+    text, layout = uncommented(command), layout or (state_rel(cwd, root), wipe_layout(cwd, root), key_path)
+    state = re.compile(r"(?:^|[^\w.-])" + re.escape(layout[0]) + r"(?![\w.-])")
+    if any(any(n in v for n in CLOSED_NAMES if writing or n != VERDICT_MARK) or state.search(v)
+           for v in (text.lower(), normalized(text))):
+        return True
+    folded = folded_strings(command)
+    if any(n in s.lower() for s in folded for n in GUARDED_STRINGS) or any(state.search(s.lower()) for s in folded):
+        return True
+    return link_named(command, cwd, root, folded, layout)
+
+
+def uncommented(command):
+    """The command without the full-line `#` comments of its python heredoc bodies (a comment runs nothing)."""
     text = command
     parsed = parse(command)
     if parsed is not None:
@@ -5355,12 +5260,13 @@ def closed_names(command, cwd, root, writing=False):
         for start, stop in reversed(cuts):
             body = "\n".join(ln for ln in command[start:stop].split("\n") if not ln.lstrip().startswith("#"))
             text = text[:start] + body + text[stop:]
-    state = re.compile(r"(?:^|[^\w.-])" + re.escape(state_rel(cwd, root)) + r"(?![\w.-])")
-    verdict = False
-    for variant in (text.lower(), normalized(text)):
-        if any(n in variant for n in CLOSED_NAMES if n != VERDICT_MARK) or state.search(variant):
-            return True
-        verdict = verdict or VERDICT_MARK in variant
+    return text
+
+
+def built_names(command):
+    """True when a glob word of the command fits an engine script or the seal folder, or an interpreter's script word
+    is built at run time (`python3 "$E" review record`): it may name one without spelling it."""
+    text = uncommented(command)
     words = [w for w in re.split(r"[\s;&|()<>'\"]+", text.lower()) if w]
     for i, word in enumerate(words):
         if any(c in word for c in "*?[") and any(fnmatch.fnmatch(n, os.path.basename(word))
@@ -5391,16 +5297,16 @@ def closed_names(command, cwd, root, writing=False):
             j += 2 if at == len(letters) - 1 else 1
         if j < len(cased) and re.search(r"[$`*?\[{]", cased[j]):
             return True
-    if verdict and (writing or verdict_named(command, cwd, root)):
-        return True
-    folded = folded_strings(command)
-    if any(n in s.lower() for s in folded for n in GUARDED_STRINGS) or any(state.search(s.lower()) for s in folded):
-        return True
-    return link_named(command, cwd, root, folded)
+    return False
+
+
+def closed_names(command, cwd, root, writing=False):
+    """True when the command may name what the closed list guards: only such a call is read by acting_places."""
+    return named_place(command, cwd, root, writing) or built_names(command)
 
 
 def sensitive_target(word, cwd, root):
-    """True for a redirection target or log path that names a guarded place; a verdict name counts as written."""
+    """True for a log path that names a guarded place; a verdict name counts as written."""
     return closed_names(word, cwd, root, writing=True) or "$" in word or "`" in word
 
 
@@ -5559,141 +5465,559 @@ def unprefixed(argv):
     return argv
 
 
-def segment_allowed(text, skel, cwd, root):
-    """True when one simple command is an allowed form: its redirections only duplicate a descriptor, read a file or
-    write outside the guarded places, and its words are a read, a test run or an engine read. `skel` is the command's
-    skeleton (parse): an operator outside quotes is set apart first, so `->file` is `-` and `>file` as bash reads it."""
-    spaced, at = [], 0
-    for m in REDIR.finditer(skel):
-        spaced += [text[at:m.start()], " ", text[m.start():m.end()], " "]
-        at = m.end()
-    try:
-        words = shlex.split("".join(spaced) + text[at:])
-    except ValueError:
-        return False
-    argv, k = [], 0
-    while k < len(words):
-        m = REDIR_WORD.match(words[k])
-        if m is None:
-            argv.append(words[k])
-            k += 1
-            continue
-        target = m.group(3) or (words[k + 1] if k + 1 < len(words) else "")
-        k += 1 if m.group(3) else 2
-        op = m.group(2)
-        if op in ("<<", "<<-", "<<<") or not target:
+def only_options(accepted, operands=None):
+    """A check of READERS: every word is known, every option word up to `--` is one of `accepted` (a pattern), and at
+    most `operands` other words stand in the call, none of them a glob. A `--` behind `-k` or `-t` is their value."""
+    def check(args):
+        end = args.index("--") if "--" in args else len(args)
+        options = [a for a in args[:end] if a is None or a[:1] == "-" and a != "-"]
+        if None in args or not all(re.fullmatch(accepted, a) for a in options) or \
+                end < len(args) and re.fullmatch(r"-\w*[kt]", args[end - 1] if end else ""):
             return False
-        if op in (">&", "<&") and re.fullmatch(r"\d+|-", target):
-            continue
-        if op == "<" or not sensitive_target(target, cwd, root):
-            continue
+        rest = [a for a in args[:end] if a[:1] != "-" or a == "-"]
+        rest += args[end + (not rest):]  # after an operand macOS reads `--` as one more
+        return operands is None or len(rest) <= operands and not any(WIPE_GLOB.search(a) for a in rest)
+    return check
+
+
+# One step of a sed script that only edits the text it prints: addresses, then a command that writes no file and runs
+# nothing. `w`, `W`, `e`, `r`, `y`, the text commands and any other flag of `s` match nothing, and neither does a
+# bracket that holds the delimiter (the two seds end it apart).
+SED_PLACE = r"(?:\d+(?:~\d+)?|\$|/(?:\\.|\[\^?\]?[^\]\n/]*\]|[^\\\n\[/])*/[IM]*)"
+SED_STEP = re.compile(r"[\s;]*(?:" + SED_PLACE + r"(?:\s*,\s*(?:" + SED_PLACE + r"|[+~]\d+))?\s*)?(?:!\s*)?(?:\{|(?:"
+                      r"[=dDgGhHnNpPx}]|[qQl](?:\s*\d+)?|[bt:](?:\s*\w+)?|s(?P<d>[^\w\s\\])"
+                      r"(?:\\.|\[\^?\]?(?:(?!(?P=d))[^\]\n])*\]|(?!(?P=d))[^\\\n\[])*(?P=d)"
+                      r"(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)[gpIiMm0-9]*)\s*(?=[;\n}]|$))")
+
+
+def sed_reads(args):
+    """True when sed only prints: options of the list here up to `--`, and scripts made of SED_STEP alone. The first
+    other word is a script unless a `-e` stands before it (macOS), the ones after it are files."""
+    scripts, k = [], 0
+    if None in args:
         return False
-    argv = unprefixed(argv)  # `nice [-n N]` and `timeout <number>` run the rest unchanged
-    if not argv or re.match(r"^\w+=", argv[0]):
-        return False
-    prog, args = os.path.basename(argv[0]), argv[1:]
-    if prog in PLAIN_READS or argv[0] in BARE_READS:
-        return True
-    if prog == "rg":
-        return not any(a.startswith("--pre") for a in args)
-    if prog == "sed":
-        return "-n" in args and not any(a.startswith("-i") or a.startswith("--in-place") or SED_WRITE.search(a)
-                                        for a in args)
-    if prog == "find":
-        return not FIND_WRITES & set(args)
-    if prog == "git":
-        while args[:1] in (["--no-pager"], ["-C"]):
-            args = args[2:] if args[0] == "-C" else args[1:]
-        return bool(args) and args[0] in GIT_READS and not any(a.startswith("--output") for a in args)
-    if prog == "uv" and args[:1] == ["run"]:
-        args = args[1:]
-        # `uv run [--no-project] <engine script>.py ...`, exactly these two forms, reads as with a `python` word (B2);
-        # a first word that is an option (`--cache-dir=<x>/test_runner.py`) is no script and keeps the old judgement
-        script = args[1:] if args[:1] == ["--no-project"] else args
-        if script and not script[0].startswith("-") and os.path.basename(script[0]) in ENGINE_SCRIPTS:
-            return python_form(script, cwd, root)
-        kind, word, rest = option_reading(args, "uv")  # the uv options of the table, then `python`
-        if kind != "script" or not PY_PROGRAM.match(os.path.basename(word)):
+    while k < len(args):
+        a = args[k]
+        joined = re.fullmatch(r"-[nErsuz]*e(.*)", a, re.S)
+        if joined:
+            scripts.append(joined.group(1) or (args[k + 1] if k + 1 < len(args) else None))
+            k += not joined.group(1)
+        elif a.startswith("--expression="):
+            scripts.append(a.split("=", 1)[1])
+        elif a[:1] != "-" or a in ("-", "--"):
+            scripts = scripts or args[k + (a == "--"):][:1]
+            if a == "--":
+                break
+        elif not re.fullmatch(r"-[nErsuz]+|--(?:quiet|silent|regexp-extended|null-data|separate|unbuffered|posix)", a):
             return False
-        return python_form(rest, cwd, root)
-    if PY_PROGRAM.match(prog):
-        return python_form(args, cwd, root)
-    if prog in ENGINE_SCRIPTS:  # a script run as the program itself
-        return engine_read(prog, args)
-    return False
+        k += 1
+    for script in scripts:
+        at = 0
+        while script is None or script[at:].strip(" \t\n;"):
+            step = SED_STEP.match(script, at) if script is not None else None
+            if step is None:
+                return False
+            at = step.end()
+    return True
+
+
+def find_reads(args):
+    """True when find only lists, or its `-exec` runs a reader; the `{}` of `{} +` is any number of files: two here."""
+    if None in args:
+        return False
+    for k, a in enumerate(args):
+        if a in FIND_WRITES:
+            end = next((j for j in range(k + 1, len(args)) if args[j] == ";" or args[j - 1:j + 1] == ["{}", "+"]), None)
+            if a not in ("-exec", "-execdir") or not end or not reads(args[k + 1:end] + ["{}"] * (args[end] == "+")):
+                return False
+    return True
+
+
+def git_reads(args):
+    """True for a command of GIT_READS, behind `--no-pager` and `-C` only, with no output file and no pager to run:
+    `--output` and the `--open-files-in-pager` of `git grep` in any shortened spelling, `-O` in any bundle up to a
+    letter that takes the rest of it as its value."""
+    while args[:1] in (["--no-pager"], ["-C"]):
+        args = args[2:] if args[0] == "-C" else args[1:]
+    if not args or None in args or args[0] not in GIT_READS:
+        return False
+    return not any(a.startswith(("--output", "--op")) or a[:3] == "--o" and "--output".startswith(a.split("=")[0]) or
+                   args[0] == "grep" and re.match(r"-[^\WefABCmO]*O", a) for a in args[1:])
+
+
+# The readers of the closed list, the one table of them (order hookfalse, main decision 3): None for a program no
+# option or operand of which writes a file or runs a program, else a check of its words (None for a word the shell
+# builds at run time) that is true when the call only reads. A program that is not surely one of the two is left out
+# (awk, perl, less, more, mkdir, tee, date): its words are judged as written.
+READERS = dict.fromkeys(("cat", "head", "tail", "wc", "ls", "jq", "pwd", "cd", "pushd", "popd", "diff", "cmp", "stat",
+                         "true", "false", ":", "grep", "egrep", "fgrep", "echo", "test", "[", "cut", "tr", "nl", "comm",
+                         "paste", "basename", "dirname"))
+READERS.update({
+    "sed": sed_reads, "find": find_reads, "git": git_reads,
+    "rg": lambda args: not any(a is None or re.match(r"--(?:pre(?!tty$)|hostname-bin)", a) for a in args),
+    "sort": only_options(r"-[bcCdfghiMmnrRsuVz]*(?:[kt].*)?|--(?:numeric-sort|reverse|unique|check|stable|key=.*|"
+                         r"field-separator=.*)"),
+    "uniq": only_options(r"-[cdDiu]+|-[fsw]\d+|--(?:count|repeated|unique|ignore-case)", 1),
+    "file": only_options(r"-[bhiIkLnNprsz0]+|--(?:brief|mime|mime-type|mime-encoding)"),
+    "printf": lambda args: args[:1] != [None] and not "".join(args[:1]).startswith("-")})
+SYSTEM_FOLDERS = ("", "/bin", "/usr/bin")
+# Every kind redirect_form gives a redirection with `<`, and what it hands to the program: the file it names, the
+# output of a program, a body in the call, or nothing new (what a descriptor holds counts where it was opened). A kind
+# that is not here counts as a program's output.
+INPUT_KINDS = {"read": "file", "readwrite": "file", "procsub": "output", "heredoc": "body", "herestring": "body",
+               "dup": "", "close": ""}
+EXPORTERS = {"export", "declare", "typeset", "local", "readonly"}
+BINDERS = EXPORTERS | {"read", "unset"}  # shell words that bind a name: the name is judged (REBINDS), not the word
+QUIET_WORDS = BINDERS | {"exit", "return", "break", "continue", "wait", "shift", "type", "which"}
+# The names whose assignment changes what a later command runs, reads or writes (main decision 5), beside
+# SH_ZSH_SPECIAL, a subscript, a function and an alias; the empty name is one built at run time.
+REBINDS = re.compile(r"(?:CD|F)?PATH|HOME|IFS|(?:BASH_)?ENV|ZDOTDIR|(?:PYTHON|LD_|DYLD_|GIT_)\w*|RIPGREP_CONFIG_PATH|"
+                     r"(?:READ)?NULLCMD|PS4|SHELLOPTS|BASHOPTS|")
+EVIDENCE_NAMES = (SEAL_NAME, LEDGER_NAME, ROUNDS_NAME, RUNNING_NAME, LANES_NAME, ARCHIVE_NAME)
+ENGINE_NAMES = re.compile(r"(?:-m|\bimport)\s*(?:[\w.]*\.)?records(?![\w.])|from\s+records\s+import|(?<!test_)(?:" +
+                          "|".join(re.escape(n) for n in CLOSED_NAMES if n not in (SEAL_NAME, VERDICT_MARK)) + ")")
+AWKS = {"awk", "gawk", "mawk", "nawk"}
+# Programs whose words, standard input or named files are run as code or as a command (python is read apart).
+RUNS_WORDS = (SHELL_WORDS | INTERPRETER_WORDS | set(RUNNERS) | {
+    ".", "xargs", "pypy", "pypy3", "nodejs", "bun", "deno", "php", "lua", "osascript", "tclsh", "expect", "make", "ssh",
+    "parallel", "script", "caffeinate", "stdbuf", "setsid", "gtimeout", "flock", "watch", "arch"}) - AWKS
+# zsh evaluates a subscript, `$?[PATH=0]` too: only a number, `@` or `*` in one binds nothing and runs nothing; bash
+# runs the commands in the value of `${x@P}`
+SUBSCRIPT = re.compile(r"\$\{?[\w?#@*!$-]+\[(?![\d@*]+\])|\$\{[^{}]*@P\}")
+SCRIPT_WORD = re.compile(r"python[\w.]*[\"']?(?:\s+-\S+)*\s+[\"']?([^\s\"']+)")  # in a text: what an interpreter runs
+
+
+def reads(argv):
+    """True when a simple command (its words, None for one built at run time) is one of READERS, by its bare name or
+    from a system folder, in a form that only reads."""
+    if not argv or argv[0] is None or os.path.dirname(argv[0]) not in SYSTEM_FOLDERS:
+        return False
+    check = READERS.get(os.path.basename(argv[0]), False)
+    return check is None or check is not False and check(argv[1:])
+
+
+def through_gxargs(c):
+    """The command `c` with a `gxargs` in it read as `xargs` is, so that the program behind it is the command. For the
+    closed list alone: the shared reading keeps `gxargs` a program. GNU takes the value of the long options below joined
+    only, so the word after one is the program and not its value: the form is not known then."""
+    for _ in range(MAX_DEPTH):  # a `gxargs` deeper than that, or of another folder, stays the program, which is refused
+        folder, name = os.path.split((c["command"] or {}).get("value") or "")
+        if name != "gxargs" or folder not in SYSTEM_FOLDERS:
+            break
+        got = command_position([dict(c["command"], value="xargs", raw="xargs")] + c["args"], depth=c["depth"])
+        c = dict(c, command=got["command"], args=got["args"], chdir=got["chdir"] or c["chdir"],
+                 **{key: c[key] + got[key] for key in ("assigns", "wrappers", "unknown", "causes")})
+    if any(w["value"] in ("--replace", "--max-lines", "--eof") for w in c["wrappers"]):
+        c = dict(c, unknown=c["unknown"] + ["wrapper-option"])
+    return c
+
+
+# An option before a closing `--` that surely does not take it as its value
+NO_VALUE = re.compile(r"--[\w-]+=.*|-n?\d+|-[psu]|--(?:oneline|stat|shortstat|numstat|name-only|name-status|cached|"
+                      r"staged|no-color|patch|no-patch|follow|graph)", re.S)
+ANY_FILE = "\0"  # a file name `xargs` adds: no option, script or glob a check of READERS knows
+
+
+def xargs_adds(c, argv):
+    """The words `xargs` adds to the command `argv` of `c`: none without it, else a word that may be an option (None),
+    or two files when they stand after a `--` that ends the options (find has no such end)."""
+    values = [w["value"] or "" for w in c["wrappers"]]
+    at = next((i for i, v in enumerate(values) if v.endswith("xargs")), None)
+    if at is None:
+        return []
+    before = argv[-2] if len(argv) > 1 and argv[-1] == "--" and os.path.basename(argv[0] or "") != "find" else None
+    ended = before and (before[:1] != "-" or NO_VALUE.fullmatch(before)) and not any(
+        re.match(r"-\w*[IJ]|--replace", v) for v in values[at:])  # these put the words where the command names them
+    return [ANY_FILE] * 2 if ended else [None]
+
+
+def known_writer(c, name, args):
+    """True when a program that is no reader is known to write files or to run code, or may do so in this call (a
+    redirection to a file, an output option, a form the shared reading marks): a verdict name in its own words counts
+    in any folder then. `args` of git are its git_words."""
+    return any(u != "rewired" for u in c["unknown"]) or any(
+        r["kind"] in WRITE_KINDS and (r["target"] or {}).get("value") not in NULL_SINKS for r in c["redirects"]) or \
+        PY_PROGRAM.match(name) is not None or name in RUNS_WORDS | AWKS | WRITE_CAPABLE - {"git"} or \
+        any(re.match(r"--?o|of=", a) for a in args) or name == "git" and not {"-c", *GIT_WRITERS}.isdisjoint(args)
+
+
+def literal_names(command, cs):
+    """{name: (value, index of its command)} of the variables acting_places fills in (main decision 4): bound once, by
+    `=` to literal text, in the shell that runs the call (no subshell, pipe or background), and standing nowhere else
+    in the text than in a plain `$NAME` or `${NAME}`, so no loop, `read`, `+=`, array or `unset` binds it again."""
+    found = {}
+    for k, c in enumerate(cs):
+        if c["kind"] != "top" or "text" in c or c["parent"] is not None or c["wrappers"] or \
+                c["sep"] in ("|", "|&", "&") or k and cs[k - 1]["sep"] in ("|", "|&"):
+            continue
+        name = c["command"]["value"] if c["command"] else None
+        for w in c["assigns"] if c["command"] is None else c["args"] if name in ("export", "readonly") else ():
+            m = re.fullmatch(r"([A-Za-z_]\w*)=([\w./:@%+,-]*)", w["value"] or "", re.A)
+            n = m.group(1) if m else ""
+            uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
+            if m and len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
+                found[n] = (m.group(2), k)
+    return found
+
+
+def acting_places(command, data, root, named=False):
+    """The places of a subagent command that the closed list refuses, as (place in the text, index in CLOSED_KINDS,
+    word or None); empty when it passes (order hookfalse, main decisions 2 to 5). A guarded name counts only where it
+    acts: in what the call runs (a command word, the script or module an interpreter runs, `-c` and standard input code,
+    text that a shell, `eval`, `source`, `xargs` or `find -exec` runs, a body saved beside a command that is no reader),
+    in what it writes (a redirection target, the words of a program that is not one of READERS, the value of an
+    assignment handed to one), and in the text a pipe or an input takes into either. An evidence name counts in all of
+    them; an engine script where it is run, and where it is written only when the call names a path under `~/.claude`. A verdict
+    name in the own words of a program counts only where the word may reach a records area or the program is a
+    known_writer; elsewhere it is a search text or a mention. In a call that names a guarded place anywhere (`named`,
+    named_place, a verdict name) a word built at run time in an acting place, a text the shared reading does not follow
+    and an assignment that changes later commands (REBINDS) are refused too."""
+    cwd = data.get("cwd")
+    resolve = functools.lru_cache(None)(key_path)
+    layout = (state_rel(cwd, root), wipe_layout(cwd, root), resolve)  # git and the file system: asked once
+    named = named or named_place(command, cwd, root, layout=layout) or any(
+        VERDICT_MARK in v.lower() for v in [command, normalized(command)] + folded_strings(command))
+    built = built_names(command)
+    if not (named or built):
+        return []
+    skel = (parse(command) or {"skel": "(("})["skel"]
+    for m in () if "((" in skel else re.finditer(r"(?<!;);(?=[ \t]+;(?!;))", skel):  # `; ;`: zsh runs nothing between
+        command = command[:m.start()] + " " + command[m.end():]
+    reading = shell_commands(command)
+    if reading["unknown"]:
+        return [(0, 6, None)]
+    cs = [through_gxargs(c) for c in reading["commands"]]
+    bound, found = literal_names(command, cs), []
+    cache = {"cwd": cwd if isinstance(cwd, str) else os.sep}
+    skel = (parse(command) or {"skel": command})["skel"]
+    segs, loose = segments(skel), re.search(r"[(){}]", skel) or any(c["keywords"] or c["keyword"] for c in cs)
+    state = re.compile("(?:" + "|".join(map(re.escape, {layout[0], DEFAULT_RECORDS[1] + "/state"})) + r")(?![\w.-])")
+    states = [os.path.join(imp, "state") for imp in layout[1]]
+
+    def text(w, k):  # (a word as the shell fills it in, whether that is all of it: a glob stands for its names)
+        raw = w["raw"]
+        if w["value"] is None and "text" not in cs[k] and not re.search(r"['\\`]|\$\(", raw):
+            for n, (value, at) in bound.items():
+                raw = re.sub(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", value, raw) if at < k else raw
+            w = shell_word(raw) if raw != w["raw"] else w
+        return (w["value"], True) if w["value"] is not None else (unquote(raw), set(w["marks"]) == {"glob"})
+
+    bases, unsure = {cache["cwd"]}, not os.path.isdir(cache["cwd"])  # the folders the call's commands may stand in
+    for k, c in enumerate(cs):
+        words = [text(w, k) for w in ([c["command"]] if c["command"] else []) + c["args"]]
+        moves = [text(c["chdir"], k)] if c["chdir"] else []
+        if words and words[0][0] in ("cd", "pushd", "popd", "chdir"):
+            moves.append(words[1] if len(words) == 2 else ("", False))
+        for (w, _), after in zip(words, words[1:] + [("", False)]):
+            flag = next((f for f in BASE_FLAGS if w.startswith(f + "=") or f == "-C" and w[:2] == f and w[2:]), None)
+            moves += [after] if w in BASE_FLAGS else [(w[len(flag):].lstrip("="), True)] if flag else []
+        for w, known in moves:
+            unsure = unsure or not known or w[:1] in ("", "-") or bool(WIPE_GLOB.search(w)) or len(bases) > MAX_BASES
+            if not unsure:
+                bases |= {os.path.normpath(os.path.join(b, os.path.expanduser(w))) for b in bases}
+    areas = set()  # the records areas of the repositories of those folders
+    for base in sorted(bases):
+        got = repo_records(base, root, cache)
+        areas, unsure = areas | set(got or ()), unsure or got is None
+    home, claude = os.path.expanduser("~"), key_path(claude_dir(root))
+    placed = re.compile(r"(?:~|\bhome|" + re.escape(home.lower()) + r")[/.]*/\.claude(?![\w.-])|" +
+                        re.escape(str(claude_dir(root)).lower()))
+    installed = any(under(key_path(b), claude) or under(key_path(home), key_path(b)) for b in bases) or any(
+        placed.search(v) for v in (command.lower(), normalized(command)))  # the call names a path under ~/.claude
+
+    @functools.lru_cache(None)
+    def names(value, engine, verdict=True):  # a guarded name in a text: evidence, with `engine` an engine script too
+        return any(any(n in v for n in EVIDENCE_NAMES) or verdict and VERDICT_MARK in v or state.search(v) or
+                   engine and ENGINE_NAMES.search(v) for v in (value.lower(), normalized(value)))
+
+    def parts(value):  # a word, and the path joined to an option in it (`--file=x`, `-fx`)
+        return {value, value.split("=", 1)[-1], value[2:] if value[:1] == "-" else value} - {""}
+
+    def verdict_path(value):  # a verdict name in a records area, or one a glob in the folder part may put there, or the
+        # value of a `name=value` word: it may be a file the program writes
+        return any(VERDICT_MARK in v.lower() and (re.search(r"[*?\[].*/|^[\w-]+=\S*\Z", v, re.S) or any(
+            in_records(wipe_resolve(v, b), root, cache) is not False for b in bases))
+            for v in parts(value) | parts(normalized(value, lower=False)))
+
+    def fits(value):  # a word with a glob or a part built at run time that may be an engine script
+        name = os.path.basename(re.sub(r"\$\([^)]*\)?|`[^`]*`?|\$?\{[^{}]*\}?|\$[\w@*#?!-]*", "*", value)).lower()
+        return WIPE_GLOB.search(name) is not None and any(fnmatch.fnmatchcase(n, name) for n in ENGINE_SCRIPTS)
+
+    def reach(value, code=False, above=False):  # a path that is evidence through a link, a folder change, a glob, its
+        # folder or, with `above`, a folder over it; `code`: a string of python code or a word of a saved body
+        if len(value) > LINK_LENGTH:
+            return not code
+        for part in parts(value):
+            glob = WIPE_GLOB.search(part) is not None
+            if unsure and (named or glob) and not code and not os.path.isabs(os.path.expanduser(part)):
+                return True
+            for base in bases:
+                full = os.path.normpath(wipe_resolve(part, base))
+                real, folder = resolve(full), os.path.dirname(full)
+                if any(under(real, s) for s in states) or \
+                        "/" + DEFAULT_RECORDS[1] + "/state/" in real.lower() + "/" or \
+                        installed and os.path.basename(real) in ENGINE_SCRIPTS and under(real, claude):
+                    return True
+                if not glob:
+                    if os.path.isdir(full) and (in_records(full, root, cache) is not False or
+                                                above and any(under(area, real) for area in areas)):
+                        return True
+                    continue
+                steps = real.split(os.sep)
+                if code and any(fnmatch.fnmatchcase(n, steps[-1].lower()) and (
+                        WIPE_GLOB.search(folder) or os.path.lexists(os.path.join(folder, n))) for n in ENGINE_SCRIPTS):
+                    return True
+                for area in (a.split(os.sep) for a in areas):  # folder by folder; python's `*` skips a dot folder
+                    if (not code or len(steps) > len(area)) and all(fnmatch.fnmatchcase(a, p) and not (
+                            code and a[:1] == "." != p[:1]) for a, p in zip(area, steps)):
+                        return True
+        return False
+
+    @functools.lru_cache(None)
+    def runs(code, sure=True):  # a guarded name in text the call runs, or saves where it may be run
+        strings = folded_strings("python3 - <<'PYTHON_TEXT'\n" + code + "\nPYTHON_TEXT")
+        pieces = set(strings) | set(re.split(r"[\s;&|()<>'\",=\[\]]+", code))
+        return names(code, True) or any(names(s, True) for s in strings) or \
+            link_named(":", cwd, root, strings, layout) or \
+            not sure and named and re.search(r"[$`]", code) is not None or \
+            any(fits(m.group(1)) for m in SCRIPT_WORD.finditer(code)) or \
+            any(reach(p, code=True) for p in pieces if "/" in p or WIPE_GLOB.search(p))
+
+    def unknown(w):  # the kind of a word built at run time
+        return 2 if "`" in w["raw"] else 1 if "$" in w["raw"] else 4
+
+    def acts(w, k, engine=False, said=False):  # None, 8 for a guarded place, else the kind of a word built at run time
+        value, known = text(w, k)  # `said`: a verdict name in a word as written, or in a glob, counts as a path only
+        engine = engine or installed or ".claude/" in value
+        above = os.path.basename((cs[k]["command"] or {}).get("value") or "") in ("ln", "mv", "rm", "rmdir")
+        said = said and (w["value"] is not None or set(w["marks"]) == {"glob"})
+        if names(value, engine, not said) or said and verdict_path(value) or \
+                engine and fits(value) or reach(value, above=above):
+            return 8
+        return None if known or not named else unknown(w)
+
+    def handed(c, k):  # the texts a heredoc or a here-string of a command holds, each with whether all of it is known
+        return [(c.get("text", command)[r["body"][0]:r["body"][1]], r["quoted"]) for r in c["redirects"]
+                if r["kind"] == "heredoc" and r["body"]] + \
+            [text(r["target"], k) for r in c["redirects"] if r["kind"] == "herestring" and r["target"]]
+
+    def taken(c):  # the targets of the other redirections a command takes text in by, with what they hand
+        # (INPUT_KINDS); zsh's `< =(...)` hands the output of a program too
+        return [(r["target"], "output" if r["target"]["raw"][:2] == "=(" else how) for r in c["redirects"]
+                for how in [INPUT_KINDS.get(r["kind"], "output")]
+                if r["target"] and "<" in r["op"] and how in ("file", "output")]
+
+    def piped(k):  # the text of the commands whose output a pipe takes into this one, None when none does
+        start = cs[k]["span"][0]
+        if loose or "text" in cs[k]:  # inside or beside a group: everything before it
+            return command[:start] if re.search(r"(?<![|>])\|(?!\|)", skel[:start]) else None
+        j = i = next(n for n, (a, b, _) in enumerate(segs) if a <= start <= b)
+        while j and segs[j - 1][2] in ("|", "|&"):
+            j -= 1
+        return command[segs[j][0]:segs[i][0]] if j < i else None
+
+    def program(k, c, words, got, bodies, reader):  # [(word or None for the command word, kind, option)] of no reader
+        prog, vals, sure = got[0][0] if got else "xargs", [v for v, _ in got[1:]], all(known for _, known in got)
+        low, by_xargs = os.path.basename(prog).lower(), any((w["value"] or "").endswith("xargs") for w in c["wrappers"])
+        base = 11 if low in ("rg", "sed", "find", "git", "uv", *ENGINE_SCRIPTS) or PY_PROGRAM.match(low) else 12
+        if got and not got[0][1]:  # the program itself is built at run time
+            return [(None, 12, None), (words[0], unknown(words[0]), None)]
+        if by_xargs and reader or named and (by_xargs or low in ("gxargs", "parallel")):  # words made at run time
+            return [] if reader else [(None, base, None)]
+        fed = taken(c)
+        for j, g in enumerate(cs):  # what a group takes in at its closing word reaches the commands before that word,
+            # what `exec` takes in reaches the ones after it
+            if g["command"] is None and (loose and j > k or j < k and "exec" in [w["value"] for w in g["wrappers"]]):
+                fed += taken(g)
+                bodies = bodies + handed(g, k)
+        # an engine script runs in its allowed forms only, behind no other prefix than `nice` and `timeout <number>`
+        plain = sure and not by_xargs and not c["assigns"] and unprefixed(
+            [w["value"] for w in c["wrappers"]] + [v for v, _ in got]) == [v for v, _ in got]
+        if low in ENGINE_SCRIPTS:
+            return [] if plain and python_form([prog] + vals, cwd, root) else [(None, base, None)]
+        py, option, args = vals if PY_PROGRAM.match(low) else None, None, words[1:]
+        if low == "uv" and vals[:1] == ["run"]:
+            direct = vals[2:] if vals[1:2] == ["--no-project"] else vals[1:]
+            kind, script, rest = option_reading(vals[1:], "uv")
+            if direct and os.path.basename(direct[0]).lower() in ENGINE_SCRIPTS:
+                py = direct
+            elif kind == "script" and PY_PROGRAM.match(os.path.basename(script).lower()):
+                py = rest
+            elif kind == "unknown option":
+                option = script
+        engine = code = stdin = True  # engine names count in the words; the words are code; standard input is code
+        if py is not None:
+            kind, script, _ = option_reading(py, "python")
+            paths = [os.path.normpath(wipe_resolve(script, b)) for b in bases] if kind == "script" else []
+            if script == "-" or any(re.match("/+(?:dev|proc)/", p) for f in paths for p in (f, resolve(f))):
+                kind = "code or stdin"
+            name = (script or "").rsplit(".", 1)[-1] + ".py" if kind == "module" else os.path.basename(script or "")
+            form = sure and not by_xargs and python_form(py, cwd, root)
+            if form or name.lower() in ENGINE_SCRIPTS:
+                return [] if form and (plain or name.lower() not in ENGINE_SCRIPTS) else [(None, base, None)]
+            if kind == "script" and fits(script):
+                return [(None, base, None)] + [(w, unknown(w), None) for w in args if w["value"] is None]
+            engine = code = kind != "script"
+            lead = next((v for v in py if not re.fullmatch(r"-[IBu]+", v)), "-")
+            stdin, option = code and not re.match(r"-[A-Za-z]*c", lead), script if kind == "unknown option" else None
+        elif low not in RUNS_WORDS and option is None:
+            # an engine script is only data of any other program, unless its words hold a program that runs scripts
+            code = stdin = False
+            engine = low == "rg" or low == "git" and not {"-c", "grep"}.isdisjoint(vals) or any(
+                PY_PROGRAM.match(t) or t in RUNS_WORDS
+                for v in vals for t in (os.path.basename(p) for p in re.split(r"[\s;&|()'\"!]+", v.lower())))
+            if low in AWKS:  # its first word that is no option is code
+                script = next((v for i, v in enumerate(vals) if v[:1] != "-" and
+                               vals[i - 1:i] not in (["-F"], ["-v"])), "")
+                engine = not sure or any(v[:2] in ("-f", "--") for v in vals) or \
+                    re.search(r"system|getline|(?<!\|)\|(?!\|)", script) is not None
+            args = git_words(args) if low == "git" else args
+        outputs = [t for t in [piped(k)] if t is not None] + [text(f, k)[0] for f, how in fed if how == "output"]
+        said = not known_writer(c, low, [text(w, k)[0] for w in args])
+        out = [(w, kind, None) for w in args for kind in [acts(w, k, engine, said)] if kind]
+        saw = [runs(b, ok) for b, ok in bodies]
+        hit = bool(out) or code and any(runs(v, ok) or fits(v) for v, ok in got[1:]) or \
+            bool(got) and "/" in got[0][0] and acts(words[0], k) == 8 or \
+            engine and names(" ".join(text(w, k)[0] for w in args), True, verdict=False) or \
+            sum("/" in v for v in vals) > LINK_WORDS or \
+            any(names(t, code) or stdin and (named or runs(t)) for t in outputs) or any(saw) and not code or \
+            any(code and acts(f, k, True) or VERDICT_MARK in text(f, k)[0].lower()
+                for f, how in fed if how == "file") or named and unsure or \
+            any(under(key_path(b), s) for b in bases for s in states)  # it may write where it stands
+        return ([(None, 10 if option else base, option)] if hit else []) + [(None, 3, None)] * any(saw) + \
+            [o for o in out if o[1] != 8]
+
+    @functools.lru_cache(None)
+    def shows(k):  # whether a command is a reader whose output goes to no file (`nohup` may write one)
+        c = cs[k]
+        got = [text(w, k) for w in ([c["command"]] if c["command"] else []) + c["args"]]
+        argv = [v if known else None for v, known in got]
+        return reads(argv + xargs_adds(c, argv)) and not any(
+            (w["value"] or "").endswith("nohup") for w in c["wrappers"]) and all(
+            r["kind"] in ("dup", "close") or (r["target"] or {}).get("value") in NULL_SINKS for r in c["redirects"])
+
+    def lands(k):  # whether the text a command gives to a pipe may reach a file: not when all that follows `shows`
+        if loose or "text" in cs[k] or cs[k]["parent"] is not None:
+            return True
+        i = j = next(n for n, (a, b, _) in enumerate(segs) if a <= cs[k]["span"][0] <= b)
+        while segs[j][2] in ("|", "|&"):
+            j += 1
+        after = [n for n, c in enumerate(cs) if segs[i][1] < c["span"][0] <= segs[j][1]]
+        return not after or not all(map(shows, after))
+
+    # a glob or a folder of a records area anywhere in the call may be what a loop or `read` hands to a later command
+    named = named or any(reach(v) for k, c in enumerate(cs) for w in c["words"] for v, _ in [text(w, k)]
+                         if {"glob", "brace"} & set(w["marks"]) or "/" in v)
+    whole_sink = any(c["command"] is None and any(r["kind"] in WRITE_KINDS for r in c["redirects"]) for c in cs)
+    saved, loud, exported = [], False, False
+    for k, c in enumerate(cs):
+        at, words = c["span"][0], ([c["command"]] if c["command"] else []) + c["args"]
+        got = [text(w, k) for w in words]
+        argv = [v if known else None for v, known in got]
+        prog = os.path.basename(argv[0]) if argv and argv[0] else None
+        shown = prog if prog and argv[0] == prog else None
+        by_xargs = any((w["value"] or "").endswith("xargs") for w in c["wrappers"])
+        reader = reads(argv + xargs_adds(c, argv))
+        odd = {u for u in c["unknown"] if u not in ("rewired", "exec-command")}
+        if [w["raw"] for w in c["wrappers"][:2]] == ["time", "-p"] and c["unknown"].count("shell-differs") == 1:
+            odd.discard("shell-differs")  # `time -p ls`: bash times `ls`, zsh looks for a program `-p`
+        if odd:
+            found.append((at, 1, None) if "arith" in odd else (at, 5, None) if c["sep"] in ("&|", "&!", "|&", ";&") else
+                         (at, 12, shown) if {"shell-fed", "shell-text"} & odd else (at, 6, None))
+        if named:
+            heads = [SH_ASSIGN.match(a["value"] or a.get("joined") or a["raw"]) for a in c["assigns"]]
+            given = [m.group(1) if m and not m.group(2) else "" for m in heads] + [
+                n for w in c["words"] for n in w.get("sets", ())]
+            given += [c["words"][0]["raw"]] if c["keyword"] in ("for", "select") else []
+            given += [""] * any(SUBSCRIPT.search(re.sub(r"'[^']*'", "", w["raw"])) for w in c["words"])
+            for v in argv[1:] if prog in BINDERS else ():
+                option = v is not None and v[:1] == "-"
+                given += [re.split(r"\+?=|\[", v or "")[0]] if not option and v != "" else \
+                    [""] if option and prog in EXPORTERS and not re.fullmatch(r"-[xrg]+", v) else []
+            found += [(at, 0, None)] * any(REBINDS.fullmatch(n) or n in SH_ZSH_SPECIAL for n in given)
+            found += [(at, 4, None)] * bool(c["defines"])
+            if "builtin" in c["causes"] and prog and prog not in QUIET_WORDS and not reader:
+                found.append((at, 12, shown))
+        sink, bodies = False, handed(c, k)
+        for r in c["redirects"]:
+            target = text(r["target"], k) if r["target"] else ("", False)
+            if r["kind"] in WRITE_KINDS and r["target"]:
+                kind, sink = acts(r["target"], k), sink or target[0] not in NULL_SINKS
+                found += [(r["span"][0], kind, None)] if kind else []
+            elif named and (r["kind"] == "unknown" or r["kind"] == "heredoc" and not r["body"] or
+                            r["kind"] in ("herestring",) + WRITE_KINDS and not r["target"]):
+                found.append((r["span"][0], 6, None))
+            if named and target[0].startswith(">("):  # a program runs on what this one writes
+                found.append((r["span"][0], 4, None))
+        kept = sink or whole_sink or prog == "tee"
+        if kept or c["sep"] in ("|", "|&"):  # its text may land in a file
+            before = len(saved)
+            saved += [(at, 3, None)] * any(runs(b, sure) for b, sure in bodies)
+            if prog in ("echo", "printf") and any(runs(v, known) for v, known in got[1:]):
+                saved.append((at, 9, None) if prog == "echo" else (at, 12, shown))
+            if len(saved) > before and not kept and not lands(k):
+                del saved[before:]
+        if not words and not by_xargs:
+            continue
+        exported = exported or prog in EXPORTERS
+        quiet = not by_xargs and (reader or prog in QUIET_WORDS)
+        if not quiet:
+            found += [(w["span"][0] if w else at, kind, shown if kind in (11, 12) else option)
+                      for w, kind, option in program(k, c, words, got, bodies, reader)]
+            found += [(at, 0, None)] * any(acts(a, k) for a in c["assigns"])
+        # beside a saved body `cd`, `mkdir` and the `tee` that saves it are as quiet as a reader (main decision 4); git
+        # is not: it runs the programs its settings name, and the body may be one of them
+        loud = loud or (not quiet or prog == "git") and (prog not in ("tee", "mkdir") or by_xargs or None in argv) or \
+            prog in ("cd", "mkdir") and any(names(v, True) for v, _ in got)
+    if loud:
+        found += saved
+        if exported:  # an exported value reaches every later program
+            found += [(c["span"][0], 0, None) for k, c in enumerate(cs) for a in c["assigns"] + (
+                c["args"] if (c["command"] or {}).get("value") in EXPORTERS else []) if acts(a, k)]
+    return found
+
+
+def git_words(args):
+    """The argument words of git without the texts and the branch names it takes (main decision 2, fix pass 3): the
+    `-m <text>` of commit, merge, tag and stash, the branch `checkout -b` and `switch -c` make, and the branches after
+    switch, merge and pull. A word after `--` is a path, and one built at run time may be (but for the text of commit,
+    merge and tag)."""
+    values, k = [a["value"] for a in args], 0
+    while values[k:k + 1] in (["--no-pager"], ["-C"]):
+        k += 2 if values[k] == "-C" else 1
+    head, first = (values[k:k + 2] + [None, None])[:2]
+    if head == "stash" and first != "push" and (first or "")[:1] != "-":
+        return args  # `stash save`, `stash store`: their words are not read apart
+    texts, makes = ("commit", "merge", "tag", "stash"), ("checkout", "switch")
+    option = r"-[a-ln-z]*m|--message" if head in texts else r"-[bBcC]|--(?:force-)?create|--orphan"
+    found, takes = args[:k + 1], False  # `takes`: the option before this word takes it
+    for i, a in enumerate(args[k + 1:], k + 1):
+        said = head in texts + makes and (takes or re.match(option, a["raw"])) and (
+            a["value"] is not None or head in texts[:3])
+        branch = head in ("switch", "merge", "pull") and re.fullmatch(r"[\w@+][\w./@+-]*", a["value"] or "")
+        if "--" in values[k:i] or not (said or branch):
+            found.append(a)
+        takes = not takes and re.fullmatch(option, a["value"] or "") is not None
+    return found
+
+
+def closed_places(command, data, root):
+    """What the closed list refuses a subagent's Bash command for (guard 14, main decision 16), as acting_places gives
+    it. A verdict heredoc from an implementation tier is refused; what follows any other is judged as a call of its own
+    (order hookfalse, main decision 6), as one that names the verdict."""
+    if not isinstance(command, str):
+        return [(0, 6, None)]
+    verdict = verdict_split(command)
+    if verdict is None:
+        return acting_places(command, data, root)
+    if implementation_tier(data, root):
+        return [(0, 7, None)]
+    return acting_places(verdict[1], data, root, named=True) if verdict[1].strip() else []
 
 
 def closed_out(command, data, root):
-    """True when a subagent's Bash command names what the closed allow list guards (closed_names) and is not an
-    allowed form: a verdict heredoc (not from an implementation tier), or simple commands joined by `;`, `&&`, `||`
-    or `|`, each one an allowed form (segment_allowed), with no `$`, backtick, group, background job, heredoc or
-    here-string. Main decision 16."""
-    if not isinstance(command, str):
-        return True
-    cwd = data.get("cwd")
-    if not closed_names(command, cwd, root):
-        return False
-    if verdict_form(command):
-        return implementation_tier(data, root)
-    parsed = parse(command)
-    if parsed is None:
-        return True
-    segs, rest, echoes, read = segments(parsed["skel"]), command, set(), []
-
-    def bases():  # read once, and only when a segment passes the character checks
-        if not read:
-            read.append(echo_bases(command, cwd))
-        return read[0]
-    for k, (a, b, sep) in enumerate(segs):
-        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)  # a comment is no word
-        piped = sep in ("|", "|&") or (k and segs[k - 1][2] in ("|", "|&"))  # echo on no side of a pipe
-        if not piped and echo_segment(command[a:stop], bases, root):
-            echoes.add(k)
-            rest = rest[:a] + " " * (stop - a) + rest[stop:]  # its `$?` is no `$` of the rest
-    if "$" in rest or "`" in rest:
-        return True
-    if parsed["ops"] or re.search(r"[(){}]", parsed["skel"]):
-        return True
-    for k, (a, b, sep) in enumerate(segs):
-        if sep in ("&", "&|", ";;", ";&"):
-            return True
-        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)
-        if k not in echoes and command[a:stop].strip() \
-                and not segment_allowed(command[a:stop], parsed["skel"][a:stop], cwd, root):
-            return True
-    return False
-
-
-def echo_bases(command, cwd):
-    """The folders an echo segment of the command may run in (folder_bases of the command with its joined lines
-    joined, as verdict_named reads it), or None when this reader cannot follow them (a folder change it cannot
-    follow, too many folders, a call folder that is no folder, a `cd` or `pushd` with more than one word after it, as
-    zsh's `cd <old> <new>` puts <new> in place of <old> in the folder's path): then no echo segment is taken."""
-    text = command.replace("\\\r\n", "").replace("\\\n", "")
-    parsed = parse(text)
-    if parsed is None or not (isinstance(cwd, str) and os.path.isdir(cwd)):
-        return None
-    for a, b, _ in segments(parsed["skel"]):
-        words = [unquote(w) for w in SHELL_WORD.findall(text[a:b])]
-        if any(w in ("cd", "pushd") and len(words) - k > 2 for k, w in enumerate(words)):
-            return None
-    found = folder_bases(text, parsed, cwd)
-    return None if found is None or found[1] else found[0]
-
-
-def echo_segment(text, bases, root):
-    """True for one simple command that is the bare `echo` (a path may hold any program) followed by words that hold
-    only ECHO_ARGS (so no redirection, expansion other than `$?`, glob or brace), split at ASCII blanks only (a
-    no-break space would make `echo` part of another program name), none starting with `=` once its quotes are
-    dropped (zsh's `=cat`), and no closed name of its own (closed_names) from any folder `bases()` gives (echo_bases;
-    none: not taken). The caller checks that it stands on no side of a pipe. Memo echotime D1, fix pass 1."""
-    text = text.strip(" \t")
-    if not (text == "echo" or text.startswith(("echo ", "echo\t"))) or not ECHO_ARGS.fullmatch(text[4:]):
-        return False
-    if any(w.replace("'", "").replace('"', "").startswith("=") for w in re.split(r"[ \t]+", text[4:])):
-        return False
-    folders = bases()
-    return bool(folders) and not any(closed_names(text, base, root) for base in sorted(folders))
+    """True when the closed list refuses the command (closed_places)."""
+    return bool(closed_places(command, data, root))
 
 
 def implementation_tier(data, root):
@@ -5709,7 +6033,6 @@ CLOSED_KINDS = ("variable assignment", "$ character", "backtick", "heredoc or he
                 "verdict file written by an implementation tier", "write into a guarded place",
                 "echo outside the accepted form", "option not in the table", "known program in a form not on the list",
                 "segment not on the list")
-CLOSED_FOLDER = " after a folder change the guard cannot follow"
 CLOSED_UNCLASSIFIED = "form the guard cannot classify"
 CLOSED_TIMED_OUT = "not explained: time limit"  # the refusal is decided; its explanation ran out of time
 KIND_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,31}")
@@ -5717,239 +6040,19 @@ OPTION_WORD = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,30}")
 KIND_WORDS = 3  # different words one kind carries at most
 
 
-def runner_log(argv, cwd, root):
-    """For the words after an interpreter that run test_runner.py (read by option_reading, as python_form reads them):
-    8 when a `--log` target writes into a guarded place, "said" when one only holds `$` or a backtick (those kinds say
-    it), else None."""
-    kind, word, rest = option_reading(argv, "python")
-    if kind != "script" or os.path.basename(word) != "test_runner.py":
-        return None
-    logs = [a for a in rest if a.startswith("--log")] + [rest[k + 1] for k in range(len(rest) - 1)
-                                                          if rest[k] == "--log"]
-    if any(closed_names(a, cwd, root, writing=True) for a in logs):
-        return 8
-    return "said" if any("$" in a or "`" in a for a in logs) else None
-
-
-def program_refused(argv, cwd, root):
-    """Why segment_allowed's program checks (copied; the options read by the same option_reading) do not take `argv`,
-    a program with its words: None when they take it; 9 for the bare `echo`; (10, option) for an interpreter or
-    `uv run` refused for an option outside the table (memo optable D3); 8 or "said" for a test runner refused only
-    for its `--log` (runner_log); 11 for a program they know (PLAIN_READS, rg, sed, find, git, uv, python, an engine
-    script by base name, BARE_READS by bare name); 12 for any other."""
-    if argv[0] == "echo":
-        return 9
-    prog, args = os.path.basename(argv[0]), argv[1:]
-    if prog in PLAIN_READS or argv[0] in BARE_READS:
-        return None
-    known = 11 if prog in ("rg", "sed", "find", "git", "uv") or PY_PROGRAM.match(prog) or prog in ENGINE_SCRIPTS \
-        else 12
-    ok, py = False, None
-    if prog == "rg":
-        ok = not any(a.startswith("--pre") for a in args)
-    elif prog == "sed":
-        ok = "-n" in args and not any(a.startswith("-i") or a.startswith("--in-place") or SED_WRITE.search(a)
-                                      for a in args)
-    elif prog == "find":
-        ok = not FIND_WRITES & set(args)
-    elif prog == "git":
-        while args[:1] in (["--no-pager"], ["-C"]):
-            args = args[2:] if args[0] == "-C" else args[1:]
-        ok = bool(args) and args[0] in GIT_READS and not any(a.startswith("--output") for a in args)
-    elif prog == "uv" and args[:1] == ["run"]:
-        args = args[1:]
-        script = args[1:] if args[:1] == ["--no-project"] else args
-        if script and not script[0].startswith("-") and os.path.basename(script[0]) in ENGINE_SCRIPTS:
-            py = script
-        else:
-            kind, word, rest = option_reading(args, "uv")
-            if kind == "unknown option":
-                return 10, word
-            if kind == "script" and PY_PROGRAM.match(os.path.basename(word)):
-                py = rest
-    elif PY_PROGRAM.match(prog):
-        py = args
-    elif prog in ENGINE_SCRIPTS:
-        ok = engine_read(prog, args)
-    if py is not None:
-        ok = python_form(py, cwd, root)
-        if not ok:
-            kind, word, _ = option_reading(py, "python")
-            if kind == "unknown option":
-                return 10, word
-            return runner_log(py, cwd, root) or known
-    return None if ok else known
-
-
-def segment_kinds(text, skel, cwd, root):
-    """The reasons segment_allowed refuses one simple command for, as (index in CLOSED_KINDS or None, first program
-    word or None, place in `text`), its checks copied: a heredoc or here-string word (3, alone); each redirection that
-    writes into a guarded place (8, at the redirection; one into a target with `$` or a backtick gives None, as those
-    kinds say it); an assignment (0); then the program after the redirections, the prefixes segment_allowed takes off
-    (unprefixed: `nice [-n N]`, `timeout <number>`) and the assignments (program_refused; an option outside the table
-    gives 10 with the option word), also when a redirection with no target refused the segment. Words that cannot be
-    split give 12. Called only for a segment segment_allowed refuses: when these copies find nothing, the program's
-    kind is given. The program word is carried only where it stands in the text as a whole word of its own and every
-    redirection read from the words is one the skeleton holds (a quoted `'>out'` or a joined `probe2>x` leaves it
-    out)."""
-    lead = len(text) - len(text.lstrip())
-    marks = [m.start() for m in REDIR.finditer(skel)]
-    spaced, at = [], 0
-    for m in REDIR.finditer(skel):
-        spaced += [text[at:m.start()], " ", text[m.start():m.end()], " "]
-        at = m.end()
-    try:
-        words = shlex.split("".join(spaced) + text[at:])
-    except ValueError:
-        return [(12, None, lead)]
-    found, argv, k, form, seen = [], [], 0, False, 0
-    while k < len(words):
-        m = REDIR_WORD.match(words[k])
-        if m is None:
-            argv.append(words[k])
-            k += 1
-            continue
-        target = m.group(3) or (words[k + 1] if k + 1 < len(words) else "")
-        k += 1 if m.group(3) else 2
-        op, seen = m.group(2), seen + 1
-        if op in ("<<", "<<-", "<<<"):
-            return [(3, None, lead)]
-        if not target:
-            form = True  # judged by its program below
-        elif op in (">&", "<&") and re.fullmatch(r"\d+|-", target) or op == "<":
-            continue
-        elif closed_names(target, cwd, root, writing=True):
-            found.append((8, None, seen - 1))
-        elif "$" in target or "`" in target:
-            found.append((None, None, seen - 1))
-    sure = seen == len(marks)  # each redirection read from the words stands in the skeleton
-    found = [(kind, None, marks[i] if sure else lead) for kind, _, i in found]
-    argv = unprefixed(argv)
-    if argv and re.match(r"^\w+=", argv[0]):
-        found.append((0, None, lead))
-        while argv and re.match(r"^\w+=", argv[0]):
-            argv = argv[1:]
-        argv = unprefixed(argv)
-    word = argv[0] if argv and sure and re.search(r"(?:^|[ \t])" + re.escape(argv[0]) + r"(?=[ \t]|$)", text) \
-        else None
-    if argv:
-        why = program_refused(argv, cwd, root)
-        if why is None and (form or not found):  # refused for its form, or by a check these copies do not see
-            prog = os.path.basename(argv[0])
-            why = 9 if argv[0] == "echo" else 11 if prog in PLAIN_READS or argv[0] in BARE_READS \
-                or prog in ("rg", "sed", "find", "git", "uv") or PY_PROGRAM.match(prog) or prog in ENGINE_SCRIPTS \
-                else 12
-        if isinstance(why, tuple):  # an option outside the table: this kind alone for the program; its word only
-            # when the reading is sure (fix pass 1, order change 4): every redirection one the skeleton holds, the
-            # option found as a word of the text, and no quote or backslash before it (a quoted `'<input'` may be
-            # the script python runs)
-            option = why[1] or ""
-            at = re.search(r"(?:^|[ \t])" + (re.escape(option) + r"(?=[ \t=]|$)" if option.startswith("--") else
-                                             r"-[A-Za-z0-9]*?" + re.escape(option[1:])), text)
-            found.append((10, option if sure and at and not re.search(r"['\"\\]", text[:at.start()]) else None, lead))
-        elif why == "said":
-            found.append((None, None, lead))
-        elif why == 8:
-            log = text.find("--log")
-            found.append((8, None, log if log >= 0 else lead))
-        elif why is not None:
-            found.append((why, word if why in (11, 12) else None, lead))
-    elif not found:
-        found.append((12, None, lead))
-    return found
-
-
 def closed_kinds(command, data, root):
-    """The kinds of CLOSED_KINDS a command closed_out refused hits (memo refusewhy D1), explained_kinds with the layout
-    lookups state_rel and wipe_layout read once per call folder for this explanation (each segment's closed_names asks
-    them again, each a git run); the judgement before it is not touched."""
-    saved = (state_rel, wipe_layout)
-
-    def once(lookup):
-        remembered = {}
-
-        def look(*args):
-            key = repr(args)
-            if key not in remembered:
-                remembered[key] = lookup(*args)
-            return remembered[key]
-        return look
-    try:  # put back even when the time limit rings right after they are put in
-        globals()["state_rel"], globals()["wipe_layout"] = once(saved[0]), once(saved[1])
-        return explained_kinds(command, data, root)
-    finally:
-        globals()["state_rel"], globals()["wipe_layout"] = saved
-
-
-def explained_kinds(command, data, root):
-    """closed_out's checks copied, each run over the whole command instead of returning at the first hit, a kind once,
-    ordered by its first place in the command and then by CLOSED_KINDS. A segment that holds a heredoc or here-string
-    operator, lies in a heredoc body or its end line, or holds a group character counts only as that kind; any other
-    refused segment counts by the reasons segment_kinds finds. With a group character in the command (`( )`, `$( )`,
-    `$(( ))`, `A=( )`, braces) no word is carried: segments() cuts at parentheses. An echo segment refused only
-    because echo_bases cannot follow a folder change of a call folder that exists says so (CLOSED_FOLDER). Called only
-    after closed_out refused (decide's guard 14); empty when no kind is found."""
-    if not isinstance(command, str):
-        return [CLOSED_KINDS[6]]
-    cwd = data.get("cwd")
-    if verdict_form(command):
-        return [CLOSED_KINDS[7]] if implementation_tier(data, root) else []
-    parsed = parse(command)
-    if parsed is None:
-        return [CLOSED_KINDS[6]]
-    skel = parsed["skel"]
-    segs, rest, echoes, read, found = segments(skel), command, set(), [], {}
-    bodies = []  # each heredoc body with its end line
-    for _, start, end in parsed["bodies"]:
-        line = command.find("\n", end)
-        bodies.append((start, len(command) if line < 0 else line))
-
-    def bases():  # read once, as closed_out reads it
-        if not read:
-            read.append(echo_bases(command, cwd))
-        return read[0]
-
-    def hit(kind, place, word=None, folder=False):
-        entry = found.setdefault(kind, [place, [], folder])
+    """The kinds of CLOSED_KINDS a command closed_out refused hits (memo refusewhy D1), from the places acting_places
+    finds: a kind once, ordered by its first place in the command and then by CLOSED_KINDS, with at most KIND_WORDS
+    program words (KIND_WORD) or option words (OPTION_WORD) and no other word of the command."""
+    found = {}
+    for place, kind, word in closed_places(command, data, root):
+        entry = found.setdefault(kind, [place, []])
         entry[0] = min(entry[0], place)
-        if word is not None and (OPTION_WORD if kind == 10 else KIND_WORD).fullmatch(word) and word not in entry[1] \
+        if word and (OPTION_WORD if kind == 10 else KIND_WORD).fullmatch(word) and word not in entry[1] \
                 and len(entry[1]) < KIND_WORDS:
             entry[1].append(word)
-        entry[2] = entry[2] and folder  # the folder words only when the folder change is the reason of each hit
-    for k, (a, b, sep) in enumerate(segs):
-        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)
-        piped = sep in ("|", "|&") or (k and segs[k - 1][2] in ("|", "|&"))
-        if not piped and echo_segment(command[a:stop], bases, root):
-            echoes.add(k)
-            rest = rest[:a] + " " * (stop - a) + rest[stop:]
-    if "$" in rest:
-        hit(1, rest.index("$"))
-    if "`" in rest:
-        hit(2, rest.index("`"))
-    for op in parsed["ops"]:
-        hit(3, op[1])
-    group = re.search(r"[(){}]", skel)
-    if group:
-        hit(4, group.start())
-    for k, (a, b, sep) in enumerate(segs):
-        if sep in ("&", "&|", ";;", ";&"):
-            hit(5, b)
-        stop = next((c for c, _ in parsed["comments"] if a <= c < b), b)
-        text = command[a:stop]
-        if k in echoes or not text.strip() or any(a <= op[1] < stop for op in parsed["ops"]) \
-                or any(a < end and start < stop for start, end in bodies) \
-                or re.search(r"[(){}]", skel[a:stop]) or segment_allowed(text, skel[a:stop], cwd, root):
-            continue
-        piped = sep in ("|", "|&") or (k and segs[k - 1][2] in ("|", "|&"))
-        for kind, word, place in segment_kinds(text, skel[a:stop], cwd, root):
-            if kind is None:
-                continue
-            # the folder change is the only reason: from the call folder alone this echo segment would be taken
-            folder = kind == 9 and not piped and not bases() and isinstance(cwd, str) and os.path.isdir(cwd) \
-                and echo_segment(text, lambda: {cwd}, root)
-            hit(kind, a + place, None if group else word, folder)
-    return [CLOSED_KINDS[kind] + (CLOSED_FOLDER if folder else "") + (f" ({', '.join(words)})" if words else "")
-            for kind, (_, words, folder) in sorted(found.items(), key=lambda item: (item[1][0], item[0]))]
+    return [CLOSED_KINDS[kind] + (f" ({', '.join(words)})" if words else "")
+            for kind, (_, words) in sorted(found.items(), key=lambda item: (item[1][0], item[0]))]
 
 
 def closed_refusal(command, data, root):
@@ -6050,26 +6153,28 @@ def decide(data, root):
     if tool == "Bash" and isinstance(agent, str) and agent and tool_input.get("run_in_background"):
         return deny(SUBAGENT_BACKGROUND_REASON), {"guard": 20, "unknown": 0}, None
     sub_bash = tool == "Bash" and isinstance(agent, str) and bool(agent)
-    # a review lane's verdict heredoc (one `cat > <name>-verdict*.md <<'DEVENV_VERDICT_EOF'`): its body is data, so the
-    # subagent guards below do not read it (main decision 17); the target path was judged above
-    if sub_bash and verdict_form(tool_input.get("command")) and review_tier(data, root):
-        sub_bash = False
+    parts = [tool_input["command"]] if sub_bash else []
+    # a verdict heredoc and what follows it are judged as two calls (order hookfalse, main decision 6). In a review
+    # lane's, its body is data, so the subagent guards below do not read it (main decision 17); the target path was
+    # judged above
+    verdict = verdict_split(parts[0]) if sub_bash else None
+    if verdict is not None:
+        parts = verdict[1:] if review_tier(data, root) else verdict
     # a subagent may read the lane ledger but not change it (agent_id is the only sign of a subagent call)
-    if sub_bash and lanes_change(tool_input.get("command") or ""):
+    if any(lanes_change(p) for p in parts):
         return deny(SUBAGENT_LANES_REASON), {"guard": 7, "unknown": 0}, None
     # only the main session records a review round, as only it adds lane rows; `review status` is a read
-    if sub_bash and review_change(tool_input.get("command") or ""):
+    if any(review_change(p) for p in parts):
         return deny(SUBAGENT_REVIEW_REASON), {"guard": 11, "unknown": 0}, None
     # only the main session seals and closes an order; a subagent may check one with --dry-run (O14 2)
-    if sub_bash and dispatch_change(tool_input.get("command") or ""):
+    if any(dispatch_change(p) for p in parts):
         return deny(SUBAGENT_DISPATCH_REASON), {"guard": 15, "unknown": 0}, None
-    # closed allow list (main decision 16): a subagent command that names an engine script, the seal or state folder
-    # or a verdict file passes only in an allowed form
-    # an implementation tier's verdict heredoc is refused outside the scope of the seals too (E4)
-    if sub_bash and closed_out(tool_input.get("command"), data, root) and (
-            verdict_form(tool_input.get("command")) or
-            seal_scope(tool_input.get("command"), data.get("cwd"), root)):
-        return deny(closed_refusal(tool_input.get("command"), data, root)), {"guard": 14, "unknown": 0}, None
+    # closed list (main decision 16): a guarded name in an acting place of a subagent command (acting_places); an
+    # implementation tier's verdict heredoc is refused outside the scope of the seals too (E4)
+    if sub_bash and closed_out(tool_input["command"], data, root) and (
+            verdict is not None and implementation_tier(data, root) or
+            seal_scope(tool_input["command"], data.get("cwd"), root)):
+        return deny(closed_refusal(tool_input["command"], data, root)), {"guard": 14, "unknown": 0}, None
     # a verdict is the review lane's: an implementation tier does not write one with Write or Edit (decision 12)
     if tool in ("Write", "Edit") and isinstance(agent, str) and agent \
             and writes_verdict(tool_input, root, data.get("cwd")) and implementation_tier(data, root):

@@ -63,6 +63,7 @@ flowchart TD
 - 메인 세션이 32 KiB나 400줄(기본값)을 넘는 텍스트 파일을 한도 안의 줄 범위 없이 읽으면 → 읽기가 거부된다. 이진 파일과 `~/.claude/handoffs/`는 뺀다(lean 모드).
 - 메인 세션의 Bash 도구 명령 출력이 16 KiB나 200줄(기본값)을 넘으면 → 첫 40줄과 파일 경로로 바뀐다(lean 모드).
 - 서브에이전트의 반환이 30줄이나 2,500자(기본값)를 넘으면 → 줄여 오라고 되돌린다. 서브에이전트가 일을 마칠 때마다 많아야 한 번이다(lean 모드).
+- 80자를 넘는 할 일 제목으로 `TaskCreate`나 `TaskUpdate`를 부르면 → 호출이 거부된다. 서브에이전트도 같다(lean 모드).
 - 모델이나 effort 없이 서브에이전트를 부르면 → 호출이 거부된다(에이전트 게이트).
 - 에이전트 게이트가 켜진 git 저장소에서, 앞 판정이 기록되지 않았거나 사용자 승인 없이 회차 상한을 넘는데 `Verdict file:` 줄이 있는 검토를 부르면 → 호출이 거부된다.
 - Write, Edit, Bash 호출이 세션 기록이나 장부에 쓰는 것으로 알아보이면 → 거부된다(늘 켜져 있다. [놓치는 형식이 있다](#훅이-막지-못하는-것)).
@@ -129,7 +130,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 전체 설계는 청사진 [docs/blueprint.ko.md](docs/blueprint.ko.md)에 한데 모았다. 문제·원칙·다이어그램 7개·절차·가드별 한계를 담았다.
 
 ## devenv란
-devenv는 스킬 8개와 훅 등록 11개를 담은 Claude Code 플러그인이다. 수단은 다음 4가지다. 괄호에는 그 수단이 맡는 일을 적었다.
+devenv는 스킬 8개와 훅 등록 12개를 담은 Claude Code 플러그인이다. 수단은 다음 4가지다. 괄호에는 그 수단이 맡는 일을 적었다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`. 「세션 잇기」).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다(「계속 돌리기」).
@@ -238,7 +239,7 @@ flowchart TD
 | `scripts/cross_verify_run.py` | 교차 검증 단계의 codex 호출 한 번을 기한 안에서 돌리고, JSON 이벤트와 stderr를 두 파일로 따로 받고, 단계마다 답을 검사해(빈 값 · 단계의 형식 · 맥락) 통과한 답만 단계 출력 파일로 쓰고, 시도의 끝을 결말 여섯 가운데 하나로 가려 해시 사슬 장부에 덧붙인다. 일시 장애 · 검사에 떨어진 답 · 원인을 모르는 실패는 스크립트가 수명 안에서 스스로 두 번까지 다시 부르고 더 긴 기다림은 다음 `call`에 넘기며, 그 밖의 끝은 결과 줄을 내고 장부에 썼으면 마지막 알림 줄을 더한다. `start` · `open` 명령이 run-start · stage-open 줄을 쓰고 `/devenv:cross-verify`가 세 명령을 부른다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
-| `hooks/hooks.json` | 훅 스크립트 9개의 등록 11개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을, `hook_usage.py`가 UserPromptExpansion과 Skill 도구를 함께 맡는다 |
+| `hooks/hooks.json` | 훅 스크립트 10개의 등록 12개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을, `hook_usage.py`가 UserPromptExpansion과 Skill 도구를 함께 맡는다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸 뒤, 작업 트리가 둘 이상이면 `worktrees:` 절(트리마다 브랜치, HEAD, 스테이지 · 미스테이지 · 미추적 수, write-tree id 한 줄씩, 읽기 전용, 2.6초 안, 시간 안에 못 읽은 트리는 캐시 값을 `stale` 또는 `not read`로 표시)과 이 세션이 저장한 반환 최근 10개의 이름 · 크기 · 시각을 보이는 `recent returns:` 절(내용은 싣지 않는다)을 낸다. 두 절은 합쳐 60줄 · 6000바이트 안이다(트리 줄은 `… and N more`로 끝난다). 한계: git이나 파일 시스템이 멈추면 블록이 2.6초 예산을 넘을 수 있고, 동시에 도는 두 실행은 한쪽 갱신을 잃을 수 있다(다음 실행에서 회복). `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
@@ -248,7 +249,7 @@ flowchart TD
 | `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
 | `scripts/agent_def.py` | 서브에이전트 타입이 어느 정의 파일로 풀리는지와 그 정의가 고정한 값을 찾는다(「에이전트 정의 조회」 참고) |
 | `scripts/lane_ledger.py` | 레인 장부다. 명령, 차단 사유 판정, Stop 훅이 부르는 레인 검사를 맡는다(「레인 장부」 참고) |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` · `scripts/hook_usage.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」·「개발자 모드와 실행 기록」 참고) |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` · `scripts/hook_usage.py` · `scripts/hook_tasks.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」·「개발자 모드와 실행 기록」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
@@ -607,7 +608,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 순서는 안전장치가 아니다. 모델이 고칠 수 있는 프로젝트 층이 정해도 된다. 이 규칙은 메인이 따르는 규약이고 훅이 강제하지 않는다.
 
 ## 훅이 강제하는 것
-`hook_read.py`의 큰 Read 거부와 보고 턴 거부, Bash 출력 교체, 회신 길이 게이트, 프롬프트 메모는 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 나머지는 lean 모드와 관계없다: `hook_read.py`의 그 밖의 거부(lean 끄기 보호와 증거 보호 포함), Agent 게이트, Stop 훅(「컨텍스트 정지 훅」 참고), SubagentStart 훅, 서브에이전트 회신 저장, SessionStart의 묶음 갱신과 알림. lean 모드는 기본으로 켜져 있다. git 저장소 안이든 밖이든 모든 프로젝트와 폴더에서 켜져 있고, 사용자가 `/devenv:lean-off`로 끈 프로젝트만 꺼진다. 그 끔은 상태 파일에 `on: false`로 기록된다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 다시 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 꺼진 프로젝트의 위 폴더에서 연 세션은 따로 된 프로젝트라 켜진 채다. 예: 홈 폴더, 바깥 저장소.
+`hook_read.py`의 큰 Read 거부와 보고 턴 거부, Bash 출력 교체, 회신 길이 게이트, 할 일 제목 게이트, 프롬프트 메모는 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 나머지는 lean 모드와 관계없다: `hook_read.py`의 그 밖의 거부(lean 끄기 보호와 증거 보호 포함), Agent 게이트, Stop 훅(「컨텍스트 정지 훅」 참고), SubagentStart 훅, 서브에이전트 회신 저장, SessionStart의 묶음 갱신과 알림. lean 모드는 기본으로 켜져 있다. git 저장소 안이든 밖이든 모든 프로젝트와 폴더에서 켜져 있고, 사용자가 `/devenv:lean-off`로 끈 프로젝트만 꺼진다. 그 끔은 상태 파일에 `on: false`로 기록된다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 다시 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 꺼진 프로젝트의 위 폴더에서 연 세션은 따로 된 프로젝트라 켜진 채다. 예: 홈 폴더, 바깥 저장소.
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
@@ -620,11 +621,12 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | `hook_subagent_start.py` | SubagentStart | lean 모드와 관계없다. 정의에 `omitClaudeMd: true`가 있는 서브에이전트에 `## worker-rules`를 넘기고(「서브에이전트와 지침」 참고), 레인 표지 1줄을 남긴다. 둘 다 그 서브에이전트의 SubagentStart마다 일어나며 재개와 팀원에게 보낸 메시지도 포함한다 |
 | `hook_agent.py` | PreToolUse(Agent, Task) | lean 모드와 관계없다. 위임 구조 묶음을 설치한 곳에서 다음 서브에이전트 호출을 거부한다: `model`·`effort`가 없거나 정의가 고정한 값과 다른 호출, 규칙을 어긴 이름이나 fork, 판정문이 기록되지 않았거나 회차 상한을 넘었는데 면제가 없는 검토 호출(이때 `exempt-check`를 실행한다), `## dispatch-check` 명령이 실패한 발주문, 판정할 수 없는 호출(「Agent 게이트」 참고) |
 | `hook_usage.py` | UserPromptExpansion, PreToolUse(Skill) | lean 모드와 관계없고, 아무것도 막거나 바꾸지 않는다. 개발자 모드가 켜져 있는 동안 devenv 스킬이 불릴 때마다 사용 기록 1줄을 남긴다(「개발자 모드와 실행 기록」 참고) |
+| `hook_tasks.py` | PreToolUse(TaskCreate, TaskUpdate) | 할 일 제목이 80자를 넘는 호출을 거부한다. 80자는 바꿀 수 없는 값이다. 메인 스레드와 서브에이전트에 똑같이 걸고, 다른 칸이 함께 있어도 거부한다. 할 일 알림이 나갈 때마다 제목이 모델에 다시 실리기 때문이다. 거부된 호출은 아무것도 저장하지 않고, 제목만 80자 이하로 바꾼 같은 호출은 통과한다(글자 수는 잘못 세기 쉬우니 여유를 두고 줄인다). 거부 글이 그 호출을 다시 보내는 방법을 알린다(줄인 제목, 잘라 낸 글은 설명 끝에). 훅은 글을 옮기지 않고, 옮기는 것은 호출을 다시 보내는 쪽이다 |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
 - 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다. 다른 큰 파일의 줄 범위는 400줄 이하이고 고른 줄이 32 KiB 이하일 때만 통과한다.
 - 기준값은 규칙 층의 `## lean-limits` 절에서 온다(「규칙 층」 참고).
-- 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. Read·Bash·회신 길이·프롬프트 훅은 켜짐처럼 판정하고 보이는 경고를 낸다(프롬프트 훅은 stderr 한 줄). 그래서 파일을 깨도 한도가 풀리지 않는다.
+- 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. Read·Bash·회신 길이·할 일 제목·프롬프트 훅은 켜짐처럼 판정하고 보이는 경고를 낸다(프롬프트 훅은 stderr 한 줄). 그래서 파일을 깨도 한도가 풀리지 않는다.
 - 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다. `hook_usage.py`만 예외다. 언제나 아무것도 찍지 않고 exit 0으로 끝난다.
 
 ### Agent 게이트
@@ -641,6 +643,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | 정의에 `devenv-requires-line: <label>`이 있는 타입을 프롬프트 줄 `<label>: <번호>` 정확히 1개 없이 부른 호출. 기본 묶음은 상향 tier에 `Upgrade basis` 표지를 둔다 | 표지와 프롬프트에 있는 것 |
 | 검토 호출(프롬프트 줄 `Verdict file: <경로>`)인데 그 경로의 판정문이 그 key로 기록되지 않았거나, 같은 key의 예약된 회차가 판정문을 쓰고 기록되지 않았거나, `## review-rounds` 상한을 넘었는데 그 회차의 면제가 없거나(상한에 닿은 회차가 H 1 이상이면 뒤따르는 확인 회차 1회는 넘은 것이 아니다), 같은 key의 앞 호출이 아직 실행 중임 | key, 회차, 실행할 명령(「검토 회차」 참고) |
 | 프롬프트 줄 `Order file: <절대 경로>`가 있는 호출에서 `## dispatch-check` 명령이 0이 아닌 코드로 끝나거나 실행되지 못함 | 명령, 그 층, 종료 코드, 출력 앞 3줄(「발주문 검사」 참고) |
+| 게이트가 `## dispatch-check` 명령을 읽는 호출(`Order file:` 줄이 있거나 그 줄을 요구하는 타입)인데, 프로젝트 층 파일에 `command:` 줄이 있고 그 파일이 사용자가 아니라 저장소에서 왔을 수 있음. 어느 층의 명령도 실행하지 않는다 | 파일, 사용자의 것으로 보지 않은 까닭, 사용자가 할 일. 명령의 글은 싣지 않는다(「발주문 검사」 참고) |
 | 서브에이전트의 호출(입력에 `agent_id`가 있음)인데 프롬프트에 `Order file:` 줄이 있거나 그 줄을 요구하는 타입을 부르고, `## dispatch-check` 명령이 걸려 있음 | 발주는 메인 세션만 한다는 것 |
 | 정의에 `devenv-requires-order-line: Order file`이 있는 타입을 프롬프트 줄 `Order file: <절대 경로>` 정확히 1개 없이 부른 호출. 호출 폴더에 `## dispatch-check` 명령이 걸려 있을 때만 해당한다. 기본 묶음은 구현 tier 셋에 이 키를 둔다 | 키와 프롬프트에 있는 것 |
 | `Order file:` 줄의 값(감싼 백틱은 뺀다)에 대소문자와 관계없이 `-order.md`가 들어 있는데, 디스크에 있는 발주문 파일을 가리키지 않는 호출. 값을 경로로 풀어(`~`를 펴고, 상대 경로는 cwd 기준) 그 경로가 `-order.md`로 끝나고 읽을 수 있는 일반 파일(링크는 따라간다)이어야 하며, 링크를 따라간 경로의 이름마다 그 폴더의 나열에 적힌 그대로여야 한다(디스크가 분해형으로 둔 이름은 NFC로 맞춰 본다). 따옴표로 감싼 경로, 경로 앞에 붙은 글, 없는 파일, 디스크와 대소문자가 다른 이름은 거부하고, 공백이 든 경로는 받는다. 그런 줄은 모두 판정하고, 구조 관문·봉인·`## dispatch-check` 명령보다 먼저 본다. 명령이 있든 없든 같다. `-order.md`가 없는 값은 이 줄이 판정하지 않는다 | 그 줄과, 그 줄에는 발주문 파일의 경로만 이름마다 디스크에 적힌 그대로 적는다는 것 |
@@ -724,6 +727,11 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - `dispatch order`의 줄 둘을 같은 길로 더 넘긴다: 아래의 작업 트리 브랜치 경고와 봉인 안내다. 엔진이 정한 글 밖의 낱말은 `A-Z a-z 0-9 . _ / -`로만 된 브랜치 이름과 숫자뿐이다.
 - 그 줄이 없는 프롬프트는 검사하지 않는다. 게이트는 발주문과 다른 프롬프트를 구별하지 못한다. 무엇이 발주문인지는 설정한 검사가 정한다(엔진 자체 발주문 형식은 아래 `dispatch order`가 판정하고, 이 절에 둘 수 있는 명령 하나다). 검사를 돌리는 것은 발주문 줄이나 그 줄을 요구하는 정의다.
 - 한계: 프로젝트 층 파일의 명령은 그 파일과 함께 바뀐다. 모델은 저장소의 다른 파일처럼 이 파일도 고칠 수 있으므로, 거기 적은 검사를 모든 것을 통과시키는 명령으로 바꾸거나 지울 수 있다. 사용자 층의 명령은 두 층의 명령을 모두 실행하므로 프로젝트 층이 뺄 수 없다. 사용자 층의 `## dispatch-check`는 `## project-off`처럼 보호한다. 그 절을 바꾸는 Write·Edit와, 사용자 층 파일(`~/.claude/devenv.local.md`)과 `dispatch-check`·`command` 가운데 하나를 함께 적은 Bash 명령은 거부한다. 반드시 지켜야 하는 검사는 사용자 층에 둔다.
+- 프로젝트 층의 명령은 사용자의 자기 파일에 있을 때만 실행한다. 그 파일이 저장소와 함께 왔을 수 있고 `command:` 줄이 있으면, 게이트는 사용자 층의 것을 포함해 어떤 명령도 실행하기 전에 호출을 거부한다.
+  - 사용자의 자기 파일: `.claude` 폴더 안, 그 옆, 그 위 어디에도 `.git`이 없는 파일. 또는 `.claude` 폴더 옆에 `.git`이 있고 `.claude` 안에는 `.git`이 없으며, 파일도 폴더도 링크가 아니고, 대소문자를 가리지 않고 git이 그 이름을 추적하지 않으며, 저장소가 같은 내용(그대로, 또는 CRLF를 LF로 바꾼 것)의 파일을 갖고 있지 않은 파일. 그 밖은 모두 저장소의 것으로 본다. git이 10초 안에 답하지 않은 때도 같다. 사용자 층의 파일은 언제나 사용자의 것이다.
+  - 사용자가 할 일: 그 파일의 `## dispatch-check` 절을 읽고 지운다. 검사를 남기려면 자기 파일로 만든다. 곧 저장소 꼭대기의 `.claude`에 있고 git이 추적하지 않는 일반 파일로 두고, 읽은 뒤 한 줄 이상을 고친다. 까닭이 git이 답하지 않은 것이면 파일을 고쳐도 소용없다. git이 답하게 한 뒤 다시 부른다. 세션은 그 파일도, git이 추적하는 것도 바꾸지 않는다. 그런 파일에 명령이 있으면 doctor의 `dispatch-check` 줄이 경고한다. `rules-ignored` 줄은 git이 그 파일을 무시하는지만 말한다.
+  - 한계(사용자의 파일인데 거부한다): 사용자가 저장소 안에 스스로 만든 링크. 대소문자를 가리는 파일 시스템에서 git이 대소문자만 다른 이름을 추적하는 파일. bare 저장소를 담은 폴더가 다른 저장소 안에 있고 `.git` 파일이 없을 때 그 폴더의 파일(그 폴더에 `.git` 파일을 두거나, 파일을 작업 트리의 `.claude`로 옮긴다). 저장소가 같은 내용을 갖고 있는 파일은 내용을 고칠 때까지 거부한다(한 번 `git add`했던 파일, `git stash -u`나 `-a` 뒤에 꺼낸 파일, 추적된 예시를 그대로 복사한 파일). 사용자가 `.claude` 폴더를 자기 git 저장소로 관리하면 그 파일(안쪽 `.git`을 치운다). 다른 계정이 소유한 저장소를 git이 `GIT_CONFIG_*` 변수로 준 `safe.directory`로만 믿는 환경의 파일.
+  - 한계(저장소의 파일인데 알아보지 못한다): 복제본의 하위 폴더에서 사용자가 git init을 한 뒤 그 폴더에 있는 파일(git은 새 저장소만 보고 답한다), `ident` 속성이나 smudge 필터로 내용이 바뀐 채 온 파일, 줄 끝이 섞인 채 커밋되고 `text eol=crlf`로 받은 파일, git으로 오지 않은 파일(압축 파일·패치), 모델이 쓴 파일. 부분 복제에서 `GIT_NO_LAZY_FETCH`를 모르는 오래된 git은 없는 객체를 원격에 물을 수 있다.
 - 두 층에 같은 발주문 검사가 있으면 사용자 층의 것만 실행한다. 진입 형식 `devenv_engine.py dispatch order`와 모듈 형식 `dispatch_check.py order`는 같은 검사로 본다. `dispatch order`는 발주문을 한 번만 봉인하기 때문이다.
 - 한계: `Order file:` 줄이 없는 호출에는 프롬프트에 무엇이 있든 검사가 돌지 않는다.
 - `Order file:` 값 판정의 한계: 경로 위의 폴더를 권한이 없어 나열하지 못하면 그 이름은 대조하지 않으므로 대소문자만 다른 이름을 가리지 못한다. 파일은 호출 때 판정하므로 그 뒤의 변경은 보지 않는다. `-order.md`가 없는 값은 판정하지 않으므로, `## dispatch-check` 명령이 없는 저장소에서는 그런 값이 구조 관문과 봉인 확인을 비켜 간다.
@@ -955,7 +963,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 그런 폴더에서 이름을 받아 쓰기 명령을 돌리는 `xargs`, 그런 폴더나 그 위로 가는 `rsync`, `--remove-source-files`로 그 폴더에서 빼 오는 `rsync`다.
 - `..`가 든 경로는 적힌 그대로와 `.`·`..`를 접은 철자로 함께 판정한다. 링크는 따라가지 않는다(`~`나 `$HOME` 위로 올라가는 `..`는 홈을 벗어나므로 적힌 그대로만 판정한다). `cp`·`mv`·`install`·`ln`에 `-t DIR`, `-tDIR`, `-vt DIR`, `--target-directory[=]DIR`이나 그 줄임(`--targ=DIR`)으로 준 대상 폴더는 그 폴더와 `DIR/<원본마다의 이름>`으로 판정하고, 그런 `ln`의 원본은 그것이 가리키는 곳으로 가는 링크로 판정한다. 이 판정은 거부를 더하기만 한다. 마지막 낱말도 여전히 대상으로 보므로, 보호 자리에서 밖으로 하는 복사는 계속 거부된다. 옵션은 적힌 그대로의 낱말에서 읽는다(`-T`는 `-t`가 아니고, `-S`는 값을 받고 `-s`는 받지 않는다). 그래서 `-T`로 밖으로 하는 복사는 통과한다. 적힌 그대로의 낱말을 판정하는 낱말과 맞출 수 없는 명령은 두 가지 읽기로 모두 판정하고 모든 피연산자도 대상으로 본다. 따옴표 안에 공백이 든 이름은 한 이름으로 본다.
 - 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 경로의 폴더 부분에 든 glob), 미리 놓은 링크를 거친 경로, `~`나 `$HOME` 위로 올라가는 `..`, 작업 폴더 기준의 상대 이름, `g`가 붙은 이름의 GNU 도구(`gcp`·`gmv`·`ginstall`·`gln`·`gtouch`), `--parents`를 준 복사(원본 경로를 대상 폴더 아래에 그대로 둔다), `-t` 없이 마지막 낱말로 준 폴더(`cp x ~/.claude/scripts/`: 그 안의 원본 이름은 판정하지 않는다), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 셸 구문(`if`·`then`·`do`) 안의 명령, 앞붙이로 모르는 이름(`stdbuf`·`caffeinate`·`gtimeout`) 뒤의 삭제, 삭제 가드가 앞붙이를 벗겨 다시 읽지 않는 명령의 앞붙이 뒤 삭제(셸에 넘긴 글 안쪽의 앞붙이(`bash -c 'timeout 5 git clean -fdx'`), 셸 읽기가 전체를 모르는 호출, 폴더를 바꾸는 앞붙이(`env -C`·`sudo -D`), `env -S`, `doas -C`, 표 밖의 앞붙이 옵션이나 시간(`timeout --sig KILL 5`·`timeout 1m30s`), 뒤에 명령 자리가 없는 앞붙이, 벗길 앞붙이 낱말에 `$(`나 역따옴표가 든 명령(`sudo -u "$(whoami)x" find . -delete`), 8,192자나 명령 200개를 넘는 호출. 그 밖의 앞붙이 `timeout 5`·`sudo -u X`·`doas` 뒤의 삭제는 앞붙이 없는 삭제와 같게 판정한다. 한 호출 안에서는 state 폴더를 git이 무시하는지 폴더·대상마다 한 번만 묻고 그 첫 답으로 판정한다), 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
-- 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 예외는 아래의 닫힌 허용 목록이다. 그래서 다음도 거부하지 않는다.
+- 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 예외는 아래의 닫힌 목록이다. 그래서 다음도 거부하지 않는다.
   - `python -c`·`node -e`·`ruby -e`·`uv run python -c`·python heredoc·python으로 파이프한 글(`cat <<EOF | python3`) 안의 쓰기
   - 서브에이전트가 python heredoc 안에서 `runpy.run_path`로 장부 스크립트를 부르는 것
   - 리다이렉션도 구분자도 없는 따옴표 문자열로 다른 프로그램(`find -exec`·`awk`·`ssh`·`osascript`·git 별칭 등 셸 코드를 실행하는 프로그램 전부)에 넘긴 셸 코드. 예: `ssh localhost 'rm …'`
@@ -987,37 +995,50 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 진입 스크립트가 아니라 `dispatch_check.py`로 부른 `plan <area folder> <name> --role review|judge|goal`도 통과한다. `--dry-run`은 한 번 있어도 없어도 되고, 그 밖의 옵션은 `--home <dir>`만 줄 수 있다. `--role`은 `plan`과 두 이름 뒤에 한 번, 셋 가운데 한 값과 함께 오고, 다른 옵션의 값으로 먹힌 것이면 안 된다.
   - `python -m dispatch_check`·`runpy.run_module`·모듈 가져오기·표준 입력 실행은 이때도 거부한다.
 - 진입 스크립트의 명령 자리에 실행 중에 만든 낱말(`$X`·백틱·glob·중괄호)이 있으면 리다이렉션 뒤여도 거부한다.
-- 닫힌 허용 목록(카운터 `guard` 14): 서브에이전트 Bash 명령이 아래 이름 가운데 하나를 적으면 허용 형식일 때만 통과한다. 그 밖은 `engine name in a subagent command outside the allowed forms` 사유로 거부한다.
-  - 엔진 스크립트(`devenv_engine`·`dispatch_check`·`review_rounds`·`lane_ledger`·`records.py`·`evidence_seal`·`publish_check`·`test_runner`, 이름에 맞는 glob 낱말 포함)
-  - 봉인 폴더 `dispatch-seal`, `<improve_root>/state`, 판정문 이름(`-verdict`)
-- 이 거부 글은 고정 글 뒤에 `Refused here:`와 명령이 걸린 종류를 모두 적는다. 종류마다 한 번, 명령 안에서 처음 걸린 자리 순서다. 종류는 `variable assignment`·`$ character`·`backtick`·`heredoc or here-string`·`group or brace`·`background or case separator`·`unreadable command`·`verdict file written by an implementation tier`·`write into a guarded place`·`echo outside the accepted form`·`option not in the table`·`known program in a form not on the list`·`segment not on the list`다.
-  - `echo outside the accepted form`은 따라가지 못하는 폴더 이동 때문에만 `echo`를 받지 않았으면 뒤에 `after a folder change the guard cannot follow`를 붙인다.
-  - `option not in the table`은 표에 없는 옵션을 셋까지 괄호에 싣는다. 긴 옵션은 `=` 앞까지, 짧은 옵션 묶음은 처음 걸린 글자 하나(`-s`)만이고, `-`나 `--` 뒤에 ASCII 영문자·숫자·`-`가 31자까지 붙은 옵션만 싣는다. 옵션의 값은 싣지 않는다.
-  - 마지막 두 종류만 명령의 첫 프로그램 낱말(ASCII 영문자·숫자·`_`·`-`, 32자 이하, `-`로 시작하지 않음)을 셋까지 괄호에 싣는다. 명령 안에 따로 선 낱말만 싣고, 묶음·중괄호 글자가 있는 명령에서는 싣지 않는다. 그 밖의 명령 글은 싣지 않는다.
-  - 종류를 찾지 못하면 `form the guard cannot classify`를 적는다. 종류를 찾는 동안 훅의 시간 한도가 지나면 `not explained: time limit`를 적고, 거부는 `guard` 14 그대로다.
-- 판정문 이름은 기록 자리 안의 경로일 때만 센다.
-  - 기록 자리는 `records_root`, 기본 `.claude/reports`, 설정한 improve root와 기본 `.improve`다. main worktree와 최상위 아래를 모두 보고, 규칙 파일을 바꿔도 줄지 않는다.
-  - 경로는 호출 폴더와 명령에 글자 그대로 적힌 `cd`·`pushd`·`-C`·`--directory` 폴더 모두에서 푼다.
-  - 쓰기 신호가 있는 명령은 어디의 이름이든 센다. 쓰기 신호는 리다이렉션·쓰기 명령·인터프리터와 셸·sed `w`·`-o`·`--output`·`of=`·`git -c`다.
-  - 실행 중에 만든 낱말, `=`가 붙은 낱말, 폴더 부분에 glob이 있는 낱말도 센다. 따라가지 못하는 폴더 이동(`cd $X`·`cd -`·`popd`·하위 셸)이 있어도 센다.
-  - 다른 자리의 판정문 이름 파일을 읽기만 하는 명령은 이 목록이 판정하지 않는다. 예: `cat notes/x-verdict.md; echo ==`.
-- 허용 형식은 `;`·`&&`·`||`·`|`로 이은 단순 명령이고, 명령마다 다음 가운데 하나여야 한다.
-  - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`, 경로 없이 맨 이름으로 적은 `cut`
-  - `echo` 조각: 맨 이름 `echo` 뒤의 낱말(ASCII 빈칸과 탭으로만 가른다)이 ASCII 영문자·숫자·빈칸·따옴표·`_-.,:/=+%@`와 `$?`로만 이뤄진 명령이다. `$?` 바로 뒤는 빈칸·따옴표·조각의 끝이어야 하고, 따옴표를 벗긴 낱말이 `=`로 시작하면 안 된다. 그래서 다른 `$`·glob·`~`·중괄호·리다이렉션이 없다. 파이프의 어느 쪽에도 서지 않고, 명령이 닿는 어느 폴더에서 보아도 조각 스스로 위 이름을 적지 않아야 한다. 명령에 이 판독기가 따라가지 못하는 폴더 이동이 있으면 그 명령의 `echo` 조각은 하나도 받지 않는다. 명령 어디든 `cd`·`pushd` 낱말 뒤가 옵션·`-`·빈 자리이거나 낱말이 둘 이상인 것(리디렉션도 낱말로 센다), `popd`, `$`·백틱·glob·중괄호가 든 폴더 낱말(`-C`·`--directory`·`--git-dir`·`--work-tree`·`--chdir`의 값 포함), 32개를 넘는 폴더가 그것이다.
+- 닫힌 목록(카운터 `guard` 14): 서브에이전트 Bash 명령은 보호 이름이 작용하는 자리에 있을 때 `engine name in a subagent command outside the allowed forms` 사유로 거부한다. 글에 이름이 있는지가 아니라 자리를 본다.
+  - 증거 이름: 봉인 폴더 `dispatch-seal`, `<improve_root>/state`와 그 안의 기록 파일, 판정문(`-verdict`)
+  - 엔진 스크립트 이름: `devenv_engine`·`dispatch_check`·`review_rounds`·`lane_ledger`·`records.py`·`evidence_seal`·`publish_check`·`test_runner`
+- 작용하는 자리는 다음이다.
+  - 실행되는 것: 명령 낱말, 인터프리터가 돌리는 스크립트 낱말과 모듈 낱말, `-c`·`-e` 코드, 표준 입력의 코드(heredoc·here-string·파이프·`< <(...)`·`< 파일`), 셸·`eval`·`source`·`.`·`xargs`·`find -exec`가 실행하는 글. 두 종류의 이름을 모두 센다.
+  - 쓰기 대상: 출력 리다이렉션, 읽기 명령이 아닌 프로그램의 낱말, 그런 프로그램 앞에 붙인 대입(`V=<판정문> python3 x.py`·`env V=...`)과 같은 호출에서 `export`한 대입의 값. 증거 이름을 센다. 엔진 스크립트 이름은 호출이 `~/.claude` 아래 경로(놓인 파일과 설치된 파일)를 적을 때만 센다.
+  - 파이프·`< <(...)`·here-string·heredoc으로 읽기 명령이 아닌 프로그램에 넘어가는 글. 판정문은 `< 파일`의 이름도 센다. `xargs`·`parallel`과 그룹이나 `while read` 안의 명령도 받는 프로그램이다.
+  - 보호 이름이 든 본문을 heredoc·here-string·`echo`·`printf`로 저장하고 같은 호출에 읽기가 아닌 명령이 있는 것. 보호 이름 없는 `cd`와 `mkdir`은 읽기로 본다. `git`은 설정에 적힌 프로그램을 실행하므로 이 자리에서는 읽기로 보지 않는다. 저장만 하면 통과한다. 파이프로 읽기 명령에만 넘어간 글은 저장이 아니다.
+- 세지 않는 것: 읽기 명령의 낱말, git에 `-m`으로 준 메시지(`commit`·`merge`·`tag`·`stash push`), 새로 만드는 브랜치의 이름, `switch`·`merge`·`pull` 뒤의 브랜치 이름, 검색어, 줄 전체가 주석인 줄, 보호 대상에 닿지 않는 glob(`tests/*.py`, 파이썬의 `*`). 그래서 `cat <판정문>; echo $HOME`, `grep x tests/*.py`, `git add scripts/records.py`, `print(2 * 3)`이 든 heredoc은 통과한다.
+- 읽기 명령은 닫힌 표 하나다(`hook_read.py`의 `READERS`). 맨 이름이나 시스템 폴더의 경로로 부른 것만 센다.
+  - `cat`·`head`·`tail`·`wc`·`ls`·`jq`·`diff`·`cmp`·`stat`·`grep`·`cut`·`tr`·`nl`·`comm`·`paste`·`echo`·`printf`·`test`·`cd` 등
+  - 쓰거나 실행하지 않는 때만: `-i`·`-f`와 `w`·`W`·`e` 명령이 없는 `sed`, `-delete`·`-ok`·`-fprint`·`-fls`와 다른 프로그램의 `-exec`가 없는 `find`, `--pre`·`--hostname-bin` 없는 `rg`, `-o`·`--compress-program` 없는 `sort`, 파일 하나를 받은 `uniq`, `-C` 없는 `file`, `--output`(줄인 이름 포함)과 `git grep -O`가 없는 `git diff`·`log`·`show`·`status`·`blame`·`grep`·`ls-files`·`rev-parse`
+  - `awk`·`perl`·`less`·`more`·`mkdir`·`tee`는 표에 없다.
+  - `xargs`·`gxargs`가 더하는 낱말은 옵션일 수 있다. 그래서 그 뒤의 `sort`·`git` 등은 명령이 `--`로 끝날 때만 읽기로 본다(`xargs git diff --`).
+- 가드가 아는 인터프리터·셸·실행기로 돌리거나 제 경로로 바로 돌리는 엔진 스크립트는 다음으로만 실행할 수 있다. 앞에 붙일 수 있는 것은 `nice`와 맨이름 `timeout <number>`뿐이고, 대입은 붙일 수 없다.
   - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다. 맨이름 `timeout <number>` 앞붙이도 허용한다(ASCII 숫자와 붙일 수 있는 `.` 소수 부분만, 옵션·접미사 없음. `nice`와 `timeout`은 어느 순서로든 각각 한 번. 나머지는 앞붙이가 없을 때와 같게 판정한다). 옵션은 닫힌 표로 읽는다. python은 스크립트 앞에 `-I`·`-B`·`-u`(묶음 `-IB` 포함)만 받고 그다음 `-m <module>`·`-c`·`-`다. `uv run`은 `python` 앞에 `--no-project`·`--frozen`·`--directory`·판 번호(`3.13`)를 붙인 `--python`이나 `-p`만 받는다(`--opt value`·`--opt=value`·`-p3.13`). 그 밖의 옵션은 `-X`·`-W`·`-O`·`--with`·`--project`·`--cache-dir`·`--index`·`--reinstall-package`·`uv run --`를 포함해 `option not in the table`으로 거부한다. `-m json.tool`에 둘째 파일 인자(쓰는 출력 파일)나 json.tool 자신의 옵션이 아닌 옵션이 있으면 거부한다. `uv run <engine script>.py`와 `uv run --no-project <engine script>.py`는 스크립트가 바로 다음 낱말이고 `-`로 시작하지 않을 때만 `python` 낱말이 있을 때와 같게 판정한다. 그 자리에 다른 낱말이나 옵션(`--cache-dir=<dir>/test_runner.py` 포함)이 있으면 전과 같은 판정이다.
   - 엔진 읽기: `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch_check.py plan <area folder> <name> --role review|judge|goal`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
-  - 구현 tier가 아닌 타입의 판정문 heredoc 하나: `cat > <path> <<'DEVENV_VERDICT_EOF'`
-- `$`(`echo` 조각 안의 `$?`는 빼고)·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
-- python heredoc 본문도 이름을 찾는다. 줄 전체가 `#` 주석인 줄은 빼고 본다.
+- 호출 어디에든 보호 이름이 있으면, 판정할 수 없는 것도 거부한다.
+  - 셸 판독기가 따라가지 못하는 글
+  - 작용하는 자리에 있는, 실행 때 만들어지는 낱말. 같은 호출에서 `=`로 글자 그대로 한 번 대입되고 반복문·`read`·`+=`·배열·첨자·`set --`·하위 셸로 다시 묶이지 않은 변수만 풀어서 본다.
+  - 따라가지 못하는 폴더 이동과 함께 있는, 읽기가 아닌 프로그램
+  - 뒤 명령의 뜻을 바꾸는 대입: `PATH`·`CDPATH`·`HOME`·`IFS`·`ENV`·`BASH_ENV`·`ZDOTDIR`·`PYTHON…`·`LD_…`·`DYLD_…`·`GIT_…`·`RIPGREP_CONFIG_PATH`·zsh 특수 이름·첨자, 함수와 별칭의 정의. `TZ`·`LC_ALL`·`LANG`은 괜찮다.
+  - 판정문 이름처럼 보이기만 하는 낱말이 있으면 읽기도 잘못 거부할 수 있다(`for s in visual-verdict ...; do sed -n 1,200p $M/$s/SKILL.md; done`).
+- 구현 tier가 아닌 타입의 판정문 heredoc(`cat > <path> <<'DEVENV_VERDICT_EOF'`)은 통과하고, 끝 줄 뒤에 이어지는 명령은 따로 부른 것처럼 판정한다. 구현 tier의 것은 거부한다.
+- 판정문 이름은 위의 자리에서 폴더를 가리지 않고 센다. 읽기 명령이 아닌 프로그램의 제 낱말만은 다음 넷 가운데 하나일 때 센다. 기록 자리에 닿을 수 있는 경로, `이름=값` 낱말의 값(`--file=<판정문>`), 실행 때 만들어지는 낱말, 파일로 리다이렉트하거나 쓰거나 코드를 실행하는 것으로 알려진 프로그램(`cp`·`rm`·`tee`·`sed -i`·git의 쓰기 하위 명령·인터프리터)의 낱말이다. 그 밖의 낱말은 언급이다(`pgrep -fl 'review b-verdict'`·`gh pr create --body '...'`). 기록 자리는 `records_root`, 기본 `.claude/reports`, 설정한 improve root와 기본 `.improve`다. main worktree와 최상위 아래를 모두 보고, 규칙 파일을 바꿔도 줄지 않는다. 경로는 호출 폴더와 명령이 옮겨 가는 폴더 모두에서 푼다.
 - 다음도 이름을 적은 것으로 센다.
-  - python 코드(`-c`·heredoc·here-string)가 상수 조각으로 만든 보호 이름·경로·판정문 이름이다. 예: `+`, 붙인 리터럴, f-string, `''.join`, `os.path.join`, `Path(...) / ...`, `%`, `.format`.
-  - 링크를 거쳐 `<improve_root>/state`로 닿는 경로 낱말이다.
-  - 같은 명령 안 `ln`의 원본이 그 폴더 안·그 자리·그 위인 경우다.
+  - python 코드가 상수 조각으로 만든 보호 이름·경로·판정문 이름이다. 예: `+`, 붙인 리터럴, f-string, `os.path.join`, `Path(...) / ...`, `%`, `.format`(목록·튜플을 넘긴 `''.join`은 접지 못한다).
+  - 링크를 거쳐 상태 폴더로 닿는 경로 낱말, 원본이 그 폴더 안·그 자리·그 위인 `ln`, 기록 자리에 닿는 glob이나 폴더다.
   - 경로 낱말이 64개를 넘거나 한 낱말이 4096자를 넘는 경우다.
-- 다른 인터프리터(`node -e`·`perl -e`·`ruby -e`)가 만든 조각, 실행 중 계산(`chr`·base64·환경 변수), 한 호출에서 만들고 다음 호출에서 쓰는 링크는 잡지 못한다.
+- 놓치는 것은 다음이다.
+  - 저장한 파일을 다음 호출에서 실행하는 것
+  - 프로그램의 출력을 파일에 받아 같은 호출에서 실행하는 것(`git show HEAD:scripts/records.py > x.py; python3 x.py`), 엔진 스크립트를 다른 이름으로 복사해 실행하는 것
+  - 파일에 받은 출력을 `patch`처럼 입력에 따라 파일을 고치는 프로그램에 넘기는 것(`patch -p0 < x.diff`)
+  - 스크립트를 돌린다고 가드가 알지 못하는 프로그램으로 엔진 스크립트를 실행하는 것(`coverage run scripts/records.py ...`)
+  - 쓴다고 가드가 알지 못하는 프로그램에 기록 자리 밖의 판정문을 낱말로 주는 것(`uniq x docs/b-verdict.md`), 그런 프로그램이 실행하는 긴 글 속의 판정문 경로(`vim -c 'w <판정문>'`)
+  - 저장소의 엔진 소스 파일을 바꾸는 것. git이 추적하는 파일이고, `~/.claude` 아래의 파일은 계속 거부한다.
+  - 다른 인터프리터(`node -e`·`perl -e`·`ruby -e`)가 만든 조각, 실행 중 계산(`chr`·base64·환경 변수), 한 호출에서 만들고 다음 호출에서 쓰는 링크
 - 기록 자리 밖의 판정문 이름 파일을 Write·Edit로 쓰는 것은 이 가드의 대상이 아니다.
-- 적용 범위(카운터 `guard` 14): 위의 이름을 적지 않은 삭제, `dispatch-seal`을 적지 않은 봉인 쓰기, 닫힌 허용 목록은 `<improve_root>/state/dispatch-seal`이 있는 저장소와 경로가 그런 저장소에 닿는 명령에서만 판정한다. 그 이름에 무엇이든 있거나 확인할 수 없으면 있는 것으로 본다.
-- 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). 기록 영역은 위 닫힌 허용 목록과 같고, 적힌 경로와 실제 경로를 둘 다 본다. Bash 쓰기는 닫힌 허용 목록이 거부한다.
+- 이 거부 글은 고정 글 뒤에 `Refused here:`와 명령이 걸린 종류를 모두 적는다. 종류마다 한 번, 명령 안에서 처음 걸린 자리 순서다. 종류는 `variable assignment`·`$ character`·`backtick`·`heredoc or here-string`·`group or brace`·`background or case separator`·`unreadable command`·`verdict file written by an implementation tier`·`write into a guarded place`·`echo outside the accepted form`(저장한 글)·`option not in the table`·`known program in a form not on the list`·`segment not on the list`다.
+  - `option not in the table`은 표에 없는 옵션을 셋까지 괄호에 싣는다. 긴 옵션은 `=` 앞까지, 짧은 옵션 묶음은 처음 걸린 글자 하나(`-s`)만이다. 옵션의 값은 싣지 않는다.
+  - 마지막 두 종류만 프로그램 낱말(ASCII 영문자·숫자·`_`·`-`, 32자 이하, `-`로 시작하지 않음)을 셋까지 괄호에 싣는다. 그 밖의 명령 글은 싣지 않는다.
+  - 종류를 찾지 못하면 `form the guard cannot classify`를 적는다. 종류를 찾는 동안 훅의 시간 한도가 지나면 `not explained: time limit`를 적고, 거부는 `guard` 14 그대로다.
+- 적용 범위(카운터 `guard` 14): 위의 이름을 적지 않은 삭제, `dispatch-seal`을 적지 않은 봉인 쓰기, 닫힌 목록은 `<improve_root>/state/dispatch-seal`이 있는 저장소와 경로가 그런 저장소에 닿는 명령에서만 판정한다. 그 이름에 무엇이든 있거나 확인할 수 없으면 있는 것으로 본다.
+- 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). 기록 영역은 위 닫힌 목록과 같고, 적힌 경로와 실제 경로를 둘 다 본다. Bash 쓰기는 닫힌 목록이 거부한다.
   - 구현 tier는 타입의 정의가 `devenv-requires-order-line`을 둔 서브에이전트다. 정의는 찾은 정의·놓인 파일·묶음 사본을 모두 본다.
   - 검수 tier(Write를 막은 정의)의 판정문 heredoc은 본문을 데이터로 본다. 본문에 엔진 경로나 봉인 폴더를 인용해도 같다.
 - 서브에이전트 호출은 5초 안에 판정한다. 제한 시간은 SIGALRM으로 재며 Windows에는 제한 시간이 없다.
@@ -2011,6 +2032,9 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - settings는 설치하지 않는다.
 - 묶음에서 빠진 파일과 플러그인을 제거한 뒤의 파일은 지우지 않는다.
 - 출력 형식이 문서에 없는 도구(예: 에이전트 목록)의 큰 출력은 막지 못한다.
+- 할 일 제목 게이트는 호출할 때만 판정한다. 이미 저장된 긴 제목은 고칠 때까지 그대로다. 훅이 `timeout` 10초를 넘기면 긴 제목이 든 호출도 그대로 진행된다.
+- 거부된 설명 없는 `TaskUpdate`를 다시 보낼 때는 `TaskGet` 호출이 한 번 더 들고, 제목을 여러 번 바꾸는 할 일은 설명에 옛 글이 쌓인다.
+- 한 메시지에서 만든 할 일의 번호를 미리 짐작한 갱신은, 앞의 만들기가 거부되면 다른 할 일에 걸릴 수 있다.
 - lean 상태 파일 보호는 「훅이 막지 못하는 것」에 적은 모양을 거부하지 않는다(폴더를 옮긴 뒤 상대 이름, `..`나 glob, 링크, 옵션으로 받는 출력 파일과 제자리 고치기, 코드를 그대로 적은 인터프리터 호출, 실행 중에 만든 명령). 명령에 적힌 리다이렉션·`rm`·`mv`·`cp`와 상태 폴더로 가는 복사는 거부한다.
 - lean 상태 파일 보호는 전체 경로 쓰기와, 상태 폴더 자체를 대상으로 한 복사·옮기기·설치·동기화·풀기를 막는다(마지막 낱말이나 맨 앞의 `-C`·`-d`·`--directory`로 쓴 것). 풀기 명령의 묶은 선택지나 긴 별칭(`-xC`·`--cd`·`-od`), 목록 밖의 풀기 도구는 막지 못한다. 다른 훅 상태 보호의 한계와 같은 종류다. 그래서 꺼짐은 막기에 더해 드러낸다. 한 프로젝트에서 lean 모드가 꺼져 있으면 세션이 시작할 때마다 사용자 화면에 알림(`lean-mode: off (by the user, since …)`)이 나온다.
 - 상태 도구는 `lean off`에 `--session`을 여전히 받는다(한 세션만 끄기). 세션 안에서는 낱말 가드가 그 호출을 거부한다.

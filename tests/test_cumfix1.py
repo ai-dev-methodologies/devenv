@@ -293,7 +293,8 @@ SEAL = ".improve/state/dispatch-seal"
 
 class ClosedListTests(HookCase):
     """Main decisions 16 and 17 (review H1·H2·M, judge H1·H2·M): a subagent command that names an engine script, the
-    seal or state folder or a verdict file passes only in an allowed form; the main session is judged as before."""
+    seal or state folder or a verdict file passes only in an allowed form; the main session is judged as before. Order
+    hookfalse: the name counts where it is written or run, so READ_NOW, refused until then, passes."""
 
     DENY = (f"{EN} dispatch $audit close /a/x-order.md", f"{EN} review $status record . v.md", f"{EN} lanes $t add x",
             f"cat /tmp/f >& {SEAL}/d.json", f"cat /tmp/f 1<> {SEAL}/d.json", f"cat /tmp/f - ->{SEAL}/d.json",
@@ -306,11 +307,13 @@ class ClosedListTests(HookCase):
             "python3 ~/.claude/scripts/devenv_engin?.py dispatch close /a/x-order.md",
             "python3 ~/.claude/scripts/*_engine.py dispatch close /a/x-order.md", 'python3 "$E" review record . v.md',
             "python3 scripts/dispatch_chec?.py close /a/x-order.md", f"python3 -c \"print(open('{SEAL}/x').read())\"",
-            "awk 'BEGIN{print 1 > \".improve/engine/x-verdict.md\"}'", f"( cat {SEAL}/x.json )",
-            f"cat {SEAL}/x.json & true", f"env cat {SEAL}/x.json", f"PYTHONPATH=x python3 -m unittest {SEAL}",
+            "awk 'BEGIN{print 1 > \".improve/engine/x-verdict.md\"}'", f"( uniq /tmp/v {SEAL}/x.json )",
+            f"uniq /tmp/v {SEAL}/x.json & true", f"env uniq /tmp/v {SEAL}/x.json", f"PYTHONPATH=x python3 -m unittest {SEAL}",
             "git -c alias.x='!rm f' x dispatch_check.py", "git diff --output=x-verdict.md", "find . -name x -delete -path '*dispatch-seal*'",
-            "rg --pre cat dispatch_check scripts", "sed -i '' s/a/b/ scripts/dispatch_check.py",
+            "rg --pre cat dispatch_check scripts", "sed -i '' s/a/b/ .improve/engine/x-verdict.md",
             f"cat /tmp/x > {SEAL}/x.json", "python3 scripts/test_runner.py --log .improve/state/run.log")
+    READ_NOW = (f"( cat {SEAL}/x.json )", f"cat {SEAL}/x.json & true", f"env cat {SEAL}/x.json",
+                "sed -i '' s/a/b/ scripts/dispatch_check.py")  # the last: a change of the repository's engine source
     ALLOW = (f"nice -n 10 uv run --no-project python -m unittest discover -s tests -p test_dispatch_check.py",
              f"jq . {SEAL}/x.json", "grep -n dispatch_check scripts/*.py", f"ls {SEAL} | wc -l",
              "git log --oneline -- .improve/state/", "python3 scripts/dispatch_check.py order x.md --dry-run",
@@ -328,6 +331,9 @@ class ClosedListTests(HookCase):
         for cmd in self.DENY:
             with self.subTest(cmd):
                 self.assertEqual("deny", self.bash(cmd)[0])
+        for cmd in self.DENY[20:23] + ("sed -i '' s/a/b/ .improve/engine/x-verdict.md",):  # the pairs of READ_NOW
+            with self.subTest(closed=cmd):
+                self.assertTrue(self.bash(cmd)[1].startswith(hook_read.CLOSED_REASON))
         for cmd in self.DENY[:3] + self.DENY[7:12]:
             with self.subTest(main=cmd):
                 self.assertEqual("allow", self.bash(cmd, subagent=False)[0])
@@ -336,7 +342,7 @@ class ClosedListTests(HookCase):
                 self.assertEqual("deny", self.bash(cmd, subagent=False)[0])
 
     def test_reads_tests_and_engine_reads_pass(self):
-        for cmd in self.ALLOW:
+        for cmd in self.ALLOW + self.READ_NOW:
             with self.subTest(cmd):
                 self.assertEqual("allow", self.bash(cmd)[0])
         # wrgap-u2b: a runner option before the command word, and the text spells the seal folder (the name rule)

@@ -38,7 +38,7 @@ SESSION = "0e0e0e0e-1111-4222-8333-555555555555"
 MARK = "private-words-of-the-user-7f3a"
 CLEARED = usage.CLEARED + gate.FORCE_VARS
 NOT_YET = ("hook_read.py", "hook_bash.py", "hook_prompt.py", "hook_session_start.py", "hook_subagent_start.py",
-           "hook_usage.py")  # registered hooks whose verdicts leave no line: later units, and the skill hook
+           "hook_tasks.py", "hook_usage.py")  # registered hooks whose verdicts leave no line: later units, and the skill hook
 CHECK_ENDS = "Key decision and why: none\nOrder wrong or better way: none"
 MARKED_RULE = "- End each result line with (ran), (reran), (read), (inferred) or (unverified)."
 TIMEOUT = 60
@@ -224,6 +224,11 @@ class AgentCase(Record, gate.Case):
         lane = usage.load("rules_layer").SECOND_JUDGMENT_LANES[0]
         self.refused(self.call(lane, model="opus", effort="high"), "judge-lane")
         self.refused(self.pinned("Verdict file: .improve/engine/x-judge-verdict.md\n"), "judge-lane")
+
+    def code_layer_not_own(self):
+        order = self.checked()
+        subprocess.run(["git", "-C", str(self.proj), "add", "-f", ".claude/devenv.local.md"], check=True)
+        self.refused(self.other(f"Order file: {order}\n"), "layer-not-own")
 
     def code_model_effort(self):
         self.refused(self.call("general-purpose"), "model-effort")

@@ -215,139 +215,138 @@ REASONS = {  # the whole refusal text by guard (@LAYER@, @ABSI@ and @TMP@ stand 
     'G4': ('[devenv] Denied: the review round exemption file is written only by the engine. Write exemption rows '
           'with the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` after '
           "the user's yes."),
-    'G14': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (timeout).'),
-    'G14A': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (time).'),
+    'G14': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: unreadable command; segment not on the list (KILL).'),
+    'G14A': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: segment not on the list (uniq).'),
     'G10': ('[devenv] Denied: the review round ledger (review-rounds.tsv) and its kept verdict copies (review-'
           'archive/) are written only by the engine. Record a verdict with the review record command. It runs as '
           '`~/.claude/scripts/devenv_engine.py review record <dir> <verdict file>`.'),
     'G14B': ('[devenv] Denied: the order seals and closed markers (<improve_root>/state/dispatch-seal/) are written '
           "only by the engine's dispatch command, which the main session runs: `dispatch order` seals an order and "
           '`dispatch close` closes it. To remove a stale seal, the user removes it by hand outside the session.'),
-    'G14C': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (ln).'),
-    'G14D': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: known program in a form not on the list (sed).'),
-    'G14E': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: write into a guarded place.'),
+    'G14C': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: segment not on the list (ln).'),
+    'G14D': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: known program in a form not on the list (sed).'),
+    'G14E': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: write into a guarded place.'),
     'G2': ('[devenv] Denied: this command changes the permissions or attributes of the user rules file '
           '~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, `## project-'
-          'off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`) belong to the user.'
-          ' Ask the user to do it by hand.'),
-    'G14F': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (stdbuf).'),
-    'G14G': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (caffeinate).'),
-    'G14H': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (gtimeout).'),
-    'G14I': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (tee).'),
-    'G14J': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (timeout); write into a guarded'
-          ' place.'),
-    'G14K': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. A subagent command that '
-          'names an engine script, the order seal or state folder (dispatch-seal, <improve_root>/state/) or a '
-          'verdict file (-verdict) runs only as a read (cat, head, tail, grep, rg, sed -n, wc, ls, jq, find, git '
-          'diff/log/show/status), a test run (python -m unittest; before the script, python takes only -I, -B, -u '
-          'and `uv run` only --no-project, --frozen, --directory, --python or -p with a version; a `nice` or '
-          '`timeout <number>` prefix is allowed), an engine read (dispatch order --dry-run, dispatch audit, review '
-          "status, lanes table/check) or a review lane's verdict heredoc, with no `$` (outside `$?` in an echo "
-          'segment), backtick, other heredoc or write into those places. An `echo` segment (words of ASCII letters,'
-          " digits, quotes, `_-.,:/=+%@` and `$?` only, none starting with `=`) is allowed too; read a test run's "
-          "end state from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say "
-          'in your return what should be run. Refused here: segment not on the list (env).'),
+          'off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`) belong to the user. Ask the user to do'
+          ' it by hand.'),
+    'G14F': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: segment not on the list (stdbuf).'),
+    'G14G': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: segment not on the list (caffeinate).'),
+    'G14H': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: segment not on the list (gtimeout).'),
+    'G14I': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: segment not on the list (tee).'),
+    'G14J': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
+          'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
+          'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '
+          'head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; '
+          'before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, '
+          '--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch '
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          'heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read '
+          'that no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that '
+          'holds the name only when every other command is a read (git is none there). Read a test run\'s end state '
+          "from the runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your "
+          'return what should be run. Refused here: known program in a form not on the list (python3).'),
 }
+REASONS['G14K'] = REASONS['G14J'].replace(' (python3).', '.')  # a script run by its path: no program word to show
 # (group, rule, command, stripped text of without_data(command) or None, state_wipe, (decision, guard, reason) in
 # a subagent, the same in the main session)
 ROWS = (
@@ -415,7 +414,9 @@ ROWS = (
     ('read', '2', 'nohup grep -rn "find . -delete" scripts', 'grep -rn "find . -delete" scripts', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'doas cat notes/a', 'cat notes/a', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'doas -u me ls .improve', 'ls .improve', 0, ('allow', None, None), ('allow', None, None)),
-    ('read', '2', 'time -p ls .improve/state', 'ls .improve/state', 0, ('deny', 14, 'G14A'), ('allow', None, None)),
+    # order hookfalse: a read of the state folder passes behind any prefix, a write of it is refused
+    ('read', '2', 'time -p ls .improve/state', 'ls .improve/state', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'time -p uniq /tmp/v .improve/state/x', 'uniq /tmp/v .improve/state/x', 0, ('deny', 14, 'G14A'), ('allow', None, None)),
     ('read', '2', 'timeout 5 ls .improve/state', 'ls .improve/state', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 find .improve -name x', 'find .improve -name x', 0, ('allow', None, None), ('allow', None, None)),
     ('read', '2', 'timeout 5 find .improve -type f -print', 'find .improve -type f -print', 0, ('allow', None, None), ('allow', None, None)),
@@ -495,19 +496,19 @@ ROWS = (
     ('probe', '1', "sed -n 'w .improve/state/review-exemptions.tsv' notes/a", None, 0, ('deny', 14, 'G14D'), ('allow', None, None)),
     ('probe', '2', 'timeout 5 sed -n w.improve/state/out notes/a', 'sed -n w.improve/state/out notes/a', 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'python3 -m scripts.test_runner --log .improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
-    ('probe', '1', 'python3 scripts/test_runner.py --log .improve/state/new.log', None, 0, ('deny', 14, 'G14E'), ('allow', None, None)),
+    ('probe', '1', 'python3 scripts/test_runner.py --log .improve/state/new.log', None, 0, ('deny', 14, 'G14J'), ('allow', None, None)),
     ('probe', '2', 'timeout 5 python3 -m scripts.test_runner --log .improve/state/new.log', 'python3 -m scripts.test_runner --log .improve/state/new.log', 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'python3 -m scripts.test_runner --log=.improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'uv run --no-project python -m scripts.test_runner --log .improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'python3 -m scripts.test_runner --log .improve/state/review-rounds.tsv', None, 0, ('allow', None, None), ('allow', None, None)),
-    ('probe', '1', 'scripts/test_runner.py --log .improve/state/new.log', None, 0, ('allow', None, None), ('allow', None, None)),
-    ('probe', '1', 'python3 scripts/test_runner.py --log .improve/state/review-rounds.tsv', None, 0, ('deny', 14, 'G14E'), ('allow', None, None)),
+    ('probe', '1', 'scripts/test_runner.py --log .improve/state/new.log', None, 0, ('deny', 14, 'G14K'), ('allow', None, None)),
+    ('probe', '1', 'python3 scripts/test_runner.py --log .improve/state/review-rounds.tsv', None, 0, ('deny', 14, 'G14J'), ('allow', None, None)),
     ('probe', '1', 'cat notes/a > .improve/stat?/new', None, 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'cat notes/a > .improve/state/new', None, 0, ('deny', 14, 'G14E'), ('allow', None, None)),
     ('probe', '1', 'cat notes/a > .improve/stat?/review-round?.tsv', None, 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'cat notes/a > .improve/state/review-round?.tsv', None, 0, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
     ('probe', '1', 'cat notes/a > .improve/stat?/dispatch-sea?/x', None, 0, ('allow', None, None), ('allow', None, None)),
-    ('probe', '1', 'cat scripts/test_runner.py > .improve/stat?/new', None, 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '1', 'cat scripts/test_runner.py > .improve/stat?/new', None, 0, ('deny', 14, 'G14E'), ('allow', None, None)),
     ('probe', '1', 'cat notes/a > .improve/state/dispatch-sea?/x', None, 0, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
     ('probe', '2', 'timeout 5 chmod 444 @LAYER@', 'chmod 444 @LAYER@', 0, ('allow', None, None), ('allow', None, None)),
     ('probe', '1', 'chmod 444 @LAYER@', None, 0, ('deny', 2, 'G2'), ('deny', 2, 'G2')),
@@ -517,16 +518,18 @@ ROWS = (
     ('probe', '1', 'gtimeout 5 rm .improve/state/review-rounds.tsv', None, 0, ('deny', 14, 'G14H'), ('allow', None, None)),
     ('probe', '1', 'nohup find .improve -delete', 'find .improve -delete', 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('probe', '2', 'sudo -u me tee .improve/state/review-rounds.tsv < notes/a', 'tee .improve/state/review-rounds.tsv < notes/a', 10, ('deny', 10, 'G10'), ('deny', 10, 'G10')),
-    ('probe', '2', 'timeout 5 tee notes/a-verdict.md < notes/a', 'tee notes/a-verdict.md < notes/a', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'timeout 5 tee notes/a-verdict.md < notes/a', 'tee notes/a-verdict.md < notes/a', 0, ('deny', 14, 'G14I'), ('allow', None, None)),
     ('probe', '1', 'tee notes/a-verdict.md < notes/a', None, 0, ('deny', 14, 'G14I'), ('allow', None, None)),
     ('probe', '1', "nice -n 5 sh -c 'find .improve -delete'", "sh -c 'find .improve -delete'", 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('probe', '1', 'echo .improve | xargs rm -rf', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('probe', '2', 'cd .improve/state && timeout 5 cat x', 'cd .improve/state && cat x', 0, ('deny', 14, 'G14B'), ('deny', 14, 'G14B')),
     ('probe', '1', 'cd .improve/state && cat x', None, 0, ('allow', None, None), ('allow', None, None)),
-    ('probe', '2', 'timeout 5s cat notes/a > .improve/state/new', 'cat notes/a > .improve/state/new', 0, ('deny', 14, 'G14J'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5s cat notes/a > .improve/state/new', 'cat notes/a > .improve/state/new', 0, ('deny', 14, 'G14E'), ('allow', None, None)),
     ('probe', '2', 'timeout 5 cat notes/a > .improve/state/new', 'cat notes/a > .improve/state/new', 0, ('deny', 14, 'G14E'), ('allow', None, None)),
-    ('probe', '2', 'env X=1 cat scripts/records.py', 'X=1 cat scripts/records.py', 0, ('deny', 14, 'G14K'), ('allow', None, None)),
-    ('probe', '2', 'timeout 5s cat scripts/records.py', 'cat scripts/records.py', 0, ('deny', 14, 'G14'), ('allow', None, None)),
+    ('probe', '2', 'env X=1 cat scripts/records.py', 'X=1 cat scripts/records.py', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'env X=1 uniq /tmp/v .improve/state/x', 'X=1 uniq /tmp/v .improve/state/x', 0, ('deny', 14, 'G14A'), ('allow', None, None)),
+    ('probe', '2', 'timeout 5s cat scripts/records.py', 'cat scripts/records.py', 0, ('allow', None, None), ('allow', None, None)),
+    ('probe', '2', 'timeout 5s uniq /tmp/v .improve/state/x', 'uniq /tmp/v .improve/state/x', 0, ('deny', 14, 'G14A'), ('allow', None, None)),
     ('probe', '2', 'timeout 5 cat scripts/records.py', 'cat scripts/records.py', 0, ('allow', None, None), ('allow', None, None)),
     ('valsub', '1', 'sudo -u "$(git clean -fdx)" ls', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
     ('valsub', '1', 'env -u "$(rm -rf .impro?e)" true', None, 4, ('deny', 4, 'G4'), ('deny', 4, 'G4')),
