@@ -52,6 +52,10 @@ DENIED = (
     "rm -rf \"@/proj/.improve\"/eng*",
     "rm -rf $HOME/../proj/.improve/eng*",
     "rm -rf ~/../proj/.improve/eng*",
+    "rm -rf \"$HOME\"/../proj/.improve/eng*",
+    "rm -f '.improve'/\"engine\"/*.md",  # quoted text that holds no glob character
+    "rm -rf .improve/*/old",
+    "rm -rf .improve/engine/*/a",
     # other places: a verdict further down, the default records root, a folder over an area
     "rm -r .improve/engine/old",
     "rm -rf .claude",
@@ -69,10 +73,15 @@ DENIED = (
     "mv --target-directory=/tmp .improve/engine",
     "mv --target-directory /tmp .improve/engine",
     "mv .improve/engine \"$D\"",
+    "mv -t \"$D\" .improve/engine",
+    "mv --target=/tmp .improve/engine",
+    "mv -b -S tmp .improve/engine /tmp/x",
     # links: one in the folder part is followed, and a closing `/` reaches what a link points to
     "rm -r areas/engine",
     "rm -r records/",
     "cd records && rm -r ../engine",
+    "rm -r are*/engine",
+    "rm -r rec*/",
     # folder changes: only the ones before the command, in the shell that runs it
     "cd .improve/engine/old && rm -r a",
     "cd \"$X\"; cd @/proj && rm -r .improve/engine",
@@ -83,10 +92,25 @@ DENIED = (
     "(cd @/other && ls docs); rm -r .improve/engine",
     "(cd @/other); (rm -r .improve/engine)",
     "({ cd @/other; }); rm -r .improve/engine",
+    "(cd @/other); ({ ls docs; rm -r .improve/engine; })",
     "echo $(cd @/other; ls) $(rm -r .improve/engine)",
     "bash -c 'cd @/other; ls'; rm -r .improve/engine",
     "cd @/other | cat; rm -r .improve/engine",
     "{ cd .improve/engine; }; rm -r ../engine",
+    # `cd -P` reads links first, a plain `cd` folds `..` as written
+    "cd -P records/.. && rm -r engine",
+    # a `cd` to a folder that is not there fails, and what follows runs where the shell stands
+    "cd nosuchdir; rm -r .improve/engine",
+    "cd nosuchdir\nrm -r .improve/engine",
+    "cd nosuchdir || true; rm -r .improve/engine",
+    "cd nosuchdir && rm -r .improve/engine",
+    "cd nosuchdir/../docs; rm -r .improve/engine",
+    "cd a.md; rm -r .improve/engine",
+    "cd nosuchdir; cd nosuchdir; rm -r .improve/engine",
+    "[ -d nosuchdir ] && cd nosuchdir; rm -r .improve/engine",
+    "[[ -d nosuchdir ]] && cd nosuchdir; rm -r .improve/engine",
+    "echo xnosuchdir > a.md; cd nosuchdir; rm -r .improve/engine",
+    "bash -c 'cd nosuchdir; rm -r .improve/engine'",
 )
 # (b) passed, as before
 PASSED = (
@@ -129,16 +153,55 @@ PASSED = (
     "rm -r \"$D\"/engine",
     "cd \"$D\" && rm -rf .improve/eng*",
     "xargs rm -rf <<< .improve/engine",
+    "caffeinate rm -r .improve/engine",
+    "stdbuf -o0 rm -r .improve/engine",
+    "uv run rm -r .improve/engine",
+    "busybox rm -r .improve/engine",
+    "rm -r .improve/engin{d..f}",
+    "rm -r .improve/[[:alpha:]]ngine",
+    "f() { cd @/other; }; rm -r .improve/engine",
+    "cd a.md && cd docs; rm -r .improve/engine",
+    # the value of an option of `mv` is no target
+    "mv -b -Stmp a.md b.md .improve/engine/",
+    "mv --suffix t a.md b.md .improve/engine/",
+    # a quoted glob or brace character is that character
+    "rm -f .improve/engine/'[x]'*.md",
+    "rm -f .improve/engine/\"[x]\"*.md",
+    # an empty word names no folder
+    "rm -f ''",
+    "rm -rf \"\" docs",
+    # a folder an earlier command of the call makes
+    "cp -R . @/fresh; cd @/fresh; rm -rf .improve/engine",
+    "git clone -q . @/fresh && cd @/fresh && rm -rf .improve/engine",
+    "mkdir -p @/fresh/sub\ncd @/fresh/sub\nrm -rf .claude",
+    "bash -c 'mkdir @/fresh; cd @/fresh; rm -rf .claude'",
 )
-# (c) refused before this guard is asked: the reason each had, to the byte
-CLOSED = "{} Refused here: segment not on the list ({})."
+# (c) refused before this guard is asked: the counter and the reason each had, written out
+LEDGER = (4, "[devenv] Denied: the review round exemption file is written only by the engine. Write exemption rows with "
+             "the exempt-record command. It runs as `~/.claude/scripts/devenv_engine.py exempt-record ...` after the "
+             "user's yes.")
+SEAL = (14, "[devenv] Denied: the order seals and closed markers (<improve_root>/state/dispatch-seal/) are written only "
+            "by the engine's dispatch command, which the main session runs: `dispatch order` seals an order and "
+            "`dispatch close` closes it. To remove a stale seal, the user removes it by hand outside the session.")
+CLOSED = ("[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order "
+          "seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a "
+          "subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, "
+          "head, tail, grep, rg, sed -n, wc, ls, jq, find, git diff/log/show/status), a test run (python -m unittest; "
+          "before the script, python takes only -I, -B, -u and `uv run` only --no-project, --frozen, --directory, "
+          "--python or -p with a version; a `nice` or `timeout <number>` prefix is allowed), an engine read (dispatch "
+          "order --dry-run, dispatch audit, review status, lanes table/check), an `echo` and a review lane's verdict "
+          "heredoc. Beside such a name, a word built at run time (`$`, backtick) passes in an `echo` and in a read that "
+          "no option can turn into a write (cat, grep, wc), and a heredoc or an `echo` may save a text that holds the "
+          "name only when every other command is a read (git is none there). Read a test run's end state from the "
+          "runner's summary line (with `; echo $?` added, the shell's end state is echo's). Say in your return what "
+          "should be run. Refused here: segment not on the list ({}).")
 BEFORE = (
-    ("rm -rf .improve", lambda: hook_read.LEDGER_REASON),
-    ("find .improve/engine -delete", lambda: hook_read.LEDGER_REASON),
-    ("git clean -fdx .improve/engine", lambda: hook_read.LEDGER_REASON),
-    ("cd .improve && rm -rf engine", lambda: hook_read.SEAL_REASON),
-    ("rm .improve/engine/x-verdict.md", lambda: CLOSED.format(hook_read.CLOSED_REASON, "rm")),
-    ("mv .improve/engine/* /tmp/", lambda: CLOSED.format(hook_read.CLOSED_REASON, "mv")),
+    ("rm -rf .improve", LEDGER),
+    ("find .improve/engine -delete", LEDGER),
+    ("git clean -fdx .improve/engine", LEDGER),
+    ("cd .improve && rm -rf engine", SEAL),
+    ("rm .improve/engine/x-verdict.md", (14, CLOSED.format("rm"))),
+    ("mv .improve/engine/* /tmp/", (14, CLOSED.format("mv"))),
 )
 
 
@@ -225,8 +288,11 @@ class TestRefused(RecordsWipeCase):
     def test_a_records_root_set_by_the_project(self):
         self.passed("rm -r docs/rec", self.top / "custom")  # it holds no verdict yet
         (self.top / "custom" / "docs" / "rec" / "unit" / "z-verdict.md").write_text("x\n", encoding="utf-8")
-        for command in ("rm -r docs/rec", "rm -r docs", "rm -r do*"):
+        (self.top / "custom" / "zed").mkdir()
+        for command in ("rm -r docs/rec", "rm -r docs", "rm -r do*", "mv do* ze*", "rm -r do*/rec"):
             self.refused(command, self.top / "custom")
+        for command in ("rm -r ze*", "rm -r 'do{cs,x}'*", "mv ze* do*"):
+            self.passed(command, self.top / "custom")
 
     def test_the_main_worktree_from_a_linked_one(self):
         self.refused("rm -r @/proj/.improve/engine", self.linked)
@@ -241,6 +307,22 @@ class TestRefused(RecordsWipeCase):
         self.assertTrue(hook_read.records_wipe(data["tool_input"]["command"], data, str(self.root)))
         self.assertLess(time.perf_counter() - start, 1.0)
 
+    def test_the_limit_is_one_for_the_command(self):
+        for name in ("one", "two"):
+            fill(self.proj / ENGINE / name, 4000)
+            self.addCleanup(shutil.rmtree, self.proj / ENGINE / name)
+        self.passed("rm -r .improve/engine/one")
+        self.passed("rm -r .improve/engine/one/f*")
+        for command in ("rm -r .improve/engine/one .improve/engine/two", "rm -r .improve/engine/one/f* .improve/engine/two",
+                        "rm -r .improve/engine/one; rm -r .improve/engine/two/f*"):
+            self.refused(command)
+
+    def test_a_folder_named_in_another_case(self):
+        if not (self.top / "PROJ").exists():
+            self.skipTest("the file system tells upper case from lower case")
+        self.refused("rm -r .improve/ENGINE")
+        self.refused("rm -r ../PROJ/.improve/engine")
+
 
 class TestPassed(RecordsWipeCase):
     def test_what_takes_no_verdict_of_this_repository(self):
@@ -251,18 +333,77 @@ class TestPassed(RecordsWipeCase):
         for command in ("rm -rf @/big", "rm -rf ../big", "rm -rf data"):
             self.passed(command, self.top / "big")
 
+    def test_a_physical_cd_from_a_folder_of_the_area(self):
+        for name in ("sub", "old"):
+            (self.proj / "docs" / name).mkdir()
+        (self.proj / ENGINE / "link").symlink_to("../../docs/sub")
+        self.passed("cd -P link/.. && rm -r old", self.proj / ENGINE)
+        self.refused("cd link/.. && rm -r old", self.proj / ENGINE)
+
+    def test_a_copy_whose_name_differs_only_in_case(self):
+        if (self.top / "PROJ").exists():
+            self.skipTest("the file system ignores case (run with TMPDIR on a volume that does not)")
+        shutil.copytree(self.proj, self.top / "PROJ", symlinks=True)
+        self.passed("rm -rf ../PROJ")
+        self.passed("rm -rf ../PROJ/.improve/engine ../PRO*/.improve/eng*")
+        self.refused("rm -rf ../proj/.improve/engine")
+
+    def test_a_large_folder_is_opened_only_in_an_area(self):
+        build, taken, real = self.proj / "build", [], os.scandir
+        fill(build, 60000)
+
+        @contextlib.contextmanager
+        def counted(folder="."):
+            with real(folder) as entries:
+                yield (taken.append(folder) or e for e in entries)
+
+        def judged(command, cwd):
+            del taken[:]
+            start = time.perf_counter()
+            with mock.patch.object(os, "scandir", counted):
+                out, counters, _ = hook_read.judged(self.call(command, cwd), str(self.root))
+            self.assertLess(time.perf_counter() - start, 1.0, command)
+            return (counters or {}).get("guard")
+        for command in ("rm -rf build/*", "rm -rf build", "rm -rf ./build/f*", "mv build/* /tmp/x", "cd build && rm -f f*"):
+            with self.subTest(passed=command):
+                self.assertIsNone(judged(command, self.proj))
+                self.assertFalse([f for f in taken if "build" in str(f)])
+        inside = self.proj / ENGINE / "build"
+        build.rename(inside)
+        for command in ("rm -rf .improve/engine/build", "rm -f .improve/engine/build/f*"):
+            with self.subTest(refused=command):
+                self.assertEqual(22, judged(command, self.proj))
+                self.assertLess(len([f for f in taken if str(f).endswith("build")]), 5100)  # it stops as it counts
+        with self.subTest("only the paths a glob gives are counted"):
+            self.assertIsNone(judged("rm -f .improve/engine/build/*77", self.proj))
+            self.assertEqual(22, judged("rm -f .improve/engine/build/*7", self.proj))
+        wide = self.top / "wide"
+        inside.rename(wide)
+        subprocess.run(["git", "init", "-q", str(wide)], check=True)
+        shutil.copytree(self.proj / ENGINE, wide / ENGINE)
+        (wide / ".improve" / "state" / "dispatch-seal").mkdir(parents=True)
+        for command, guard in (("rm -f f*", None), ("rm -rf ../wide/f*", None), ("rm -rf .imp*/eng*", 22)):
+            with self.subTest(command=command):
+                self.assertEqual(guard, judged(command, wide))
+
     def test_the_main_session(self):
         for command in DENIED:
             self.passed(command, sub=False)
 
     def test_a_repository_without_a_seal_folder(self):
+        real = os.scandir
+
+        def unread(folder="."):  # the scope is asked before a records area is opened
+            self.assertNotIn(ENGINE, str(folder))
+            return real(folder)
         for command in ("rm -r .improve/engine", "mv .improve/engine /tmp/x", "rm -f .improve/engine/*.md"):
-            self.passed(command, self.top / "bare")
+            with mock.patch.object(os, "scandir", unread):
+                self.passed(command, self.top / "bare")
 
     def test_what_another_guard_refuses_keeps_its_reason(self):
-        for command, reason in BEFORE:
+        for command, answer in BEFORE:
             with self.subTest(command=command):
-                self.assertEqual(reason(), self.judge(command)[1])
+                self.assertEqual(answer, self.judge(command))
 
 
 class TestTheScript(RecordsWipeCase):

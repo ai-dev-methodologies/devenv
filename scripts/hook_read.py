@@ -4941,14 +4941,14 @@ def unquote(word):
     return "".join(out)
 
 
-def repo_records(path, root, cache):
-    """The records areas (key_path) of the repository holding `path`: records_root and improve_root from the user
+def repo_records(path, root, cache, key=key_path):
+    """The records areas (spelled by `key`) of the repository holding `path`: records_root and improve_root from the user
     layer and the project layers of the main worktree and the toplevel, and the engine defaults (DEFAULT_RECORDS),
     under the main worktree and the toplevel. Empty outside a repository. None past MAX_LOOKUPS repositories."""
     here = Path(path)
     while not os.path.isdir(here) and here.parent != here:  # os.path.isdir: a name too long is no folder
         here = here.parent
-    real = key_path(here)
+    real = key(here)
     for top, areas in cache.get("repos", []):
         if under(real, top):
             return areas
@@ -4964,10 +4964,10 @@ def repo_records(path, root, cache):
         project, _ = rules.project_file(base)
         values, _ = rules.paths([user_layer(root), project], tracked=rules.tracked_file(top, main_tree))
         rels |= {values["records_root"][0], values["improve_root"][0]}
-    areas = sorted({key_path(base / rel.strip("/")) for base in (top, main_tree) if base is not None for rel in rels})
-    cache["repos"].append((key_path(top), areas))
+    areas = sorted({key(base / rel.strip("/")) for base in (top, main_tree) if base is not None for rel in rels})
+    cache["repos"].append((key(top), areas))
     if main_tree is not None:
-        cache["repos"].append((key_path(main_tree), areas))
+        cache["repos"].append((key(main_tree), areas))
     return areas
 
 
@@ -4992,21 +4992,162 @@ RECORDS_WIPE_REASON = ("[devenv] Denied: this removes or moves verdict files, or
                        "many files to check (evidence only the engine and a review lane write). Nothing was run. Next: "
                        "remove the files you made one by one by name, or leave them and say in your return what should "
                        "go; the main session or the user removes it.")
-WIPE_LOOKS = 5000  # files and folders one command's search for a verdict file looks at; a command with more is refused
+WIPE_LOOKS = 5000  # paths in an area one command's globs give and its search reads; past it the command is refused
 SHELL_END = re.compile(r"(?:[\s;&}]|#.*\n|(?:fi|done|esac)\b)*[)`]")  # after a command: its subshell ends there
+WIPE_QUOTES = re.compile(r"'([^']*)'|\"((?:[^\"\\]|\\.)*)\"|\\(.)|\$(?:HOME|\{HOME\})", re.S)
+WIPE_DOUBLE = re.compile(r"\\([\"\\$`])|(\$(?:HOME|\{HOME\}))|(.)", re.S)  # the same inside double quotes
+WIPE_HIDDEN = 0xF0000  # a quoted character stands this far up while the rest of its word is read as a pattern
+
+
+def hidden(text):
+    """The text with each character but `/` moved up by WIPE_HIDDEN, so none is read as a glob, a brace or a blank."""
+    return "".join(c if c == "/" or ord(c) > 0xFFFF else chr(WIPE_HIDDEN + ord(c)) for c in text)
+
+
+def shown(text, pattern=False):
+    """The text with its hidden characters back; for fnmatch (`pattern`) each stands for itself alone."""
+    back = [(c, 0 <= ord(c) - WIPE_HIDDEN <= 0xFFFF) for c in text]
+    plain = [(chr(ord(c) - WIPE_HIDDEN) if up else c, up) for c, up in back]
+    return "".join(glob.escape(c) if up and pattern else c for c, up in plain)
+
+
+def glob_words(raw):
+    """The words a word of globs and brace lists gives before its globs are read, its quoted characters hidden."""
+    home = hidden(os.path.expanduser("~"))
+
+    def plain(m):
+        if m.group(2) is not None:
+            return WIPE_DOUBLE.sub(lambda d: home if d.group(2) else hidden(d.group(1) or d.group(3)), m.group(2))
+        return home if m.group(0)[0] == "$" else hidden(m.group(1) if m.group(3) is None else m.group(3))
+    words = expand_braces(WIPE_QUOTES.sub(plain, raw)).split()
+    return [home + w[1:] if w == "~" or w.startswith("~/") else w for w in words]
+
+
+def cd_to(full, physical):
+    """(the folder a `cd` to the path leads to, None) as bash and zsh go there: with `-P` links are read before a `..`
+    is, else each `..` is folded as written, past a folder that is there. (None, the path that is no folder) when it
+    fails."""
+    for step in ([] if physical else [m.start() for m in re.finditer(r"/\.\.(?=/|$)", full)]) + [len(full)]:
+        at = full if physical else os.path.normpath(full[:step])
+        if not os.path.isdir(at):
+            return None, os.path.normpath(at)
+    return os.path.realpath(at) if physical else at, None
+
+
+class Operand(str):
+    """A word in lower case, as copy_operands takes it; `word` is what the shell reader gave for it."""
+
+
+class WipeFound(Exception):
+    """A verdict file, or more than WIPE_LOOKS paths, met on the way: the command is refused and nothing more is read."""
+
+
+class AreaSearch:
+    """What `rm` and `mv` take out of the records areas of one repository. A folder is told by its device and inode, not
+    by its spelling. Only a folder in an area or over one is opened, and only when `sealed()` (asked once) is true; the
+    paths a glob gives and the entries a search reads in the areas share one budget and are counted as they come."""
+
+    def __init__(self, areas, sealed):
+        self.sealed, self.left = functools.lru_cache(None)(sealed), WIPE_LOOKS
+        self.ident = functools.lru_cache(None)(self.ident)
+        there = {self.ident(a): a for a in areas if self.ident(a)}
+        self.areas, self.above, self.near = set(there), {}, set()
+        for area in there.values():
+            ups = [str(p) for p in Path(area).parents]
+            if not any(self.ident(p) in there for p in ups):  # an area inside another is searched with it
+                self.near.update(Path(area).parts)
+                for p in ups:
+                    self.above.setdefault(self.ident(p), []).append(area)
+        self.near.update(i for _, i in (*self.areas, *self.above))  # names and inodes on the way to an area
+
+    def ident(self, path):
+        try:
+            found = os.stat(path)
+        except (OSError, ValueError):
+            return None
+        return found.st_dev, found.st_ino
+
+    def reach(self, real):
+        """"in" for a real path at or in an area, "over" for a folder above one, else None."""
+        at, where = real, "over" if self.ident(real) in self.above else None
+        while self.ident(at) not in self.areas and os.path.dirname(at) != at:
+            at = os.path.dirname(at)
+        where = "in" if self.ident(at) in self.areas else where
+        return where if where and self.sealed() else None
+
+    def count(self):
+        self.left -= 1
+        if self.left < 0:
+            raise WipeFound
+
+    def entries(self, folder):
+        try:
+            with os.scandir(folder) as found:
+                yield from found
+        except OSError:
+            return
+
+    def matches(self, at, parts, end, deep):
+        """The paths of the pattern `parts` (glob_words) under the folder `at`, `end` its closing `/`, in order: those
+        in an area or over one, and of the others only the greatest, which may be the target of an `mv`. `**` goes
+        down, as in zsh, when `deep`."""
+        if not parts:
+            return [at + end] if os.path.lexists(at + end) else []
+        part, rest = parts[0], parts[1:]
+        if not WIPE_GLOB.search(part):
+            return self.matches(os.path.join(at, shown(part)), rest, end, deep)
+        where = self.reach(os.path.realpath(at))
+        if where is None:
+            return []
+        down, other = deep and part == "**" and bool(rest), ""
+        found = self.matches(at, rest, end, deep) if down else []
+        pattern, dots = shown(part.replace("[^", "[!"), True), shown(part[0]) == "."
+        for entry in self.entries(at):
+            name, path = entry.name, os.path.join(at, entry.name)
+            if name[0] == "." and not dots or not fnmatch.fnmatchcase(name, pattern):
+                continue
+            if where == "over" and not (name in self.near or entry.inode() in self.near
+                                        or (rest or end) and entry.is_symlink()):
+                if not rest and name > other and (not end or os.path.isdir(path)):
+                    other = name
+                continue
+            self.count()
+            if not down or entry.is_dir(follow_symlinks=False):
+                found += self.matches(path, parts if down else rest, end, deep)
+        return sorted(found + [os.path.join(at, other) + end] * bool(other))
+
+    def take(self, path):
+        """Raises WipeFound when a verdict file goes with the path. A link named without a closing `/` is only a link,
+        and none is followed on the way down."""
+        if os.path.islink(path):
+            return
+        real = os.path.realpath(path)
+        where = self.reach(real)
+        if where == "in" and VERDICT_FILE.fullmatch(os.path.basename(real)) and os.path.isfile(real):
+            raise WipeFound
+        work = [real] if where == "in" else list(self.above[self.ident(real)]) if where else []
+        while work:
+            for entry in self.entries(work.pop()):
+                self.count()
+                if entry.is_dir(follow_symlinks=False):
+                    work.append(entry.path)
+                elif VERDICT_FILE.fullmatch(entry.name) and not os.path.isdir(entry.path):
+                    raise WipeFound
 
 
 def records_wipe(command, data, root):
     """True when an `rm` or `mv` of the command takes away a verdict file (VERDICT_FILE) in a records area of the
-    repository of the call's folder (repo_records): the file itself, a folder that holds it, or a folder over the area
-    (order recdel). Only the part of a folder that lies in an area is searched, at most WIPE_LOOKS entries a command.
-    A relative word is read from the folder the `cd`s before it in the same shell lead to; brace lists and globs are
-    read as the files there are; a link named without a closing `/` is only a link. What this cannot read passes: a
-    word built at run time, a `cd` it cannot follow, a text shell_commands does not know, names `xargs` is handed."""
-    cwd, left = data.get("cwd"), WIPE_LOOKS
+    repository of the call's folder (repo_records), in the scope of the closed list (seal_scope): the file itself, a
+    folder that holds it, or a folder over the area (order recdel). What reaches no area is not opened (AreaSearch).
+    A relative word is read from the folder the `cd`s before it lead to: one in a group `{ }` holds after it, one in a
+    subshell `( )` only there, and one to a folder that is not there leaves the shell where it is, unless an earlier
+    command names that folder and so may make it. Brace lists and globs are read as the shell reads them, a quoted
+    character as itself. What this cannot read passes: a word built at run time, a `cd` it cannot follow, a text
+    shell_commands does not know, names `xargs` is handed."""
+    cwd = data.get("cwd")
     if not (isinstance(cwd, str) and os.path.isdir(cwd)) or not re.search("rm|mv", normalized(command)):
         return False
-    areas = repo_records(cwd, root, {}) or []
+    areas = AreaSearch(repo_records(cwd, root, {}, os.path.realpath) or [], lambda: seal_scope(command, cwd, root))
 
     def spread(word, folder):  # the paths one word gives, [None] when they are not known
         if word["value"] is not None:
@@ -5014,24 +5155,23 @@ def records_wipe(command, data, root):
         if not set(word["marks"]) <= {"glob", "brace"}:
             return [None]
         found = []
-        for piece in expand_braces((word["joined"] or word["raw"]).replace(" ", "\0")).split():
-            piece = os.path.expanduser(os.path.expandvars(unquote(piece.replace("\0", " "))))
+        for piece in glob_words(word["raw"]):
             at, names = WIPE_GLOB.search(piece), []
             if at and (folder or os.path.isabs(piece)):
-                start = key_path(os.path.join(folder or os.sep, os.path.dirname(piece[:at.start()])))
-                inside = any(under(start, a) for a in areas)
-                if inside or any(under(a, start) for a in areas):  # `**` goes down in zsh: followed in an area only
-                    names = sorted(glob.glob(os.path.join(glob.escape(folder or os.sep), piece.replace("[^", "[!")),
-                                             recursive=inside))
-            found += names or [piece]
+                cut = piece.rfind("/", 0, at.start()) + 1
+                start = os.path.join(folder or os.sep, shown(piece[:cut]))
+                names = areas.matches(start, [p for p in piece[cut:].split("/") if p], "/" * piece.endswith("/"),
+                                      areas.reach(os.path.realpath(start)) == "in")
+            found += names or [shown(piece)]
         return found
 
     stands, shells = [], {}  # each command's folder; per parent command its open [depth, kind, folder, ended] shells
-    for c in shell_commands(command)["commands"] if areas else ():
+    commands, makes = shell_commands(command)["commands"] if areas.areas else [], {}
+    for k, c in enumerate(commands):
         up = c["parent"]
         opened = shells.setdefault(up, [[-1, "", cwd, False] if up is None else [c["depth"] - 1, "", stands[up], False]])
-        while len(opened) > 1 and (opened[-1][0] > c["depth"] or opened[-1][0] == c["depth"] and (
-                opened[-1][3] or opened[-1][1] not in (None, c["kind"]))):
+        while len(opened) > 1 and (opened[-1][3] or opened[-1][0] > c["depth"] or
+                                   opened[-1][0] == c["depth"] and opened[-1][1] not in (None, c["kind"])):
             _, kind, folder, _ = opened.pop()
             if kind in ("top", "group"):  # a `cd` in a group holds after it, one in a subshell does not
                 opened[-1][2] = folder
@@ -5039,49 +5179,47 @@ def records_wipe(command, data, root):
             opened.append([depth, "top" if up is None and not depth else None, opened[-1][2], False])
         shell = opened[-1]
         shell[1], folder = c["kind"], shell[2]
-        shell[3] = c["keyword"] != "pattern" and SHELL_END.match(
-            c.get("text", command), c.get("text_span", c["span"])[1]) is not None
-        words = [a["value"] for a in c["args"] if a["value"] not in ("-L", "-P", "--")]
+        text, span = c.get("text", command), c.get("text_span", c["span"])
+        shell[3] = c["keyword"] != "pattern" and SHELL_END.match(text, span[1]) is not None
+        values = [a["value"] for a in c["args"]]
         program = os.path.basename((c["command"] or {}).get("value") or "").lower()
         moves = program in ("cd", "pushd", "popd", "chdir")
         if moves or c["chdir"]:
+            words = [v for v in values if v not in ("-L", "-P", "--")]
             to = c["chdir"]["value"] if c["chdir"] else words[0] if len(words) == 1 else None
-            known = to and to[0] != "-" and (folder or os.path.isabs(to))
-            folder = os.path.normpath(os.path.join(folder or os.sep, to)) if known else None
+            known = to and to[0] not in "-+" and (folder or os.path.isabs(to))
+            full = os.path.join(folder or os.sep, to) if known else None
+            there, lost = cd_to(full, moves and "-P" in values) if known else (None, None)
+            if lost:
+                while not os.path.lexists(os.path.dirname(lost)) and os.path.dirname(lost) != lost:
+                    lost = os.path.dirname(lost)
+                within, i = set(), up  # the commands that run this one: their text holds this `cd` itself
+                while i is not None:
+                    within.add(i)
+                    i = commands[i]["parent"]
+                name = re.compile(r"(?<![\w-])" + re.escape(os.path.basename(lost)) + r"(?![\w-])")
+                made = not os.path.lexists(lost) and any(name.search(t) for i, t in makes.items() if i not in within)
+                there = os.path.normpath(full) if made or not moves else folder
+            folder = there
             if moves and c["sep"] not in ("|", "|&", "&"):
                 shell[2] = folder
         stands.append(folder)
+        if program not in CD_READS and program not in ("rm", "[") and c["keyword"] != "[[":
+            makes[k] = text[span[0]:span[1]]
         if program not in ("rm", "mv"):
             continue
-        paths, plain, every, args = [], False, program == "rm", iter(c["args"])  # `every`: no word is a target
-        for a in args:
-            value = a["value"] or ""
-            if plain or value[:1] != "-" or value == "-":
-                paths += spread(a, folder)
-            elif value == "--":
-                plain = True
-            else:
-                into = program == "mv" and re.fullmatch(r"-[A-Za-z]*?t(.*)|--target-directory(=.*)?", value, re.S)
-                every = every or bool(into)
-                if into and not (into.group(1) or into.group(2)):
-                    next(args, None)
-        for path in paths if every else paths[:-1]:
-            if path is None or not (folder or os.path.isabs(path)):
-                continue
-            full = os.path.join(folder or os.sep, path)
-            if os.path.islink(full):
-                continue
-            real, low = os.path.realpath(full), key_path(full)
-            for area in areas:
-                if not (under(low, area) or under(area, low)):
-                    continue
-                start = real if under(low, area) else real + area[len(low):]
-                if os.path.isfile(start) and VERDICT_FILE.fullmatch(os.path.basename(start)):
-                    return True
-                for _, folders, files in os.walk(start):
-                    left -= len(folders) + len(files)
-                    if left < 0 or any(VERDICT_FILE.fullmatch(f) for f in files):
-                        return True
+        cased = [a["value"] or a["raw"] for a in c["args"]]
+        args = [Operand(w.lower()) for w in cased]
+        for arg, word in zip(args, c["args"]):
+            arg.word = word
+        dirs, operands = copy_operands(program, args, cased)
+        try:
+            paths = [p for o in operands for p in spread(o.word, folder)]
+            for path in paths if dirs or program == "rm" else paths[:-1]:
+                if path and (folder or os.path.isabs(path)):
+                    areas.take(os.path.join(folder or os.sep, path))
+        except WipeFound:
+            return True
     return False
 
 
@@ -6246,8 +6384,7 @@ def decide(data, root):
         return deny(bash if tool == "Bash" else plain), {"guard": 2, "unknown": 0}, None
     if tool != "Read" and not guard_hit(tool, tool_input, root):
         # asked last, so a call another guard refuses keeps its reason (order recdel)
-        if sub_bash and records_wipe(tool_input["command"], data, root) and \
-                seal_scope(tool_input["command"], data.get("cwd"), root):
+        if sub_bash and records_wipe(tool_input["command"], data, root):
             return deny(RECORDS_WIPE_REASON), {"guard": 22, "unknown": 0}, None
         return None, None, None
     cwd, session = data.get("cwd"), data.get("session_id")
