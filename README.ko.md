@@ -129,7 +129,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 전체 설계는 청사진 [docs/blueprint.ko.md](docs/blueprint.ko.md)에 한데 모았다. 문제·원칙·다이어그램 7개·절차·가드별 한계를 담았다.
 
 ## devenv란
-devenv는 스킬 8개와 훅 등록 11개를 담은 Claude Code 플러그인이다. 수단은 다음 4가지다. 괄호에는 그 수단이 맡는 일을 적었다.
+devenv는 스킬 8개와 훅 등록 12개를 담은 Claude Code 플러그인이다. 수단은 다음 4가지다. 괄호에는 그 수단이 맡는 일을 적었다.
 
 - 한 세션이 알던 것을 다음 세션에 넘긴다(`handoff`·`resume-handoff`. 「세션 잇기」).
 - 훅이 강제하는 lean 모드로 메인 세션의 컨텍스트를 작게 유지한다(「계속 돌리기」).
@@ -238,7 +238,7 @@ flowchart TD
 | `scripts/cross_verify_run.py` | 교차 검증 단계의 codex 호출 한 번을 기한 안에서 돌리고, JSON 이벤트와 stderr를 두 파일로 따로 받고, 단계마다 답을 검사해(빈 값 · 단계의 형식 · 맥락) 통과한 답만 단계 출력 파일로 쓰고, 시도의 끝을 결말 여섯 가운데 하나로 가려 해시 사슬 장부에 덧붙인다. 일시 장애 · 검사에 떨어진 답 · 원인을 모르는 실패는 스크립트가 수명 안에서 스스로 두 번까지 다시 부르고 더 긴 기다림은 다음 `call`에 넘기며, 그 밖의 끝은 결과 줄을 내고 장부에 썼으면 마지막 알림 줄을 더한다. `start` · `open` 명령이 run-start · stage-open 줄을 쓰고 `/devenv:cross-verify`가 세 명령을 부른다 |
 | `skills/doctor/SKILL.md` | `scripts/doctor.py`를 실행한다. 설치 점검, 개발자 모드, 프로젝트 규칙 파일 생성을 맡는다 |
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
-| `hooks/hooks.json` | 훅 스크립트 9개의 등록 11개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을, `hook_usage.py`가 UserPromptExpansion과 Skill 도구를 함께 맡는다 |
+| `hooks/hooks.json` | 훅 스크립트 10개의 등록 12개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을, `hook_usage.py`가 UserPromptExpansion과 Skill 도구를 함께 맡는다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
 | `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸 뒤, 작업 트리가 둘 이상이면 `worktrees:` 절(트리마다 브랜치, HEAD, 스테이지 · 미스테이지 · 미추적 수, write-tree id 한 줄씩, 읽기 전용, 2.6초 안, 시간 안에 못 읽은 트리는 캐시 값을 `stale` 또는 `not read`로 표시)과 이 세션이 저장한 반환 최근 10개의 이름 · 크기 · 시각을 보이는 `recent returns:` 절(내용은 싣지 않는다)을 낸다. 두 절은 합쳐 60줄 · 6000바이트 안이다(트리 줄은 `… and N more`로 끝난다). 한계: git이나 파일 시스템이 멈추면 블록이 2.6초 예산을 넘을 수 있고, 동시에 도는 두 실행은 한쪽 갱신을 잃을 수 있다(다음 실행에서 회복). `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
@@ -248,7 +248,7 @@ flowchart TD
 | `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
 | `scripts/agent_def.py` | 서브에이전트 타입이 어느 정의 파일로 풀리는지와 그 정의가 고정한 값을 찾는다(「에이전트 정의 조회」 참고) |
 | `scripts/lane_ledger.py` | 레인 장부다. 명령, 차단 사유 판정, Stop 훅이 부르는 레인 검사를 맡는다(「레인 장부」 참고) |
-| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` · `scripts/hook_usage.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」·「개발자 모드와 실행 기록」 참고) |
+| `scripts/hook_read.py` · `scripts/hook_bash.py` · `scripts/hook_return.py` · `scripts/hook_session_start.py` · `scripts/hook_context.py` · `scripts/hook_prompt.py` · `scripts/hook_subagent_start.py` · `scripts/hook_agent.py` · `scripts/hook_usage.py` · `scripts/hook_tasks.py` | 훅이다(「훅이 강제하는 것」·「Agent 게이트」·「컨텍스트 정지 훅」·「전체 응답 키워드」·「서브에이전트와 지침」·「개발자 모드와 실행 기록」 참고) |
 | `scripts/events.py` | 개발자 모드가 켜져 있을 때 훅 판정마다 `events.jsonl`에 기록한다 |
 | `scripts/context_budget.py` · `scripts/context_budget_check.py` | 세션 시작 때 로드되는 지시 파일의 크기를 잰다 |
 | `scripts/doctor.py` | 정적 점검, 등록된 훅 전부의 재생, 실제 훅 발화 확인을 한다 |
@@ -607,7 +607,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 순서는 안전장치가 아니다. 모델이 고칠 수 있는 프로젝트 층이 정해도 된다. 이 규칙은 메인이 따르는 규약이고 훅이 강제하지 않는다.
 
 ## 훅이 강제하는 것
-`hook_read.py`의 큰 Read 거부와 보고 턴 거부, Bash 출력 교체, 회신 길이 게이트, 프롬프트 메모는 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 나머지는 lean 모드와 관계없다: `hook_read.py`의 그 밖의 거부(lean 끄기 보호와 증거 보호 포함), Agent 게이트, Stop 훅(「컨텍스트 정지 훅」 참고), SubagentStart 훅, 서브에이전트 회신 저장, SessionStart의 묶음 갱신과 알림. lean 모드는 기본으로 켜져 있다. git 저장소 안이든 밖이든 모든 프로젝트와 폴더에서 켜져 있고, 사용자가 `/devenv:lean-off`로 끈 프로젝트만 꺼진다. 그 끔은 상태 파일에 `on: false`로 기록된다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 다시 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 꺼진 프로젝트의 위 폴더에서 연 세션은 따로 된 프로젝트라 켜진 채다. 예: 홈 폴더, 바깥 저장소.
+`hook_read.py`의 큰 Read 거부와 보고 턴 거부, Bash 출력 교체, 회신 길이 게이트, 할 일 제목 게이트, 프롬프트 메모는 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 나머지는 lean 모드와 관계없다: `hook_read.py`의 그 밖의 거부(lean 끄기 보호와 증거 보호 포함), Agent 게이트, Stop 훅(「컨텍스트 정지 훅」 참고), SubagentStart 훅, 서브에이전트 회신 저장, SessionStart의 묶음 갱신과 알림. lean 모드는 기본으로 켜져 있다. git 저장소 안이든 밖이든 모든 프로젝트와 폴더에서 켜져 있고, 사용자가 `/devenv:lean-off`로 끈 프로젝트만 꺼진다. 그 끔은 상태 파일에 `on: false`로 기록된다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 다시 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 꺼진 프로젝트의 위 폴더에서 연 세션은 따로 된 프로젝트라 켜진 채다. 예: 홈 폴더, 바깥 저장소.
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
@@ -620,11 +620,12 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | `hook_subagent_start.py` | SubagentStart | lean 모드와 관계없다. 정의에 `omitClaudeMd: true`가 있는 서브에이전트에 `## worker-rules`를 넘기고(「서브에이전트와 지침」 참고), 레인 표지 1줄을 남긴다. 둘 다 그 서브에이전트의 SubagentStart마다 일어나며 재개와 팀원에게 보낸 메시지도 포함한다 |
 | `hook_agent.py` | PreToolUse(Agent, Task) | lean 모드와 관계없다. 위임 구조 묶음을 설치한 곳에서 다음 서브에이전트 호출을 거부한다: `model`·`effort`가 없거나 정의가 고정한 값과 다른 호출, 규칙을 어긴 이름이나 fork, 판정문이 기록되지 않았거나 회차 상한을 넘었는데 면제가 없는 검토 호출(이때 `exempt-check`를 실행한다), `## dispatch-check` 명령이 실패한 발주문, 판정할 수 없는 호출(「Agent 게이트」 참고) |
 | `hook_usage.py` | UserPromptExpansion, PreToolUse(Skill) | lean 모드와 관계없고, 아무것도 막거나 바꾸지 않는다. 개발자 모드가 켜져 있는 동안 devenv 스킬이 불릴 때마다 사용 기록 1줄을 남긴다(「개발자 모드와 실행 기록」 참고) |
+| `hook_tasks.py` | PreToolUse(TaskCreate, TaskUpdate) | 할 일 제목이 80자를 넘는 호출을 거부한다. 80자는 바꿀 수 없는 값이고, 줄바꿈은 빈칸 하나로 세고 양끝 빈칸은 세지 않는다. 메인 스레드와 서브에이전트에 똑같이 걸고, 다른 칸이 함께 있어도 거부한다. 할 일 알림이 나갈 때마다 제목이 모델에 다시 실리기 때문이다. 거부된 호출은 아무것도 저장하지 않고, 제목만 80자 이하로 바꾼 같은 호출은 통과한다 |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
 - 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다. 다른 큰 파일의 줄 범위는 400줄 이하이고 고른 줄이 32 KiB 이하일 때만 통과한다.
 - 기준값은 규칙 층의 `## lean-limits` 절에서 온다(「규칙 층」 참고).
-- 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. Read·Bash·회신 길이·프롬프트 훅은 켜짐처럼 판정하고 보이는 경고를 낸다(프롬프트 훅은 stderr 한 줄). 그래서 파일을 깨도 한도가 풀리지 않는다.
+- 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. Read·Bash·회신 길이·할 일 제목·프롬프트 훅은 켜짐처럼 판정하고 보이는 경고를 낸다(프롬프트 훅은 stderr 한 줄). 그래서 파일을 깨도 한도가 풀리지 않는다.
 - 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다. `hook_usage.py`만 예외다. 언제나 아무것도 찍지 않고 exit 0으로 끝난다.
 
 ### Agent 게이트
@@ -2024,6 +2025,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - settings는 설치하지 않는다.
 - 묶음에서 빠진 파일과 플러그인을 제거한 뒤의 파일은 지우지 않는다.
 - 출력 형식이 문서에 없는 도구(예: 에이전트 목록)의 큰 출력은 막지 못한다.
+- 할 일 제목 게이트는 호출할 때만 판정한다. 이미 저장된 긴 제목은 고칠 때까지 그대로다. 훅이 `timeout` 10초를 넘기면 긴 제목이 든 호출도 그대로 진행된다. doctor는 아직 `hook_tasks.py`를 되돌려 보지 않으므로 `/devenv:doctor`에 이 훅의 재생 줄은 없다.
 - lean 상태 파일 보호는 「훅이 막지 못하는 것」에 적은 모양을 거부하지 않는다(폴더를 옮긴 뒤 상대 이름, `..`나 glob, 링크, 옵션으로 받는 출력 파일과 제자리 고치기, 코드를 그대로 적은 인터프리터 호출, 실행 중에 만든 명령). 명령에 적힌 리다이렉션·`rm`·`mv`·`cp`와 상태 폴더로 가는 복사는 거부한다.
 - lean 상태 파일 보호는 전체 경로 쓰기와, 상태 폴더 자체를 대상으로 한 복사·옮기기·설치·동기화·풀기를 막는다(마지막 낱말이나 맨 앞의 `-C`·`-d`·`--directory`로 쓴 것). 풀기 명령의 묶은 선택지나 긴 별칭(`-xC`·`--cd`·`-od`), 목록 밖의 풀기 도구는 막지 못한다. 다른 훅 상태 보호의 한계와 같은 종류다. 그래서 꺼짐은 막기에 더해 드러낸다. 한 프로젝트에서 lean 모드가 꺼져 있으면 세션이 시작할 때마다 사용자 화면에 알림(`lean-mode: off (by the user, since …)`)이 나온다.
 - 상태 도구는 `lean off`에 `--session`을 여전히 받는다(한 세션만 끄기). 세션 안에서는 낱말 가드가 그 호출을 거부한다.

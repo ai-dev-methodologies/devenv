@@ -37,7 +37,7 @@ SESSION = "0e0e0e0e-1111-4222-8333-555555555555"
 MARK = "private-words-of-the-user-7f3a"
 CLEARED = usage.CLEARED + gate.FORCE_VARS
 NOT_YET = ("hook_read.py", "hook_bash.py", "hook_prompt.py", "hook_session_start.py", "hook_subagent_start.py",
-           "hook_usage.py")  # registered hooks whose verdicts leave no line: later units, and the skill hook
+           "hook_tasks.py", "hook_usage.py")  # registered hooks whose verdicts leave no line: later units, and the skill hook
 CHECK_ENDS = "Key decision and why: none\nOrder wrong or better way: none"
 MARKED_RULE = "- End each result line with (ran), (reran), (read), (inferred) or (unverified)."
 TIMEOUT = 60

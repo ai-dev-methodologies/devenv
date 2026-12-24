@@ -707,7 +707,7 @@ class ReplayTests(DoctorCase):
 
     def test_one_replay_line_per_registered_hook(self):
         found = self.replay()
-        self.assertEqual(11, len(doctor.registrations(self.plugin)))
+        self.assertEqual(12, len(doctor.registrations(self.plugin)))
         self.assertEqual(sorted(REPLAY_IDS), sorted(found))
 
     def test_new_hook_replays_name_their_cases(self):

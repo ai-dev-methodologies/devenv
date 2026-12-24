@@ -160,6 +160,8 @@ subagents can still read what their task needs.
   whose definition asks for the check marks (the baseline definitions do) is sent back when it holds
   none of them; a review's return that holds only its first lines and the verdict file path needs
   none. One send-back per agent names every reason at once.
+- A `TaskCreate` or `TaskUpdate` call whose subject is over 80 characters (a fixed limit) is refused, in
+  subagents too; send the same call again with a shorter subject.
 - At session start, a notice says lean mode is on and points back to these rules. While the project
   has no entry (on by default), the notice also names the limits and `/devenv:lean-off`, and the user
   sees it too, at every start.
