@@ -6,10 +6,10 @@
 Claude Code sends every task's subject to the model again with each task reminder, so a long one is paid for many
 times. The hook reads one PreToolUse input (JSON object, UTF-8) on stdin and judges the calls of the main thread and
 of subagents alike (they share the list).
-- `tool_input.subject` is a string of more than SUBJECT_LIMIT characters (code points, its lines joined with one space
-  and the spaces at both ends left out) while lean mode is on (devenv_state.lean_status, strict, for the input's `cwd`
-  and `session_id`): `permissionDecision: deny` with REASON, whatever other fields the call has. The refused call
-  changes nothing; the same call with a shorter subject passes. The input is never rewritten.
+- `tool_input.subject` is a string of more than SUBJECT_LIMIT characters (code points, counted as sent) while lean
+  mode is on (devenv_state.lean_status, strict, for the input's `cwd` and `session_id`): `permissionDecision: deny`
+  with REASON, whatever other fields the call has. The refused call changes nothing; the same call with a shorter
+  subject passes. The input is never rewritten.
 - Any other call (no subject, a shorter one, one that is not a string, lean mode off): no output.
 Lean mode is asked for only when the subject is over the limit. An unreadable lean state is judged as on, and the
 refusal then carries a `systemMessage` that says so.
@@ -31,10 +31,11 @@ from pathlib import Path
 SUBJECT_LIMIT = 80
 REASON = ("[devenv] Denied: this task subject is {n} characters (limit {limit}); a subject is sent to the model again "
           "with every task reminder. Nothing changed, the other fields of this call included. Next: send this call "
-          "again with the same fields and values, except the subject: at most {limit} characters. On TaskCreate, "
-          "also add what you cut from the subject to the end of \"description\". On TaskUpdate, if this call had no "
-          "\"description\", do not add one: it would replace the saved one (to keep what you cut, read the task with "
-          "TaskGet first and send its old description with that text at the end).")
+          "again with the same fields and values, except the subject: at most {limit} characters (leave a margin, "
+          "characters are easy to miscount). Add what you cut from the subject to the end of \"description\" when this "
+          "call has one, and on TaskCreate also when it has none. On TaskUpdate without a \"description\", do not add "
+          "one: it would replace the saved one (to keep what you cut, read the task with TaskGet first and send its "
+          "old description with that text at the end).")
 
 
 class ArgumentError(Exception):
@@ -63,7 +64,7 @@ def decide(data, root):
     subject = data["tool_input"].get("subject")
     if not isinstance(subject, str):
         return None
-    n = len(" ".join(subject.splitlines()).strip())
+    n = len(subject)
     if n <= SUBJECT_LIMIT:
         return None
     status = load_sibling("devenv_state").lean_status(data.get("cwd"), data.get("session_id"), root=root, strict=True)
@@ -88,6 +89,8 @@ def main(argv=None):
         data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     except (ValueError, RecursionError) as exc:  # UnicodeDecodeError is a ValueError
         return failed(f"stdin is not JSON ({type(exc).__name__})")
+    except OSError as exc:
+        return failed(f"stdin not read ({type(exc).__name__})")
     if not isinstance(data, dict) or not isinstance(data.get("tool_input"), dict):
         return failed("stdin is not a JSON object with a tool_input object")
     try:

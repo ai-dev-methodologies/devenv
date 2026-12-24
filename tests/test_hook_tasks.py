@@ -18,10 +18,11 @@ HOOK = SCRIPTS / "hook_tasks.py"
 TOOLS = ("TaskCreate", "TaskUpdate")
 REASON = ("[devenv] Denied: this task subject is {n} characters (limit 80); a subject is sent to the model again with "
           "every task reminder. Nothing changed, the other fields of this call included. Next: send this call again "
-          "with the same fields and values, except the subject: at most 80 characters. On TaskCreate, also add what "
-          "you cut from the subject to the end of \"description\". On TaskUpdate, if this call had no "
-          "\"description\", do not add one: it would replace the saved one (to keep what you cut, read the task with "
-          "TaskGet first and send its old description with that text at the end).")
+          "with the same fields and values, except the subject: at most 80 characters (leave a margin, characters are "
+          "easy to miscount). Add what you cut from the subject to the end of \"description\" when this call has one, "
+          "and on TaskCreate also when it has none. On TaskUpdate without a \"description\", do not add one: it would "
+          "replace the saved one (to keep what you cut, read the task with TaskGet first and send its old description "
+          "with that text at the end).")
 HANGUL = "\uac00"  # one Korean letter: 1 code point, 3 bytes in UTF-8
 
 
@@ -93,16 +94,21 @@ class SubjectTests(HookCase):
                     self.assertNotIn("QQ", json.dumps(out))
 
     def test_80_characters_pass(self):
-        for name, subject in (("ascii", "a" * 80), ("korean", HANGUL * 80), ("edges", " \n" + "a" * 80 + "\r\n\t ")):
+        for name, subject in (("ascii", "a" * 80), ("korean", HANGUL * 80), ("edges", " \n" + "a" * 76 + "\n ")):
             for tool in TOOLS:
                 with self.subTest(subject=name, tool=tool):
                     self.assertPassed(self.call(tool, subject=subject))
 
-    def test_lines_are_joined_with_one_space(self):
+    def test_the_subject_is_counted_as_sent(self):
+        for end in ("\n", "\r\n", " ", "\t" * 300):
+            for tool in TOOLS:
+                with self.subTest(end=end[:2], tool=tool):
+                    self.assertDenied(self.call(tool, subject="a" * 80 + end), 80 + len(end))
+                    self.assertDenied(self.call(tool, subject=end + "a" * 80), 80 + len(end))
         for end in ("\n", "\r\n"):
-            with self.subTest(end=end):
-                self.assertDenied(self.call(subject="a" * 40 + end + "b" * 40), 81)
-                self.assertPassed(self.call(subject="a" * 40 + end + "b" * 39))
+            with self.subTest(inner=end):
+                self.assertPassed(self.call(subject="a" * 40 + end + "b" * (40 - len(end))))
+                self.assertDenied(self.call(subject="a" * 40 + end + "b" * (41 - len(end))), 81)
 
     def test_other_fields_do_not_change_the_refusal(self):
         for fields in ({"description": "more"}, {"status": "completed"}, {"metadata": {"k": "v"}},
@@ -173,6 +179,14 @@ class InputTests(HookCase):
                             ("tool_input is text", b'{"tool_input": "QQQ"}')):
             with self.subTest(stdin=name):
                 self.assertNotIn("QQQ", self.assertError(self.run_hook(stdin)))
+
+    def test_a_stdin_that_cannot_be_read_is_a_non_blocking_error(self):
+        with open(self.tmp / "write-only", "wb") as stdin:  # reading it raises OSError
+            proc = subprocess.run([sys.executable, str(HOOK), "--root", str(self.root)], stdin=stdin,
+                                  capture_output=True, cwd=str(self.tmp), timeout=60,
+                                  env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)))
+        err = self.assertError((proc.returncode, proc.stdout.decode("ascii") or None, proc.stderr.decode("utf-8")))
+        self.assertIn("OSError", err)
 
     def test_an_internal_error_says_no_subject_and_no_exception_text(self):
         (self.root / "lean-mode.json").write_text('{"on": false, "projects": {}, "sessions": {}}', encoding="utf-8")
