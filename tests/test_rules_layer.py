@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "rules_layer.py"
@@ -999,6 +1000,168 @@ class ProjectOffTests(Case):
         off, warns = self.rl.project_off(self.user("## project-off\n/work/b: lane-idle\n/work/c: lane-check, lane-idle\n"))
         self.assertEqual([], warns)
         self.assertEqual({"/work/b": {"lane-idle"}, "/work/c": {"lane-check", "lane-idle"}}, off)
+
+    def test_a_path_that_cannot_be_resolved_is_dropped_and_the_others_stay(self):  # shared with the round cap
+        loop, back = self.tmp / "loop", self.tmp / "back"
+        loop.symlink_to(back)
+        back.symlink_to(loop)
+        for written in (loop, loop / "x"):
+            body = f"## project-off\n{written}: lane-check\n/work/b: lane-idle\n"
+            for newer in (False, True):  # Python 3.13 and later return the path of a loop, older ones raise
+                with self.subTest(written=written.name, newer=newer), mock.patch.object(
+                        Path, "resolve", (lambda p, strict=False: Path(os.path.realpath(p))) if newer else Path.resolve):
+                    off, warns = self.rl.project_off(self.user(body))
+                    self.assertEqual({"/work/b": {"lane-idle"}}, off)
+                    self.assertEqual(1, len(warns), warns)
+
+
+class RoundsForOneRepositoryTests(Case):
+    """`<absolute path>: rounds <n>` in the user layer's `## review-rounds`: the review round cap of the one repository
+    whose main worktree is that path. A line that is not clear warns and never raises a cap."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_repo()
+        self.other = self.tmp / "other"
+        self.other.mkdir()
+        self.git("init", "-q", "-b", "main", repo=self.other)
+
+    def user(self, body):
+        return self.put(self.home / NEW, "## review-rounds\n" + body)
+
+    def cap(self, body, cwd=None, project=None):
+        """(cap, warnings) for `cwd` with the user layer's section `body` and the project layer's `project`."""
+        layer = self.put(self.repo / NEW, "## review-rounds\n" + project) if project is not None else None
+        return self.rl.rounds_cap(self.user(body), layer, cwd or self.repo)
+
+    def test_the_line_sets_this_repository_only(self):
+        body = f"rounds: 3\n{self.repo}: rounds 5\n"
+        self.assertEqual((5, []), self.cap(body))
+        self.assertEqual((3, []), self.cap(body, self.other))
+        self.assertEqual((3, []), self.cap(f"{self.other}: rounds 9\nrounds: 3\n"), "another repository's line")
+        self.assertEqual((5, []), self.cap(f"- {self.repo}/: rounds 5\n\nrounds: 3\n"), "before or after `rounds:`")
+        self.assertEqual((2, []), self.cap(f"rounds: 3\n{self.repo}: rounds 2\n"), "the user may lower it too")
+        self.assertEqual((1, []), self.cap(f"{self.other}: rounds 9\n"), "the engine default stays")
+        self.assertEqual((3, []), self.rl.rounds_cap(self.user(body), None), "no folder: no path line is read")
+
+    def test_a_folder_beside_above_or_below_is_another_path(self):
+        (self.repo / "sub").mkdir()
+        for written in (f"{self.repo}2", self.tmp, self.repo / "sub", str(self.repo)[:-1], "/"):
+            with self.subTest(written=str(written)[-12:]):
+                self.assertEqual((1, []), self.cap(f"{written}: rounds 9\n"))
+        self.assertEqual((9, []), self.cap(f"{self.repo}: rounds 9\n", self.repo / "sub"), "called from a subfolder")
+
+    def test_a_linked_worktree_and_a_link_count_as_the_repository(self):
+        tree, link = self.tmp / "tree", self.tmp / "link"
+        self.git("worktree", "add", "-q", "-b", "side", str(tree))
+        link.symlink_to(self.repo)
+        for written, cwd, expected in ((self.repo, tree, 5), (link, self.repo, 5), (link, tree, 5),
+                                       (self.repo, link, 5), (tree, tree, 3), (tree, self.repo, 3)):
+            with self.subTest(written=written.name, cwd=cwd.name):
+                self.assertEqual((expected, []), self.cap(f"rounds: 3\n{written}: rounds 5\n", cwd))
+
+    def test_the_project_layer_lowers_it_and_never_raises_it(self):
+        body = f"rounds: 2\n{self.repo}: rounds 5\n"
+        self.assertEqual((4, []), self.cap(body, project="rounds: 4\n"))
+        cap, warns = self.cap(body, project="rounds: 6\n")
+        self.assertEqual((5, 1), (cap, len(warns)), warns)
+        self.assertIn("can only lower it (6 > 5)", warns[0])
+
+    def test_a_project_files_path_line_is_not_read_and_warns(self):
+        for line in (f"{self.repo}: rounds 9", f"{self.repo}: rounds 1", f"- {self.repo}: round 9"):
+            with self.subTest(line=line[-10:]):
+                cap, warns = self.cap("rounds: 2\n", project=line + "\n")
+                self.assertEqual((2, 1), (cap, len(warns)), warns)
+                self.assertIn("user layer", warns[0])
+                self.assertIn(str(self.repo / NEW), warns[0])
+
+    def test_a_wrong_line_is_dropped_and_warns(self):
+        name = self.repo
+        for line, needle in ((f"~/{name.name}: rounds 9", "absolute path"), ("proj: rounds 9", "absolute path"),
+                             (f"`{name}: rounds 9`", "absolute path"),
+                             (f"{name}/../{name.name}: rounds 9", "absolute path"),
+                             (f"{name}: rounds 0", "1 to 10"), (f"{name}: rounds 11", "1 to 10"),
+                             (f"{name}: rounds", "1 to 10"), (f"{name}: rounds nine", "1 to 10"),
+                             (f"{name}: rounds -3", "1 to 10"), (f"{name}: rounds 9 or 10", "1 to 10"),
+                             (f"{name}: rounds 009", "1 to 10"), (f"{name}: rounds " + "9" * 6000, "1 to 10"),
+                             (f"{name}: rounds " + chr(0x0669), "1 to 10"), (f"{name}: rounds9", "1 to 10"),
+                             (f"{name}: rounds: 9", "1 to 10"), (f"{name}: round 9", "1 to 10"),
+                             (f"{name}:rounds: 9", "1 to 10"), (f"{name}:\tround 9", "1 to 10"),
+                             (f"{name}:round 9", "1 to 10"), (f"{name} :\trounds\t: 9", "1 to 10"),
+                             (f"{name}: rounds 3: rounds 9", "1 to 10")):
+            with self.subTest(line=line[-24:]):
+                cap, warns = self.cap(f"rounds: 2\n{line}\n")
+                self.assertEqual((2, 1), (cap, len(warns)), warns)
+                self.assertIn(needle, warns[0])
+                self.assertIn("dropped", warns[0])
+                self.assertLess(len(warns[0]), 1000)
+
+    def test_the_spacing_after_the_colon_is_free(self):
+        for line in (f"{self.repo}:rounds 5", f"{self.repo}:\trounds\t5", f"{self.repo} :  rounds  5"):
+            with self.subTest(line=line[-12:]):
+                self.assertEqual((5, []), self.cap(f"rounds: 2\n{line}\n"))
+
+    def test_two_lines_of_one_repository_take_the_lowest_value(self):
+        link = self.tmp / "link"
+        link.symlink_to(self.repo)
+        for second in (f"{self.repo}: rounds 9", f"{self.repo}/: rounds 5", f"{link}: rounds 9",
+                       f"{self.repo}: rounds 5\n\n## review-rounds\n{self.repo}: rounds 5"):
+            with self.subTest(second=second[-12:]):
+                for body in (f"{self.repo}: rounds 5\n{second}\n", f"{second}\n{self.repo}: rounds 5\n"):
+                    for base, expected in ((2, 2), (10, 5)):  # the lowest of the lines and of `rounds:`
+                        cap, warns = self.cap(f"rounds: {base}\n" + body)
+                        self.assertEqual((expected, 1), (cap, len(warns)), warns)
+                        self.assertIn("lowest", warns[0])
+        cap, warns = self.cap(f"rounds: 4\n{self.repo}: rounds 99\n{self.repo}: round 1\n")
+        self.assertEqual((4, 3), (cap, len(warns)), "no valid value: what `rounds:` left stays")
+        cap, warns = self.cap(f"{self.repo}: rounds 4\n{self.other}: rounds 5\n{self.other}: rounds 6\n")
+        self.assertEqual((4, 1), (cap, len(warns)), "another repository's two lines leave this one's")
+
+    def test_a_wrong_line_beside_a_valid_one_never_leaves_a_higher_cap(self):
+        for wrong in (": rounds 99", ": round 5", ": rounds: 5", ":rounds: 5", ":\tround 5", ": rounds",
+                      ": rounds 3: rounds 9", ": roundup: rounds 9"):
+            for base, valid in ((10, 1), (10, 3), (2, 9)):
+                good, bad = f"{self.repo}: rounds {valid}\n", f"{self.repo}{wrong}\n"
+                for body in (good + bad, bad + good):
+                    with self.subTest(wrong=wrong, base=base, good_first=body == good + bad):
+                        cap, warns = self.cap(f"rounds: {base}\n" + body)
+                        self.assertEqual((min(base, valid), 2), (cap, len(warns)), warns)
+
+    def test_a_line_that_reads_as_two_paths_only_lowers(self):
+        """`/work/a: roundup: rounds 2` is the line of the folder `a: roundup`, or a wrong line of `/work/a`."""
+        odd = self.tmp / f"{self.repo.name}: roundup"
+        odd.mkdir()
+        self.git("init", "-q", "-b", "main", repo=odd)
+        body = f"rounds: 10\n{self.repo}: rounds 1\n{odd}: rounds 2\n"
+        self.assertEqual(1, self.cap(body)[0])
+        self.assertEqual(2, self.cap(body, odd)[0])
+        cap, warns = self.cap(f"rounds: 2\n{odd}: rounds 9\n", odd)
+        self.assertEqual((2, 1), (cap, len(warns)), warns)
+        self.assertIn("lower", warns[0])
+
+    def test_other_text_of_the_section_does_not_warn(self):
+        body = ("rounds: 3\nuser-open: off\nThe cap is mine: ask me first.\n- H blocks\n"
+                "```\n" + f"{self.repo}: rounds 9\n" + "```\n: rounds 9\nhttps://example.invalid/a: b\n")
+        self.assertEqual((3, []), self.cap(body))
+        self.assertEqual((3, []), self.cap("rounds: 3\n", project="user-open: on\nThe cap is the user's: 3.\n"))
+
+    def test_an_unreadable_layer_warns_or_raises_as_asked(self):
+        path = self.home / NEW
+        path.write_bytes(b"## review-rounds\nrounds: 3\n\xff\n")
+        cap, warns = self.rl.rounds_cap(path, None, self.repo)
+        self.assertEqual((1, [f"WARNING: rules file unreadable: {path}"]), (cap, warns))
+        self.assertRaises(UnicodeDecodeError, self.rl.rounds_cap, path, None, self.repo, strict=True)
+
+    def test_a_path_that_cannot_be_resolved_leaves_the_other_lines(self):
+        loop = self.tmp / "loop"
+        loop.symlink_to(loop)
+        self.assertEqual(5, self.cap(f"{loop}/x: rounds 9\n/{'n' * 5000}: rounds 9\n{self.repo}: rounds 5\n")[0])
+        for newer in (False, True):  # as in ProjectOffTests
+            with self.subTest(newer=newer), mock.patch.object(
+                    Path, "resolve", (lambda p, strict=False: Path(os.path.realpath(p))) if newer else Path.resolve):
+                found, warns = self.rl.rounds_by_path(self.user(f"{loop}: rounds 9\n{self.tmp}/none/yet: rounds 9\n"))
+                self.assertEqual([f"{self.tmp}/none/yet"], list(found), "a folder that is not there is a path too")
+                self.assertEqual(1, len(warns), warns)
 
 
 class GradeGatesTests(Case):

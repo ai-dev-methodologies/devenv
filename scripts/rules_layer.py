@@ -41,6 +41,12 @@ without devices, and a line naming an unknown device warn and are dropped whole.
 devenv_state.path_key form (`/` separators, no trailing slash, Windows forms lower-cased), the same form as the project
 key.
 
+`## review-rounds` (rounds_cap) holds the review round cap: `rounds: <n>` in the user layer for every repository,
+`<absolute path>: rounds <n>` there for the one repository whose main worktree is that path (the path rules of
+`## project-off`), and `rounds: <n>` in the project layer, which may only lower it. A line for one repository that is
+wrong warns and is dropped; more than one for the same repository warns and may only lower the cap (rounds_by_path); in
+a project file it warns and is not read.
+
 `## premise` (premise) holds `rule-files: <path or glob>, ...` lines: rules files the premise check reads cited
 lines of (rule_cites, read_cite; dispatch_check.py reads them at the order check), added to the engine's list (a file
 in a folder named rules, a file named CLAUDE.md, and the user layer's closed list USER_RULE_PATHS). Both layers only
@@ -129,6 +135,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -1230,6 +1237,31 @@ def devenv_state():
     return module
 
 
+def written_key(path: str, ds) -> str | None:
+    """The repository key a path written in a user layer line names (`## project-off`, `## review-rounds`), or None
+    when it is not an absolute path without `~` and `..`, or cannot be resolved (a link loop). `ds` is
+    devenv_state()."""
+    if path.startswith("/") and "\x00" not in path and ".." not in PurePosixPath(path).parts:
+        # a link (/tmp on macOS) names its real folder; a `..` path stays refused below
+        try:
+            real = Path(path).resolve()
+        except (OSError, RuntimeError):
+            return None
+        try:  # top down, so a link is seen before what is under it raises; Python 3.13+ returns a loop unresolved
+            if any(p.is_symlink() for p in (*reversed(real.parents), real)):
+                return None
+        except OSError:
+            pass
+        path = str(real)
+    return ds.usable_key(path) if ABSOLUTE.match(path) else None
+
+
+def repository_key(cwd, timeout=None) -> str | None:
+    """The key of the repository holding `cwd`: its main worktree (devenv_state.git_project)."""
+    ds = devenv_state()
+    return ds.usable_key(ds.git_project(str(cwd), timeout=timeout)["project"])
+
+
 def project_off(user) -> tuple[dict, list[str]]:
     """({repository key: {devices}}, warnings) from `## project-off` in the user layer file `user` (None, a missing
     file or the older file name: nothing). A project file is never read here."""
@@ -1255,10 +1287,7 @@ def project_off(user) -> tuple[dict, list[str]]:
                 continue
             path, _, listed = text.rpartition(":")
             path, devices = path.strip(), [d.strip() for d in listed.split(",") if d.strip()]
-            if path.startswith("/") and "\x00" not in path and ".." not in PurePosixPath(path).parts:
-                # a link (/tmp on macOS) names its real folder; a `..` path stays refused below
-                path = str(Path(path).resolve())
-            key = ds.usable_key(path) if ABSOLUTE.match(path) else None
+            key = written_key(path, ds)
             if key is None:
                 warns.append(f"{head} {path[:60]!r} is not an absolute path (no ~, no ..); dropped")
             elif not devices:
@@ -1271,12 +1300,112 @@ def project_off(user) -> tuple[dict, list[str]]:
     return off, warns
 
 
-def project_off_here(user, cwd) -> tuple[set, str | None, list[str]]:
+def project_off_here(user, cwd, timeout=None) -> tuple[set, str | None, list[str]]:
     """(devices off, the repository key, warnings) for the repository holding `cwd` (its main worktree)."""
     off, warns = project_off(user)
-    ds = devenv_state()
-    key = ds.usable_key(ds.git_project(str(cwd))["project"]) if cwd is not None else None
+    key = repository_key(cwd, timeout) if cwd is not None else None
     return (set(off.get(key, set())) if key else set()), key, warns
+
+
+ROUNDS_DEFAULT = 1  # the engine default of `## review-rounds` (skills/cycle/SKILL.md)
+ROUNDS_RANGE = (1, 10)
+ROUNDS_VALUE = re.compile(r"rounds\s+([0-9]{1,2})")
+ROUNDS_FIELD = re.compile(r"(.*?):\s*round")
+
+
+def rounds_path_line(text: str) -> list[tuple[str, int | None]]:
+    """The readings of a `## review-rounds` line written for one repository, `<absolute path>: rounds <n>`: each (the
+    path as written, the rounds or None for a value that is not one of ROUNDS_RANGE); [] for any other line
+    (`rounds:`, `user-open:`, free text). Such a line has text before its last colon and `rounds` after it. A line
+    that starts with an absolute path is also read at its first colon with `round` after it, as a wrong value; when
+    that names a shorter path the line has two readings, the shorter path's first. Spaces around a colon are free."""
+    text = re.sub(r"^[-*]\s+", "", text)
+    path, _, value = (part.strip() for part in text.rpartition(":"))
+    found = []
+    if path and value.startswith("rounds"):
+        m = ROUNDS_VALUE.fullmatch(value)
+        n = int(m.group(1)) if m else None
+        found.append((path, n if n is not None and ROUNDS_RANGE[0] <= n <= ROUNDS_RANGE[1] else None))
+    first = ROUNDS_FIELD.match(text) if ABSOLUTE.match(text) else None
+    if first and first.group(1).strip() not in [written for written, _ in found]:
+        found.insert(0, (first.group(1).strip(), None))
+    return found
+
+
+def rounds_by_path(user) -> tuple[dict, list[str]]:
+    """({repository key: (rounds, whether they may raise the cap)}, warnings) from the `<absolute path>: rounds <n>`
+    lines of `## review-rounds` in the user layer file `user`. Only the one clear line of a repository may raise its
+    cap. More than one line, a wrong one included, warns and leaves the lowest valid value, which may only lower the
+    cap, as may a line with two readings (rounds_path_line). A wrong line alone is dropped with a warning. Raises
+    OSError or UnicodeDecodeError."""
+    found, unclear, warns, ds = {}, set(), [], devenv_state()
+    head = f"WARNING: review-rounds line in {user}:"
+    for line in section_body(user, "review-rounds"):
+        readings = rounds_path_line(line)
+        keys = [(written_key(path, ds), n) for path, n in readings]
+        if not keys:
+            continue
+        if all(key is None for key, _ in keys):
+            warns.append(f"{head} {readings[0][0][:60]!r} is not an absolute path (no ~, no ..); dropped")
+            continue
+        if len(keys) > 1 or keys[0][1] is None:
+            warns.append(f"{head} not `<absolute path>: rounds <n>` with n from {ROUNDS_RANGE[0]} to "
+                         f"{ROUNDS_RANGE[1]} ({line[:200]!r}); dropped"
+                         f"{', but it may still lower a cap: it reads as two paths' if len(keys) > 1 else ''}")
+        for key, n in keys:
+            if key is not None:
+                found.setdefault(key, []).append(n)
+                if len(keys) > 1:
+                    unclear.add(key)
+    by_path = {}
+    for key, values in found.items():
+        if len(values) > 1:
+            warns.append(f"{head} {len(values)} lines name the repository {key[:200]!r}; the lowest of their valid "
+                         f"values and of `rounds:` is used")
+        valid = [n for n in values if n is not None]
+        if valid:
+            by_path[key] = (min(valid), len(values) == 1 and key not in unclear)
+    return by_path, warns
+
+
+def rounds_cap(user, project, cwd=None, strict: bool = False) -> tuple[int, list[str]]:
+    """(review round cap, warnings) from `## review-rounds`: ROUNDS_DEFAULT, then `rounds:` of the user layer file,
+    then the user layer's line for the repository holding `cwd` (rounds_by_path; None: no such line is read), then
+    `rounds:` of the project layer file, which may only lower the cap. A file that is None, missing or has the older
+    name is skipped. A line for one repository in the project file is never read and warns: that file is in the
+    repository the model edits. A file that cannot be read warns, or with `strict` raises OSError or
+    UnicodeDecodeError."""
+    cap, warns = ROUNDS_DEFAULT, []
+    low, high = ROUNDS_RANGE
+    for path, layer in ((user, "user"), (project, "project")):
+        if path is None or not Path(path).is_file() or Path(path).name != NEW_NAME:
+            continue
+        try:
+            found = section_lines(path, "review-rounds")
+            lines = section_body(path, "review-rounds") if cwd is not None and layer == "project" else []
+            by_path, dropped = rounds_by_path(path) if cwd is not None and layer == "user" else ({}, [])
+        except (OSError, UnicodeDecodeError):
+            if strict:
+                raise
+            warns.append(f"WARNING: rules file unreadable: {path}")
+            continue
+        for key, raw, _ in found:
+            if key != "rounds":
+                continue
+            head = f"WARNING: review-rounds rounds in {path}:"
+            if not re.fullmatch(r"[0-9]+", raw) or not low <= int(raw) <= high:
+                warns.append(f"{head} not an integer from {low} to {high} ({raw!r}); keeping {cap}")
+            elif layer == "project" and int(raw) > cap:
+                warns.append(f"{head} the project layer can only lower it ({raw} > {cap}); keeping {cap}")
+            else:
+                cap = int(raw)
+        warns += dropped
+        if by_path:
+            n, may_raise = by_path.get(repository_key(cwd), (cap, True))
+            cap = n if may_raise else min(n, cap)
+        warns += [f"WARNING: review-rounds line in {path}: a cap for one repository is read from the user layer only "
+                  f"({line[:200]!r}); not read" for line in lines if rounds_path_line(line)]
+    return cap, warns
 
 
 def lean_full_keywords(path) -> tuple[list[str], bool, list[str]]:
@@ -1461,28 +1590,107 @@ def premise(user, project) -> tuple[dict, list[str]]:
 
 # --- git -----------------------------------------------------------------------------------------------
 CHECK_IGNORE_SECONDS = 10
+NO_ANSWER = "git did not answer"  # starts local_is_own's reason when git answers nothing: no edit of the file helps
 
 
-def git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
-    """(exit code, stripped stdout); exit 127 when git cannot be run, 124 when it ran past `timeout` seconds."""
+def git(cwd: Path, *args: str, timeout: float | None = None, env=None, stdin: bytes | None = None) -> tuple[int, str]:
+    """(exit code, stripped stdout); exit 127 when git cannot be run, 124 when it ran past `timeout` seconds. `stdin`
+    goes to git byte for byte (text would change the line ends on Windows)."""
     try:
-        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=timeout, env=env,
+                              input=stdin)
     except subprocess.TimeoutExpired:
         return 124, ""
     except OSError:
         return 127, ""
-    return proc.returncode, (proc.stdout or "").strip()
+    return proc.returncode, (proc.stdout or b"").decode("utf-8", "replace").replace("\r\n", "\n").strip()
 
 
-def ignore_state(path: Path | None) -> tuple[str, str]:
+def git_silence(code) -> str | None:
+    """Why git gave no answer where `code` is git()'s own (124, 127), or None for an exit code of git."""
+    return {124: f"timed out after {CHECK_IGNORE_SECONDS} s", 127: "git could not be started"}.get(code)
+
+
+def local_is_own(path, why: list | None = None) -> bool:
+    """True when the project layer file `path` (`<folder>/.claude/<name>`) is the user's own and not one a repository
+    brought: no `.git` in its `.claude` folder, in `<folder>` or above it (git is not asked), or a `.git` in
+    `<folder>` and none in its `.claude` folder, no link, a name git does not track in any case, and content the
+    repository does not hold (a file a clone brought stays when only the index drops it), as it is or with LF for
+    CRLF. False for everything else, an answer git does not give included; `why`, a list, then receives the reason.
+    One answer and no tuple: a tuple is always true. git runs no program of the repository's configuration here (no
+    fsmonitor, no filter, no fetch of a missing object where git knows GIT_NO_LAZY_FETCH) and gets no GIT_*
+    variable, which can name another index or repository."""
+    path = Path(path)
+    claude, folder = path.parent, path.parent.parent.resolve()
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env["GIT_NO_LAZY_FETCH"] = "1"
+
+    def ask(*args, **more):
+        return git(folder, "-c", "core.fsmonitor=false", *args, timeout=CHECK_IGNORE_SECONDS, env=env, **more)
+
+    def silent(code, *args, note="", hint=""):
+        shown = " ".join(shlex.quote(str(a)) for a in (folder, "-c", "core.fsmonitor=false", *args))
+        return (f"{NO_ANSWER} ({git_silence(code) or code}){note}; run git -C {shown} to see why (the check runs it "
+                f"without your GIT_* variables and with GIT_NO_LAZY_FETCH=1){hint}")
+
+    def reason():
+        nearest = next((p for p in (claude, folder, *folder.parents)
+                        if (p / ".git").exists() or (p / ".git").is_symlink()), None)
+        if nearest is None:
+            return None
+        if nearest != folder:  # git may take such a folder for a repository of its own, by files the outer one tracks
+            return f"the nearest .git is in {nearest} and not beside its .claude folder"
+        if claude.is_symlink() or path.is_symlink():
+            return "it or its .claude folder is a link inside a git repository"
+        args = ("ls-files", "--", f":(top,icase).claude/{path.name}")
+        code, found = ask(*args)
+        if code != 0:
+            return silent(code, *args)
+        if found:
+            return "git tracks it"
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            return f"it cannot be read ({type(exc).__name__})"
+        unanswered = None
+        for content in dict.fromkeys((data, data.replace(b"\r\n", b"\n"))):
+            note = "" if content == data else " for its content with LF line ends"
+            code, name = ask("hash-object", "--no-filters", "--stdin", stdin=content)
+            if code != 0:
+                unanswered = unanswered or silent(code, "hash-object", "--no-filters", path, note=note,
+                                                  hint=" (this command reads the file as it is)" if note else "")
+                continue
+            code, _ = ask("cat-file", "-e", name)
+            if code == 0:
+                return "the repository holds a file with the same content"
+            if code != 1:  # 1 is git's answer that it has no such object
+                unanswered = unanswered or silent(code, "cat-file", "-e", name, note=note)
+        return unanswered
+
+    found = reason()
+    if found and why is not None:
+        why.append(found)
+    return found is None
+
+
+def same_file(path, other) -> bool:
+    """True when both name one file on disk (a link or another path to it); False when one is missing."""
+    try:
+        return path is not None and other is not None and Path(path).samefile(other)
+    except OSError:
+        return False
+
+
+def ignore_state(path: Path | None, timeout: float | None = CHECK_IGNORE_SECONDS) -> tuple[str, str]:
     """(IGNORED | NOT_IGNORED | NOT_APPLICABLE, evidence) for a project rules file. Not applicable when
-    there is no file or it is not inside a git work tree. A tracked file is not ignored (git publishes it
-    whatever .gitignore says)."""
+    there is no file, it is not inside a git work tree or git does not answer. A tracked file is not ignored
+    (git publishes it whatever .gitignore says)."""
     if path is None or not Path(path).is_file():
         return NOT_APPLICABLE, "no project rules file"
     path = Path(path)
-    code, inside = git(path.parent, "rev-parse", "--is-inside-work-tree")
+    code, inside = git(path.parent, "rev-parse", "--is-inside-work-tree", timeout=timeout)
+    if git_silence(code):
+        return NOT_APPLICABLE, f"{NO_ANSWER} ({git_silence(code)})"
     if code != 0 or inside != "true":
         return NOT_APPLICABLE, f"not a git repository ({path.parent})"
     # git reads every .gitignore on the way; one that is a FIFO would hold it (and init-project, doctor) forever
@@ -1491,12 +1699,15 @@ def ignore_state(path: Path | None) -> tuple[str, str]:
         return IGNORED, out
     if code == 1:
         return NOT_IGNORED, f"{path} is not ignored"
+    if git_silence(code):
+        return NOT_APPLICABLE, f"{NO_ANSWER} ({git_silence(code)})"
     return NOT_APPLICABLE, f"git check-ignore exited {code}"
 
 
-def git_layers(cwd: Path):
+def git_layers(cwd: Path, timeout: float | None = None):
     """(toplevel, main worktree or None) for cwd, or (None, None) outside git."""
-    code, out = git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+    code, out = git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir",
+                    timeout=timeout)
     parts = out.splitlines()
     if code != 0 or len(parts) != 3:
         return None, None
@@ -1636,8 +1847,6 @@ MAIN_NOTE = "(read from the main worktree)"
 TRACKED_MARK = ", tracked: "  # added inside the `project:` cell of TRACKED_IDS (tracked_mark)
 UNREADABLE = "unreadable"  # a layer whose mark cannot be read: its row counts in `points: <n> invalid`
 TABLE_FAILED = "init-project: the points table could not be printed"
-# The rule of review_rounds.rounds_cap (`rounds:` of `## review-rounds`), kept here so this module does not load it.
-ROUNDS_DEFAULT, ROUNDS_RANGE = 1, (1, 10)
 
 
 def set_lines(n: int) -> str:
@@ -1760,16 +1969,8 @@ def point_value(sid: str, ctx: dict) -> str:
     whatever the reader raises."""
     user = ctx["user"]
     project = ctx[READ_BY[sid][1]]
-    if sid == "review-rounds":  # review_rounds.rounds_cap
-        cap = ROUNDS_DEFAULT
-        for layer, path in (("user", new_only(user)), ("project", new_only(project))):
-            if path is None:
-                continue
-            for key, raw, _ in section_lines(path, "review-rounds"):
-                if key == "rounds" and re.fullmatch(r"[0-9]+", raw) and ROUNDS_RANGE[0] <= int(raw) <= ROUNDS_RANGE[1] \
-                        and not (layer == "project" and int(raw) > cap):
-                    cap = int(raw)
-        return f"rounds {cap}"
+    if sid == "review-rounds":  # this repository's value only: another one's path is never shown
+        return f"rounds {rounds_cap(user, project, ctx['folder'], strict=True)[0]}"
     if sid == "lane-ledger":
         values = lane_ledger(user, project)[0]
         return ", ".join(f"{k} {values[k]}" for k in LANE_LEDGER_RANGES)
@@ -2126,4 +2327,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:  # one usage line per run (usage_log.py); without that file the run is the same
+        usage_spec = importlib.util.spec_from_file_location("usage_log", Path(__file__).with_name("usage_log.py"))
+        usage_log = importlib.util.module_from_spec(usage_spec)
+        usage_spec.loader.exec_module(usage_log)
+    except Exception:
+        usage_log = None
+    sys.exit(usage_log.command("rules_layer.py", main) if usage_log else main())

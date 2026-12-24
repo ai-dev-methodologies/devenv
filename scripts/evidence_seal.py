@@ -38,6 +38,15 @@ a difference present at the session start or made while a stop was skipped block
 the bundle lists is compared with the seal and then with the bundle's own file. The bundled agent definitions and the
 engine entry script keep their seal compare as before, so a change to them is still reported once even when
 /devenv:setup wrote it.
+A recorded file the user lists under `## baseline-skip` (skip_list, read once per check) is compared with the seal,
+not with the record: a difference from before the session never blocks, a change during it blocks that turn's stop
+once, whatever the new content is (the recorded text too), and once the check has written its new seal, the new
+content is what it compares with. The list counts for nothing else (CLAUDE.md, a file only the bundle lists, the
+other evidence), and it is not used at a stop without a seal or when the user layer cannot be read (a block that
+names a placed file then says so). Limit: a change
+to a listed file in a turn that is not compared (at or over the block level, a user abort, a context-limit end), or
+after the session's last turn end, is not reported when that session does not go on; the next session's seal starts
+from it.
 
 Compare (compare()): append: removed, replaced (another inode; the device number is not compared),
 truncated (smaller), rewritten (the first EDGE bytes or the last EDGE bytes of the sealed size
@@ -116,6 +125,11 @@ LEGITIMATE = ("Changes that are not tampering: /devenv:setup (baseline state, ag
 PLACED_STOP_REASON = ("[devenv] A file that /devenv:setup placed, or the devenv block of ~/.claude/CLAUDE.md, differs "
                       "from the install record: {}. Put the bundle version back with /devenv:setup (take the "
                       "baseline).")
+PLACED_LISTED_REASON = ("[devenv] A placed file that the user's baseline-skip list names changed during this session: "
+                        "{}. Once the check has written its new seal, the new content (or the removal) is what it "
+                        "compares with.")
+SKIP_UNREAD = ("[devenv] The user layer (~/.claude/devenv.local.md) could not be read, so its baseline-skip list was "
+               "not used.")
 
 
 def load_sibling(name):
@@ -742,15 +756,27 @@ def block_differs(claude, state) -> bool:
     return sync.inner_hash(doc.lines[block[0] + 1:block[1]]) != recorded
 
 
-def placed_changes(changes, before, after, claude, state):
-    """(changes to keep, the relative keys of the placed files among them) for this stop's `changes` (compare and
-    cleaned; `before` is the seal's files, None without a seal, and `after` this stop's fingerprint). The paths the
-    seal watched before (the entry script, the agent definitions the manifest places) keep their compare result and
-    gain the install record compare only. The other placed paths (placed_expected) and CLAUDE.md are judged here:
-    a recorded file that is there and whose sha256 is not the record's (or cannot be read) is changed, one sealed and
-    gone is removed, one gone since before the seal (user-removed) is no change; a file only the bundle lists keeps a
-    compare change unless it now holds the bundle's own text (a removal is no change), and one made after the seal
-    is changed unless it holds that text; CLAUDE.md is changed when block_differs."""
+def skip_list(home):
+    """The relative paths under `## baseline-skip` of the user layer (baseline_sync.read_user_layer), or None when it
+    cannot be read: the check then uses no list and its other parts go on."""
+    try:
+        return load_sibling("baseline_sync").read_user_layer(Path(home)).files
+    except Exception:  # a SyncError, or a module that does not load: every placed file is compared as if unlisted
+        return None
+
+
+def placed_changes(changes, before, after, claude, state, skip=frozenset()):
+    """(changes to keep, the relative keys of the placed files among them, those of these keys judged by `skip`) for
+    this stop's `changes` (compare and cleaned; `before` is the seal's files, None without a seal, and `after` this
+    stop's fingerprint). The paths the seal watched before (the entry script, the agent definitions the manifest
+    places) keep their compare result and gain the install record compare only. The other placed paths
+    (placed_expected) and CLAUDE.md are judged here: a recorded file that is there and whose sha256 is not the
+    record's (or cannot be read) is changed, one sealed and gone is removed, one gone since before the seal
+    (user-removed) is no change; a file only the bundle lists keeps a compare change unless it now holds the bundle's
+    own text (a removal is no change), and one made after the seal is changed unless it holds that text; CLAUDE.md is
+    changed when block_differs. A recorded file `skip` names (relative paths, the user's baseline-skip list; not
+    CLAUDE.md) is, with a seal, judged by the seal alone: it is a change when compare shows one or when it was made
+    after the seal, whatever its new content is."""
     claude = Path(claude)
     expected = placed_expected(claude, state)
     try:
@@ -769,6 +795,9 @@ def placed_changes(changes, before, after, claude, state):
     md = str(claude / "CLAUDE.md")
     judged = (set(expected) - sealed) | {md}
     keep = [(p, c) for p, c in changes if p not in judged]
+    # without a seal there is nothing else to compare a listed file with, so the list is not used
+    listed_paths = set() if before is None else ({str(claude / key) for key in skip} & recorded) - {md}
+    since_seal = dict(changes)
 
     def add(path, change):
         if all(p != path for p, _ in keep):
@@ -779,7 +808,12 @@ def placed_changes(changes, before, after, claude, state):
         return entry is not None and not entry.get("unreadable") and sha is not None and entry.get("sha") == sha
 
     for path in sorted(recorded):
-        if after.get(path) is None:
+        if path in listed_paths:  # the seal alone decides, whatever the new content is
+            if path in since_seal:
+                add(path, since_seal[path])
+            elif path not in before and after.get(path) is not None:
+                add(path, "changed")
+        elif after.get(path) is None:
             if path not in sealed and before is not None and path in before:
                 add(path, "removed")
         elif not holds(path, expected[path]):
@@ -796,7 +830,7 @@ def placed_changes(changes, before, after, claude, state):
     if block_differs(claude, state):
         add(md, "changed")
     keys = [Path(p).relative_to(claude).as_posix() for p, _ in keep if p in expected or p == md]
-    return keep, keys
+    return keep, keys, [k for k in keys if str(claude / k) in listed_paths]
 
 
 def check(data, state, home):
@@ -826,7 +860,9 @@ def check(data, state, home):
                            "compare; a seal is written now.")
         else:
             changes, lost = [(str(seal_path(state, sid)), "seal lost")], True
-    changes, placed = placed_changes(changes, before, after, claude, state)  # compared with the install record too
+    skip = skip_list(home)
+    # compared with the install record too
+    changes, placed, renewed = placed_changes(changes, before, after, claude, state, skip or frozenset())
     if old:
         notices.append("[devenv] evidence check: Claude Code's transcript cleanup (cleanupPeriodDays) removed "
                        "files older than the cleanup period; not a block:\n" + "\n".join(listed(old, home)))
@@ -840,8 +876,12 @@ def check(data, state, home):
                            "blocks on them:\n" + reason_text(changes, home, lost))
         else:
             reason = reason_text(changes, home, lost)
-            if placed:
-                reason += "\n" + PLACED_STOP_REASON.format(", ".join(shown(k, home) for k in placed[:SHOWN]))
+            for text, keys in ((PLACED_STOP_REASON, [k for k in placed if k not in renewed]),
+                               (PLACED_LISTED_REASON, renewed)):
+                if keys:
+                    reason += "\n" + text.format(", ".join(shown(k, home) for k in keys[:SHOWN]))
+            if skip is None and any(k != "CLAUDE.md" for k in placed):
+                reason += "\n" + SKIP_UNREAD
             blocked = {"turn": key, "at": now}
     counts = {"changes": len(changes), "blocked": int(reason is not None), "capped": int(capped),
               "lost": int(lost), "cleanup": len(old)}

@@ -734,4 +734,10 @@ def main(argv: "list") -> "int":
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:  # one usage line per run (usage_log.py); without that file the run is the same
+        usage_spec = importlib.util.spec_from_file_location("usage_log", Path(__file__).with_name("usage_log.py"))
+        usage_log = importlib.util.module_from_spec(usage_spec)
+        usage_spec.loader.exec_module(usage_log)
+    except Exception:
+        usage_log = None
+    sys.exit(usage_log.command("run_report.py", lambda: main(sys.argv[1:])) if usage_log else main(sys.argv[1:]))

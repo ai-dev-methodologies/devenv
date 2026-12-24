@@ -73,6 +73,8 @@ Denied:
      start (hooks.json gives this hook a longer `timeout`: Claude Code lets the call through when a PreToolUse hook
      itself times out, so the gate must refuse first); a command that
      cannot start or does not finish in time is a refusal too. The reason quotes the first CHECK_LINES output lines.
+     A project layer file that may come from the repository and not from the user (rules_layer.local_is_own) runs no
+     command: where it holds one, the call is refused before any layer's command runs.
      A prompt without the line runs no check: the gate cannot tell an order from any other prompt (the engine's own
      order format is judged by `dispatch order`, one command this section can hold; rule 3b makes the types that
      ask for the line carry it). Where a command is set, a call from a subagent (the input carries agent_id) whose
@@ -163,6 +165,9 @@ gate cannot judge this call:` and names what broke. A call another tool's input 
 known to be off, or cannot be known to be on because the baseline state file does not exist, does such a call pass,
 with no output: an install without the state file never chose the group.
 
+While developer mode is on, each call judged here leaves one line with its reason codes (usage_log.verdict) once the
+answer is out.
+
 `--root DIR` (tests and replay only; no environment variable changes it) replaces ~/.claude: the baseline state,
 the user agents folder and the install record are read under it. Exit code: always 0.
 """
@@ -234,6 +239,31 @@ MODEL_TOKEN_RE = re.compile(r"[a-z]+")
 
 class Skip(Exception):
     """The gate cannot judge this call; where the gate is on, it is refused with the reason."""
+
+
+class NotOwn(Skip):
+    """The order check of a project layer file that may come from the repository (rules_layer.local_is_own): it is not
+    run, and the call is refused with this text. `path` is the file, `why` local_is_own's reason."""
+
+    def __init__(self, text, path, why):
+        super().__init__(text)
+        self.path, self.why = path, why
+
+
+TELL_USER, TELL_RETURN = "show this to the user, who", "say this in your return for the user, who"
+
+
+class Refusal(str):
+    codes = ()  # its reason codes (usage_log.REASONS), read at the exit; the text prints as it is
+
+
+def coded(code, text):
+    """`text` with the reason code `code`; None (no refusal) and a text that has a code already, the one given nearest
+    to the judgement, stay as they are."""
+    if text is not None and not getattr(text, "codes", ()):
+        text = Refusal(text)
+        text.codes = (code,)
+    return text
 
 
 def load_sibling(name):
@@ -534,8 +564,10 @@ def dispatch_commands(rules, layers) -> list:
     commands run: the project layer adds a check and cannot drop the user's. A project layer command that is the same
     check as a user layer one (command_key: the entry form `devenv_engine.py dispatch order` and the module form
     `dispatch_check.py order` are one) is left out, so `dispatch order`, which seals once, is not run twice (main
-    decision 4). Raises Skip for an unreadable file."""
-    out = []
+    decision 4). Raises Skip for an unreadable file, and NotOwn for a project layer file that holds a command and is
+    not the user's own (rules_layer.local_is_own), whatever the user layer holds. The user layer's file is the user's,
+    also where the project layer is that same file (a cwd of HOME)."""
+    out, user_file = [], dict(layers).get("user")
     for layer, path in layers:
         if path is None or not Path(path).is_file() or Path(path).name != rules.NEW_NAME:
             continue
@@ -543,7 +575,18 @@ def dispatch_commands(rules, layers) -> list:
             found = rules.section_lines(path, DISPATCH_SECTION)
         except (OSError, UnicodeDecodeError) as exc:
             raise Skip(f"rules file unreadable: {path} ({type(exc).__name__})")
-        out += [(layer, path, raw) for key, raw, _ in found if key == "command"]
+        commands, why = [(layer, path, raw) for key, raw, _ in found if key == "command"], []
+        if commands and layer == "project" and not rules.same_file(path, user_file) \
+                and not rules.local_is_own(path, why):
+            todo = ("makes git answer (the command above shows why it does not); then call again."
+                    if why[0].startswith(rules.NO_ANSWER) else
+                    f"reads the file's `## {DISPATCH_SECTION}` section and either deletes it or, to keep the check, "
+                    f"makes the file their own: a regular file in `.claude` at the top of the repository that git "
+                    f"does not track, with at least one line changed after reading it.")
+            raise NotOwn(f"the order check in {path} is not run: {why[0]}, so its command may come from the repository "
+                         f"and not from the user. This session changes neither the file nor what git tracks: "
+                         f"{TELL_USER} {todo}", path, why[0])
+        out += commands
     user = {command_key(raw) for layer, _, raw in out if layer == "user"}
     return [c for c in out if c[0] == "user" or command_key(c[2]) is None or command_key(c[2]) not in user]
 
@@ -731,7 +774,8 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str 
     try:
         state_top, state = rr.state_location(cwd)
         with rr.locked_ledger(state, state_top) as (_, rows):  # judged and reserved under the ledger's lock
-            return round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice)
+            return coded("verdict-unrecorded",
+                         round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice))
     except rr.Stop as exc:
         raise Skip(f"review round ledger: {exc.reason}")
 
@@ -749,6 +793,7 @@ def cap_problem(own: list, cap: int, top: Path, key: str, session) -> str | None
         if why is not None:
             n, label = done + 1, f"Run round {done + 1} once"
             sid = session if session and session != "-" else "<session id>"
+            repo = load_sibling("rules_layer").repository_key(top) or "<absolute path of the main worktree>"
             record = (f"<python> ~/.claude/scripts/devenv_engine.py exempt-record {shlex.quote(str(top))} --key "
                       f"{shlex.quote(key)} --round {n} --quote \"{label}\" --session {sid} --require-key-in-question")
             return (f"review target {key} has used its {cap} review round{'s' if cap != 1 else ''}"
@@ -760,9 +805,11 @@ def cap_problem(own: list, cap: int, top: Path, key: str, session) -> str | None
                     f"list the open findings (the same steps as the user-invoked /devenv:cycle section \"Review "
                     f"rounds past the cap\"; it is not a skill to call). Only an answer in that dialog that is "
                     f"exactly the label counts: a sentence typed in the conversation, or any other answer, does not "
-                    f"count. Without the dialog, the user may raise `rounds:` (1 to 10) in `## review-rounds` of the "
-                    f"user layer file by hand, and rounds up to that number need no exemption, unless the project "
-                    f"layer's `rounds:` is lower, which is then the cap; this session does not edit that value.")
+                    f"count. Without the dialog, the user may raise the cap by hand in `## review-rounds` of the user "
+                    f"layer file: with the one line `{repo}: rounds <n>` (1 to 10) for the repository whose main "
+                    f"worktree is that folder, or with `rounds:` (1 to 10) for every repository without such a line. "
+                    f"Rounds up to that number need no exemption, unless the project layer's `rounds:` is lower, "
+                    f"which is then the cap; this session does not edit that section.")
     return None
 
 
@@ -783,7 +830,8 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
     own = [r for r in rows if r[0] == key]
     done = len(own)
     _, top, layers = layer_files(claude, cwd)
-    cap, _ = rr.rounds_cap(layers[0][1], layers[1][1])  # read before the reservations: one past the cap never lapses
+    # read before the reservations: one past the cap never lapses
+    cap, _ = rr.rounds_cap(layers[0][1], layers[1][1], cwd)
     running_file = state / rr.RUNNING_NAME
     lost = (f"write a new verdict with different bytes to that file and record it (it counts as a round), or ask the "
             f"user to delete {running_file} by hand.")
@@ -806,10 +854,10 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
     # the structure gate: before the exemption and the reservation, so its unit opens no round and reserves none
     why = rr.gate_problem(rows, state, top, key, path.parent, lambda k, r: exempt_problem(top, k, r), True)
     if why:
-        return f"[devenv] Denied: {why}"
+        return coded("structure-gate", f"[devenv] Denied: {why}")
     why = cap_problem(own, cap, top, key, session)
     if why:
-        return f"[devenv] Denied: {why}"
+        return coded("round-cap", f"[devenv] Denied: {why}")
     mine = next((r for r, _ in live if r[0] == key), None)
     if mine is not None:
         until = time.strftime("%H:%M UTC", time.gmtime(mine[5] + rr.RESERVE_SECONDS))
@@ -827,7 +875,8 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
                          "and past the cap the round does not lapse, so ")
                       + f"ask the user to delete {running_file} by hand (that clears the reserved rounds of every key: "
                         f"the user checks with the other sessions first); then dispatch a new lane under a new name.")
-        return (f"[devenv] Denied: round {mine[1]} of review target {key} is running (called at "
+        return coded("round-running",
+                f"[devenv] Denied: round {mine[1]} of review target {key} is running (called at "
                 f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(mine[5]))} with verdict file {mine[2]}); one round "
                 f"runs at a time. Wait for its verdict and record it, then call again. {lapse}")
     rr.write_running(state, state_top, [r for r, _ in live] + [(key, done + 1, str(path), digest, session, now)])
@@ -845,9 +894,9 @@ def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None,
     is judged last, so the round it reserves belongs to a call that goes ahead. `advice` collects the warning lines
     of the order checks and the note of a structure review (round_problem)."""
     session = session if isinstance(session, str) and SESSION_KEY.fullmatch(session) else "-"
-    return (order_problem(prompt, claude, cwd, subagent, advice)
-            or seal_problem(prompt, claude, cwd)
-            or review_problem(prompt, claude, cwd, notices, session, advice))
+    return (coded("order-check", order_problem(prompt, claude, cwd, subagent, advice))
+            or coded("order-seal", seal_problem(prompt, claude, cwd))
+            or coded("verdict-line", review_problem(prompt, claude, cwd, notices, session, advice)))
 
 
 def named_orders(orders, cwd: Path) -> list:
@@ -931,7 +980,8 @@ def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list 
     orders = field_values(prompt, ORDER_FIELD)
     if not orders:
         return None
-    bad = value_problem(orders, cwd)  # first: a value that cannot be trusted runs no structure, seal or command check
+    # first: a value that cannot be trusted runs no structure, seal or command check
+    bad = coded("order-path", value_problem(orders, cwd))
     if bad:
         return bad
     named = named_orders(orders, cwd)
@@ -949,7 +999,7 @@ def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list 
             why = rr.gate_problem(rows, state, top, order.name[:-len("-order.md")], order.parent,
                                   lambda k, r: exempt_problem(top, k, r), False)
             if why:
-                return f"[devenv] Denied: {why}"
+                return coded("structure-gate", f"[devenv] Denied: {why}")
     rules, top, layers = layer_files(claude, cwd)
     commands = dispatch_commands(rules, layers)
     if not commands:
@@ -957,14 +1007,18 @@ def order_problem(prompt, claude: Path, cwd: Path, subagent=False, advice: list 
     if subagent:
         return subagent_refusal(f"its prompt has an `{ORDER_FIELD}:` line")
     if len(orders) != 1:
-        return (f"[devenv] Denied: the prompt has {len(orders)} `{ORDER_FIELD}:` lines; an order check reads one "
+        return coded("order-line",
+                f"[devenv] Denied: the prompt has {len(orders)} `{ORDER_FIELD}:` lines; an order check reads one "
                 f"order.")
     order = Path(orders[0])
     if not orders[0] or not order.is_absolute():
-        return (f"[devenv] Denied: `{ORDER_FIELD}: {orders[0]}` is not an absolute path; the order check is given "
+        return coded("order-path",
+                f"[devenv] Denied: `{ORDER_FIELD}: {orders[0]}` is not an absolute path; the order check is given "
                 f"the order's absolute path.")
     if not order.is_file():
-        return f"[devenv] Denied: `{ORDER_FIELD}: {orders[0]}` is not a file; write the order before dispatching it."
+        return coded("order-path",
+                     f"[devenv] Denied: `{ORDER_FIELD}: {orders[0]}` is not a file; write the order before dispatching "
+                     f"it.")
     return run_checks(commands, order, top, advice)
 
 
@@ -1039,13 +1093,15 @@ def message_problem(data: dict, claude: Path) -> str | None:
             why = rr.gate_problem(rows, state, top, key, area, lambda k, r: exempt_problem(top, k, r), closed_passes)
             if why:
                 return f"[devenv] Denied: this message goes to the lane `{to}`, started for {key}: {why}"
+        data["devenv_judged"] = True  # every target was compared
         return None
     except Exception:  # a message the gate cannot judge goes ahead
         return None
 
 
 def subagent_refusal(why: str) -> str:
-    return (f"[devenv] Denied: a subagent does not dispatch orders: this call comes from a subagent (its input "
+    return coded("subagent-order",
+            f"[devenv] Denied: a subagent does not dispatch orders: this call comes from a subagent (its input "
             f"carries agent_id) and {why} while `## {DISPATCH_SECTION}` holds a command here. Only the main session "
             f"dispatches an order; say in your return what should be dispatched.")
 
@@ -1102,7 +1158,7 @@ def decide(data: dict, claude: Path):
     if isinstance(tool, str) and tool not in TOOLS:
         return None
     if tool == MESSAGE_TOOL:  # rule 7 only; what it cannot judge passes
-        problem = message_problem(data, claude)
+        problem = coded("structure-gate", message_problem(data, claude))
         return deny(problem) if problem else None
     if not gate_on(claude):
         return None
@@ -1114,26 +1170,30 @@ def decide(data: dict, claude: Path):
     repo = project_off(data, claude)
     if repo is not None:
         return off_notice(data, claude, repo)
+    data["devenv_judged"] = True  # from here a rule lets the call through or refuses it
     kind = tool_input.get("subagent_type")
     kind = kind.strip() if isinstance(kind, str) and kind.strip() else DEFAULT_TYPE
     cwd = data.get("cwd")
     cwd = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_dir() else Path.cwd()
-    lane_problem = second_judgment_problem(kind, tool_input.get("prompt"), claude, cwd.resolve())
+    lane_problem = coded("judge-lane",
+                         second_judgment_problem(kind, tool_input.get("prompt"), claude, cwd.resolve()))
     if lane_problem:
         return deny(lane_problem)
     verdicts = field_values(tool_input.get("prompt"), VERDICT_FIELD)
     rr = load_sibling("review_rounds") if verdicts else None
     structure = [v for v in verdicts if v and rr.key_of(Path(v)).endswith(rr.STRUCTURE_ENDING)]
     if structure and not review_type(kind, claude, cwd.resolve()):
-        return deny(f"[devenv] Denied: `{VERDICT_FIELD}: {structure[0]}` names a structure verdict, and subagent_type "
+        return deny(coded("structure-type",
+                    f"[devenv] Denied: `{VERDICT_FIELD}: {structure[0]}` names a structure verdict, and subagent_type "
                     f"{kind} is not a review type: a structure review goes to a type whose definition's `## Return` "
-                    f"asks for a `{VERDICT_FIELD}: <path>` line (a review or judge type). Dispatch it to such a type.")
+                    f"asks for a `{VERDICT_FIELD}: <path>` line (a review or judge type). Dispatch it to such a type."))
     if kind.casefold() == FORK:  # Claude Code ignores the case of a type name
         lines = tool_input.get("prompt").splitlines() if isinstance(tool_input.get("prompt"), str) else []
         if not any(ln.strip() == FORK_LINE for ln in lines):
-            return deny(f"[devenv] Denied: a fork inherits the whole conversation and the session's model; it is "
+            return deny(coded("fork-line",
+                        f"[devenv] Denied: a fork inherits the whole conversation and the session's model; it is "
                         f"used only when the conversation itself is the input, with one prompt line `{FORK_LINE}`. "
-                        f"Add the line, or call a type with its own model and effort.")
+                        f"Add the line, or call a type with its own model and effort."))
     if kind.casefold() == FORK or kind.casefold() in EXEMPT:
         # the exemption covers model and effort (and so the pins and the name); rounds and order checks still hold
         notices, advice = [], []
@@ -1151,12 +1211,14 @@ def decide(data: dict, claude: Path):
     if missing:
         names = " and ".join(f"`{k}`" for k in missing)
         if forced is not None:
-            return deny(f"[devenv] Denied: this Agent call (subagent_type {kind}) does not name `effort`. With "
+            return deny(coded("model-effort",
+                        f"[devenv] Denied: this Agent call (subagent_type {kind}) does not name `effort`. With "
                         f"CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, Claude Code sets the model and a call names the "
-                        f"effort, the value the type's definition pins when it has one.")
-        return deny(f"[devenv] Denied: this Agent call (subagent_type {kind}) does not name {names}. Every Agent "
+                        f"effort, the value the type's definition pins when it has one."))
+        return deny(coded("model-effort",
+                    f"[devenv] Denied: this Agent call (subagent_type {kind}) does not name {names}. Every Agent "
                     f"call names a model and an effort, the values the type's definition pins when it has them. "
-                    f"Exempt: statusline-setup and fork.")
+                    f"Exempt: statusline-setup and fork."))
     ad = load_sibling("agent_def")
     found, code = ad.resolve(kind, ad.local_definitions(cwd.resolve(), claude), claude, {})
     if code in (ad.BROKEN, ad.RECORD):
@@ -1181,21 +1243,24 @@ def decide(data: dict, claude: Path):
         bad.append("effort")
     if bad:
         shown = " and ".join(f"{k} {found.get(k)}" for k in ("model", "effort") if isinstance(found.get(k), str))
-        out = deny(f"[devenv] Denied: subagent_type {kind} pins {shown} in {found.get('path')}; this call gives "
+        out = deny(coded("pins",
+                   f"[devenv] Denied: subagent_type {kind} pins {shown} in {found.get('path')}; this call gives "
                    f"model {given['model'] or '(set by Claude Code)'}, effort {given['effort']}. Call it with the pinned "
                    f"values, or use another "
-                   f"type.")
+                   f"type."))
     else:
         name = tool_input.get("name")
-        problem = name_problem(name, kind, pins, found.get("path"), forced)
+        problem = coded("name", name_problem(name, kind, pins, found.get("path"), forced))
         if not problem and both and forced != "" and (name is None or (isinstance(name, str) and not name.strip())):
             if not MODEL_TOKEN_RE.fullmatch(model_alias(pins["model"])):  # rule 3c cannot hold it: say so once
                 naming_off = naming_off_notice(data, claude, cwd.resolve(), pins["model"])
             else:
                 # rule 3c: only a description off the rule lets `## naming` change the decision, so only then is it read
-                off_rule = description_problem(tool_input.get("description"), kind, pins, found.get("path"))
+                off_rule = coded("description",
+                                 description_problem(tool_input.get("description"), kind, pins, found.get("path")))
                 if off_rule:
                     required, warns, problem = naming_rule(claude, cwd.resolve())
+                    problem = coded("cannot-judge", problem)
                     notices += warns  # its warnings go to the user
                     if not problem and required:
                         problem = off_rule
@@ -1204,13 +1269,13 @@ def decide(data: dict, claude: Path):
         where = reference[0] if reference is not None else found.get("path")
         subagent = bool(data.get("agent_id"))
         if order_label and subagent:  # the subagent reason first: adding a line would only be refused next
-            problem = order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude, cwd.resolve(),
-                                         True)
+            problem = coded("order-line", order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude,
+                                                             cwd.resolve(), True))
         if label and not problem:
-            problem = line_problem(tool_input.get("prompt"), kind, label, where)
+            problem = coded("required-line", line_problem(tool_input.get("prompt"), kind, label, where))
         if order_label and not problem:
-            problem = order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude, cwd.resolve(),
-                                         subagent)
+            problem = coded("order-line", order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude,
+                                                             cwd.resolve(), subagent))
         problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices,
                                             data.get("session_id"), bool(data.get("agent_id")), advice)
         out = deny(problem) if problem else None
@@ -1226,17 +1291,28 @@ def decide(data: dict, claude: Path):
     return advise(out, advice)
 
 
-def cannot(what: str) -> dict:
-    return deny(f"[devenv] Denied: the Agent gate cannot judge this call: {what}. Where the gate is on, a call it "
+def cannot(what: str, code: str = "cannot-judge") -> dict:
+    return deny(coded(code,
+                f"[devenv] Denied: the Agent gate cannot judge this call: {what}. Where the gate is on, a call it "
                 f"cannot judge does not go ahead; fix the cause, or list this repository with agent-gate under "
-                f"`## project-off` in ~/.claude/devenv.local.md.")
+                f"`## project-off` in ~/.claude/devenv.local.md."))
+
+
+def note(data, out, root):
+    """The usage line of a call this hook judged (usage_log.verdict)."""
+    try:
+        sys.stdout.flush()  # the answer leaves first: a record module that ends the process loses no refusal
+        load_sibling("usage_log").verdict("hook_agent.py", data, out, root=root)
+    except BaseException:  # a broken record module, even one that exits, never changes the answer
+        pass
 
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    claude = Path.home() / ".claude"
+    claude, root, data = Path.home() / ".claude", None, None  # data: note reads it even when the input was not read
     if args[:1] == ["--root"] and len(args) >= 2:
         claude, args = Path(args[1]), args[2:]
+        root = claude / "state"
     bad_args = f"unknown arguments {args!r}" if args else None
     try:
         try:
@@ -1249,16 +1325,21 @@ def main(argv=None) -> int:
             out = None  # another tool: never this gate's call
         elif bad_args or not isinstance(data, dict):
             # only a missing state file (or a gate that is off) lets a call it cannot read go ahead
-            out = cannot(bad_args or "stdin is not a JSON object") if gate_on(claude) else None
+            out = cannot(bad_args or "stdin is not a JSON object", "bad-input") if gate_on(claude) else None
         else:
             out = decide(data, claude)
+    except NotOwn as exc:
+        text = str(exc).replace("\n", " ")
+        text = text.replace(TELL_USER, TELL_RETURN) if data.get("agent_id") else text
+        out = deny(coded("layer-not-own", f"[devenv] Denied: {text}"))
     except Skip as exc:
         out = cannot(str(exc).replace("\n", " "))
     except Exception as exc:  # fail-closed where the gate is on: a defect stops the call and says what broke
-        out = cannot(f"{type(exc).__name__}: {exc}".replace("\n", " "))
+        out = cannot(f"{type(exc).__name__}: {exc}".replace("\n", " "), "internal-error")
     if out is not None:
         # ASCII escapes: a character the stdout encoding cannot write (a lone surrogate from a file name, a narrow locale) must not end the hook and drop the decision
         print(json.dumps(out))
+    note(data, out, root)
     return 0
 
 

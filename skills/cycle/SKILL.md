@@ -200,7 +200,7 @@ below (the engine holds the same text).
 | `critic-lanes` | number of critic lanes, their model and effort | 1 lane, `opus`, `high` |
 | `external-critic` | a critic outside this tool and the command that must pass before calling it | off |
 | `judge-conditions` | when a second, independent verify lane runs | never |
-| `review-rounds` | rounds per review target, the blocking severity, handling of M and L; the engine reads `rounds: <n>` (1 to 10) from the user layer, and the project layer may only lower it; a target is the file of a `Verdict file: <path>` line | 1 round (plus one confirmation round after H at the cap), H blocks, M and L asked once at the end |
+| `review-rounds` | rounds per review target, the blocking severity, handling of M and L; the engine reads `rounds: <n>` (1 to 10) from the user layer, or `<absolute path>: rounds <n>` there for one repository, and the project layer may only lower it; a target is the file of a `Verdict file: <path>` line | 1 round (plus one confirmation round after H at the cap), H blocks, M and L asked once at the end |
 | `grading` | risk grades, the VERIFY lanes per grade, when EXECUTE moves to a stronger model | one grade, one verifier lane, no move |
 | `ledger` | a work ledger and its commands | none |
 | `dispatch-check` | commands that check an order before it is dispatched, one `command: <command line>` line each; the Agent gate runs the commands of both layers on a call whose prompt has one `Order file: <absolute path>` line, with that path as the last argument, and refuses on any exit but 0 | none |

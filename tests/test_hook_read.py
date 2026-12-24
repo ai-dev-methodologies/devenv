@@ -1759,6 +1759,21 @@ class OrderSettingsGuardTests(HookReadCase):
             with self.subTest(cmd):
                 self.assertIn(f"## {section}", self.assertDenied(self.bash(cmd)))
 
+    def test_a_round_cap_line_for_one_repository_is_guarded_like_the_section(self):
+        base = "## paths\nimprove_root: .improve\n\n## review-rounds\nrounds: 2\n"
+        line = f"{self.proj}: rounds 9"
+        self.layer.write_text(base, encoding="utf-8")
+        self.assertIn("## review-rounds", self.assertDenied(self.payload(
+            "edit", file_path=str(self.layer), old_string="rounds: 2\n", new_string=f"rounds: 2\n{line}\n")))
+        self.assertIn("## review-rounds", self.assertDenied(self.write(base + line + "\n")))
+        self.assertIn("## review-rounds", self.assertDenied(self.bash(f"echo '{line}' >> ~/.claude/devenv.local.md")))
+        self.layer.write_text(base + line + "\n", encoding="utf-8")
+        self.assertIn("## review-rounds", self.assertDenied(self.payload(
+            "edit", file_path=str(self.layer), old_string="rounds 9", new_string="rounds 10")))
+        self.assertIn("## review-rounds", self.assertDenied(self.write(base)))
+        self.assertAllowed(self.payload("edit", file_path=str(self.layer), old_string="improve_root: .improve",
+                                        new_string="improve_root: .work"))
+
     def test_the_project_layer_sections_stay_writable(self):
         project = self.proj / ".claude" / "devenv.local.md"
         for cmd in ("printf '## dispatch-check\\ncommand: true\\n' >> .claude/devenv.local.md",

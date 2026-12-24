@@ -613,6 +613,34 @@ class PointsTests(Case):
                 self.assertEqual(expected, rr.rounds_cap(u, p)[0])
                 self.assertEqual(f"rounds {expected}", self.rows()["review-rounds"][0])
 
+    def test_the_rounds_value_is_this_repositorys_and_names_no_other(self):
+        rr = load("review_rounds")
+        self.put(self.repo / "a.txt", "a\n")
+        self.git("add", "a.txt")
+        self.git("commit", "-q", "-m", "init")
+        tree, other = self.tmp / "linked", self.tmp / "second-one"
+        self.git("worktree", "add", "-q", "-b", "side", str(tree))
+        other.mkdir()
+        self.git("init", "-q", "-b", "main", repo=other)
+        u = self.user(f"## review-rounds\nrounds: 2\n{self.repo}: rounds 5\n{other}: rounds 9\n{other}/x: rounds 99\n")
+        for folder, expected in ((self.repo, 5), (tree, 5), (other, 9), (self.tmp, 2)):
+            with self.subTest(folder=folder.name):
+                out = self.points(folder)
+                self.assertEqual(expected, rr.rounds_cap(u, None, folder)[0])
+                self.assertEqual(f"rounds {expected}", self.rows(out)["review-rounds"][0])
+                self.assertNotIn(str(other), out)
+                self.assertNotIn("rounds 99", out)
+        p = self.project(f"## review-rounds\nrounds: 4\n{self.repo}: rounds 10\n")
+        self.assertEqual(4, rr.rounds_cap(u, p, self.repo)[0])
+        self.assertEqual("rounds 4", self.rows()["review-rounds"][0])
+
+    def test_an_unreadable_layer_still_says_the_reader_failed(self):
+        self.user(f"## review-rounds\n{self.repo}: rounds 5\n".encode() + b"\xff\xfe\n")
+        self.assertEqual(self.rl.READER_FAILED, self.rows()["review-rounds"][0])
+        self.user(f"## review-rounds\n{self.repo}: rounds 5\n")
+        self.project(b"## review-rounds\nrounds: 2\n\xff\xfe\n")
+        self.assertEqual(self.rl.READER_FAILED, self.rows()["review-rounds"][0])
+
     def test_usage(self):
         self.assertEqual(2, self.main("points")[0])
         self.assertEqual(2, self.main("points", self.tmp / "missing")[0])

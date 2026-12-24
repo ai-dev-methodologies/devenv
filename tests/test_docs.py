@@ -146,6 +146,14 @@ CONTC_HANDOFF_EDITS = (
 )
 
 
+def read_rule_edits(name):
+    """The one difference of the frontmatter from the text before the split: the Read rules at the end of
+    `allowed-tools` (a skill may read its own step files, the user rules file and the handoffs)."""
+    return (("/scripts/run_report.py *)\n---\n",
+             "/scripts/run_report.py *), Read(/${CLAUDE_PLUGIN_ROOT}/skills/" + name + "/steps/*), "
+             "Read(~/.claude/devenv.local.md), Read(~/.claude/handoffs/**)\n---\n"),)
+
+
 def contc_edits(text, edits):
     """`text` with each pair of `edits` replaced once (each must be there exactly once)."""
     for old, new in edits:
@@ -729,7 +737,7 @@ class HandoffSplitTests(Base):
         # that held a script call reads "the call in SKILL.md" where the call was.
         kept = " ".join(handoff_text().split())
         missing = []
-        for para in paragraphs(contc_edits(read(HANDOFF_BEFORE), CONTC_HANDOFF_EDITS)):
+        for para in paragraphs(contc_edits(read(HANDOFF_BEFORE), CONTC_HANDOFF_EDITS + read_rule_edits("handoff"))):
             flat = " ".join(CALL_SPAN.sub(call_pointer, para).split())
             if flat not in kept:
                 missing.append(flat[:70])
@@ -744,7 +752,7 @@ class ResumeSplitTests(Base):
     def setUpClass(cls):
         cls.skill = read(RESUME)
         cls.flat = " ".join(cls.skill.split())
-        cls.before = contc_edits(read(RESUME_BEFORE), CONTC_RESUME_EDITS)
+        cls.before = contc_edits(read(RESUME_BEFORE), CONTC_RESUME_EDITS + read_rule_edits("resume-handoff"))
 
     def test_skill_md_stays_within_16000_bytes(self):
         self.assertLessEqual(len(RESUME.read_bytes()), 16000)
@@ -1395,7 +1403,7 @@ class ReadmeKoTests(Base):
         self.matches(r"기본(으로)?[^.\n]{0,30}읽지 않는다", sec)
 
     def test_C14_role_list_counts_the_facts(self):
-        head = self.text.split("\n## ", 1)[0]
+        head = section(self.text, "## 이 README를 읽는 법")
         self.has("7가지", head)
         self.assertEqual(7, len([l for l in head.splitlines() if l.startswith("- ")]))
         self.has("맥락 이월", head)
@@ -1570,7 +1578,7 @@ class ReadmeTests(Base):
         self.matches(r"does not read[^.\n]{0,60}by default", sec)
 
     def test_C14_role_list_counts_the_facts(self):
-        head = self.text.split("\n## ", 1)[0]
+        head = section(self.text, "## How to Read This README")
         self.has("seven facts", head)
         self.assertEqual(7, len([l for l in head.splitlines() if l.startswith("- ")]))
         self.has("context carry-over", head)
@@ -1837,7 +1845,7 @@ class RunReportDocTests(unittest.TestCase):
         change = read(CHANGELOG).split("## [2026.11.09-3]", 1)
         self.assertEqual(2, len(change), "CHANGELOG lacks 2026.11.09-3")
         self.assertIn("after-handoff", change[1].split("\n## [", 1)[0])
-        self.assertTrue(read(CHANGELOG).split("## [", 1)[1].startswith("2026.11.24-1]"))
+        self.assertTrue(read(CHANGELOG).split("## [", 1)[1].startswith("2026.12.23-3]"))
 
     def test_BH52_readmes_changelog(self):
         for name, text in (("README.md", self.en), ("README.ko.md", self.ko)):
@@ -1983,6 +1991,16 @@ class SkillFrontmatterTests(unittest.TestCase):
                 self.assertIn("env -u CLAUDE_CODE_SESSION_ID " + SCRIPT_PREFIX + "check_handoff.py", text)
             with self.subTest(skill=name):
                 self.assertEqual(expected, set(allowed_rules(frontmatter(text).get("allowed-tools"))))
+
+    def test_a_skill_with_step_files_may_read_them(self):
+        # The plugin folder is outside the working folder, so a default-permission session is refused a Read of a
+        # step file without a rule; `//` starts an absolute path rule, hence the one `/` before the variable.
+        stepped = sorted(path.parent.name for path in ROOT.glob("skills/*/steps"))
+        self.assertEqual(["handoff", "resume-handoff"], stepped)
+        for name in stepped:
+            value = frontmatter(self.texts[name]).get("allowed-tools") or ""
+            with self.subTest(skill=name):
+                self.assertIn("Read(/${CLAUDE_PLUGIN_ROOT}/skills/" + name + "/steps/*)", value.split(", "))
 
     def test_not_pre_approved_holds_only_the_cross_verify_runner(self):
         self.assertEqual({"cross-verify": {"cross_verify_run.py"}}, NOT_PRE_APPROVED)
@@ -2390,6 +2408,40 @@ class GuardedSectionDocTests(unittest.TestCase):
         self.assertEqual(5, en.count("a Bash command that names the user layer file"),
                          "context-guard, lane-ledger, project-off, dispatch-check, review-rounds")
         self.assertEqual(5, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
+
+
+class LooseningPrincipleDocTests(unittest.TestCase):
+    """The principle "a setting that loosens a guard is read from the user layer only" names its one exception, the
+    project layer's `lean-limits`, in each document that states it; the cap line for one repository is documented."""
+
+    def test_each_document_names_the_lean_limits_exception(self):
+        docs = ROOT / "docs"
+        for path, head, words in (
+                (ROOT / "CLAUDE.md", "is read from the user layer only", ("exception", "project layer", "4 times")),
+                (README, "- A setting that turns a guard off", ("exception", "project layer", "4 times")),
+                (docs / "blueprint.md", "- **A setting that turns a guard off", ("exception", "project layer", "4 times")),
+                (README_KO, "- 가드를 끄거나 약하게 하는 설정은", ("예외", "프로젝트 층", "4배")),
+                (docs / "blueprint.ko.md", "- **가드를 끄거나 약하게 하는 설정은", ("예외", "프로젝트 층", "4배"))):
+            with self.subTest(path=path.name):
+                lines = [ln for ln in read(path).splitlines() if head in ln and ln.startswith("- ")]
+                self.assertEqual(1, len(lines), lines)
+                for word in ("`lean-limits`",) + words:
+                    self.assertIn(word, lines[0])
+
+    def test_the_round_cap_line_of_one_repository_is_documented(self):
+        docs = ROOT / "docs"
+        for path, form in ((README, "`<absolute path>: rounds <n>`"), (docs / "blueprint.md", "`<absolute path>: rounds <n>`"),
+                           (ROOT / "skills" / "cycle" / "SKILL.md", "`<absolute path>: rounds <n>`"),
+                           (README_KO, "`<절대 경로>: rounds <n>`"), (docs / "blueprint.ko.md", "`<절대 경로>: rounds <n>`")):
+            with self.subTest(path=path.name):
+                self.assertIn(form, read(path))
+        for path, limit, lowest in ((README, "  - Limit, the same as for `## project-off`", "the lowest of"),
+                                    (README_KO, "  - 한계는 `## project-off`와 같다", "가장 작은 값")):
+            with self.subTest(path=path.name, limit=True):
+                lines = [ln for ln in read(path).splitlines() if ln.startswith(limit)]
+                self.assertEqual(1, len(lines), lines)
+                self.assertIn("submodule", lines[0])
+                self.assertIn(lowest, read(path))
 
 
 class ChangelogFormatTests(unittest.TestCase):  # verify L-2

@@ -6,8 +6,10 @@ repository with an ignored improve layer, a linked worktree `../wt` on branch `f
 tests/fixtures/dispatch/close.md) and the helper `git` come from there. MergeCase builds every test of a class in
 the same folder and copies the states several tests start from (stage); see its docstring.
 """
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -1023,6 +1025,198 @@ class DispatchMergeTests(MergeCase):
         self.assertIn("close: main to sort: the closed marker of other cannot be read; its first close time is "
                       "unknown, so it masks no other order's lines", out)
         self.assertEqual(0, json.loads(marker.read_text(encoding="utf-8"))["first_closed"])
+
+
+class FailedRecloseTests(MergeCase):
+    """dispatchfix fix pass 2: a close of a closed order undoes its closed marker before it reads the order file, and
+    only a close that passes writes one that counts, so a close that did not pass, whatever stopped it, holds the
+    merge and the Completed row until the order closes again."""
+
+    FAILED = ("the last closing check of other did not pass after its closed marker was written; fix what it named "
+              "and close it again")
+
+    def rerun(self):
+        """`other` closed with a row C2 that runs ../row.py, an empty script outside every tree. Its order path."""
+        def build():
+            where = self.lane_tree()
+            (self.tmp / "row.py").write_text("", encoding="utf-8")
+            text = self.lane_text("other", "`scripts/y.py`")
+            self.assertIn("`test -f ../wt-other/scripts/x.py`", text)
+            lane = self.dispatch("other", text.replace("`test -f ../wt-other/scripts/x.py`",
+                                                       "`python ../row.py ../wt-other`"))
+            self.put(where, {"scripts/y.py": "y = 5\n"})
+            self.finish("other", lane)
+            return lane
+        return self.stage("rerun", build)
+
+    def data(self):
+        return json.loads(self.marker("other").read_text(encoding="utf-8"))
+
+    def completed(self):
+        """`records add ... other Completed` on the registry of the area."""
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        return subprocess.run([sys.executable, str(SCRIPT.parent / "records.py"), "add", str(self.top), "engine",
+                               "other", "Completed", "x"], capture_output=True, text=True, encoding="utf-8", env=env,
+                              timeout=60)
+
+    def held(self, lane):
+        """Neither the merge nor the Completed row is taken, each with its reason."""
+        self.refused(lane, self.FAILED)
+        dry = self.merge_run(lane, "--dry-run")
+        self.assertEqual((6, f"merge: {self.FAILED}\n"), (dry.returncode, dry.stdout))
+        row = self.completed()
+        self.assertEqual((6, f"records: other: {self.FAILED} (Active and Superseded rows are taken)\n"),
+                         (row.returncode, row.stderr))
+        self.assertNotIn("| other |", self.registry.read_text(encoding="utf-8"))
+
+    def test_a_reclose_that_does_not_pass_holds_the_merge_and_the_completed_row(self):  # G5 (a)
+        lane, row = self.area / "other-order.md", self.tmp / "row.py"
+        layer = self.top / ".claude" / "devenv.local.md"
+        for label, path, change, code, line in (
+                ("a closing row fails", row, lambda b: b"raise SystemExit(1)\n", 6, "C2 · run · FAIL"),
+                ("no header form", lane, lambda b: b.replace(" · 단계: 구현".encode(), b"", 1), 6, "header line must be"),
+                ("an area without a folder", lane, lambda b: b.replace(b"engine", b"nowhere", 1), 6, "does not exist"),
+                ("another area that is there", lane, lambda b: b.replace(b"engine", b"else", 1), 6,
+                 f"close: seal of other belongs to {self.area}"),
+                ("bytes that are not UTF-8", lane, lambda b: b + b"\xff\n", 3, "order: cannot read"),
+                ("no order file", lane, None, 3, "order: cannot read"),
+                ("a records_root that does not resolve", layer,
+                 lambda b: b.replace(b"records_root: .improve", b"records_root: .git/x"), 3, "does not resolve"),
+                ("killed while a row runs", row, lambda b: b"import os\nos.kill(os.getppid(), 9)\n", -9, "")):
+            with self.subTest(label=label):
+                self.assertEqual(lane, self.rerun())
+                (self.top / ".improve" / "else").mkdir()
+                first, kept = self.data(), path.read_bytes()
+                if change is None:
+                    path.unlink()
+                else:
+                    self.assertNotEqual(kept, change(kept))
+                    path.write_bytes(change(kept))
+                proc = self.close(lane, "--judged", "C8")
+                self.assertEqual(code, proc.returncode, proc.stdout + proc.stderr)
+                self.assertIn(line, proc.stdout)
+                self.assertNotEqual(0, self.merge_run(lane).returncode)
+                self.assertNotEqual(0, self.completed().returncode)
+                path.write_bytes(kept)  # as it was, and not closed again yet
+                undone = self.data()
+                self.assertRegex(undone.pop("undone"), r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+                self.assertEqual(first, undone)
+                self.held(lane)
+                self.closes(lane, "--judged", "C8")
+                self.assertEqual((set(first), first["first_closed"]), (set(self.data()), self.data()["first_closed"]))
+                (self.area / "_tech-debt.md").write_text("# debt\n\n## Resolved\n", encoding="utf-8")  # records.py's pair
+                taken = self.completed()
+                self.assertEqual(0, taken.returncode, taken.stdout + taken.stderr)
+                self.merges(lane)
+
+    def test_a_close_of_another_file_leaves_the_marker_as_it_is(self):  # G5 (b)
+        path, lane, where = self.closed()
+        text, before = lane.read_text(encoding="utf-8"), self.marker("other").read_bytes()
+        other = self.top / ".improve" / "else"
+        for label, area in (("its header as it is", "engine"), ("an area without a folder", "nowhere"),
+                            ("the area it is in", "else")):
+            with self.subTest(label=label):
+                copy = self.order("other", text.replace("영역: engine", f"영역: {area}", 1), folder=other)
+                self.refuses(copy)
+                self.assertEqual(before, self.marker("other").read_bytes())
+        copy.write_bytes(b"\xff")
+        self.assertEqual(3, self.close(copy).returncode)
+        self.refuses(self.order("plain", text))  # in the area folder, never sealed
+        self.assertEqual(before, self.marker("other").read_bytes())
+        self.assertEqual(["other.closed"], [p.name for p in self.seals.glob("*.closed")])
+        self.merges(lane)
+
+    def test_a_link_is_the_order_file_it_leads_to_and_the_one_it_stands_for(self):
+        path, lane, where = self.closed()
+        link = self.tmp / "link.md"
+        link.symlink_to(lane)
+        self.assertNotEqual(0, self.close(link, "--judged", "C8").returncode)
+        self.held(lane)
+        self.closes(lane, "--judged", "C8")
+        kept = self.tmp / "kept.md"
+        lane.rename(kept)
+        lane.symlink_to(kept)  # a link in the order file's own place
+        self.refuses(lane, "order is not in its area folder")
+        lane.unlink()
+        kept.rename(lane)
+        self.held(lane)
+
+    def test_a_reclose_only_a_reseal_can_mend_is_resealed_without_a_row(self):  # G5 (c)
+        path, lane, where = self.closed()
+        told = "other closed without a registry row"
+        self.assertIn(told, self.run_check("audit", str(self.area)).stdout)
+        lane.write_text(lane.read_text(encoding="utf-8").replace("목표: ", "목표: x ", 1), encoding="utf-8")
+        self.refuses(lane, "other-order.md changed after dispatch")
+        self.assertNotIn(told, self.run_check("audit", str(self.area)).stdout)
+        proc = self.run_check("order", "--reseal", "a fix pass", str(lane))
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.held(lane)
+        self.put(where, {"scripts/y.py": "y = 6\n"})  # the fix pass: its one commit, and the return written again
+        (self.area / "other-return.md").write_text(RETURN, encoding="utf-8")
+        self.closes(lane, "--judged", "C8")
+        self.assertIn(told, self.run_check("audit", str(self.area)).stdout)
+        self.merges(lane)
+
+    def test_a_dry_run_leaves_the_marker_as_it_is(self):  # G5 (d)
+        path, lane, where = self.closed()
+        before = self.marker("other").read_bytes()
+        self.assertEqual(6, self.close(lane, "--dry-run").returncode)
+        self.assertEqual(0, self.close(lane, "--dry-run", "--judged", "C8").returncode)
+        self.assertEqual(before, self.marker("other").read_bytes())
+        self.merges(lane)
+
+    def test_an_older_marker_counts_and_masks_as_before_a_failed_reclose(self):  # G5 (e)
+        path, lane, where = self.closed()
+        marker, at = self.marker("other"), 1767225605 * 10 ** 9  # 2026-01-01T00:00:05Z
+        self.edit_json(marker, lambda d: d.pop("first_closed"))
+        os.utime(marker, ns=(at, at))
+        self.assertEqual(0, self.merge_run(lane, "--dry-run").returncode)
+        masks = self.engine().masks
+        self.assertEqual([True, False], [masks(self.seals, "other", at + n) for n in (-1, 0)])
+        self.refuses(lane, "C8 · 판단 · FAIL", flags=())
+        self.assertEqual(at, self.data()["first_closed"])
+        self.assertEqual([True, False], [masks(self.seals, "other", at + n) for n in (-1, 0)])
+        self.held(lane)
+        self.edit_json(marker, lambda d: (d.pop("undone"), d.update(first_closed="soon")))
+        self.assertEqual(0, self.merge_run(lane, "--dry-run").returncode)
+        self.refuses(lane, "C8 · 판단 · FAIL", flags=())
+        self.assertEqual("soon", self.data()["first_closed"])  # no time first_close reads, and so it stays
+        self.held(lane)
+
+    def test_an_abandoned_marker_and_one_that_cannot_be_read_stay(self):  # G5 (f)
+        for label, change, why in (("abandoned", lambda d: d.update(abandoned=True), "other was abandoned"),
+                                   ("unreadable", None, "the closed marker of other names another order, or none")):
+            with self.subTest(label=label):
+                path, lane, where = self.closed()
+                if change:
+                    self.edit_json(self.marker("other"), change)
+                else:
+                    self.marker("other").write_text("{", encoding="utf-8")
+                before = self.marker("other").read_bytes()
+                self.refuses(lane, "C8 · 판단 · FAIL", flags=())
+                self.assertEqual(before, self.marker("other").read_bytes())
+                self.refused(lane, why)
+        self.closed()
+        self.edit_json(self.marker("other"), lambda d: d.update(abandoned=True, undone="2026-01-01T00:00:00Z"))
+        self.refused(lane, "other was abandoned")
+        self.assertIn("write its row as Superseded", self.completed().stderr)
+
+    def test_a_first_close_that_fails_writes_no_marker(self):  # G5 (g)
+        path, lane, where = self.opened()
+        self.refuses(lane, "C5 · verdict · FAIL")
+        self.assertFalse(self.marker("other").exists())
+        self.assertTrue((self.seals / "other.close-fail").exists())
+
+    def test_a_marker_that_cannot_be_undone_stops_the_close(self):  # G5 (h)
+        path, lane, where = self.closed()
+        dc, before, out = self.engine(), self.marker("other").read_bytes(), io.StringIO()
+        with mock.patch.object(dc, "write_json", side_effect=PermissionError("no")), \
+                mock.patch.object(dc, "run_command") as run, contextlib.redirect_stdout(out):
+            code = dc.main(["close", "--home", str(self.home), "--judged", "C8", str(lane)])
+        self.assertEqual((3, f"close: cannot undo the closed marker {self.marker('other')} (PermissionError); nothing "
+                             f"was checked\n"), (code, out.getvalue()))
+        run.assert_not_called()
+        self.assertEqual(before, self.marker("other").read_bytes())
 
 
 class CloseMergeRecordTests(MergeCase):

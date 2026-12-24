@@ -5,6 +5,7 @@ names are built from parts so the public scan of this file stays clean. The scri
 isolated mode with a temporary home; the real ~/.claude is never read or written."""
 import ast
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -22,6 +23,8 @@ ALIAS = "fa" + "ble"
 CLAUDE_MODEL = "op" + "us"
 PREFIX = "g" + "pt-"
 TOOL_MODEL = "gpt" + "-6.3-astra"
+FAMILY = "astra"
+LIST_HOME = TOOL.upper() + "_HOME"
 DEFAULTS = {"claude": (CLAUDE_MODEL, "xhigh"), TOOL: (TOOL_MODEL, "medium")}
 CLAUDE_EFFORT, TOOL_EFFORT = DEFAULTS["claude"][1], DEFAULTS[TOOL][1]
 CANDIDATES_FLAG = {"claude": "--claude-model", TOOL: "--" + TOOL + "-model"}
@@ -45,6 +48,23 @@ def load(path, name):
     return module
 
 
+def release(number, tail=""):
+    """The model name of one release of the default tool model's family."""
+    return f"{PREFIX}{number}-{FAMILY}{tail}"
+
+
+def write_list(folder, payload):
+    """The model list file the tool keeps: `payload` as JSON, or as written when it is text or bytes."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if not isinstance(payload, (str, bytes)):
+        payload = json.dumps(payload)
+    (folder / "models_cache.json").write_bytes(payload.encode("utf-8") if isinstance(payload, str) else payload)
+
+
+def listed(*slugs):
+    return {"models": [{"slug": slug, "visibility": "list"} for slug in slugs]}
+
+
 def line(lane, model, effort, model_from, effort_from):
     return f"{lane} model={model} effort={effort} model-from={model_from} effort-from={effort_from}"
 
@@ -59,6 +79,8 @@ class Base(unittest.TestCase):
         self.user = self.home / ".claude" / "devenv.local.md"
         self.work = self.tmp / "work"
         self.work.mkdir()
+        self.tool_folder = self.home / ("." + TOOL)
+        write_list(self.tool_folder, listed(TOOL_MODEL))
 
     def write(self, text, path=None):
         (path or self.user).write_bytes(text.encode("utf-8"))
@@ -66,11 +88,11 @@ class Base(unittest.TestCase):
     def section(self, body):
         self.write(OTHER + "\n## cross-verify\n" + body)
 
-    def run_cv(self, *args, home=True, cwd=None):
+    def run_cv(self, *args, home=True, cwd=None, extra_env=None):
         cmd = [sys.executable, "-I", str(SCRIPT), *args]
         if home:
             cmd += ["--home", str(self.home)]
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "PYTHONIOENCODING": "utf-8"}
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "PYTHONIOENCODING": "utf-8", **(extra_env or {})}
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env,
                               cwd=str(cwd or self.work), timeout=60)
 
@@ -348,6 +370,119 @@ class RefusalTests(Base):
         self.assertEqual(0, self.resolve().returncode)
         self.assertEqual(0, self.resolve("--claude-effort", "max").returncode)
         self.assertEqual(before, snapshot())
+
+
+class NewestReleaseTests(Base):
+    """The family name, and the engine default of the tool lane, are the newest release the tool's own model list
+    shows; an exact name stays as written."""
+
+    def tool_lane(self, model, model_from, candidates, *args, **kwargs):
+        self.expect(self.resolve(*args, **kwargs), self.engine("claude"), (model, TOOL_EFFORT, model_from, "engine"),
+                    ([CLAUDE_MODEL], candidates))
+
+    def test_the_engine_default_is_the_newest_listed_release(self):
+        entries = listed(release("6"), release("6.3"), release("6.10"), release("6.2"), release("8", "-mini"),
+                         PREFIX + "8.1-sol", "x" + release("8.2"), release("8.3") + "\n")["models"]
+        entries += [{"slug": release("9"), "visibility": "hide"}, {"slug": release("9.1")}]
+        write_list(self.tool_folder, {"models": entries})
+        self.tool_lane(release("6.10"), "engine", [release("6.10")])
+        for slugs, newest in (((release("6.10"), release("7")), release("7")),
+                              ((release("6"), release("6.3")), release("6.3")),
+                              ((release("6.2"),), release("6.2"))):
+            with self.subTest(slugs=slugs):
+                write_list(self.tool_folder, listed(*slugs))
+                self.tool_lane(newest, "engine", [newest])
+
+    def test_a_list_that_gives_no_release_falls_back_to_the_constant_with_one_warning(self):
+        long_number = '{"models": [], "n": ' + "1" * 5000 + "}"
+        cases = {"broken json": "{", "not utf-8": b"\xff\xfe{", "top is a list": listed(release("7"))["models"],
+                 "models is an object": {"models": {"slug": release("7"), "visibility": "list"}},
+                 "no models key": {}, "entries are not objects": {"models": ["x", None, 3]},
+                 "slug is a number": {"models": [{"slug": 7, "visibility": "list"}]},
+                 "no release of the family": listed(PREFIX + "6.2-sol"),
+                 "deeply nested": "[" * 200000 + "]" * 200000, "a very long number": long_number,
+                 "no file": None, "a pipe in its place": "pipe", "a folder in its place": "folder"}
+        found = self.tool_folder / "models_cache.json"
+        for label, payload in cases.items():
+            with self.subTest(case=label):
+                found.unlink(missing_ok=True)
+                if payload == "pipe":
+                    if not hasattr(os, "mkfifo"):
+                        self.skipTest("os.mkfifo does not exist here")
+                    os.mkfifo(found)  # opening it would block until run_cv's time limit fails the case
+                elif payload == "folder":
+                    found.mkdir()
+                elif payload is not None:
+                    write_list(self.tool_folder, payload)
+                proc = self.resolve()
+                self.expect(proc, self.engine("claude"), self.engine(TOOL), ([CLAUDE_MODEL], [TOOL_MODEL]), stderr=None)
+                lines = proc.stderr.splitlines()
+                self.assertEqual(1, len(lines), proc.stderr)
+                self.assertTrue(lines[0].startswith("WARNING: "), proc.stderr)
+                self.assertIn(str(found), lines[0])
+                self.assertIn(TOOL_MODEL, lines[0])
+
+    def test_a_release_number_longer_than_a_model_name_is_skipped(self):
+        write_list(self.tool_folder, listed(release("9" * 5000), release("6.4")))
+        self.tool_lane(release("6.4"), "engine", [release("6.4")])
+
+    def test_the_family_name_among_the_candidates_is_the_newest_release(self):
+        write_list(self.tool_folder, listed(release("6.3"), release("6.4")))
+        new, flag = release("6.4"), CANDIDATES_FLAG[TOOL]
+        self.section(f"{TOOL}-models: {FAMILY}, x1\n")
+        self.tool_lane(new, "user", [new, "x1"])
+        self.tool_lane(new, "call", [new, "x1"], flag, FAMILY)
+        self.tool_lane("x1", "call", [new, "x1"], flag, "x1")
+        for body, candidates in ((f"x1, {FAMILY}, {new}", ["x1", new]), (f"{new}, {FAMILY}", [new])):
+            with self.subTest(body=body):
+                self.section(f"{TOOL}-models: {body}\n")
+                self.tool_lane(candidates[0], "user", candidates)
+
+    def test_call_values_against_the_resolved_candidates(self):
+        old, new = release("6.3"), release("6.4")
+        write_list(self.tool_folder, listed(old, new))
+        flag = CANDIDATES_FLAG[TOOL]
+        for value in (FAMILY, new):
+            with self.subTest(value=value):
+                self.tool_lane(new, "call", [new], flag, value)
+        self.fails(self.resolve(flag, old), 2, f"refused: {TOOL} model {old} is not a candidate ({new})\n")
+        self.section(f"{TOOL}-models: x1, x2\n")
+        self.fails(self.resolve(flag, FAMILY), 2, f"refused: {TOOL} model {FAMILY} is not a candidate (x1,x2)\n")
+        self.section(f"{TOOL}-models: x1, {new}\n")
+        self.tool_lane(new, "call", ["x1", new], flag, FAMILY)
+
+    def test_the_family_name_twice_in_one_run_warns_once(self):
+        (self.tool_folder / "models_cache.json").unlink()
+        self.section(f"{TOOL}-models: {FAMILY}\n")
+        proc = self.resolve(CANDIDATES_FLAG[TOOL], FAMILY)
+        self.expect(proc, self.engine("claude"), (TOOL_MODEL, TOOL_EFFORT, "call", "engine"),
+                    ([CLAUDE_MODEL], [TOOL_MODEL]), stderr=None)
+        self.assertEqual(1, len(proc.stderr.splitlines()), proc.stderr)
+
+    def test_exact_names_stay_as_written_and_the_list_is_not_read(self):
+        old = release("6.2")
+        for payload in (listed(release("7")), "{"):
+            with self.subTest(payload=payload):
+                write_list(self.tool_folder, payload)
+                self.section(f"{TOOL}-models: {old}, {TOOL_MODEL}\n")
+                self.tool_lane(old, "user", [old, TOOL_MODEL])
+                self.tool_lane(TOOL_MODEL, "call", [old, TOOL_MODEL], CANDIDATES_FLAG[TOOL], TOOL_MODEL)
+
+    def test_the_claude_lane_does_not_read_the_family_name(self):
+        write_list(self.tool_folder, listed(release("6.4")))
+        self.section(f"claude-models: {FAMILY}\n")
+        self.expect(self.resolve("--claude-model", FAMILY), (FAMILY, CLAUDE_EFFORT, "call", "engine"),
+                    (release("6.4"), TOOL_EFFORT, "engine", "engine"), ([FAMILY], [release("6.4")]))
+
+    def test_the_folder_of_the_list_file(self):
+        write_list(self.tool_folder, listed(release("6.4")))
+        other = self.tmp / "moved"
+        write_list(other, listed(release("6.5")))
+        moved = {LIST_HOME: str(other)}
+        self.tool_lane(release("6.4"), "engine", [release("6.4")], extra_env=moved)
+        self.tool_lane(release("6.5"), "engine", [release("6.5")], home=False, extra_env=moved)
+        self.tool_lane(release("6.4"), "engine", [release("6.4")], home=False, extra_env={LIST_HOME: ""})
+        self.tool_lane(release("6.4"), "engine", [release("6.4")], home=False)
 
 
 class SourceTests(unittest.TestCase):

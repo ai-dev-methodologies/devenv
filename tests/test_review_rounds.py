@@ -271,6 +271,40 @@ class NextStepTests(RoundsCase):
         self.assertIn("cap of 1 round", proc.stdout)
         self.assertIn("rounds", proc.stderr)
 
+    def test_the_line_of_this_repository_sets_the_cap_of_record_and_status(self):
+        self.user(f"## review-rounds\nrounds: 2\n{self.repo}: rounds 4\n{self.repo}2: rounds 9\n")
+        proc = self.record(verdict(1))
+        self.assertIn("round 2 of 4", proc.stdout)
+        self.assertEqual("", proc.stderr)
+        self.assertIn("cap: 4", self.run_tool("status", self.repo).stdout)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+            "commit", "-q", "--allow-empty", "-m", "init")
+        tree = self.tmp / "tree"
+        git(self.repo, "worktree", "add", "-q", "-b", "side", str(tree))
+        self.assertIn("cap: 4", self.run_tool("status", tree).stdout)
+        other = self.tmp / "other"
+        other.mkdir()
+        git(other, "init", "-q")
+        self.assertIn("cap: 2", self.run_tool("status", other).stdout)
+        self.project(f"## review-rounds\n{self.repo}: rounds 9\n")
+        proc = self.run_tool("status", self.repo)
+        self.assertIn("cap: 4", proc.stdout)
+        self.assertIn("user layer", proc.stderr)
+
+    def test_a_quoted_tilde_folder_reads_the_same_cap(self):
+        self.user(f"## review-rounds\nrounds: 2\n{self.repo}: rounds 4\n")
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}):
+            for written in ("~/repo", "~/repo/work"):
+                with self.subTest(written=written):
+                    self.assertIn("cap: 4", self.run_tool("status", written).stdout)
+            self.file.write_text(verdict(1), encoding="utf-8")
+            self.assertIn("round 2 of 4", self.run_tool("record", "~/repo/work", self.file).stdout)
+            self.project("## review-rounds\nrounds: 3\n")
+            self.assertIn("cap: 3", self.run_tool("status", "~/repo").stdout)
+            proc = self.run_tool("status", "~/none")
+            self.assertEqual(USAGE, proc.returncode)
+            self.assertIn("not a folder: ~/none", proc.stderr)
+
 
 class StatusTests(RoundsCase):
     def test_status_lists_each_key_with_its_rounds(self):
@@ -615,6 +649,45 @@ class OutsideJudgeTests(RoundsCase):
         self.assertIn("exempt-record", proc.stderr)
         self.assertEqual(2, len(self.rows()))
         self.assertFalse(third.exists())
+
+    def test_a_judge_round_follows_the_line_of_this_repository(self):
+        self.user(f"## review-rounds\n{self.repo}: rounds 2\n")
+        self.runner("x-judge", answer(0))
+        self.assertEqual(OK, self.record(path=self.judge()).returncode)
+        self.runner("x-judge-r2", answer(0, body="again"))
+        second = self.judge("x-judge-verdict.r2.md")
+        self.user(f"## review-rounds\n{self.repo}2: rounds 2\n")  # another repository's line
+        proc = self.record(path=second)
+        self.refused(proc, "has used its 1 review round ", "x-judge-none")
+        self.assertIn(f"`{self.repo}: rounds <n>`", proc.stderr)
+        self.user(f"## review-rounds\n{self.repo}: rounds 2\n")
+        proc = self.record(path=second)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+
+    def test_a_judge_round_refused_at_the_cap_shows_the_caps_warnings_first(self):
+        self.runner("x-judge", answer(0))
+        self.assertEqual(OK, self.record(path=self.judge()).returncode)
+        self.runner("x-judge-r2", answer(0, body="again"))
+        second = self.judge("x-judge-verdict.r2.md")
+        warning = "WARNING: review-rounds line"
+        self.user(f"## review-rounds\n{self.repo}: round 2\n")
+        proc = self.record(path=second)
+        self.refused(proc, "has used its 1 review round ", "x-judge-none")
+        self.assertEqual(1, proc.stderr.count(warning), proc.stderr)
+        self.assertLess(proc.stderr.index(warning), proc.stderr.index("has used its"))
+        self.user(f"## review-rounds\n{self.repo}: rounds 2\n{self.repo}2: round 2\n")
+        proc = self.record(path=second)
+        self.assertEqual(OK, proc.returncode, proc.stderr)
+        self.assertEqual(1, proc.stderr.count(warning), "a round that passes shows them once")
+
+    def test_a_judge_round_of_a_quoted_tilde_folder_keeps_the_cap_of_this_repository(self):
+        self.runner("x-judge", answer(0))
+        self.assertEqual(OK, self.record(path=self.judge()).returncode)
+        self.runner("x-judge-r2", answer(0, body="again"))
+        self.user(f"## review-rounds\nrounds: 10\n{self.repo}: rounds 1\n")
+        (self.home / "link").symlink_to(self.repo)  # HOME is the test home in this class
+        proc = self.run_tool("record", "~/link", self.judge("x-judge-verdict.r2.md"))
+        self.refused(proc, "has used its 1 review round ", "x-judge-none")
 
     def test_a_unit_that_needs_a_structure_review_takes_no_judge_round(self):
         """Fix pass 2 (M): the structure gate the Agent gate applies to a judge lane's round applies here: three

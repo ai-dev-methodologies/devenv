@@ -44,6 +44,7 @@ runner; 130 stopped by SIGINT, SIGTERM or SIGHUP (running files are stopped, the
 of the runner cannot be handled; the files it started then run on without a time limit.
 """
 import argparse
+import importlib.util
 import os
 import re
 import shutil
@@ -166,7 +167,8 @@ class Runner:
                 lead = [NICE, "-n", "10"] if NICE else []
                 proc = subprocess.Popen(
                     [*lead, sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", name], cwd=self.root,
-                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                    env={"DEVENV_USAGE_LOG": "off", **os.environ})  # tests leave no line in the real usage record
                 self.active[proc.pid] = proc
             try:
                 rc = proc.wait(timeout=self.timeout)
@@ -287,4 +289,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:  # one usage line per run (usage_log.py); without that file the run is the same
+        usage_spec = importlib.util.spec_from_file_location("usage_log", Path(__file__).with_name("usage_log.py"))
+        usage_log = importlib.util.module_from_spec(usage_spec)
+        usage_spec.loader.exec_module(usage_log)
+    except Exception:
+        usage_log = None
+    sys.exit(usage_log.command("test_runner.py", main) if usage_log else main())
