@@ -8,8 +8,25 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
-- While developer mode is on, every call the Agent gate, the return gate or the Stop hook judges now leaves one line in the usage record: the hook, `pass` or `block`, the time, the session, the folder and, in the new last field `reasons`, the fixed reason codes of a block (a reply the return gate lets through unread after a send-back is a `pass` with `retry`; null in every other line), so the lines alone say how often each hook judged and refused in a period, and why. The codes stand in one table (`REASONS` in `scripts/usage_log.py`): a test gives every code by a real call and holds the codes written in the three hooks and the lane check to it, and a refusal without a code of its hook's row is recorded as `uncoded`. The line is written after the answer is out, no refusal text or name you gave is recorded, and no judgement, output or exit code changes. A call a hook does not judge leaves no line, and the other hooks leave none yet (C-45).
+- While developer mode is on, every call the Agent gate, the return gate or the Stop hook judges now leaves one line in the usage record: the hook, `pass` or `block`, the time, the session, the folder and, in the new last field `reasons`, the fixed reason codes of a block (`retry` marks what came after one, see below; null in every other line), so the lines alone say how often each hook judged and refused in a period, and why. The codes stand in one table (`REASONS` in `scripts/usage_log.py`): a test gives every code by a real call and holds the codes written in the three hooks and the lane check to it, and a refusal without a code of its hook's row is recorded as `uncoded`. The line is written after the answer is out, no refusal text or name you gave is recorded, and no judgement, output or exit code changes. A call a hook does not judge leaves no line, and the other hooks leave none yet (C-45).
 - A placed file listed under `## baseline-skip` no longer blocks the end of every main session turn only because it differs from the install record. When a listed file that the install record holds changes, is removed or appears during a session, that turn's end is blocked once with a text of its own, and once the check has written its new seal, the new content is what it compares with. A placed file kept with "Keep mine" and not listed, the devenv block of `~/.claude/CLAUDE.md` and the other evidence are judged as before, and so is a listed file at a stop without a seal or when the user layer cannot be read (the block then says so). A change to a listed file in a turn that is not compared (at or over the context block level, a user abort, a context-limit end) is not reported when that session does not go on (C-45).
+- `## baseline-skip` of `~/.claude/devenv.local.md` is now a guarded section like the other six: a session's Write, Edit
+  or Bash call that would create, change or remove it is refused, in subagents too, so a session can no longer lift the
+  block of a placed file by listing it, and `/devenv:setup` shows you the lines to write by hand. An edit made another
+  way, yours included, blocks the end of that turn once, and a session open at the update blocks once at most when the
+  section was there already. In the usage record a stop that an evidence file blocked now says `placed-listed` (a file
+  on the list), `placed-record` (any other placed file or the devenv block) or `evidence` (the rest), `retry` marks a
+  stop with `stop_hook_active` true and a hand-back of an agent the return gate denied once before in that session, and
+  a stop no check judged leaves no line. A block text no longer mentions the list for a file only the bundle lists, and
+  a block over a guarded section names those sections (C-45).
+- The guarded sections of the user layer are guarded under its older name too: a Write or Edit that would change one in
+  `~/.claude/handoff-rules.local.md` is refused, and the end of a turn compares the sections of the file that is read,
+  so a section that comes, goes or changes because the other name is read now blocks that turn once. Before, a section
+  that came with the older name during a session was not reported (C-45).
+- A stop that cannot read the user layer, or finds it is no UTF-8, now says so in a notice and does not block for that
+  alone. It compares every placed file of the install record with the last check and with the record, and the next stop
+  that reads the layer compares its guarded sections with what was last read of them. When the session start could not
+  read it, the first stop that does gives a notice instead of a block (C-45).
 
 ## [2026.12.23-3] - 2026-12-23
 

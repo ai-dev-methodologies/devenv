@@ -548,18 +548,33 @@ VERIFY_SETTINGS_REASON = ("[devenv] Denied: the `## cross-verify` section of the
                           "be edited.")
 BASH_VERIFY_SETTINGS_REASON = (VERIFY_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
                                "together with a word of that section.")
+SKIP_SECTION = "baseline-skip"
+SKIP_WORDS = re.compile(r"(?<![\w-])baseline-skip(?![\w-])")
+# The mark its lines start with, read in the command as written: only at the head of a line or of a quoted text, so
+# `C++ file:` inside a text is none, and in a sed command at the head of a pattern too (`s|- file: …`, `/^- file:/d`).
+SKIP_LINE = re.compile(r"(?:^|[\n\"'])[^\S\n]*[-*+]\s+file\s*:", re.I)
+SKIP_PATTERN = re.compile(r"[`|/^][^\S\n]*[-*+]\s+file\s*:", re.I)
+SED_WORD = re.compile(r"(?<![\w-])g?sed(?![\w-])")
+SKIP_SETTINGS_REASON = ("[devenv] Denied: the `## baseline-skip` section of the user rules file "
+                        "~/.claude/devenv.local.md lifts the check of the placed files it lists and belongs to the "
+                        "user, so a tool call may not create, change or remove it. Ask the user to edit that section "
+                        "by hand. Other sections of the file can still be edited.")
+BASH_SKIP_SETTINGS_REASON = (SKIP_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
+                             "together with a word of that section.")
 ATTR_REASON = ("[devenv] Denied: this command changes the permissions or attributes of the user rules file "
                "~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, "
-               "`## project-off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`) belong to the user. Ask "
-               "the user to do it by hand.")
+               "`## project-off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`) "
+               "belong to the user. Ask the user to do it by hand.")
 SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
                    GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
                    LANE_SECTION: (LANE_SETTINGS_REASON, BASH_LANE_SETTINGS_REASON),
                    OFF_SECTION: (OFF_SETTINGS_REASON, BASH_OFF_SETTINGS_REASON),
                    DISPATCH_SECTION: (DISPATCH_SETTINGS_REASON, BASH_DISPATCH_SETTINGS_REASON),
                    ROUNDS_SECTION: (ROUNDS_SETTINGS_REASON, BASH_ROUNDS_SETTINGS_REASON),
-                   VERIFY_SECTION: (VERIFY_SETTINGS_REASON, BASH_VERIFY_SETTINGS_REASON)}
-USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROUNDS_SECTION, VERIFY_SECTION)
+                   VERIFY_SECTION: (VERIFY_SETTINGS_REASON, BASH_VERIFY_SETTINGS_REASON),
+                   SKIP_SECTION: (SKIP_SETTINGS_REASON, BASH_SKIP_SETTINGS_REASON)}
+USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROUNDS_SECTION, VERIFY_SECTION,
+                 SKIP_SECTION)
 
 
 def guard_section(text, section=GUARD_SECTION):
@@ -637,10 +652,33 @@ def names_user_layer(text, root, cwd):
     return False
 
 
+def names_skip_line(command):
+    """True when a command holds the mark of a baseline-skip line where one can start: SKIP_LINE anywhere, SKIP_PATTERN
+    only in a sed command (shell_commands; the sed of a `find` and a command word that is not known count, and a text
+    that cannot be followed counts when it names sed)."""
+    if SKIP_LINE.search(re.sub(r"\\[ntr]", "\n", command)):
+        return True
+    if not SKIP_PATTERN.search(command):
+        return False
+    reading = shell_commands(command)
+    if reading["unknown"]:
+        return SED_WORD.search(command) is not None
+    for c in reading["commands"]:
+        name = os.path.basename((c["command"] or {}).get("value") or "").lower()
+        reads = name in ("sed", "gsed") or (not name and (c["command"] or c["args"])) or \
+            (name == "find" and any(SED_WORD.search(a["raw"]) for a in c["args"]))
+        start, end = c.get("text_span", c["span"])
+        if reads and SKIP_PATTERN.search(c.get("text", command)[start:end]):
+            return True
+    return False
+
+
 def settings_hit(tool, tool_input, root, cwd=None):
     """The user-only section (USER_SECTIONS) the call would create, change or remove in the user layer, else None.
-    A Bash command counts only when it names the user layer file (names_user_layer); its words pick the section: a
-    project-off word, then a lane-ledger, dispatch-check, review-rounds, cross-verify and context-guard word."""
+    A Write or Edit counts on both names the user layer may have (rules_layer.user_file reads the older one when the
+    new one is not there). A Bash command counts only when it names the user layer file (names_user_layer, the new name
+    only); its words pick the section: a project-off word, then a lane-ledger, dispatch-check, review-rounds,
+    cross-verify and context-guard word, and last the name or a line head of baseline-skip."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
@@ -661,9 +699,12 @@ def settings_hit(tool, tool_input, root, cwd=None):
             return ROUNDS_SECTION
         if VERIFY_WORDS.search(text):
             return VERIFY_SECTION
-        return GUARD_SECTION if GUARD_WORDS.search(text) else None
-    path = tool_input.get("file_path")
-    if not isinstance(path, str) or not same_path(path, str(user_layer(root))):
+        if GUARD_WORDS.search(text):
+            return GUARD_SECTION
+        return SKIP_SECTION if SKIP_WORDS.search(text) or names_skip_line(command) else None
+    path, rules = tool_input.get("file_path"), load_sibling("rules_layer")
+    if not isinstance(path, str) or not any(same_path(path, str(claude_dir(root) / name))
+                                            for name in (rules.NEW_NAME, rules.LEGACY_NAME)):
         return None
     before = file_text(path)
     if tool == "Write":
@@ -6037,6 +6078,9 @@ def decide(data, root):
     section = settings_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else None
     if section is not None:
         plain, bash = SECTION_REASONS[section]
+        if tool != "Bash" and not same_path(tool_input["file_path"], str(user_layer(root))):  # its older name
+            rules = load_sibling("rules_layer")
+            plain = plain.replace(rules.NEW_NAME, rules.LEGACY_NAME)
         return deny(bash if tool == "Bash" else plain), {"guard": 2, "unknown": 0}, None
     if tool != "Read" and not guard_hit(tool, tool_input, root):
         return None, None, None

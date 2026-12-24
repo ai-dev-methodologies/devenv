@@ -31,11 +31,15 @@ this order and no others:
   caller      the engine script that started this run, when it says so (DEVENV_USAGE_CALLER) and MODES has that name;
               null for a skill or a hook
   reasons     of a `block`, the list of its reason codes, each once, from the hook's row in REASONS below; `uncoded`
-              stands for a refusal without a code or with one the row does not have (a defect). Of a `pass` of
-              hook_return.py it is `["retry"]` for a reply let through unread because `stop_hook_active` is true (it
-              came back after a SubagentStop send-back, of this gate or another hook). null for every other
-              line. One refusal is one line even with two codes: refusals are counted by lines, and the counts per
-              code can add up to more
+              stands for a refusal without a code or with one the row does not have (a defect). `retry` says that
+              the call came after a block, and is the only code of a `pass`. Of hook_context.py it is on every
+              judged stop for which the harness gave `stop_hook_active` true, and on no other, after the reason codes
+              of one that blocks. Of hook_return.py
+              it is on a subagent's reply let through unread because `stop_hook_active` is true (both: after a block
+              of this hook or of another one), and on a hand-back let through while the gate's marker of an earlier
+              denial of the same agent in the same session is there, whatever its text. null for every other line.
+              A line written before this key was added has no `reasons`: read it as null. One refusal is one line
+              even with two codes: refusals are counted by lines, and the counts per code can add up to more
 
 Arguments, output and error texts are never recorded, and of the environment only two values are: the session id when
 it is a UUID, and `caller` when it is a name in MODES. Of the input of the skill hook and of the hooks that judge only
@@ -44,7 +48,10 @@ never read, only the codes the hook put on it.
 
 A hook that judges calls verdict() once, after its answer is out. It writes `block` for every refusal, and `pass` only
 when the hook marked its input as judged (`devenv_judged`): a call the hook does not judge (another tool, a check that
-is off) has no line, so the lines of a hook are the calls it judged and its `block` lines the ones it refused.
+is off, a stop none of whose checks judged it) has no line, so the lines of a hook are the calls it judged and its
+`block` lines the ones it refused. How often a hook refuses is counted over the lines without `retry`: a line with it is
+a stop for which the harness gave `stop_hook_active` true, or a hand-back of an agent the gate had denied once before in
+that session.
 
 A line is written only while developer mode is on (devenv_state.dev_status, read when the line is written).
 DEVENV_USAGE_LOG moves or stops the record: `off` writes nothing, an absolute path is the folder to write in (still
@@ -75,12 +82,14 @@ Limits:
   a call. A skill line is written before the call runs, so a call that is then refused is counted too.
 - A hook that runs out of time or ends with an error leaves no line, and a hook without a row in REASONS leaves none
   yet.
-- Some passes follow a refusal or a check that did not run: the report hook_return.py denied once is a `pass` when it
-  is handed back again (nothing but the gate's marker tells the two apart). A subagent's stop that hook_return.py
-  lets through because `stop_hook_active` is true is a `pass` with `retry`: its length and marks are not read, so it
-  can be over the limits. A stop that comes again after a hook_context.py block and is let through is a `pass`, the one
-  after three lane blocks in one turn too; so is a call let through because a hook could not handle its block count or
-  its marker, and a stop at which every check of hook_context.py is off.
+- A `pass` with `retry` says that the call came after a block, not that it was put right: hook_return.py does not read
+  the length and marks of a subagent's stop with `stop_hook_active` true, takes a report it denied once even when it
+  comes again unchanged, and hook_context.py lets a stop pass after three lane blocks in one turn. The gate denies an agent
+  once and its marker stays, so every later hand-back of that agent in the session is a `retry` too. A subagent's stop
+  with `stop_hook_active` true has a line only when the agent's type can be found.
+- A stop that comes again in the same turn without `stop_hook_active` true counts as a new judgement.
+- A marker that cannot be read gives no `retry`. A call let through because a hook could not write its block count, its
+  seal or its marker is a `pass` like any other.
 - The two kinds of call one hook judges (Agent calls and messages in hook_agent.py, `stop` and `handback` in
   hook_return.py) are not told apart in a line.
 """
@@ -120,15 +129,19 @@ MODES = {
 }
 DEFAULT_MODES = {"handoff_state.py": "handoff"}  # what the script does without any of its options in MODES
 # Every hook whose verdicts are recorded, with the reason codes it can refuse with. The hook puts them on the refusal
-# where it judges; tests/test_hook_verdicts.py holds the hooks and this table together. `retry` of hook_return.py is
-# no refusal: verdict() writes it on a `pass`.
+# where it judges; tests/test_hook_verdicts.py holds the hooks and this table together. `retry` is no reason to refuse:
+# verdict() writes it from the hook's second mark (`devenv_retry`). `placed-listed` is a file of the user's
+# baseline-skip list that changed in the session; `placed-record` is any other placed file (one that differs from the
+# install record, a bundled agent definition or the entry script that moved from its seal, one only the bundle lists,
+# one that changed while the list could not be read) or the devenv block of CLAUDE.md; `evidence` is every other
+# evidence file.
 REASONS = {
     "hook_agent.py": ("bad-input", "cannot-judge", "description", "fork-line", "internal-error", "judge-lane",
                       "model-effort", "name", "order-check", "order-line", "order-path", "order-seal", "pins",
                       "required-line", "round-cap", "round-running", "structure-gate", "structure-type",
                       "subagent-order", "verdict-line", "verdict-unrecorded"),
-    "hook_context.py": ("close-line", "context", "evidence", "main-idle", "returned-lane", "table-end-line",
-                        "waiting-row"),
+    "hook_context.py": ("close-line", "context", "evidence", "main-idle", "placed-listed", "placed-record", "retry",
+                        "returned-lane", "table-end-line", "waiting-row"),
     "hook_return.py": ("chars", "evidence", "lines", "method", "peer-chars", "peer-lines", "pointer-chars",
                        "pointer-lines", "pointer-many", "pointer-path", "retry"),
 }
@@ -209,10 +222,10 @@ def verdict(name, data, out, root=None):
     if not blocked and data.get("devenv_judged") is not True:
         return
     codes = getattr(out.get("reason", spec.get("permissionDecisionReason")), "codes", ()) or (UNCODED,)
-    if blocked:
-        reasons = list(dict.fromkeys(c if c in REASONS[name] else UNCODED for c in codes))
-    else:  # the second mark is hook_return.py's own: a reply that came back after a send-back
-        reasons = ["retry"] if data.get("devenv_retry") is True and "retry" in REASONS[name] else None
+    reasons = [c if c in REASONS[name] else UNCODED for c in codes] if blocked else []
+    if data.get("devenv_retry") is True and "retry" in REASONS[name]:  # the call came again after a block
+        reasons.append("retry")
+    reasons = list(dict.fromkeys(reasons)) or None
     cwd = data.get("cwd")
     record("hook", name, mode="block" if blocked else "pass", session_id=data.get("session_id"),
            cwd=cwd if isinstance(cwd, str) else None, root=root, reasons=reasons)
