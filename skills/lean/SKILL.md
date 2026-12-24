@@ -161,11 +161,8 @@ subagents can still read what their task needs.
   none of them; a review's return that holds only its first lines and the verdict file path needs
   none. One send-back per agent names every reason at once.
 - A `TaskCreate` or `TaskUpdate` call whose subject is over 80 characters (a fixed limit) is refused, in
-  subagents too; send this call again with the same fields and values, except a shorter subject (leave a
-  margin, characters are easy to miscount). Add what you cut to the end of the description when the call
-  has one, and on TaskCreate also when it has none. On TaskUpdate without a description, do not add one:
-  it would replace the saved one (to keep what you cut, read the task with TaskGet first and send its old
-  description with that text at the end).
+  subagents too. The refusal says how to send that call again (a shorter subject, the cut text at the end
+  of the description); the hook moves no text, so whoever sends the call again moves it.
 - At session start, a notice says lean mode is on and points back to these rules. While the project
   has no entry (on by default), the notice also names the limits and `/devenv:lean-off`, and the user
   sees it too, at every start.

@@ -16,13 +16,15 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 HOOK = SCRIPTS / "hook_tasks.py"
 TOOLS = ("TaskCreate", "TaskUpdate")
-REASON = ("[devenv] Denied: this task subject is {n} characters (limit 80); a subject is sent to the model again with "
-          "every task reminder. Nothing changed, the other fields of this call included. Next: send this call again "
-          "with the same fields and values, except the subject: at most 80 characters (leave a margin, characters are "
-          "easy to miscount). Add what you cut from the subject to the end of \"description\" when this call has one, "
-          "and on TaskCreate also when it has none. On TaskUpdate without a \"description\", do not add one: it would "
-          "replace the saved one (to keep what you cut, read the task with TaskGet first and send its old description "
-          "with that text at the end).")
+DENIED = ("[devenv] Denied: this task subject is {n} characters (limit 80); a subject is sent to the model again with "
+          "every task reminder. Nothing changed, the other fields of this call included. ")
+TEXT_A = DENIED + ("Next: send this call again with two changes: a subject of at most 80 characters (leave a margin, "
+                   "characters are easy to miscount), and the text you cut from the subject added at the end of "
+                   "\"description\". Keep every other field as it was.")
+TEXT_B = DENIED + ("Next: read this task with TaskGet, then send this call again with two changes: a subject of at "
+                   "most 80 characters (leave a margin, characters are easy to miscount), and a \"description\" made "
+                   "of the whole saved description followed by the text you cut from the subject (a description "
+                   "replaces the saved one). Keep every other field as it was.")
 HANGUL = "\uac00"  # one Korean letter: 1 code point, 3 bytes in UTF-8
 
 
@@ -61,12 +63,17 @@ class HookCase(unittest.TestCase):
         return proc.returncode, (json.loads(out) if out else None), proc.stderr.decode("utf-8")
 
     def assertDenied(self, payload, n, **env):
-        """The one answer of a refusal: exactly the event, the decision and the text (so no `updatedInput`)."""
+        """The one answer of a refusal: exactly the event, the decision and one of the two texts (no `updatedInput`).
+
+        Which of the two a call gets is pinned by TextTests.
+        """
         code, out, err = self.run_hook(payload, **env)
         self.assertEqual((0, ""), (code, err))
         self.assertIsNotNone(out, "the call was let through")
+        reason = out["hookSpecificOutput"].get("permissionDecisionReason")
+        self.assertIn(reason, (TEXT_A.format(n=n), TEXT_B.format(n=n)))
         self.assertEqual({"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                          "permissionDecisionReason": REASON.format(n=n)}, out["hookSpecificOutput"])
+                          "permissionDecisionReason": reason}, out["hookSpecificOutput"])
         return out
 
     def assertPassed(self, payload, **env):
@@ -136,6 +143,29 @@ class SubjectTests(HookCase):
             with self.subTest(tool=tool):
                 self.assertDenied(dict(self.call(tool, subject="a" * 81), agent_id="a1", agent_type="t"), 81)
                 self.assertPassed(dict(self.call(tool, subject="a" * 80), agent_id="a1", agent_type="t"))
+
+
+class TextTests(HookCase):
+    def assertText(self, payload, text):
+        out = self.assertDenied(payload, 81)
+        self.assertEqual(text.format(n=81), out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_each_call_gets_the_one_text_that_fits_it(self):
+        for tool, fields, text in (("TaskCreate", {"description": "d"}, TEXT_A),
+                                   ("TaskCreate", {}, TEXT_A),
+                                   ("TaskUpdate", {"description": "d"}, TEXT_A),
+                                   ("TaskUpdate", {}, TEXT_B),
+                                   ("TaskUpdate", {"description": ""}, TEXT_B),
+                                   ("TaskUpdate", {"description": " \n\t "}, TEXT_B),
+                                   ("TaskUpdate", {"description": None}, TEXT_B),
+                                   ("TaskUpdate", {"description": 7}, TEXT_B)):
+            with self.subTest(tool=tool, fields=fields):
+                self.assertText(self.call(tool, subject="a" * 81, **fields), text)
+
+    def test_an_input_without_a_tool_name_gets_the_first_text(self):
+        call = self.call("TaskUpdate", subject="a" * 81)
+        del call["tool_name"]
+        self.assertText(call, TEXT_A)
 
 
 class LeanTests(HookCase):
