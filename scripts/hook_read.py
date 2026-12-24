@@ -142,6 +142,9 @@ recorded `on: false`); the guards below act in every project.
   - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
     `.r<N>.md`, as the name written or of the real path; in_records, for the path as written and its real path) by a
     subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
+  - Verdicts taken away by folder or glob (order recdel): a subagent's `rm` or `mv` of a folder that holds a verdict
+    file of its repository's records areas, or of a glob or brace list that gives one, is denied (records_wipe), in
+    the scope of the closed list. Counter `guard` 22.
   - Teammates: a teammate's agent_type is its lane name, so for a call with an agent_id whose agent_type finds no
     definition (an empty agent_type included) the customAgentType of its meta file (agent_def.meta_type) names the
     type that guards 14 and 16 and the verdict heredoc exemption look at. No meta file, or one that cannot be read,
@@ -191,6 +194,7 @@ import argparse
 import ast
 import fnmatch
 import functools
+import glob
 import importlib.util
 import json
 import math
@@ -4984,6 +4988,103 @@ def in_records(path, root, cache):
     return found
 
 
+RECORDS_WIPE_REASON = ("[devenv] Denied: this removes or moves verdict files, or a folder that holds them or holds too "
+                       "many files to check (evidence only the engine and a review lane write). Nothing was run. Next: "
+                       "remove the files you made one by one by name, or leave them and say in your return what should "
+                       "go; the main session or the user removes it.")
+WIPE_LOOKS = 5000  # files and folders one command's search for a verdict file looks at; a command with more is refused
+SHELL_END = re.compile(r"(?:[\s;&}]|#.*\n|(?:fi|done|esac)\b)*[)`]")  # after a command: its subshell ends there
+
+
+def records_wipe(command, data, root):
+    """True when an `rm` or `mv` of the command takes away a verdict file (VERDICT_FILE) in a records area of the
+    repository of the call's folder (repo_records): the file itself, a folder that holds it, or a folder over the area
+    (order recdel). Only the part of a folder that lies in an area is searched, at most WIPE_LOOKS entries a command.
+    A relative word is read from the folder the `cd`s before it in the same shell lead to; brace lists and globs are
+    read as the files there are; a link named without a closing `/` is only a link. What this cannot read passes: a
+    word built at run time, a `cd` it cannot follow, a text shell_commands does not know, names `xargs` is handed."""
+    cwd, left = data.get("cwd"), WIPE_LOOKS
+    if not (isinstance(cwd, str) and os.path.isdir(cwd)) or not re.search("rm|mv", normalized(command)):
+        return False
+    areas = repo_records(cwd, root, {}) or []
+
+    def spread(word, folder):  # the paths one word gives, [None] when they are not known
+        if word["value"] is not None:
+            return [word["value"]]
+        if not set(word["marks"]) <= {"glob", "brace"}:
+            return [None]
+        found = []
+        for piece in expand_braces((word["joined"] or word["raw"]).replace(" ", "\0")).split():
+            piece = os.path.expanduser(os.path.expandvars(unquote(piece.replace("\0", " "))))
+            at, names = WIPE_GLOB.search(piece), []
+            if at and (folder or os.path.isabs(piece)):
+                start = key_path(os.path.join(folder or os.sep, os.path.dirname(piece[:at.start()])))
+                inside = any(under(start, a) for a in areas)
+                if inside or any(under(a, start) for a in areas):  # `**` goes down in zsh: followed in an area only
+                    names = sorted(glob.glob(os.path.join(glob.escape(folder or os.sep), piece.replace("[^", "[!")),
+                                             recursive=inside))
+            found += names or [piece]
+        return found
+
+    stands, shells = [], {}  # each command's folder; per parent command its open [depth, kind, folder, ended] shells
+    for c in shell_commands(command)["commands"] if areas else ():
+        up = c["parent"]
+        opened = shells.setdefault(up, [[-1, "", cwd, False] if up is None else [c["depth"] - 1, "", stands[up], False]])
+        while len(opened) > 1 and (opened[-1][0] > c["depth"] or opened[-1][0] == c["depth"] and (
+                opened[-1][3] or opened[-1][1] not in (None, c["kind"]))):
+            _, kind, folder, _ = opened.pop()
+            if kind in ("top", "group"):  # a `cd` in a group holds after it, one in a subshell does not
+                opened[-1][2] = folder
+        for depth in range(opened[-1][0] + 1, c["depth"] + 1):  # None: a level no command has stood in yet
+            opened.append([depth, "top" if up is None and not depth else None, opened[-1][2], False])
+        shell = opened[-1]
+        shell[1], folder = c["kind"], shell[2]
+        shell[3] = c["keyword"] != "pattern" and SHELL_END.match(
+            c.get("text", command), c.get("text_span", c["span"])[1]) is not None
+        words = [a["value"] for a in c["args"] if a["value"] not in ("-L", "-P", "--")]
+        program = os.path.basename((c["command"] or {}).get("value") or "").lower()
+        moves = program in ("cd", "pushd", "popd", "chdir")
+        if moves or c["chdir"]:
+            to = c["chdir"]["value"] if c["chdir"] else words[0] if len(words) == 1 else None
+            known = to and to[0] != "-" and (folder or os.path.isabs(to))
+            folder = os.path.normpath(os.path.join(folder or os.sep, to)) if known else None
+            if moves and c["sep"] not in ("|", "|&", "&"):
+                shell[2] = folder
+        stands.append(folder)
+        if program not in ("rm", "mv"):
+            continue
+        paths, plain, every, args = [], False, program == "rm", iter(c["args"])  # `every`: no word is a target
+        for a in args:
+            value = a["value"] or ""
+            if plain or value[:1] != "-" or value == "-":
+                paths += spread(a, folder)
+            elif value == "--":
+                plain = True
+            else:
+                into = program == "mv" and re.fullmatch(r"-[A-Za-z]*?t(.*)|--target-directory(=.*)?", value, re.S)
+                every = every or bool(into)
+                if into and not (into.group(1) or into.group(2)):
+                    next(args, None)
+        for path in paths if every else paths[:-1]:
+            if path is None or not (folder or os.path.isabs(path)):
+                continue
+            full = os.path.join(folder or os.sep, path)
+            if os.path.islink(full):
+                continue
+            real, low = os.path.realpath(full), key_path(full)
+            for area in areas:
+                if not (under(low, area) or under(area, low)):
+                    continue
+                start = real if under(low, area) else real + area[len(low):]
+                if os.path.isfile(start) and VERDICT_FILE.fullmatch(os.path.basename(start)):
+                    return True
+                for _, folders, files in os.walk(start):
+                    left -= len(folders) + len(files)
+                    if left < 0 or any(VERDICT_FILE.fullmatch(f) for f in files):
+                        return True
+    return False
+
+
 def python_code(command):
     """The python code a command hands an interpreter: `-c` arguments of a python word (also after `uv run`),
     heredoc bodies and here-string words when a python word stands in the command. At most 200 000 characters."""
@@ -6144,6 +6245,10 @@ def decide(data, root):
         plain, bash = SECTION_REASONS[section]
         return deny(bash if tool == "Bash" else plain), {"guard": 2, "unknown": 0}, None
     if tool != "Read" and not guard_hit(tool, tool_input, root):
+        # asked last, so a call another guard refuses keeps its reason (order recdel)
+        if sub_bash and records_wipe(tool_input["command"], data, root) and \
+                seal_scope(tool_input["command"], data.get("cwd"), root):
+            return deny(RECORDS_WIPE_REASON), {"guard": 22, "unknown": 0}, None
         return None, None, None
     cwd, session = data.get("cwd"), data.get("session_id")
     status = load_sibling("devenv_state").lean_status(cwd, session if isinstance(session, str) else None,

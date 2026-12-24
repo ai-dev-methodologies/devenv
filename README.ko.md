@@ -1020,7 +1020,8 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 판정문 이름은 위의 자리에서 폴더를 가리지 않고 센다. 읽기 명령이 아닌 프로그램의 제 낱말만은 다음 넷 가운데 하나일 때 센다. 기록 자리에 닿을 수 있는 경로, `이름=값` 낱말의 값(`--file=<판정문>`), 실행 때 만들어지는 낱말, 파일로 리다이렉트하거나 쓰거나 코드를 실행하는 것으로 알려진 프로그램(`cp`·`rm`·`tee`·`sed -i`·git의 쓰기 하위 명령·인터프리터)의 낱말이다. 그 밖의 낱말은 언급이다(`pgrep -fl 'review b-verdict'`·`gh pr create --body '...'`). 기록 자리는 `records_root`, 기본 `.claude/reports`, 설정한 improve root와 기본 `.improve`다. main worktree와 최상위 아래를 모두 보고, 규칙 파일을 바꿔도 줄지 않는다. 경로는 호출 폴더와 명령이 옮겨 가는 폴더 모두에서 푼다.
 - 다음도 이름을 적은 것으로 센다.
   - python 코드가 상수 조각으로 만든 보호 이름·경로·판정문 이름이다. 예: `+`, 붙인 리터럴, f-string, `os.path.join`, `Path(...) / ...`, `%`, `.format`(목록·튜플을 넘긴 `''.join`은 접지 못한다).
-  - 링크를 거쳐 상태 폴더로 닿는 경로 낱말, 원본이 그 폴더 안·그 자리·그 위인 `ln`, 기록 자리에 닿는 glob이나 폴더다.
+  - 링크를 거쳐 상태 폴더로 닿는 경로 낱말, 원본이 그 폴더 안·그 자리·그 위인 `ln`이다.
+  - 기록 자리에 닿는 glob이나 폴더다. 같은 호출에 보호 이름이 있거나, 엔진 스크립트나 봉인 폴더의 이름에 맞는 glob이 있을 때만 센다. `rm -r <improve_root>/engine`에는 둘 다 없어 아래의 `guard` 22가 판정한다.
   - 경로 낱말이 64개를 넘거나 한 낱말이 4096자를 넘는 경우다.
 - 놓치는 것은 다음이다.
   - 저장한 파일을 다음 호출에서 실행하는 것
@@ -1036,6 +1037,12 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 마지막 두 종류만 프로그램 낱말(ASCII 영문자·숫자·`_`·`-`, 32자 이하, `-`로 시작하지 않음)을 셋까지 괄호에 싣는다. 그 밖의 명령 글은 싣지 않는다.
   - 종류를 찾지 못하면 `form the guard cannot classify`를 적는다. 종류를 찾는 동안 훅의 시간 한도가 지나면 `not explained: time limit`를 적고, 거부는 `guard` 14 그대로다.
 - 적용 범위(카운터 `guard` 14): 위의 이름을 적지 않은 삭제, `dispatch-seal`을 적지 않은 봉인 쓰기, 닫힌 목록은 `<improve_root>/state/dispatch-seal`이 있는 저장소와 경로가 그런 저장소에 닿는 명령에서만 판정한다. 그 이름에 무엇이든 있거나 확인할 수 없으면 있는 것으로 본다.
+- 판정문을 폴더째로나 glob으로 없애는 것(카운터 `guard` 22): 서브에이전트의 `rm`·`mv`가 기록 영역의 판정문을 지우거나 옮기면, 명령에 판정문 이름이 없어도 거부한다. 기록 영역은 위와 같고, 호출 폴더의 저장소와 그 main worktree의 것만 본다.
+  - 거부하는 것: 어느 깊이에든 판정문이 든 폴더, 기록 영역을 품은 폴더, 그런 파일이나 폴더로 펼쳐지는 glob과 중괄호. `mv`는 원본만 본다. 사유는 `this removes or moves verdict files, or a folder that holds them or holds too many files to check`로 시작한다.
+  - 폴더에서 기록 영역과 겹치는 부분만 훑고 링크는 따라가지 않는다. 5,000개를 넘으면 거부한다. 상대 경로는 그 명령보다 앞에 글자 그대로 적힌 `cd`를 따라간 폴더에서 읽고, 괄호 안의 `cd`는 그 안에서만 잇는다.
+  - 적용 범위는 위의 `guard` 14와 같은 저장소다. 다른 거부가 먼저 걸리면 그 사유가 나간다.
+  - 전과 같이 통과하는 것: 판정문이 없는 폴더, 저장소의 사본과 다른 저장소, 이름을 적은 파일의 삭제, 링크 자체, 기록 영역으로 옮기거나 베끼는 명령, 메인 세션의 모든 호출.
+  - 놓치는 것: 실행 때 만들어지는 낱말, 따라갈 수 없는 `cd`, 판독기가 모르는 글, `xargs`에 here-string으로 준 이름, 폴더를 덮는 `ln -sfn`, `shutil.rmtree` 같은 코드, `git rm`·`git checkout`(기록은 git이 추적하지 않는다), 이름이 다른 같은 프로그램(`grm`).
 - 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). 기록 영역은 위 닫힌 목록과 같고, 적힌 경로와 실제 경로를 둘 다 본다. Bash 쓰기는 닫힌 목록이 거부한다.
   - 구현 tier는 타입의 정의가 `devenv-requires-order-line`을 둔 서브에이전트다. 정의는 찾은 정의·놓인 파일·묶음 사본을 모두 본다.
   - 검수 tier(Write를 막은 정의)의 판정문 heredoc은 본문을 데이터로 본다. 본문에 엔진 경로나 봉인 폴더를 인용해도 같다.
