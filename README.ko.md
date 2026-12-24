@@ -961,7 +961,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 그런 폴더에서 이름을 받아 쓰기 명령을 돌리는 `xargs`, 그런 폴더나 그 위로 가는 `rsync`, `--remove-source-files`로 그 폴더에서 빼 오는 `rsync`다.
 - `..`가 든 경로는 적힌 그대로와 `.`·`..`를 접은 철자로 함께 판정한다. 링크는 따라가지 않는다(`~`나 `$HOME` 위로 올라가는 `..`는 홈을 벗어나므로 적힌 그대로만 판정한다). `cp`·`mv`·`install`·`ln`에 `-t DIR`, `-tDIR`, `-vt DIR`, `--target-directory[=]DIR`이나 그 줄임(`--targ=DIR`)으로 준 대상 폴더는 그 폴더와 `DIR/<원본마다의 이름>`으로 판정하고, 그런 `ln`의 원본은 그것이 가리키는 곳으로 가는 링크로 판정한다. 이 판정은 거부를 더하기만 한다. 마지막 낱말도 여전히 대상으로 보므로, 보호 자리에서 밖으로 하는 복사는 계속 거부된다. 옵션은 적힌 그대로의 낱말에서 읽는다(`-T`는 `-t`가 아니고, `-S`는 값을 받고 `-s`는 받지 않는다). 그래서 `-T`로 밖으로 하는 복사는 통과한다. 적힌 그대로의 낱말을 판정하는 낱말과 맞출 수 없는 명령은 두 가지 읽기로 모두 판정하고 모든 피연산자도 대상으로 본다. 따옴표 안에 공백이 든 이름은 한 이름으로 본다.
 - 거부하지 않는 것: 실행 중에 만든 경로(변수, 명령 치환, 경로의 폴더 부분에 든 glob), 미리 놓은 링크를 거친 경로, `~`나 `$HOME` 위로 올라가는 `..`, 작업 폴더 기준의 상대 이름, `g`가 붙은 이름의 GNU 도구(`gcp`·`gmv`·`ginstall`·`gln`·`gtouch`), `--parents`를 준 복사(원본 경로를 대상 폴더 아래에 그대로 둔다), `-t` 없이 마지막 낱말로 준 폴더(`cp x ~/.claude/scripts/`: 그 안의 원본 이름은 판정하지 않는다), 폴더를 옮긴 뒤 상대 이름으로 쓰는 셸, 셸 구문(`if`·`then`·`do`) 안의 명령, 앞붙이로 모르는 이름(`stdbuf`·`caffeinate`·`gtimeout`) 뒤의 삭제, 삭제 가드가 앞붙이를 벗겨 다시 읽지 않는 명령의 앞붙이 뒤 삭제(셸에 넘긴 글 안쪽의 앞붙이(`bash -c 'timeout 5 git clean -fdx'`), 셸 읽기가 전체를 모르는 호출, 폴더를 바꾸는 앞붙이(`env -C`·`sudo -D`), `env -S`, `doas -C`, 표 밖의 앞붙이 옵션이나 시간(`timeout --sig KILL 5`·`timeout 1m30s`), 뒤에 명령 자리가 없는 앞붙이, 벗길 앞붙이 낱말에 `$(`나 역따옴표가 든 명령(`sudo -u "$(whoami)x" find . -delete`), 8,192자나 명령 200개를 넘는 호출. 그 밖의 앞붙이 `timeout 5`·`sudo -u X`·`doas` 뒤의 삭제는 앞붙이 없는 삭제와 같게 판정한다. 한 호출 안에서는 state 폴더를 git이 무시하는지 폴더·대상마다 한 번만 묻고 그 첫 답으로 판정한다), 스크립트 파일의 쓰기, 경로를 적지 않고 작업 폴더에 쓰는 압축 해제(`-C` 없는 `tar -x`), Write·Edit·Bash 밖의 도구, 이 훅이 로드되지 않은 세션이다.
-- 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 예외는 아래의 닫힌 허용 목록이다. 그래서 다음도 거부하지 않는다.
+- 인터프리터나 다른 프로그램이 실행하는 코드는 판정하지 않는다. 예외는 아래의 닫힌 목록이다. 그래서 다음도 거부하지 않는다.
   - `python -c`·`node -e`·`ruby -e`·`uv run python -c`·python heredoc·python으로 파이프한 글(`cat <<EOF | python3`) 안의 쓰기
   - 서브에이전트가 python heredoc 안에서 `runpy.run_path`로 장부 스크립트를 부르는 것
   - 리다이렉션도 구분자도 없는 따옴표 문자열로 다른 프로그램(`find -exec`·`awk`·`ssh`·`osascript`·git 별칭 등 셸 코드를 실행하는 프로그램 전부)에 넘긴 셸 코드. 예: `ssh localhost 'rm …'`
@@ -993,37 +993,50 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 진입 스크립트가 아니라 `dispatch_check.py`로 부른 `plan <area folder> <name> --role review|judge|goal`도 통과한다. `--dry-run`은 한 번 있어도 없어도 되고, 그 밖의 옵션은 `--home <dir>`만 줄 수 있다. `--role`은 `plan`과 두 이름 뒤에 한 번, 셋 가운데 한 값과 함께 오고, 다른 옵션의 값으로 먹힌 것이면 안 된다.
   - `python -m dispatch_check`·`runpy.run_module`·모듈 가져오기·표준 입력 실행은 이때도 거부한다.
 - 진입 스크립트의 명령 자리에 실행 중에 만든 낱말(`$X`·백틱·glob·중괄호)이 있으면 리다이렉션 뒤여도 거부한다.
-- 닫힌 허용 목록(카운터 `guard` 14): 서브에이전트 Bash 명령이 아래 이름 가운데 하나를 적으면 허용 형식일 때만 통과한다. 그 밖은 `engine name in a subagent command outside the allowed forms` 사유로 거부한다.
-  - 엔진 스크립트(`devenv_engine`·`dispatch_check`·`review_rounds`·`lane_ledger`·`records.py`·`evidence_seal`·`publish_check`·`test_runner`, 이름에 맞는 glob 낱말 포함)
-  - 봉인 폴더 `dispatch-seal`, `<improve_root>/state`, 판정문 이름(`-verdict`)
-- 이 거부 글은 고정 글 뒤에 `Refused here:`와 명령이 걸린 종류를 모두 적는다. 종류마다 한 번, 명령 안에서 처음 걸린 자리 순서다. 종류는 `variable assignment`·`$ character`·`backtick`·`heredoc or here-string`·`group or brace`·`background or case separator`·`unreadable command`·`verdict file written by an implementation tier`·`write into a guarded place`·`echo outside the accepted form`·`option not in the table`·`known program in a form not on the list`·`segment not on the list`다.
-  - `echo outside the accepted form`은 따라가지 못하는 폴더 이동 때문에만 `echo`를 받지 않았으면 뒤에 `after a folder change the guard cannot follow`를 붙인다.
-  - `option not in the table`은 표에 없는 옵션을 셋까지 괄호에 싣는다. 긴 옵션은 `=` 앞까지, 짧은 옵션 묶음은 처음 걸린 글자 하나(`-s`)만이고, `-`나 `--` 뒤에 ASCII 영문자·숫자·`-`가 31자까지 붙은 옵션만 싣는다. 옵션의 값은 싣지 않는다.
-  - 마지막 두 종류만 명령의 첫 프로그램 낱말(ASCII 영문자·숫자·`_`·`-`, 32자 이하, `-`로 시작하지 않음)을 셋까지 괄호에 싣는다. 명령 안에 따로 선 낱말만 싣고, 묶음·중괄호 글자가 있는 명령에서는 싣지 않는다. 그 밖의 명령 글은 싣지 않는다.
-  - 종류를 찾지 못하면 `form the guard cannot classify`를 적는다. 종류를 찾는 동안 훅의 시간 한도가 지나면 `not explained: time limit`를 적고, 거부는 `guard` 14 그대로다.
-- 판정문 이름은 기록 자리 안의 경로일 때만 센다.
-  - 기록 자리는 `records_root`, 기본 `.claude/reports`, 설정한 improve root와 기본 `.improve`다. main worktree와 최상위 아래를 모두 보고, 규칙 파일을 바꿔도 줄지 않는다.
-  - 경로는 호출 폴더와 명령에 글자 그대로 적힌 `cd`·`pushd`·`-C`·`--directory` 폴더 모두에서 푼다.
-  - 쓰기 신호가 있는 명령은 어디의 이름이든 센다. 쓰기 신호는 리다이렉션·쓰기 명령·인터프리터와 셸·sed `w`·`-o`·`--output`·`of=`·`git -c`다.
-  - 실행 중에 만든 낱말, `=`가 붙은 낱말, 폴더 부분에 glob이 있는 낱말도 센다. 따라가지 못하는 폴더 이동(`cd $X`·`cd -`·`popd`·하위 셸)이 있어도 센다.
-  - 다른 자리의 판정문 이름 파일을 읽기만 하는 명령은 이 목록이 판정하지 않는다. 예: `cat notes/x-verdict.md; echo ==`.
-- 허용 형식은 `;`·`&&`·`||`·`|`로 이은 단순 명령이고, 명령마다 다음 가운데 하나여야 한다.
-  - 읽기: `cat`·`head`·`tail`·`grep`·`--pre` 없는 `rg`·`w`·`e` 명령 없는 `sed -n`·`wc`·`ls`·`jq`·`-exec`·`-delete` 없는 `find`·`cd`·`git diff`·`log`·`show`·`status`, 경로 없이 맨 이름으로 적은 `cut`
-  - `echo` 조각: 맨 이름 `echo` 뒤의 낱말(ASCII 빈칸과 탭으로만 가른다)이 ASCII 영문자·숫자·빈칸·따옴표·`_-.,:/=+%@`와 `$?`로만 이뤄진 명령이다. `$?` 바로 뒤는 빈칸·따옴표·조각의 끝이어야 하고, 따옴표를 벗긴 낱말이 `=`로 시작하면 안 된다. 그래서 다른 `$`·glob·`~`·중괄호·리다이렉션이 없다. 파이프의 어느 쪽에도 서지 않고, 명령이 닿는 어느 폴더에서 보아도 조각 스스로 위 이름을 적지 않아야 한다. 명령에 이 판독기가 따라가지 못하는 폴더 이동이 있으면 그 명령의 `echo` 조각은 하나도 받지 않는다. 명령 어디든 `cd`·`pushd` 낱말 뒤가 옵션·`-`·빈 자리이거나 낱말이 둘 이상인 것(리디렉션도 낱말로 센다), `popd`, `$`·백틱·glob·중괄호가 든 폴더 낱말(`-C`·`--directory`·`--git-dir`·`--work-tree`·`--chdir`의 값 포함), 32개를 넘는 폴더가 그것이다.
+- 닫힌 목록(카운터 `guard` 14): 서브에이전트 Bash 명령은 보호 이름이 작용하는 자리에 있을 때 `engine name in a subagent command outside the allowed forms` 사유로 거부한다. 글에 이름이 있는지가 아니라 자리를 본다.
+  - 증거 이름: 봉인 폴더 `dispatch-seal`, `<improve_root>/state`와 그 안의 기록 파일, 판정문(`-verdict`)
+  - 엔진 스크립트 이름: `devenv_engine`·`dispatch_check`·`review_rounds`·`lane_ledger`·`records.py`·`evidence_seal`·`publish_check`·`test_runner`
+- 작용하는 자리는 다음이다.
+  - 실행되는 것: 명령 낱말, 인터프리터가 돌리는 스크립트 낱말과 모듈 낱말, `-c`·`-e` 코드, 표준 입력의 코드(heredoc·here-string·파이프·`< <(...)`·`< 파일`), 셸·`eval`·`source`·`.`·`xargs`·`find -exec`가 실행하는 글. 두 종류의 이름을 모두 센다.
+  - 쓰기 대상: 출력 리다이렉션, 읽기 명령이 아닌 프로그램의 낱말, 그런 프로그램 앞에 붙인 대입(`V=<판정문> python3 x.py`·`env V=...`)과 같은 호출에서 `export`한 대입의 값. 증거 이름을 센다. 엔진 스크립트 이름은 호출이 `~/.claude` 아래 경로(놓인 파일과 설치된 파일)를 적을 때만 센다.
+  - 파이프·`< <(...)`·here-string·heredoc으로 읽기 명령이 아닌 프로그램에 넘어가는 글. 판정문은 `< 파일`의 이름도 센다. `xargs`·`parallel`과 그룹이나 `while read` 안의 명령도 받는 프로그램이다.
+  - 보호 이름이 든 본문을 heredoc·here-string·`echo`·`printf`로 저장하고 같은 호출에 읽기가 아닌 명령이 있는 것. 보호 이름 없는 `cd`와 `mkdir`은 읽기로 본다. `git`은 설정에 적힌 프로그램을 실행하므로 이 자리에서는 읽기로 보지 않는다. 저장만 하면 통과한다. 파이프로 읽기 명령에만 넘어간 글은 저장이 아니다.
+- 세지 않는 것: 읽기 명령의 낱말, git에 `-m`으로 준 메시지(`commit`·`merge`·`tag`·`stash push`), 새로 만드는 브랜치의 이름, `switch`·`merge`·`pull` 뒤의 브랜치 이름, 검색어, 줄 전체가 주석인 줄, 보호 대상에 닿지 않는 glob(`tests/*.py`, 파이썬의 `*`). 그래서 `cat <판정문>; echo $HOME`, `grep x tests/*.py`, `git add scripts/records.py`, `print(2 * 3)`이 든 heredoc은 통과한다.
+- 읽기 명령은 닫힌 표 하나다(`hook_read.py`의 `READERS`). 맨 이름이나 시스템 폴더의 경로로 부른 것만 센다.
+  - `cat`·`head`·`tail`·`wc`·`ls`·`jq`·`diff`·`cmp`·`stat`·`grep`·`cut`·`tr`·`nl`·`comm`·`paste`·`echo`·`printf`·`test`·`cd` 등
+  - 쓰거나 실행하지 않는 때만: `-i`·`-f`와 `w`·`W`·`e` 명령이 없는 `sed`, `-delete`·`-ok`·`-fprint`·`-fls`와 다른 프로그램의 `-exec`가 없는 `find`, `--pre`·`--hostname-bin` 없는 `rg`, `-o`·`--compress-program` 없는 `sort`, 파일 하나를 받은 `uniq`, `-C` 없는 `file`, `--output`(줄인 이름 포함)과 `git grep -O`가 없는 `git diff`·`log`·`show`·`status`·`blame`·`grep`·`ls-files`·`rev-parse`
+  - `awk`·`perl`·`less`·`more`·`mkdir`·`tee`는 표에 없다.
+  - `xargs`·`gxargs`가 더하는 낱말은 옵션일 수 있다. 그래서 그 뒤의 `sort`·`git` 등은 명령이 `--`로 끝날 때만 읽기로 본다(`xargs git diff --`).
+- 가드가 아는 인터프리터·셸·실행기로 돌리거나 제 경로로 바로 돌리는 엔진 스크립트는 다음으로만 실행할 수 있다. 앞에 붙일 수 있는 것은 `nice`와 맨이름 `timeout <number>`뿐이고, 대입은 붙일 수 없다.
   - 시험 실행: `python -m unittest`, `tests/test_*.py` 파일, `-m py_compile`, `-m json.tool`. 앞의 `uv run`·`nice`는 허용한다. 맨이름 `timeout <number>` 앞붙이도 허용한다(ASCII 숫자와 붙일 수 있는 `.` 소수 부분만, 옵션·접미사 없음. `nice`와 `timeout`은 어느 순서로든 각각 한 번. 나머지는 앞붙이가 없을 때와 같게 판정한다). 옵션은 닫힌 표로 읽는다. python은 스크립트 앞에 `-I`·`-B`·`-u`(묶음 `-IB` 포함)만 받고 그다음 `-m <module>`·`-c`·`-`다. `uv run`은 `python` 앞에 `--no-project`·`--frozen`·`--directory`·판 번호(`3.13`)를 붙인 `--python`이나 `-p`만 받는다(`--opt value`·`--opt=value`·`-p3.13`). 그 밖의 옵션은 `-X`·`-W`·`-O`·`--with`·`--project`·`--cache-dir`·`--index`·`--reinstall-package`·`uv run --`를 포함해 `option not in the table`으로 거부한다. `-m json.tool`에 둘째 파일 인자(쓰는 출력 파일)나 json.tool 자신의 옵션이 아닌 옵션이 있으면 거부한다. `uv run <engine script>.py`와 `uv run --no-project <engine script>.py`는 스크립트가 바로 다음 낱말이고 `-`로 시작하지 않을 때만 `python` 낱말이 있을 때와 같게 판정한다. 그 자리에 다른 낱말이나 옵션(`--cache-dir=<dir>/test_runner.py` 포함)이 있으면 전과 같은 판정이다.
   - 엔진 읽기: `dispatch order --dry-run`·`dispatch plan --dry-run`·`dispatch_check.py plan <area folder> <name> --role review|judge|goal`·`dispatch audit`·`review status`·`lanes table`·`check`·`doctor`·`paths`·`publish-check`, 그 자리에 `--log`를 두지 않은 `test_runner.py`
-  - 구현 tier가 아닌 타입의 판정문 heredoc 하나: `cat > <path> <<'DEVENV_VERDICT_EOF'`
-- `$`(`echo` 조각 안의 `$?`는 빼고)·백틱·다른 heredoc·here-string·묶음·백그라운드·대입·`xargs`·`env`·`python -c`·`python -`(표준 입력), 위 이름에 쓰는 리다이렉션이 있으면 허용 형식이 아니다.
-- python heredoc 본문도 이름을 찾는다. 줄 전체가 `#` 주석인 줄은 빼고 본다.
+- 호출 어디에든 보호 이름이 있으면, 판정할 수 없는 것도 거부한다.
+  - 셸 판독기가 따라가지 못하는 글
+  - 작용하는 자리에 있는, 실행 때 만들어지는 낱말. 같은 호출에서 `=`로 글자 그대로 한 번 대입되고 반복문·`read`·`+=`·배열·첨자·`set --`·하위 셸로 다시 묶이지 않은 변수만 풀어서 본다.
+  - 따라가지 못하는 폴더 이동과 함께 있는, 읽기가 아닌 프로그램
+  - 뒤 명령의 뜻을 바꾸는 대입: `PATH`·`CDPATH`·`HOME`·`IFS`·`ENV`·`BASH_ENV`·`ZDOTDIR`·`PYTHON…`·`LD_…`·`DYLD_…`·`GIT_…`·`RIPGREP_CONFIG_PATH`·zsh 특수 이름·첨자, 함수와 별칭의 정의. `TZ`·`LC_ALL`·`LANG`은 괜찮다.
+  - 판정문 이름처럼 보이기만 하는 낱말이 있으면 읽기도 잘못 거부할 수 있다(`for s in visual-verdict ...; do sed -n 1,200p $M/$s/SKILL.md; done`).
+- 구현 tier가 아닌 타입의 판정문 heredoc(`cat > <path> <<'DEVENV_VERDICT_EOF'`)은 통과하고, 끝 줄 뒤에 이어지는 명령은 따로 부른 것처럼 판정한다. 구현 tier의 것은 거부한다.
+- 판정문 이름은 위의 자리에서 폴더를 가리지 않고 센다. 읽기 명령이 아닌 프로그램의 제 낱말만은 다음 넷 가운데 하나일 때 센다. 기록 자리에 닿을 수 있는 경로, `이름=값` 낱말의 값(`--file=<판정문>`), 실행 때 만들어지는 낱말, 파일로 리다이렉트하거나 쓰거나 코드를 실행하는 것으로 알려진 프로그램(`cp`·`rm`·`tee`·`sed -i`·git의 쓰기 하위 명령·인터프리터)의 낱말이다. 그 밖의 낱말은 언급이다(`pgrep -fl 'review b-verdict'`·`gh pr create --body '...'`). 기록 자리는 `records_root`, 기본 `.claude/reports`, 설정한 improve root와 기본 `.improve`다. main worktree와 최상위 아래를 모두 보고, 규칙 파일을 바꿔도 줄지 않는다. 경로는 호출 폴더와 명령이 옮겨 가는 폴더 모두에서 푼다.
 - 다음도 이름을 적은 것으로 센다.
-  - python 코드(`-c`·heredoc·here-string)가 상수 조각으로 만든 보호 이름·경로·판정문 이름이다. 예: `+`, 붙인 리터럴, f-string, `''.join`, `os.path.join`, `Path(...) / ...`, `%`, `.format`.
-  - 링크를 거쳐 `<improve_root>/state`로 닿는 경로 낱말이다.
-  - 같은 명령 안 `ln`의 원본이 그 폴더 안·그 자리·그 위인 경우다.
+  - python 코드가 상수 조각으로 만든 보호 이름·경로·판정문 이름이다. 예: `+`, 붙인 리터럴, f-string, `os.path.join`, `Path(...) / ...`, `%`, `.format`(목록·튜플을 넘긴 `''.join`은 접지 못한다).
+  - 링크를 거쳐 상태 폴더로 닿는 경로 낱말, 원본이 그 폴더 안·그 자리·그 위인 `ln`, 기록 자리에 닿는 glob이나 폴더다.
   - 경로 낱말이 64개를 넘거나 한 낱말이 4096자를 넘는 경우다.
-- 다른 인터프리터(`node -e`·`perl -e`·`ruby -e`)가 만든 조각, 실행 중 계산(`chr`·base64·환경 변수), 한 호출에서 만들고 다음 호출에서 쓰는 링크는 잡지 못한다.
+- 놓치는 것은 다음이다.
+  - 저장한 파일을 다음 호출에서 실행하는 것
+  - 프로그램의 출력을 파일에 받아 같은 호출에서 실행하는 것(`git show HEAD:scripts/records.py > x.py; python3 x.py`), 엔진 스크립트를 다른 이름으로 복사해 실행하는 것
+  - 파일에 받은 출력을 `patch`처럼 입력에 따라 파일을 고치는 프로그램에 넘기는 것(`patch -p0 < x.diff`)
+  - 스크립트를 돌린다고 가드가 알지 못하는 프로그램으로 엔진 스크립트를 실행하는 것(`coverage run scripts/records.py ...`)
+  - 쓴다고 가드가 알지 못하는 프로그램에 기록 자리 밖의 판정문을 낱말로 주는 것(`uniq x docs/b-verdict.md`), 그런 프로그램이 실행하는 긴 글 속의 판정문 경로(`vim -c 'w <판정문>'`)
+  - 저장소의 엔진 소스 파일을 바꾸는 것. git이 추적하는 파일이고, `~/.claude` 아래의 파일은 계속 거부한다.
+  - 다른 인터프리터(`node -e`·`perl -e`·`ruby -e`)가 만든 조각, 실행 중 계산(`chr`·base64·환경 변수), 한 호출에서 만들고 다음 호출에서 쓰는 링크
 - 기록 자리 밖의 판정문 이름 파일을 Write·Edit로 쓰는 것은 이 가드의 대상이 아니다.
-- 적용 범위(카운터 `guard` 14): 위의 이름을 적지 않은 삭제, `dispatch-seal`을 적지 않은 봉인 쓰기, 닫힌 허용 목록은 `<improve_root>/state/dispatch-seal`이 있는 저장소와 경로가 그런 저장소에 닿는 명령에서만 판정한다. 그 이름에 무엇이든 있거나 확인할 수 없으면 있는 것으로 본다.
-- 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). 기록 영역은 위 닫힌 허용 목록과 같고, 적힌 경로와 실제 경로를 둘 다 본다. Bash 쓰기는 닫힌 허용 목록이 거부한다.
+- 이 거부 글은 고정 글 뒤에 `Refused here:`와 명령이 걸린 종류를 모두 적는다. 종류마다 한 번, 명령 안에서 처음 걸린 자리 순서다. 종류는 `variable assignment`·`$ character`·`backtick`·`heredoc or here-string`·`group or brace`·`background or case separator`·`unreadable command`·`verdict file written by an implementation tier`·`write into a guarded place`·`echo outside the accepted form`(저장한 글)·`option not in the table`·`known program in a form not on the list`·`segment not on the list`다.
+  - `option not in the table`은 표에 없는 옵션을 셋까지 괄호에 싣는다. 긴 옵션은 `=` 앞까지, 짧은 옵션 묶음은 처음 걸린 글자 하나(`-s`)만이다. 옵션의 값은 싣지 않는다.
+  - 마지막 두 종류만 프로그램 낱말(ASCII 영문자·숫자·`_`·`-`, 32자 이하, `-`로 시작하지 않음)을 셋까지 괄호에 싣는다. 그 밖의 명령 글은 싣지 않는다.
+  - 종류를 찾지 못하면 `form the guard cannot classify`를 적는다. 종류를 찾는 동안 훅의 시간 한도가 지나면 `not explained: time limit`를 적고, 거부는 `guard` 14 그대로다.
+- 적용 범위(카운터 `guard` 14): 위의 이름을 적지 않은 삭제, `dispatch-seal`을 적지 않은 봉인 쓰기, 닫힌 목록은 `<improve_root>/state/dispatch-seal`이 있는 저장소와 경로가 그런 저장소에 닿는 명령에서만 판정한다. 그 이름에 무엇이든 있거나 확인할 수 없으면 있는 것으로 본다.
+- 구현 tier는 기록 영역의 판정문(`<key>-verdict.md`·`<key>-verdict.r<N>.md`)을 Write·Edit로 쓸 수 없다(카운터 `guard` 16). 기록 영역은 위 닫힌 목록과 같고, 적힌 경로와 실제 경로를 둘 다 본다. Bash 쓰기는 닫힌 목록이 거부한다.
   - 구현 tier는 타입의 정의가 `devenv-requires-order-line`을 둔 서브에이전트다. 정의는 찾은 정의·놓인 파일·묶음 사본을 모두 본다.
   - 검수 tier(Write를 막은 정의)의 판정문 heredoc은 본문을 데이터로 본다. 본문에 엔진 경로나 봉인 폴더를 인용해도 같다.
 - 서브에이전트 호출은 5초 안에 판정한다. 제한 시간은 SIGALRM으로 재며 Windows에는 제한 시간이 없다.
