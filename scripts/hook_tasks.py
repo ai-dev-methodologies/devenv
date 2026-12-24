@@ -30,10 +30,11 @@ from pathlib import Path
 
 SUBJECT_LIMIT = 80
 REASON = ("[devenv] Denied: this task subject is {n} characters (limit {limit}); a subject is sent to the model again "
-          "with every task reminder. Nothing changed, the other fields of this call included. Next: send the same "
-          "call again, its other fields as they were, with a subject of at most {limit} characters. On TaskCreate, "
-          "put what does not fit in \"description\". On TaskUpdate, do not add a description for it: it replaces the "
-          "old one.")
+          "with every task reminder. Nothing changed, the other fields of this call included. Next: send this call "
+          "again with the same fields and values, except the subject: at most {limit} characters. On TaskCreate, "
+          "also add what you cut from the subject to the end of \"description\". On TaskUpdate, if this call had no "
+          "\"description\", do not add one: it would replace the saved one (to keep what you cut, read the task with "
+          "TaskGet first and send its old description with that text at the end).")
 
 
 class ArgumentError(Exception):

@@ -17,9 +17,11 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 HOOK = SCRIPTS / "hook_tasks.py"
 TOOLS = ("TaskCreate", "TaskUpdate")
 REASON = ("[devenv] Denied: this task subject is {n} characters (limit 80); a subject is sent to the model again with "
-          "every task reminder. Nothing changed, the other fields of this call included. Next: send the same call "
-          "again, its other fields as they were, with a subject of at most 80 characters. On TaskCreate, put what "
-          "does not fit in \"description\". On TaskUpdate, do not add a description for it: it replaces the old one.")
+          "every task reminder. Nothing changed, the other fields of this call included. Next: send this call again "
+          "with the same fields and values, except the subject: at most 80 characters. On TaskCreate, also add what "
+          "you cut from the subject to the end of \"description\". On TaskUpdate, if this call had no "
+          "\"description\", do not add one: it would replace the saved one (to keep what you cut, read the task with "
+          "TaskGet first and send its old description with that text at the end).")
 HANGUL = "\uac00"  # one Korean letter: 1 code point, 3 bytes in UTF-8
 
 
@@ -144,6 +146,15 @@ class LeanTests(HookCase):
         self.assertTrue(out["systemMessage"].startswith("[devenv] lean state unknown ("), out["systemMessage"])
         self.assertIn("judged as if lean mode were on", out["systemMessage"])
         self.assertEqual(1, len(out["systemMessage"].splitlines()))
+
+    def test_a_session_on_for_a_folder_inside_does_not_turn_the_project_on(self):
+        proj = self.proj.as_posix()
+        state = {"on": False, "projects": {proj: {"on": False}},
+                 "sessions": {"tasks-test": {"on": True, "project": proj + "/sub"}}}
+        (self.root / "lean-mode.json").write_text(json.dumps(state), encoding="utf-8")
+        # the two readings differ on this state: the loose one (strict=False) counts the folder inside
+        self.assertIs(True, devenv_state.lean_status(proj, "tasks-test", root=self.root)["on"])
+        self.assertPassed(self.call(subject="a" * 81))
 
     def test_a_short_subject_never_asks_for_the_lean_state(self):
         self.break_state()

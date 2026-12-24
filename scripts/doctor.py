@@ -74,7 +74,9 @@ Checks:
            type without both pins is denied, a type whose definition requires a prompt line is denied without it and
            passes with it, a call it cannot judge is denied, and in the project made a git repository an unrecorded
            verdict file and an order whose `## dispatch-check` command exits 3 are denied; a `## project-off` list
-           under --root naming another repository still denies, and one naming this repository passes. The two
+           under --root naming another repository still denies, and one naming this repository passes. The task
+           replay (replay-tasks): a TaskCreate and a TaskUpdate with a subject over 80 characters are denied, one of
+           80 passes, and with lean off a long one passes. The two
            skill replays (replay-skill-typed for UserPromptExpansion, replay-skill-model for the Skill tool) run with
            DEVENV_USAGE_LOG set to a folder inside the replay's temporary folder: a call of a skill of this plugin
            passes with no output and leaves one usage line under --root while developer mode is on there, and none
@@ -122,13 +124,14 @@ CONTEXT_HOOK = "hook_context.py"
 WORKER_HOOK = "hook_subagent_start.py"
 AGENT_HOOK = "hook_agent.py"
 HOOK_SCRIPTS = ("hook_session_start.py", "hook_read.py", "hook_return.py", "hook_bash.py", CONTEXT_HOOK, WORKER_HOOK,
-                AGENT_HOOK, "hook_usage.py")
+                AGENT_HOOK, "hook_usage.py", "hook_tasks.py")
 HANDBACK_TOOL = "SubagentHandback"
 READ_TOOLS = ("Read", "Write", "Edit", "Bash")
 # The Bash output shape the harness accepts (measured): these keys with these types, every original key kept.
 BASH_KEYS = {"stdout": str, "stderr": str, "interrupted": bool, "isImage": bool}
 REPLAYS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
-           "replay-prompt", "replay-subagent-start", "replay-agent", "replay-skill-typed", "replay-skill-model")
+           "replay-prompt", "replay-subagent-start", "replay-agent", "replay-tasks", "replay-skill-typed",
+           "replay-skill-model")
 LIVE = (("live-session-start", "session_start"), ("live-read", "read_deny"), ("live-handback", "handback_deny"),
         ("live-bash", "bash_replace"), ("live-stop", "return_block"))
 PATH_RE = re.compile(r"~/\.claude(?:/[A-Za-z0-9._\-*?<>{}$@+=%~/]*)?")
@@ -973,6 +976,8 @@ def replay_of(event, matcher):
         return "replay-bash"
     if event == "PreToolUse" and matches(matcher, "Agent"):
         return "replay-agent"
+    if event == "PreToolUse" and matches(matcher, "TaskCreate"):
+        return "replay-tasks"
     if event == "PreToolUse" and matches(matcher, "Read"):
         return "replay-read"
     if event == "PreToolUse" and matches(matcher, HANDBACK_TOOL):
@@ -1376,6 +1381,25 @@ def replay_prompt(ctx, handler, base, matcher):
     return r.cases
 
 
+def replay_tasks(ctx, handler, base, matcher):
+    """PreToolUse of TaskCreate and TaskUpdate under --root: a subject over 80 characters is denied, one of 80 passes
+    silently, and with lean off a long one passes silently."""
+    uncovered = [t for t in ("TaskCreate", "TaskUpdate") if not matches(matcher, t)]
+    if uncovered:
+        return [("matcher covers TaskCreate and TaskUpdate", f"matcher {matcher!r} misses " + ", ".join(uncovered))]
+    r = Replay(ctx, handler, base)
+
+    def call(tool, length):
+        return r.payload("PreToolUse", tool_name=tool, tool_input={"subject": "x" * length}, tool_use_id="toolu_doctor")
+
+    for tool in ("TaskCreate", "TaskUpdate"):
+        r.case(f"deny a long {tool} subject", call(tool, 81), expect_deny)
+        r.case(f"pass a short {tool} subject", call(tool, 80), expect_silent)
+    r.lean(False)
+    r.case("pass a long subject with lean off", call("TaskCreate", 81), expect_silent)
+    return r.cases
+
+
 DOCTOR_RULE = "doctor replay rule"
 
 
@@ -1530,7 +1554,7 @@ def replay_skill_model(ctx, handler, base, matcher):
 REPLAY_FN = {"replay-session-start": replay_session_start, "replay-read": replay_read,
              "replay-handback": replay_handback, "replay-bash": replay_bash, "replay-stop": replay_stop,
              "replay-context": replay_context, "replay-prompt": replay_prompt,
-             "replay-subagent-start": replay_subagent_start, "replay-agent": replay_agent,
+             "replay-subagent-start": replay_subagent_start, "replay-agent": replay_agent, "replay-tasks": replay_tasks,
              "replay-skill-typed": replay_skill_typed, "replay-skill-model": replay_skill_model}
 
 
