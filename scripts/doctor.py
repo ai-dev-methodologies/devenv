@@ -34,8 +34,8 @@ Checks:
            applied), project-off (the repositories the user layer's `## project-off` lists with their devices;
            WARN when this repository is listed, for a dropped line, and for that section in a project file, where it
            is not applied), dispatch-check (the `## dispatch-check` commands of both layers on one line, which the
-           Agent gate runs on a call with an `Order file:` line; WARN for a command that cannot be split or a rules
-           file that cannot be read), worker-rules (the SubagentStart hook hook_subagent_start.py is
+           Agent gate runs on a call with an `Order file:` line; WARN for an unreadable file, a command that cannot be
+           split or one the repository may have brought), worker-rules (the SubagentStart hook hook_subagent_start.py is
            registered; WARN when the `## worker-rules` sections of both layers are over the 4000-character cap),
            priority (the `## priority` section that applies, its layer and classes; WARN for dropped lines or
            a section over 2000 characters), baseline-drift (baseline_sync.drift: SKIP for an empty bundle; WARN when
@@ -92,6 +92,7 @@ Checks:
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.util
 import json
 import os
@@ -111,6 +112,7 @@ Result = namedtuple("Result", "id status evidence")
 STATUSES = ("PASS", "WARN", "FAIL", "SKIP")
 SCOPE = "(proves: script, interpreter, registered command line)"
 NO_LIVE = "(no live firing recorded)"
+NOT_RUN = "not run:"  # starts the problem of a replay case this machine cannot set up: SKIP, not FAIL
 MIN_PYTHON = (3, 10)
 DESCRIPTION_MAX = 300
 EVIDENCE_CHARS = 600
@@ -230,9 +232,16 @@ def script_of(handler, ctx) -> Path | None:
     return next((Path(a) for a in argv[1:] if a.endswith(".py")), None)
 
 
+def bounded_rules():
+    """rules_layer for the doctor: finding a repository has a time limit here, which a hook's call does not have."""
+    rl = sibling("rules_layer")
+    rl.git_layers = functools.partial(rl.git_layers, timeout=rl.CHECK_IGNORE_SECONDS)
+    return rl
+
+
 def git_layers(cwd: Path):
     """(toplevel, main worktree or None) for cwd, or (None, None) outside git."""
-    return sibling("rules_layer").git_layers(cwd)
+    return bounded_rules().git_layers(cwd)
 
 
 def rule_files(ctx, user_home=None):
@@ -242,6 +251,18 @@ def rule_files(ctx, user_home=None):
     top, main_tree = git_layers(ctx.cwd)
     project, pw = rl.project_file(top, main_tree) if top else (None, [])
     return user, project, uw + pw
+
+
+def silent_git(cwd: Path) -> str | None:
+    """Why git does not say which repository holds `cwd`, or None: git_layers reads that as outside git."""
+    rl = sibling("rules_layer")
+    return rl.git_silence(rl.git(cwd, "rev-parse", "--show-toplevel", timeout=rl.CHECK_IGNORE_SECONDS)[0])
+
+
+def no_project(ctx) -> str:
+    """The evidence for no project file in rule_files, which looks through git only."""
+    silence = silent_git(ctx.cwd)
+    return "no project rules file found through git" + (f" ({silence})" if silence else "")
 
 
 def read_json_file(path: Path):
@@ -376,7 +397,7 @@ def check_both_files(ctx):
     user, project, warns = rule_files(ctx)
     if warns:
         return "WARN", "; ".join(warns)
-    names = [f"user {ctx.shown(user) if user else '(none)'}", f"project {ctx.shown(project) if project else '(none)'}"]
+    names = [f"user {ctx.shown(user or '(none)')}", f"project {ctx.shown(project)}" if project else no_project(ctx)]
     return "PASS", ", ".join(names)
 
 
@@ -400,7 +421,7 @@ def check_sections(ctx):
     if problems:
         return "WARN", "; ".join(problems)
     if project is None:
-        return "PASS", "no project rules file"
+        return "PASS", no_project(ctx)
     return "PASS", f"{ctx.shown(project)}: every section is an override point"
 
 
@@ -415,7 +436,7 @@ def check_limits(ctx):
 def check_ignored(ctx):
     _, project, _ = rule_files(ctx)
     if project is None:
-        return "SKIP", "no project rules file"
+        return "SKIP", no_project(ctx)
     rl = sibling("rules_layer")
     state, evidence = rl.ignore_state(project)
     rel = f".claude/{project.name}"
@@ -687,7 +708,7 @@ def check_project_off(ctx):
     rl = sibling("rules_layer")
     user, project, _ = rule_files(ctx)
     off, _ = rl.project_off(user)
-    devices, _, warns = rl.project_off_here(user, ctx.cwd)
+    devices, _, warns = rl.project_off_here(user, ctx.cwd, timeout=rl.CHECK_IGNORE_SECONDS)
     problems = [ctx.shown(w) for w in warns]
     if devices:
         problems.insert(0, f"this repository: {', '.join(d for d in rl.PROJECT_OFF_DEVICES if d in devices)} off")
@@ -702,7 +723,8 @@ def check_project_off(ctx):
     ds = sibling("devenv_state")
     for key in sorted(off):  # a line that names no repository's main worktree turns nothing off
         try:
-            real = ds.usable_key(ds.git_project(key)["project"]) if Path(key).is_dir() else None
+            real = (ds.usable_key(ds.git_project(key, timeout=rl.CHECK_IGNORE_SECONDS)["project"])
+                    if Path(key).is_dir() else None)
         except Exception:
             real = None
         if real != key:
@@ -721,11 +743,16 @@ def check_project_off(ctx):
 def check_dispatch_check(ctx):
     """The `## dispatch-check` commands the Agent gate runs on a call with an `Order file:` line, both layers on one
     line; WARN for a command that cannot be split into a program and its arguments, one with a `~` argument (no
-    shell expands it), or a layer file that cannot be read."""
-    rl = sibling("rules_layer")
-    user, project, _ = rule_files(ctx)
+    shell expands it), a layer file that cannot be read, or a project file the gate takes as the repository's."""
+    gate, bounded = sibling("hook_agent"), bounded_rules()
+    gate.load_sibling = lambda name: bounded  # layer_files loads rules_layer only: it gets the one with the limit
+    rl, _, layers = gate.layer_files(ctx.claude, ctx.cwd)  # the gate's own files and answer, so the two cannot differ
     try:
-        commands = sibling("hook_agent").dispatch_commands(rl, [("user", user), ("project", project)])
+        commands = gate.dispatch_commands(rl, layers)
+    except gate.NotOwn as exc:  # what to do stands first: a long path or reason may be cut at EVIDENCE_CHARS
+        todo = ("make git answer, then run the doctor again" if exc.why.startswith(rl.NO_ANSWER) else
+                "read its `## dispatch-check`, then delete it or make the file your own (untracked, one line changed)")
+        return "WARN", f"order check not run, {todo}: {exc.why} (file {ctx.shown(exc.path)})"
     except Exception as exc:  # hook_agent.Skip: a rules file it cannot read
         return "WARN", f"cannot read the commands: {exc}"
     if not commands:
@@ -753,25 +780,38 @@ def check_dispatch_check(ctx):
 
 
 def check_work_paths(ctx):
-    rl = sibling("rules_layer")
+    rl = bounded_rules()
     top, values, warns = rl.resolve_paths(ctx.cwd, ctx.home)
+    git = functools.partial(rl.git, top, timeout=rl.CHECK_IGNORE_SECONDS)
     problems = [ctx.shown(w) for w in warns]
+    silence = silent_git(ctx.cwd)
+    if silence:  # the paths were then read from the folder itself and the ignore questions below say nothing
+        problems.append(f"{rl.NO_ANSWER} ({silence}), so the repository's paths and ignore rules are not checked")
+    def unsaid(rel, *codes) -> bool:
+        """True, with the problem added, when git gave no answer to one of these questions about `rel`."""
+        silence = next(filter(None, map(rl.git_silence, codes)), None)
+        if silence:
+            problems.append(f"{rl.NO_ANSWER} ({silence}), so whether git ignores {rel} is not checked")
+        return silence is not None
+
     root = values["improve_root"][0]
     rel = root.relative_to(top).as_posix()
     if root.is_dir():
-        code, _ = rl.git(top, "rev-parse", "--is-inside-work-tree")
-        if code == 0:
-            code, _ = rl.git(top, "check-ignore", "-q", "--", rel + "/")
-            tracked = rl.git(top, "ls-files", "--", rel)[1]
-            if code != 0 or tracked:
+        code, _ = git("rev-parse", "--is-inside-work-tree")
+        if not unsaid(rel, code) and code == 0:
+            code, _ = git("check-ignore", "-q", "--", rel + "/")
+            listed, tracked = git("ls-files", "--", rel)
+            if not unsaid(rel, code, listed) and (code != 0 or tracked):
                 problems.append(f"{rel} is not ignored by git: add `{rel}/` to .gitignore")
     records, records_layer = values["records_root"]
     if records_layer == "engine" and records.is_dir():  # a layer's own records_root is a choice; not judged
         rrel = records.relative_to(top).as_posix()
-        if rl.git(top, "rev-parse", "--is-inside-work-tree")[0] == 0 and rl.git(
-                top, "check-ignore", "-q", "--", rrel + "/")[0] == 0:
-            problems.append(f"{rrel} is ignored by git: records_root is the engine default, so records are meant "
-                            f"to be tracked; set records_root in a layer to keep them local")
+        code, _ = git("rev-parse", "--is-inside-work-tree")
+        if not unsaid(rrel, code) and code == 0:
+            code, _ = git("check-ignore", "-q", "--", rrel + "/")
+            if not unsaid(rrel, code) and code == 0:
+                problems.append(f"{rrel} is ignored by git: records_root is the engine default, so records are meant "
+                                f"to be tracked; set records_root in a layer to keep them local")
     shown = "; ".join(f"{key} {v.relative_to(top).as_posix()} ({layer})" for key, (v, layer) in values.items())
     if problems:
         return "WARN", "; ".join(problems) + f" ({shown})"
@@ -1068,8 +1108,23 @@ class Replay:
             self.cases.append((name, None))
 
 
+def init_repo(folder) -> str | None:
+    """None after `git init` in `folder`, else the problem of the replay cases that need a repository there."""
+    rl = sibling("rules_layer")
+    code, _ = rl.git(folder, "init", "-q", timeout=rl.CHECK_IGNORE_SECONDS)
+    if code == 0:
+        return None
+    silent = rl.git_silence(code)
+    return f"{NOT_RUN} git init: {silent}" if silent else f"{NOT_RUN} git init exited {code}"
+
+
 def expect_deny(out):
     return None if denied(out) else f"not denied ({json.dumps(out)[:120] if out else 'no output'})"
+
+
+def expect_check_exit_3(out):
+    """The order check's own exit 3 refused the call, not another problem before the check ran."""
+    return None if denied(out) and " exited 3 for " in json.dumps(out) else f"not its exit 3: {json.dumps(out)[:120]}"
 
 
 def expect_pass(out):
@@ -1109,8 +1164,11 @@ def replay_read(ctx, handler, base, matcher):
     r.case("deny Write of a session transcript with lean off",
            tool("Write", file_path=str(r.root / "projects" / "-doctor" / f"{SESSION}.jsonl"), content="{}"),
            expect_deny)
-    git_init = subprocess.run(["git", "init", "-q", str(r.proj)], capture_output=True)
-    if git_init.returncode == 0:
+    not_run = init_repo(r.proj)
+    if not_run:
+        r.cases.append(("deny Write of the review exemption file with lean off, deny Write of the round ledger",
+                        not_run))
+    else:
         r.case("deny Write of the review exemption file with lean off",
                tool("Write", file_path=str(r.proj / ".improve" / "state" / "review-exemptions.tsv"), content="x"),
                expect_deny)
@@ -1398,7 +1456,10 @@ def replay_agent(ctx, handler, base, matcher):
            expect_silent)
     r.case("deny what it cannot judge", r.payload("PreToolUse", tool_name="Agent", tool_use_id="toolu_doctor",
                                                           tool_input="not an object"), expect_deny)
-    if subprocess.run(["git", "init", "-q", str(r.proj)], capture_output=True).returncode == 0:
+    not_run = init_repo(r.proj)
+    if not_run:
+        r.cases.append(("deny an unrecorded verdict, deny a failing order check", not_run))
+    else:
         verdict = r.proj / "replay-review-verdict.md"
         verdict.write_text("line 1\nH 1 · M 0 · L 0\n", encoding="utf-8")
         r.case("deny an unrecorded verdict",
@@ -1413,7 +1474,7 @@ def replay_agent(ctx, handler, base, matcher):
         layer.write_text(f"## dispatch-check\ncommand: {check}\n", encoding="utf-8")
         r.case("deny a failing order check",
                call(subagent_type="general-purpose", model="opus", effort="high", prompt=f"Order file: {order}"),
-               expect_deny)
+               expect_check_exit_3)
         layer.unlink()
     user = r.root / "devenv.local.md"  # the user layer under --root
     user.write_text(f"## project-off\n{base / 'elsewhere'}: agent-gate\n", encoding="utf-8")
@@ -1499,7 +1560,8 @@ def replay_checks(ctx, only=None):
                     cases.append(("registration", str(exc)))
             failed = [f"{name}: {problem}" for name, problem in cases if problem]
             if failed:
-                results.append(Result(cid, "FAIL", one_line("; ".join(failed)) + " " + SCOPE))
+                skip = all(problem.startswith(NOT_RUN) for _, problem in cases if problem)
+                results.append(Result(cid, "SKIP" if skip else "FAIL", one_line("; ".join(failed)) + " " + SCOPE))
             else:
                 results.append(Result(cid, "PASS", one_line(", ".join(n for n, _ in cases)) + " " + SCOPE))
     finally:

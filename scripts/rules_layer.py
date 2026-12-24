@@ -135,6 +135,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -1255,10 +1256,10 @@ def written_key(path: str, ds) -> str | None:
     return ds.usable_key(path) if ABSOLUTE.match(path) else None
 
 
-def repository_key(cwd) -> str | None:
+def repository_key(cwd, timeout=None) -> str | None:
     """The key of the repository holding `cwd`: its main worktree (devenv_state.git_project)."""
     ds = devenv_state()
-    return ds.usable_key(ds.git_project(str(cwd))["project"])
+    return ds.usable_key(ds.git_project(str(cwd), timeout=timeout)["project"])
 
 
 def project_off(user) -> tuple[dict, list[str]]:
@@ -1299,10 +1300,10 @@ def project_off(user) -> tuple[dict, list[str]]:
     return off, warns
 
 
-def project_off_here(user, cwd) -> tuple[set, str | None, list[str]]:
+def project_off_here(user, cwd, timeout=None) -> tuple[set, str | None, list[str]]:
     """(devices off, the repository key, warnings) for the repository holding `cwd` (its main worktree)."""
     off, warns = project_off(user)
-    key = repository_key(cwd) if cwd is not None else None
+    key = repository_key(cwd, timeout) if cwd is not None else None
     return (set(off.get(key, set())) if key else set()), key, warns
 
 
@@ -1589,28 +1590,107 @@ def premise(user, project) -> tuple[dict, list[str]]:
 
 # --- git -----------------------------------------------------------------------------------------------
 CHECK_IGNORE_SECONDS = 10
+NO_ANSWER = "git did not answer"  # starts local_is_own's reason when git answers nothing: no edit of the file helps
 
 
-def git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
-    """(exit code, stripped stdout); exit 127 when git cannot be run, 124 when it ran past `timeout` seconds."""
+def git(cwd: Path, *args: str, timeout: float | None = None, env=None, stdin: bytes | None = None) -> tuple[int, str]:
+    """(exit code, stripped stdout); exit 127 when git cannot be run, 124 when it ran past `timeout` seconds. `stdin`
+    goes to git byte for byte (text would change the line ends on Windows)."""
     try:
-        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=timeout, env=env,
+                              input=stdin)
     except subprocess.TimeoutExpired:
         return 124, ""
     except OSError:
         return 127, ""
-    return proc.returncode, (proc.stdout or "").strip()
+    return proc.returncode, (proc.stdout or b"").decode("utf-8", "replace").replace("\r\n", "\n").strip()
 
 
-def ignore_state(path: Path | None) -> tuple[str, str]:
+def git_silence(code) -> str | None:
+    """Why git gave no answer where `code` is git()'s own (124, 127), or None for an exit code of git."""
+    return {124: f"timed out after {CHECK_IGNORE_SECONDS} s", 127: "git could not be started"}.get(code)
+
+
+def local_is_own(path, why: list | None = None) -> bool:
+    """True when the project layer file `path` (`<folder>/.claude/<name>`) is the user's own and not one a repository
+    brought: no `.git` in its `.claude` folder, in `<folder>` or above it (git is not asked), or a `.git` in
+    `<folder>` and none in its `.claude` folder, no link, a name git does not track in any case, and content the
+    repository does not hold (a file a clone brought stays when only the index drops it), as it is or with LF for
+    CRLF. False for everything else, an answer git does not give included; `why`, a list, then receives the reason.
+    One answer and no tuple: a tuple is always true. git runs no program of the repository's configuration here (no
+    fsmonitor, no filter, no fetch of a missing object where git knows GIT_NO_LAZY_FETCH) and gets no GIT_*
+    variable, which can name another index or repository."""
+    path = Path(path)
+    claude, folder = path.parent, path.parent.parent.resolve()
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env["GIT_NO_LAZY_FETCH"] = "1"
+
+    def ask(*args, **more):
+        return git(folder, "-c", "core.fsmonitor=false", *args, timeout=CHECK_IGNORE_SECONDS, env=env, **more)
+
+    def silent(code, *args, note="", hint=""):
+        shown = " ".join(shlex.quote(str(a)) for a in (folder, "-c", "core.fsmonitor=false", *args))
+        return (f"{NO_ANSWER} ({git_silence(code) or code}){note}; run git -C {shown} to see why (the check runs it "
+                f"without your GIT_* variables and with GIT_NO_LAZY_FETCH=1){hint}")
+
+    def reason():
+        nearest = next((p for p in (claude, folder, *folder.parents)
+                        if (p / ".git").exists() or (p / ".git").is_symlink()), None)
+        if nearest is None:
+            return None
+        if nearest != folder:  # git may take such a folder for a repository of its own, by files the outer one tracks
+            return f"the nearest .git is in {nearest} and not beside its .claude folder"
+        if claude.is_symlink() or path.is_symlink():
+            return "it or its .claude folder is a link inside a git repository"
+        args = ("ls-files", "--", f":(top,icase).claude/{path.name}")
+        code, found = ask(*args)
+        if code != 0:
+            return silent(code, *args)
+        if found:
+            return "git tracks it"
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            return f"it cannot be read ({type(exc).__name__})"
+        unanswered = None
+        for content in dict.fromkeys((data, data.replace(b"\r\n", b"\n"))):
+            note = "" if content == data else " for its content with LF line ends"
+            code, name = ask("hash-object", "--no-filters", "--stdin", stdin=content)
+            if code != 0:
+                unanswered = unanswered or silent(code, "hash-object", "--no-filters", path, note=note,
+                                                  hint=" (this command reads the file as it is)" if note else "")
+                continue
+            code, _ = ask("cat-file", "-e", name)
+            if code == 0:
+                return "the repository holds a file with the same content"
+            if code != 1:  # 1 is git's answer that it has no such object
+                unanswered = unanswered or silent(code, "cat-file", "-e", name, note=note)
+        return unanswered
+
+    found = reason()
+    if found and why is not None:
+        why.append(found)
+    return found is None
+
+
+def same_file(path, other) -> bool:
+    """True when both name one file on disk (a link or another path to it); False when one is missing."""
+    try:
+        return path is not None and other is not None and Path(path).samefile(other)
+    except OSError:
+        return False
+
+
+def ignore_state(path: Path | None, timeout: float | None = CHECK_IGNORE_SECONDS) -> tuple[str, str]:
     """(IGNORED | NOT_IGNORED | NOT_APPLICABLE, evidence) for a project rules file. Not applicable when
-    there is no file or it is not inside a git work tree. A tracked file is not ignored (git publishes it
-    whatever .gitignore says)."""
+    there is no file, it is not inside a git work tree or git does not answer. A tracked file is not ignored
+    (git publishes it whatever .gitignore says)."""
     if path is None or not Path(path).is_file():
         return NOT_APPLICABLE, "no project rules file"
     path = Path(path)
-    code, inside = git(path.parent, "rev-parse", "--is-inside-work-tree")
+    code, inside = git(path.parent, "rev-parse", "--is-inside-work-tree", timeout=timeout)
+    if git_silence(code):
+        return NOT_APPLICABLE, f"{NO_ANSWER} ({git_silence(code)})"
     if code != 0 or inside != "true":
         return NOT_APPLICABLE, f"not a git repository ({path.parent})"
     # git reads every .gitignore on the way; one that is a FIFO would hold it (and init-project, doctor) forever
@@ -1619,12 +1699,15 @@ def ignore_state(path: Path | None) -> tuple[str, str]:
         return IGNORED, out
     if code == 1:
         return NOT_IGNORED, f"{path} is not ignored"
+    if git_silence(code):
+        return NOT_APPLICABLE, f"{NO_ANSWER} ({git_silence(code)})"
     return NOT_APPLICABLE, f"git check-ignore exited {code}"
 
 
-def git_layers(cwd: Path):
+def git_layers(cwd: Path, timeout: float | None = None):
     """(toplevel, main worktree or None) for cwd, or (None, None) outside git."""
-    code, out = git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+    code, out = git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir",
+                    timeout=timeout)
     parts = out.splitlines()
     if code != 0 or len(parts) != 3:
         return None, None

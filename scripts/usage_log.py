@@ -124,9 +124,9 @@ DEFAULT_MODES = {"handoff_state.py": "handoff"}  # what the script does without 
 # no refusal: verdict() writes it on a `pass`.
 REASONS = {
     "hook_agent.py": ("bad-input", "cannot-judge", "description", "fork-line", "internal-error", "judge-lane",
-                      "model-effort", "name", "order-check", "order-line", "order-path", "order-seal", "pins",
-                      "required-line", "round-cap", "round-running", "structure-gate", "structure-type",
-                      "subagent-order", "verdict-line", "verdict-unrecorded"),
+                      "layer-not-own", "model-effort", "name", "order-check", "order-line", "order-path",
+                      "order-seal", "pins", "required-line", "round-cap", "round-running", "structure-gate",
+                      "structure-type", "subagent-order", "verdict-line", "verdict-unrecorded"),
     "hook_context.py": ("close-line", "context", "evidence", "main-idle", "returned-lane", "table-end-line",
                         "waiting-row"),
     "hook_return.py": ("chars", "evidence", "lines", "method", "peer-chars", "peer-lines", "pointer-chars",

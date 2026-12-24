@@ -224,6 +224,11 @@ class AgentCase(Record, gate.Case):
         self.refused(self.call(lane, model="opus", effort="high"), "judge-lane")
         self.refused(self.pinned("Verdict file: .improve/engine/x-judge-verdict.md\n"), "judge-lane")
 
+    def code_layer_not_own(self):
+        order = self.checked()
+        subprocess.run(["git", "-C", str(self.proj), "add", "-f", ".claude/devenv.local.md"], check=True)
+        self.refused(self.other(f"Order file: {order}\n"), "layer-not-own")
+
     def code_model_effort(self):
         self.refused(self.call("general-purpose"), "model-effort")
         self.refused(self.call("general-purpose"), "model-effort", CLAUDE_CODE_SUBAGENT_MODEL_FORCE="1")
