@@ -28,7 +28,7 @@ A request flows along one line: request, grade, procedure, order, run, return, v
 
 The engine default is a frame that is complete without anything outside it: the main session dispatches and records in the registry, the round ledger counts the feedback loops, scripts check and verify mechanically, and the second lane rises with the grade. An outside tool, such as a reviewer from another vendor or an outside orchestration tool, has a place in that frame and a guide, and nothing more. It is not part of the default. The user or the project picks each one in setup, and the default is none. What a project builds stands on this default and does not fill gaps in it.
 
-devenv is a Claude Code plugin with 8 skills and 11 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It reaches the four jobs by three means:
+devenv is a Claude Code plugin with 8 skills and 12 hook registrations. It is for people who run Claude Code on several machines and in several projects and want the same working environment in each. It reaches the four jobs by three means:
 
 - It places one shared baseline (rules files, agent definitions, a link command, an entry script, a marked block of `CLAUDE.md`) under `~/.claude`, only after your consent, and keeps it current with each plugin version. This is the means of the fourth job.
 - It turns working rules into devices: hooks that refuse or block, and scripts that check. A rule that exists only as a sentence in an instruction file is not counted on. These devices are the means of the first and second jobs.
@@ -136,7 +136,7 @@ flowchart LR
         SD["doctor"]
         SS["setup"]
     end
-    subgraph HOOKS["Hook scripts (9)"]
+    subgraph HOOKS["Hook scripts (10)"]
         HR["hook_read"]
         HB["hook_bash"]
         HRT["hook_return"]
@@ -146,6 +146,7 @@ flowchart LR
         HSA["hook_subagent_start"]
         HA["hook_agent"]
         HU["hook_usage"]
+        HT["hook_tasks"]
     end
     subgraph SCRIPTS["Engine scripts"]
         ST["handoff_state · check_handoff · run_log"]
@@ -190,7 +191,7 @@ flowchart LR
 ```
 
 - Skills call engine scripts through `bin/devenv-py` with the interpreter you named at install.
-- Every hook reads its settings through `rules_layer`, except `hook_usage`, which reads no settings; the Stop hook runs the lane check of `lane_ledger`.
+- Every hook reads its settings through `rules_layer`, except `hook_usage` and `hook_tasks`, which read no settings; the Stop hook runs the lane check of `lane_ledger`.
 - Each state file has its writer script; the evidence guard and the lean-off guard refuse tool calls that change the guarded ones.
 - `dispatch_check` holds `dispatch order`, `close`, `merge` and `audit`. It reads the round ledger and the layers (the `## grade-gates` lines among them). The Agent gate runs it through the `## dispatch-check` commands a layer lists (`dispatch order` is one), and loads it itself for the seal check (rule 5b) and the warning lines it hands on.
 
@@ -202,6 +203,8 @@ flowchart TD
     P --> T{"Tool call"}
     T -->|"Read, Write, Edit, Bash"| R["PreToolUse: hook_read<br/>lean: large Read<br/>always: lean-off guard, evidence guard, six guarded sections, ledger changes from a subagent"]
     R --> B["PostToolUse Bash: hook_bash<br/>lean: replace a large output with its head and a file path"]
+    T -->|"TaskCreate, TaskUpdate"| TK["PreToolUse: hook_tasks<br/>lean: refuse a task subject over 80 characters"]
+    TK --> T
     T -->|"Agent, Task"| A["PreToolUse: hook_agent<br/>delegation group chosen: model, effort, name, fork line, upgrade line"]
     A --> RV["Same hook: review round<br/>Verdict file line: verdict recorded, round within the cap or exempted"]
     RV --> OC["Same hook: order check<br/>Order file line: every dispatch-check command exits 0"]
@@ -335,7 +338,7 @@ flowchart TD
 - Only the main session records a round: `review record` from a subagent is refused, and the ledger and its kept copies are evidence. Outside a git repository the round is not counted.
 - Three verdicts with H above 0 of one unit (a key without its `-goal`, `-judge` or `-structure` ending) since its last structure verdict require a structure review: until that verdict is recorded and the chosen option is written in `main-<unit>.md` (from the second structure review on, with the user's decision too), no order, review round or exemption of the unit goes ahead. The user's answer in a question dialog can open the unit, unless the project layer turns that way off.
 
-## 5. Components: Eight Skills, Eleven Hook Registrations, One Bundle, and State Files
+## 5. Components: Eight Skills, Twelve Hook Registrations, One Bundle, and State Files
 
 ### 5.1 Skills
 
@@ -366,6 +369,7 @@ Full table: [Skills](../README.md#skills).
 | SubagentStop | `hook_return.py stop` | The subagent's last reply, its verdict file, and whether its type can write files | The same replies as the handback row, and a verdict-file reply whose H lines lack an evidence field or are not as many as its H count; sent back once. A type with no tool that writes files is asked to shorten only | Lean mode off |
 | SubagentStart | `hook_subagent_start.py` | The agent type and both `## worker-rules` sections | Blocks nothing; adds worker rules to agents whose definition sets omitClaudeMd and leaves a lane marker | `project: off` in the user layer drops the project part |
 | UserPromptExpansion, PreToolUse (Skill) | `hook_usage.py` | The name of the skill the user typed or the model called | Blocks and changes nothing; in developer mode, one usage line per call of a devenv skill | Developer mode off, or `DEVENV_USAGE_LOG=off` |
+| PreToolUse (TaskCreate, TaskUpdate), `timeout` 10 seconds | `hook_tasks.py` | The length of the task's `subject` | A call whose subject is over 80 characters, from the main session or a subagent; the same call with a shorter subject passes | Lean mode off |
 
 Details: [What the Hooks Enforce](../README.md#what-the-hooks-enforce).
 
@@ -643,6 +647,7 @@ What the closing check and the lane check guard against: mistakes, work another 
 | Large Read refusal (`hook_read.py`) | Lean mode on, main thread | A Read of a text file over 32 KiB or 400 lines without a line range within the limit | Unreadable lean state is `unknown`: judged as on, with a warning | `/devenv:lean-off` | Binary files and `~/.claude/handoffs/` are not refused; subagents read freely; large output of tools whose output format is not documented is not stopped |
 | Bash output replacement (`hook_bash.py`) | Lean mode on, main thread | Replaces output over 16 KiB or 200 lines with its first 40 lines and a file path | Unreadable lean state: judged as on (replaced), a warning shown | `/devenv:lean-off` | A replacement of the wrong shape is ignored by Claude Code and recorded only in its debug file |
 | Return length gate (`hook_return.py`) | Lean mode on | A subagent reply or handback report over 30 lines or 2,500 characters, one without a check mark where its definition asks for one, a pointer reply over 8 lines or 1,200 characters or naming no non-empty file, and at SubagentStop a verdict-file reply whose H lines lack an evidence field or are not as many as its H count; sent back once. A type whose definition lists no tool that writes files is asked to shorten only, not to put the rest in a file | Unreadable lean state is judged as on, with a warning; a marker it cannot write does not deny; a definition it cannot read counts as able to write | `/devenv:lean-off`; `return_lines` and `return_chars` raised up to 4 times | It sends a reply back once only; in auto mode it refuses a long report once per agent. A teammate's peer handoff turn (every received message from a known peer, every send delivered and none to the main session, sent on to a known peer after the last) gets 5 lines and 300 characters at SubagentStop only when its transcript shows it; any doubt keeps the usual limits |
+| Task subject gate (`hook_tasks.py`) | Lean mode on, in subagents too | A `TaskCreate` or `TaskUpdate` call whose subject is over 80 characters, whatever other fields it has; nothing of the call is saved, and the refusal says how to send it again | Unreadable lean state: judged as on, with a warning. Input it cannot read or an internal error: a non-blocking error, and the call goes ahead | `/devenv:lean-off` | A long subject already saved stays; a hook that outruns its 10-second `timeout` lets the call through |
 | Lean-off guard (`hook_read.py`, the skill setting) | Always, in subagents too (lean mode on or off) | A Write or Edit of the lean state file, a Bash redirection, `rm`, `mv` or `cp` onto it, and a copy, move, install, sync or unpack aimed at the state folder itself (the hook state guard), and a Bash command that runs the state tool's `lean off`; the model cannot invoke `/devenv:lean-off`; the state tool's `lean on` passes. An off is also shown to the user at every session start while it lasts | Refuses | Not turned off | A command an interpreter or one more shell builds at run time; an unpack tool's bundled or long option forms (`-xC`, `--cd`, `-od`) or a tool outside the list (hence the notice); a harmless Bash command that names the state tool with `lean` and `off` is refused in every project; the hooks decide the project by the call's working folder, so a call that changes folder out of a repository that is off does not follow its off |
 | Evidence guard (`hook_read.py`) | Always, in subagents too | Changes to session transcripts and subagent meta files, the review exemption file, the review round ledger and its kept copies, the lane ledger folder, the plugin install record `installed_plugins.json` and the installed plugin code, the baseline state and, while the Agent gate is on, the placed agent definitions. Permission and attribute changes (`chmod` and the like), `mkdir` and links (`ln`) on them count as changes. From a subagent (a call with `agent_id`): `lanes` change commands and `review record` | Refuses a call that names a guarded place; any other call goes on with one stderr line. A subagent call is refused whatever it names when the hook fails elsewhere or runs out of time | Not turned off | A path built at run time, a write to a relative name after `cd`, a script file, a whole command held in a variable, other interpreters and tools, a session where the hook is not loaded; a cleanup you asked for is refused too |
 | Guarded user-layer sections (`hook_read.py`) | Always, in subagents too | A Write or Edit that changes `## context-guard`, `## lane-ledger`, `## project-off`, `## dispatch-check`, `## review-rounds` or `## cross-verify`, and a Bash command that names the user layer file with a word of them | Same as the evidence guard | Not turned off; you edit by hand | A `cp` or `mv` that replaces the file, a name built at run time and other tools are not refused; a Bash read that names such a word is refused (accepted false positive); a project's own `.claude/devenv.local.md` is not guarded |
