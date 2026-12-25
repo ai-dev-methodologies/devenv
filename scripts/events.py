@@ -24,7 +24,7 @@ from pathlib import Path
 
 FILE_NAME = "events.jsonl"
 KINDS = ("read_deny", "bash_replace", "return_block", "handback_deny", "return_pass", "session_start",
-         "evidence_change")
+         "evidence_change", "lane_replace")
 COUNTER = re.compile(r"[a-z][a-z0-9_]{0,31}")
 RESERVED = ("ts", "version", "kind", "lean_on")
 
