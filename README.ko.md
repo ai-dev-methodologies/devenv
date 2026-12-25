@@ -230,9 +230,9 @@ flowchart TD
 | `.claude-plugin/plugin.json` | 플러그인 매니페스트다. 이름 `devenv`, 버전, 라이선스, 필수 userConfig 항목 `python`을 담는다 |
 | `.claude-plugin/marketplace.json` | 저장소 최상위의 플러그인 1개를 담은 마켓플레이스 `devenv`다. 설치 id는 `devenv@devenv`다 |
 | `skills/handoff/SKILL.md` | `/devenv:handoff` 스킬이다. 핸드오프 파일의 양식과 쓰는 단계를 정한다 |
-| `skills/handoff/steps/*.md` | `/devenv:handoff` 스킬의 단계 파일 여섯 개다(collect, live, write, format, gates, fix). 스킬은 각 파일을 그 단계에서만 읽으므로 호출마다 실리는 글이 짧게 남는다 |
+| `skills/handoff/steps/*.md` | `/devenv:handoff` 스킬의 단계 파일 여섯 개다(collect, live, write, format, gates, fix). 스킬은 각 파일을 그 단계에서만 읽으므로 호출마다 실리는 글이 짧게 남는다. `gates.md`와 `fix.md`는 스크립트가 `read step:` 줄을 냈으면 그 줄이 가리킨 범위만 읽는다 |
 | `skills/resume-handoff/SKILL.md` | `/devenv:resume-handoff` 스킬이다. 핸드오프 파일을 고르고 읽고 브리핑하는 단계를 정한다 |
-| `skills/resume-handoff/steps/*.md` | `/devenv:resume-handoff` 스킬의 단계 파일 두 개다(brief-notes, exceptions). 스킬은 스크립트 출력이나 핸드오프 파일에 그 경우가 보일 때만 Step 4의 브리핑 직전에 하나를 읽으므로 경고가 없는 재개는 둘 다 읽지 않는다 |
+| `skills/resume-handoff/steps/*.md` | `/devenv:resume-handoff` 스킬의 단계 파일 두 개다(brief-notes, exceptions). 스킬은 스크립트 출력이나 핸드오프 파일에 그 경우가 보일 때만 Step 4의 브리핑 직전에 하나를 읽으므로 경고가 없는 재개는 둘 다 읽지 않는다. `exceptions.md`는 스크립트의 `read step:` 줄이 가리킨 범위만 읽으므로 뜻을 스스로 말하는 경고는 파일을 열지 않는다 |
 | `skills/lean/SKILL.md` · `skills/lean-off/SKILL.md` | lean 모드를 켜고, 상태를 읽고, 끈다. 끄기 스킬은 사용자가 입력한다 |
 | `skills/cycle/SKILL.md` | 기본 작업 사이클과 덮어쓰기 지점 14개다 |
 | `skills/cross-verify/SKILL.md` | `/devenv:cross-verify` 스킬이다. 두 검토자가 판정하고 합의하는 단계와 단계마다 쓰는 파일을 정한다 |
@@ -241,8 +241,9 @@ flowchart TD
 | `skills/setup/SKILL.md` | `/devenv:setup` 스킬이다. 기본 묶음을 사용자와 함께 검토하고, 동의를 받은 뒤 반영한다 |
 | `hooks/hooks.json` | 훅 스크립트 10개의 등록 12개를 `${user_config.python}` 명령으로 둔다. `hook_return.py`가 SubagentStop과 SubagentHandback을, `hook_usage.py`가 UserPromptExpansion과 Skill 도구를 함께 맡는다 |
 | `bin/devenv-py` | `--py` 뒤에 준 인터프리터로 플러그인 스크립트를 실행한다. 스킬은 이 래퍼로 스크립트를 부른다 |
-| `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸 뒤, 작업 트리가 둘 이상이면 `worktrees:` 절(트리마다 브랜치, HEAD, 스테이지 · 미스테이지 · 미추적 수, write-tree id 한 줄씩, 읽기 전용, 2.6초 안, 시간 안에 못 읽은 트리는 캐시 값을 `stale` 또는 `not read`로 표시)과 이 세션이 저장한 반환 최근 10개의 이름 · 크기 · 시각을 보이는 `recent returns:` 절(내용은 싣지 않는다)을 낸다. 두 절은 합쳐 60줄 · 6000바이트 안이다(트리 줄은 `… and N more`로 끝난다). 한계: git이나 파일 시스템이 멈추면 블록이 2.6초 예산을 넘을 수 있고, 동시에 도는 두 실행은 한쪽 갱신을 잃을 수 있다(다음 실행에서 회복). `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다 |
-| `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다 |
+| `scripts/handoff_state.py` | 두 핸드오프 스킬의 Step 0에서 한 번 실행한다. git 상태, 규칙 파일 경로, 상태 목록 파일 경로를 낸 뒤, 작업 트리가 둘 이상이면 `worktrees:` 절(트리마다 브랜치, HEAD, 스테이지 · 미스테이지 · 미추적 수, write-tree id 한 줄씩, 읽기 전용, 2.6초 안, 시간 안에 못 읽은 트리는 캐시 값을 `stale` 또는 `not read`로 표시)과 이 세션이 저장한 반환 최근 10개의 이름 · 크기 · 시각을 보이는 `recent returns:` 절(내용은 싣지 않는다)을 낸다. 두 절은 합쳐 60줄 · 6000바이트 안이다(트리 줄은 `… and N more`로 끝난다). 한계: git이나 파일 시스템이 멈추면 블록이 2.6초 예산을 넘을 수 있고, 동시에 도는 두 실행은 한쪽 갱신을 잃을 수 있다(다음 실행에서 회복). `--resume`은 고른 핸드오프, `continue:` 줄, 서브에이전트 상태, 검사 결과도 낸다. `--resume`과 `--carry`는 경고에 필요한 단계 파일의 절마다 `read step:` 한 줄로 끝난다(필요한 절이 없으면 줄이 없다) |
+| `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다. 단계 파일이 필요한 실패나 경고가 있으면 `read step:` 줄로 끝난다 |
+| `scripts/step_parts.py` | 경고 · 실패 줄에서 그것을 설명하는 단계 파일의 절로 가는 표다. offset과 limit은 실행할 때 제목에서 세고, 표에 없는 줄은 파일 전체를 가리킨다 |
 | `scripts/run_log.py` · `scripts/run_report.py` | 핸드오프 스크립트 실행마다 `runs.jsonl`에 1줄을 쓰고(개발자 모드), 그 기록을 읽기 전용으로 요약한다 |
 | `scripts/devenv_state.py` | lean 모드와 개발자 모드 상태 파일을 쓰는 유일한 도구다 |
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |

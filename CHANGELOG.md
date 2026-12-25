@@ -30,6 +30,7 @@ same value that every run writes to the run log as `version`.
   alone. It compares every placed file of the install record with the last check and with the record, and the next stop
   that reads the layer compares its guarded sections with what was last read of them. When the session start could not
   read it, the first stop that does gives a notice instead of a block (C-45).
+- `handoff_state.py --resume` and `--carry` and `check_handoff.py` now end their output with one `read step: <path> offset=<o> limit=<l> (<title>)` line for each section of a step file their warnings and failures need, and `/devenv:resume-handoff` and `/devenv:handoff` read only those ranges; a warning that explains itself names none and opens no file, a case with no row in the table names the whole file, and no judgement, exit code or `continue:` value changes (C-45).
 
 ## [2026.12.23-3] - 2026-12-23
 

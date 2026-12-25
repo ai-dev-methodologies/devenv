@@ -1,6 +1,6 @@
 # Resume-handoff step file: exceptions
 
-Read at Step 4 of SKILL.md, once, before the briefing is printed, when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line with a reason, or the read-only agent of Step 3 reported a missing file. It explains what each warning and reason means and what to do with it; `## Usage` holds the argument examples and `## Reference` the Step 0 output order, the token count and the lean-mode line. If the read hook refuses it, do not retry in that turn and do not continue: print the briefing from SKILL.md, name this file as unread, and wait; read it in the next turn before acting on its case.
+Read at Step 4 of SKILL.md, before the briefing is printed, when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line with a reason: the ranges its `read step:` lines name, each once. It explains what each warning and reason means and what to do with it; `## Usage` holds the argument examples and `## Reference` the Step 0 output order, the token count and the lean-mode line. If the read hook refuses it, do not retry in that turn and do not continue: print the briefing from SKILL.md, name this file as unread, and wait; read it in the next turn before acting on its case.
 
 ## Step 0 The after-handoff warnings
 
@@ -203,6 +203,10 @@ current project key (entries of other projects do not count), `lean-mode: on (si
 `lean-mode: off (by the user, since <UTC time>)` after the user's `/devenv:lean-off`, or `lean-mode: unknown`
 when the file cannot be read (the hooks then judge as on). When it prints `lean-mode: on`, the resumed session
 follows the lean skill's operating rules.
+
+If the resume needed something the Steps 0–3 table of SKILL.md does not yield, add it to `handoff_state.py`, to
+`check_handoff.py` (so `/handoff` writes it next time), or to the read-only agent's brief, then
+update the Steps 0–3 table of SKILL.md. The table grows by what the resume needs, never by what went wrong once.
 
 ## Lost subagent items
 

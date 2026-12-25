@@ -139,6 +139,10 @@ CONTC_RESUME_EDITS = (
     ("| `continue: yes (<token>)` | Print the briefing, then in the same turn: for every `returned` item,",
      "| `continue: yes (<token>)` | Print the briefing, then in the same turn: after an after-handoff `WARNING:`, first do "
      "the continue-here handling in `steps/exceptions.md` `## Step 5`; for every `returned` item,"),
+    # hofpart: the sentence for whoever edits the skill moved to the exceptions file (RESUME_MOVED_SENTENCE)
+    ("If the resume needed something this table does not yield, add it to `handoff_state.py`, to\n"
+     "`check_handoff.py` (so `/handoff` writes it next time), or to the read-only agent's brief, then\n"
+     "update this table. The table grows by what the resume needs, never by what went wrong once.\n", ""),
 )
 CONTC_HANDOFF_EDITS = (
     ("`continue: no (unrecorded work after handoff)`: add its line",
@@ -727,6 +731,22 @@ class HandoffSplitTests(Base):
                 self.assertNotIn(fragment, conditional)
         self.assertIn("- The checker above exited 0.", " ".join(read(HANDOFF_STEPS / "gates.md").split()))
 
+    def test_hofpart_a_step_file_is_read_by_the_ranges_the_scripts_name(self):
+        flat = " ".join(self.skill.split())
+        for fragment in (
+            "read it when its step says so, each range once per step.",
+            "or `--carry` exits 2 (then as its `read step:` line says).",
+            "do not go on to Step 6, read `steps/fix.md` as its `read step:` line says.",
+            "in both only the ranges the `read step:` lines name (`(whole file)`: all of it; no such line: do not "
+            "open it). If a `[FAIL]` comes back, read that file whole; a repeated size or long-line `WARNING:` is no "
+            "reason to.",
+        ):
+            with self.subTest(fragment=fragment[:50]):
+                self.assertIn(fragment, flat)
+        # the rule that ends the shortening stands in the section a size warning points at
+        self.assertIn("A file that still exceeds the cap after that is left as it is, and so is a warned line that has "
+                      "no place to break.", " ".join(handoff_step_sections("fix", 5).split()))
+
     def test_step_files_hold_no_script_call(self):
         for name in HANDOFF_STEP_NAMES:
             with self.subTest(file=name):
@@ -851,6 +871,21 @@ class ResumeSplitTests(Base):
             with self.subTest(fragment=fragment[:50]):
                 self.assertIn(fragment, self.flat)
 
+    def test_hofpart_the_exceptions_file_is_read_by_the_ranges_the_scripts_name(self):
+        step4 = " ".join(resume_skill_step(4).split())
+        for fragment in (
+            "but only the ranges its `read step:` lines name, each once with that `offset` and `limit` (`(whole "
+            "file)`: all of it; no such line: do not open it). If a range does not settle its case, read the whole "
+            "file.",
+            "A file the Step 3 agent reports missing is the warning `WARNING: <path> not found`.",
+        ):
+            with self.subTest(fragment=fragment[:50]):
+                self.assertIn(fragment, step4)
+        reference = " ".join(resume_step_sections("exceptions", "## Reference").split())
+        self.assertIn("If the resume needed something the Steps 0–3 table of SKILL.md does not yield, add it to "
+                      "`handoff_state.py`", reference)
+        self.assertIn("The table grows by what the resume needs, never by what went wrong once.", reference)
+
     def test_the_refusal_of_a_step_file_waits_for_the_next_turn(self):
         # A step file the read hook refuses is not retried in that turn and the resume does not continue in it, even
         # on `continue: yes`: the file holds the rules for the case that made it be read (unrecorded work, a warning).
@@ -937,6 +972,10 @@ READ_PLAN_EDITS = (
     ("`TOOLS USED (Steps 0–3): bash N · read N · listagents N · agent N`.",
      "`TOOLS USED (Steps 0–3): bash N · read N of plan M · listagents N · agent N`,\n"
      "where `read N` counts every Read call and `plan M` is the range count of the `read plan:` total line."),
+    # hofpart: the sentence moved to `## Reference` of the exceptions file, to make room in SKILL.md
+    ("If the resume needed something this table does not yield, add it to `handoff_state.py`, to\n"
+     "`check_handoff.py` (so `/handoff` writes it next time), or to the read-only agent's brief, then\n"
+     "update this table. The table grows by what the resume needs, never by what went wrong once.\n", ""),
 )
 
 

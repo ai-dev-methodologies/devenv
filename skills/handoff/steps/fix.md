@@ -1,6 +1,6 @@
 # Handoff step file: fix
 
-Read at Step 5 of SKILL.md when the file exceeds the size cap or `--carry` exits 2, and at Step 6 when the checker prints a `[FAIL]` line that names none of "Before Handoff", "After Handoff", "Work After Handoff" and "Reviews", or a `WARNING:` line. The last two sections are reference; the rules that always apply are in SKILL.md.
+Read at Step 5 of SKILL.md when the file exceeds the size cap or `--carry` exits 2, and at Step 6 when the checker prints a `[FAIL]` line that names none of "Before Handoff", "After Handoff", "Work After Handoff" and "Reviews", or a `WARNING:` line. When a script printed `read step:` lines, read the ranges they name, each once. The last two sections are reference; the rules that always apply are in SKILL.md.
 
 ## Step 5 size cap and long lines
 
@@ -22,6 +22,8 @@ word. Every line after the break keeps those two spaces. The readers join the in
 with one space, so the value stays the same. Do not wrap the head (before the first `## `), a table
 row, a code block, a quote line (`- 「…」`), or any line of `## Before Handoff`, `## Work After Handoff`
 and `## After Handoff`.
+
+A file that still exceeds the cap after that is left as it is, and so is a warned line that has no place to break.
 
 ## Step 5 carry exit 2
 

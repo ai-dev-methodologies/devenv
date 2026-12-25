@@ -40,6 +40,21 @@ def load_checker():
     return mod
 
 
+def read_step(name, title):
+    """The `read step:` line (hofpart) for the `## <title>` section of skills/handoff/steps/<name>."""
+    path = ROOT / "skills" / "handoff" / "steps" / name
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"## {title}")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return f"read step: {path} offset={start + 1} limit={end - start} ({title})"
+
+
+STEP_SIZE = read_step("fix.md", "Step 5 size cap and long lines")
+STEP_FAILS = read_step("fix.md", "Step 6 checker failures and warnings")
+STEP_TRANSCRIPT = read_step("fix.md", "Step 6 transcript-based checks")
+STEP_GATES = read_step("gates.md", "Step 5 After Handoff, Before Handoff, Reviews and next-step order")
+
+
 def set_section(text, title, body, sep=True):
     """Replace the body of `## <title>`. body=None removes the body so the next heading follows directly."""
     lines = text.split("\n")
@@ -982,11 +997,13 @@ class SizeWarningTest(CheckerCase):
         self.assertNotIn("WARNING", self.run_text(self.base).stdout)
 
     def test_F2_warning_comes_after_the_result_block(self):
-        for base, mark in ((self.base, "[PASS]"), (self.base.replace("**Continues:** none\n", ""), "[FAIL]")):
+        for base, mark, steps in ((self.base, "[PASS]", [STEP_SIZE]),
+                                  (self.base.replace("**Continues:** none\n", ""), "[FAIL]", [STEP_SIZE, STEP_FAILS])):
             with self.subTest(result=mark):
                 out = self.run_text(self.sized(self.LIMIT + 10, base)).stdout.splitlines()
                 self.assertTrue(out[0].startswith(mark), out)
-                self.assertTrue(self.WARNING.match(out[-1]), out)
+                self.assertEqual(out[-len(steps):], steps, out)
+                self.assertTrue(self.WARNING.match(out[-len(steps) - 1]), out)
                 self.assertEqual(len([ln for ln in out if ln.startswith("WARNING")]), 1, out)
 
     def test_C5_warning_does_not_hide_a_failure(self):
@@ -2630,6 +2647,7 @@ class BaseStdoutTest(SignalCase):
                                       old.stdout, count=0, flags=re.M)
                     self.assertNotEqual(expected, old.stdout, "the live-chain substitution did not happen")
                     self.assertEqual(expected.count("keep an item with id"), 1)
+                expected += STEP_FAILS + "\n"  # hofpart
                 self.assertEqual((new.returncode, new.stdout), (old.returncode, expected))
         with self.subTest(case="usage"):
             old, new = self.both([])
@@ -2654,6 +2672,10 @@ class BaseStdoutTest(SignalCase):
                 "    a new Changes entry"])
             expected = (old.stdout.replace("(over 16 KiB)", "(over 24 KiB)").replace(labels_old, labels_new)
                         .replace(goal_old, goal_new).replace(closed_old, closed_new))
+            expected += "\n".join([  # hofpart: the paragraph at the end about the `read step:` lines
+                "A run ends with one `read step: <path> offset=<o> limit=<l> (<title>)` line (or `(whole file)`) for each section of a",
+                "step file of the handoff skill that its failures and warnings need, none when they need none (step_parts.py); the",
+                "exit code is unchanged."]) + "\n\n"
             self.assertEqual(old.stdout.count("(over 16 KiB)"), 1)
             self.assertEqual(old.stdout.count(labels_old), 1)
             self.assertEqual(old.stdout.count(goal_old), 1)
@@ -2923,8 +2945,8 @@ class AfterHandoffTests(SignalCase):
         proc = self.gate(self.with_after(M1, M2))
         self.assertPasses(proc)
         reason = "more than one transcript for the session"
-        self.assertEqual(proc.stdout.splitlines()[-2:], [f"WARNING: after-handoff messages not checked: {reason}",
-                                                         f"WARNING: reviews not checked: {reason}"])
+        self.assertEqual(proc.stdout.splitlines()[-3:], [f"WARNING: after-handoff messages not checked: {reason}",
+                                                         f"WARNING: reviews not checked: {reason}", STEP_TRANSCRIPT])
         self.assertEqual(2, len(self.mod.transcript_copies(SID, self.home)), "the one counter of copies")
 
     def test_AH10_degrade(self):
@@ -2933,6 +2955,7 @@ class AfterHandoffTests(SignalCase):
             last = [f"WARNING: after-handoff messages not checked: {reason}"]
             if reason != "no /handoff input in transcript":  # a transcript-wide reason: the reviews are not checked either
                 last.append(f"WARNING: reviews not checked: {reason}")
+            last.append(STEP_TRANSCRIPT)
             self.assertEqual(proc.stdout.splitlines()[-len(last):], last)
             self.assertNotIn("Traceback", proc.stderr)
         warned(self.gate(self.text), "transcript not found")
@@ -2995,7 +3018,8 @@ class AfterHandoffTests(SignalCase):
                                 ("resume caller", {"CLAUDE_CODE_SESSION_ID": SID, "HANDOFF_CALLER": "handoff_state.py"})):
                 with self.subTest(fixture=fixture.name, case=name):
                     new = run(CHECKER, fixture, **extra)
-                    self.assertEqual((new.returncode, new.stdout), (old.returncode, old.stdout))
+                    expected = old.stdout + (STEP_FAILS + "\n" if old.returncode else "")  # hofpart
+                    self.assertEqual((new.returncode, new.stdout), (old.returncode, expected))
 
     def test_AH13_fail_codes_and_privacy(self):
         self.put(self.lines[:CUT_DELIVERED])
@@ -3145,7 +3169,7 @@ class SizeLimitTest(CheckerCase):
         proc = self.run_text(self.sized(25 * 1024))
         self.assertPasses(proc)
         self.assertIn("WARNING: handoff file is 25 KiB (over 24 KiB)", proc.stdout.splitlines())
-        self.assertEqual(proc.stdout.splitlines()[-1], "WARNING: handoff file is 25 KiB (over 24 KiB)")
+        self.assertEqual(proc.stdout.splitlines()[-2:], ["WARNING: handoff file is 25 KiB (over 24 KiB)", STEP_SIZE])
 
     def test_BH22_usage_line_is_the_only_docstring_change(self):
         doc = load_checker().__doc__
@@ -3727,8 +3751,9 @@ class DegradeTests(GateCase):
     def test_BH10_no_transcript(self):
         proc = self.gate(self.text)
         self.assertPasses(proc)
-        self.assertEqual(proc.stdout.splitlines()[-2:], ["WARNING: after-handoff messages not checked: transcript not found",
-                                                         "WARNING: reviews not checked: transcript not found"])
+        self.assertEqual(proc.stdout.splitlines()[-3:], ["WARNING: after-handoff messages not checked: transcript not found",
+                                                         "WARNING: reviews not checked: transcript not found",
+                                                         STEP_TRANSCRIPT])
         self.assertNotIn("before the last /handoff", proc.stdout)
         self.assertNotIn("review run(s)", proc.stdout)
 
@@ -3764,8 +3789,9 @@ class DegradeTests(GateCase):
         self.put_fixture("reviews.jsonl", REVIEWS_FULL - 1)
         proc = self.gate(self.text + self.section("reviews_missing.md"))
         self.assertFailsWith(proc, REVIEWS_HEAD.format(n=1))
-        self.assertEqual(proc.stdout.splitlines()[-1],
-                         "WARNING: after-handoff messages not checked: no /handoff input in transcript")
+        self.assertEqual(proc.stdout.splitlines()[-3:],
+                         ["WARNING: after-handoff messages not checked: no /handoff input in transcript",
+                          STEP_TRANSCRIPT, STEP_GATES])
         self.assertNotIn("reviews not checked", proc.stdout)
         self.assertNotIn("before the last /handoff", proc.stdout)
 
@@ -3795,7 +3821,8 @@ class DegradeTests(GateCase):
                 old, new = (subprocess.run([sys.executable, str(script), str(fixture), "--git", "yes"],
                                            capture_output=True, text=True, encoding="utf-8",
                                            env=self.env(HANDOFF_LOG="off")) for script in (folder / "check_handoff.py", CHECKER))
-                self.assertEqual((new.returncode, new.stdout), (old.returncode, old.stdout))
+                expected = old.stdout + (STEP_FAILS + "\n" if old.returncode else "")  # hofpart
+                self.assertEqual((new.returncode, new.stdout), (old.returncode, expected))
 
 
 class OutputOrderTests(GateCase):
@@ -3820,7 +3847,7 @@ class OutputOrderTests(GateCase):
         self.assertTrue(out[0].startswith("[PASS]"), proc.stdout)
         self.assertEqual(out[1:], [f"WARNING: handoff file is {-(-len(big.encode('utf-8')) // 1024)} KiB (over 24 KiB)",
                                    "WARNING: after-handoff messages not checked: transcript not found",
-                                   "WARNING: reviews not checked: transcript not found"])
+                                   "WARNING: reviews not checked: transcript not found", STEP_SIZE, STEP_TRANSCRIPT])
 
 
 class InterfaceTests(GateCase):
@@ -3890,11 +3917,12 @@ class ReviewsGateTests(GateCase):
                 self.put_lines(lines[:-1] + extra + lines[-1:])
                 proc = self.gate(self.text + self.section("reviews_ok.md"))
                 self.assertPasses(proc)
-                self.assertEqual(proc.stdout.splitlines()[-1], f"WARNING: reviews not checked: {reason}")
+                self.assertEqual(proc.stdout.splitlines()[-2:], [f"WARNING: reviews not checked: {reason}", STEP_TRANSCRIPT])
                 self.assertEqual((self.record()["reviews_found"], self.record()["reviews_recorded"]), (3, 3))
                 proc = self.gate(self.text + self.section("reviews_missing.md"))
                 self.assertFailsWith(proc, REVIEWS_HEAD.format(n=1))
-                self.assertEqual(proc.stdout.splitlines()[-1], f"WARNING: reviews not checked: {reason}")
+                self.assertEqual(proc.stdout.splitlines()[-3:],
+                                 [f"WARNING: reviews not checked: {reason}", STEP_TRANSCRIPT, STEP_GATES])
         self.put_lines(lines[:-1] + agent_recs("toolu_demo32", "demo-tools:builder", {"status": "async_launched"})
                        + agent_recs("toolu_demo33", "demo-tools:critic", "Error: could not start") + lines[-1:])
         self.assertNotIn("WARNING", self.gate(self.text + self.section("reviews_ok.md")).stdout)
