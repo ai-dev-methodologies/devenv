@@ -5007,10 +5007,11 @@ class WipeFound(Exception):
 class AreaSearch:
     """What `rm` and `mv` take out of the records areas of one repository. A folder is told by its device and inode, not
     by its spelling. Only a folder in an area or over one is opened, and only when `sealed()` is true; the paths in an
-    area a glob gives and the entries a search reads there share one budget and are counted as they come."""
+    area a glob gives and the entries a search reads there share one budget and are counted as they come, each real path
+    once, however often the command reaches it."""
 
     def __init__(self, areas, sealed):
-        self.sealed, self.left = sealed, WIPE_LOOKS
+        self.sealed, self.seen = sealed, set()
         self.ident = functools.lru_cache(None)(self.ident)
         there = {self.ident(a): a for a in areas if self.ident(a)}
         self.areas, self.above, self.near = set(there), {}, set()
@@ -5037,9 +5038,9 @@ class AreaSearch:
         where = "in" if self.ident(at) in self.areas else where
         return where if where and self.sealed() else None
 
-    def count(self):
-        self.left -= 1
-        if self.left < 0:
+    def count(self, real):
+        self.seen.add(real)
+        if len(self.seen) > WIPE_LOOKS:
             raise WipeFound
 
     def entries(self, folder):
@@ -5074,15 +5075,19 @@ class AreaSearch:
         if os.path.islink(path):
             return
         real = os.path.realpath(path)
+        if real in self.seen:  # judged before, with all it holds
+            return
         where = self.reach(real)
         if where and globbed:
-            self.count()
+            self.count(real)
         if where == "in" and VERDICT_FILE.fullmatch(os.path.basename(real)) and os.path.isfile(real):
             raise WipeFound
         work = [real] if where == "in" else list(self.above[self.ident(real)]) if where else []
         while work:
             for entry in self.entries(work.pop()):
-                self.count()
+                if entry.path in self.seen:
+                    continue
+                self.count(entry.path)
                 if entry.is_dir(follow_symlinks=False):
                     work.append(entry.path)
                 elif VERDICT_FILE.fullmatch(entry.name) and not os.path.isdir(entry.path):

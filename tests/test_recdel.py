@@ -376,6 +376,18 @@ class TestRefused(RecordsWipeCase):
             self.passed("cd docs/.. && rm -r .improve/engine/one", self.top / "alias")
             self.passed("cd deep/.. && rm -r @/proj/.improve/engine/one")
 
+    def test_a_path_met_twice_is_counted_once(self):
+        docs, tmp = self.proj / "docs", self.proj / ENGINE / "tmp"
+        (docs / "link").symlink_to("../.claude/reports")
+        self.addCleanup((docs / "link").unlink)
+        for k in range(3000):
+            (tmp / f"f{k}").touch()
+            self.addCleanup((tmp / f"f{k}").unlink)
+        for command in ("cd link/.. && rm -f ../.improve/engine/tmp/f*", "cd link/.. && rm -r ../.improve/engine/tmp",
+                        "rm -r ../.improve/engine/tmp/f* ../.improve/engine/tmp ../.improve/engine/tm*"):
+            self.passed(command, docs)
+        self.refused("cd link/.. && rm -r ../.improve/engine/tmp ../.improve/engine/old", docs)
+
     def test_a_glob_is_counted_by_the_paths_it_gives(self):
         build = self.proj / ENGINE / "build"
         fill(build, 5001)
