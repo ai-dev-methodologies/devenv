@@ -94,8 +94,9 @@ subagent, an abort or a context-limit end skips it too); the seal is then left a
 compares, so a session that ends in that state is never compared again. A change since the seal blocks the stop
 once: `{"decision": "block", "reason": ...}` naming each change, before a lane block's reason when both block;
 notices go into one `systemMessage` in context, evidence, lane order. At most one evidence block per turn: a change
-found after the check blocked a stop of the same turn is a notice, and that stop keeps the seal, so the next turn's
-first stop blocks on it; a lost seal is outside this cap. Every other compared stop writes a new seal (<state
+found after the check blocked a stop of the same turn is a notice, and that stop keeps the seal (but for a digest of
+the user layer the seal did not know), so the next turn's first stop blocks on it; a lost seal is outside this cap.
+Every other compared stop writes a new seal (<state
 folder>/evidence-seal/<session id>.json), so a change is reported once. A seal that is gone or damaged is itself a
 change; a session whose start could not write one (its `.unsealed` marker) or whose seal another session pruned
 gets a `could not compare` notice instead, and the removal of a transcript whose sealed mtime is near the cleanup
@@ -126,7 +127,8 @@ it is a regular file (both seen with lstat); any other place is left with one st
 silence. An error inside this part prints one stderr line and keeps the stop's output and exit code.
 
 While developer mode is on, each stop judged here leaves one line with its reason codes (usage_log.verdict) once the
-answer is out.
+answer is out; a stop with `stop_hook_active` true has `retry` in it, whether it passes or blocks. A stop no check
+judged leaves none: the context check is off, the evidence check skipped it and the lane check was not active.
 
 `--home DIR` (tests and replay only) replaces the home folder for the user rules layer, the handoffs folder,
 settings.json, the lane check (its `## lane-ledger` and `## project-off` values and the session folder search) and
@@ -634,6 +636,7 @@ def lane_part(data, root, home=None, started=None):
                                  since=state["last_stop"] or 0.0, now=started)
     if not verdict["active"]:
         return {"systemMessage": "\n".join(verdict["notices"])} if verdict["notices"] else None
+    data["devenv_judged"] = True
     now, notices, out = time.time(), list(verdict["notices"]), None
     if verdict["block"]:
         key = verdict["turn"]
@@ -697,7 +700,9 @@ def evidence_commit(found, root):
 
 
 def decide(data, root, home=None):
-    """One output object, or None to pass."""
+    """One output object, or None to pass. It marks `data` for the usage line (note): `devenv_judged` once a check
+    judged the stop (the context check is on, the evidence check compared or failed, the lane check was active or
+    failed), and `devenv_retry` when the input's `stop_hook_active` is true."""
     rules = load_sibling("rules_layer")
     settings, warns = rules.context_guard(rules.user_file(home)[0])
     for line in warns:
@@ -705,14 +710,17 @@ def decide(data, root, home=None):
     agent = data.get("agent_id")
     if (isinstance(agent, str) and agent) or user_abort(data) or context_limit_stop(data):
         return None
-    data["devenv_judged"] = True
+    data["devenv_judged"], data["devenv_retry"] = not settings["off"], data.get("stop_hook_active") is True
     out, high = context_part(data, root, settings, home)
     if high or (out is not None and out.get("decision") == "block"):
         return out
     found, evidence_notice = evidence_part(data, root, home)
+    if found is not None or evidence_notice is not None:
+        data["devenv_judged"] = True
     try:
         lane = lane_part(data, root, home)
     except Exception as exc:  # a lane check failure never removes the context output, and the user sees it
+        data["devenv_judged"] = True
         warn(f"lane check error ({type(exc).__name__}: {exc}); context output kept")
         lane = {"systemMessage": f"[devenv] lane check error ({type(exc).__name__}: {exc}); this stop passes"}
     lane_blocks = (lane or {}).get("decision") == "block"
@@ -722,12 +730,14 @@ def decide(data, root, home=None):
         evidence_notice += passes
     if found is not None:
         evidence_reason, evidence_notice = found["reason"], found["message"]
-        failed = None if found.get("capped") else evidence_commit(found, root)  # a capped stop keeps the seal
+        failed = None if found["files"] is None else evidence_commit(found, root)  # None: a capped stop keeps the seal
         if failed is not None:  # without a new seal the same change would block every stop: show it, do not block
             evidence_notice = "\n".join(t for t in (failed + passes, evidence_notice, evidence_reason) if t)
             evidence_reason = None
         if found["changes"] or found["message"] or failed is not None:
             evidence_event(found, failed, root)
+        if evidence_reason is not None:
+            evidence_reason = coded(evidence_codes(found), evidence_reason)
     if evidence_reason is not None or evidence_notice is not None:  # context, evidence, lane: one object
         return joined(out, evidence_reason, evidence_notice, lane or {})
     if lane is None:
@@ -749,10 +759,17 @@ def evidence_event(found, failed, root):
         warn(f"evidence event not recorded ({problem})")
 
 
+def evidence_codes(found):
+    """The reason codes of an evidence block, every one that fits its changes: a placed file the user's baseline-skip
+    list judged, any other placed file or the block of CLAUDE.md, and any other evidence file."""
+    kinds = (("evidence", len(found["changes"]) > len(found["placed"])),
+             ("placed-record", len(found["placed"]) > len(found["renewed"])), ("placed-listed", found["renewed"]))
+    return [code for code, there in kinds if there]
+
+
 def joined(out, evidence_reason, evidence_notice, lane):
     """The evidence change first, then a lane block, as one block; notices in context, evidence, lane order."""
     merged = {}
-    evidence_reason = evidence_reason and coded(["evidence"], evidence_reason)
     reasons = [r for r in (evidence_reason, lane.get("reason") if lane.get("decision") == "block" else None) if r]
     if reasons:
         merged.update(decision="block", reason=coded([c for r in reasons for c in r.codes], "\n\n".join(reasons)))

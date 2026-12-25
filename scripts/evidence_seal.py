@@ -27,8 +27,13 @@ kind, so moving `cwd` to another repository changes nothing and the ledgers left
 - entries (may only gain entries): the order seals `<name>.json` in `<improve_root>/state/dispatch-seal/`
   (dispatch_check.py `dispatch order`; temporary files starting with `.` left out). Entries may be added at the end
   and a reseal entry may turn from unused to used; any other change of the header or an entry is a change.
-- sections: the user layer (rules_layer.user_file): only the text of its guarded sections (hook_read.USER_SECTIONS,
-  read by hook_read.guard_section) counts, so an edit of another section is no change.
+- sections: the user layer (rules_layer.user_file: the new name, else the older one): only the text of its guarded
+  sections (hook_read.USER_SECTIONS, read by hook_read.guard_section) counts, so an edit of another section is no
+  change. The file read at the seal and the file read at this stop are compared by those sections even when their names
+  differ (read_layer), so sections that come, go or change with a new name are a change, and the same ones under the
+  other name are none. `## baseline-skip` is one of them (the user's list below, which a session may not write); it is
+  in the digest only while it is there (sections_digest), so of the sessions open when an engine that guards it was
+  installed only those with the section block, once.
 Not watched: the hooks' own state (review-running.tsv, context-guard, agent-gate-off, handback, lanes/stop, the
 evidence seals), transcripts of other project folders, plugin code outside the devenv install, memory notes.
 
@@ -38,15 +43,16 @@ a difference present at the session start or made while a stop was skipped block
 the bundle lists is compared with the seal and then with the bundle's own file. The bundled agent definitions and the
 engine entry script keep their seal compare as before, so a change to them is still reported once even when
 /devenv:setup wrote it.
-A recorded file the user lists under `## baseline-skip` (skip_list, read once per check) is compared with the seal,
+A recorded file the user lists under `## baseline-skip` (skip_list) is compared with the seal,
 not with the record: a difference from before the session never blocks, a change during it blocks that turn's stop
 once, whatever the new content is (the recorded text too), and once the check has written its new seal, the new
 content is what it compares with. The list counts for nothing else (CLAUDE.md, a file only the bundle lists, the
 other evidence), and it is not used at a stop without a seal or when the user layer cannot be read (a block that
-names a placed file then says so). Limit: a change
-to a listed file in a turn that is not compared (at or over the block level, a user abort, a context-limit end), or
-after the session's last turn end, is not reported when that session does not go on; the next session's seal starts
-from it.
+names a placed file of the install record then says so). At a stop with a seal that cannot read the user layer, every
+recorded file is compared with the seal and with the record, and a difference from either blocks. A listed file
+replaced by one with the same bytes, a link to such a file included, is no change. Limit: a change to a listed file in
+a turn that is not compared (at or over the block level, a user abort, a context-limit end), or after the session's
+last turn end, is not reported when that session does not go on; the next session's seal starts from it.
 
 Compare (compare()): append: removed, replaced (another inode; the device number is not compared),
 truncated (smaller), rewritten (the first EDGE bytes or the last EDGE bytes of the sealed size
@@ -59,7 +65,16 @@ once it reads again it is compared with that, so an unreadable spell hides no ch
 file never read (unreadable since it was first sealed) that reads again is "readable again", once. A file is
 read again only when its (device, inode, size, ctime_ns) moved, or when its ctime was within SETTLE_NS of the
 moment it was sealed (a change in the same clock tick is then still read). ctime cannot be set back by a tool call,
-unlike mtime.
+unlike mtime. The user layer is small and is read at every stop, once: that read gives the digest of its guarded
+sections and the baseline-skip list. When it is there and cannot be read, or is no UTF-8, this stop knows neither: it
+says so in a notice (LAYER_UNREAD) and does not block for that alone. The digest in a seal is known, or null: unknown.
+Such a stop writes its new seal like any other, with the last known digest in it, so the next stop that reads the layer
+compares with that. Where none was ever known (a session start that could not read it, or such a stop after a lost
+seal), the first stop that reads the layer says so in a notice (LAYER_FIRST) and does not block for it, and what it
+reads is the base from then on.
+Limits: while the layer cannot be read, the notice comes at every stop. What came into the guarded sections between a
+start that could not read them and the first read is that notice only. A session open at the update whose seal an older
+engine wrote without being able to read the layer (it sealed the digest of no text) is blocked once.
 
 Seal file: <state>/evidence-seal/<session id>.json {"version", "session", "made", "blocked", "cleanup_days",
 "files"}, written through a temporary file and os.replace; every entry keeps the file's mtime, which never goes
@@ -77,16 +92,18 @@ Claude Code removes transcripts older than `cleanupPeriodDays` (settings.json, e
 transcript or `.meta.json` of the session folder whose sealed mtime is within one day of that period is a notice,
 not a block. The period is the one the first seal recorded (`cleanup_days`); a larger setting since then counts,
 a smaller one does not. At most one evidence block per turn: a change found after the check blocked a stop of
-the same turn is a notice, and that stop does not advance the seal (check() returns "capped" and the caller
-does not commit), so the next turn's first stop blocks on it. `blocked` holds the block turn: the transcript's
-last turn start record, or, without one, a chained stop within TURN_SECONDS. A lost seal is outside this cap
-(the turn lives in the seal), so a seal removed again in the same turn blocks again.
+the same turn is a notice, and that stop does not advance the seal (check() returns "capped" and no files, and the
+caller does not commit), so the next turn's first stop blocks on it; only a digest of the user layer that the seal did
+not know and that stop read goes into it, with everything else left as it was. `blocked` holds the block turn: the
+transcript's last turn start record, or, without one, a chained stop within TURN_SECONDS. A lost seal is outside this
+cap (the turn lives in the seal), so a seal removed again in the same turn blocks again.
 Only a session id of SAFE_ID characters and a transcript whose folder sits directly under <home>/.claude/projects
 are sealed (the folder itself may be missing, as at the first session of a new project); any other input is
 skipped (start() and check() return None).
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.util
 import json
@@ -125,11 +142,20 @@ LEGITIMATE = ("Changes that are not tampering: /devenv:setup (baseline state, ag
 PLACED_STOP_REASON = ("[devenv] A file that /devenv:setup placed, or the devenv block of ~/.claude/CLAUDE.md, differs "
                       "from the install record: {}. Put the bundle version back with /devenv:setup (take the "
                       "baseline).")
-PLACED_LISTED_REASON = ("[devenv] A placed file that the user's baseline-skip list names changed during this session: "
-                        "{}. Once the check has written its new seal, the new content (or the removal) is what it "
-                        "compares with.")
+PLACED_LISTED_REASON = ("[devenv] A placed file that the user's baseline-skip list names changed since this session's "
+                        "last check: {}. Once the check has written its new seal, the new content (or the removal) is "
+                        "what it compares with.")
 SKIP_UNREAD = ("[devenv] The user layer (~/.claude/devenv.local.md) could not be read, so its baseline-skip list was "
                "not used.")
+PLACED_UNREAD_REASON = ("[devenv] A placed file changed since this session's last check and is now what the install "
+                        "record holds; whether the user's baseline-skip list names it is not known: {}. Once the check "
+                        "has written its new seal, that content is what it compares with.")
+LAYER_UNREAD = ("[devenv] evidence check: the user layer (~/.claude/devenv.local.md) could not be read as UTF-8 text, "
+                "so this stop does not know its baseline-skip list or its guarded sections; the next stop that reads "
+                "it compares those sections with what was last read of them, if anything was.")
+LAYER_FIRST = ("[devenv] evidence check: the guarded sections of the user layer (~/.claude/devenv.local.md) were read "
+               "at this stop for the first time since the session's seal was made, so a change of them before it could "
+               "not be compared; later stops compare with what they hold now.")
 
 
 def load_sibling(name):
@@ -314,14 +340,32 @@ def edges(path, size):
     return digest_range(path, 0, min(size, EDGE)), digest_range(path, max(0, size - EDGE), min(size, EDGE))
 
 
-def sections_digest(path):
-    """The digest of the guarded sections of the user layer at `path` (None or an unreadable file: no text)."""
+def layer_bytes(path):
+    """The bytes of the user layer at `path`: b"" when no regular file is there (a link to nothing or to itself is
+    none), None when one is there and cannot be read as UTF-8 text: this stop then knows neither its guarded sections
+    nor its list."""
     try:
-        text = load_sibling("devenv_state").regular_text(path, errors="replace") if path is not None else ""
-    except OSError:
-        text = ""
+        if not stat.S_ISREG(os.stat(path).st_mode):  # a FIFO or a folder in its place is never opened
+            return b""
+        data = load_sibling("devenv_state").regular_bytes(path)
+        data.decode("utf-8")
+        return data
+    except UnicodeDecodeError:
+        return None
+    except OSError as exc:
+        return b"" if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP) else None
+
+
+def sections_digest(layer):
+    """The digest of the guarded sections of the user layer `layer`: its bytes, or the path to read them from
+    (None or an unreadable file: no text). A section that is not there counts as null, but for `## baseline-skip`, which
+    counts only while it is there: without it the digest is the one an engine from before that section was guarded
+    wrote, so a session open at the update is quiet."""
+    data = layer if layer is None or isinstance(layer, bytes) else layer_bytes(layer)
+    text = (data or b"").decode("utf-8", errors="replace")
     read = load_sibling("hook_read")
-    found = [read.guard_section(text, s) for s in read.USER_SECTIONS]
+    found = [(s, read.guard_section(text, s)) for s in read.USER_SECTIONS]
+    found = [lines for s, lines in found if lines is not None or s != read.SKIP_SECTION]
     return hashlib.sha256(json.dumps(found, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -363,8 +407,9 @@ def last_read(entry):
     return ref if isinstance(ref, dict) and valid_key(ref.get("key")) else None
 
 
-def entry_for(path, kind, prev, now, floor=None):
-    """The entry of `path` (None when it is missing, or is no regular file; the user layer always has one). Its
+def entry_for(path, kind, prev, now, floor=None, digest=None):
+    """The entry of `path` (None when it is missing, or is no regular file; the user layer, whose `digest` is given,
+    always has one). Its
     mtime never goes back from `prev`'s, and a file new to a seal (`floor` set) gets at least `floor`, so a
     backdated mtime cannot make a removal look like Claude Code's cleanup."""
     prev = prev if isinstance(prev, dict) and prev.get("kind") == kind else None
@@ -382,13 +427,14 @@ def entry_for(path, kind, prev, now, floor=None):
         st = None
     if st is None or not stat.S_ISREG(st.st_mode):  # a FIFO or a folder in its place is never opened
         if kind == "sections":
-            return {"kind": kind, "key": None, "settled": True, "digest": sections_digest(None)}
+            return {"kind": kind, "key": None, "settled": True, "digest": digest}
         return None
     # The device number is kept but only decides a re-read, never a change (a restart gives a volume another one).
     # The inode says whether it is the same file, the size and the edge hashes say whether its bytes are intact.
     key = [st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns]
     settled = now - st.st_ctime_ns > SETTLE_NS
-    if prev is not None and prev.get("key") == key and prev.get("settled"):
+    # the user layer is read every time: an engine that guarded fewer sections may have sealed the digest in `prev`
+    if kind != "sections" and prev is not None and prev.get("key") == key and prev.get("settled"):
         reused = dict(prev)
         if kind == "append":
             reused["intact"] = True
@@ -410,7 +456,7 @@ def entry_for(path, kind, prev, now, floor=None):
             if ref is not None and ref["key"][1] == key[1] and st.st_size >= ref["key"][2]:
                 entry["intact"] = edges(path, ref["key"][2]) == (ref.get("head"), ref.get("tail"))
         elif kind == "sections":
-            entry["digest"] = sections_digest(path)
+            entry["digest"] = digest
     except OSError:
         for name in ("sha", "head", "tail", "intact", "entries"):
             entry.pop(name, None)
@@ -420,31 +466,55 @@ def entry_for(path, kind, prev, now, floor=None):
     return entry
 
 
-def fingerprint(files: dict, previous: dict | None = None) -> dict:
+def fingerprint(files: dict, previous: dict | None = None, layer=DEFAULT) -> dict:
     """{path: entry} for `files` ({path: kind}); a missing file has no entry (the user layer has one). An entry of
     `previous` whose file did not move is reused without reading; an append file read again records in "intact"
-    whether its sealed bytes are still there."""
+    whether its sealed bytes are still there. The user layer's text is `layer` (layer_bytes; read here when not given):
+    when it could not be read, its digest is the last one known, the one in `previous`, else null (unknown)."""
     previous = previous if isinstance(previous, dict) else {}
     now = time.time_ns()
     floor = now // 1_000_000_000 if previous else None  # a file new to an existing seal was not there before
     out = {}
     for path, kind in sorted(files.items()):
-        entry = entry_for(path, kind, previous.get(path), now, floor)
+        digest = None
+        if kind == "sections":
+            data = layer_bytes(path) if layer is DEFAULT else layer
+            digest = known_digest(previous) if data is None else sections_digest(data)
+        entry = entry_for(path, kind, previous.get(path), now, floor, digest)
         if entry is not None:
             out[path] = entry
     return out
 
 
+def read_layer(files):
+    """(path, entry) of the user layer that was read when `files` was made: the entry whose file was there, the new
+    name first (rules_layer.user_file; it sorts first), else a missing one's, or None without a `sections` entry. An
+    older engine kept an entry of every name it had read."""
+    found = sorted((p, e) for p, e in files.items() if e.get("kind") == "sections")
+    return next(((p, e) for p, e in found if e.get("key") is not None), found[0] if found else None)
+
+
+def known_digest(files):
+    """The digest of the user layer's guarded sections in `files`, or None: unknown, never read so far."""
+    found = read_layer(files)
+    return None if found is None else found[1].get("digest")
+
+
 def compare(before: dict, after: dict) -> list:
     """[(path, change)] for every file of `before` that `after` (fingerprint(files, before)) shows changed. A file
     unreadable at both ends is no change, and one unreadable when sealed is compared by its key only (its content
-    was never read). The removal of a file under a folder that moved or vanished is not listed again."""
+    was never read). The removal of a file under a folder that moved or vanished is not listed again. The user layer is
+    one file whatever its name: the guarded sections of the one read then against those of the one read now, listed
+    under the name read now, or the sealed one when none is there. An unknown digest in the seal is no change
+    (check() says so), and a stop that could not read the layer carries the seal's own digest, so it shows none
+    either."""
     changes = []
+    was, now, held = read_layer(before), read_layer(after), known_digest(before)
+    if held is not None and known_digest(after) != held:
+        changes.append((now[0] if now is not None and now[1].get("key") is not None else was[0], "section changed"))
     for path, b in sorted(before.items()):
         a, kind = after.get(path), b.get("kind")
         if kind == "sections":
-            if a is None or a.get("digest") != b.get("digest"):
-                changes.append((path, "section changed"))
             continue
         if kind == "folder":
             if a is None:
@@ -474,7 +544,7 @@ def compare(before: dict, after: dict) -> list:
             elif a.get("intact") is False:
                 changes.append((path, "rewritten"))
     gone = [p + os.sep for p, c in changes if c in ("folder moved or removed", "folder replaced")]
-    return [(p, c) for p, c in changes if not (c == "removed" and any(p.startswith(g) for g in gone))]
+    return sorted((p, c) for p, c in changes if not (c == "removed" and any(p.startswith(g) for g in gone)))
 
 
 # --- seal files ----------------------------------------------------------------------------------------
@@ -622,11 +692,14 @@ def scope(data, home):
 
 
 def current(claude, state, transcript, cwd, home, previous=None):
-    """The fingerprint of this stop's targets and of every path of `previous`, each with its sealed kind."""
+    """(the fingerprint of this stop's targets and of every path of `previous`, each with its sealed kind, of the user
+    layer only the file read now (targets); the bytes of that file, read once: layer_bytes)."""
     files = targets(claude, state, transcript=transcript, cwd=cwd, home=home)
     for path, entry in (previous or {}).items():
-        files.setdefault(path, entry.get("kind"))
-    return fingerprint(files, previous)
+        if entry.get("kind") != "sections":
+            files.setdefault(path, entry.get("kind"))
+    layer = layer_bytes(next(path for path, kind in files.items() if kind == "sections"))
+    return fingerprint(files, previous, layer), layer
 
 
 def start(data, state, home):
@@ -641,7 +714,8 @@ def start(data, state, home):
     if any(os.path.lexists(p(state, sid)) for p in (seal_path, sealed_path, marker_path, pruned_path)):
         return None
     try:
-        error = write_seal(state, sid, current(claude, state, transcript, cwd, home), None, cleanup_days(claude))
+        files, _ = current(claude, state, transcript, cwd, home)
+        error = write_seal(state, sid, files, None, cleanup_days(claude))
     except Exception as exc:  # never stop the session start; the marker tells the first stop
         error = f"{type(exc).__name__}: {exc}"
     if error is not None:
@@ -674,6 +748,9 @@ def reason_text(changes, home, lost):
     if lost:
         lines.append("The evidence check's seal was removed or damaged during the session (or the session started "
                      "before this engine wrote seals), so the changes since the last check cannot be listed.")
+    if any(change == "section changed" for _, change in changes):  # the digest does not say which one
+        names = ", ".join(f"`## {name}`" for name in load_sibling("hook_read").USER_SECTIONS)
+        lines.append(f"The guarded sections of the user rules file, which only the user edits: {names}.")
     lines.append("Tell the user in this turn which files changed and whether a call of this session did it. "
                  + LEGITIMATE + " The check reports a change once and cannot undo it.")
     return "\n".join(lines)
@@ -756,27 +833,40 @@ def block_differs(claude, state) -> bool:
     return sync.inner_hash(doc.lines[block[0] + 1:block[1]]) != recorded
 
 
-def skip_list(home):
-    """The relative paths under `## baseline-skip` of the user layer (baseline_sync.read_user_layer), or None when it
-    cannot be read: the check then uses no list and its other parts go on."""
+def skip_list(layer):
+    """The relative paths under `## baseline-skip` of the user layer's bytes `layer` (layer_bytes), its lines read as
+    baseline_sync.read_user_layer reads them, or None when it could not be read or is no UTF-8: the check then uses no
+    list and its other parts go on."""
+    if layer is None:
+        return None
     try:
-        return load_sibling("baseline_sync").read_user_layer(Path(home)).files
-    except Exception:  # a SyncError, or a module that does not load: every placed file is compared as if unlisted
+        sync, read, found = load_sibling("baseline_sync"), load_sibling("hook_read"), set()
+        for item in sync.section_items(read.guard_section(layer.decode("utf-8"), read.SKIP_SECTION) or []):
+            named = sync.SKIP_ENTRY_RE.match(item)
+            if named and named.group(1) == "file":
+                try:
+                    found.add(sync.skip_path(named.group(2)))
+                except sync.SyncError:  # no path inside ~/.claude: the line names nothing
+                    pass
+        return found
+    except Exception:  # no UTF-8, or a module that does not load: every placed file is compared as if unlisted
         return None
 
 
 def placed_changes(changes, before, after, claude, state, skip=frozenset()):
-    """(changes to keep, the relative keys of the placed files among them, those of these keys judged by `skip`) for
-    this stop's `changes` (compare and cleaned; `before` is the seal's files, None without a seal, and `after` this
-    stop's fingerprint). The paths the seal watched before (the entry script, the agent definitions the manifest
-    places) keep their compare result and gain the install record compare only. The other placed paths
-    (placed_expected) and CLAUDE.md are judged here: a recorded file that is there and whose sha256 is not the
-    record's (or cannot be read) is changed, one sealed and gone is removed, one gone since before the seal
-    (user-removed) is no change; a file only the bundle lists keeps a compare change unless it now holds the bundle's
-    own text (a removal is no change), and one made after the seal is changed unless it holds that text; CLAUDE.md is
-    changed when block_differs. A recorded file `skip` names (relative paths, the user's baseline-skip list; not
-    CLAUDE.md) is, with a seal, judged by the seal alone: it is a change when compare shows one or when it was made
-    after the seal, whatever its new content is."""
+    """(changes to keep, the relative keys of the placed files among them, those of these keys judged by `skip`, those
+    the install record holds, which a list can name) for this stop's `changes` (compare and cleaned; `before` is the
+    seal's files, None without a seal, and `after` this stop's fingerprint). The paths the seal watched before (the
+    entry script, the agent definitions the manifest places) keep their compare result and gain the install record
+    compare only. The other placed paths (placed_expected) and CLAUDE.md are judged here: a recorded file that is there
+    and whose sha256 is not the record's (or cannot be read) is changed, one sealed and gone is removed, one gone since
+    before the seal (user-removed) is no change; a file only the bundle lists keeps a compare change unless it now
+    holds the bundle's own text (a removal is no change), and one made after the seal is changed unless it holds that
+    text; CLAUDE.md is changed when block_differs. A recorded file `skip` names (relative paths, the user's
+    baseline-skip list; not CLAUDE.md) is, with a seal, judged by the seal alone: it is a change when compare shows one
+    or when it was made after the seal, whatever its new content is. With `skip` None (a list that could not be read)
+    every recorded file but CLAUDE.md is, with a seal, judged by both: it is a change when it differs from the seal or
+    from the record, and the third item holds those that differ from the seal alone."""
     claude = Path(claude)
     expected = placed_expected(claude, state)
     try:
@@ -796,7 +886,9 @@ def placed_changes(changes, before, after, claude, state, skip=frozenset()):
     judged = (set(expected) - sealed) | {md}
     keep = [(p, c) for p, c in changes if p not in judged]
     # without a seal there is nothing else to compare a listed file with, so the list is not used
-    listed_paths = set() if before is None else ({str(claude / key) for key in skip} & recorded) - {md}
+    by_seal = set() if before is None else recorded - {md}
+    if skip is not None:
+        by_seal &= {str(claude / key) for key in skip}
     since_seal = dict(changes)
 
     def add(path, change):
@@ -808,12 +900,14 @@ def placed_changes(changes, before, after, claude, state, skip=frozenset()):
         return entry is not None and not entry.get("unreadable") and sha is not None and entry.get("sha") == sha
 
     for path in sorted(recorded):
-        if path in listed_paths:  # the seal alone decides, whatever the new content is
+        if path in by_seal:  # whatever the new content is
             if path in since_seal:
                 add(path, since_seal[path])
             elif path not in before and after.get(path) is not None:
                 add(path, "changed")
-        elif after.get(path) is None:
+            if skip is not None:  # the list names it: the seal alone decides
+                continue
+        if after.get(path) is None:
             if path not in sealed and before is not None and path in before:
                 add(path, "removed")
         elif not holds(path, expected[path]):
@@ -830,15 +924,20 @@ def placed_changes(changes, before, after, claude, state, skip=frozenset()):
     if block_differs(claude, state):
         add(md, "changed")
     keys = [Path(p).relative_to(claude).as_posix() for p, _ in keep if p in expected or p == md]
-    return keep, keys, [k for k in keys if str(claude / k) in listed_paths]
+    alone = [k for k in keys if str(claude / k) in by_seal
+             and (skip is not None or holds(str(claude / k), expected[str(claude / k)]))]
+    return keep, keys, alone, [k for k in keys if str(claude / k) in recorded - {md}]
 
 
 def check(data, state, home):
     """Stop: compares against the seal without writing. None when this input is not sealed, else
     {"session", "changes": [(path, change)] found, "reason": text or None, "message": text or None, "files": the new
-    fingerprint, "blocked": the block turn and "cleanup_days": the first seal's cleanup period, all three for
-    commit(), "capped": True when the changes were only shown because the check already blocked a stop of this turn
-    (the caller then does not commit, so the next turn blocks on them), "counts": {name: int} for the event}."""
+    fingerprint, "blocked": the block turn and "cleanup_days": the first seal's cleanup period, all three for commit(),
+    "capped": True when the changes were only shown because the check already blocked a stop of this turn ("files" is
+    then the seal's own with the user layer's entry of this stop when the seal did not know its digest and this stop
+    does, else None: the caller does not commit; so the next turn blocks on them), "counts": {name: int} for the event,
+    "placed": the relative keys of the placed files among the changes (CLAUDE.md for its block) and "renewed": those of
+    them the baseline-skip list judged}."""
     found = scope(data, home)
     if found is None:
         return None
@@ -847,10 +946,10 @@ def check(data, state, home):
     days = days or cleanup_days(claude)  # the first seal's period; a period lowered since then is not used
     notices, lost, old = [], False, []
     if status == "ok":
-        after = current(claude, state, transcript, cwd, home, before)
+        after, layer = current(claude, state, transcript, cwd, home, before)
         changes, old = cleaned(compare(before, after), before, claude, transcript, max(days, cleanup_days(claude)))
     else:
-        after = current(claude, state, transcript, cwd, home)
+        after, layer = current(claude, state, transcript, cwd, home)
         changes = []
         if status == "missing" and pruned_marker(state, sid):
             notices.append(f"[devenv] evidence check: this session's seal was removed after {PRUNE_SECONDS // 86400} "
@@ -860,9 +959,14 @@ def check(data, state, home):
                            "compare; a seal is written now.")
         else:
             changes, lost = [(str(seal_path(state, sid)), "seal lost")], True
-    skip = skip_list(home)
+    first = layer is not None and before is not None and known_digest(before) is None
+    if layer is None:
+        notices.append(LAYER_UNREAD)
+    elif first:
+        notices.append(LAYER_FIRST)
+    skip = skip_list(layer)
     # compared with the install record too
-    changes, placed, renewed = placed_changes(changes, before, after, claude, state, skip or frozenset())
+    changes, placed, by_seal, listable = placed_changes(changes, before, after, claude, state, skip)
     if old:
         notices.append("[devenv] evidence check: Claude Code's transcript cleanup (cleanupPeriodDays) removed "
                        "files older than the cleanup period; not a block:\n" + "\n".join(listed(old, home)))
@@ -874,13 +978,16 @@ def check(data, state, home):
             notices.append("[devenv] evidence check: the check already blocked a stop in this turn, so these "
                            "changes are shown without blocking; the seal is kept, so the next turn's first stop "
                            "blocks on them:\n" + reason_text(changes, home, lost))
+            # of this stop only a digest the seal did not know goes into it: the next turn compares the rest
+            after = dict([(p, e) for p, e in before.items() if e["kind"] != "sections"] + [read_layer(after)]) \
+                if first else None
         else:
             reason = reason_text(changes, home, lost)
-            for text, keys in ((PLACED_STOP_REASON, [k for k in placed if k not in renewed]),
-                               (PLACED_LISTED_REASON, renewed)):
+            for text, keys in ((PLACED_STOP_REASON, [k for k in placed if k not in by_seal]),
+                               (PLACED_UNREAD_REASON if skip is None else PLACED_LISTED_REASON, by_seal)):
                 if keys:
                     reason += "\n" + text.format(", ".join(shown(k, home) for k in keys[:SHOWN]))
-            if skip is None and any(k != "CLAUDE.md" for k in placed):
+            if skip is None and listable:
                 reason += "\n" + SKIP_UNREAD
             blocked = {"turn": key, "at": now}
     counts = {"changes": len(changes), "blocked": int(reason is not None), "capped": int(capped),
@@ -892,10 +999,11 @@ def check(data, state, home):
         if kind in KINDS:
             counts[f"{kind}_kind"] = counts.get(f"{kind}_kind", 0) + 1
     return {"session": sid, "changes": changes, "reason": reason, "message": "\n".join(notices) or None,
-            "files": after, "blocked": blocked, "capped": capped, "cleanup_days": days, "counts": counts}
+            "files": after, "blocked": blocked, "capped": capped, "cleanup_days": days, "counts": counts,
+            "placed": placed, "renewed": [] if skip is None else by_seal}
 
 
 def commit(state, session, files, blocked=None, cleanup_days=None):
     """Writes the new seal after a stop (with `blocked`, the turn the check last blocked, and `cleanup_days`, the
-    first seal's cleanup period); None when written, else the reason. A capped stop is not committed."""
+    first seal's cleanup period); None when written, else the reason. Not called when check() gives no `files`."""
     return write_seal(state, session, files, blocked, cleanup_days)
