@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -250,10 +251,10 @@ def rows_text(n, limit=12, finished=None):
             + f"Next: take at least {n - limit + 1} rows off the list, and after those calls have returned, send this "
               "call again in a new message. Delete finished rows with TaskUpdate (status \"deleted\"). Fold the rows "
               "of one piece of work into one row. Move work that only waits into the file where this project keeps its "
-              "remaining work (the lane ledger does not carry over to the next session). Before you delete a row that "
-              "is not finished, read it with TaskGet and save what that file does not hold. If it cannot wait, add it "
+              "remaining work (the lane ledger does not carry over to the next session). Before you delete any row, a "
+              "finished one too, read it with TaskGet and save what that file does not hold. If it cannot wait, add it "
               "to the description of a related row with TaskUpdate (read the row with TaskGet first; a description "
-              "replaces the saved one).")
+              "replaces the saved one); with no related row, write it into that file as work to do now.")
 
 
 def rows(total, *finished):
@@ -384,6 +385,20 @@ class RowCountTests(RowsCase):
         self.create(14, answer_type="api-request-blob")
         self.assertPassed(self.new_task())
 
+    def test_an_answer_written_twice_counts_once(self):
+        self.notice(10)
+        self.create(12)
+        answer = self.lines[-1]
+        self.update(12, "deleted")
+        self.lines.append(answer)
+        self.create(11)
+        self.assertPassed(self.new_task())
+        self.notice(11)  # the answer again, now with a notice between the two
+        self.lines.append(answer)
+        self.assertPassed(self.new_task())
+        self.create(13)
+        self.assertFull(self.new_task(), 12)
+
     def test_the_last_notice_is_the_one_that_counts(self):
         self.notice(36)
         self.create(37)
@@ -445,13 +460,27 @@ class WayOutTests(RowsCase):
     def test_a_row_that_a_deletion_did_not_find_is_not_counted(self):
         for name, result, text in (
                 ("error field", {"success": False, "taskId": "4", "updatedFields": [], "error": "Task not found"}, ""),
+                ("both, as a real session answers", {"success": False, "taskId": "4", "updatedFields": [],
+                                                     "error": "Task not found"}, "Task not found"),
                 ("answer text", {"success": False}, "Task not found"),
-                ("answer blocks", "Error: failed", [{"type": "text", "text": "Task #4 NOT FOUND"}])):
+                ("answer blocks", {"success": False}, [{"type": "text", "text": "Task not found"}]),
+                ("a string answer", "Task not found", "")):
             with self.subTest(name):
                 self.lines = []
                 self.notice(12)
                 self.exchange("TaskUpdate", {"taskId": "4", "status": "deleted"}, result, text)
                 self.assertPassed(self.new_task())
+        for name, result, text in (
+                ("another hook's refusal", "Error: refused", "hook not found"),
+                ("another error", {"success": False, "error": "config file not found"}, ""),
+                ("another case", "Error: failed", [{"type": "text", "text": "Task #4 NOT FOUND"}]),
+                ("with more text", {"success": False, "error": "Task not found"}, "Task not found: refused by a hook"),
+                ("no text", {"success": False}, "")):
+            with self.subTest(name):
+                self.lines = []
+                self.notice(12)
+                self.exchange("TaskUpdate", {"taskId": "4", "status": "deleted"}, result, text)
+                self.assertFull(self.new_task(), 12)
         self.lines = []
         self.notice(12)
         self.exchange("TaskUpdate", {"taskId": "4", "status": "completed"}, {"success": False}, "Task not found")
@@ -468,6 +497,19 @@ class NotJudgedTests(RowsCase):
         self.notice(36)
         devenv_state.lean_set(False, str(self.proj), root=self.root)
         self.assertPassed(self.new_task())
+
+    def test_rows_that_cannot_be_counted_are_said_only_while_lean_is_on(self):
+        missing = dict(self.new_task(), transcript_path=str(self.tmp / "main-missing.jsonl"))
+        self.add(type="attachment", attachment={"type": "task_reminder", "content": None, "itemCount": 1})
+        calls = (missing, self.new_task(), dict(self.new_task(), transcript_path=None))
+        for payload in calls:
+            self.assertNotCounted(payload)
+        self.break_state()  # an unreadable state is judged as on
+        self.assertNotCounted(missing)
+        (self.root / "lean-mode.json").unlink()
+        devenv_state.lean_set(False, str(self.proj), root=self.root)
+        for payload in calls:
+            self.assertPassed(payload)
 
     def test_a_sidechain_record_is_not_read(self):
         self.notice(36, isSidechain=True)
@@ -507,8 +549,10 @@ class NotJudgedTests(RowsCase):
 
     def test_a_last_notice_of_another_shape_is_said(self):
         for name, content in (("no content", None), ("text", "NOT-TO-REPEAT"), ("a dict", {"NOT-TO-REPEAT": 1}),
-                              ("rows of text", ["NOT-TO-REPEAT"]), ("a row without an id", [{"status": "pending"}]),
-                              ("a row without a status", [{"id": "NOT-TO-REPEAT"}])):
+                              ("rows of text", ["NOT-TO-REPEAT"]), ("a row without an id", [{"status": "pending", "subject": "x"}]),
+                              ("a row without a status", [{"id": "NOT-TO-REPEAT", "subject": "x"}]),
+                              ("rows without a subject", [{"id": str(i), "status": "pending"} for i in range(1, 13)]),
+                              ("a subject that is no text", [{"id": "1", "status": "pending", "subject": 7}])):
             with self.subTest(name):
                 self.lines = []
                 self.notice(36)
@@ -523,6 +567,22 @@ class NotJudgedTests(RowsCase):
 
 
 class BothTests(RowsCase):
+    def test_a_slow_transcript_does_not_hold_back_the_refusal_of_a_long_subject(self):
+        scripts = self.tmp / "scripts"
+        scripts.mkdir()
+        for name in (HOOK.name, "devenv_state.py", "rules_layer.py", "lane_ledger.py"):
+            shutil.copy(SCRIPTS / name, scripts)
+        with open(scripts / "devenv_state.py", "a", encoding="utf-8") as fh:
+            fh.write("\n\n_open = regular_open\n\n\ndef regular_open(path):\n    import time\n"
+                     "    if str(path).endswith('main.jsonl'):\n        time.sleep(12)\n    return _open(path)\n")
+        self.notice(12)
+        call = self.new_task(subject="a" * 81)
+        start = time.monotonic()
+        code, out, err = self.run_hook(call, hook=scripts / HOOK.name)
+        self.assertLess(time.monotonic() - start, 8, "the hook's registered timeout is 10 seconds")
+        self.assertEqual((0, ""), (code, err))
+        self.assertEqual(TEXT_A.format(n=81), out["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_a_long_subject_and_a_full_list_are_one_refusal(self):
         self.notice(rows(12, 3))
         self.assertFull(self.new_task(subject="a" * 81), 12, finished="#3", before=TEXT_A.format(n=81) + " ")

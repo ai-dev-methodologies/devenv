@@ -1390,6 +1390,12 @@ def replay_tasks(ctx, handler, base, matcher):
     if uncovered:
         return [("matcher covers TaskCreate and TaskUpdate", f"matcher {matcher!r} misses " + ", ".join(uncovered))]
     r = Replay(ctx, handler, base)
+    # a repository of its own: the gate would read `task_rows` of one around the temporary folder
+    init_repo(r.proj)
+    rl = sibling("rules_layer")
+    top = rl.git_layers(r.proj, timeout=rl.CHECK_IGNORE_SECONDS)[0]
+    if top is not None and not os.path.samefile(top, r.proj):
+        return [("judge task calls", f"{NOT_RUN} the temporary folder is inside another repository")]
 
     def call(tool, length):
         return r.payload("PreToolUse", tool_name=tool, tool_input={"subject": "x" * length}, tool_use_id="toolu_doctor")

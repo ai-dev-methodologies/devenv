@@ -745,6 +745,14 @@ class ReplayTests(DoctorCase):
         mutate(self.plugin / "hooks" / "hooks.json", "TaskCreate|TaskUpdate", "TaskCreate")
         self.assertIn("misses TaskUpdate", self.assertReplay("FAIL", "replay-tasks")["replay-tasks"].evidence)
 
+    def test_tasks_replay_inside_another_repository_does_not_take_its_row_limit(self):
+        outer = self.tmp / "outer"
+        self.git_init(outer)
+        self.write(outer / ".claude" / "devenv.local.md", "## lean-limits\ntask_rows: 5\n")
+        (outer / "tmp").mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(outer / "tmp")):
+            self.assertReplay("PASS", "replay-tasks")
+
     def test_ddb_replay_subagent_start_names_the_attach_cases(self):
         r = self.replay("replay-subagent-start")["replay-subagent-start"]
         self.assertEqual("PASS", r.status, r.evidence)

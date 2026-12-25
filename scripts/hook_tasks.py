@@ -19,23 +19,24 @@ calls of the main thread and of subagents alike (they share the list), the rows 
   it. With a long subject as well, one refusal holds both reasons. A TaskUpdate is never refused for the rows: it is
   the way to make room. The hook changes and deletes no task.
 - Any other call (no subject, a shorter one, one that is not a string, a shorter list, lean mode off): no output.
-Lean mode is asked for only when a limit is reached. An unreadable lean state is judged as on, and the refusal then
-carries a `systemMessage` that says so.
+Lean mode is asked for only when a limit is reached or the rows cannot be counted. An unreadable lean state is judged
+as on, and the refusal then carries a `systemMessage` that says so. A long subject is judged before the transcript is
+read, and the rows then get ROWS_SECONDS: past them the refusal names the subject alone.
 
 The rows (task_rows) are counted in the last WINDOW bytes of the main transcript (`transcript_path`): the ids of the
 last `task_reminder`, with the tasks created after it and without the ones deleted after it, or that a deletion did
-not find. A finished row counts: it is sent again like any other. Sidechain records are left out. The number is not
-known, and the call passes without a word, when the input has no `transcript_path`, when no reminder is in the
-window, and from the moment every row counted is completed until the next reminder (Claude Code clears a finished
-list and leaves no record of it).
+not find (NO_SUCH_ROW). A finished row counts: it is sent again like any other. The answer to one call counts once,
+and sidechain records are left out. The number is not known, and the call passes without a word, when the input has no
+`transcript_path`, when no reminder is in the window, and from the moment every row counted is completed until the
+next reminder (Claude Code clears a finished list and leaves no record of it).
 
 `--root DIR` (tests and replay only) replaces the lean mode state folder and the user layer's. No environment
 variable changes it.
 Exit: 0 decided (refused or not). 1 for input that is not a JSON object with a `tool_input` object, a bad argument, a
 transcript that cannot be read, a last reminder of another shape or an internal error, with one `hook_tasks: ...` line
 on stderr that holds neither a subject, a path nor the exception's text: a non-blocking error, so the call goes ahead
-(a long subject is refused all the same when only the rows cannot be counted). Exit 2 is never used (it would block
-the call).
+(a long subject is refused all the same when only the rows cannot be counted, and with lean mode off rows that cannot
+be counted are not said: exit 0, no output). Exit 2 is never used (it would block the call).
 
 Limits: a long subject already saved stays as it is, a list already long stays so until the next TaskCreate, and a
 hook that outruns its registered `timeout` (10 seconds) lets the call through. TaskCreate calls of one message do not
@@ -46,11 +47,14 @@ import argparse
 import importlib.util
 import json
 import sys
+import threading
 from pathlib import Path
 
 SUBJECT_LIMIT = 80
 WINDOW = 1024 * 1024  # bytes read from the end of the transcript
 FINISHED_SHOWN = 10
+ROWS_SECONDS = 3  # for the rows of a call whose subject is refused already; the registered timeout is 10
+NO_SUCH_ROW = "Task not found"  # Claude Code's answer to a TaskUpdate of a task that is not there
 DENIED = ("[devenv] Denied: this task subject is {n} characters (limit {limit}); a subject is sent to the model again "
           "with every task reminder. Nothing changed, the other fields of this call included. ")
 # the way to send the call again: a TaskUpdate without a description of its own must read the saved one first
@@ -66,10 +70,10 @@ ROWS_DENIED = ("[devenv] Denied: the task list already holds {n} rows (limit {li
 MAKE_ROOM = ("Next: take at least {k} rows off the list, and after those calls have returned, send this call again in "
              "a new message. Delete finished rows with TaskUpdate (status \"deleted\"). Fold the rows of one piece of "
              "work into one row. Move work that only waits into the file where this project keeps its remaining work "
-             "(the lane ledger does not carry over to the next session). Before you delete a row that is not finished, "
-             "read it with TaskGet and save what that file does not hold. If it cannot wait, add it to the "
+             "(the lane ledger does not carry over to the next session). Before you delete any row, a finished one "
+             "too, read it with TaskGet and save what that file does not hold. If it cannot wait, add it to the "
              "description of a related row with TaskUpdate (read the row with TaskGet first; a description replaces "
-             "the saved one).")
+             "the saved one); with no related row, write it into that file as work to do now.")
 
 
 class ArgumentError(Exception):
@@ -105,9 +109,19 @@ def reminder_rows(attachment):
     """{id: status} of a task reminder."""
     content = attachment.get("content")
     if not isinstance(content, list) or not all(isinstance(row, dict) and isinstance(row.get("id"), (str, int))
-                                                and isinstance(row.get("status"), str) for row in content):
+                                                and isinstance(row.get("status"), str)
+                                                and isinstance(row.get("subject"), str) for row in content):
         raise NotCounted("the last task reminder has another shape")
     return {str(row["id"]): row["status"] for row in content}
+
+
+def no_such_row(answer, content):
+    """True when the answer to a deletion has a text and each one is NO_SUCH_ROW, letter for letter. A real answer has
+    it as the error and as the content; an empty one of the two is no text."""
+    texts = [answer if isinstance(answer, str) else answer.get("error") if isinstance(answer, dict) else None]
+    texts += [block.get("text") for block in items(content)] if isinstance(content, list) else [content]
+    texts = [text for text in texts if text]
+    return bool(texts) and all(text == NO_SUCH_ROW for text in texts)
 
 
 def apply_answer(rows, name, tool_input, answer, block):
@@ -121,8 +135,7 @@ def apply_answer(rows, name, tool_input, answer, block):
         return
     row = str(tool_input.get("taskId"))
     if tool_input.get("status") == "deleted":
-        text = json.dumps([fields.get("error"), block.get("content")])  # the content is a string or a list of blocks
-        if fields.get("success") is True or "not found" in text.lower():
+        if fields.get("success") is True or no_such_row(answer, block.get("content")):
             rows.pop(row, None)
     elif fields.get("success") is True and row in rows:
         change = fields.get("statusChange")
@@ -146,7 +159,7 @@ def task_rows(records):
             last = at
     if last is None:
         return None
-    rows, uses = reminder_rows(records[last]["attachment"]), {}
+    rows, uses, answered = reminder_rows(records[last]["attachment"]), {}, set()
     if all_finished(rows):
         return None
     for at, record in enumerate(records):
@@ -155,7 +168,10 @@ def task_rows(records):
         for block in items(message.get("content")) if isinstance(message, dict) else []:
             if kind == "assistant" and block.get("name") in ("TaskCreate", "TaskUpdate"):
                 uses[block.get("id")] = block["name"], block.get("input")
-            elif kind == "user" and at > last and block.get("tool_use_id") in uses:
+            elif kind == "user" and block.get("tool_use_id") in uses and block["tool_use_id"] not in answered:
+                answered.add(block["tool_use_id"])  # an answer the record repeats, before a reminder too, counts once
+                if at < last:
+                    continue
                 name, tool_input = uses[block["tool_use_id"]]
                 apply_answer(rows, name, tool_input if isinstance(tool_input, dict) else {},
                              record.get("toolUseResult"), block)
@@ -222,24 +238,54 @@ def subject_refusal(data):
     return (DENIED + way).format(n=n, limit=SUBJECT_LIMIT), f"a task subject of {n} characters"
 
 
-def decide(data, root):
-    """The hook's JSON answer for one PreToolUse input, or None to let the call through."""
-    refusals = [subject_refusal(data)]
-    try:
-        refusals.append(rows_refusal(data, root))
-    except Exception:  # rows that cannot be counted do not lift the refusal of a long subject
-        if refusals[0] is None:
-            raise
-    refusals = [r for r in refusals if r is not None]
-    if not refusals:
-        return None
+def rows_in_time(data, root):
+    """rows_refusal for a call whose subject is refused already, or None when the rows cannot be counted or are not
+    within ROWS_SECONDS: neither may lift that refusal (past its registered `timeout` the hook's answer is lost)."""
+    found = []
+
+    def count():
+        try:
+            found.append(rows_refusal(data, root))
+        except Exception:  # the call is refused all the same
+            pass
+
+    worker = threading.Thread(target=count, daemon=True)
+    worker.start()
+    worker.join(ROWS_SECONDS)
+    return found[0] if found else None
+
+
+def lean_state(data, root):
+    """The lean state while lean mode is on or unknown, or None while it is off."""
     status = load_sibling("devenv_state").lean_status(data.get("cwd"), data.get("session_id"), root=root, strict=True)
     unknown = status.get("scope") == "unknown"
     if not unknown and status.get("on") is not True:
         return None
+    return status
+
+
+def decide(data, root):
+    """The hook's JSON answer for one PreToolUse input, or None to let the call through."""
+    refusals = [subject_refusal(data)]
+    if refusals[0] is None:
+        try:
+            refusals = [rows_refusal(data, root)]
+        except Exception:
+            if lean_state(data, root) is None:  # said only while lean mode is on
+                return None
+            raise
+        if refusals[0] is None:
+            return None
+        status = lean_state(data, root)
+    else:  # judged before the transcript is read
+        status = lean_state(data, root)
+        if status is not None:
+            refusals += [r for r in [rows_in_time(data, root)] if r is not None]
+    if status is None:
+        return None
     # an unreadable state is judged as on (breaking the file must not end lean mode); the notice goes with the answer
     note = {"systemMessage": f"[devenv] lean state unknown ({status.get('error')}); {refusals[0][1]} "
-                             "judged as if lean mode were on"} if unknown else {}
+                             "judged as if lean mode were on"} if status.get("scope") == "unknown" else {}
     return dict(note, hookSpecificOutput={"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                           "permissionDecisionReason": " ".join(text for text, _ in refusals)})
 
