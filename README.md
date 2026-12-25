@@ -612,9 +612,9 @@ With lean mode on, the main session gets the core of a text a subagent wrote, no
 - When a `cat` of such a text also prints so much to stderr that the output is over the general Bash limits, stderr is
   cut to its first 10 lines and the path of the full output.
 - To get a text as it is, ask for it: `full text` or `verbatim`, or one of five Korean phrases listed in README.ko.md. A
-  phrase with `do not`, `don't`, `never` or `without` in the 20 characters before it does not count. Until your next
-  message, or for 60 minutes, only the general limits hold (400 lines or 32 KiB for a Read, 200 lines or 16 KiB for
-  Bash). In a report turn a Read still follows the report turn's rule.
+  phrase with `do not`, `don't`, `never` or `without` in the 20 characters before it, in the same sentence, does not
+  count. Until your next message, or for 60 minutes, only the general limits hold (400 lines or 32 KiB for a Read, 200
+  lines or 16 KiB for Bash). In a report turn a Read still follows the report turn's rule.
 - A subagent always gets the text itself.
 
 ### Agent Gate

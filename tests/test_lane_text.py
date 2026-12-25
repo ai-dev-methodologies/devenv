@@ -953,7 +953,7 @@ class FullTurnTests(LaneCase):  # (g)
     def test_a_request_not_to_print_it_writes_no_marker(self):
         for prompt in ("원문 그대로 붙이지 말고 요약해", "전문을 보여주지 않아도 돼", "전문 그대로 보여 주지 마",
                        "Do not print it verbatim", "don\u2019t paste the full text", "never quote it verbatim",
-                       "summarize it without the full text", "Do not  print\nit   verbatim"):
+                       "summarize it without the full text", "Do not  print it   verbatim"):
             with self.subTest(prompt):
                 self.prompt(prompt)
                 self.assertFalse(self.marker().exists())
@@ -963,6 +963,19 @@ class FullTurnTests(LaneCase):  # (g)
             with self.subTest(prompt):
                 self.prompt(prompt)
                 self.assertTrue(self.marker().exists())
+
+    def test_a_negation_counts_in_the_sentence_of_the_phrase_only(self):
+        for prompt in ("전문 그대로 보여줘. 요약하지 마", "Show it verbatim. Do not summarize it",
+                       "원문 그대로 보여줘, 줄이지 말고", "전문 보여 줘! 줄이지 마", "전문 보여 줘\n줄이지 마",
+                       "전문 보여 줘\u3002줄이지 마", "Don't cut it. Full text please", "never mind; full text",
+                       "do not cut\nfull text", "show me the full\n\ntext"):
+            with self.subTest(prompt):
+                self.prompt(prompt)
+                self.assertTrue(self.marker().exists())
+        for prompt in ("원문 그대로 붙이지 말고 요약해", "Do not print it verbatim", "Do not print a.md verbatim"):
+            with self.subTest(prompt):
+                self.prompt(prompt)
+                self.assertFalse(self.marker().exists())
 
     def test_a_report_turn_and_a_full_text_turn_have_their_own_markers(self):
         self.assertIn("report turn", self.prompt("full report and the full text of a.md")["hookSpecificOutput"]
