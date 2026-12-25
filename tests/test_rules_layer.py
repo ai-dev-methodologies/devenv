@@ -267,6 +267,17 @@ class SectionTests(Case):
         self.assertIn("not a positive integer", warns[0])
         self.assertEqual([f"WARNING: lean-limits unknown key in {proj}: task_row"], self.rl.limits([proj])[1])
 
+    def test_each_limit_table_is_read_from_one_section_by_its_own_reader(self):
+        tables = {"limits": self.rl.DEFAULT_LIMITS, "peer_limits": self.rl.PEER_LIMITS,
+                  "lane_limits": self.rl.LANE_LIMITS, "task_limits": self.rl.TASK_LIMITS}
+        self.assertEqual(sum(map(len, tables.values())), len({key for table in tables.values() for key in table}))
+        user = self.put(self.home / NEW, "## lean-limits\n" + "".join(
+            f"{key}: {value + 1}\n" for table in tables.values() for key, value in table.items()))
+        for reader, table in tables.items():
+            with self.subTest(reader=reader):
+                self.assertEqual(({key: value + 1 for key, value in table.items()}, []),
+                                 getattr(self.rl, reader)([user]))
+
 
 class OutsideJudgmentValueTests(Case):
     """The outside second-judgment order, decision 1: the project layer's `## second-judgment` may name the outside review tool. The

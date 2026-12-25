@@ -1,8 +1,20 @@
 #!/usr/bin/env python3
-"""PostToolUse Bash hook: replace a large output with its head and the path of the full output.
+"""PostToolUse Bash and Read hook: replace a large output with its head and the path of the full output, and a text a
+subagent wrote with its digest.
 
-Registration (matcher `Bash`): hook_bash.py --out-dir <plugin data>/bash-out
+Registration (matcher `Bash|Read`): hook_bash.py --out-dir <plugin data>/bash-out
 stdin is the PostToolUse input. stdout is empty (output unchanged) or one JSON object.
+
+A text a subagent wrote (lane_text.py says which) is judged first, on the main thread with lean mode on, when one Read
+or a command that is `cat <file>` and nothing else opened it. Opened whole and over `lane_file_lines` lines or
+`lane_file_chars` characters (rules_layer.lane_limits), it is replaced by its digest; a Read with `offset` or `limit`
+over `lane_range_lines` or `lane_range_chars` keeps its first lines up to that limit and a line that says where the next
+part starts. Only the text and `numLines` change; beside the digest of a `cat` whose output is over the general limits
+below, stderr is cut as they cut it and ends with the path of the saved full output (capped_stderr). In a turn where
+the user asked for a whole text (hook_prompt.py), for an answer of another shape, for a `cat` the harness has cut
+(`persistedOutputPath`), and when lane_text.py is missing or fails, the rest of this text holds as if the file were any
+other. Each decision over these limits is recorded with events.record("lane_replace", ...). A Read of any other file is
+never changed here.
 
 It acts only on the main thread (no `agent_id` in the input) of a session or project with lean mode on
 (devenv_state.lean_status, strict, for the input `cwd` and `session_id`: on by default, off only where the user
@@ -157,11 +169,97 @@ def rule_paths(rules_layer, cwd) -> list:
     return [user, project]
 
 
+# --- a text a subagent wrote ---------------------------------------------------------------------------
+def opened_text(data: dict) -> tuple | None:
+    """(text, its first line's number, the file's line count or 0) of a Read or Bash answer of the known shape."""
+    response = data.get("tool_response")
+    if data["tool_name"] == "Bash":  # with `persistedOutputPath` the harness cut the text and shows only its own copy
+        if output_shape_problems(response) or response["isImage"] or response["interrupted"] \
+                or response.get("persistedOutputPath"):
+            return None
+        return response["stdout"], 1, 0
+    held = response.get("file") if isinstance(response, dict) and response.get("type") == "text" else None
+    if not isinstance(held, dict) or type(held.get("content")) is not str \
+            or any(type(held.get(key)) is not int for key in ("numLines", "startLine", "totalLines")):
+        return None
+    return held["content"], held["startLine"], held["totalLines"]
+
+
+def capped_stderr(response: dict, limits: dict, out_dir: Path) -> str:
+    """The stderr that goes beside a digest: as it came, or, when the output is over the general limits, its head as
+    build_replacement gives it and the path of the full output, saved first. Raises OSError when it cannot be saved."""
+    stderr = response["stderr"]
+    (out_lines, out_bytes), (lines, size) = size_of(response["stdout"]), size_of(stderr)
+    top = head(stderr, STDERR_HEAD_LINES, max(1, limits["bash_bytes"] // 4))
+    if top == stderr or out_lines + lines <= limits["bash_lines"] and out_bytes + size <= limits["bash_bytes"]:
+        return stderr
+    saved = save_full(out_dir, response["stdout"], stderr)
+    try:
+        prune(out_dir, saved)
+    except OSError:
+        pass  # the new file is saved; old ones are removed on a later run
+    return (top + ("" if top.endswith("\n") else "\n") + f"[devenv] stderr of {lines} lines/{size} bytes cut; full "
+            f"output: {saved} (read it with offset/limit)")
+
+
+def lane_answer(data: dict, out_dir: Path, root) -> dict | None:
+    """The answer for one file a Read or `cat <file>` opened when a subagent wrote it (lane_text.lane_file) and the text
+    is over its limits (rules_layer.lane_limits): the text replaced by its digest, or a part cut to the limit. None when
+    the text stays as it came, or goes on to the general limits."""
+    lane_text = load_sibling("lane_text")
+    call, held = lane_text.opened(data), opened_text(data)
+    if call is None or held is None:
+        return None
+    (path, whole), (text, start, total) = call, held
+    lines, reads = len(lane_text.file_lines(text)), data["tool_name"] == "Read"
+    if lines <= lane_text.SMALL[0] and len(text) <= lane_text.SMALL[1]:
+        return None
+    real = lane_text.lane_file(path if reads else os.path.expanduser(path), data.get("cwd"), root)
+    if real is None or lane_text.full_turn(root, data.get("session_id")):
+        return None
+    status = load_sibling("devenv_state").lean_status(data.get("cwd"), data.get("session_id"), root=root, strict=True)
+    unknown = status.get("scope") == "unknown"
+    if not unknown and status.get("on") is not True:  # unreadable: judged as on, as below
+        return None
+    rules_layer = load_sibling("rules_layer")
+    layers = rule_paths(rules_layer, data.get("cwd"))
+    limits, _ = rules_layer.lane_limits(layers)
+    whole = whole and (not reads or data["tool_response"]["file"]["numLines"] >= total)
+    kind = "lane_file" if whole else "lane_range"
+    if lines <= limits[kind + "_lines"] and len(text) <= limits[kind + "_chars"]:
+        return None
+    response = data["tool_response"]
+    try:
+        if reads:
+            new = lane_text.digest(path, text, limits) if whole else lane_text.part(path, text, start, total, limits)
+        else:
+            new = lane_text.digest(path, lane_text.dropped_lines(real, text) + text, limits)
+            stderr = capped_stderr(response, rules_layer.limits(layers)[0], out_dir)
+    except (Exception, SystemExit):  # an output that could not be saved too: the general limits answer for it
+        new = None
+    load_sibling("events").record("lane_replace", lean_on=status.get("on"), root=root, lines=lines,
+                                  bytes=size_of(text)[1], replaced=int(new is not None), whole=int(whole),
+                                  read=int(reads))
+    if new is None:
+        return None
+    updated = dict(response, file=dict(response["file"], content=new, numLines=new.count("\n") + 1)) if reads \
+        else dict(response, stdout=new, stderr=stderr)
+    note = {"systemMessage": f"[devenv] lean state unknown ({status.get('error')}); a text of {lines} lines a subagent "
+                             f"wrote was judged as if lean mode were on"} if unknown else {}
+    return dict(note, hookSpecificOutput={"hookEventName": "PostToolUse", "updatedToolOutput": updated})
+
+
 # --- hook ----------------------------------------------------------------------------------------------
 def decide(data: dict, out_dir: Path, root) -> dict | None:
     """The hook's JSON answer for one PostToolUse input, or None to leave the output unchanged."""
-    if data.get("tool_name") != "Bash" or "agent_id" in data:
+    if data.get("tool_name") not in ("Bash", "Read") or "agent_id" in data:
         return None
+    try:
+        answer = lane_answer(data, out_dir, root)
+    except (Exception, SystemExit):  # no lane_text.py, or a defect in it: the general limits hold as before
+        answer = None
+    if answer is not None or data["tool_name"] == "Read":
+        return answer
     response = data.get("tool_response")
     if output_shape_problems(response):
         return None
