@@ -155,10 +155,10 @@ subagents can still read what their task needs.
   the first 40 lines and the path of a file holding the full output, to read with offset and limit.
 - A text a subagent wrote (a saved return, a `-verdict` file, a `.md` or `.txt` it wrote in the last 14
   days; never a file git tracks) comes as a digest when it is opened whole, with Read or `cat <file>`,
-  and is over 30 lines or 2,500 characters. `line 17: …` in it is line 17 of the file: open what you need
-  with the `sed` command it names, or with a Read of up to 100 lines or 6,000 characters. Do not open such
-  a text part by part from its start. When the digest says it may be incomplete, read the lines it names
-  before you rely on its findings. When the user asks for the text itself (`full text`, `verbatim`; the
+  and is over 30 lines or 2,500 characters. `line 17: …` in it is line 17 of the file. Its lines are picked
+  by how they start, not by what they say, and its last line names every line not shown: open what you
+  need with a Read of up to 100 lines or 6,000 characters, or one line with the `sed` command it names. Do
+  not open such a text part by part from its start. When the user asks for the text itself (`full text`, `verbatim`; the
   list is in the README), it comes whole until their next message or for 60 minutes, and the general
   limits of a Read and of Bash output still hold in that time.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;

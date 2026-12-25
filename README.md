@@ -599,16 +599,15 @@ With lean mode on, the main session gets the core of a text a subagent wrote, no
   `MEMORY.md`, `SKILL.md`, `requirements*.txt`, and a file in a `.claude` or `.devenv-handoff` folder (a saved return
   aside). For a link, the name and folders of the link and of the file behind it both count. When git does not answer
   within 2 seconds, the text comes whole.
-- The digest of a verdict holds its first lines and one line per open finding, H first, with the fix and the evidence
-  field. The digest of any other text holds its first and last lines, the `- C<n>` rows with their results (a row with a
-  failure first, and a shortened row keeps its failure), the lines that name a conclusion, a user decision, a failure or
-  what remains, and its headings.
-- Every line of a digest starts with its line number in the file (`line 17: …`), and the second line gives the `sed`
-  command that prints such a line whole. A line says so when a finding, a failed row or a line is not shown, and when
-  the findings do not add up to the counts of the verdict's second line.
-- `digest may be incomplete … read lines <a>-<b>` means that the verdict holds something the digest does not read: a
-  table row with a severity in a cell, fenced text, a second line of counts or one on line 3 to 5, or a finding whose
-  line says that it is closed or still open. Open those lines before you rely on the findings.
+- A digest picks lines by how they start, not by what they say, and shows them in the order of the file. Places go to
+  the first three text lines and the last two, the lines that start with a severity (`H1`, `- [M] …`, `| L2 |`), H
+  before M before L, the `C<n>` rows from the last one back, and the headings; the line after each heading fills the
+  room left.
+- Every line it shows starts with its line number in the file (`line 17: …`). A long line keeps its start and its end
+  and says between them how many characters are left out (`… [350 characters] …`); a line without that mark is the
+  file's line as it is.
+- The last line names every text line that is not shown (`not shown: lines 7-10, 14 …`), or says `not shown: no line`.
+  The second line gives the two ways to open them: a Read of a part, or the `sed` command that prints one line whole.
 - When a `cat` of such a text also prints so much to stderr that the output is over the general Bash limits, stderr is
   cut to its first 10 lines and the path of the full output.
 - To get a text as it is, ask for it: `full text` or `verbatim`, or one of five Korean phrases listed in README.ko.md. A
@@ -1745,8 +1744,10 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
   behind `~/.claude/state/returns` when that folder is a link to another place.
 - In a folder with a git repository of its own inside another repository, a text the outer one tracks can get a digest:
   only the inner one is asked.
-- A digest reads the usual shapes of a verdict. It says that it may be incomplete rather than read a table, fenced text
-  or a second verdict in the same file.
+- A digest picks lines by how they start and does not know what they mean: it may show a closed finding and leave out an
+  important line, which is then among the lines it names. What lies in the cut part of a line, such as the number of
+  failed tests, may not be seen; only the number of characters is given. A failure is caught by the closing check of the
+  order (`dispatch close`), which runs the rows again.
 - The command that goes on through one very long line counts characters with `cut -c`. GNU `cut` counts bytes there, so
   on Linux the pieces of a line that is not ASCII overlap, and a character can be split.
 - A file name with a newline in it can make a digest longer than its limit.

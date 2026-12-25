@@ -14,13 +14,13 @@ same value that every run writes to the run log as `version`.
 - The Agent gate no longer runs a `## dispatch-check` command from a project layer file (`.claude/devenv.local.md`) that may have come with the repository: tracked in any case of its name, in a submodule or read by a linked worktree, a link, a folder laid out as a repository inside another, or a file a clone brought and only the index dropped. It refuses the call before any command runs, with the file, the reason and what the user does, under the new reason code `layer-not-own`; the doctor line `dispatch-check` warns about such a file. The user's own file runs as before, and a call where the project layer holds no command gets no further git question. A file of the user whose content the repository holds, for example one added once with `git add`, is refused until one line of it changes. The doctor gives each git question it asks to find the rules files and to judge ignore rules at most 10 seconds and says git did not answer where it gets none, and it reports the replay cases that need a new repository as `SKIP` where `git init` cannot run or does not end; the gates and the other hooks wait for git as before (C-45).
 - The main session now gets a text a subagent wrote (a saved return, a `-verdict` file or a cross-verify verdict, a
   `.md` or `.txt` file it wrote in the last 14 days, never one git tracks) as a digest of at most 30 lines and 2,500
-  characters when it opens the text whole with Read or `cat <file>`: every line carries its line number in the file, a
-  verdict's digest has one line per open finding, H first, and says when it may be incomplete, and a return keeps the
-  results of its `- C<n>` rows, failed ones first. A Read of a part comes as it is up to 100 lines or 6,000 characters,
-  and a refused whole Read names the way to the digest or to the text's outline and end. A message that asks for the
-  text itself (`full text`, `verbatim` or its Korean forms) lifts this until the next message or for 60 minutes, a
-  subagent always gets the text, and the new `lean-limits` keys `lane_file_lines`, `lane_file_chars`, `lane_range_lines`
-  and `lane_range_chars` set the limits.
+  characters when it opens the text whole with Read or `cat <file>`: it picks lines by how they start (the first and
+  last lines, severities, `C<n>` rows, headings), shows each with its line number in the file, says how many characters
+  a cut line leaves out, and always names every line it does not show. A Read of a part comes as it is up to 100 lines
+  or 6,000 characters, and a refused whole Read names the way to the digest or to the text's outline and end. A message
+  that asks for the text itself (`full text`, `verbatim` or its Korean forms) lifts this until the next message or for
+  60 minutes, a subagent always gets the text, and the new `lean-limits` keys `lane_file_lines`, `lane_file_chars`,
+  `lane_range_lines` and `lane_range_chars` set the limits.
 
 ## [2026.12.23-3] - 2026-12-23
 

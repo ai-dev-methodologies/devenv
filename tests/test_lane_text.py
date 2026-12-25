@@ -166,9 +166,10 @@ class PromiseTests(LaneCase):  # (a)
         rows = self.shown(self.read_input(path)).split("\n")
         self.assertEqual('[devenv] lane file: 200 lines, 10000 characters. This is a digest, not the whole file: '
                          '"line 17" is line 17 of the file, the number to its left is not.', rows[0])
-        self.assertEqual(f"[devenv] one line whole: sed -n '1p' {path} · a part: Read with offset and limit, up to "
-                         "100 lines or 6,000 characters", rows[1])
-        self.assertTrue(all(re.match(r"line \d+(-\d+)?: |shown \d+ of 200 lines$", row) for row in rows[2:]), rows)
+        self.assertEqual("[devenv] a part: Read with offset and limit, up to 100 lines or 6,000 characters · one line "
+                         f"whole: sed -n '1p' {path}", rows[1])
+        for data in (self.read_input(path), self.cat_input(path)):
+            self.assertEqual([1, 2, 3, 199, 200], list(told(self, self.shown(data), words(200))))
 
     def test_only_the_text_and_its_line_count_change(self):
         path = self.three(words(200))[0]
@@ -261,7 +262,7 @@ class PromiseTests(LaneCase):  # (a)
         given = self.tmp / "alias" / "a b.md"
         for data in (self.read_input(given), self.cat_input(given)):
             text = self.shown(data)
-            self.assertIn(f"sed -n '1p' '{given}' ", text)
+            self.assertIn(f"one line whole: sed -n '1p' '{given}'\n", text)
             self.assertNotIn(str(real), text)
         self.lane_writes(real, "y" * 20000)
         text = self.shown(self.read_input(given, 1, 5))
@@ -276,7 +277,7 @@ class PromiseTests(LaneCase):  # (a)
                                       (self.home, "cat ~/'a b.md'", "~/'a b.md'")):
             self.lane_writes(folder / "a b.md", words(200))
             text = self.shown(self.bash_input(command, words(200), cwd=str(real.parent)))
-            self.assertIn(f"sed -n '1p' {name} ", text)
+            self.assertIn(f"one line whole: sed -n '1p' {name}\n", text)
 
     def test_the_end_a_refusal_names_is_within_the_read_limit(self):
         self.put(self.root / "devenv.local.md", "## lean-limits\nread_lines: 20\n")  # --root: hook_read.py's ~/.claude
@@ -298,7 +299,7 @@ class PromiseTests(LaneCase):  # (a)
                 came = self.bash_input(f"cat {path}", verdict[len(blank):].rstrip("\n"))
                 self.assertEqual(want.split("\n")[1:], self.shown(came).split("\n")[1:])
                 self.assertIn(f"\nline {first}: x\n", want)
-                command = re.search(r"sed -n .*(?= · a part)", want).group()
+                command = re.search(r"sed -n .*", want).group()
                 number = re.search(r"sed -n '(\d+)p'", command).group(1)
                 self.assertIn(f"\nline {number}: {shell(command).decode('utf-8').strip()[:60]}", want)
                 self.assertEqual(want, self.shown(self.cat_input(path)))  # blank lines that came are counted once
@@ -457,7 +458,8 @@ class NotCutTests(LaneCase):  # (b)
         outside = "co" + "dex"  # built from parts: test_docs.py scans for the name
         for name, known in ((f"unit-xv-{outside}-1.md", True), ("unit-r2-xv-claude-2.md", True),
                             ("unit-xv-brief.md", False), (f"unit-xv-S1-{outside}-a1-answer.md", False),
-                            ("unit-xv-confirm-1.md", False), ("unit-xv-stage-3.md", False), ("unit-xv-sent.md", False),
+                            ("notes-xv-draft-1.md", False), ("unit-xv-other-1.md", False),
+                            ("unit-xv-confirm-1.md", False),("unit-xv-stage-3.md", False), ("unit-xv-sent.md", False),
                             (f"unit-xv-{outside}-1.txt", False), (f"-xv-{outside}-1.md", False)):
             path = self.put(self.proj / ".xv" / name, words(50))
             with self.subTest(name):
@@ -494,7 +496,117 @@ class NotCutTests(LaneCase):  # (b)
         self.assertIsNone(self.post(dict(good, tool_response="text")))
 
 
-class DigestCase(unittest.TestCase):
+FILL = "The rest of this finding explains the input and what comes out of it in a long way. " * 6
+LONG = "a word of the command " * 16  # 352 characters
+HEADS = ("{%s, scripts/a.py:3, the gate", "- {%s, scripts/a.py:3, the gate", "{[%s new] the gate",
+         "- {[%s same cause] the gate", "- {%s1, place: the gate", "- [%s1] place: the gate",
+         "- [%s] scripts/a.py:3 the gate", "%s1 · scripts/a.py:3 · the gate", "%s1 [%s not closed] · the gate",
+         "### %s1 [%s new] the gate", "- [%s new] {H, the gate", "**%s1** the gate", "- %s · scripts/a.py:3 · the gate",
+         "| %s1 | the gate |", "%s1 | the gate", "1. [%s] the gate", "%s1 (round 1): still open", "%s2 closed")
+RETURN_LINES = ("user decision: 1 waits", "사용자 결정 1개", "scope change: one more file", "남은 범위: 시험",
+                "it was not run (unverified)", "conclusion: take B", "- 결론: B를 고른다", "verdict: pass",
+                "FAIL at the third step")
+
+
+def verdict(counts, body, first="Additional instructions received: 0"):
+    return f"{first}\nH {counts[0]} · M {counts[1]} · L {counts[2]}\nneeds changes\n\n{body}\n"
+
+
+def returned(*middle, rows=60):
+    """A return with `middle` from line 35 on, among lines of no known start."""
+    fill = [f"- fill {n}: nothing to see here" for n in range(rows)]
+    return "\n".join(["# Return", "", "Additional instructions received: 0", "Changed: three files",
+                      *fill[:rows // 2], *middle, *fill[rows // 2:], "Key decision and why: kept it small", "",
+                      "Order wrong or better way: none", ""])
+
+
+def structure():
+    ko = load("review_rounds").KO_STRUCTURE
+    body = [f"{ko['finding']} unit r1 · {FILL}"] * 14 + [
+        f"{ko['cause']} one place", f"{ko['option']} 1: join · {ko['cost']} ten lines",
+        f"{ko['option']} 2: split · {ko['cost']} more", f"{ko['pick']} {ko['option']} 1", FILL, FILL]
+    return "\n".join([ko["found"], "H 14 · M 0 · L 0", *body, ""])
+
+
+def samples():
+    """{name: text} of every kind of text a digest was ever wrong about, and of the ordinary ones."""
+    out = {f"head {n} {k}": verdict((1, 0, 0), head.replace("%s", k) + " opens. " + FILL)
+           for n, head in enumerate(HEADS) for k in "HML"}
+    finding = "- {%s, scripts/a.py:%d, opens wrongly. " + FILL + "고침: count the bytes. class: gate} (ran)"
+    pad = [f"filler text {n}" for n in range(40)]
+    top = ["needs changes", "H 1 · M 0 · L 0", "## Findings"]
+    out.update({
+        "every head": verdict((9, 9, 9), "\n".join(head.replace("%s", k) for head in HEADS for k in "HML")),
+        "28 findings": verdict((28, 0, 0), "\n\n".join(finding % ("H", n) for n in range(28))),
+        "mixed findings": verdict((12, 12, 12), "\n".join(finding % (k, n) for k in "LMH" for n in range(12))),
+        "a finding of several lines": verdict((1, 0, 0), "H1 · opens\nimpact: " + FILL + "\n고침(H1): refuse.\n\n\nEnd"),
+        "counts that differ": verdict((2, 1, 0), finding % ("H", 3) + "\n- {M, b}"),
+        "no finding shape": verdict((1, 0, 1), "The gate opens wrongly.\n\n" + FILL), "structure": structure(),
+        "table and fence": "\n".join(top + ["| id | what |", "|---|---|", "| H1 | defect |", *pad, "```",
+                                            "H9 · example", "```"]),
+        "still open": "\n".join(top + ["H1 (round 1): still open", "H2 closed", *pad]),
+        "second verdict": "\n".join(top + ["H1 · a:1", *pad, "## Round 2", "H 1 · M 0 · L 0", "H1 closed",
+                                           "H2 · open"]),
+        "late counts": "x\n\n\n\nH 1 · M 0 · L 0\nThe gate opens.\n" + words(40),
+        "failure between two parts": returned(f"- C1 {LONG}→ 1 failed, 9 passed {LONG}→ smoke PASS"),
+        "28 parts and a FAIL": "\n".join(["# Return", "one", "two", *[f"- C1 · part {n} exit 0" for n in range(27)],
+                                          "- C1 FAIL", "Key decision and why: x", "Order wrong or better way: none"]),
+        "40 failed rows": returned(*[f"- C{n} · {LONG}→ 1 failed" for n in range(40)]),
+        "five runs": returned(*[f"- C1 · part {n} → failed 0" if n % 10 else "between" for n in range(50)]),
+        "failure under a row": returned("- C1 · the run", "  → 3 failed", "", "  - smoke FAIL"),
+        "50 headings": returned(*[f"## heading {n}" for n in range(50)]),
+        "deciding lines": returned(*RETURN_LINES, *["remaining: " + FILL] * 30),
+        "r2 1 test failed": "\n".join(["x", *[f"- C1 · run: part {n} PASS" for n in range(29)],
+                                       "- C1 · run: part 30 1 test failed: 0 passed", *["- C1 · run"] * 10]),
+        "r2 PASS=1 FAIL=0": "\n".join(["x", *[f"- C{n} → PASS=1 FAIL=0" for n in range(40)]]),
+        "r2 table without counts": "\n".join(["x", *pad[:18], "| H1 | defect |", *pad[20:]]),
+        "r2 table without bars": "\n".join(["x", *pad[:18], "ID | Issue", "---|---", "H1 | defect", *pad[20:]]),
+        "r2 Korean state": "\n".join(top + ["H1 (round 1): 아직 열려 있다", "H2 · x:2 · 닫혔다", *pad]),
+        "empty": "", "blank": "\n" * 50, "blanks": " \t\n\f\n" * 20, "one line": "y" * 20000,
+        "one Korean line": "가" * 20000,
+        "no newline at the end": words(50)[:-1], "not UTF-8": b"caf\xe9 \xff\xfe\n".decode("utf-8", "replace") * 100,
+        "odd breaks": "a\fb\nc\x85d\ne\u2028f\r\n" * 30, "indented": ("    " + "z" * 300 + "  \n") * 40,
+        "marks in the text": ("a … [12 characters] … b\n" + " … [3 characters] … " + "x" * 600 + "\n") * 20,
+        "only counts": "H 1 · M 0 · L 0\n" * 50,
+        "every other line": "".join(f"## h{n}\n\n\n{'t' * 200}\n{'u' * 200}\n" for n in range(60))})
+    return out
+
+
+CUT = re.compile(r" … \[(\d+) characters\] … ")
+LAST = re.compile(r"not shown: (?:no line|lines (\d[\d, -]*) \(picked by how a line starts, not by what it says\))")
+
+
+def told(case, out, text):
+    """{line number: its row} of the digest `out` of `text`, after its two promises are checked: the lines shown and the
+    lines named as not shown are every text line, none of them twice; and a row is its line, or says how much it leaves
+    out."""
+    lines = text.split("\n")
+    full = {no for no, line in enumerate(lines, 1) if line.strip()}
+    rows, shown = out.split("\n"), {}
+    for row in rows[2:-1]:
+        m = re.fullmatch(r"line (\d+): (.*)", row, re.S)
+        case.assertIsNotNone(m, row)
+        shown[int(m.group(1))] = m.group(2)
+    case.assertEqual((sorted(shown), len(rows) - 3), (list(shown), len(shown)))
+    for no, row in shown.items():
+        whole = lines[no - 1]
+        if row != whole:  # a text may hold such a mark itself: one of them has to be the cut's
+            marks = [(row[:m.start()], int(m.group(1)), row[m.end():]) for m in CUT.finditer(row)]
+            case.assertTrue([left for front, left, back in marks if left > 0 and whole.startswith(front)
+                             and whole.endswith(back) and len(front) + left + len(back) == len(whole)], row)
+    m, named = LAST.fullmatch(rows[-1]), []
+    case.assertIsNotNone(m, rows[-1])
+    for part in m.group(1).split(", ") if m.group(1) else ():
+        first, _, last = part.partition("-")
+        case.assertLessEqual({int(first), int(last or first)}, full)
+        named += range(int(first), int(last or first) + 1)
+    case.assertEqual(sorted(set(named)), named)
+    case.assertEqual((set(), full), (shown.keys() & set(named), (shown.keys() | set(named)) & full))
+    case.assertLessEqual(shown.keys(), full)
+    return shown
+
+
+class DigestTests(unittest.TestCase):  # (c), (d)
     PATH = "/tmp/x/lane verdict's.md"
 
     def setUp(self):
@@ -504,328 +616,124 @@ class DigestCase(unittest.TestCase):
     def digest(self, text, path=PATH):
         out = self.lane_text.digest(path, text, self.limits)
         lines, chars = got(out)
-        self.assertTrue(lines <= WHOLE[0] and chars <= WHOLE[1], (lines, chars))
-        return out.split("\n")
+        limit = self.limits["lane_file_lines"], self.limits["lane_file_chars"]
+        self.assertTrue(lines <= limit[0] and chars <= limit[1], (lines, chars))
+        return out
 
     def rows(self, text):
-        """{line number text: row text} of the `line <n>: ` rows."""
-        found = (re.match(r"line (\d+(?:-\d+)?): (.*)", row) for row in self.digest(text))
-        return {m.group(1): m.group(2) for m in found if m}
+        return told(self, self.digest(text), text)
 
+    def test_every_text_line_is_shown_or_named(self):
+        for limits in ({}, {"lane_file_lines": 10, "lane_file_chars": 1000}, {"lane_file_lines": 120,
+                                                                             "lane_file_chars": 10000}):
+            self.limits.update(limits)
+            for name, text in samples().items():
+                with self.subTest(name, **limits):
+                    self.rows(text)
 
-FILL = "The rest of this finding explains the input and what comes out of it in a long way. " * 6
+    def test_the_last_row_names_the_lines_left_out(self):
+        text = "\n".join(["a", "", *[f"t{n}" for n in range(60)], "", "## head", "after", "x", "", "y", "z"]) + "\n"
+        rows = self.digest(text).split("\n")
+        self.assertEqual("not shown: lines 5-62, 66 (picked by how a line starts, not by what it says)", rows[-1])
+        self.assertEqual(["line 1: a", "line 3: t0", "line 4: t1", "line 64: ## head", "line 65: after", "line 68: y",
+                          "line 69: z"], rows[2:-1])
+        for text in ("a\nb\n", "", "\n\n"):
+            self.assertEqual("not shown: no line", self.digest(text).split("\n")[-1])
 
+    def test_the_lines_of_the_second_round_are_shown_or_named(self):
+        """The lines round 2 of the second judgment lost, by the word it looked for."""
+        for name, word in (("r2 1 test failed", "1 test failed"), ("r2 PASS=1 FAIL=0", "FAIL=0"),
+                           ("r2 table without counts", "| H1"), ("r2 table without bars", "H1 |"),
+                           ("r2 Korean state", "H1 (round 1)")):
+            text = samples()[name]
+            with self.subTest(name):
+                shown = self.rows(text)  # told: what is not shown is named
+                self.assertNotIn("failed rows", self.digest(text))
+                if name.startswith("r2 table") or name.endswith("state"):
+                    self.assertTrue([row for row in shown.values() if word in row], shown)
 
-class VerdictShapeTests(DigestCase):  # (c)
-    HEADS = ("{%s, scripts/a.py:3, the gate", "- {%s, scripts/a.py:3, the gate", "{[%s new] the gate",
-             "- {[%s same cause] the gate", "- {%s1, place: the gate", "- [%s1] place: the gate",
-             "- [%s] scripts/a.py:3 the gate", "%s1 · scripts/a.py:3 · the gate", "%s1 [%s not closed] · the gate",
-             "### %s1 [%s new] the gate", "- [%s new] {H, the gate", "**%s1** the gate", "- %s · scripts/a.py:3 · the gate")
-
-    def verdict(self, counts, body, first="Additional instructions received: 0"):
-        return f"{first}\nH {counts[0]} · M {counts[1]} · L {counts[2]}\nneeds changes\n\n{body}\n"
-
-    def test_every_head_shape_is_a_finding(self):
-        for shape in self.HEADS:
-            for i, k in enumerate("HML"):
+    def test_every_head_shape_gets_a_place(self):
+        for shape in HEADS:
+            for k in "HML":
                 head = shape.replace("%s", k)
-                counts = [int(j == i) for j in range(3)]
                 with self.subTest(head):
-                    rows = self.digest(self.verdict(counts, head + " opens wrongly. " + FILL))
-                    self.assertEqual(["line 1: Additional instructions received: 0",
-                                      "line 2: H %d · M %d · L %d" % tuple(counts), "line 3: needs changes"], rows[2:5])
-                    self.assertTrue(rows[5].startswith(f"line 5: {head}"), rows)
-                    self.assertNotIn("counted", "\n".join(rows))
+                    self.assertEqual(head, self.rows(returned(head)).get(35))
+        for line in ("C1 → exit 0", "- C1 · run", "- **C12** · run", "{C3 x", "| C1 | exit 0 |", "1. C1 x", "# head",
+                     "###### head"):
+            with self.subTest(line):
+                self.assertEqual(line, self.rows(returned(line)).get(35))
 
-    def test_a_closed_finding_is_none(self):
-        closed = ("- H1 닫힘: the words are gone (ran)", "- H2: 닫혔다. Decision 2 (read)", "H3 closed. "
-                  "The gate holds.", "H4 [H closed] · scripts/a.py:3", "[H5 closed] scripts/a.py",
-                  "H6 closed · scripts/a.py:3", "- H7(the second line): 닫힘. It is so (read)",
-                  "- H8 · H9 · H10: 닫힘.", "H11 confirmation · scripts/a.py:3 · Closed. With no plan",
-                  "H12 (round 1): closed for valid caps. With `rounds: 10`", "- {[H closed] the gate}")
-        body = "\n".join(closed) + "\n\nM1 · scripts/b.py:4 · still open. " + FILL
-        rows = self.digest(self.verdict((0, 1, 0), body))
-        self.assertEqual(1, sum(bool(re.match(r"line \d+(-\d+)?: .*(H\d+|M1)", r)) for r in rows[4:]), rows)
-        self.assertNotIn("counted", "\n".join(rows))
+    def test_words_give_a_line_no_place(self):
+        for line in (*RETURN_LINES, "a closed finding", "Hash of it", "- Method: x", "CPU 3", "#tag", "Lines 3"):
+            with self.subTest(line):
+                self.assertNotIn(35, self.rows(returned(line)))
+        one = "\n".join(f"- C{n} · " + "with many words " * 12 + "→ exit 0" for n in range(40))
+        same = re.sub(r"exit 0(?=\n- C2\d)", "FAILED", one)  # as long; which rows are picked does not change
+        self.assertNotEqual(one, same)
+        self.assertEqual(list(self.rows(one)), list(self.rows(same)))
 
-    def test_an_open_finding_that_talks_of_closed_things_stays(self):
-        body = "\n".join(("H1 · closed names are not checked. " + FILL, "H2 not closed · scripts/a.py. " + FILL,
-                          "- [H3] scripts/a.py:3: closed list too short. " + FILL))
-        self.assertEqual(["1", "2", "3", "5", "6", "7"], list(self.rows(self.verdict((3, 0, 0), body))))
+    def test_the_order_in_which_lines_get_a_place(self):
+        def kinds(text):
+            shown = self.rows(text)
+            self.assertEqual(sorted(shown), list(shown))  # the file's order, whatever was picked first
+            return [m.group(1) for m in (re.match(r"- \{([HML])", row) for row in shown.values()) if m]
+        finding = "- {%s, scripts/a.py:%d, " + "opens wrongly " * 20 + "}"
+        self.assertEqual({"H"}, set(kinds(verdict((20, 9, 9), "\n".join(
+            finding % (k, n) for k, count in (("L", 9), ("M", 9), ("H", 20)) for n in range(count))))))
+        found = kinds(verdict((3, 20, 9), "\n".join(
+            finding % (k, n) for k, count in (("L", 9), ("M", 20), ("H", 3)) for n in range(count))))
+        self.assertEqual((3, {"M", "H"}, ["H"] * 3), (found.count("H"), set(found), found[-3:]))
+        rows = self.rows(returned("## a heading", *[f"- C1 · part {n}" for n in range(40)]))
+        self.assertEqual(([1, 3, 4], [106, 108]), (list(rows)[:3], list(rows)[-2:]))
+        self.assertEqual(list(range(54, 76)), list(rows)[3:-2])  # from the last one back, before the heading
+        rows = self.rows(returned(*[f"## heading {n}\nunder it {n}" for n in range(12)]))
+        self.assertTrue(set(range(35, 58, 2)) <= rows.keys() and rows.keys() & set(range(36, 59, 2)), list(rows))
 
-    def test_only_the_heads_under_the_findings_heading_count(self):
-        body = ("## 인용\n- H9: the order's own words\n\n## 지적\n- [H1] place: opens. " + FILL
-                + "\n### More\nM1 · also. " + FILL + "\n\n## 물음별 답\n- H1: see above.\n- L4: said before.")
-        rows = self.rows(self.verdict((1, 1, 0), body))
-        self.assertEqual(["1", "2", "3", "9", "11"], list(rows))
-        self.assertNotIn("counted", "\n".join(self.digest(self.verdict((1, 1, 0), body))))
-
-    def test_a_finding_of_several_lines_is_named_by_its_range(self):
-        one = ("H1 · parse_pairs takes a piece without an equals sign\nimpact(H1): " + FILL + "\n고침(H1): refuse "
-               "it.\nproof: scripts/sample_tool.py:42")
-        two = "M1 · slugify drops every letter\nimpact(M1): " + FILL + "\nproof: scripts/sample_tool.py:9"
-        end = "Key decision and why: x\nOrder wrong or better way: none"
-        rows = self.digest(self.verdict((1, 1, 0), "\n\n".join((one, two, end))))
-        self.assertIn("sed -n '5,8p'", rows[1])
-        self.assertTrue(rows[5].startswith("line 5-8: H1 · parse_pairs"), rows)
-        self.assertIn("… 고침(H1): refuse it.", rows[5])
-        self.assertTrue(rows[6].startswith("line 10-12: M1 · slugify"), rows)
-
-    def test_twenty_eight_findings_leave_a_note_of_the_rest(self):
-        body = "\n".join(f"- {{H, scripts/a.py:{n}, opens wrongly. {FILL}}} (ran)" for n in range(1, 29))
-        rows = self.digest(self.verdict((28, 0, 0), body))
-        shown = [row for row in rows if re.match(r"line \d+: - \{H", row)]
-        m = re.fullmatch(r"not shown: H (\d+) \(lines (\d+)-32\)", rows[-1])
-        self.assertIsNotNone(m, rows[-1])
-        self.assertEqual((28, 5 + len(shown)), (len(shown) + int(m.group(1)), int(m.group(2))))
-        self.assertGreater(len(shown), 4)
-
-    def test_counts_that_differ_are_said(self):
-        text = self.verdict((2, 1, 0), "- {H, scripts/a.py:3, opens wrongly. " + FILL + "}\n- {M, b}")
-        self.assertIn("counted H 2, found H 1: read the lines 3-6", self.digest(text))
-
-    def test_a_verdict_without_a_finding_shape_gets_the_other_digest_and_the_counts(self):
-        text = self.verdict((1, 0, 1), "The gate opens wrongly at scripts/a.py. " + FILL + "\n\n" + FILL
-                            + "\nKey decision and why: one\nOrder wrong or better way: none")
-        rows = self.digest(text)
-        self.assertEqual("counted H 1, L 1, found H 0, L 0: read the lines 3-9", rows[2])
-        self.assertEqual(["line 9: Order wrong or better way: none", "shown 5 of 9 lines"], rows[-2:])
+    def test_a_line_with_no_room_is_passed_over(self):
+        rows = self.rows(verdict((40, 0, 0), "\n".join(f"H{n} " + "x" * 500 for n in range(40)) + "\n## end\nx\ny"))
+        self.assertNotIn(44, rows)  # the last finding found no room
+        self.assertEqual("## end", rows[45])
 
     def test_a_structure_verdict_shows_its_pick_cause_and_options(self):
-        ko = load("review_rounds").KO_STRUCTURE
-        body = "\n".join([f"{ko['finding']} unit r1 · {FILL}"] * 14 + [
-            f"{ko['cause']} one place", f"{ko['option']} 1: join · {ko['cost']} ten lines",
-            f"{ko['option']} 2: split · {ko['cost']} more", f"{ko['pick']} {ko['option']} 1", FILL, FILL])
-        rows = self.rows(f"{ko['found']}\nH 14 · M 0 · L 0\n{body}\n")
-        self.assertLessEqual({"17", "18", "19", "20"}, set(rows))
+        self.assertLessEqual({17, 18, 19, 20}, self.rows(structure()).keys())
 
-    def test_h_comes_first_whatever_the_order_of_the_file(self):
-        found = [f"- {{{k}, scripts/a.py:{n}, opens wrongly. {FILL}}} (ran)" for k in "LMH" for n in range(1, 13)]
-        rows = self.digest(self.verdict((12, 12, 12), "\n".join(found)))
-        kinds = [m.group(1) for m in (re.match(r"line \d+: - \{([HML])", row) for row in rows) if m]
-        self.assertGreater(len(kinds), 4)
-        self.assertEqual({"H"}, set(kinds))
-        self.assertRegex(rows[-1], r"not shown: H \d, M 12, L 12 \(lines 5-40\)")
+    def test_the_rows_are_as_wide_as_they_all_can_be(self):
+        for count, width in ((1, 400), (6, 300), (8, 200), (12, 130), (30, 130)):
+            rows = self.rows(verdict((count, 0, 0), "\n".join(f"H{n} " + "x" * 500 for n in range(count)) + "\nx\ny"))
+            wide = {len(row) for row in rows.values() if len(row) > 100}
+            with self.subTest(count):
+                self.assertTrue(width - 2 <= min(wide) and max(wide) <= width, wide)
+        row = self.rows("a" * 300 + "b" * 200)[1]
+        self.assertRegex(row, r"^a{180,200} … \[\d+ characters\] … b{180,200}$")
 
-    INCOMPLETE = "digest may be incomplete (a table, fenced text, or more than one verdict): read lines "
+    def test_a_line_that_fits_is_shown_as_it_is(self):
+        text = "one\ntwo\nthree\n" + "x\n" * 40 + "\tH1 · with  spaces  \r\n" + "x\n" * 5
+        self.assertEqual("\tH1 · with  spaces  \r", self.rows(text)[44])
 
-    def assert_incomplete(self, text, first, last, path=DigestCase.PATH):
-        rows = [row for row in self.digest(text, path) if row.startswith("digest may")]
-        self.assertEqual([f"{self.INCOMPLETE}{first}-{last}"], rows)
-
-    def test_a_digest_that_may_miss_a_finding_says_so(self):
-        """Three verdicts in which a finding is not shown and nothing else says it."""
-        self.assert_incomplete("x\nH 1 · M 0 · L 0\n\n## Findings\n\n| id | what |\n|---|---|\n| H1 | defect |\n\n"
-                               "An example:\n```\nH9 · the shape of a head\n```\n", 8, 13)
-        self.assert_incomplete("x\nH 1 · M 0 · L 0\n\n## Findings\n\nH1 (round 1): still open\nH2 closed\n", 6, 7)
-        self.assert_incomplete("x\nH 1 · M 0 · L 0\n\n## Findings\n\nH1 · opens\n\n## Round 2\nH 1 · M 0 · L 0\n\n"
-                               "H1 closed\nH2 · open\n  and its proof\n\n## Notes\nnone\n", 6, 13)
-
-    def test_each_thing_a_digest_does_not_read_is_enough(self):
-        plain = "- {H, scripts/a.py:3, opens}\n\nKey decision and why: x\n"
-        self.assertNotIn("digest may", "\n".join(self.digest(self.verdict((1, 0, 0), plain))))
-        self.assertNotIn("digest may", "\n".join(self.digest(self.verdict((1, 0, 0), "| ask | said |\n" + plain))))
-        for name, body, first, last in (
-                ("a table row", "| **H1** | defect |\n| 2 | M | defect |\n" + plain, 5, 7),
-                ("a severity cell", "| 1 | H | defect |\n" + plain, 5, 6),
-                ("a fence", plain + "~~~\ntext\n~~~\n", 5, 5),
-                ("an indented fence", plain + "  ```text\n  ```\n", 5, 5),
-                ("a second count", plain + "\nH 0 · M 0 · L 0\nall is well\n", 5, 10),
-                ("closed in Korean", "- H2 닫힘: gone\n" + plain, 5, 6), ("closed", "- H2 closed\n" + plain, 5, 6),
-                ("still open", plain.replace("opens}", "is still open}"), 5, 5),
-                ("not closed", "H1 [H not closed] · opens\n", 5, 5)):
-            with self.subTest(name):
-                self.assert_incomplete(self.verdict((1, 0, 0), body), first, last)
-        for blank in (1, 2, 3):  # the counts are on line 3, 4 or 5
-            self.assert_incomplete("x\n" + "\n" * blank + "H 1 · M 0 · L 0\nH1 · opens\n", blank + 3, blank + 3)
-        self.assert_incomplete("x\n\nH 1 · M 0 · L 0\nThe gate opens.\n", 1, 4)
-        self.assert_incomplete("# Review\n\n| H1 | defect |\n", 3, 3, "/tmp/x-verdict.md")
-
-    def test_a_text_that_is_no_verdict_has_no_such_line(self):
-        for body in ("| H1 | fixed |\n", "```\nout\n```\n", "- H1 closed\n"):
-            text = "Additional instructions received: 0\nChanged\n" + body
-            self.assertNotIn("digest may", "\n".join(self.digest(text)))
-
-    def test_such_a_line_fits_into_a_full_digest(self):
-        body = "\n".join(f"- {{H, scripts/a.py:{n}, opens wrongly. {FILL}}} (ran)" for n in range(1, 29))
-        rows = self.digest(self.verdict((28, 0, 0), body + "\n- H29 closed"))
-        self.assertTrue(rows[-1].startswith(self.INCOMPLETE + "5-33"), rows[-1])
-        self.assertTrue(rows[-2].startswith("not shown: H "), rows[-2])
-
-    def test_texts_that_are_odd(self):
-        self.assertEqual("[devenv] lane file: 0 lines, 0 characters.", self.digest("")[0][:42])
-        self.digest("\n\n\n")
-        self.digest("one line " * 3000)
-        self.digest(b"caf\xe9 \xff\xfe\n".decode("utf-8", "replace") * 100)
-        self.digest("H 1 · M 0 · L 0\n" * 50)
+    def test_no_room_for_a_digest_raises(self):
+        with self.assertRaises(ValueError):
+            self.lane_text.digest("/tmp/" + "p" * 2500, words(40), self.limits)
 
     @unittest.skipUnless(POSIX, "sed")
     def test_the_command_it_names_prints_the_line_it_shows(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        plain = "- {H, scripts/a.py:3, opens. " + FILL + "} (ran)"
-        long = "H1 · opens\nimpact: " + FILL + "\nproof: scripts/a.py:3"
-        for name, body in (("plain.md", plain), ("a b'c.md", long + "\n\n\nKey decision and why: x"),
-                           ("feed.md", "a\fb\nc\x85d\ne\u2028f\n" + plain)):
+        finding = "- {H, scripts/a.py:3, opens} (ran)"
+        for name, text, number in (
+                ("plain.md", verdict((1, 0, 0), finding), 5), ("a b'c.md", verdict((1, 0, 0), "\n\n" + finding), 7),
+                ("feed.md", verdict((1, 0, 0), "a\fb\nc\x85d\ne\u2028f\n" + finding), 8),
+                ("none.md", "\n\nfirst line\nsecond\n", 3)):
             path = Path(folder.name) / name
-            text = self.verdict((1, 0, 0), body)
             path.write_bytes(text.encode("utf-8"))
-            rows = self.digest(text, str(path))
-            command = re.search(r"sed -n '[\d,]+p' .*(?= · a part)", rows[1]).group()
-            m = re.search(r"line (\d+)(?:-(\d+))?: (?:- \{H|H1)", "\n".join(rows))
-            first, last = int(m.group(1)), int(m.group(2) or m.group(1))
             with self.subTest(name):
-                want = "\n".join(text.split("\n")[first - 1:last]) + "\n"
-                self.assertEqual(want, shell(command).decode("utf-8"))
-                self.assertTrue(want.strip().endswith(("(ran)", "scripts/a.py:3")))
+                out = self.digest(text, str(path))
+                command = re.search(r"one line whole: (sed -n '(\d+)p' .*)$", out.split("\n")[1])
+                self.assertEqual(number, int(command.group(2)))
+                printed = shell(command.group(1)).decode("utf-8")
+                self.assertEqual(told(self, out, text)[number] + "\n", printed)
         path.write_bytes(b"caf\xe9\nsecond \xff\n" * 60)
-        rows = self.digest(path.read_bytes().decode("utf-8", "replace"), str(path))
-        self.assertEqual(b"caf\xe9\n", shell(re.search(r"sed -n '1p' \S+", rows[1]).group()))
-
-
-class DigestRuleTests(DigestCase):  # (d)
-    def body(self, *middle, rows=60):
-        fill = [f"- fill {n}: nothing to see here" for n in range(rows)]
-        return "\n".join(["# Return", "", "Additional instructions received: 0", "Changed: three files",
-                          *fill[:rows // 2], *middle, *fill[rows // 2:], "Key decision and why: kept it small", "",
-                          "Order wrong or better way: none", ""])
-
-    def test_m_and_l_give_way_before_h(self):
-        def widths(extra):
-            finding = "- {%s, scripts/a.py:3, " + FILL + "} (ran)"
-            lines = [finding % "H"] * 2 + [finding % "M"] * extra
-            rows = self.digest(f"x\nH 2 · M {extra} · L 0\n" + "\n".join(lines) + "\n")
-            found = [m for m in (re.match(r"line \d+: (- \{(H|M).*)", row) for row in rows) if m]
-            return [max(len(m.group(1)) for m in found if m.group(2) == k) for k in "HM"]
-        for extra, h, m in ((3, (300, 400), (200, 250)), (6, (300, 400), (120, 160)), (9, (300, 400), (80, 110)),
-                            (12, (200, 250), (80, 110))):
-            wide, narrow = widths(extra)
-            with self.subTest(extra):
-                self.assertTrue(h[0] <= wide <= h[1] and m[0] <= narrow <= m[1], (wide, narrow))
-
-    def test_a_long_finding_keeps_its_fix_and_its_evidence(self):
-        text = ("x\nH 1 · M 0 · L 0\n- {H, scripts/a.py:3, " + FILL + "고침: count the bytes. " + FILL
-                + "class: gate opens wrongly + origin: scripts/b.py:51} (ran)\n" + "- fill\n" * 40)
-        row = self.rows(text)["3"]
-        self.assertIn(" … 고침: count the bytes.", row)
-        self.assertIn(" … class: gate opens wrongly + origin: scripts/b.py:51", row)
-        self.assertLessEqual(len(row), 400)
-
-    def test_a_long_finding_without_the_word_keeps_its_last_sentence(self):
-        text = "x\nH 1 · M 0 · L 0\nH1 · " + FILL * 2 + "Count the bytes instead. (read)\n\n## Notes\n"
-        text += "- fill\n" * 40
-        self.assertIn(" … Count the bytes instead.", self.rows(text)["3"])
-
-    def test_a_closing_row_keeps_its_result(self):
-        command = "`uv run --no-project python scripts/test_runner.py --root . --only " + "test_a.py " * 60 + "`"
-        for tail in ("→ `files 8/8 failed 0`, exit 0 (ran)", "ran twice. All 9 files passed, exit 0 (ran)",
-                     "→ exit 0. " + "One more remark on the load of the machine. " * 9 + "(ran)"):
-            with self.subTest(tail[:20]):
-                row = self.rows(self.body(f"- C1 · run: {command} {tail}"))["35"]
-                self.assertTrue(row.startswith("- C1 · run: `uv run"), row)
-                self.assertIn("exit 0", row)
-                self.assertLessEqual(len(row), 300)
-
-    def test_a_failed_closing_row_shows_it_and_the_next_line(self):
-        long = "`python tests " + "test_a.py " * 60 + "`"
-        for result in ("→ failed 2, exit 1. Then a part again → failed 0, exit 0 (ran)", "→ FAIL (ran)"):
-            rows = self.rows(self.body(f"- C1 · {long} {result}", "", "  the reason: a lock was left"))
-            self.assertRegex(rows["35"], "exit 1|FAIL")
-            self.assertEqual("the reason: a lock was left", rows["37"])
-        far = f"→ 9 files. {FILL}One of them ended with exit 1. {FILL}Then again {long} → failed 0, exit 0 (ran)"
-        row = self.rows(self.body(f"- C1 · {long} {far}"))["35"]
-        self.assertIn("exit 1", row)  # a later success alone would hide it
-        self.assertIn("failed 0, exit 0 (ran)", row)
-        rows = self.rows(self.body(f"- C1 · {long} → exit 0 (ran)", "  no reason"))
-        self.assertNotIn("36", rows)
-
-    LONG = "a word of the command " * 16  # 352 characters
-
-    def test_a_failure_between_two_long_parts_of_a_row_is_kept(self):
-        for bad in ("1 failed, 9 passed", "exit 3", "exit code 2", "exit: 1", "rc=1", "rc 2", "failed 4", "FAIL",
-                    "12 tests failed"):
-            row = self.rows(self.body(f"- C1 {self.LONG}→ {bad} {self.LONG}→ smoke PASS"))["35"]
-            with self.subTest(bad):
-                self.assertIn(bad.split(",")[0], row)
-                self.assertLessEqual(len(row), 300)
-        row = self.rows(self.body(f"- C1 {self.LONG}→ 1 failed {self.LONG}→ rc=2 {self.LONG}→ smoke PASS"))["35"]
-        self.assertIn("1 failed", row)
-        self.assertIn("rc=2", row)
-
-    def test_a_failed_row_is_shown_before_the_passed_ones(self):
-        part = "- C1 · part {} of a run " + "with many words " * 8 + "→ {}"
-        for failed in (27, 0, 13):
-            rows = [part.format(n, "FAIL" if n == failed else "exit 0") for n in range(28)]
-            text = "\n".join(["# Return", "one", "two", *rows, "Key decision and why: x", "Order wrong or better way: "
-                              "none"])
-            self.assertEqual(33, len(text.split("\n")))
-            with self.subTest(failed):
-                self.assertIn("FAIL", self.rows(text).get(str(failed + 4), ""))
-                self.assertNotIn("failed rows", "\n".join(self.digest(text)))
-
-    def test_failed_rows_that_do_not_fit_are_named(self):
-        rows = [f"- C{n} · " + "with many words " * 12 + "→ 1 failed" for n in range(1, 41)]
-        out = self.digest(self.body(*rows))
-        shown = [n for n in range(35, 75) if any(row.startswith(f"line {n}: ") for row in out)]
-        said = [m for m in (re.fullmatch(r"not shown: (\d+) failed rows \(lines (\d+)-(\d+)\)", r) for r in out) if m]
-        self.assertEqual(1, len(said), out)
-        left = [n for n in range(35, 75) if n not in shown]
-        self.assertEqual([len(left), left[0], left[-1]], [int(n) for n in said[0].groups()])
-        self.assertGreater(len(shown), 4)
-
-    def test_a_failure_of_an_earlier_run_is_shown(self):
-        old = "- C1 · the first run " + "with many words " * 12 + "→ 2 failed"
-        new = [f"- C{n} · " + "with many words " * 12 + "→ exit 0" for n in range(1, 30)]
-        self.assertIn("2 failed", self.rows(self.body(old, "a word between the runs", *new)).get("35", ""))
-
-    def test_a_failure_in_the_lines_under_a_row_is_shown(self):
-        passed = [f"- C{n} · " + "with many words " * 12 + "→ exit 0" for n in range(2, 30)]
-        for under in ("  → 3 failed", "went on here: exit 4", "\n  - smoke FAIL"):
-            text = self.body("- C1 · the run", *under.split("\n"), *passed)
-            no = text.split("\n").index(under.strip("\n")) + 1
-            with self.subTest(under):
-                rows = self.rows(text)
-                self.assertEqual(("- C1 · the run", under.strip()), (rows.get("35"), rows.get(str(no))))
-        rows = self.digest(self.body("- C1 · the run → exit 0", *passed, "", "## Before", "it said: 3 failed"))
-        self.assertNotIn("3 failed", "\n".join(rows))
-
-    def test_a_count_of_zero_is_no_failure(self):
-        good = "files 9/9 rc0 9 ran 657 failed 0 timeout 0, 0 failed, rc=0, rc 0, exit 0, exit code 0, v2.0-rc1"
-        rows = self.digest(self.body(*[f"- C{n} · " + "with many words " * 12 + good for n in range(1, 41)]))
-        self.assertNotIn("failed rows", "\n".join(rows))
-
-    def test_the_newest_closing_rows_come_before_the_earlier_ones(self):
-        block = [f"- C1 · part {n} of a long run with many words in it → failed 0, exit 0 (ran)" for n in range(9)]
-        rows = self.rows(self.body(*[line for _ in range(5) for line in (*block, "a word between the runs")]))
-        self.assertLessEqual({str(n) for n in range(75, 84)}, set(rows))
-        self.assertNotIn("35", rows)
-
-    def test_the_first_and_last_lines_have_their_places(self):
-        rows = self.digest(self.body(*[f"## heading {n}" for n in range(50)]))
-        numbers = [int(re.match(r"line (\d+)", row).group(1)) for row in rows if row.startswith("line")]
-        self.assertEqual([1, 3, 4], numbers[:3])
-        self.assertEqual([115, 117], numbers[-2:])
-        self.assertEqual("shown 27 of 117 lines", rows[-1])
-        self.assertEqual(30, len(rows))
-        rows = self.rows(self.body(*["remaining: " + FILL] * 30) + "the line before\n\nthe very last line\n")
-        self.assertEqual(("the line before", "the very last line"), (rows["98"], rows["100"]))
-
-    def test_a_line_with_a_deciding_word_is_shown_in_both_languages(self):
-        for line in ("user decision: 1 waits", "사용자 결정 1개", "scope change: one more file",
-                     "범위 변경: 없음", "remaining: the slow tests",
-                     "남은 범위: 시험", "it was not run (unverified)", "확인하지 "
-                     "못한 것", "conclusion: take B", "- 결론: B를 고른다",
-                     "verdict: pass", "판정: 통과", "FAIL at the third step"):
-            with self.subTest(line):
-                self.assertEqual(line, self.rows(self.body(line)).get("35"))
-        far = "- " + "many words before it " * 30 + "remaining: the slow tests"
-        self.assertIn("remaining: the slow tests", self.rows(self.body(far))["35"])
-
-    def test_a_conclusion_comes_before_other_deciding_lines_and_those_before_headings(self):
-        rows = self.rows(self.body(*["remaining: " + FILL] * 30, "## a heading " + FILL, "- 결론: B. " + FILL))
-        self.assertTrue(rows["66"].startswith("- 결론: B. The rest"), rows)
-        self.assertNotIn("65", rows)
-        self.assertIn("35", rows)
+        out = self.digest(path.read_bytes().decode("utf-8", "replace"), str(path))
+        self.assertEqual(b"caf\xe9\n", shell(re.search(r"sed -n '1p' \S+", out).group()))
 
 
 class PartTests(LaneCase):  # (f)
