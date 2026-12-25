@@ -93,7 +93,7 @@ class EventTest(EventsCase):
         self.assertNotIn("free text kind", reason)
         self.assertFalse(self.default_events.exists())
         self.assertEqual(set(events.KINDS), {"read_deny", "bash_replace", "return_block", "handback_deny",
-                                             "return_pass", "session_start", "evidence_change"})
+                                             "return_pass", "session_start", "evidence_change", "lane_replace"})
 
     def test_evidence_change_is_a_kind(self):  # D2: the evidence check's changes, for the false alarm count
         self.set_dev(self.home_state, '{"on": true}\n')

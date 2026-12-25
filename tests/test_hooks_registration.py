@@ -43,13 +43,14 @@ EXPECTED = sorted([
     ("PreToolUse", "Read|Write|Edit|Bash", [f"{PLUGIN_ROOT}/scripts/hook_read.py"]),
     ("PreToolUse", "Agent|Task|SendMessage", [f"{PLUGIN_ROOT}/scripts/hook_agent.py"]),
     ("PreToolUse", HANDBACK_TOOL, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "handback", "--data", PLUGIN_DATA]),
-    ("PostToolUse", "Bash", [f"{PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", f"{PLUGIN_DATA}/bash-out"]),
+    ("PostToolUse", "Bash|Read", [f"{PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", f"{PLUGIN_DATA}/bash-out"]),
     ("SubagentStop", None, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "stop"]),
     ("Stop", None, [f"{PLUGIN_ROOT}/scripts/hook_context.py"]),
     ("UserPromptSubmit", None, [f"{PLUGIN_ROOT}/scripts/hook_prompt.py"]),
     ("SubagentStart", None, [f"{PLUGIN_ROOT}/scripts/hook_subagent_start.py"]),
     ("UserPromptExpansion", None, [f"{PLUGIN_ROOT}/scripts/hook_usage.py"]),
     ("PreToolUse", "Skill", [f"{PLUGIN_ROOT}/scripts/hook_usage.py"]),
+    ("PreToolUse", "TaskCreate|TaskUpdate", [f"{PLUGIN_ROOT}/scripts/hook_tasks.py"]),
 ], key=repr)
 
 
@@ -96,6 +97,9 @@ class RegistrationTests(unittest.TestCase):
         matchers = [m for e, m, h in registrations() if e == "PreToolUse" and "handback" in h["args"]]
         self.assertEqual(matchers, ["SubagentHandback"])
 
+    def test_the_task_subject_gate_has_a_timeout_of_10_seconds(self):
+        self.assertEqual([10], [h.get("timeout") for e, m, h in registrations() if m == "TaskCreate|TaskUpdate"])
+
 
 class RegistrationRunTests(unittest.TestCase):
     """Each registration, placeholders replaced, accepts its arguments and passes an input that must pass."""
@@ -136,6 +140,9 @@ class RegistrationRunTests(unittest.TestCase):
         if matcher == "Skill":
             return {"session_id": "registration-test", "cwd": str(self.proj), "hook_event_name": event,
                     "tool_name": "Skill", "tool_input": {"skill": "devenv:handoff"}}
+        if matcher == "TaskCreate|TaskUpdate":  # over the limit: it passes only because lean mode is off
+            return {"session_id": "registration-test", "cwd": str(self.proj), "hook_event_name": event,
+                    "tool_name": "TaskCreate", "tool_input": {"subject": "s" * 81, "description": "d"}}
         if event == "Stop":  # a transcript at 10% of the window: below every level
             transcript = self.tmp / "transcript.jsonl"
             # the record holds the turn's last text, which the fixture's last_assistant_message names

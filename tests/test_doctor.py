@@ -27,7 +27,8 @@ SCOPE = "(proves: script, interpreter, registered command line)"
 LINE = re.compile(r"^DOCTOR (\S+) (PASS|WARN|FAIL|SKIP) (.*)$")
 SUMMARY = re.compile(r"^DOCTOR summary pass=(\d+) warn=(\d+) fail=(\d+) skip=(\d+)$")
 REPLAY_IDS = ("replay-session-start", "replay-read", "replay-handback", "replay-bash", "replay-stop", "replay-context",
-              "replay-prompt", "replay-subagent-start", "replay-agent", "replay-skill-typed", "replay-skill-model")
+              "replay-prompt", "replay-subagent-start", "replay-agent", "replay-tasks", "replay-skill-typed",
+              "replay-skill-model")
 LIVE_IDS = ("live-session-start", "live-read", "live-handback", "live-bash", "live-stop")
 
 
@@ -707,7 +708,7 @@ class ReplayTests(DoctorCase):
 
     def test_one_replay_line_per_registered_hook(self):
         found = self.replay()
-        self.assertEqual(11, len(doctor.registrations(self.plugin)))
+        self.assertEqual(12, len(doctor.registrations(self.plugin)))
         self.assertEqual(sorted(REPLAY_IDS), sorted(found))
 
     def test_new_hook_replays_name_their_cases(self):
@@ -716,6 +717,29 @@ class ReplayTests(DoctorCase):
         self.assertIn("pass with lean off", found["replay-prompt"].evidence)
         self.assertIn("pass a type that is not a tier", found["replay-subagent-start"].evidence)
         self.assertIn("pass a tier without worker-rules", found["replay-subagent-start"].evidence)
+
+    def test_tasks_replay_names_its_cases_and_a_broken_gate_fails(self):
+        r = self.replay("replay-tasks")["replay-tasks"]
+        self.assertEqual("PASS", r.status, r.evidence)
+        cases = ("deny a long TaskCreate subject", "deny a long TaskUpdate subject", "pass a short TaskCreate subject",
+                 "pass a short TaskUpdate subject", "pass a long subject with lean off")
+        for case in cases:
+            self.assertIn(case, r.evidence)
+        hook = self.plugin / "scripts" / "hook_tasks.py"
+        original = hook.read_text(encoding="utf-8")
+        for name, old, new, broken in (
+                ("denies nothing", "    if n <= SUBJECT_LIMIT:\n", "    if True:\n", cases[:2]),
+                ("denies everything", "    if n <= SUBJECT_LIMIT:\n", "    if False:\n", cases[2:4]),
+                ("ignores lean off", '    if not unknown and status.get("on") is not True:\n', "    if False:\n",
+                 cases[4:])):
+            with self.subTest(name):
+                mutate(hook, old, new)
+                evidence = self.assertReplay("FAIL", "replay-tasks")["replay-tasks"].evidence
+                for case in broken:
+                    self.assertIn(case + ": ", evidence)
+                hook.write_text(original, encoding="utf-8")
+        mutate(self.plugin / "hooks" / "hooks.json", "TaskCreate|TaskUpdate", "TaskCreate")
+        self.assertIn("misses TaskUpdate", self.assertReplay("FAIL", "replay-tasks")["replay-tasks"].evidence)
 
     def test_ddb_replay_subagent_start_names_the_attach_cases(self):
         r = self.replay("replay-subagent-start")["replay-subagent-start"]
