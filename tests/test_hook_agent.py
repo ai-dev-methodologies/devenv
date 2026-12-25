@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 from unittest import mock
 import subprocess
 import sys
@@ -2612,6 +2613,147 @@ class OrderFileTests(Case):
         (self.tmp / "yes.py").write_text("print('order: PASS x')\n", encoding="utf-8")
         self.layer.write_text(f"## dispatch-check\ncommand: {sys.executable} {self.tmp / 'yes.py'}\n", encoding="utf-8")
         self.assertIsNone(self.passed(self.with_lines(self.write(self.tmp / "a dir" / "w-order.md"))))
+
+
+class CallLengthNoteTests(Case):
+    """calltext: a call the gate lets through whose prompt names an order file and is over 800 characters goes ahead
+    with one `additionalContext` line that gives the length and the limit, only where lean mode is on, for the main
+    thread and for a type rules 1 to 3b judge. The note never changes the decision, the lane record or a reserved
+    round."""
+
+    NOTE = ("[devenv] This call's prompt is {} characters and this gate let the call through. The order file holds the "
+            "task, so 800 are enough: the file lines, the lines the agent type asks for, and what the order does not "
+            "say. Keep the next call with an order file within 800.")
+
+    def setUp(self):
+        super().setUp()
+        self.order = self.tmp / "orders" / "y-order.md"  # outside a repository: no seal is looked for
+        self.order.parent.mkdir()
+        self.order.write_text("order\n", encoding="utf-8")
+        self.line = f"Order file: {self.order}\n"
+
+    @staticmethod
+    def sized(head, size, fill="x"):
+        """`head` and a last line of `fill` that makes the prompt `size` characters long."""
+        assert len(head) < size, (len(head), size)
+        return head + fill * (size - len(head))
+
+    def long(self, size=5000, head=None, fill="x", kind="pinned-agent", **fields):
+        """An Agent call that passes, with a prompt of `size` characters that starts with `head` (the order line)."""
+        fields = {"model": "opus", "effort": "xhigh", **fields}
+        return self.call(kind, prompt=self.sized(self.line if head is None else head, size, fill), **fields)
+
+    def noted(self, data, size):
+        self.assertEqual({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "additionalContext": self.NOTE.format(size)}}, self.run_hook(data))
+
+    def lean(self, *off, **more):
+        """The lean state file with the projects `off` turned off."""
+        self.lean_text(json.dumps({"on": False, "projects": {str(p): {"on": False} for p in off}, **more}))
+
+    def lean_text(self, text):
+        (self.root / "state" / load_hook().load_sibling("devenv_state").LEAN_NAME).write_text(text, encoding="utf-8")
+
+    def user(self, text):
+        (self.root / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def test_a_call_over_the_limit_goes_ahead_with_the_note_each_time(self):
+        self.assertLessEqual(len(self.NOTE.format(10 ** 6)), 300)
+        for _ in range(2):  # the same session: no marker silences the second one
+            self.noted(self.long(801), 801)
+        self.noted(self.long(801, fill="가"), 801)  # characters, not bytes
+        self.noted(self.long(801, tool="Task"), 801)
+        self.noted(self.long(801, head=f"Work.\n- Order file: `{self.order}`\n"), 801)
+        self.assertIsNone(self.run_hook(self.long(800)))
+        self.assertIsNone(self.run_hook(self.long(800, fill="가")))
+
+    def test_calls_the_note_is_not_for(self):
+        verdict = "Verdict file: work/a-verdict.md\n"
+        for label, data in (
+                ("no order line", self.long(head="Work.\n")), ("no value", self.long(head="Order file:\n")),
+                ("blank value", self.long(head="Order file: ` `\n")), ("only a verdict", self.long(head=verdict)),
+                ("words, not a line", self.long(head=f"See the Order file: {self.order}\n")),
+                ("a subagent's call", self.long(agent_id="a1")),
+                ("fork", self.long(head=FORK_PROMPT + "\n" + self.line, kind="fork")),
+                ("statusline-setup", self.long(kind="statusline-setup"))):
+            with self.subTest(label=label):
+                self.assertIsNone(self.run_hook(data))
+        message = self.long()
+        message.update(tool_name="SendMessage", tool_input={"to": "x", "message": self.sized(self.line, 5000),
+                                                            "prompt": self.sized(self.line, 5000)})
+        self.assertIsNone(self.run_hook(message))
+
+    def test_no_note_where_lean_mode_or_the_gate_is_off(self):
+        self.lean(self.proj)
+        self.assertIsNone(self.run_hook(self.long()))
+        self.lean(self.tmp / "elsewhere")
+        self.noted(self.long(), 5000)
+        # on again for this session only
+        self.lean(self.proj, sessions={self.long()["session_id"]: {"on": True, "project": str(self.proj)}})
+        self.noted(self.long(), 5000)
+        self.chosen([], True)
+        self.assertIsNone(self.run_hook(self.long()))
+        self.chosen()
+        self.user(f"## project-off\n{self.proj}: agent-gate\n")
+        self.assertEqual(["systemMessage"], list(self.run_hook(self.long())))
+        self.assertIsNone(self.run_hook(self.long()))
+
+    def test_a_refused_call_keeps_its_reason_and_gets_no_note(self):
+        failing = self.tmp / "no.py"
+        failing.write_text("import sys\nprint('order: check says no'); sys.exit(6)\n", encoding="utf-8")
+        self.user(f"## dispatch-check\ncommand: {sys.executable} {failing}\n")
+        for label, fields, needle in (("no model", {"model": ""}, "`model`"), ("pins", {"effort": "low"}, "pins"),
+                                      ("order check", {}, "check says no")):
+            with self.subTest(label=label):
+                short, long = self.run_hook(self.long(400, **fields)), self.run_hook(self.long(**fields))
+                self.assertEqual(short, long)
+                self.assertEqual("deny", long["hookSpecificOutput"]["permissionDecision"])
+                self.assertNotIn("additionalContext", long["hookSpecificOutput"])
+                self.assertIn(needle, long["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_the_note_comes_after_the_grade_warning_and_holds_no_word_of_the_prompt(self):
+        warning = load_hook().GRADE_WARNINGS[0]
+        passing = self.tmp / "yes.py"
+        passing.write_text(f"print({warning!r})\n", encoding="utf-8")
+        self.user(f"## dispatch-check\ncommand: {sys.executable} {passing}\n")
+        out = self.run_hook(self.long(head="Zebra first.\n" + self.line))
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual([warning, self.NOTE.format(5000)], text.split("\n"))
+        self.assertNotIn("permissionDecision", out["hookSpecificOutput"])
+        for word in ("Zebra", str(self.order), self.order.name):
+            self.assertNotIn(word, text)
+
+    def test_after_ten_other_lines_the_note_is_left_out(self):
+        lines = [f"grade: proposed ③ ({n} code paths) · header ③" for n in range(2, 12)]
+        passing = self.tmp / "ten.py"
+        passing.write_text(f"print({chr(10).join(lines)!r})\n", encoding="utf-8")
+        self.user(f"## dispatch-check\ncommand: {sys.executable} {passing}\n")
+        self.assertEqual(lines, self.run_hook(self.long())["hookSpecificOutput"]["additionalContext"].split("\n"))
+
+    def test_a_lean_state_that_cannot_be_judged_never_refuses_the_call(self):
+        self.lean_text("{broken")
+        self.noted(self.long(), 5000)
+        copy = self.tmp / "copy"
+        for name in ("scripts", "baseline"):
+            shutil.copytree(ROOT / name, copy / name, ignore=shutil.ignore_patterns("__pycache__"))
+        with (copy / "scripts" / "devenv_state.py").open("a", encoding="utf-8") as fh:
+            fh.write("\n\ndef lean_status(*args, **kwargs):\n    raise RuntimeError('broken lean')\n")
+        with mock.patch.dict(globals(), HOOK=copy / "scripts" / "hook_agent.py"):
+            self.assertIsNone(self.run_hook(self.long()))
+
+    def test_a_call_with_the_note_is_recorded_and_reserves_its_round(self):
+        self.user("## review-rounds\nrounds: 3\n")
+        (self.proj / "work").mkdir()
+        head = self.line + "Verdict file: work/a-verdict.md\n"
+        self.noted(self.long(801, head=head, name="look-opus-xhigh"), 801)
+        state = self.proj / ".improve" / "state"
+        lines = (state / "lane-units.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(1, len(lines), lines)
+        cells = lines[0].split("\t")
+        self.assertEqual(["look-opus-xhigh", f"order={self.order}", f"verdict={self.proj / 'work' / 'a-verdict.md'}"],
+                         [cells[0], *cells[2:]])
+        running = (state / "review-running.tsv").read_text(encoding="utf-8").splitlines()[1:]
+        self.assertEqual(["a"], [ln.split("\t")[0] for ln in running])
 
 
 if __name__ == "__main__":
