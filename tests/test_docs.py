@@ -2102,7 +2102,8 @@ LEGACY_INPUT_LINES = {
     "scripts/handoff_state.py": ("CONTINUE_WORD = ",),
     "scripts/lane_ledger.py": ("KO_STATE_WORDS = ", "KO_BLOCKER_WORDS = "),
     "scripts/hook_prompt.py": ("KO_KEYWORDS = (", "KO_QUESTION_WORDS = (", "KO_DOING_ENDINGS = (",
-                               "KO_REPORT_PHRASES = (", "KO_REPORT_FOLLOWERS = ", "KO_INNER_PARTICLES = "),
+                               "KO_REPORT_PHRASES = (", "KO_REPORT_FOLLOWERS = ", "KO_INNER_PARTICLES = ",
+                               "TEXT_PHRASES_KO = (", "NOT_WORDS_KO = "),
     "scripts/dispatch_check.py": ("KO_LABELS = ", "KO_WORDS = "),
     "scripts/hook_return.py": ("KO_METHOD_MARKS = ",),
 }

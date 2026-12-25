@@ -153,6 +153,14 @@ subagents can still read what their task needs.
   in order.
 - Bash output over the limit is replaced (over 16 KiB or 200 lines by default): the conversation gets
   the first 40 lines and the path of a file holding the full output, to read with offset and limit.
+- A text a subagent wrote (a saved return, a `-verdict` file, a `.md` or `.txt` it wrote in the last 14
+  days; never a file git tracks) comes as a digest when it is opened whole, with Read or `cat <file>`,
+  and is over 30 lines or 2,500 characters. `line 17: …` in it is line 17 of the file. Its lines are picked
+  by how they start, not by what they say, and its last line names every line not shown: open what you
+  need with a Read of up to 100 lines or 6,000 characters, or one line with the `sed` command it names. Do
+  not open such a text part by part from its start. When the user asks for the text itself (`full text`, `verbatim`; the
+  list is in the README), it comes whole until their next message or for 60 minutes, and the general
+  limits of a Read and of Bash output still hold in that time.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;
   so is one longer than 2,500 characters. Every return is first saved in full at
   `~/.claude/state/returns/<session id>/<agent id>-<n>.md` (removed after 14 days), and a send-back
@@ -175,7 +183,8 @@ subagents can still read what their task needs.
 
 The limits come from the rules layer: a `## lean-limits` section in `~/.claude/devenv.local.md` or
 `<toplevel>/.claude/devenv.local.md` holds `key: number` lines (`read_bytes`, `read_lines`,
-`bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines`, `return_chars`). A value can raise a limit to at most 4
+`bash_bytes`, `bash_lines`, `bash_head_lines`, `return_lines`, `return_chars`, `lane_file_lines`,
+`lane_file_chars`, `lane_range_lines`, `lane_range_chars`). A value can raise a limit to at most 4
 times its default; a larger value is cut to that cap with a warning.
 
 What the hooks do not cover: tools whose output format is not documented (an agent listing, for

@@ -10,7 +10,13 @@ recorded `on: false`); the guards below act in every project.
   missing, the harness default) is at most `read_lines`, and the lines `offset` (from 1) and `limit` select are at
   most `read_bytes` bytes, counted in the same single scan that counts the file's lines. Files under the handoffs
   folder and binary files (a NUL byte in the first 8 KiB) pass. The reason names the size, the offset/limit way to
-  read a part and delegation; it never says how to turn enforcement off.
+  read a part and delegation; it never says how to turn enforcement off. For a whole Read (no `offset`, no `limit`)
+  of a text a subagent wrote (lane_text.py) the reason starts with the way to its digest (`cat`, up to
+  lane_text.CAT_BYTES bytes) or to its outline and its end, and offers no larger range (lane_refusal), except in a turn
+  where the user asked for a whole text.
+- List of the texts subagents wrote (lean mode on or off): the path of a subagent's Write or Edit of a `.md` or `.txt`
+  file that passed is added to `<state>/lane-files/` (note_lane_file, lane_text.note) once the judgement is over; a
+  failure there changes nothing.
 - Report turn (main thread Read only, before the judgement above): while hook_prompt.py's marker
   `<state>/report-turn/<session_id>.json` is less than REPORT_TURN_SECONDS old, a Read passes on only when the
   session's read plan `<state>/read-plan/<session_id>.json` (handoff_state.py --resume) names it: a range of a
@@ -101,7 +107,8 @@ recorded `on: false`); the guards below act in every project.
     (counter `guard` 12), or of anything under ~/.claude/state/context-guard/ (the context stop's block counts),
     ~/.claude/state/agent-gate-off/ and ~/.claude/state/agent-naming-off/ (the Agent gate's once-per-session notice
     markers), ~/.claude/state/evidence-seal/ (the
-    seals the stop compares the evidence files against, evidence_seal.py), the lean state file
+    seals the stop compares the evidence files against, evidence_seal.py), ~/.claude/state/lane-files/ (the list of the
+    texts subagents wrote, lane_text.py), the lean state file
     ~/.claude/state/lean-mode.json (lean mode on or off; `devenv_state.py lean on` names no such path and passes; a
     copy, move, install, sync or unpack whose target is the state folder itself is refused whatever its source, with
     the reason HOOK_STATE_FOLDER_REASON, while a target written out to its file name is judged by that name:
@@ -463,6 +470,33 @@ def report_turn_decision(tool_input, path, root, session, cwd):
     return deny(REPORT_TURN_REASON.format(path)), {"report_turn": 1, "guard": 0, "unknown": 0}
 
 
+def lane_refusal(path, nlines, nbytes, max_lines, cwd, root, session):
+    """lane_text.refusal's sentence when the file of a refused whole Read is a text a subagent wrote, else None. None
+    too in a turn where the user asked for a whole text (lane_text.full_turn) and when lane_text cannot answer: the
+    reason stays as it was."""
+    try:
+        lane_text = load_sibling("lane_text")
+        real = None if lane_text.full_turn(root, session) else lane_text.lane_file(path, cwd, root)
+        if real is None:
+            return None
+        limits, _ = load_sibling("rules_layer").lane_limits([user_layer(root), project_layer(cwd)])
+        return lane_text.refusal(path, real, nlines, nbytes, limits, max_lines)
+    except (Exception, SystemExit):  # never OutOfTime, which is no Exception
+        return None
+
+
+def note_lane_file(data, root):
+    """Note the file a subagent's Write or Edit that passed may change (lane_text.note). Called after the judgement and
+    its time limit; whatever goes wrong here, the hook's answer, stderr and exit code stay as they were."""
+    agent = data.get("agent_id")
+    if data.get("tool_name") not in ("Write", "Edit") or not (isinstance(agent, str) and agent):
+        return
+    try:
+        load_sibling("lane_text").note(data["tool_input"]["file_path"], data.get("cwd"), root)
+    except (Exception, SystemExit):
+        pass
+
+
 def read_decision(tool_input, cwd, root, session=None):
     """(deny output, counters) for a Read, or (None, None) when it passes."""
     path = tool_input.get("file_path")
@@ -494,6 +528,12 @@ def read_decision(tool_input, cwd, root, session=None):
               f"{max_lines} lines / {max_bytes} bytes for one read. Read it in parts with offset and limit "
               f"(limit at most {max_lines}), e.g. offset=1 limit={min(200, max_lines)}, then the next range; "
               f"or delegate reading and summarizing it to a subagent and keep only the summary here.")
+    whole = offset is None and limit is None  # a refused part keeps the advice on ranges
+    lane = lane_refusal(path, nlines, nbytes, max_lines, cwd, root, session) if whole else None
+    if lane is not None:  # the way in for such a text stands first, and no larger range is offered beside it
+        reason = (f"[devenv] {lane} Read denied: {path} is {nlines} lines / {nbytes} bytes, over the lean limit of "
+                  f"{max_lines} lines / {max_bytes} bytes for one read; or delegate reading and summarizing it to a "
+                  f"subagent and keep only the summary here.")
     if has_limit and limit <= max_lines and tool_input.get("allow_large") is not True:
         reason += (f" The selected lines are {picked_bytes} bytes ({picked_lines} lines), over the byte limit of "
                    f"{max_bytes} bytes: choose a smaller limit.")
@@ -2099,7 +2139,8 @@ HOOK_STATE_REASON = ("[devenv] Denied: the hooks' own state is written only by t
                      "seals "
                      "(~/.claude/state/evidence-seal), the report-turn markers and read plans "
                      "(~/.claude/state/report-turn, ~/.claude/state/read-plan), the return gate's saved returns "
-                     "(~/.claude/state/returns) and its once-only markers (the plugin data folder's handback/), and "
+                     "(~/.claude/state/returns) and its once-only markers (the plugin data folder's handback/), the "
+                     "list of the texts subagents wrote (~/.claude/state/lane-files), and "
                      "the lean mode state file (~/.claude/state/lean-mode.json), which only the lean skills write.")
 HOOK_STATE_FOLDER_REASON = (HOOK_STATE_REASON + " A copy, move, install, sync or unpack whose target is the state "
                             "folder ~/.claude/state itself is refused whatever its source; name the target file in full "
@@ -2107,7 +2148,7 @@ HOOK_STATE_FOLDER_REASON = (HOOK_STATE_REASON + " A copy, move, install, sync or
 ENGINE_NAME = "devenv_engine.py"
 LEAN_STATE = "lean-mode.json"  # the lean state file: the one file (not a folder) in HOOK_STATE_FOLDERS
 HOOK_STATE_FOLDERS = ("context-guard", "agent-gate-off", "agent-naming-off", "evidence-seal", "report-turn",
-                      "read-plan", "returns", LEAN_STATE)  # <claude>/state
+                      "read-plan", "returns", "lane-files", LEAN_STATE)  # <claude>/state
 HANDBACK = "handback"  # under <claude>/plugins/data/<plugin data folder>
 
 
@@ -6233,6 +6274,8 @@ def main(argv=None):
     except ValueError as exc:
         print(f"hook_read: unexpected input ({exc}); call passed unchecked", file=sys.stderr)
         return 1
+    if out is None:
+        note_lane_file(data, args.root)
     if counters is not None:
         load_sibling("events").record("read_deny", lean_on=lean_on, root=args.root, **counters)
     if out is not None:

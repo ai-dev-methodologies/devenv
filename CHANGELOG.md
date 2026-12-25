@@ -31,6 +31,15 @@ same value that every run writes to the run log as `version`.
   that reads the layer compares its guarded sections with what was last read of them. When the session start could not
   read it, the first stop that does gives a notice instead of a block (C-45).
 - `handoff_state.py --resume` and `--carry` and `check_handoff.py` now end their output with one `read step: <path> offset=<o> limit=<l> (<title>)` line for each section of a step file their warnings and failures need, and `/devenv:resume-handoff` and `/devenv:handoff` read only those ranges; a warning that explains itself names none and opens no file, a case with no row in the table names the whole file, and no judgement, exit code or `continue:` value changes (C-45).
+- The main session now gets a text a subagent wrote (a saved return, a `-verdict` file or a cross-verify verdict, a
+  `.md` or `.txt` file it wrote in the last 14 days, never one git tracks) as a digest of at most 30 lines and 2,500
+  characters when it opens the text whole with Read or `cat <file>`: it picks lines by how they start (the first and
+  last lines, severities, `C<n>` rows, headings), shows each with its line number in the file, says how many characters
+  a cut line leaves out, and always names every line it does not show. A Read of a part comes as it is up to 100 lines
+  or 6,000 characters, and a refused whole Read names the way to the digest or to the text's outline and end. A message
+  that asks for the text itself (`full text`, `verbatim` or its Korean forms) lifts this until the next message or for
+  60 minutes, a subagent always gets the text, and the new `lean-limits` keys `lane_file_lines`, `lane_file_chars`,
+  `lane_range_lines` and `lane_range_chars` set the limits.
 
 ## [2026.12.23-3] - 2026-12-23
 

@@ -12,8 +12,8 @@ KNOWN_SECTIONS; a file with the older name keeps the four handoff ids only (so i
 Any other `## ` section prints `WARNING: rules file section outside override points: <title>` and is not
 applied. The user layer has no section restriction. Sections inside ``` or ~~~ fences are not sections.
 
-`## lean-limits` holds `key: positive integer` lines (keys in DEFAULT_LIMITS, read by limits, and in PEER_LIMITS, read
-by peer_limits). A later layer wins; a bad
+`## lean-limits` holds `key: positive integer` lines (keys in DEFAULT_LIMITS, read by limits, in PEER_LIMITS, read
+by peer_limits, and in LANE_LIMITS, read by lane_limits). A later layer wins; a bad
 value keeps the value from the layer below it (the engine default when no layer set it) and warns. A value
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
@@ -174,6 +174,10 @@ DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "
 # The return gate's limits for a teammate's peer handoff turn (hook_return.py): read from `## lean-limits` by
 # peer_limits under the same rule, kept out of DEFAULT_LIMITS so limits() and the `points` table stay as they are.
 PEER_LIMITS = {"peer_return_lines": 5, "peer_return_chars": 300}
+# What the main thread gets of a text a subagent wrote (lane_text.py): opened whole, and in one part. Read by lane_limits
+# under the same rule; a value under LANE_FLOORS is raised to it, since a digest needs room for its two notices.
+LANE_LIMITS = {"lane_file_lines": 30, "lane_file_chars": 2500, "lane_range_lines": 100, "lane_range_chars": 6000}
+LANE_FLOORS = {"lane_file_lines": 10, "lane_file_chars": 1000, "lane_range_lines": 10, "lane_range_chars": 1000}
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
 PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch", "records_root": ".claude/reports"}
@@ -453,8 +457,9 @@ def section_warnings(path: Path) -> list[str]:
 
 def limits(paths) -> tuple[dict, list[str]]:
     """Lean limits from the given layer files in order (None and missing files are skipped). Only a file
-    named devenv.local.md can set them. The PEER_LIMITS keys are peer_limits' own: not warned about, not returned."""
-    return read_limits(paths, DEFAULT_LIMITS, PEER_LIMITS, True)
+    named devenv.local.md can set them. The PEER_LIMITS keys are peer_limits' own and the LANE_LIMITS keys lane_limits':
+    not warned about, not returned."""
+    return read_limits(paths, DEFAULT_LIMITS, {**PEER_LIMITS, **LANE_LIMITS}, True)
 
 
 def peer_limits(paths) -> tuple[dict, list[str]]:
@@ -462,6 +467,12 @@ def peer_limits(paths) -> tuple[dict, list[str]]:
     value keeps the one below it, LIMIT_CAP_FACTOR caps); it warns only about its own keys, since limits() reads the
     same files and gives the unknown-key and unreadable-file warnings."""
     return read_limits(paths, PEER_LIMITS, DEFAULT_LIMITS, False)
+
+
+def lane_limits(paths) -> tuple[dict, list[str]]:
+    """The LANE_LIMITS values, read as peer_limits reads its own; a value under LANE_FLOORS is raised to that floor."""
+    values, warns = read_limits(paths, LANE_LIMITS, DEFAULT_LIMITS, False)
+    return {key: max(value, LANE_FLOORS[key]) for key, value in values.items()}, warns
 
 
 def read_limits(paths, table, others, loud) -> tuple[dict, list[str]]:

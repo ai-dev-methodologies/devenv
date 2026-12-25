@@ -43,7 +43,7 @@ EXPECTED = sorted([
     ("PreToolUse", "Read|Write|Edit|Bash", [f"{PLUGIN_ROOT}/scripts/hook_read.py"]),
     ("PreToolUse", "Agent|Task|SendMessage", [f"{PLUGIN_ROOT}/scripts/hook_agent.py"]),
     ("PreToolUse", HANDBACK_TOOL, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "handback", "--data", PLUGIN_DATA]),
-    ("PostToolUse", "Bash", [f"{PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", f"{PLUGIN_DATA}/bash-out"]),
+    ("PostToolUse", "Bash|Read", [f"{PLUGIN_ROOT}/scripts/hook_bash.py", "--out-dir", f"{PLUGIN_DATA}/bash-out"]),
     ("SubagentStop", None, [f"{PLUGIN_ROOT}/scripts/hook_return.py", "stop"]),
     ("Stop", None, [f"{PLUGIN_ROOT}/scripts/hook_context.py"]),
     ("UserPromptSubmit", None, [f"{PLUGIN_ROOT}/scripts/hook_prompt.py"]),
