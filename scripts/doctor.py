@@ -76,7 +76,8 @@ Checks:
            verdict file and an order whose `## dispatch-check` command exits 3 are denied; a `## project-off` list
            under --root naming another repository still denies, and one naming this repository passes. The task
            replay (replay-tasks): a TaskCreate and a TaskUpdate with a subject over 80 characters are denied, one of
-           80 passes, and with lean off a long one passes. The two
+           80 passes, and with lean off a long one passes; with a made-up transcript whose task list holds 12 rows a
+           TaskCreate is denied and a TaskUpdate passes, and with 11 rows the TaskCreate passes. The two
            skill replays (replay-skill-typed for UserPromptExpansion, replay-skill-model for the Skill tool) run with
            DEVENV_USAGE_LOG set to a folder inside the replay's temporary folder: a call of a skill of this plugin
            passes with no output and leaves one usage line under --root while developer mode is on there, and none
@@ -1383,7 +1384,8 @@ def replay_prompt(ctx, handler, base, matcher):
 
 def replay_tasks(ctx, handler, base, matcher):
     """PreToolUse of TaskCreate and TaskUpdate under --root: a subject over 80 characters is denied, one of 80 passes
-    silently, and with lean off a long one passes silently."""
+    silently, and with lean off a long one passes silently. On a task list of 12 rows a TaskCreate is denied and a
+    TaskUpdate passes silently; on one of 11 rows the TaskCreate passes silently."""
     uncovered = [t for t in ("TaskCreate", "TaskUpdate") if not matches(matcher, t)]
     if uncovered:
         return [("matcher covers TaskCreate and TaskUpdate", f"matcher {matcher!r} misses " + ", ".join(uncovered))]
@@ -1392,9 +1394,19 @@ def replay_tasks(ctx, handler, base, matcher):
     def call(tool, length):
         return r.payload("PreToolUse", tool_name=tool, tool_input={"subject": "x" * length}, tool_use_id="toolu_doctor")
 
+    def task_list(rows):
+        content = [{"id": str(i), "subject": "x", "status": "pending"} for i in range(1, rows + 1)]
+        record = {"type": "attachment", "attachment": {"type": "task_reminder", "content": content, "itemCount": rows}}
+        (r.base / "transcript.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    task_list(11)
     for tool in ("TaskCreate", "TaskUpdate"):
         r.case(f"deny a long {tool} subject", call(tool, 81), expect_deny)
         r.case(f"pass a short {tool} subject", call(tool, 80), expect_silent)
+    r.case("pass a TaskCreate at 11 rows", call("TaskCreate", 1), expect_silent)
+    task_list(12)
+    r.case("deny a TaskCreate at 12 rows", call("TaskCreate", 1), expect_deny)
+    r.case("pass a TaskUpdate at 12 rows", call("TaskUpdate", 1), expect_silent)
     r.lean(False)
     r.case("pass a long subject with lean off", call("TaskCreate", 81), expect_silent)
     return r.cases

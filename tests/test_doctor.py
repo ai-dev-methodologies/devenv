@@ -723,7 +723,8 @@ class ReplayTests(DoctorCase):
         self.assertEqual("PASS", r.status, r.evidence)
         cases = ("deny a long TaskCreate subject", "deny a long TaskUpdate subject", "pass a short TaskCreate subject",
                  "pass a short TaskUpdate subject", "pass a long subject with lean off")
-        for case in cases:
+        row_cases = ("deny a TaskCreate at 12 rows", "pass a TaskCreate at 11 rows", "pass a TaskUpdate at 12 rows")
+        for case in cases + row_cases:
             self.assertIn(case, r.evidence)
         hook = self.plugin / "scripts" / "hook_tasks.py"
         original = hook.read_text(encoding="utf-8")
@@ -731,7 +732,10 @@ class ReplayTests(DoctorCase):
                 ("denies nothing", "    if n <= SUBJECT_LIMIT:\n", "    if True:\n", cases[:2]),
                 ("denies everything", "    if n <= SUBJECT_LIMIT:\n", "    if False:\n", cases[2:4]),
                 ("ignores lean off", '    if not unknown and status.get("on") is not True:\n', "    if False:\n",
-                 cases[4:])):
+                 cases[4:]),
+                ("counts no rows", "    if n < limit:\n", "    if True:\n", row_cases[:1]),
+                ("refuses under the limit", "    if n < limit:\n", "    if False:\n", row_cases[1:2]),
+                ("holds an update to the rows", 'data.get("tool_name") != "TaskCreate"', "False", row_cases[2:])):
             with self.subTest(name):
                 mutate(hook, old, new)
                 evidence = self.assertReplay("FAIL", "replay-tasks")["replay-tasks"].evidence

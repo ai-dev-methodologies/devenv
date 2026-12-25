@@ -12,8 +12,8 @@ KNOWN_SECTIONS; a file with the older name keeps the four handoff ids only (so i
 Any other `## ` section prints `WARNING: rules file section outside override points: <title>` and is not
 applied. The user layer has no section restriction. Sections inside ``` or ~~~ fences are not sections.
 
-`## lean-limits` holds `key: positive integer` lines (keys in DEFAULT_LIMITS, read by limits, and in PEER_LIMITS, read
-by peer_limits). A later layer wins; a bad
+`## lean-limits` holds `key: positive integer` lines (keys in DEFAULT_LIMITS, read by limits, in PEER_LIMITS, read
+by peer_limits, and in TASK_LIMITS, read by task_limits). A later layer wins; a bad
 value keeps the value from the layer below it (the engine default when no layer set it) and warns. A value
 over LIMIT_CAP_FACTOR times the engine default is cut to that cap and warns: the model can write these
 files while lean mode is on, so without a cap one large value would turn the limits off.
@@ -174,6 +174,9 @@ DEFAULT_LIMITS = {"read_bytes": 32768, "read_lines": 400, "bash_bytes": 16384, "
 # The return gate's limits for a teammate's peer handoff turn (hook_return.py): read from `## lean-limits` by
 # peer_limits under the same rule, kept out of DEFAULT_LIMITS so limits() and the `points` table stay as they are.
 PEER_LIMITS = {"peer_return_lines": 5, "peer_return_chars": 300}
+# The rows a task list may hold before the task gate (hook_tasks.py) refuses a new task: read by task_limits, kept
+# out of DEFAULT_LIMITS for the same reason.
+TASK_LIMITS = {"task_rows": 12}
 # `## paths`: relative to the project toplevel. Only the structure keys have engine defaults; a project adds
 # its own keys (a ledger, a backlog) in its layer, and the engine never names them.
 PATH_DEFAULTS = {"improve_root": ".improve", "artifacts_root": "scratch", "records_root": ".claude/reports"}
@@ -453,8 +456,9 @@ def section_warnings(path: Path) -> list[str]:
 
 def limits(paths) -> tuple[dict, list[str]]:
     """Lean limits from the given layer files in order (None and missing files are skipped). Only a file
-    named devenv.local.md can set them. The PEER_LIMITS keys are peer_limits' own: not warned about, not returned."""
-    return read_limits(paths, DEFAULT_LIMITS, PEER_LIMITS, True)
+    named devenv.local.md can set them. The PEER_LIMITS and TASK_LIMITS keys are peer_limits' and task_limits' own:
+    not warned about, not returned."""
+    return read_limits(paths, DEFAULT_LIMITS, {**PEER_LIMITS, **TASK_LIMITS}, True)
 
 
 def peer_limits(paths) -> tuple[dict, list[str]]:
@@ -464,8 +468,13 @@ def peer_limits(paths) -> tuple[dict, list[str]]:
     return read_limits(paths, PEER_LIMITS, DEFAULT_LIMITS, False)
 
 
+def task_limits(paths) -> tuple[dict, list[str]]:
+    """The TASK_LIMITS value, read and warned about as peer_limits does for its own keys."""
+    return read_limits(paths, TASK_LIMITS, DEFAULT_LIMITS, False)
+
+
 def read_limits(paths, table, others, loud) -> tuple[dict, list[str]]:
-    """The `## lean-limits` values of the keys in `table` (limits, peer_limits). A key in `others` is skipped without
+    """The `## lean-limits` values of the keys in `table` (limits, peer_limits, task_limits). A key in `others` is skipped without
     a word; another key, and a file that cannot be read, warn only when `loud`."""
     values, warns = dict(table), []
     for path in paths:

@@ -64,6 +64,7 @@ flowchart TD
 - 메인 세션의 Bash 도구 명령 출력이 16 KiB나 200줄(기본값)을 넘으면 → 첫 40줄과 파일 경로로 바뀐다(lean 모드).
 - 서브에이전트의 반환이 30줄이나 2,500자(기본값)를 넘으면 → 줄여 오라고 되돌린다. 서브에이전트가 일을 마칠 때마다 많아야 한 번이다(lean 모드).
 - 80자를 넘는 할 일 제목으로 `TaskCreate`나 `TaskUpdate`를 부르면 → 호출이 거부된다. 서브에이전트도 같다(lean 모드).
+- 할 일 목록이 12줄일 때 메인 스레드가 `TaskCreate`를 부르면 → 목록에서 줄을 뺄 때까지 호출이 거부된다(lean 모드).
 - 모델이나 effort 없이 서브에이전트를 부르면 → 호출이 거부된다(에이전트 게이트).
 - 에이전트 게이트가 켜진 git 저장소에서, 앞 판정이 기록되지 않았거나 사용자 승인 없이 회차 상한을 넘는데 `Verdict file:` 줄이 있는 검토를 부르면 → 호출이 거부된다.
 - Write, Edit, Bash 호출이 세션 기록이나 장부에 쓰는 것으로 알아보이면 → 거부된다(늘 켜져 있다. [놓치는 형식이 있다](#훅이-막지-못하는-것)).
@@ -608,7 +609,7 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 - 순서는 안전장치가 아니다. 모델이 고칠 수 있는 프로젝트 층이 정해도 된다. 이 규칙은 메인이 따르는 규약이고 훅이 강제하지 않는다.
 
 ## 훅이 강제하는 것
-`hook_read.py`의 큰 Read 거부와 보고 턴 거부, Bash 출력 교체, 회신 길이 게이트, 할 일 제목 게이트, 프롬프트 메모는 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 나머지는 lean 모드와 관계없다: `hook_read.py`의 그 밖의 거부(lean 끄기 보호와 증거 보호 포함), Agent 게이트, Stop 훅(「컨텍스트 정지 훅」 참고), SubagentStart 훅, 서브에이전트 회신 저장, SessionStart의 묶음 갱신과 알림. lean 모드는 기본으로 켜져 있다. git 저장소 안이든 밖이든 모든 프로젝트와 폴더에서 켜져 있고, 사용자가 `/devenv:lean-off`로 끈 프로젝트만 꺼진다. 그 끔은 상태 파일에 `on: false`로 기록된다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 다시 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 꺼진 프로젝트의 위 폴더에서 연 세션은 따로 된 프로젝트라 켜진 채다. 예: 홈 폴더, 바깥 저장소.
+`hook_read.py`의 큰 Read 거부와 보고 턴 거부, Bash 출력 교체, 회신 길이 게이트, 할 일 게이트, 프롬프트 메모는 lean 모드가 켜진 프로젝트나 세션에서만 동작한다. 나머지는 lean 모드와 관계없다: `hook_read.py`의 그 밖의 거부(lean 끄기 보호와 증거 보호 포함), Agent 게이트, Stop 훅(「컨텍스트 정지 훅」 참고), SubagentStart 훅, 서브에이전트 회신 저장, SessionStart의 묶음 갱신과 알림. lean 모드는 기본으로 켜져 있다. git 저장소 안이든 밖이든 모든 프로젝트와 폴더에서 켜져 있고, 사용자가 `/devenv:lean-off`로 끈 프로젝트만 꺼진다. 그 끔은 상태 파일에 `on: false`로 기록된다. `/devenv:lean`은 이 프로젝트와 그 안의 모든 폴더에 모든 세션에서 다시 켠다. `/devenv:lean session`은 이 세션에만 켠다. `/devenv:lean status`는 상태만 알리고 켜지 않는다. 꺼진 프로젝트의 위 폴더에서 연 세션은 따로 된 프로젝트라 켜진 채다. 예: 홈 폴더, 바깥 저장소.
 
 | 훅 | 이벤트 | lean 모드가 켜져 있을 때 |
 |---|---|---|
@@ -621,12 +622,12 @@ setup은 엔진 기능이 전제하는 것은 묻지 않고 설치한다. 일하
 | `hook_subagent_start.py` | SubagentStart | lean 모드와 관계없다. 정의에 `omitClaudeMd: true`가 있는 서브에이전트에 `## worker-rules`를 넘기고(「서브에이전트와 지침」 참고), 레인 표지 1줄을 남긴다. 둘 다 그 서브에이전트의 SubagentStart마다 일어나며 재개와 팀원에게 보낸 메시지도 포함한다 |
 | `hook_agent.py` | PreToolUse(Agent, Task) | lean 모드와 관계없다. 위임 구조 묶음을 설치한 곳에서 다음 서브에이전트 호출을 거부한다: `model`·`effort`가 없거나 정의가 고정한 값과 다른 호출, 규칙을 어긴 이름이나 fork, 판정문이 기록되지 않았거나 회차 상한을 넘었는데 면제가 없는 검토 호출(이때 `exempt-check`를 실행한다), `## dispatch-check` 명령이 실패한 발주문, 판정할 수 없는 호출(「Agent 게이트」 참고) |
 | `hook_usage.py` | UserPromptExpansion, PreToolUse(Skill) | lean 모드와 관계없고, 아무것도 막거나 바꾸지 않는다. 개발자 모드가 켜져 있는 동안 devenv 스킬이 불릴 때마다 사용 기록 1줄을 남긴다(「개발자 모드와 실행 기록」 참고) |
-| `hook_tasks.py` | PreToolUse(TaskCreate, TaskUpdate) | 할 일 제목이 80자를 넘는 호출을 거부한다. 80자는 바꿀 수 없는 값이다. 메인 스레드와 서브에이전트에 똑같이 걸고, 다른 칸이 함께 있어도 거부한다. 할 일 알림이 나갈 때마다 제목이 모델에 다시 실리기 때문이다. 거부된 호출은 아무것도 저장하지 않고, 제목만 80자 이하로 바꾼 같은 호출은 통과한다(글자 수는 잘못 세기 쉬우니 여유를 두고 줄인다). 거부 글이 그 호출을 다시 보내는 방법을 알린다(줄인 제목, 잘라 낸 글은 설명 끝에). 훅은 글을 옮기지 않고, 옮기는 것은 호출을 다시 보내는 쪽이다 |
+| `hook_tasks.py` | PreToolUse(TaskCreate, TaskUpdate) | 할 일 제목이 80자를 넘는 호출을 거부한다. 80자는 바꿀 수 없는 값이다. 메인 스레드와 서브에이전트에 똑같이 걸고, 다른 칸이 함께 있어도 거부한다. 할 일 알림이 나갈 때마다 제목이 모델에 다시 실리기 때문이다. 거부된 호출은 아무것도 저장하지 않고, 제목만 80자 이하로 바꾼 같은 호출은 통과한다(글자 수는 잘못 세기 쉬우니 여유를 두고 줄인다). 거부 글이 그 호출을 다시 보내는 방법을 알린다(줄인 제목, 잘라 낸 글은 설명 끝에). 훅은 글을 옮기지 않고, 옮기는 것은 호출을 다시 보내는 쪽이다. 할 일 목록이 이미 12줄 이상이면 메인 스레드의 `TaskCreate`도 거부한다. 끝난 줄도 센다. 이 수는 `## lean-limits`의 `task_rows`이고 48까지 올릴 수 있다. 할 일 알림이 나갈 때마다 모든 줄이 모델에 다시 실리기 때문이다. 줄 수는 메인 전사에서 마지막 할 일 알림과 그 뒤에 성공한 할 일 호출로 센다. 거부 글이 끝난 줄의 번호와 빼야 할 줄 수를 알린다. 줄을 빼는 호출의 답이 온 뒤 새 메시지에서 같은 호출을 다시 보내면 통과한다. 훅은 할 일을 지우거나 고치지 않고, `TaskUpdate`는 줄 수 때문에 거부하지 않는다. 할 일 목록으로 팀을 돌리는 프로젝트는 `task_rows`를 올린다 |
 
 - Read와 Bash 훅은 메인 스레드에만 건다. 서브에이전트는 맡은 일에 필요한 것을 그대로 읽는다.
 - 바이너리 파일과 `~/.claude/handoffs/` 아래 파일은 거부하지 않는다. 다른 큰 파일의 줄 범위는 400줄 이하이고 고른 줄이 32 KiB 이하일 때만 통과한다.
 - 기준값은 규칙 층의 `## lean-limits` 절에서 온다(「규칙 층」 참고).
-- 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. Read·Bash·회신 길이·할 일 제목·프롬프트 훅은 켜짐처럼 판정하고 보이는 경고를 낸다(프롬프트 훅은 stderr 한 줄). 그래서 파일을 깨도 한도가 풀리지 않는다.
+- 읽을 수 없는 lean 상태 파일은 `unknown`이고 off가 아니다. Read·Bash·회신 길이·할 일·프롬프트 훅은 켜짐처럼 판정하고 보이는 경고를 낸다(프롬프트 훅은 stderr 한 줄). 그래서 파일을 깨도 한도가 풀리지 않는다.
 - 입력이 잘못되거나 내부 오류가 나면 훅은 exit 1로 끝난다. Claude Code는 이를 비차단 훅 오류로 보여 준다. `hook_usage.py`만 예외다. 언제나 아무것도 찍지 않고 exit 0으로 끝난다.
 
 ### Agent 게이트
@@ -1482,7 +1483,7 @@ flowchart TD
 | `limits` | 동시 에이전트 수와, 나아지지 않은 채 멈추기 전까지의 반복 수 | `/devenv:cycle` | 10, 2 |
 | `naming` | 에이전트 이름 규칙, 그리고 이름 없는 호출을 description으로 그 규칙에 묶는 `description: required` 줄(프로젝트 층만) | `/devenv:cycle` · 위임 구조 묶음이 설치된 곳의 Agent 게이트 | 이름은 그곳에서 Agent 게이트가 검사하고, 다른 곳에서는 검사하지 않는다. 이름 없는 호출은 description이 무엇이든 통과한다 |
 | `adapters` | 프로젝트가 사이클에 끼우는 선택 도구 | `/devenv:cycle` | 없음 |
-| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars`·`peer_return_lines`(5)·`peer_return_chars`(300) | 훅 | 엔진 상한: read_bytes 32768, read_lines 400, bash_bytes 16384, bash_lines 200, bash_head_lines 40, return_lines 30, return_chars 2500 |
+| `lean-limits` | `key: 숫자` 줄: `read_bytes`·`read_lines`·`bash_bytes`·`bash_lines`·`bash_head_lines`·`return_lines`·`return_chars`·`peer_return_lines`(5)·`peer_return_chars`(300)·`task_rows`(12) | 훅 | 엔진 상한: read_bytes 32768, read_lines 400, bash_bytes 16384, bash_lines 200, bash_head_lines 40, return_lines 30, return_chars 2500 |
 | `paths` | 프로젝트 개선 폴더를 적는 `key: 상대 경로` 줄. [프로젝트 경로](#프로젝트-경로) 참고 | `rules_layer.py paths`를 읽는 도구 · `/devenv:doctor`의 `work-paths` 줄 | improve_root .improve, artifacts_root scratch, records_root .claude/reports |
 | `worker-rules` | `CLAUDE.md`를 읽지 않는 서브에이전트마다 넘기는 규칙. 사용자 층 절의 `project: off`는 프로젝트 층의 것을 뺀다. [서브에이전트와 지침](#서브에이전트와-지침) 참고 | SubagentStart 훅 · `/devenv:doctor`의 `worker-rules` 줄 | CLAUDE.md를 읽지 않는 작업자는 규칙을 더 받지 않는다 |
 | `priority` | `N. <id>: <설명>` 줄: 작업 순서의 우선순위 등급, 위가 높다. 프로젝트 층의 절이 통째로 이긴다. [작업 순서](#작업-순서) 참고 | `devenv_engine.py priority` · SessionStart 훅 · `/devenv:doctor`의 `priority` 줄 | 우선순위 등급이 없다. priority 명령은 none을 출력한다 |
@@ -1503,7 +1504,7 @@ flowchart TD
 - `points`는 메인 세션의 명령이다. 읽기 훅이 서브에이전트에게 허용하는 엔진 명령 목록에 들어 있지 않다.
 
 - 핸드오프 지점 4개와 사이클 지점 14개는 스킬 문서를 읽는 모델이 적용한다. 코드는 그 내용을 검사하지 않는다. 예외는 엔진이 읽는다: `lane-ledger`, `review-rounds`의 `rounds:` 줄(프로젝트 층은 낮추기만 한다)과 사용자 층의 저장소 하나를 위한 줄(「검토 회차」 참고), `dispatch-check`의 `command:` 줄(모든 층의 명령을 실행한다. 「발주문 검사」 참고). `values`의 크기 상한은 검사기에 닿지 않는다. `check_handoff.py`는 24 KiB 고정값을 넘을 때 경고한다.
-- `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000, `peer_return_lines` 20.
+- `lean-limits` 값은 기준을 기본값의 4배까지만 올린다. 예: `read_lines` 1600, `return_lines` 120, `return_chars` 10000, `peer_return_lines` 20, `task_rows` 48. 잘리거나 잘못된 `task_rows` 값은 어디에도 보고되지 않는다.
 - 더 큰 값은 상한으로 잘라 쓰고 경고를 낸다. `/devenv:doctor`는 이를 `rules-limits` 줄에 WARN으로 보고한다.
 - 상한을 두는 이유: lean 모드가 켜져 있어도 모델이 규칙 파일을 쓸 수 있다. 상한이 없으면 값 하나로 기준이 꺼진다.
 
@@ -2032,7 +2033,8 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - settings는 설치하지 않는다.
 - 묶음에서 빠진 파일과 플러그인을 제거한 뒤의 파일은 지우지 않는다.
 - 출력 형식이 문서에 없는 도구(예: 에이전트 목록)의 큰 출력은 막지 못한다.
-- 할 일 제목 게이트는 호출할 때만 판정한다. 이미 저장된 긴 제목은 고칠 때까지 그대로다. 훅이 `timeout` 10초를 넘기면 긴 제목이 든 호출도 그대로 진행된다.
+- 할 일 게이트는 호출할 때만 판정한다. 이미 저장된 긴 제목은 고칠 때까지 그대로다. 이미 한도를 넘은 할 일 목록도 다음 `TaskCreate` 때까지 그대로다. 훅이 `timeout` 10초를 넘기면 긴 제목이 든 호출도 그대로 진행된다.
+- 할 일 게이트는 메인 전사에 보이는 것만 센다. 한 메시지에서 함께 부른 `TaskCreate`는 서로를 세지 못해 그만큼 한도를 넘을 수 있다. 줄을 지우는 호출과 한 메시지에 보낸 `TaskCreate`는 다시 거부된다. 서브에이전트가 더하거나 지운 줄은 다음 할 일 알림 때 세어진다. 다음 때에는 세지 않고 호출이 통과한다: 이 세션에 할 일 알림이 아직 없을 때, 마지막 알림이 전사의 끝에서 1 MiB보다 앞에 있을 때, 할 일이 모두 끝난 뒤 다음 알림이 올 때까지. 전사를 읽을 수 없으면 stderr 한 줄을 남기고 호출이 통과한다.
 - 거부된 설명 없는 `TaskUpdate`를 다시 보낼 때는 `TaskGet` 호출이 한 번 더 들고, 제목을 여러 번 바꾸는 할 일은 설명에 옛 글이 쌓인다.
 - 한 메시지에서 만든 할 일의 번호를 미리 짐작한 갱신은, 앞의 만들기가 거부되면 다른 할 일에 걸릴 수 있다.
 - lean 상태 파일 보호는 「훅이 막지 못하는 것」에 적은 모양을 거부하지 않는다(폴더를 옮긴 뒤 상대 이름, `..`나 glob, 링크, 옵션으로 받는 출력 파일과 제자리 고치기, 코드를 그대로 적은 인터프리터 호출, 실행 중에 만든 명령). 명령에 적힌 리다이렉션·`rm`·`mv`·`cp`와 상태 폴더로 가는 복사는 거부한다.

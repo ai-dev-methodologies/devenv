@@ -162,7 +162,9 @@ subagents can still read what their task needs.
   none. One send-back per agent names every reason at once.
 - A `TaskCreate` or `TaskUpdate` call whose subject is over 80 characters (a fixed limit) is refused, in
   subagents too. The refusal says how to send that call again (a shorter subject, the cut text at the end
-  of the description); the hook moves no text, so whoever sends the call again moves it.
+  of the description); the hook moves no text, so whoever sends the call again moves it. A `TaskCreate` of
+  the main thread is also refused while the task list holds 12 rows, finished ones included (`task_rows`):
+  take rows off with TaskUpdate as the refusal says, then send the call again in a new message.
 - At session start, a notice says lean mode is on and points back to these rules. While the project
   has no entry (on by default), the notice also names the limits and `/devenv:lean-off`, and the user
   sees it too, at every start.
