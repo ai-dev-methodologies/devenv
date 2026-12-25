@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -268,6 +267,8 @@ class RowsCase(HookCase):
 
     def setUp(self):
         super().setUp()
+        # its own repository, so the row limit of one around the temporary folder is not read
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True, capture_output=True)
         self.transcript = self.tmp / "main.jsonl"
         self.lines = []
         self.calls = 0
@@ -305,14 +306,14 @@ class RowsCase(HookCase):
         tool_input = tool_input or {"subject": "a new task", "description": "d"}
         return dict(self.call(tool, **tool_input), transcript_path=str(self.transcript))
 
-    def assertFull(self, payload, n, limit=12, finished=None, before="", keys=("hookSpecificOutput",)):
+    def assertFull(self, payload, n, limit=12, finished=None, keys=("hookSpecificOutput",)):
         """The one answer of a refusal for the rows: exactly these keys and this text (no `updatedInput`)."""
         code, out, err = self.run_hook(payload)
         self.assertEqual((0, ""), (code, err))
         self.assertIsNotNone(out, "the call was let through")
         self.assertEqual(set(keys), set(out))
         self.assertEqual({"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                          "permissionDecisionReason": before + rows_text(n, limit, finished)},
+                          "permissionDecisionReason": rows_text(n, limit, finished)},
                          out["hookSpecificOutput"])
         self.assertNotIn("NOT-TO-REPEAT", json.dumps(out))
         return out
@@ -549,7 +550,8 @@ class NotJudgedTests(RowsCase):
 
     def test_a_last_notice_of_another_shape_is_said(self):
         for name, content in (("no content", None), ("text", "NOT-TO-REPEAT"), ("a dict", {"NOT-TO-REPEAT": 1}),
-                              ("rows of text", ["NOT-TO-REPEAT"]), ("a row without an id", [{"status": "pending", "subject": "x"}]),
+                              ("rows of text", ["NOT-TO-REPEAT"]),
+                              ("a row without an id", [{"status": "pending", "subject": "x"}]),
                               ("a row without a status", [{"id": "NOT-TO-REPEAT", "subject": "x"}]),
                               ("rows without a subject", [{"id": str(i), "status": "pending"} for i in range(1, 13)]),
                               ("a subject that is no text", [{"id": "1", "status": "pending", "subject": 7}])):
@@ -567,25 +569,79 @@ class NotJudgedTests(RowsCase):
 
 
 class BothTests(RowsCase):
-    def test_a_slow_transcript_does_not_hold_back_the_refusal_of_a_long_subject(self):
+    def slow_hook(self, seconds):
+        """A copy of the hook where opening the transcript leaves the file `opened`, takes `seconds` and fails, and
+        where no thread can be started (on Windows subprocess needs them)."""
         scripts = self.tmp / "scripts"
         scripts.mkdir()
         for name in (HOOK.name, "devenv_state.py", "rules_layer.py", "lane_ledger.py"):
             shutil.copy(SCRIPTS / name, scripts)
         with open(scripts / "devenv_state.py", "a", encoding="utf-8") as fh:
-            fh.write("\n\n_open = regular_open\n\n\ndef regular_open(path):\n    import time\n"
-                     "    if str(path).endswith('main.jsonl'):\n        time.sleep(12)\n    return _open(path)\n")
-        self.notice(12)
-        call = self.new_task(subject="a" * 81)
-        start = time.monotonic()
-        code, out, err = self.run_hook(call, hook=scripts / HOOK.name)
-        self.assertLess(time.monotonic() - start, 8, "the hook's registered timeout is 10 seconds")
-        self.assertEqual((0, ""), (code, err))
-        self.assertEqual(TEXT_A.format(n=81), out["hookSpecificOutput"]["permissionDecisionReason"])
+            fh.write(f"""
 
-    def test_a_long_subject_and_a_full_list_are_one_refusal(self):
+import threading
+import time
+
+_open = regular_open
+
+
+def regular_open(path):
+    if not str(path).endswith("main.jsonl"):
+        return _open(path)
+    with open({str(self.tmp / "opened")!r}, "w"):
+        time.sleep({seconds})
+    raise OSError("slow")
+
+
+def _no_thread(self):
+    raise RuntimeError("can't start new thread")
+
+
+if sys.platform != "win32":
+    threading.Thread.start = _no_thread
+""")
+        return scripts / HOOK.name
+
+    def test_a_long_subject_is_refused_without_opening_the_transcript(self):
+        hook = self.slow_hook(12)
+        self.notice(12)
+        for tool, text in (("TaskCreate", TEXT_A), ("TaskUpdate", TEXT_B)):
+            deny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": text.format(n=81)}}
+            call = self.new_task(tool, subject="a" * 81)
+            no_path = {k: v for k, v in call.items() if k != "transcript_path"}
+            for name, payload in (("slow", call), ("no path", no_path), ("null", dict(call, transcript_path=None)),
+                                  ("missing", dict(call, transcript_path=str(self.tmp / "no" / "main.jsonl")))):
+                with self.subTest(tool=tool, transcript=name):
+                    self.assertEqual((0, deny, ""), self.run_hook(payload, hook=hook))
+                    self.assertFalse((self.tmp / "opened").exists(), "the transcript was opened")
+            with self.subTest(tool=tool, lean="unknown"):
+                self.break_state()
+                code, out, err = self.run_hook(call, hook=hook)
+                self.assertRegex(out.pop("systemMessage"), r"\A\[devenv\] lean state unknown \(.+\); a task subject of "
+                                                           r"81 characters judged as if lean mode were on\Z")
+                self.assertEqual((0, deny, ""), (code, out, err))
+            (self.root / "lean-mode.json").unlink()
+            with self.subTest(tool=tool, lean="off"):
+                devenv_state.lean_set(False, str(self.proj), root=self.root)
+                self.assertEqual((0, None, ""), self.run_hook(call, hook=hook))
+            (self.root / "lean-mode.json").unlink()
+            self.assertFalse((self.tmp / "opened").exists(), "the transcript was opened")
+
+    def test_a_slow_transcript_that_fails_is_said_for_a_short_subject(self):
+        hook = self.slow_hook(1)
+        self.notice(12)
+        self.assertPassed(self.new_task("TaskUpdate", subject="short"), hook=hook)
+        self.assertFalse((self.tmp / "opened").exists(), "an update needs no rows")
+        code, out, err = self.run_hook(self.new_task(), hook=hook)
+        self.assertEqual((1, None, "hook_tasks: task rows not counted (transcript not readable); call let through"),
+                         (code, out, err.strip()))
+        self.assertTrue((self.tmp / "opened").exists())
+
+    def test_a_long_subject_on_a_full_list_is_refused_for_one_reason_at_a_time(self):
         self.notice(rows(12, 3))
-        self.assertFull(self.new_task(subject="a" * 81), 12, finished="#3", before=TEXT_A.format(n=81) + " ")
+        self.assertDenied(self.new_task(subject="a" * 81), 81)
+        self.assertFull(self.new_task(subject="a" * 80), 12, finished="#3")
 
     def test_an_unreadable_lean_state_is_judged_as_on_and_said(self):
         self.break_state()
@@ -596,10 +652,6 @@ class BothTests(RowsCase):
         said = self.assertFull(self.new_task(), 12, keys=keys)["systemMessage"]
         self.assertRegex(said, r"\A\[devenv\] lean state unknown \(.+\); a task list of 12 rows judged as if lean mode "
                                r"were on\Z")
-        said = self.assertFull(self.new_task(subject="a" * 81), 12, before=TEXT_A.format(n=81) + " ",
-                               keys=keys)["systemMessage"]
-        self.assertRegex(said, r"\A\[devenv\] lean state unknown \(.+\); a task subject of 81 characters judged as if "
-                               r"lean mode were on\Z")
 
 
 class RowLimitTests(RowsCase):
@@ -615,7 +667,6 @@ class RowLimitTests(RowsCase):
         self.assertFull(self.new_task(), limit, limit)
 
     def test_a_layer_sets_the_limit(self):
-        subprocess.run(["git", "init", "-q", str(self.proj)], check=True, capture_output=True)
         self.layer(self.root, 14)  # the user layer under --root
         self.assertLimit(14)
         for value, limit in ((20, 20), (5, 5), (100, 48)):

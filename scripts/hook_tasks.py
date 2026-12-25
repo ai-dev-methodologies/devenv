@@ -13,15 +13,15 @@ calls of the main thread and of subagents alike (they share the list), the rows 
   The input is never rewritten. The reason is DENIED and one way to send the call again: READ_FIRST for a call other
   than TaskCreate whose `description` is not a string with more than blanks (a description replaces the saved one),
   ADD_CUT_TEXT for every other call, one without a `tool_name` included.
-- A TaskCreate without `agent_id` while the list holds `task_rows` rows or more (rules_layer.task_limits: 12, set in
-  `## lean-limits` of the user layer or the project layer of `cwd`, 48 at most) and lean mode is on: denied too. The
-  reason is ROWS_DENIED, the numbers of the finished rows (FINISHED_SHOWN at most) and MAKE_ROOM; no subject is in
-  it. With a long subject as well, one refusal holds both reasons. A TaskUpdate is never refused for the rows: it is
-  the way to make room. The hook changes and deletes no task.
+- A TaskCreate without `agent_id` whose subject passes, while the list holds `task_rows` rows or more
+  (rules_layer.task_limits: 12, set in `## lean-limits` of the user layer or the project layer of `cwd`, 48 at most)
+  and lean mode is on: denied too. The reason is ROWS_DENIED, the numbers of the finished rows (FINISHED_SHOWN at
+  most) and MAKE_ROOM; no subject is in it. A TaskUpdate is never refused for the rows: it is the way to make room.
+  The hook changes and deletes no task.
 - Any other call (no subject, a shorter one, one that is not a string, a shorter list, lean mode off): no output.
 Lean mode is asked for only when a limit is reached or the rows cannot be counted. An unreadable lean state is judged
-as on, and the refusal then carries a `systemMessage` that says so. A long subject is judged before the transcript is
-read, and the rows then get ROWS_SECONDS: past them the refusal names the subject alone.
+as on, and the refusal then carries a `systemMessage` that says so. The transcript is opened only for a call the
+second rule judges, so nothing about it can lift the refusal of a long subject.
 
 The rows (task_rows) are counted in the last WINDOW bytes of the main transcript (`transcript_path`): the ids of the
 last `task_reminder`, with the tasks created after it and without the ones deleted after it, or that a deletion did
@@ -35,25 +35,24 @@ variable changes it.
 Exit: 0 decided (refused or not). 1 for input that is not a JSON object with a `tool_input` object, a bad argument, a
 transcript that cannot be read, a last reminder of another shape or an internal error, with one `hook_tasks: ...` line
 on stderr that holds neither a subject, a path nor the exception's text: a non-blocking error, so the call goes ahead
-(a long subject is refused all the same when only the rows cannot be counted, and with lean mode off rows that cannot
-be counted are not said: exit 0, no output). Exit 2 is never used (it would block the call).
+(with lean mode off rows that cannot be counted are not said: exit 0, no output). Exit 2 is never used (it would
+block the call).
 
 Limits: a long subject already saved stays as it is, a list already long stays so until the next TaskCreate, and a
 hook that outruns its registered `timeout` (10 seconds) lets the call through. TaskCreate calls of one message do not
-count each other, and a TaskCreate in one message with the deletions that make room is refused again. A row a subagent
-added or deleted counts from the next reminder.
+count each other, and a TaskCreate in one message with the deletions that make room is refused again. A new task with a
+long subject on a full list is refused twice: for the subject, and for the rows when it is sent again. A row a
+subagent added or deleted counts from the next reminder.
 """
 import argparse
 import importlib.util
 import json
 import sys
-import threading
 from pathlib import Path
 
 SUBJECT_LIMIT = 80
 WINDOW = 1024 * 1024  # bytes read from the end of the transcript
 FINISHED_SHOWN = 10
-ROWS_SECONDS = 3  # for the rows of a call whose subject is refused already; the registered timeout is 10
 NO_SUCH_ROW = "Task not found"  # Claude Code's answer to a TaskUpdate of a task that is not there
 DENIED = ("[devenv] Denied: this task subject is {n} characters (limit {limit}); a subject is sent to the model again "
           "with every task reminder. Nothing changed, the other fields of this call included. ")
@@ -238,23 +237,6 @@ def subject_refusal(data):
     return (DENIED + way).format(n=n, limit=SUBJECT_LIMIT), f"a task subject of {n} characters"
 
 
-def rows_in_time(data, root):
-    """rows_refusal for a call whose subject is refused already, or None when the rows cannot be counted or are not
-    within ROWS_SECONDS: neither may lift that refusal (past its registered `timeout` the hook's answer is lost)."""
-    found = []
-
-    def count():
-        try:
-            found.append(rows_refusal(data, root))
-        except Exception:  # the call is refused all the same
-            pass
-
-    worker = threading.Thread(target=count, daemon=True)
-    worker.start()
-    worker.join(ROWS_SECONDS)
-    return found[0] if found else None
-
-
 def lean_state(data, root):
     """The lean state while lean mode is on or unknown, or None while it is off."""
     status = load_sibling("devenv_state").lean_status(data.get("cwd"), data.get("session_id"), root=root, strict=True)
@@ -266,28 +248,25 @@ def lean_state(data, root):
 
 def decide(data, root):
     """The hook's JSON answer for one PreToolUse input, or None to let the call through."""
-    refusals = [subject_refusal(data)]
-    if refusals[0] is None:
+    refusal = subject_refusal(data)
+    if refusal is None:  # a long subject is refused without the rows: counting them can fail or be slow
         try:
-            refusals = [rows_refusal(data, root)]
+            refusal = rows_refusal(data, root)
         except Exception:
             if lean_state(data, root) is None:  # said only while lean mode is on
                 return None
             raise
-        if refusals[0] is None:
-            return None
-        status = lean_state(data, root)
-    else:  # judged before the transcript is read
-        status = lean_state(data, root)
-        if status is not None:
-            refusals += [r for r in [rows_in_time(data, root)] if r is not None]
+    if refusal is None:
+        return None
+    status = lean_state(data, root)
     if status is None:
         return None
+    text, judged = refusal
     # an unreadable state is judged as on (breaking the file must not end lean mode); the notice goes with the answer
-    note = {"systemMessage": f"[devenv] lean state unknown ({status.get('error')}); {refusals[0][1]} "
+    note = {"systemMessage": f"[devenv] lean state unknown ({status.get('error')}); {judged} "
                              "judged as if lean mode were on"} if status.get("scope") == "unknown" else {}
     return dict(note, hookSpecificOutput={"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                          "permissionDecisionReason": " ".join(text for text, _ in refusals)})
+                                          "permissionDecisionReason": text})
 
 
 def main(argv=None):
