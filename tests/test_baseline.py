@@ -1742,11 +1742,12 @@ class ShippedBundleTests(unittest.TestCase):
                 ("judge", "unit-max"), ("judge", "max"))):
             with self.subTest(agent=name):
                 text = (agents / f"{name}.md").read_text(encoding="utf-8")
-                self.assertIn("`origin: <path:line>` (the place the input comes from: a call site in the repository "
-                              "that produces it, a line of a record such as a transcript, a return or a log, or the "
-                              "common retry a refused model makes next, such as writing the command to a file and "
-                              "running it or another spelling; the code line that mishandles the input is where to fix "
-                              "it and is not an origin; an input someone has to build on purpose is M)", text)
+                self.assertIn("`origin: <path:line>` (the place the input comes from: a call site that produces it, "
+                              "a line of a record such as a transcript, a return or a log, or the common retry a "
+                              "refused model makes next, such as writing the command to a file and running it or "
+                              "another spelling; the code line that mishandles the input is where to fix it and is not "
+                              "an origin; a bypass someone has to build on purpose, such as swapping a function, is M)",
+                              text)
                 self.assertNotIn("the code line that causes it", text)
 
     def agent_bodies(self):
