@@ -7,6 +7,7 @@ file is a name here, so none of its tests runs twice.
 """
 import ast
 import collections
+import hashlib
 import importlib.util
 import json
 import os
@@ -386,7 +387,7 @@ class ReturnCase(Record, replies.LeanReturnCase):
         self.refused(self.pointer("return file: missing.md"), "pointer-path")
 
     def retried(self, data):
-        """A stop that comes back after a send-back: let through unread, one `pass` line with `retry`."""
+        """A reply that comes back after a send-back: let through, one `pass` line with `retry`."""
         text, line = self.one_line(data)
         self.assertIsNone(text)
         self.full_line(line, "pass", self.proj, ["retry"])
@@ -413,6 +414,7 @@ class StopCase(Record, stops.LaneCase):
     HOOK = "hook_context.py"
     BACKGROUND = {"id": "bsdvcikyj", "type": "shell", "status": "running", "command": "sleep 900"}
     LANE = "a1111111111111111"
+    LISTED, UNLISTED = "rules/r-a.md", "rules/r-b.md"
 
     def payload(self, **changes):
         return super().payload(**{"session_id": SESSION, **changes})
@@ -430,6 +432,18 @@ class StopCase(Record, stops.LaneCase):
         other.write_text('{"n": 1}\n' * 50, encoding="utf-8")
         self.assertIsNone(stops.evidence_seal.start(self.payload(), self.root, self.home))
         return other
+
+    def placed(self, name):
+        """A sealed session with two placed files, one of them on the user's baseline-skip list, and `name` changed."""
+        claude, files = self.home / ".claude", {}
+        for key in (self.LISTED, self.UNLISTED):
+            (claude / key).parent.mkdir(parents=True, exist_ok=True)
+            (claude / key).write_bytes(b"placed\n")
+            files[key] = hashlib.sha256(b"placed\n").hexdigest()
+        self.user_rules(f"## baseline-skip\n- file: {self.LISTED}\n")
+        (self.root / "devenv-baseline.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+        self.sealed()
+        (claude / name).write_bytes(b"changed\n")
 
     def code_close_line(self):
         self.user_input()  # a close line is read only after this turn's start
@@ -450,6 +464,18 @@ class StopCase(Record, stops.LaneCase):
                                                        "name": "bg", "agent_id": self.LANE,
                                                        "returned_at": meta.stat().st_mtime})
         self.refused(self.payload(background_tasks=[self.BACKGROUND]), "main-idle")
+
+    def code_placed_listed(self):
+        self.placed(self.LISTED)
+        self.refused(self.payload(), "placed-listed")
+
+    def code_placed_record(self):
+        self.placed(self.UNLISTED)
+        self.refused(self.payload(), "placed-record")
+
+    def code_retry(self):
+        self.row("wu-3")
+        self.refused(self.payload(stop_hook_active=True), "waiting-row", "retry")
 
     def code_returned_lane(self):
         self.lane(self.LANE, "bg", finished=True)
@@ -537,7 +563,7 @@ class ReturnLineTests(ReturnCase):
         self.let_through(self.handback_input("done"))
         report = self.handback_input(replies.body(31))
         self.refused(report, "lines")
-        self.let_through(report)  # the retry after a denial is judged again and let through: a pass
+        self.retried(report)  # the report after a denial is judged again and let through: a pass
         self.let_through(self.peer("Round 2 went to the peer."))
 
     def test_c_calls_the_gate_does_not_judge_leave_no_line(self):
@@ -1003,10 +1029,14 @@ class SourceTests(unittest.TestCase):
     def stop_gaps(self, name=None, *swap):
         """The two halves of the Stop hook's codes, one of them with `swap` when `name` names it."""
         texts = {n: self.source(n, *(swap if n == name else ())) for n in ("hook_context.py", "lane_ledger.py")}
-        codes, unread = literal_codes(ast.parse(texts["hook_context.py"]),
-                                      ("verdict['codes']", "[c for r in reasons for c in r.codes]"))
+        tree = ast.parse(texts["hook_context.py"])
+        codes, unread = literal_codes(tree, ("verdict['codes']", "[c for r in reasons for c in r.codes]",
+                                             "evidence_codes(found)"))
+        [kinds] = [n.value for f in functions(tree, "evidence_codes") for n in f.body if isinstance(n, ast.Assign)]
+        codes |= {pair.elts[0].value for pair in kinds.elts}
         lost, lane = lane_codes(texts["lane_ledger.py"])
-        return unread, lost, (codes | lane) ^ set(table()["hook_context.py"])
+        # `retry` is no block code: usage_log.verdict writes it (code_retry is its real call)
+        return unread, lost, (codes | lane) ^ (set(table()["hook_context.py"]) - {"retry"})
 
     def test_h_the_codes_written_in_the_return_hook_are_its_row(self):
         self.assertEqual(([], set()), self.return_gaps())
@@ -1023,6 +1053,8 @@ class SourceTests(unittest.TestCase):
         context, lane = "hook_context.py", "lane_ledger.py"
         for name, swap, lost, gap in (
                 (context, ('coded(["context"],', 'coded(["contxt"],'), set(), {"context", "contxt"}),
+                (context, ('("placed-listed", found', '("placed-list", found'), set(),
+                 {"placed-listed", "placed-list"}),
                 (lane, ('("waiting-row", found', '("waiting-rows", found'), set(), {"waiting-row", "waiting-rows"}),
                 (lane, ('("returned-lane", items)', ""), {"items"}, {"returned-lane"}),
                 (lane, ('codes.append("main-idle")', "pass"), {"idle_line"}, {"main-idle"}),

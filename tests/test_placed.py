@@ -683,7 +683,11 @@ class BaselineSkipTests(unittest.TestCase):
         self.commit(state, first)
         self.skip(claude, self.RULE)
         self.alter(claude / self.RULE, "append")
-        self.blocks_once(home, state, data, claude / self.RULE)
+        result = self.turn(home, state, data)
+        self.assertEqual(result["changes"], [(str(claude / "devenv.local.md"), "section changed"),
+                                             (str(claude / self.RULE), "changed")])
+        self.assertIsNotNone(result["reason"])
+        self.quiet(self.turn(home, state, data))
 
     def test_a_turn_end_without_a_seal_compares_a_listed_file_with_the_install_record(self):
         for how in ("lost", "damaged", "never written"):
@@ -771,7 +775,8 @@ class BaselineSkipTests(unittest.TestCase):
                 self.assertIsNotNone(result["reason"])
                 self.assertNotIn(seal.SKIP_UNREAD, result["reason"])
         home, claude, state, data = self.seal_home("unread-quiet", self.recorded(self.TEXTS), self.TEXTS, broken)
-        self.quiet(self.seal_and_stop(home, state, data))
+        result = self.seal_and_stop(home, state, data)
+        self.assertEqual((result["changes"], result["reason"], result["message"]), ([], None, seal.LAYER_UNREAD))
 
     def test_a_listed_file_put_back_to_the_recorded_text_blocks_that_turn_end_only(self):
         for there in (True, False):

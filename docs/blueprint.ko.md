@@ -78,7 +78,7 @@ devenv는 스킬 8개와 훅 등록 12개를 담은 Claude Code 플러그인이�
 - **가드를 끄거나 약하게 하는 설정은 사용자 층에서만 읽는다.** 해당하는 설정은 다음과 같다. 프로젝트 파일에서는 읽지 않는다. 프로젝트 파일은 모델이 날마다 고치는 저장소에 있기 때문이다. 예외는 하나다. `lean-limits`는 프로젝트 층이 기본값의 4배까지 올릴 수 있다.
   - `## context-guard`·`## project-off`·`## lean-full-keywords`·`## doctor-settings`·`## cross-critic`
   - `## lane-ledger`의 `off: true`, `## worker-rules`의 `project: off`
-- **사용자 층의 가드 설정은 손으로만 고친다.** 여섯 절(`context-guard`·`lane-ledger`·`project-off`·`dispatch-check`·`review-rounds`·`cross-verify`)이 대상이다.
+- **사용자 층의 가드 설정은 손으로만 고친다.** 일곱 절(`context-guard`·`lane-ledger`·`project-off`·`dispatch-check`·`review-rounds`·`cross-verify`·`baseline-skip`)이 대상이다.
   - 그 절을 바꾸는 모델의 Write·Edit 호출을 거부한다.
   - 사용자 층 파일과 그 절의 낱말을 함께 적은 Bash 명령도 거부한다. 서브에이전트에도 같다.
   - 프로젝트의 `.claude/devenv.local.md`는 계속 쓸 수 있다.
@@ -207,7 +207,7 @@ flowchart LR
 flowchart TD
     IN["사용자 메시지"] --> P["UserPromptSubmit: hook_prompt<br/>lean 켜짐: 전체 응답 키워드나 질문이면 줄 상한을 푼다<br/>반환 알림과 다른 에이전트의 메시지는 읽지 않는다"]
     P --> T{"도구 호출"}
-    T -->|"Read, Write, Edit, Bash"| R["PreToolUse: hook_read<br/>lean: 큰 Read<br/>항상: lean 끄기 보호, 증거 보호, 보호 절 여섯, 서브에이전트의 장부 변경"]
+    T -->|"Read, Write, Edit, Bash"| R["PreToolUse: hook_read<br/>lean: 큰 Read<br/>항상: lean 끄기 보호, 증거 보호, 보호 절 일곱, 서브에이전트의 장부 변경"]
     R --> B["PostToolUse Bash: hook_bash<br/>lean: 큰 출력을 앞부분과 파일 경로로 바꾼다"]
     T -->|"TaskCreate, TaskUpdate"| TK["PreToolUse: hook_tasks<br/>lean: 80자를 넘는 할 일 제목을 거부한다"]
     TK --> T
@@ -374,7 +374,7 @@ flowchart TD
 |---|---|---|---|---|
 | UserPromptSubmit | `hook_prompt.py` | 사용자 메시지(붙여 넣은 글 제외). 턴을 다시 여는 반환 알림과 다른 에이전트의 메시지는 읽지 않는다 | 그 턴의 보고 줄 상한을 푸는 메모를 더한다 | lean 모드 끄기 |
 | SessionStart | `hook_session_start.py` | 지침 파일의 시작 부하, lean 상태, 묶음 버전, `## priority`, `## project-off` | 충돌 없는 묶음 갱신을 쓰고 알림을 더한다 | 끄지 않는다. 막는 것이 없다 |
-| PreToolUse(Read, Write, Edit, Bash) | `hook_read.py` | 파일 경로와 명령 문자열 | 큰 Read(lean). 항상: 모델의 lean 끄기, 증거 변경(링크와 권한 변경 포함), 사용자 층 보호 절 여섯의 변경, 서브에이전트의 `lanes` 변경 명령과 `review record`, 7절의 그 밖의 거부 | lean 부분은 lean 모드 끄기. 항상 부분은 끌 수 없다 |
+| PreToolUse(Read, Write, Edit, Bash) | `hook_read.py` | 파일 경로와 명령 문자열 | 큰 Read(lean). 항상: 모델의 lean 끄기, 증거 변경(링크와 권한 변경 포함), 사용자 층 보호 절 일곱의 변경, 서브에이전트의 `lanes` 변경 명령과 `review record`, 7절의 그 밖의 거부 | lean 부분은 lean 모드 끄기. 항상 부분은 끌 수 없다 |
 | PreToolUse(Agent, Task, SendMessage), `timeout` 360초 | `hook_agent.py` | `subagent_type`·`model`·`effort`·`name`, 정의의 고정값, 프롬프트의 `Verdict file:`·`Order file:` 줄, 메시지의 받는 쪽 | `model`이나 `effort`가 없거나 고정값과 다른 호출, 규칙을 어긴 이름이나 fork, 빠진 상향 근거 줄, 기록 안 된 판정문, 면제 없이 상한을 넘은 회차, 검사에 실패한 발주문, 다른 레인으로 보낸 둘째 판정, 판정할 수 없는 호출, 구조 검토가 필요한 단위의 레인에 메인 세션이 보내는 메시지 | `## project-off` `agent-gate`, 또는 위임 구조 묶음을 고르지 않음 |
 | PreToolUse(SubagentHandback) | `hook_return.py handback` | 서브에이전트의 보고, 그 type의 정의에 파일을 쓰는 도구가 있는지 | `return_lines`(30)나 `return_chars`(2,500)를 넘는 보고, 정의가 확인 표시를 요구하는데 없는 보고, 8줄이나 1,200자를 넘거나 파일을 가리키지 않는 포인터 회신. 에이전트마다 한 번 | lean 모드 끄기 |
 | PostToolUse(Bash) | `hook_bash.py` | Bash 출력 크기 | 16 KiB나 200줄을 넘는 출력을 앞 40줄과 파일 경로로 바꾼다 | lean 모드 끄기 |
@@ -559,7 +559,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 - `agent-gate`는 그 저장소에서 Agent 게이트의 검사를 모두 끈다. 검토 회차 세기와 발주문 검사도 꺼진다.
 - `lane-check`는 Stop 훅의 레인 검사를 끈다. `lanes` 명령과 SubagentStart 표지는 계속 동작한다.
 - `lane-idle`은 레인 검사 안의 유휴 검사만 끈다.
-- 증거 보호와 보호 절 여섯은 켜진 채로 남는다. 여기서 끌 수 있는 것은 이 세 장치뿐이다.
+- 증거 보호와 보호 절 일곱은 켜진 채로 남는다. 여기서 끌 수 있는 것은 이 세 장치뿐이다.
 - 꺼진 장치는 조용히 꺼지지 않는다.
   - 세션 시작 때 `[devenv] project-off: <devices> off for this repository`가 보인다.
   - 레인 검사가 꺼진 동안 그 저장소의 매 Stop이 레인 검사 알림을 보인다.
@@ -669,7 +669,7 @@ claude plugin marketplace remove devenv
 | 할 일 제목 게이트(`hook_tasks.py`) | lean 모드 켜짐. 서브에이전트 포함 | 제목이 80자를 넘는 `TaskCreate`·`TaskUpdate` 호출. 다른 칸이 함께 있어도 거부한다. 그 호출은 아무것도 저장하지 않고, 거부 사유가 다시 보내는 길을 알린다 | 읽을 수 없는 lean 상태는 켜짐처럼 판정하고 경고한다. 읽을 수 없는 입력이나 내부 오류는 막지 않는 오류이고 호출은 진행된다 | `/devenv:lean-off` | 이미 저장된 긴 제목은 그대로다. 훅이 `timeout` 10초를 넘기면 호출이 진행된다 |
 | lean 끄기 보호(`hook_read.py`, 스킬 설정) | 늘, 서브에이전트에서도(lean 모드 켜짐·꺼짐 모두) | lean 상태 파일의 Write·Edit, 그 파일로 가는 Bash 리디렉션·`rm`·`mv`·`cp`, 상태 폴더 자체를 대상으로 한 복사·옮기기·설치·동기화·풀기(훅 상태 보호), 상태 도구의 `lean off`를 실행하는 Bash. 모델은 `/devenv:lean-off`를 부를 수 없다. 상태 도구의 `lean on`은 통과한다. 꺼져 있는 동안은 세션이 시작할 때마다 사용자에게도 알린다 | 거부한다 | 끄지 않는다 | 인터프리터나 셸을 한 겹 더 거쳐 실행 중에 만든 명령은 거부하지 않는다. 풀기 명령의 묶은 선택지나 긴 별칭(`-xC`·`--cd`·`-od`), 목록 밖의 풀기 도구도 거부하지 않는다(그래서 알림을 둔다). 상태 도구와 `lean`·`off`를 함께 적은 무해한 Bash는 모든 프로젝트에서 거부한다. 훅은 호출의 작업 폴더로 프로젝트를 정하므로, 꺼진 저장소 밖으로 폴더를 옮긴 호출은 그 끔을 따르지 않는다 |
 | 증거 보호(`hook_read.py`) | 언제나. 서브에이전트 포함 | 세션 전사와 서브에이전트 meta 파일, 검토 면제 파일, 검토 회차 장부와 보관본, 레인 장부 폴더, 플러그인 설치 기록 `installed_plugins.json`과 설치된 플러그인 코드, 묶음 상태의 변경. Agent 게이트가 켜진 동안 놓인 에이전트 정의의 변경. 이들의 권한·속성 변경(`chmod` 등), `mkdir`, 링크(`ln`)도 변경으로 친다. 서브에이전트(`agent_id`가 붙은 호출)의 `lanes` 변경 명령과 `review record` | 보호 대상을 적은 호출은 거부한다. 다른 호출은 stderr 한 줄과 함께 진행한다. 훅이 다른 곳에서 실패하거나 시간이 다한 서브에이전트 호출은 무엇을 적었든 거부한다 | 끄지 않는다 | 실행 중에 만든 경로, `cd` 뒤 상대 이름 쓰기, 스크립트 파일, 변수에 통째로 담은 명령, 다른 인터프리터와 도구, 이 훅이 로드되지 않은 세션. 사용자가 요청한 정리도 거부한다 |
-| 사용자 층 보호 절(`hook_read.py`) | 언제나. 서브에이전트 포함 | `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds`·`## cross-verify`를 바꾸는 Write·Edit, 사용자 층 파일을 그 절의 낱말과 함께 적은 Bash | 증거 보호와 같다 | 끄지 않는다. 사용자가 손으로 고친다 | 파일을 바꿔치는 `cp`·`mv`, 실행 중에 만든 이름, 다른 도구는 거부하지 않는다. 그런 낱말을 적은 읽기용 Bash도 거부한다(받아들인 오판). 프로젝트의 `.claude/devenv.local.md`는 보호하지 않는다 |
+| 사용자 층 보호 절(`hook_read.py`) | 언제나. 서브에이전트 포함 | `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds`·`## cross-verify`·`## baseline-skip`을 바꾸는 Write·Edit, 사용자 층 파일을 그 절의 낱말과 함께 적은 Bash | 증거 보호와 같다 | 끄지 않는다. 사용자가 손으로 고친다 | 파일을 바꿔치는 `cp`·`mv`, 실행 중에 만든 이름, 다른 도구는 거부하지 않는다. 그런 낱말을 적은 읽기용 Bash도 거부한다(받아들인 오판). 프로젝트의 `.claude/devenv.local.md`는 보호하지 않는다 |
 | 서브에이전트 백그라운드 Bash 거부(`hook_read.py`) | 서브에이전트(`agent_id`가 붙은 호출)에서 늘. lean 모드 켜짐·꺼짐 모두 | `run_in_background`를 참 값(`true`나 참으로 읽히는 다른 값)으로 둔 Bash 호출(카운터 `guard` 20). 자기 백그라운드 명령이 도는 동안 턴을 끝낸 레인은 그 명령이 끝나도 깨어나지 않는다. 거부 사유는 같은 명령을 앞에서 돌려 기다리고, 호출마다 도구의 timeout 안에 끝나게 나눠 돌리고, 떠 있어야 하는 프로세스는 앞 실행 명령 안에서 띄워 반환 전에 끝내라고 알린다 | 그 서브에이전트 호출을 「could not be judged」 사유로 거부한다(카운터 `guard` 17) | 끄지 않는다 | Monitor 도구와 앞 실행 명령 안의 셸 `&`·`nohup`은 거부하지 않는다. 도구의 timeout을 넘긴 앞 실행 호출을 하네스가 백그라운드로 옮기는 경우도 이 거부가 막지 않는다. 메인 세션 호출은 판정하지 않는다 |
 | 서브에이전트 닫힌 목록(`hook_read.py`) | 서브에이전트에서 늘. 발주 봉인 폴더가 있는 저장소에서, 또는 그런 저장소에 닿는 경로를 적은 때에, 보호 이름을 실행하거나 쓰는 Bash 명령. 보호 이름은 증거 이름(발주 봉인 폴더·`<improve_root>/state`·판정문 파일)과 엔진 스크립트 이름이다 | 보호 이름이 실행되는 것(명령 낱말, 인터프리터가 돌리는 스크립트와 모듈, 코드, 읽기가 아닌 명령과 함께 저장한 본문), 쓰기 대상(리다이렉션, 읽기 표 밖 프로그램의 낱말, 그 프로그램에 넘기는 대입), 파이프·`< <(...)`·here-string·heredoc으로 그런 프로그램에 넘어가는 글에 있는 것. 프로그램의 제 낱말에 든 판정문 이름은 기록 자리에 닿을 수 있는 경로이거나, `이름=값` 낱말의 값이거나, 실행 때 만들어지거나, 파일로 리다이렉트하거나 쓰거나 코드를 실행하는 것으로 알려진 프로그램의 것일 때만 센다. 엔진 스크립트는 시험 실행과 엔진 읽기로만 실행할 수 있고, 쓰기 대상에서는 호출이 `~/.claude` 아래 경로를 적을 때만 이름을 센다. 보호 이름을 적은 호출에서 판정할 수 없는 것도 거부한다. 구현 tier의 판정문 heredoc은 어느 저장소에서나 거부한다 | 거부한다 | 끄지 않는다 | 세지 않는 것: 읽기 명령의 낱말, 커밋 메시지, 검색어, 주석, 보호 대상에 닿지 않는 glob. 놓치는 것: 저장한 파일을 다음 호출에서 실행하는 것, 프로그램의 출력을 파일에 받아 같은 호출에서 실행하는 것, 저장소의 엔진 소스를 바꾸는 것. 잘못 막는 것: 보호 이름을 적은 호출에서 실행 때 만들어지는 낱말, 증거 파일을 읽는 `awk` 같은 표 밖 프로그램, 증거 파일을 읽기만 하는 파이썬 코드 |
 | 서브에이전트 dispatch 거부(`hook_read.py`) | 서브에이전트에서 늘 | `dispatch order`·`close`·`merge`·`plan`. `--reseal` 없는 `order --dry-run`, `plan --dry-run`, `audit`은 통과한다 | 거부한다 | 끄지 않는다 | 변수에 통째로 담았거나 스크립트 파일에 만든 명령은 잡지 못한다 |

@@ -124,9 +124,18 @@ for all of them:
 2. Choose per file: ask about each listed file; note `--take <target>` for each one the user takes.
 3. Keep mine: the files stay as they are. A kept file that differs from the install record (`conflict-modified`)
    blocks the end of each main session turn until /devenv:setup puts the bundle version back or the user lists it.
-   Adding `- file: <target>` under `## baseline-skip` in `~/.claude/devenv.local.md` makes setup leave the file alone
-   and no longer report it as a conflict (it shows as one `skipped` line), and stops that block. A listed file that
-   the install record holds still blocks the end of that turn once when it changes during a session.
+   Only the user lists a file: they open `~/.claude/devenv.local.md` themselves and write the line. A session may not
+   change this section (the PreToolUse guard refuses the call), so do not try; show the user these lines as they are
+   here, without indentation (an indented heading is not read), one `- file:` line per kept file:
+
+```markdown
+## baseline-skip
+- file: <target>
+```
+
+   Setup then leaves a listed file alone and no longer reports it as a conflict (it shows as one `skipped` line), and
+   that block stops. An edit made while a session is open blocks the end of that turn once. A listed file that the
+   install record holds still blocks the end of that turn once when it changes during a session.
 
 For each `user-removed <target>` line (a file the user deleted after it was placed), say that it stays
 removed, and ask whether to place it again; yes adds `--take <target>`.

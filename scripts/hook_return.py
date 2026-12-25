@@ -126,7 +126,9 @@ An unreadable lean state is judged as on: the hook saves the reply, judges it as
 `systemMessage` warning to its answer (a pass, a send-back or a denial).
 The limits come from rules_layer.limits (user layer, then project layer; defaults 30 lines and 2500 characters).
 While developer mode is on, each reply judged here leaves one line with its reason codes (usage_log.verdict) once the
-answer is out; a subagent's reply let through because `stop_hook_active` is true is a `pass` line with `retry`.
+answer is out; a subagent's reply let through because `stop_hook_active` is true is a `pass` line with `retry`, and so
+is every report let through at the handback point once this gate denied one of the same agent in the session
+(denied_before: the marker is never removed, so a later report on another matter counts too).
 
 `--root` (tests and replay only) replaces the state folder for devenv_state, events.record and the saved replies; no
 environment variable changes it. A broken stdin JSON passes. Usage errors and engine errors exit 1, never
@@ -1133,6 +1135,20 @@ def mark_once(data, agent_id, session_id=None) -> bool:
     return True
 
 
+def denied_before(data, agent_id, session_id=None) -> bool:
+    """True when the marker of a denial (mark_once) of this session and agent is there. It only reads, for the usage
+    line of a report already let through; a marker that cannot be read, or that is not this gate's own, is False."""
+    try:
+        if not (SAFE_ID.fullmatch(agent_id) and Path(data).is_absolute()):
+            return False
+        marker = str(Path(data) / "handback" / agent_id)
+        with os.fdopen(devenv_state.regular_fd(marker, os.O_RDONLY | NOFOLLOW), "rb") as fh:
+            found = json.loads(fh.read(4096).decode("utf-8"))
+        return found == {"session_id": session_id if isinstance(session_id, str) else None, "agent_id": agent_id}
+    except Exception:  # the record is extra: the report is taken either way
+        return False
+
+
 def decide_handback(payload, root, data):
     if payload.get("tool_name") != HANDBACK_TOOL:
         return None
@@ -1152,6 +1168,7 @@ def decide_handback(payload, root, data):
     payload["devenv_judged"] = True
     hits, limits, found, pointer = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
+        payload["devenv_retry"] = denied_before(data, payload.get("agent_id"), payload.get("session_id"))
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
         return with_warning(None, warning)
