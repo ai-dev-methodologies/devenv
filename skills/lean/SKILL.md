@@ -157,8 +157,10 @@ subagents can still read what their task needs.
   days; never a file git tracks) comes as a digest when it is opened whole, with Read or `cat <file>`,
   and is over 30 lines or 2,500 characters. `line 17: …` in it is line 17 of the file: open what you need
   with the `sed` command it names, or with a Read of up to 100 lines or 6,000 characters. Do not open such
-  a text part by part from its start. When the user asks for the text itself (`full text`, `verbatim`; the
-  list is in the README), it comes whole until their next message.
+  a text part by part from its start. When the digest says it may be incomplete, read the lines it names
+  before you rely on its findings. When the user asks for the text itself (`full text`, `verbatim`; the
+  list is in the README), it comes whole until their next message or for 60 minutes, and the general
+  limits of a Read and of Bash output still hold in that time.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;
   so is one longer than 2,500 characters. Every return is first saved in full at
   `~/.claude/state/returns/<session id>/<agent id>-<n>.md` (removed after 14 days), and a send-back

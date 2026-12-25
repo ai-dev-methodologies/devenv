@@ -10,9 +10,10 @@ recorded `on: false`); the guards below act in every project.
   missing, the harness default) is at most `read_lines`, and the lines `offset` (from 1) and `limit` select are at
   most `read_bytes` bytes, counted in the same single scan that counts the file's lines. Files under the handoffs
   folder and binary files (a NUL byte in the first 8 KiB) pass. The reason names the size, the offset/limit way to
-  read a part and delegation; it never says how to turn enforcement off. For a text a subagent wrote (lane_text.py)
-  the reason starts with the way to its digest (`cat`, up to lane_text.CAT_BYTES bytes) or to its outline and its end,
-  and offers no larger range (lane_refusal), except in a turn where the user asked for a whole text.
+  read a part and delegation; it never says how to turn enforcement off. For a whole Read (no `offset`, no `limit`)
+  of a text a subagent wrote (lane_text.py) the reason starts with the way to its digest (`cat`, up to
+  lane_text.CAT_BYTES bytes) or to its outline and its end, and offers no larger range (lane_refusal), except in a turn
+  where the user asked for a whole text.
 - List of the texts subagents wrote (lean mode on or off): the path of a subagent's Write or Edit of a `.md` or `.txt`
   file that passed is added to `<state>/lane-files/` (note_lane_file, lane_text.note) once the judgement is over; a
   failure there changes nothing.
@@ -469,17 +470,17 @@ def report_turn_decision(tool_input, path, root, session, cwd):
     return deny(REPORT_TURN_REASON.format(path)), {"report_turn": 1, "guard": 0, "unknown": 0}
 
 
-def lane_refusal(path, nlines, nbytes, cwd, root, session):
-    """lane_text.refusal's sentence when the refused file is a text a subagent wrote, else None. None too in a turn
-    where the user asked for a whole text (lane_text.full_turn) and when lane_text cannot answer: the reason stays as it
-    was."""
+def lane_refusal(path, nlines, nbytes, max_lines, cwd, root, session):
+    """lane_text.refusal's sentence when the file of a refused whole Read is a text a subagent wrote, else None. None
+    too in a turn where the user asked for a whole text (lane_text.full_turn) and when lane_text cannot answer: the
+    reason stays as it was."""
     try:
         lane_text = load_sibling("lane_text")
         real = None if lane_text.full_turn(root, session) else lane_text.lane_file(path, cwd, root)
         if real is None:
             return None
         limits, _ = load_sibling("rules_layer").lane_limits([user_layer(root), project_layer(cwd)])
-        return lane_text.refusal(real, nlines, nbytes, limits)
+        return lane_text.refusal(path, real, nlines, nbytes, limits, max_lines)
     except (Exception, SystemExit):  # never OutOfTime, which is no Exception
         return None
 
@@ -527,7 +528,8 @@ def read_decision(tool_input, cwd, root, session=None):
               f"{max_lines} lines / {max_bytes} bytes for one read. Read it in parts with offset and limit "
               f"(limit at most {max_lines}), e.g. offset=1 limit={min(200, max_lines)}, then the next range; "
               f"or delegate reading and summarizing it to a subagent and keep only the summary here.")
-    lane = lane_refusal(path, nlines, nbytes, cwd, root, session)
+    whole = offset is None and limit is None  # a refused part keeps the advice on ranges
+    lane = lane_refusal(path, nlines, nbytes, max_lines, cwd, root, session) if whole else None
     if lane is not None:  # the way in for such a text stands first, and no larger range is offered beside it
         reason = (f"[devenv] {lane} Read denied: {path} is {nlines} lines / {nbytes} bytes, over the lean limit of "
                   f"{max_lines} lines / {max_bytes} bytes for one read; or delegate reading and summarizing it to a "

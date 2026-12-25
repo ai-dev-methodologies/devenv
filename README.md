@@ -592,20 +592,29 @@ With lean mode on, the main session gets the core of a text a subagent wrote, no
 | A part: a Read with `offset` or `limit` | Up to 100 lines and 6,000 characters: the part as it is. Over that: its first lines, and the `offset` of the next part |
 | A whole Read of a text over 400 lines or 32 KiB | Refused as before. The refusal starts with the way in: `cat <file>` for the digest, or, over 28,000 bytes, a `grep` for the outline and the range of the text's end |
 
-- A text a subagent wrote is a saved return, a `.md` file with `-verdict` in its name, or a `.md` or `.txt` file that a
-  subagent's Write or Edit changed in the last 14 days, in any session.
+- A text a subagent wrote is a saved return, a `.md` file with `-verdict` in its name, a verdict of the cross-verify
+  runner (`<stem>-xv-codex-<n>.md`, `<stem>-xv-claude-<n>.md`), or a `.md` or `.txt` file that a subagent's Write or
+  Edit changed in the last 14 days (today among them), in any session.
 - These always come whole: a file git tracks, any other kind of file, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
   `MEMORY.md`, `SKILL.md`, `requirements*.txt`, and a file in a `.claude` or `.devenv-handoff` folder (a saved return
-  aside). When git does not answer within 2 seconds, the text comes whole.
+  aside). For a link, the name and folders of the link and of the file behind it both count. When git does not answer
+  within 2 seconds, the text comes whole.
 - The digest of a verdict holds its first lines and one line per open finding, H first, with the fix and the evidence
-  field. The digest of any other text holds its first and last lines, the `- C<n>` rows with their results, the lines
-  that name a conclusion, a user decision, a failure or what remains, and its headings.
+  field. The digest of any other text holds its first and last lines, the `- C<n>` rows with their results (a row with a
+  failure first, and a shortened row keeps its failure), the lines that name a conclusion, a user decision, a failure or
+  what remains, and its headings.
 - Every line of a digest starts with its line number in the file (`line 17: …`), and the second line gives the `sed`
-  command that prints such a line whole. A line says so when a finding or a line is not shown, and when the findings do
-  not add up to the counts of the verdict's second line.
-- To get a text as it is, ask for it: `full text` or `verbatim`, or one of five Korean phrases listed in README.ko.md.
-  Until your next message, or for 60 minutes, only the general limits hold (400 lines or 32 KiB for a Read, 200 lines or
-  16 KiB for Bash). In a report turn a Read still follows the report turn's rule.
+  command that prints such a line whole. A line says so when a finding, a failed row or a line is not shown, and when
+  the findings do not add up to the counts of the verdict's second line.
+- `digest may be incomplete … read lines <a>-<b>` means that the verdict holds something the digest does not read: a
+  table row with a severity in a cell, fenced text, a second line of counts or one on line 3 to 5, or a finding whose
+  line says that it is closed or still open. Open those lines before you rely on the findings.
+- When a `cat` of such a text also prints so much to stderr that the output is over the general Bash limits, stderr is
+  cut to its first 10 lines and the path of the full output.
+- To get a text as it is, ask for it: `full text` or `verbatim`, or one of five Korean phrases listed in README.ko.md. A
+  phrase with `do not`, `don't`, `never` or `without` in the 20 characters before it does not count. Until your next
+  message, or for 60 minutes, only the general limits hold (400 lines or 32 KiB for a Read, 200 lines or 16 KiB for
+  Bash). In a report turn a Read still follows the report turn's rule.
 - A subagent always gets the text itself.
 
 ### Agent Gate
@@ -1728,11 +1737,25 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - A subagent started or woken in a report turn keeps the main thread's Read restriction until the turn that receives its return notice ends, even when it has nothing to do with the table (at most 60 minutes).
 - A digest or a part limit covers one Read or one `cat <file>`. A Grep, any other Bash read of the same text (`sed`,
   `head`, `grep`, a pipe, a joined command) and the sum of several parts come under the general limits only.
-- A text a subagent wrote through a shell command is not in the list of its texts, unless its name holds `-verdict`.
+- A text a subagent wrote through a shell command is known only by a verdict's name (`-verdict`, `-xv-codex-<n>`,
+  `-xv-claude-<n>`).
+- A path the hook does not recognize brings the text whole, as before: another spelling of the path on a volume that
+  ignores case, or a variable in the `cat` (`cat "$PWD/memo.md"`).
+- By its name alone, an untracked file of your own with `-verdict` in its name gets a digest too. So does every file
+  behind `~/.claude/state/returns` when that folder is a link to another place.
+- In a folder with a git repository of its own inside another repository, a text the outer one tracks can get a digest:
+  only the inner one is asked.
+- A digest reads the usual shapes of a verdict. It says that it may be incomplete rather than read a table, fenced text
+  or a second verdict in the same file.
+- The command that goes on through one very long line counts characters with `cut -c`. GNU `cut` counts bytes there, so
+  on Linux the pieces of a line that is not ASCII overlap, and a character can be split.
+- A file name with a newline in it can make a digest longer than its limit.
+- The path of a text is noted after the time limit of the judgment: when the state folder is on a mount that does not
+  answer, the answer to a Write that passed comes late. Under a state folder that is itself a link nothing is noted.
 - A text in a `.claude` folder comes whole, so the records a project keeps in the default `.claude/reports` get no digest.
 - For a text over 28,000 bytes whose whole Read is refused there is no digest: the refusal gives its outline and its end.
 - The marker of a turn that asked for a whole text stays until the user's next message, at most 60 minutes, also through
-  the turns that subagents' notices open.
+  the turns that subagents' notices open. A marker that cannot be removed holds for the rest of the 60 minutes.
 - A Write or Edit passes after a digest alone, as it does after a Read of a part.
 - When the report-turn marker folder `~/.claude/state/report-turn` is a link, the Stop hook does not remove the marker, so it stays for up to 60 minutes.
 - At SubagentStop, a teammate's turn is a peer handoff turn only when its transcript shows all of this: every message it received in the turn came in `teammate-message` tags from a known peer (a name it has sent to, other than `main` and `team-lead`) with nothing outside the tags and exactly one `teammate_id` a tag, every message it sent in the turn named a recipient other than `main` and `team-lead` and was delivered (a tool result without an error), and it sent to a known peer after the last one. Such a return is limited to `peer_return_lines` and `peer_return_chars` (5 lines and 300 characters by default, or `return_lines` and `return_chars` when smaller) without the check mark and pointer tests, and is sent back once over them with the request to say only whom it handed what and to send what the main session must know with SendMessage. A return with a `return file:` line, an unreadable lean state, a transcript that cannot be found or read, and any other doubt keep the usual limits. SubagentHandback does not do this, so in auto permission mode it never acts. `/devenv:doctor` does not report a cut or invalid `peer_return_*` value; the hook's stderr line does.

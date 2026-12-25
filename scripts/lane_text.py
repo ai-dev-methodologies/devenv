@@ -7,13 +7,20 @@ first lines up to the limit (part). A hook that cannot load this module, or that
 it did before the module was there; `OutOfTime` (hook_read.py, a BaseException) is never caught here.
 
 The list: `<state folder>/lane-files/<YYYY-MM-DD>.txt` (UTC), one JSON string per line, the path with every link
-resolved. A folder or a day file that is a link is not used. The first note of a day removes the files of days more
-than KEEP_DAYS back. A Write the harness refuses, or the user declines, after the hook passed it is noted too: its cost
-is a digest where the whole text would have come, and the digest names the way to the text.
+resolved. A folder or a day file that is a link is not used, and under a state folder that is itself a link nothing is
+written or removed. The list is that of KEEP_DAYS days, today among them: the first note of a day removes the files of
+the days before them, and the file of a day to come is neither read nor removed. A Write the harness refuses, or the
+user declines, after the hook passed it is noted too: its cost is a digest where the whole text would have come, and the
+digest names the way to the text.
 
 Lines are counted by the newline only, as `sed -n` counts them (str.splitlines also breaks at \\f and \\x85). A limit
 counts what the main thread gets: the notice, the newlines, and NUMBER_WIDTH characters per line for the number the
-harness puts before each line of a Read. A digest is made of the text the tool returned; the file is not read again.
+harness puts before each line of a Read. A digest is made of the text the tool returned; of the file, only the blank
+lines at its start are read again, for a `cat`, whose output comes without them (dropped_lines).
+
+A digest saves room and is no gate: a verdict in a shape it does not read is not read further, the digest says that it
+may be incomplete and names the lines (incomplete). The commands and the words in a digest, a part and a refusal hold
+the path as the call gave it (shell_word), never the resolved one.
 """
 from __future__ import annotations
 
@@ -33,7 +40,9 @@ RETURNS = "returns"  # hook_return.RETURNS: the saved returns
 KEEP_DAYS = 14
 DAY_NAME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})\.txt")
 SUFFIXES = (".md", ".txt")
-VERDICT_MARK = "-verdict"
+# A verdict's name, in lower case. The second is `<stem>-xv-<lane>-<n>.md` of cross_verify.py; its `confirm` and `stage`
+# files are named alike and are no lane's verdict.
+VERDICT_NAME = re.compile(r".*-verdict.*\.md|.+-xv-(?!confirm-|stage-)[a-z]+-[0-9]+\.md", re.S)
 # Texts the main thread follows as instructions or resumes from: it needs all of them, whoever wrote them.
 NEVER_NAMES = ("claude.md", "claude.local.md", "agents.md", "memory.md", "skill.md")
 REQUIREMENTS = re.compile(r"requirements.*\.txt")
@@ -45,7 +54,8 @@ SMALL = (10, 1000)  # lines, characters: within every limit (rules_layer.LANE_FL
 NUMBER_WIDTH = 7
 CAT_BYTES = 28000  # the harness cuts a Bash output near 30,000 bytes, so a `cat` of a larger text gives no digest
 END_LINES, END_BYTES = 60, 1 << 16
-LINE_STEP = 5000  # characters per step through one line that is over the limit by itself
+LINE_STEP = 4000  # characters per step through one line over the limit by itself: at four bytes each under bash_bytes
+START_BYTES = 4096  # of a file, read for the blank lines at its start
 
 # The words of a line worth showing, in English and in Korean (input data). Conclusion lines come before the others.
 CONCLUSION = re.compile(r"(?i)conclusion|verdict:")
@@ -71,14 +81,23 @@ SENTENCE = re.compile(r"(?<=[.!?])\s+(?=\S)")
 EVIDENCE = re.compile(r"\b(?:regress|class|origin|quote):")
 EVIDENCE_CHARS = 60
 C_ROW = re.compile(r"- (?:\*\*)?C\d+\b")
+ITEM = re.compile(r"#{1,6}\s|(?:[-*+]|\d+[.)])\s")  # a line that starts something of its own
 RESULT = re.compile(r"\bexit(?: code)?[ :=]*\d+|\bfailed \d+|FAIL\w*|\bPASS\b")
-BAD_RESULT = re.compile(r"FAIL|\bexit(?: code)?[ :=]*[1-9]\d*|\bfailed [1-9]\d*")
+# `ran 657 failed 0` counts no failure: a number after the word is its count, else the one before it.
+BAD_RESULT = re.compile(r"FAIL|\bexit(?: code)?[ :=]*-?[1-9]\d*|(?<![\w.-])rc[ :=]*-?[1-9]\d*|\bfailed[ :=]+[1-9]\d*|"
+                        r"\b[1-9]\d* (?:tests? |files? )?failed\b(?![ :=]+\d)")
 # A finding's head: list, heading or bold marks, then `{H,` `{H1,` `{[H new]`, or `[H]` `[H1]` `[H new]`, or `H1`, or
 # `H` and a middle dot.
 FINDING = re.compile(r"(?:(?:[-*>+]|(?P<level>#{1,6})|\d+[.)])\s+)*(?:\*\*|`)?"
                      r"(?:\{\s*\[?(?P<a>[HML])\d*(?=[\s,\]:])|\[(?P<b>[HML])\d*(?=[\s\]])|"
                      r"(?P<c>[HML])(?:\d+(?![\w~-])|(?=\s\u00b7\s(?![HML]\b))))")
 TAG = re.compile(r"[\s*]*\[([^\]]*)\]")
+# What a verdict may hold that the digest does not read (incomplete): fenced text, a table row with a finding's head,
+# and a head whose line speaks of the finding's state.
+FENCE = re.compile(r"\s*(?:```|~~~)")
+SEVERITY_CELL = re.compile(r"[\s*`\[]*[HML]\d*[\s*`\]]*")
+STATE_WORDS = re.compile(r"(?i)\bclosed\b|\bstill open\b")  # `not closed` too
+STATE_WORDS_KO = re.compile("닫힘")  # Korean input literal: closed
 DIGEST_WIDTHS = (300, 200, 130)
 EARLIER_WIDTHS = (300, 200, 130, 90)  # of a `- C<n>` row a later run of the same number has replaced
 FINDING_WIDTHS = ((400, 250), (400, 160), (400, 110), (250, 110))  # (H, M and L)
@@ -131,7 +150,10 @@ def note(path, cwd, root) -> None:
     real = resolved(path, cwd)
     if not real.lower().endswith(SUFFIXES):
         return
-    folder = state_folder(root) / LANE_FILES
+    state = state_folder(root)
+    if os.path.islink(state):  # what lies behind it may be somebody else's
+        return
+    folder = state / LANE_FILES
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not own_folder(folder):
         return
@@ -140,15 +162,22 @@ def note(path, cwd, root) -> None:
     new = not os.path.lexists(day)
     if not new and not stat.S_ISREG(os.lstat(day).st_mode):
         return
-    fd = os.open(day, open_flags(os.O_WRONLY | os.O_APPEND | os.O_CREAT), 0o600)
+    fd = os.open(day, open_flags(os.O_RDWR | os.O_APPEND | os.O_CREAT), 0o600)
     try:
-        os.write(fd, (json.dumps(real) + "\n").encode("ascii"))  # one call: lines of hooks that run at once stay whole
+        broken = os.lseek(fd, 0, os.SEEK_END) and (os.lseek(fd, -1, os.SEEK_END), os.read(fd, 1))[1] != b"\n"
+        line = ("\n" if broken else "") + json.dumps(real) + "\n"
+        os.write(fd, line.encode("ascii"))  # one call: lines of hooks that run at once stay whole
     finally:
         os.close(fd)
     if new:
         for found, old in day_files(folder):
-            if found < today - timedelta(days=KEEP_DAYS):
+            if found < first_day(today):
                 old.unlink(missing_ok=True)
+
+
+def first_day(today) -> date:
+    """The first of the KEEP_DAYS days that end with `today`."""
+    return today - timedelta(days=KEEP_DAYS - 1)
 
 
 def listed(real, root) -> bool:
@@ -156,10 +185,10 @@ def listed(real, root) -> bool:
     folder = state_folder(root) / LANE_FILES
     if not own_folder(folder):
         return False
-    since = datetime.now(timezone.utc).date() - timedelta(days=KEEP_DAYS)
+    today = datetime.now(timezone.utc).date()
     line = b"\n" + json.dumps(real).encode("ascii") + b"\n"
     for found, day in day_files(folder):
-        if found >= since:
+        if first_day(today) <= found <= today:
             with os.fdopen(os.open(day, open_flags(os.O_RDONLY)), "rb") as fh:
                 if line in b"\n" + fh.read():
                     return True
@@ -184,23 +213,33 @@ def tracked(real) -> bool:
         return True
 
 
+def followed(path) -> bool:
+    """True for the name or a folder of a text the main thread follows (NEVER_NAMES, NEVER_FOLDERS)."""
+    parts = path.lower().split(os.sep)
+    return parts[-1] in NEVER_NAMES or bool(REQUIREMENTS.fullmatch(parts[-1])) or any(p in NEVER_FOLDERS for p in parts)
+
+
 def lane_file(path, cwd, root):
-    """The real path of `path` when it is a text a subagent wrote, else None: a saved return, a `-verdict` file, or a
-    file of the list; never a text the main thread follows (NEVER_NAMES, NEVER_FOLDERS) or one git tracks."""
+    """The real path of `path` when it is a text a subagent wrote, else None: a saved return, a verdict by its name
+    (VERDICT_NAME), or a file of the list; never one git tracks, or one the main thread follows by the path given or by
+    the real one (followed). The folder of the saved returns lies in `.claude`, so a path in it is not asked that."""
     real = resolved(path, cwd)
     if not os.path.isfile(real):
         return None
-    if not real.startswith(os.path.realpath(state_folder(root) / RETURNS) + os.sep):
-        parts = real.lower().split(os.sep)
-        if parts[-1] in NEVER_NAMES or REQUIREMENTS.fullmatch(parts[-1]) or any(p in NEVER_FOLDERS for p in parts):
-            return None
-        if not (VERDICT_MARK in parts[-1] and parts[-1].endswith(".md")) and not listed(real, root):
-            return None
+    given = os.path.normpath(os.path.join(cwd, path) if isinstance(cwd, str) else path)
+    returns = state_folder(root) / RETURNS
+    saved, named = os.path.realpath(returns) + os.sep, os.path.abspath(returns) + os.sep
+    if not given.startswith((saved, named)) and followed(given):
+        return None
+    if not real.startswith(saved) and (followed(real) or not VERDICT_NAME.fullmatch(os.path.basename(real).lower())
+                                       and not listed(real, root)):
+        return None
     return None if tracked(real) else real
 
 
 def opened(data):
-    """(path, whole) of the one file a Read or a Bash `cat <file>` opened, or None for any other call."""
+    """(path as the call gives it, whole) of the one file a Read or a Bash `cat <file>` opened, or None for any other
+    call. A `~` at the start of a `cat`'s path is left for the caller to expand."""
     given = data.get("tool_input")
     if not isinstance(given, dict):
         return None
@@ -213,8 +252,29 @@ def opened(data):
             words = shlex.split(command) if isinstance(command, str) else []
         except ValueError:  # an open quote
             words = []
-        path = os.path.expanduser(words[1]) if len(words) == 2 and words[0] == "cat" else None
+        path = words[1] if len(words) == 2 and words[0] == "cat" else None
     return (path, whole) if isinstance(path, str) and path else None
+
+
+def shell_word(path) -> str:
+    """`path` as one word of a shell command; the `~` or `~name` it starts with stays outside the quotes."""
+    home, slash, rest = path.partition("/")
+    if slash and re.fullmatch(r"~[\w.-]*", home):
+        return home + slash + (shlex.quote(rest) if rest else "")
+    return shlex.quote(path)
+
+
+def dropped_lines(real, text) -> str:
+    """The blank lines at the start of the file `real` that `text`, the output of a `cat` of it, came without: the
+    harness drops them, and the digest names the file's own line numbers. Raises ValueError when the first START_BYTES
+    bytes hold no other line, OSError when the file cannot be read."""
+    with open(real, "rb") as fh:
+        lines = fh.read(START_BYTES).decode("utf-8", "replace").split("\n")
+    in_file, came = (next((n for n, line in enumerate(rows) if line.strip()), None)
+                     for rows in (lines, text.split("\n")))
+    if in_file is None or came is None or came > in_file:
+        raise ValueError("the lines before the text cannot be counted")
+    return "".join(line + "\n" for line in lines[:in_file - came])
 
 
 def full_turn(root, session) -> bool:
@@ -271,19 +331,24 @@ def last_sentence(text) -> int:
 def closing_row(text, width) -> str:
     """A `- C<n>` row with its front and its result kept: cut from the front alone it would show the command and hide
     what came of it. The result is an exit code or a count after the last arrow, else after the first one, else the last
-    of the row; without any, what follows the last arrow, or the last sentence. A failure, the last result and the end
-    of the row are kept too, as far as they fit."""
+    of the row; without any, what follows the last arrow, or the last sentence. The failures come before all of these
+    (the first always, the others as far as they fit); the last result and the end of the row are kept too, as far as
+    they fit."""
     if len(text) <= width:
         return text
     results = [m.span() for m in RESULT.finditer(text)]
     room, pieces = width * 7 // 10, []
-    bad = BAD_RESULT.search(text)
-    if bad:  # first: a row that shows a later success alone would hide it
+    for bad in BAD_RESULT.finditer(text):  # first: a row that shows a later success alone would hide them
+        if pieces and bad.end() <= pieces[-1][1]:
+            continue
         near = [end for start, end in results if bad.start() <= start and end <= bad.start() + 45]
-        failure = (max(0, bad.start() - 10), max(near, default=bad.end()))
-        pieces = [failure if failure[1] - failure[0] <= room // 2 else bad.span()]
-        room -= pieces[0][1] - pieces[0][0] + 3
-    most = room - 3
+        failure = (max(0, bad.start() - 10), max([bad.end(), *near]))
+        failure = failure if failure[1] - failure[0] <= width * 7 // 20 else bad.span()
+        if pieces and failure[1] - failure[0] + 3 > room:
+            break
+        pieces.append(failure)
+        room -= failure[1] - failure[0] + 3
+    most = max(1, room - 3)
     arrows = [at for at in (text.rfind("\u2192"), text.find("\u2192")) if at >= 0 and text[at + 1:].strip()]
     tail = arrows[0] if arrows else min(last_sentence(text), len(text) - most)
     after = [[end for start, end in results if at <= start and end <= at + 2 * most] for at in arrows]
@@ -342,18 +407,49 @@ def findings(lines) -> list:
         if is_closed(lines[no - 1], m.end()):
             continue
         stop = heads[i + 1][0] if i + 1 < len(heads) else len(lines) + 1
-        level, last = len(m.group("level") or "######"), no
-        if m.group("a") and re.search(r"\}\s*(?:\([^()]*\))?\s*$", lines[no - 1]):  # `{H, ...} (read)`: all of it
-            stop = no
-        for n in range(no + 1, stop):
-            line = lines[n - 1]
-            heading = HEADING.match(line)
-            if heading and len(heading.group(1)) <= level or END_WORDS.match(line) or END_WORDS_KO.match(line):
-                break
-            if line.strip():
-                last = n
-        out.append((m.group("a") or m.group("b") or m.group("c"), no, last))
+        out.append((m.group("a") or m.group("b") or m.group("c"), no, finding_end(lines, no, m, stop)))
     return out
+
+
+def finding_end(lines, no, m, stop) -> int:
+    """The number of the last line of the finding whose head `m` is on line `no`; `stop` is the line of the next one."""
+    level, last = len(m.group("level") or "######"), no
+    if m.group("a") and re.search(r"\}\s*(?:\([^()]*\))?\s*$", lines[no - 1]):  # `{H, ...} (read)`: all of it
+        return no
+    for n in range(no + 1, stop):
+        line = lines[n - 1]
+        heading = HEADING.match(line)
+        if heading and len(heading.group(1)) <= level or END_WORDS.match(line) or END_WORDS_KO.match(line):
+            break
+        if line.strip():
+            last = n
+    return last
+
+
+def incomplete(path, lines, count) -> list:
+    """The row that says a verdict holds what the digest does not read, as a list of one, else []: a table row with a
+    finding's head (SEVERITY_CELL), a fence (FENCE), counts (`count`, the pattern of a verdict's second line) that stand
+    twice or on line 3, 4 or 5, or a finding's head whose line speaks of its state (STATE_WORDS). The lines it names run
+    from the first head of a finding, open or not, to the end of the last one, and to the end of the text when counts
+    come after that; all lines when there is no head. A text is a verdict here by its name or by its counts."""
+    counts = [no for no, line in enumerate(lines, 1) if count.fullmatch(line.strip())]
+    twice, late = len(counts) > 1, bool(counts) and 2 < counts[0] < 6
+    if not (twice or late or counts == [2] or VERDICT_NAME.fullmatch(os.path.basename(path).lower())):
+        return []
+    heads = [(no, m) for no, m in ((n, FINDING.match(line)) for n, line in enumerate(lines, 1)) if m and no > 2]
+    rows = [no for no, line in enumerate(lines, 1) if line.lstrip().startswith("|")
+            and any(FINDING.match(cell.strip()) or SEVERITY_CELL.fullmatch(cell) for cell in line.split("|"))]
+    if not (twice or late or rows or any(FENCE.match(line) for line in lines)
+            or any(STATE_WORDS.search(lines[no - 1]) or STATE_WORDS_KO.search(lines[no - 1]) for no, _ in heads)):
+        return []
+    marks = [no for no, _ in heads] + rows
+    end = max((no for no, line in enumerate(lines, 1) if line.strip()), default=1)
+    first, last = min(marks, default=1), max(marks, default=end)
+    if heads and heads[-1][0] == last:
+        last = finding_end(lines, *heads[-1], len(lines) + 1)
+    if twice and counts[-1] > last:  # what a later verdict found is in no shape known here
+        last = end
+    return [f"digest may be incomplete (a table, fenced text, or more than one verdict): read lines {first}-{last}"]
 
 
 def finding_row(lines, first, last, width) -> str:
@@ -388,12 +484,12 @@ def where(first, last, sep="-") -> str:
     return f"{first}" if first == last else f"{first}{sep}{last}"
 
 
-def head_rows(real, lines, text, first, last, limits) -> list:
+def head_rows(path, lines, text, first, last, limits) -> list:
     """The two notices a digest starts with. A count of the session records looks for the first one's
     `[devenv] lane file`: do not change it."""
     return [f"[devenv] lane file: {len(lines)} lines, {len(text)} characters. This is a digest, not the whole file: "
             '"line 17" is line 17 of the file, the number to its left is not.',
-            f"[devenv] one line whole: sed -n '{where(first, last, ',')}p' {shlex.quote(real)} \u00b7 a part: Read "
+            f"[devenv] one line whole: sed -n '{where(first, last, ',')}p' {shell_word(path)} \u00b7 a part: Read "
             f"with offset and limit, up to {limits['lane_range_lines']} lines or {limits['lane_range_chars']:,} "
             "characters"]
 
@@ -406,9 +502,9 @@ def counts_text(pairs) -> str:
     return ", ".join(f"{k} {n}" for k, n in pairs)
 
 
-def digest(real, text, limits) -> str:
-    """The digest of a whole text, within `lane_file_lines` lines and `lane_file_chars` characters. Raises ValueError
-    when the limits leave no room for it."""
+def digest(path, text, limits) -> str:
+    """The digest of a whole text, within `lane_file_lines` lines and `lane_file_chars` characters; `path` is the one
+    the call gave. Raises ValueError when the limits leave no room for it."""
     lines = file_lines(text)
     rounds = load_sibling("review_rounds")
     m = rounds.COUNT_RE.fullmatch(lines[1].strip()) if len(lines) > 1 else None
@@ -420,85 +516,114 @@ def digest(real, text, limits) -> str:
             differ.append((k, int(m.group(i)), seen))
     counted, seen = counts_text((k, c) for k, c, _ in differ), counts_text((k, s) for k, _, s in differ)
     mismatch = [f"counted {counted}, found {seen}: read the lines 3-{len(lines)}"] if differ else []
+    doubt = incomplete(path, lines, rounds.COUNT_RE)
     if found:
-        rows = verdict_rows(real, lines, text, found, mismatch, limits)
+        rows = verdict_rows(path, lines, text, found, mismatch, doubt, limits)
     else:  # a structure verdict's pick, cause and options are its conclusion
         labels = [rounds.KO_STRUCTURE[k] for k in ("pick", "cause", "option")] if m else []
-        rows = other_rows(real, lines, text, labels, mismatch, limits)
+        rows = other_rows(path, lines, text, labels, mismatch, doubt, limits)
     if not fits(rows, limits):
         raise ValueError("no room for a digest")
     return "\n".join(rows)
 
 
-def verdict_rows(real, lines, text, found, mismatch, limits) -> list:
-    """The rows of a verdict: its first two lines and the next one, then a row per open finding, H before M before L."""
+def verdict_rows(path, lines, text, found, mismatch, doubt, limits) -> list:
+    """The rows of a verdict: its first two lines and the next one, then a row per open finding, H before M before L,
+    and `doubt` last."""
     found = sorted(found, key=lambda f: "HML".index(f[0]))  # stable: file order inside a severity
-    top = head_rows(real, lines, text, found[0][1], found[0][2], limits)
+    top = head_rows(path, lines, text, found[0][1], found[0][2], limits)
     third = next(no for no, line in enumerate(lines, 1) if no > 2 and line.strip())
     top += [f"line {no}: {key_row(lines[no - 1].strip(), 200)}" for no in (1, 2, third) if lines[no - 1].strip()
             and not any(first <= no <= last for _, first, last in found)] + mismatch
     for wide, narrow in FINDING_WIDTHS:
         rows = [f"line {where(first, last)}: {finding_row(lines, first, last, wide if k == 'H' else narrow)}"
                 for k, first, last in found]
-        if fits(top + rows, limits):
-            return top + rows
+        if fits(top + rows + doubt, limits):
+            return top + rows + doubt
     out = top
     for keep in range(len(rows) - 1, -1, -1):
         left = found[keep:]
         counts = [(k, sum(f[0] == k for f in left)) for k in "HML"]
         out = top + rows[:keep] + [f"not shown: {counts_text(c for c in counts if c[1])} "
-                                   f"(lines {min(f[1] for f in left)}-{max(f[2] for f in left)})"]
+                                   f"(lines {min(f[1] for f in left)}-{max(f[2] for f in left)})"] + doubt
         if fits(out, limits):
             break
     return out
 
 
-def other_rows(real, lines, text, labels, mismatch, limits) -> list:
+def failed_rows(lines) -> dict:
+    """{line number: the number of its `- C<n>` row} of the lines that hold a failure (BAD_RESULT) in such a row or in
+    the lines that belong to it: the ones right under it, up to a blank line or a line that starts something of its own
+    (ITEM, a closing line), and indented ones."""
+    out, row, blank = {}, 0, False
+    for no, line in enumerate(lines, 1):
+        if not line.strip():
+            blank = True
+            continue
+        if C_ROW.match(line):
+            row = no
+        elif line[0] not in " \t" and (blank or ITEM.match(line) or END_WORDS.match(line) or END_WORDS_KO.match(line)):
+            row = 0
+        blank = False
+        if row and BAD_RESULT.search(line):
+            out[no] = row
+    return out
+
+
+def other_rows(path, lines, text, labels, mismatch, doubt, limits) -> list:
     """The rows of a text that is no verdict: first the places of its first three text lines, its last two and its
-    `- C<n>` rows (each number's rows in the last block that has it, which is the newest run, before the earlier ones);
-    then, as far as there is room, conclusion lines (`labels` start one too), other key lines and headings."""
+    `- C<n>` rows, those with a failure (failed_rows) before the others and each number's rows in the last block that
+    has it, which is the newest run, before the earlier ones; then, as far as there is room, conclusion lines (`labels`
+    start one too), other key lines and headings. A row names the failures that found no room; `doubt` comes last."""
     full = [no for no, line in enumerate(lines, 1) if line.strip()]
-    closing = [no for no in full if C_ROW.match(lines[no - 1])]
+    closing = dict.fromkeys(no for no in full if C_ROW.match(lines[no - 1]))  # these are dicts: asked per line below
     last = {}  # number -> the rows of its last block of closing rows with no other text line between them
     for i, no in enumerate(full):
         if no in closing:
             block = i if not i or full[i - 1] not in closing else block
             rows = last.get(C_ROW.match(lines[no - 1]).group(), (block, []))
             last[C_ROW.match(lines[no - 1]).group()] = (block, (rows[1] if rows[0] == block else []) + [no])
-    newest = sorted(no for _, rows in last.values() for no in rows)
-    failed = [n for no, n in zip(full, full[1:]) if no in newest and BAD_RESULT.search(lines[no - 1])]
-    core = list(dict.fromkeys(full[:3] + full[-2:] + newest + failed))
-    earlier = [no for no in reversed(closing) if no not in core]
+    newest = dict.fromkeys(sorted(no for _, rows in last.values() for no in rows))
+    after = [n for no, n in zip(full, full[1:]) if no in newest and BAD_RESULT.search(lines[no - 1])]
+    bad = failed_rows(lines)
+    failures = [no for of_newest in (True, False) for pair in bad.items() if (pair[1] in newest) == of_newest
+                for no in pair]  # each with the row it belongs to
+    core = dict.fromkeys([*full[:3], *full[-2:], *(no for no in failures if bad.get(no, no) in newest), *newest,
+                          *after])
+    earlier = dict.fromkeys(no for no in [*failures, *reversed(closing)] if no not in core)
     key = [no for label in labels for no in full if lines[no - 1].startswith(label)]
     key += [no for r in ((CONCLUSION, CONCLUSION_KO), (KEY_WORDS, KEY_WORDS_KO)) for no in full
             if r[0].search(lines[no - 1]) or r[1].search(lines[no - 1])]
-    key = [no for no in dict.fromkeys(key) if no not in core + earlier]
+    key = [no for no in dict.fromkeys(key) if no not in core and no not in earlier]
     headings = [no for no in full if HEADING.match(lines[no - 1])]
     first = (full or [1])[0]
-    top = head_rows(real, lines, text, first, first, limits) + mismatch
+    top = head_rows(path, lines, text, first, first, limits) + mismatch
 
     def rows_of(shown, widths):  # widths: (of the lines with a place, of an earlier closing row, of the others)
-        rows = [(no, closing_row if no in closing else key_row, widths[0 if no in core else 1 if no in earlier else 2])
-                for no in sorted(shown)]
+        rows = [(no, closing_row if no in closing or no in bad else key_row,
+                 widths[0 if no in core else 1 if no in earlier else 2]) for no in sorted(shown)]
         rows = [f"line {no}: {cut(lines[no - 1].strip(), width)}" for no, cut, width in rows]
-        return top + rows + [f"shown {len(shown)} of {len(lines)} lines"] * (len(shown) < len(full))
+        left = sorted(bad.keys() - set(shown))
+        rows += [f"not shown: {len(left)} failed rows (lines {left[0]}-{left[-1]})"] if left else []
+        return top + rows + [f"shown {len(shown)} of {len(lines)} lines"] * (len(shown) < len(full)) + doubt
     pairs = [(w, e) for w in DIGEST_WIDTHS for e in EARLIER_WIDTHS if e <= w]
     narrow = DIGEST_WIDTHS[-1]
-    tries = [(core + earlier + key, (w, e, w)) for w, e in pairs]  # everything; else the others go narrow first
-    tries += [(wanted, (w, e, narrow)) for wanted in (core + earlier + key, core + earlier) for w, e in pairs]
+    rest = [*core, *earlier]
+    tries = [(rest + key, (w, e, w)) for w, e in pairs]  # everything; else the others go narrow first
+    tries += [(wanted, (w, e, narrow)) for wanted in (rest + key, rest) for w, e in pairs]
     tries += [(core, (w, EARLIER_WIDTHS[-1], narrow)) for w in DIGEST_WIDTHS]
     widths = next((widths for wanted, widths in tries if fits(rows_of(wanted, widths), limits)), tries[-1][1])
     shown = []
-    for no in dict.fromkeys(core + earlier + key + headings):
+    for no in dict.fromkeys(full[:3] + full[-2:] + failures + rest + key + headings):
         if fits(rows_of(shown + [no], widths), limits):
             shown.append(no)
     return rows_of(shown, widths)
 
 
 # --- a part --------------------------------------------------------------------------------------------
-def part(real, text, start, total, limits) -> str:
-    """The first lines of a part that is over the limit, up to the limit, and where the next one starts. `start` is the
-    file's number of the part's first line, `total` the number of the file's lines."""
+def part(path, text, start, total, limits) -> str:
+    """The first lines of a part that is over the limit, up to the limit, and where the next one starts. `path` is the
+    one the call gave, `start` the file's number of the part's first line, `total` the number of the file's lines."""
     lines, most = file_lines(text), limits["lane_range_chars"]
 
     def cut_at(count):
@@ -513,7 +638,7 @@ def part(real, text, start, total, limits) -> str:
 
     def way(shown):
         after = f"; after the line's end, offset={start + 1}" if start < total else ""
-        return (f"[devenv] line {start} is longer than one part; next: sed -n '{start}p' {shlex.quote(real)} | "
+        return (f"[devenv] line {start} is longer than one part; next: sed -n '{start}p' {shell_word(path)} | "
                 f"cut -c {shown + 1}-{shown + LINE_STEP}, then add {LINE_STEP} to both numbers{after}")
     shown = most - size(["", way(most)])
     if shown < 1:
@@ -522,10 +647,12 @@ def part(real, text, start, total, limits) -> str:
 
 
 # --- the refusal of a whole open -----------------------------------------------------------------------
-def refusal(real, nlines, nbytes, limits) -> str:
+def refusal(path, real, nlines, nbytes, limits, read_lines) -> str:
     """The sentence hook_read.py puts first when it refuses to open a lane file whole: the way to its digest, or, for a
-    text a `cat` would cut, to its outline and its end. It holds the engine's words, the path and numbers only."""
-    path, lines, chars = shlex.quote(real), limits["lane_range_lines"], limits["lane_range_chars"]
+    text a `cat` would cut, to its outline and its end. It holds the engine's words, the path as the call gave it and
+    numbers only; no part it names is over `read_lines` lines, the limit of one Read."""
+    path, chars = shlex.quote(path), limits["lane_range_chars"]
+    lines = min(limits["lane_range_lines"], read_lines)
     if nbytes <= CAT_BYTES:
         return f"A subagent wrote this file: cat {path} gives its digest with line numbers."
     with open(real, "rb") as fh:

@@ -36,11 +36,12 @@ less than 60 minutes old, the main thread's Reads are limited to the session's r
 session id outside `^[A-Za-z0-9_-]{1,128}$` gets no marker. A marker that cannot be removed or written costs one
 stderr line; the prompt still passes. These phrases are separate from the full-answer keywords.
 
-Full-text turn: a prompt that asks for a text itself (TEXT_PHRASES, or TEXT_PHRASES_KO with no NOT_WORDS_KO, the Korean
-"do not", right after it) writes a second marker, `<state folder>/report-turn/<session_id>.full.json`, removed and left
-alone by the same prompts as the first. While it is less than 60 minutes old, a text a subagent wrote comes under the
-general limits only: no digest and no part limit (lane_text.py, hook_bash.py, hook_read.py). The hook's output does not
-change, and neither the full-answer keywords nor the report phrases write this marker.
+Full-text turn: a prompt that asks for a text itself (TEXT_PHRASES with no NOT_WORDS in the 20 characters before it, or
+TEXT_PHRASES_KO with no NOT_WORDS_KO, the Korean "do not", in the 12 characters after it) writes a second marker,
+`<state folder>/report-turn/<session_id>.full.json`, removed and left alone by the same prompts as the first. While it
+is less than 60 minutes old, a text a subagent wrote comes under the general limits only: no digest and no part limit
+(lane_text.py, hook_bash.py, hook_read.py). The hook's output does not change, and neither the full-answer keywords nor
+the report phrases write this marker.
 
 Lean mode is on by default (off only where the user recorded `on: false`). An unreadable lean state is judged as on,
 with one stderr line. `--root DIR` (tests and replay only; no environment
@@ -85,7 +86,9 @@ KO_INNER_PARTICLES = "을를의"  # Korean input literals: one particle allowed 
 # The words that ask for a text itself: for this turn the digest and the part limit of lane_text.py stay out of the way.
 TEXT_PHRASES = ("full text", "verbatim")
 TEXT_PHRASES_KO = ("전문 보여", "전문을 보여", "전문 그대로", "원문 그대로", "통째로 보여")  # Korean input literals
-NOT_WORDS_KO = r"\s?주?\s?지\s?(?:마|말)"  # Korean input literals: "do not" right after such a phrase
+NOT_WORDS = r"\b(?:do not|don't|never|without)\b"  # in the NOT_BEFORE characters before a TEXT_PHRASES phrase
+NOT_WORDS_KO = r"지\s?(?:마|말|않)"  # Korean input literals: "do not", in the NOT_AFTER characters after a phrase
+NOT_BEFORE, NOT_AFTER = 20, 12
 SESSION_NAME = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 REPORT_TURN = "report-turn"  # folder under the state folder; hook_read.py reads the same name
 REPORT_MARK, TEXT_MARK = ".json", ".full.json"  # a session's two markers in it; lane_text.full_turn reads the second
@@ -186,10 +189,12 @@ def has_report_phrase(text):
 
 
 def has_text_phrase(text):
-    """True when `text` (normalized) asks for a text itself: a TEXT_PHRASES phrase (word edges), or a TEXT_PHRASES_KO
-    phrase, with or without its space, that no "do not" follows (NOT_WORDS_KO)."""
-    return any(has_word(text, p) for p in TEXT_PHRASES) or any(
-        re.search(p.replace(" ", r"\s?") + f"(?!{NOT_WORDS_KO})", text) for p in TEXT_PHRASES_KO)
+    """True when `text` (normalized) asks for a text itself: a TEXT_PHRASES phrase (word edges) with no NOT_WORDS close
+    before it, or a TEXT_PHRASES_KO phrase, with or without its space, with no NOT_WORDS_KO close after it."""
+    english = (m.start() for p in TEXT_PHRASES for m in re.finditer(rf"(?<![a-z0-9]){p}(?![a-z0-9])", text))
+    korean = (m.end() for p in TEXT_PHRASES_KO for m in re.finditer(p.replace(" ", r"\s?"), text))
+    return (any(not re.search(NOT_WORDS, text[max(0, at - NOT_BEFORE):at]) for at in english)
+            or any(not re.search(NOT_WORDS_KO, text[at:at + NOT_AFTER]) for at in korean))
 
 
 def marker_path(session, root, mark=REPORT_MARK):

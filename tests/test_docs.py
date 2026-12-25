@@ -2066,7 +2066,7 @@ LEGACY_INPUT_LINES = {
                                "KO_REPORT_PHRASES = (", "KO_REPORT_FOLLOWERS = ", "KO_INNER_PARTICLES = ",
                                "TEXT_PHRASES_KO = (", "NOT_WORDS_KO = "),
     "scripts/lane_text.py": ("CONCLUSION_KO = ", "KEY_WORDS_KO = ", "END_WORDS_KO = ", "CLOSED_WORDS_KO = ",
-                             "FINDINGS_HEAD_KO = ", "FIX_WORDS_KO = "),
+                             "FINDINGS_HEAD_KO = ", "FIX_WORDS_KO = ", "STATE_WORDS_KO = "),
     "scripts/dispatch_check.py": ("KO_LABELS = ", "KO_WORDS = "),
     "scripts/hook_return.py": ("KO_METHOD_MARKS = ",),
 }

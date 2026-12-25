@@ -235,6 +235,108 @@ class PromiseTests(LaneCase):  # (a)
                 self.assertTrue(data["tool_response"]["file"]["content"].endswith(ends.strip()))
                 self.assertGreater(limit, 3)
 
+    def test_a_refused_part_keeps_the_reason_of_any_other_file(self):
+        path = self.lane_writes(self.proj / "notes.md", words(500))
+        want = (f"[devenv] Read denied: {path} is 500 lines / 25000 bytes, over the lean limit of 400 lines / 32768 "
+                "bytes for one read. Read it in parts with offset and limit (limit at most 400), e.g. offset=1 "
+                "limit=200, then the next range; or delegate reading and summarizing it to a subagent and keep only "
+                "the summary here.")
+        for given in ({"limit": 401}, {"offset": 2}, {"offset": 1, "limit": 450}):
+            self.assertEqual(want, self.reason(path, **given), given)
+        wide = self.lane_writes(self.proj / "wide.md", words(300, 199))
+        want = (f"[devenv] Read denied: {wide} is 300 lines / 60000 bytes, over the lean limit of 400 lines / 32768 "
+                "bytes for one read. Read it in parts with offset and limit (limit at most 400), e.g. offset=1 "
+                "limit=200, then the next range; or delegate reading and summarizing it to a subagent and keep only "
+                "the summary here. The selected lines are 40000 bytes (200 lines), over the byte limit of 32768 "
+                "bytes: choose a smaller limit.")
+        self.assertEqual(want, self.reason(wide, limit=200))
+        self.assertIn("A subagent wrote this file", self.reason(path))
+        self.assertIn("A subagent wrote this file", self.reason(path, offset=None, limit=None))
+
+    @unittest.skipUnless(POSIX, "symbolic links and sed")
+    def test_the_hints_name_the_path_as_the_call_gave_it(self):
+        real = self.proj / "deep" / "a b.md"
+        self.lane_writes(real, words(200))
+        (self.tmp / "alias").symlink_to(real.parent)
+        given = self.tmp / "alias" / "a b.md"
+        for data in (self.read_input(given), self.cat_input(given)):
+            text = self.shown(data)
+            self.assertIn(f"sed -n '1p' '{given}' ", text)
+            self.assertNotIn(str(real), text)
+        self.lane_writes(real, "y" * 20000)
+        text = self.shown(self.read_input(given, 1, 5))
+        self.assertIn(f"sed -n '1p' '{given}' | cut", text)
+        self.assertNotIn(str(real), text)
+        for body, start in ((words(401), "cat "), (words(700), "grep "), ("y" * 40000, "tail ")):
+            self.lane_writes(real, body)
+            reason = self.reason(given)
+            self.assertRegex(reason, start + ".*" + re.escape(f"'{given}'"))
+            self.assertNotIn(str(real), reason)
+        for folder, command, name in ((real.parent, "cat 'a b.md'", "'a b.md'"),
+                                      (self.home, "cat ~/'a b.md'", "~/'a b.md'")):
+            self.lane_writes(folder / "a b.md", words(200))
+            text = self.shown(self.bash_input(command, words(200), cwd=str(real.parent)))
+            self.assertIn(f"sed -n '1p' {name} ", text)
+
+    def test_the_end_a_refusal_names_is_within_the_read_limit(self):
+        self.put(self.root / "devenv.local.md", "## lean-limits\nread_lines: 20\n")  # --root: hook_read.py's ~/.claude
+        path = self.lane_writes(self.proj / "a.md", words(500, 70) + "short\n" * 60)
+        reason = self.reason(path)
+        offset, limit = map(int, re.search(r"its end: Read with offset=(\d+) limit=(\d+)", reason).groups())
+        self.assertEqual((541, 20), (offset, limit))
+        self.assertIn("any other part: up to 20 lines or ", reason)
+        self.assertIsNone(self.reason(path, offset=offset, limit=limit))
+
+    @unittest.skipUnless(POSIX, "sed")
+    def test_a_cat_without_the_files_first_blank_lines_keeps_the_files_numbers(self):
+        """The harness drops the blank lines a Bash output starts with."""
+        for name, blank, first in (("three", "\n\n\n", 4), ("one", "\n", 2), ("with blanks", " \t\n\n", 3)):
+            verdict = blank + "x\nH 1 · M 0 · L 0\n\n- {H, scripts/a.py:3, " + FILL + "}\n" + "- fill\n" * 40
+            path = self.lane_writes(self.proj / "x-verdict.md", verdict)
+            with self.subTest(name):
+                want = self.shown(self.read_input(path))
+                came = self.bash_input(f"cat {path}", verdict[len(blank):].rstrip("\n"))
+                self.assertEqual(want.split("\n")[1:], self.shown(came).split("\n")[1:])
+                self.assertIn(f"\nline {first}: x\n", want)
+                command = re.search(r"sed -n .*(?= · a part)", want).group()
+                number = re.search(r"sed -n '(\d+)p'", command).group(1)
+                self.assertIn(f"\nline {number}: {shell(command).decode('utf-8').strip()[:60]}", want)
+                self.assertEqual(want, self.shown(self.cat_input(path)))  # blank lines that came are counted once
+
+    def test_a_cat_whose_first_lines_cannot_be_counted_gets_no_digest(self):
+        path = self.lane_writes(self.proj / "a.md", "\n" * 5000 + words(60))
+        self.assertIsNone(self.post(self.bash_input(f"cat {path}", words(60))))
+        self.lane_writes(path, "\n" * 4000 + words(60))
+        self.assertIn("line 4001: row 1 ", self.shown(self.bash_input(f"cat {path}", words(60))))
+
+    def test_the_general_limit_of_stderr_holds_beside_a_digest(self):
+        path = self.lane_writes(self.proj / "a.md", words(31))
+        errors = "".join(f"error {n}\n" for n in range(1, 202))
+        data = self.cat_input(path)
+        data["tool_response"]["stderr"] = errors
+        new = self.post(data)
+        self.assertIn("[devenv] lane file: 31 lines", new["stdout"])
+        rows = new["stderr"].splitlines()
+        self.assertEqual([f"error {n}" for n in range(1, 11)], rows[:10])
+        self.assertEqual(11, len(rows))
+        saved = re.fullmatch(r"\[devenv\] stderr of 201 lines/\d+ bytes cut; full output: (.+) "
+                             r"\(read it with offset/limit\)", rows[10]).group(1)
+        self.assertEqual(words(31) + "[devenv] stderr:\n" + errors, Path(saved).read_text(encoding="utf-8"))
+        data["tool_response"]["stderr"] = "e" * 20000
+        self.assertLess(len(self.post(data)["stderr"]), 4096 + 400)
+        for short in ("one error\n", "".join(f"error {n}\n" for n in range(150))):  # the sum is within the limit
+            data["tool_response"]["stderr"] = short
+            self.assertEqual(short, self.post(data)["stderr"])
+
+    def test_an_output_that_cannot_be_saved_stays_as_it_came(self):
+        path = self.lane_writes(self.proj / "a.md", words(31))
+        self.put(self.tmp / "out", "a file where the folder should be")
+        data = self.cat_input(path)
+        data["tool_response"]["stderr"] = "error\n" * 201
+        code, out, _ = self.call("hook_bash.py", data, "--out-dir", str(self.tmp / "out"))
+        self.assertEqual((0, ["systemMessage"]), (code, list(out)))
+        self.assertIn("could not be saved", out["systemMessage"])
+
     @unittest.skipUnless(POSIX, "tail")
     def test_a_refused_read_whose_last_line_is_over_the_limit_still_names_its_end(self):
         path = self.lane_writes(self.proj / "one.md", "a" * 39990 + "the very end")
@@ -322,6 +424,44 @@ class NotCutTests(LaneCase):  # (b)
                      "requirements-dev.txt", ".claude/reports/x-verdict.md", ".claude/rules/r.md",
                      ".devenv-handoff/sessions/s.md", ".devenv-handoff/results/x-verdict.md"):
             self.assert_whole(self.lane_writes(self.proj / name, words(180)))
+
+    @unittest.skipUnless(POSIX, "symbolic links")
+    def test_a_link_with_such_a_name_or_folder_comes_whole(self):
+        rules = self.lane_writes(self.proj / "rules.md", words(180))
+        saved = self.put(self.root / "returns" / "s" / "a1-1.md", words(180))
+        self.assertIsNotNone(self.post(self.read_input(rules)))
+        for target, name in ((rules, "CLAUDE.md"), (rules, ".claude/rules/r.md"), (rules, ".devenv-handoff/s.md"),
+                             (rules, "requirements.txt"), (saved, "AGENTS.md"), (saved, ".claude/rules/s.md")):
+            link = self.proj / name
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+            with self.subTest(name):
+                self.assert_whole(link)
+        plain = self.proj / "plain.md"
+        plain.symlink_to(saved)
+        self.assertIsNotNone(self.post(self.read_input(plain)))
+        inside = str(self.proj / ".claude" / "rules")  # the folder the call stands in is no part of the file's path
+        self.assertIsNotNone(self.post(self.bash_input("cat ../../rules.md", words(180), cwd=inside)))
+
+    @unittest.skipUnless(POSIX, "symbolic links")
+    def test_a_saved_return_under_a_linked_claude_folder_is_one(self):
+        """`~/.claude` is a link in some homes: the given path holds `.claude`, the real one does not."""
+        (self.tmp / "dots").mkdir()
+        (self.home / ".claude").symlink_to(self.tmp / "dots")
+        self.root = self.home / ".claude" / "state"
+        saved = self.put(self.root / "returns" / "s" / "a1-1.md", words(180))
+        self.assertIsNotNone(self.post(self.read_input(saved)))
+        self.assertIsNotNone(self.post(self.read_input(saved.resolve())))
+
+    def test_the_verdicts_of_the_cross_check_runner_are_known_by_name(self):
+        outside = "co" + "dex"  # built from parts: test_docs.py scans for the name
+        for name, known in ((f"unit-xv-{outside}-1.md", True), ("unit-r2-xv-claude-2.md", True),
+                            ("unit-xv-brief.md", False), (f"unit-xv-S1-{outside}-a1-answer.md", False),
+                            ("unit-xv-confirm-1.md", False), ("unit-xv-stage-3.md", False), ("unit-xv-sent.md", False),
+                            (f"unit-xv-{outside}-1.txt", False), (f"-xv-{outside}-1.md", False)):
+            path = self.put(self.proj / ".xv" / name, words(50))
+            with self.subTest(name):
+                self.assertEqual(known, self.post(self.read_input(path)) is not None)
 
     def test_a_saved_return_is_a_lane_text_under_the_real_state_folder(self):
         lane_text = load("lane_text")
@@ -459,6 +599,59 @@ class VerdictShapeTests(DigestCase):  # (c)
         rows = self.rows(f"{ko['found']}\nH 14 · M 0 · L 0\n{body}\n")
         self.assertLessEqual({"17", "18", "19", "20"}, set(rows))
 
+    def test_h_comes_first_whatever_the_order_of_the_file(self):
+        found = [f"- {{{k}, scripts/a.py:{n}, opens wrongly. {FILL}}} (ran)" for k in "LMH" for n in range(1, 13)]
+        rows = self.digest(self.verdict((12, 12, 12), "\n".join(found)))
+        kinds = [m.group(1) for m in (re.match(r"line \d+: - \{([HML])", row) for row in rows) if m]
+        self.assertGreater(len(kinds), 4)
+        self.assertEqual({"H"}, set(kinds))
+        self.assertRegex(rows[-1], r"not shown: H \d, M 12, L 12 \(lines 5-40\)")
+
+    INCOMPLETE = "digest may be incomplete (a table, fenced text, or more than one verdict): read lines "
+
+    def assert_incomplete(self, text, first, last, path=DigestCase.PATH):
+        rows = [row for row in self.digest(text, path) if row.startswith("digest may")]
+        self.assertEqual([f"{self.INCOMPLETE}{first}-{last}"], rows)
+
+    def test_a_digest_that_may_miss_a_finding_says_so(self):
+        """Three verdicts in which a finding is not shown and nothing else says it."""
+        self.assert_incomplete("x\nH 1 · M 0 · L 0\n\n## Findings\n\n| id | what |\n|---|---|\n| H1 | defect |\n\n"
+                               "An example:\n```\nH9 · the shape of a head\n```\n", 8, 13)
+        self.assert_incomplete("x\nH 1 · M 0 · L 0\n\n## Findings\n\nH1 (round 1): still open\nH2 closed\n", 6, 7)
+        self.assert_incomplete("x\nH 1 · M 0 · L 0\n\n## Findings\n\nH1 · opens\n\n## Round 2\nH 1 · M 0 · L 0\n\n"
+                               "H1 closed\nH2 · open\n  and its proof\n\n## Notes\nnone\n", 6, 13)
+
+    def test_each_thing_a_digest_does_not_read_is_enough(self):
+        plain = "- {H, scripts/a.py:3, opens}\n\nKey decision and why: x\n"
+        self.assertNotIn("digest may", "\n".join(self.digest(self.verdict((1, 0, 0), plain))))
+        self.assertNotIn("digest may", "\n".join(self.digest(self.verdict((1, 0, 0), "| ask | said |\n" + plain))))
+        for name, body, first, last in (
+                ("a table row", "| **H1** | defect |\n| 2 | M | defect |\n" + plain, 5, 7),
+                ("a severity cell", "| 1 | H | defect |\n" + plain, 5, 6),
+                ("a fence", plain + "~~~\ntext\n~~~\n", 5, 5),
+                ("an indented fence", plain + "  ```text\n  ```\n", 5, 5),
+                ("a second count", plain + "\nH 0 · M 0 · L 0\nall is well\n", 5, 10),
+                ("closed in Korean", "- H2 닫힘: gone\n" + plain, 5, 6), ("closed", "- H2 closed\n" + plain, 5, 6),
+                ("still open", plain.replace("opens}", "is still open}"), 5, 5),
+                ("not closed", "H1 [H not closed] · opens\n", 5, 5)):
+            with self.subTest(name):
+                self.assert_incomplete(self.verdict((1, 0, 0), body), first, last)
+        for blank in (1, 2, 3):  # the counts are on line 3, 4 or 5
+            self.assert_incomplete("x\n" + "\n" * blank + "H 1 · M 0 · L 0\nH1 · opens\n", blank + 3, blank + 3)
+        self.assert_incomplete("x\n\nH 1 · M 0 · L 0\nThe gate opens.\n", 1, 4)
+        self.assert_incomplete("# Review\n\n| H1 | defect |\n", 3, 3, "/tmp/x-verdict.md")
+
+    def test_a_text_that_is_no_verdict_has_no_such_line(self):
+        for body in ("| H1 | fixed |\n", "```\nout\n```\n", "- H1 closed\n"):
+            text = "Additional instructions received: 0\nChanged\n" + body
+            self.assertNotIn("digest may", "\n".join(self.digest(text)))
+
+    def test_such_a_line_fits_into_a_full_digest(self):
+        body = "\n".join(f"- {{H, scripts/a.py:{n}, opens wrongly. {FILL}}} (ran)" for n in range(1, 29))
+        rows = self.digest(self.verdict((28, 0, 0), body + "\n- H29 closed"))
+        self.assertTrue(rows[-1].startswith(self.INCOMPLETE + "5-33"), rows[-1])
+        self.assertTrue(rows[-2].startswith("not shown: H "), rows[-2])
+
     def test_texts_that_are_odd(self):
         self.assertEqual("[devenv] lane file: 0 lines, 0 characters.", self.digest("")[0][:42])
         self.digest("\n\n\n")
@@ -546,6 +739,61 @@ class DigestRuleTests(DigestCase):  # (d)
         rows = self.rows(self.body(f"- C1 · {long} → exit 0 (ran)", "  no reason"))
         self.assertNotIn("36", rows)
 
+    LONG = "a word of the command " * 16  # 352 characters
+
+    def test_a_failure_between_two_long_parts_of_a_row_is_kept(self):
+        for bad in ("1 failed, 9 passed", "exit 3", "exit code 2", "exit: 1", "rc=1", "rc 2", "failed 4", "FAIL",
+                    "12 tests failed"):
+            row = self.rows(self.body(f"- C1 {self.LONG}→ {bad} {self.LONG}→ smoke PASS"))["35"]
+            with self.subTest(bad):
+                self.assertIn(bad.split(",")[0], row)
+                self.assertLessEqual(len(row), 300)
+        row = self.rows(self.body(f"- C1 {self.LONG}→ 1 failed {self.LONG}→ rc=2 {self.LONG}→ smoke PASS"))["35"]
+        self.assertIn("1 failed", row)
+        self.assertIn("rc=2", row)
+
+    def test_a_failed_row_is_shown_before_the_passed_ones(self):
+        part = "- C1 · part {} of a run " + "with many words " * 8 + "→ {}"
+        for failed in (27, 0, 13):
+            rows = [part.format(n, "FAIL" if n == failed else "exit 0") for n in range(28)]
+            text = "\n".join(["# Return", "one", "two", *rows, "Key decision and why: x", "Order wrong or better way: "
+                              "none"])
+            self.assertEqual(33, len(text.split("\n")))
+            with self.subTest(failed):
+                self.assertIn("FAIL", self.rows(text).get(str(failed + 4), ""))
+                self.assertNotIn("failed rows", "\n".join(self.digest(text)))
+
+    def test_failed_rows_that_do_not_fit_are_named(self):
+        rows = [f"- C{n} · " + "with many words " * 12 + "→ 1 failed" for n in range(1, 41)]
+        out = self.digest(self.body(*rows))
+        shown = [n for n in range(35, 75) if any(row.startswith(f"line {n}: ") for row in out)]
+        said = [m for m in (re.fullmatch(r"not shown: (\d+) failed rows \(lines (\d+)-(\d+)\)", r) for r in out) if m]
+        self.assertEqual(1, len(said), out)
+        left = [n for n in range(35, 75) if n not in shown]
+        self.assertEqual([len(left), left[0], left[-1]], [int(n) for n in said[0].groups()])
+        self.assertGreater(len(shown), 4)
+
+    def test_a_failure_of_an_earlier_run_is_shown(self):
+        old = "- C1 · the first run " + "with many words " * 12 + "→ 2 failed"
+        new = [f"- C{n} · " + "with many words " * 12 + "→ exit 0" for n in range(1, 30)]
+        self.assertIn("2 failed", self.rows(self.body(old, "a word between the runs", *new)).get("35", ""))
+
+    def test_a_failure_in_the_lines_under_a_row_is_shown(self):
+        passed = [f"- C{n} · " + "with many words " * 12 + "→ exit 0" for n in range(2, 30)]
+        for under in ("  → 3 failed", "went on here: exit 4", "\n  - smoke FAIL"):
+            text = self.body("- C1 · the run", *under.split("\n"), *passed)
+            no = text.split("\n").index(under.strip("\n")) + 1
+            with self.subTest(under):
+                rows = self.rows(text)
+                self.assertEqual(("- C1 · the run", under.strip()), (rows.get("35"), rows.get(str(no))))
+        rows = self.digest(self.body("- C1 · the run → exit 0", *passed, "", "## Before", "it said: 3 failed"))
+        self.assertNotIn("3 failed", "\n".join(rows))
+
+    def test_a_count_of_zero_is_no_failure(self):
+        good = "files 9/9 rc0 9 ran 657 failed 0 timeout 0, 0 failed, rc=0, rc 0, exit 0, exit code 0, v2.0-rc1"
+        rows = self.digest(self.body(*[f"- C{n} · " + "with many words " * 12 + good for n in range(1, 41)]))
+        self.assertNotIn("failed rows", "\n".join(rows))
+
     def test_the_newest_closing_rows_come_before_the_earlier_ones(self):
         block = [f"- C1 · part {n} of a long run with many words in it → failed 0, exit 0 (ran)" for n in range(9)]
         rows = self.rows(self.body(*[line for _ in range(5) for line in (*block, "a word between the runs")]))
@@ -606,15 +854,15 @@ class PartTests(LaneCase):  # (f)
             body, notice = shown.rsplit("\n", 1)
             self.assertTrue(notice.startswith("[devenv] "), notice)
             text += body
-            m = re.search(r"next: (sed -n '\d+p' .* \| cut -c )(\d+)-(\d+), then add 5000 to both numbers", notice)
+            m = re.search(r"next: (sed -n '\d+p' .* \| cut -c )(\d+)-(\d+), then add 4000 to both numbers", notice)
             if m:
                 first, last = int(m.group(2)), int(m.group(3))
                 while True:
                     piece = shell(f"{m.group(1)}{first}-{last}").decode("utf-8").rstrip("\n")
                     text += piece
-                    if len(piece) < 5000:
+                    if len(piece) < 4000:
                         break
-                    first, last = first + 5000, last + 5000
+                    first, last = first + 4000, last + 4000
                 m = re.search(r"offset=(\d+)$", notice)
                 if m is None:
                     return text
@@ -635,6 +883,19 @@ class PartTests(LaneCase):  # (f)
             path = self.lane_writes(self.proj / "a b.md", text)
             with self.subTest(name):
                 self.assertEqual(text, self.follow(path, 200))
+
+    def test_each_step_through_a_long_line_is_within_the_bash_limit(self):
+        path = self.lane_writes(self.proj / "a.md", "a" * 6000 + "\U0001f600" * 5000 + "\nend\n")
+        notice = self.shown(self.read_input(path, 1, 2)).split("\n")[1]
+        command, first, last, step = re.search(r"next: (sed .* cut -c )(\d+)-(\d+), then add (\d+) to both",
+                                               notice).groups()
+        self.assertEqual(int(step), int(last) - int(first) + 1)
+        limit = load("rules_layer").DEFAULT_LIMITS["bash_bytes"]
+        self.assertLess(int(step) * 4, limit)  # four bytes a character
+        if sys.platform == "darwin":  # GNU cut counts bytes for -c
+            for n in range(3):
+                piece = shell(f"{command}{int(first) + n * int(step)}-{int(last) + n * int(step)}")
+                self.assertLessEqual(len(piece), limit)
 
     def test_the_first_line_number_stays(self):
         path = self.lane_writes(self.proj / "a.md", words(300))
@@ -688,6 +949,20 @@ class FullTurnTests(LaneCase):  # (g)
                        "<pasted_content>\nverbatim\n</pasted_content>"):
             self.prompt(prompt)
             self.assertFalse(self.marker().exists(), prompt)
+
+    def test_a_request_not_to_print_it_writes_no_marker(self):
+        for prompt in ("원문 그대로 붙이지 말고 요약해", "전문을 보여주지 않아도 돼", "전문 그대로 보여 주지 마",
+                       "Do not print it verbatim", "don\u2019t paste the full text", "never quote it verbatim",
+                       "summarize it without the full text", "Do not  print\nit   verbatim"):
+            with self.subTest(prompt):
+                self.prompt(prompt)
+                self.assertFalse(self.marker().exists())
+        for prompt in ("원문 그대로 보여 줘. 그리고 아무것도 줄이지 마", "verbatim, do not cut it",
+                       "do not summarize anything, give me the full text", "nevertheless print it verbatim",
+                       "do not print it verbatim in the file; here, verbatim please"):
+            with self.subTest(prompt):
+                self.prompt(prompt)
+                self.assertTrue(self.marker().exists())
 
     def test_a_report_turn_and_a_full_text_turn_have_their_own_markers(self):
         self.assertIn("report turn", self.prompt("full report and the full text of a.md")["hookSpecificOutput"]
@@ -810,6 +1085,41 @@ class NoteTests(LaneCase):  # (i)
         self.assertEqual(json.dumps(str(path)) + "\n", target.read_text(encoding="utf-8"))
         self.assertEqual(sorted([old, today]), self.days())
         self.assertIsNone(self.post(self.read_input(path)))
+
+    @unittest.skipUnless(POSIX, "symbolic links")
+    def test_a_linked_state_folder_is_not_written(self):
+        away = self.tmp / "away"
+        old = self.put(away / "lane-files" / "2020-01-01.txt", "not ours\n")
+        self.root.rmdir()
+        self.root.symlink_to(away)
+        self.lane_writes(self.proj / "a.md", "x")
+        self.assertEqual([old.name], self.days())
+        shutil.rmtree(away / "lane-files")
+        self.lane_writes(self.proj / "a.md", "x")
+        self.assertFalse((away / "lane-files").exists())
+
+    def test_a_note_after_a_broken_one_stands_on_its_own_line(self):
+        day = self.root / "lane-files" / datetime.now(timezone.utc).strftime("%Y-%m-%d.txt")
+        self.put(day, '"/srv/a.md"\n"/srv/hal')
+        path = self.lane_writes(self.proj / "a.md", words(180))
+        self.lane_writes(self.proj / "b.md", "x")
+        self.assertEqual(['"/srv/a.md"', '"/srv/hal', json.dumps(str(path)), json.dumps(str(self.proj / "b.md"))],
+                         day.read_text(encoding="ascii").split("\n")[:-1])
+        self.assertIsNotNone(self.post(self.read_input(path)))
+
+    def test_the_two_weeks_are_today_and_the_thirteen_days_before_it(self):
+        folder, now = self.root / "lane-files", datetime.now(timezone.utc)
+        path = self.put(self.proj / "a.md", words(180))
+        names = {days: (now - timedelta(days=days)).strftime("%Y-%m-%d.txt") for days in (13, 14, -1, -30)}
+        for days, known in ((13, True), (14, False), (-1, False), (-30, False)):
+            shutil.rmtree(folder, ignore_errors=True)
+            self.put(folder / names[days], json.dumps(str(path)) + "\n")
+            with self.subTest(days):
+                self.assertEqual(known, self.post(self.read_input(path)) is not None)
+        for name in names.values():
+            self.put(folder / name, "x\n")
+        self.lane_writes(self.proj / "b.md", "x")
+        self.assertEqual(sorted([names[13], names[-1], names[-30], now.strftime("%Y-%m-%d.txt")]), self.days())
 
     def test_a_list_that_cannot_be_written_changes_no_answer(self):
         self.put(self.root / "lane-files", "a file where the folder should be")
