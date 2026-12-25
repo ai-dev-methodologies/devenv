@@ -39,6 +39,7 @@ same value that every run writes to the run log as `version`.
   that asks for the text itself (`full text`, `verbatim` or its Korean forms) lifts this until the next message or for
   60 minutes, a subagent always gets the text, and the new `lean-limits` keys `lane_file_lines`, `lane_file_chars`,
   `lane_range_lines` and `lane_range_chars` set the limits.
+- A Bash command that opens a text a subagent wrote among other commands (`cd … && cat`, a pipe, `sed -n … ; ls`, several files) and prints over 4,000 characters now comes, on the main thread with lean mode on, as the start and the end of its stdout within 3,000 characters and one line that names the lines between and the saved full output; no line is lost, no command is refused, stderr comes as under the general limits, and a command that runs `python` or `uv`, a name made from a variable, a turn that asks for the `full text` and a subagent are as before (C-45).
 
 ## [2026.12.23-3] - 2026-12-23
 
