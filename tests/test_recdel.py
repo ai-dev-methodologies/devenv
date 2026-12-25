@@ -1,7 +1,8 @@
 """Tests for records_wipe of scripts/hook_read.py (guard 22, C-45): a subagent's `rm` or `mv` that takes a verdict file
 of its own repository's records areas away, by the folder that holds it or by a glob, is refused although the command
-names no verdict. A folder with no verdict, a copy of the repository, another repository, a move into the records area
-and every call of the main session pass as before.
+names no verdict. Only the forms the hook reads for certain are judged; the rest pass (UNSURE). A folder with no
+verdict, a copy of the repository, another repository, a move into the records area and every call of the main session
+pass as before.
 
 Every command is judged as text and never run, in temporary git repositories with HOME a temporary folder. Six commands
 also go through the script itself. Only made-up paths are used. This module imports no other test module.
@@ -38,24 +39,17 @@ DENIED = (
     "rm -rf ./.improve/engine/",
     "mv .improve/engine /tmp/x",
     "mv -t /tmp .improve/engine",
-    "cd .improve/engine && rm -rf ../engine",
     "sudo rm -r .improve/engine",
     "nice rm -r .improve/engine",
     "rm -rf .improve/eng*",
-    # a glob or a brace list that gives verdict files, or folders that hold them
+    "cd .improve/engine && rm -rf ../engine",
+    # a glob of `*` and `?` that gives verdict files, or folders that hold them
     "rm -f .improve/engine/*.md",
-    "rm -f .improve/engine/[!n]*.md",
-    "rm -f .improve/engine/[^n]*.md",
-    "rm .improve/**/a/*.md",
-    "rm -rf .improve/{engine,none}",
-    "mv .improve/engine{,.old}",
-    "rm -rf \"@/proj/.improve\"/eng*",
-    "rm -rf $HOME/../proj/.improve/eng*",
-    "rm -rf ~/../proj/.improve/eng*",
-    "rm -rf \"$HOME\"/../proj/.improve/eng*",
-    "rm -f '.improve'/\"engine\"/*.md",  # quoted text that holds no glob character
     "rm -rf .improve/*/old",
     "rm -rf .improve/engine/*/a",
+    "rm -f .improve/engine/?-*.md",
+    "rm -f @/proj/.improve/*/x-*.md",
+    "rm -f .improve/**/x-*.md",  # `**` is read as `*`: one folder down is certain in every shell
     # other places: a verdict further down, the default records root, a folder over an area
     "rm -r .improve/engine/old",
     "rm -rf .claude",
@@ -76,41 +70,46 @@ DENIED = (
     "mv -t \"$D\" .improve/engine",
     "mv --target=/tmp .improve/engine",
     "mv -b -S tmp .improve/engine /tmp/x",
+    "echo /tmp/x | xargs mv .improve/engine",  # `xargs` adds the target, so a single word is a source
     # links: one in the folder part is followed, and a closing `/` reaches what a link points to
     "rm -r areas/engine",
     "rm -r records/",
     "cd records && rm -r ../engine",
     "rm -r are*/engine",
     "rm -r rec*/",
-    # folder changes: only the ones before the command, in the shell that runs it
-    "cd .improve/engine/old && rm -r a",
-    "cd \"$X\"; cd @/proj && rm -r .improve/engine",
-    "env -C .improve rm -r engine",
+    # before the first folder change: the folder of the call
     "rm -r .improve/engine; cd /tmp",
-    "rm -r .improve/engine " + "#" * 80,  # read in one pass, not in every split of the comment
-    "(cd @/other; ls # x\n); (rm -r .improve/engine)",
-    "(cd @/other && ls docs); rm -r .improve/engine",
-    "(cd @/other); (rm -r .improve/engine)",
-    "({ cd @/other; }); rm -r .improve/engine",
-    "(cd @/other); ({ ls docs; rm -r .improve/engine; })",
-    "echo $(cd @/other; ls) $(rm -r .improve/engine)",
-    "bash -c 'cd @/other; ls'; rm -r .improve/engine",
-    "cd @/other | cat; rm -r .improve/engine",
-    "{ cd .improve/engine; }; rm -r ../engine",
-    # `cd -P` reads links first, a plain `cd` folds `..` as written
-    "cd -P records/.. && rm -r engine",
-    # a `cd` to a folder that is not there fails, and what follows runs where the shell stands
+    "(rm -r .improve/engine); cd /tmp",
+    "f() { rm -rf .improve/engine; }; cd @/copy; f",  # a limit the README names: read where it is written
+    "rm -r .improve/engine " + "#" * 80,
+    # after a leading `cd` to one literal word: the folder it leads to
+    "cd .improve/engine/old && rm -r a",
+    "cd @/proj && rm -r .improve/engine",
+    "cd \"@/proj\" 2>/dev/null; rm -r .improve/engine",
+    "cd ../proj && rm -r .improve/engine",
+    "cd docs; ls; rm -r ../.improve/engine",
+    "cd docs && (rm -r ../.improve/engine)",
+    "cd .claude\nbash -c 'rm -r reports'",
+    "cd .claude && rm -r rep*",
+    "cd docs || exit 1; rm -r ../.improve/engine; cd ..",
+    # with a `..` in the word: the folder it folds to as written and the one its links lead to
+    "cd docs/.. && rm -r .improve/engine",
+    "cd records/../docs && rm -r ../.improve/engine",
+    "cd deep/.. && rm -r old",
+    # a leading `cd` to a folder that is not there fails, and what follows runs in the folder of the call
     "cd nosuchdir; rm -r .improve/engine",
     "cd nosuchdir\nrm -r .improve/engine",
     "cd nosuchdir || true; rm -r .improve/engine",
+    "cd nosuchdir || rm -r .improve/engine",
     "cd nosuchdir && rm -r .improve/engine",
+    "cd nosuchdir && ls; rm -r .improve/engine",
     "cd nosuchdir/../docs; rm -r .improve/engine",
     "cd a.md; rm -r .improve/engine",
-    "cd nosuchdir; cd nosuchdir; rm -r .improve/engine",
-    "[ -d nosuchdir ] && cd nosuchdir; rm -r .improve/engine",
-    "[[ -d nosuchdir ]] && cd nosuchdir; rm -r .improve/engine",
-    "echo xnosuchdir > a.md; cd nosuchdir; rm -r .improve/engine",
-    "bash -c 'cd nosuchdir; rm -r .improve/engine'",
+    # an absolute path, wherever the shell stands
+    "cd /tmp; cd \"$X\"; rm -r @/proj/.improve/engine",
+    "(cd @/other && rm -r @/proj/.improve/engine)",
+    "cd @/copy && ls && cd @/other && rm -f @/proj/.improve/engine/*.md",
+    "env -C @/other rm -r @/proj/.improve/engine",
 )
 # (b) passed, as before
 PASSED = (
@@ -130,7 +129,6 @@ PASSED = (
     "mv docs/*.md .improve/engine",
     "mv .improve/engine/tmp .improve/engine/tmp2",
     "rm -r .improve/engine/none .improve/none",
-    "rm -r .improve/engine/tm[p]",
     "rm -r '.improve/eng*'",
     "rm -rf docs/* build node_modules",
     "echo rm -r .improve/engine",
@@ -141,40 +139,94 @@ PASSED = (
     "mv @/copy /tmp/x",
     "cd @/copy && rm -rf .improve/engine",
     "cd @/copy && (rm -rf .improve/engine)",
-    "(cd @/copy; case a in a) rm -rf .improve/engine;; esac)",
-    "bash -c 'cd @/copy && rm -rf .improve/engine'",
-    "pushd @/copy && rm -rf .improve/engine",
+    "cd ../copy; ls; rm -rf .improve/engine .improve/eng*",
+    "cd records/../../copy && rm -rf .improve/engine",  # there as written, not where the link leads
     "cd @/other && rm -rf .claude",
     "rm -rf @/big",
     # a link itself
     "rm records",
     "mv records /tmp/x",
-    # what is not read (the limits the README names)
-    "rm -r \"$D\"/engine",
-    "cd \"$D\" && rm -rf .improve/eng*",
+    # what is not read as an `rm` or a `mv` with names (the limits the README names)
     "xargs rm -rf <<< .improve/engine",
     "caffeinate rm -r .improve/engine",
     "stdbuf -o0 rm -r .improve/engine",
     "uv run rm -r .improve/engine",
     "busybox rm -r .improve/engine",
-    "rm -r .improve/engin{d..f}",
-    "rm -r .improve/[[:alpha:]]ngine",
-    "f() { cd @/other; }; rm -r .improve/engine",
-    "cd a.md && cd docs; rm -r .improve/engine",
     # the value of an option of `mv` is no target
     "mv -b -Stmp a.md b.md .improve/engine/",
     "mv --suffix t a.md b.md .improve/engine/",
-    # a quoted glob or brace character is that character
-    "rm -f .improve/engine/'[x]'*.md",
-    "rm -f .improve/engine/\"[x]\"*.md",
-    # an empty word names no folder
+    # a quoted glob character is that character, and an empty word names no folder
+    "rm -r '.improve/engin?'",
     "rm -f ''",
     "rm -rf \"\" docs",
-    # a folder an earlier command of the call makes
+)
+# passed, and only because the form is not read for certain: each goes through wipe_unsure
+UNSURE = (
+    # a folder change that is not the one leading `cd`: a copy made and cleaned up in one call passes
     "cp -R . @/fresh; cd @/fresh; rm -rf .improve/engine",
+    "cp -R . ../work\\ copy && cd ../work\\ copy && rm -rf .improve/engine",
     "git clone -q . @/fresh && cd @/fresh && rm -rf .improve/engine",
     "mkdir -p @/fresh/sub\ncd @/fresh/sub\nrm -rf .claude",
     "bash -c 'mkdir @/fresh; cd @/fresh; rm -rf .claude'",
+    "python3 make.py && cd ../made && rm -rf .improve/engine",
+    "tar -xf ../a.tgz -C ..; cd ../unpacked && rm -rf .improve/engine",
+    "{ { cd ../copy; }; }; rm -rf .improve/engine",
+    "(cd @/copy; case a in a) rm -rf .improve/engine;; esac)",
+    "bash -c 'cd @/copy && rm -rf .improve/engine'",
+    "pushd @/copy && rm -rf .improve/engine",
+    "cd \"$D\" && rm -rf .improve/eng*",
+    "f() { cd @/other; }; rm -r .improve/engine",
+    "cd a.md && cd docs; rm -r .improve/engine",
+    # the same forms where the shell does take the verdicts (the README names them)
+    "cd docs && cd .. && rm -r .improve/engine",
+    "cd \"$X\"; cd @/proj && rm -r .improve/engine",
+    "env -C .improve rm -r engine",
+    "(cd @/other; ls # x\n); (rm -r .improve/engine)",
+    "(cd @/other && ls docs); rm -r .improve/engine",
+    "(cd @/other); (rm -r .improve/engine)",
+    "({ cd @/other; }); rm -r .improve/engine",
+    "(cd @/other); ({ ls docs; rm -r .improve/engine; })",
+    "echo $(cd @/other; ls) $(rm -r .improve/engine)",
+    "bash -c 'cd @/other; ls'; rm -r .improve/engine",
+    "cd @/other | cat; rm -r .improve/engine",
+    "cd @/other & rm -r .improve/engine",
+    "{ cd .improve/engine; }; rm -r ../engine",
+    "cd -P records/.. && rm -r engine",
+    "cd -- .improve && rm -r engine",
+    "cd ~/../proj && rm -r .improve/engine",
+    "cd .impr*e && rm -r engine",
+    "command cd .claude && rm -r reports",
+    "sudo cd docs; rm -r .improve/engine",
+    "CDPATH=.. cd docs; rm -r .improve/engine",
+    "CD docs; rm -r .improve/engine",
+    "while cd docs; do rm -r .improve/engine; done",
+    "cd nosuchdir; cd nosuchdir; rm -r .improve/engine",
+    "[ -d nosuchdir ] && cd nosuchdir; rm -r .improve/engine",
+    "[[ -d nosuchdir ]] && cd nosuchdir; rm -r .improve/engine",
+    "echo xnosuchdir > a.md; cd nosuchdir; rm -r .improve/engine",
+    "bash -c 'cd nosuchdir; rm -r .improve/engine'",
+    # a word that is neither literal nor a plain glob of `*` and `?`
+    "rm -r \"$D\"/engine",
+    "rm -r $HOME/../proj/.improve/engine",
+    "rm -r ~/../proj/.improve/engine",
+    "rm -r .improve/engin{d..f}",
+    "rm -rf .improve/{engine,none}",
+    "mv .improve/engine{,.old}",
+    "rm -r .improve/[[:alpha:]]ngine",
+    "rm -r .improve/engine/tm[p]",
+    "rm -f .improve/engine/[!n]*.md",
+    "rm -f .improve/engine/[^n]*.md",
+    "rm -f .improve/engine/'[x]'*.md",
+    "rm -f .improve/engine/\"[x]\"*.md",
+    "rm -f .improve/engine/\\[x]*.md",
+    "rm -rf \"@/proj/.improve\"/eng*",
+    "rm -f '.improve'/\"engine\"/*.md",
+    "rm -rf $HOME/../proj/.improve/eng*",
+    "rm -rf ~/../proj/.improve/eng*",
+    "rm -rf \"$HOME\"/../proj/.improve/eng*",
+    "rm .improve/**/a/*.md",
+    # a text the shell reader does not know
+    "rm -r .improve/engine; echo $((1",
 )
 # (c) refused before this guard is asked: the counter and the reason each had, written out
 LEDGER = (4, "[devenv] Denied: the review round exemption file is written only by the engine. Write exemption rows with "
@@ -202,6 +254,7 @@ BEFORE = (
     ("cd .improve && rm -rf engine", SEAL),
     ("rm .improve/engine/x-verdict.md", (14, CLOSED.format("rm"))),
     ("mv .improve/engine/* /tmp/", (14, CLOSED.format("mv"))),
+    ("rm -rf .improve/engine/*", (14, CLOSED.format("rm"))),
 )
 
 
@@ -232,6 +285,7 @@ class RecordsWipeCase(unittest.TestCase):
         shutil.copytree(proj, top / "held" / "copy")
         (proj / "areas").symlink_to(".improve")
         (proj / "records").symlink_to(ENGINE)
+        (proj / "deep").symlink_to(f"{ENGINE}/old")
         subprocess.run(["git", "-C", str(proj), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                         "--allow-empty", "-m", "x"], check=True)
         cls.linked = top / "linked"
@@ -297,6 +351,7 @@ class TestRefused(RecordsWipeCase):
     def test_the_main_worktree_from_a_linked_one(self):
         self.refused("rm -r @/proj/.improve/engine", self.linked)
         self.refused("rm -r ../proj/.improve/engine", self.linked)
+        self.refused("cd ../proj && rm -r .improve/engine", self.linked)
 
     def test_a_folder_of_too_many_files_in_an_area(self):
         fill(self.proj / ENGINE / "many", 5100)
@@ -316,6 +371,19 @@ class TestRefused(RecordsWipeCase):
         for command in ("rm -r .improve/engine/one .improve/engine/two", "rm -r .improve/engine/one/f* .improve/engine/two",
                         "rm -r .improve/engine/one; rm -r .improve/engine/two/f*"):
             self.refused(command)
+        with self.subTest("a folder is counted once although two folders are looked at"):
+            (self.top / "alias").symlink_to(self.proj)
+            self.passed("cd docs/.. && rm -r .improve/engine/one", self.top / "alias")
+            self.passed("cd deep/.. && rm -r @/proj/.improve/engine/one")
+
+    def test_a_glob_is_counted_by_the_paths_it_gives(self):
+        build = self.proj / ENGINE / "build"
+        fill(build, 5001)
+        self.addCleanup(shutil.rmtree, build)
+        (build / "d").mkdir()
+        (build / "d" / "trace.log").touch()
+        self.passed("rm -f .improve/engine/build/*/trace.log")
+        self.refused("rm -f .improve/engine/build/f*")
 
     def test_a_folder_named_in_another_case(self):
         if not (self.top / "PROJ").exists():
@@ -328,6 +396,17 @@ class TestPassed(RecordsWipeCase):
     def test_what_takes_no_verdict_of_this_repository(self):
         for command in PASSED:
             self.passed(command)
+
+    def test_every_uncertain_form_passes_at_one_place(self):
+        for command in UNSURE:
+            self.passed(command)
+        with mock.patch.object(hook_read, "wipe_unsure", lambda: True):  # what a change of its one line would do
+            for command in UNSURE:
+                self.refused(command)
+                self.passed(command, sub=False)
+            for command in PASSED + ("echo farm $((1",):
+                self.passed(command)
+            self.passed("rm -r \"$D\"/engine", self.top / "bare")
 
     def test_a_large_repository_with_no_verdict_from_inside(self):
         for command in ("rm -rf @/big", "rm -rf ../big", "rm -rf data"):
@@ -387,7 +466,7 @@ class TestPassed(RecordsWipeCase):
                 self.assertEqual(guard, judged(command, wide))
 
     def test_the_main_session(self):
-        for command in DENIED:
+        for command in DENIED + UNSURE:
             self.passed(command, sub=False)
 
     def test_a_repository_without_a_seal_folder(self):
