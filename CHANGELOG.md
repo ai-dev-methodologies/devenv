@@ -6,6 +6,10 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+### Added
+
+- `scripts/improve_find.py` counts from the session records of a window where the hooks stopped a session (refusals, Stop blocks, return send-backs, engine commands that ended in an error), asks the present `hook_read.py` again about refused calls, and prints kinds and counts only; it writes nothing under `~/.claude`, so it leaves no usage record (C-45).
+
 ### Changed
 
 - The two review and four judge agent definitions of the bundle now take the `origin:` of an H finding as the place the input comes from (a call site, a line of a record, or the common retry a refused model makes next): the code line that mishandles the input is where to fix it and is not an origin, and a bypass someone has to build on purpose, such as swapping a function, is M (C-45).

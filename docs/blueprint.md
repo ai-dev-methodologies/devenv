@@ -395,7 +395,7 @@ Details: [Baseline](../README.md#baseline).
 | `<main worktree>/.devenv-handoff/` (outside git `~/.claude/handoffs/`) | Handoff files, history lines, saved results | `/devenv:handoff` |
 | `~/.claude/handoffs/.state/` | Status files and developer-mode logs | `handoff_state.py`, the run log and event scripts |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | Lean mode per project or session, developer mode | `devenv_state.py` |
-| `~/.claude/state/usage/<YYYY-MM>.jsonl` | The usage record of developer mode: one line per engine script run, per devenv skill call and per call the Agent gate, the return gate and the Stop hook judge, with the reason codes of a refusal | `usage_log.py`, `hook_usage.py`, `hook_agent.py`, `hook_return.py`, `hook_context.py` |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | The usage record of developer mode: one line per engine script run (`improve_find.py` leaves none), per devenv skill call and per call the Agent gate, the return gate and the Stop hook judge, with the reason codes of a refusal | `usage_log.py`, `hook_usage.py`, `hook_agent.py`, `hook_return.py`, `hook_context.py` |
 | `~/.claude/state/lanes/` | The lane ledger, subagent start markers, block counts | `lane_ledger.py`, the SubagentStart hook, the Stop hook, the return length hook |
 | `~/.claude/state/returns/` | Each subagent return in full, secrets masked | `hook_return.py` |
 | `~/.claude/state/evidence-seal/` | Fingerprints of a session's evidence files | The SessionStart and Stop hooks |
@@ -580,6 +580,8 @@ To move onto the engine's device, remove the repository's line from `## project-
 | `live-*` | Claude Code really fired that hook in this version, recorded while developer mode was on |
 
 Details: [Reading the Doctor Output](../README.md#reading-the-doctor-output).
+
+`improve_find.py` counts from the session records of a window where the hooks stopped a session and asks the present hook again about refused calls; it prints kinds and counts, never a text of a record ([Counting Where Hooks Stopped Sessions](../README.md#counting-where-hooks-stopped-sessions)). Its limit: an answer asked again is the present state's answer, so a call that passes now is no proof that anything got better.
 
 ### 6.8 Turning Off and Removing
 

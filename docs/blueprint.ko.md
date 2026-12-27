@@ -408,7 +408,7 @@ flowchart TD
 | `<main worktree>/.devenv-handoff/`(git 밖에서는 `~/.claude/handoffs/`) | 핸드오프 파일, 이력 줄, 저장한 결과 | `/devenv:handoff` |
 | `~/.claude/handoffs/.state/` | 상태 파일과 개발자 모드 기록 | `handoff_state.py`·실행 기록과 사건 기록 스크립트 |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | 프로젝트·세션별 lean 모드, 개발자 모드 | `devenv_state.py` |
-| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 개발자 모드의 사용 기록. 엔진 스크립트 실행, devenv 스킬 호출, Agent 게이트·반환 게이트·Stop 훅이 판정한 호출마다 1줄. 거부한 줄에는 이유 코드가 있다 | `usage_log.py`·`hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py` |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 개발자 모드의 사용 기록. 엔진 스크립트 실행(`improve_find.py`는 남기지 않는다), devenv 스킬 호출, Agent 게이트·반환 게이트·Stop 훅이 판정한 호출마다 1줄. 거부한 줄에는 이유 코드가 있다 | `usage_log.py`·`hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py` |
 | `~/.claude/state/lanes/` | 레인 장부, 서브에이전트 시작 표지, 차단 횟수 | `lane_ledger.py`·SubagentStart 훅·Stop 훅·반환 길이 훅 |
 | `~/.claude/state/returns/` | 서브에이전트 반환 전문(비밀 값은 가린다) | `hook_return.py` |
 | `~/.claude/state/evidence-seal/` | 세션 증거 파일의 지문 | SessionStart 훅·Stop 훅 |
@@ -599,6 +599,8 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 | `live-*` | 개발자 모드가 켜진 동안 기록된, 이 버전에서 Claude Code가 그 훅을 실제로 부른 사실 |
 
 자세한 내용: [doctor 출력 읽는 법](../README.ko.md#doctor-출력-읽는-법).
+
+`improve_find.py`는 한 구간의 세션 기록에서 훅이 세션을 멈춘 자리를 세고, 거부된 호출을 지금의 훅에 다시 묻는다. 부류와 수만 출력하고 기록의 글은 출력하지 않는다([훅이 세션을 멈춘 자리 세기](../README.ko.md#훅이-세션을-멈춘-자리-세기)). 한계: 다시 물은 답은 지금 상태의 답이므로, 지금 통과한다는 것은 나아졌다는 증거가 아니다.
 
 ### 6.8 끄기와 제거
 

@@ -246,6 +246,7 @@ flowchart TD
 | `scripts/check_handoff.py` | 핸드오프 파일이 양식을 지켰는지 검사한다. `/devenv:handoff` Step 6과 `handoff_state.py`가 부른다. 단계 파일이 필요한 실패나 경고가 있으면 `read step:` 줄로 끝난다 |
 | `scripts/step_parts.py` | 경고 · 실패 줄에서 그것을 설명하는 단계 파일의 절로 가는 표다. offset과 limit은 실행할 때 제목에서 세고, 표에 없는 줄은 파일 전체를 가리킨다 |
 | `scripts/run_log.py` · `scripts/run_report.py` | 핸드오프 스크립트 실행마다 `runs.jsonl`에 1줄을 쓰고(개발자 모드), 그 기록을 읽기 전용으로 요약한다 |
+| `scripts/improve_find.py` | 세션 기록에서 훅이 세션을 멈춘 자리를 센다(「훅이 세션을 멈춘 자리 세기」 참고) |
 | `scripts/devenv_state.py` | lean 모드와 개발자 모드 상태 파일을 쓰는 유일한 도구다 |
 | `scripts/rules_layer.py` | 규칙 층을 읽고 프로젝트 규칙 파일을 만든다 |
 | `scripts/review_exempt.py` | 검토 회차 면제를 기록하고 판정한다(「검토 회차 면제」 참고) |
@@ -272,7 +273,7 @@ flowchart TD
 | `~/.claude/handoffs/.state/runs.jsonl` | 두 핸드오프 스크립트, 개발자 모드일 때만 | 실행마다 출력·종료 코드·고른 파일 경로(본문 제외) |
 | `~/.claude/handoffs/.state/events.jsonl` | 훅, 개발자 모드일 때만 | 훅 판정마다 1줄, 개수만 |
 | `~/.claude/state/lean-mode.json` · `~/.claude/state/devenv-dev.json` | `devenv_state.py` | 프로젝트·세션별 lean 모드와 개발자 모드 |
-| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 엔진 스크립트와 `hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py`, 개발자 모드일 때만 | 스크립트 실행, 스킬 호출, 뒤의 세 훅이 판정한 호출마다 1줄: 이름·시각·세션·폴더, 거부면 이유 코드. 인자와 글은 담지 않는다 |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 엔진 스크립트(`improve_find.py`는 남기지 않는다)와 `hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py`, 개발자 모드일 때만 | 스크립트 실행, 스킬 호출, 뒤의 세 훅이 판정한 호출마다 1줄: 이름·시각·세션·폴더, 거부면 이유 코드. 인자와 글은 담지 않는다 |
 | `~/.claude/logs/context-budget.log` | SessionStart 훅, 세션마다 | 지시 파일 시작 로드 1줄 |
 | `<플러그인 데이터>/bash-out/` | Bash 훅 | 교체된 전체 출력, 최근 50개 |
 | `<플러그인 데이터>/handback/<agent id>` | 반환 길이 훅 | 보고를 한 번 돌려보낸 서브에이전트마다 표지 하나. 표지에는 그 세션과 에이전트를 적는다 |
@@ -1992,7 +1993,7 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 - `HANDOFF_LOG`는 다른 실행 기록 경로를 정하고, 개발자 모드와 관계없이 기록한다. `HANDOFF_LOG=off`면 아무것도 쓰지 않는다.
 - 훅 판정마다 `~/.claude/handoffs/.state/events.jsonl`에 1줄을 덧붙인다. 줄에는 버전, 종류(`read_deny`·`bash_replace`·`return_block`·`handback_deny`·`return_pass`·`session_start`·`lane_replace`), 정수 개수만 담는다.
 - SessionStart 훅은 모드와 관계없이 세션마다 `~/.claude/logs/context-budget.log`에 시작 로드 1줄을 덧붙인다.
-- 개발자 모드가 켜져 있으면 엔진 스크립트를 실행할 때마다, 그리고 devenv 스킬이 불릴 때마다(사용자가 친 것과 모델이 `devenv:<스킬>`이라는 온전한 이름으로 부른 것) `~/.claude/state/usage/<YYYY-MM>.jsonl`에 1줄을 덧붙인다. 담는 것은 이름, 부른 쪽(스킬은 `typed`나 `model`, 스크립트는 그것을 시작한 엔진 스크립트), 시각, 세션, 폴더이고, 스크립트는 하위 명령·종료 코드·걸린 시간도 담는다. Agent 게이트, 반환 게이트, Stop 훅이 판정한 호출도 1줄씩 남는다. 담는 것은 훅 이름, `pass`나 `block`, 막았을 때의 고정된 이유 코드, 시각, 세션, 폴더여서, 어느 훅이 몇 번 판정했고 무엇을 까닭으로 몇 번 막았는지를 그 줄만으로 셀 수 있다. 증거 파일 때문에 막은 정지는 종류를 코드로 가른다. 사용자의 `## baseline-skip` 목록에 있는 파일이 세션 중에 바뀌었으면 `placed-listed`, 그 밖의 놓인 파일이나 `~/.claude/CLAUDE.md`의 devenv 블록이면 `placed-record`, 나머지 증거 파일이면 `evidence`이고, 여럿이면 해당하는 것을 모두 적는다. 코드 `retry`는 막은 뒤에 온 것을 뜻하므로, 훅이 얼마나 자주 막는지는 `retry`가 없는 줄로 센다. `retry`가 붙는 것은 셋이다. Claude Code가 `stop_hook_active`를 참으로 준 정지, 곧 Stop 훅이 막아서 턴이 이어졌다고 알린 정지는 모두 붙는다(다시 막으면 이유 코드 뒤에 적는다). 그 표시 없이 같은 턴에 다시 온 정지는 새 판정으로 센다. 되돌림 뒤에 다시 와서 반환 게이트가 읽지 않고 통과시킨 서브에이전트의 답에도 붙는다(종류를 찾을 수 있을 때만 줄이 남는다). 그 세션에서 앞서 한 번 거부된 에이전트의 `handback`에는 다른 일의 보고여도 모두 붙는다(게이트는 에이전트마다 한 번만 거부한다). 어느 검사도 판정하지 않은 정지(컨텍스트 정지를 껐고, 레인 활동이 없고, 전사가 `~/.claude/projects` 밖에 있을 때)는 줄을 남기지 않는다. 인자·출력·대화 글은 담지 않는다. `DEVENV_USAGE_LOG=off`면 이 기록을 멈추고, 절대 경로면 그 폴더로 옮긴다. `UserPromptExpansion` 이벤트가 없는 Claude Code에서는 사용자가 친 스킬이 기록되지 않는다. 모델이 `devenv:` 접두사 없이 부른 호출은 남지 않는다(같은 이름의 사용자 명령이 같은 입력을 보낸다). 에이전트 정의의 `skills:`로 미리 실린 스킬은 부른 것으로 세지 않는다.
+- 개발자 모드가 켜져 있으면 엔진 스크립트를 실행할 때마다(`improve_find.py`는 남기지 않는다), 그리고 devenv 스킬이 불릴 때마다(사용자가 친 것과 모델이 `devenv:<스킬>`이라는 온전한 이름으로 부른 것) `~/.claude/state/usage/<YYYY-MM>.jsonl`에 1줄을 덧붙인다. 담는 것은 이름, 부른 쪽(스킬은 `typed`나 `model`, 스크립트는 그것을 시작한 엔진 스크립트), 시각, 세션, 폴더이고, 스크립트는 하위 명령·종료 코드·걸린 시간도 담는다. Agent 게이트, 반환 게이트, Stop 훅이 판정한 호출도 1줄씩 남는다. 담는 것은 훅 이름, `pass`나 `block`, 막았을 때의 고정된 이유 코드, 시각, 세션, 폴더여서, 어느 훅이 몇 번 판정했고 무엇을 까닭으로 몇 번 막았는지를 그 줄만으로 셀 수 있다. 증거 파일 때문에 막은 정지는 종류를 코드로 가른다. 사용자의 `## baseline-skip` 목록에 있는 파일이 세션 중에 바뀌었으면 `placed-listed`, 그 밖의 놓인 파일이나 `~/.claude/CLAUDE.md`의 devenv 블록이면 `placed-record`, 나머지 증거 파일이면 `evidence`이고, 여럿이면 해당하는 것을 모두 적는다. 코드 `retry`는 막은 뒤에 온 것을 뜻하므로, 훅이 얼마나 자주 막는지는 `retry`가 없는 줄로 센다. `retry`가 붙는 것은 셋이다. Claude Code가 `stop_hook_active`를 참으로 준 정지, 곧 Stop 훅이 막아서 턴이 이어졌다고 알린 정지는 모두 붙는다(다시 막으면 이유 코드 뒤에 적는다). 그 표시 없이 같은 턴에 다시 온 정지는 새 판정으로 센다. 되돌림 뒤에 다시 와서 반환 게이트가 읽지 않고 통과시킨 서브에이전트의 답에도 붙는다(종류를 찾을 수 있을 때만 줄이 남는다). 그 세션에서 앞서 한 번 거부된 에이전트의 `handback`에는 다른 일의 보고여도 모두 붙는다(게이트는 에이전트마다 한 번만 거부한다). 어느 검사도 판정하지 않은 정지(컨텍스트 정지를 껐고, 레인 활동이 없고, 전사가 `~/.claude/projects` 밖에 있을 때)는 줄을 남기지 않는다. 인자·출력·대화 글은 담지 않는다. `DEVENV_USAGE_LOG=off`면 이 기록을 멈추고, 절대 경로면 그 폴더로 옮긴다. `UserPromptExpansion` 이벤트가 없는 Claude Code에서는 사용자가 친 스킬이 기록되지 않는다. 모델이 `devenv:` 접두사 없이 부른 호출은 남지 않는다(같은 이름의 사용자 명령이 같은 입력을 보낸다). 에이전트 정의의 `skills:`로 미리 실린 스킬은 부른 것으로 세지 않는다.
 
 ### 실행 기록의 키
 기록 한 줄은 키 26개를 가진다. 아래 12개가 가장 새 키다. 값이 없는 키는 `null`이다. 옛 버전이 쓴 줄에는 이 키가 없고, 보고는 그런 줄을 Coverage에서 센다.
@@ -2043,6 +2044,20 @@ plan-review-a	4	"Yes, run round 4 once"	00000000-0000-4000-8000-000000000001	202
 | `HANDOFF_CALLER` | `handoff_state.py`가 자신이 실행하는 검사기에 정한다. 값이 `handoff_state.py`일 때만 실행 기록에 `caller`로 남긴다 |
 
 `handoff_state.py`는 자기 폴더의 `context_budget.py`(없으면 `~/.claude/scripts/`의 옛 사본)를 실행해 `context-budget:` 줄을 낸다. 또 `lean-mode:` 줄(`on (default)`·`on (since <UTC 시각>)`·`off (by the user, since <UTC 시각>)`·`unknown`) 하나를 낸다. 상태 파일이 없을 때도 `on (default)` 줄을 낸다. 재개한 세션은 이 줄로 lean 모드가 이어짐을 안다. `/devenv:doctor`의 `lean-state` 줄도 작업 폴더에 대해 같은 값을 적는다.
+
+### 훅이 세션을 멈춘 자리 세기
+
+`improve_find.py`는 한 구간의 세션 기록을 한 번 읽고 훅이 세션을 멈춘 자리를 보고한다. 거부, 턴 끝 막음, 반환 되돌림, 오류로 끝난 엔진 명령이다. `~/.claude` 아래에 아무것도 쓰지 않고(사용 기록도 없다), 기록의 명령을 실행하지 않으며, 기록의 글을 출력하지 않는다.
+
+```
+<python> <plugin root>/scripts/improve_find.py --days 3
+```
+
+`<plugin root>`는 `~/.claude/plugins/installed_plugins.json`의 `devenv@<marketplace>` 항목에 있는 `installPath`이고, `<python>`은 설정한 인터프리터다. 옵션은 `--days N`(기본 14) 또는 `--since 때 [--until 때]`(UTC, `YYYY-MM-DD`나 `YYYY-MM-DDTHH:MM:SS`, 양 끝 포함), `--top N`(표의 줄, 기본 12), `--pointers 파일`, `--no-ask`, `--skip 글`(여러 번 쓸 수 있다. 폴더 이름에 그 글이 든 기록 폴더를 뺀다. 임시 폴더는 원래 뺀다)이다. 끝값 0은 보고를 냈다는 뜻이고 셀 것이 없어도 같다. 끝값 2는 인자가 틀렸거나 기록 폴더를 읽을 수 없는 경우다.
+
+- 읽는 법: 표는 메인 세션에 들어간 토큰의 어림이 큰 순서라 첫 줄이 가장 많이 잃은 자리다. `by design`이 붙은 줄은 맨 아래에 온다. `here`는 명령을 부른 저장소다(링크된 작업 트리와 하위 폴더는 others다). `passes now`는 지금 훅이 그 호출을 통과시킨다는 뜻일 뿐 나아졌다는 증거가 아니다.
+- `--pointers 파일`은 신호마다의 자리(세션, 호출, 전사 경로, 줄 번호. 글은 없다)를 새 파일에 쓴다. 경로에 홈 폴더와 프로젝트 이름이 드니 git이 무시하는 폴더에 쓴다. 이미 있는 파일이나 `~/.claude` 아래의 파일은 거절한다.
+- 한계: 다시 물은 답은 지금 상태의 답이다. 전사는 지워지므로 남은 구간만 센다. 거부 없이 잃은 시간은 보지 못한다. 직접 셸에서 부른 명령은 전사에 없다. 기록은 `~/.claude/projects`에서만 읽으므로 `CLAUDE_CONFIG_DIR`로 옮긴 사람에게는 0건으로 보인다.
 
 ## doctor 출력 읽는 법
 `/devenv:doctor`는 점검마다 `DOCTOR <id> PASS|WARN|FAIL|SKIP <evidence>` 1줄을 내고 `DOCTOR summary pass=N warn=N fail=N skip=N`으로 끝난다. PASS 줄은 합계로 접히고, `/devenv:doctor verbose`는 PASS 줄도 낸다. doctor는 파일을 바꾸지 않는다. FAIL은 기계가 확인한 것에만 붙는다.
