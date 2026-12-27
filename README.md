@@ -571,7 +571,7 @@ The large Read and report turn refusals of `hook_read.py`, the Bash output repla
 | Hook | Event | While lean mode is on |
 |---|---|---|
 | `hook_read.py` | PreToolUse (Read, Write, Edit, Bash) | Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a line range within the limit, counted in lines and in the bytes of the selected lines. In a report turn, refuses the main thread's Reads outside the `/devenv:resume-handoff` read plan (see "Full-Answer Keywords"). Refuses a Write or Edit of the lean state file and a Bash command that runs the state tool's `lean off` (see "What the Hooks Do Not Stop"). Always, lean mode on or off and in subagents too: refuses a change to a session transcript, to the review exemption file, to the review round ledger and its kept copies or to the lane ledger folder, and a lane ledger change or a review record from a subagent (see "Evidence Guard"), and any change to a file the baseline placed under ~/.claude or to the devenv block of ~/.claude/CLAUDE.md (see "Baseline") |
-| `hook_bash.py` | PostToolUse (Bash, Read) | Replaces Bash output over 16 KiB or 200 lines with its first 40 lines and the path of a file holding the full output. Replaces a text a subagent wrote, opened whole and over 30 lines or 2,500 characters, with a digest that carries its line numbers, and cuts a part of it at 100 lines or 6,000 characters (see "Texts a Subagent Wrote") |
+| `hook_bash.py` | PostToolUse (Bash, Read) | Replaces Bash output over 16 KiB or 200 lines with its first 40 lines and the path of a file holding the full output. Replaces a text a subagent wrote, opened whole and over 30 lines or 2,500 characters, with a digest that carries its line numbers, and cuts a part of it at 100 lines or 6,000 characters. A Bash output over 4,000 characters of a command that opens such a text among other commands keeps its start and its end (see "Texts a Subagent Wrote") |
 | `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Saves each subagent reply in every project, lean mode on or off. Only while lean mode is on, sends one over the layer limits `return_lines` and `return_chars` (30 lines and 2,500 characters by default), one without a check mark, or a pointer reply (a `return file:` line from a type with the pointer rule) over 8 lines or 1,200 characters (the smaller layer limits when those are lower) or naming no non-empty file, back once to be rewritten |
 | `hook_session_start.py` | SessionStart | Reminds the session that lean mode is on, and reports the start load when it is over 48 KiB. While the project has no entry (on by default), the reminder is `lean-mode: on (default)` with the limits and `/devenv:lean-off`, shown to the user too |
 | `hook_prompt.py` | UserPromptSubmit | Adds a note for the turn when the user's message holds a full-answer keyword or a report phrase or is a question, and marks a report turn on a report phrase (see "Full-Answer Keywords"). Marks a turn in which the user asks for a whole text (see "Texts a Subagent Wrote") |
@@ -593,6 +593,7 @@ With lean mode on, the main session gets the core of a text a subagent wrote, no
 | How the main session opens the text | What it gets |
 |---|---|
 | Whole: a Read without `offset` and `limit`, or a command that is `cat <file>` and nothing else | Up to 30 lines and 2,500 characters: the text. Over that: a digest within that size |
+| Among other commands: any other Bash command that names such a text (`cd … && cat`, a pipe, `sed -n` with `ls`, several files) | A stdout up to 4,000 characters: as it is. Over that: its start and its end within 3,000 characters, and one line that names the lines between and the saved full output |
 | A part: a Read with `offset` or `limit` | Up to 100 lines and 6,000 characters: the part as it is. Over that: its first lines, and the `offset` of the next part |
 | A whole Read of a text over 400 lines or 32 KiB | Refused as before. The refusal starts with the way in: `cat <file>` for the digest, or, over 28,000 bytes, a `grep` for the outline and the range of the text's end |
 
@@ -614,6 +615,12 @@ With lean mode on, the main session gets the core of a text a subagent wrote, no
   The second line gives the two ways to open them: a Read of a part, or the `sed` command that prints one line whole.
 - When a `cat` of such a text also prints so much to stderr that the output is over the general Bash limits, stderr is
   cut to its first 10 lines and the path of the full output.
+- A shell output opened among other commands is shortened by place and size alone: whole lines from the start (two
+  thirds of the room) and from the end, the first line of a side cut as above when it does not fit. The line between
+  them (`[devenv] lines 21-52 of 60 not shown; full output: …`) gives the numbers in the saved file, so a Read with
+  its `offset` and `limit` opens what is left out. stderr comes as under the general limits. The text is known by a
+  `.md` or `.txt` name in the command (the first 8), read from the current folder or a `cd` folder written in it
+  (the first 3). A command that runs `python` or `uv` comes as before, so no row of a test run is left out.
 - To get a text as it is, ask for it: `full text` or `verbatim`, or one of five Korean phrases listed in README.ko.md. A
   phrase with `do not`, `don't`, `never` or `without` in the 20 characters before it, in the same sentence, does not
   count. Until your next message, or for 60 minutes, only the general limits hold (400 lines or 32 KiB for a Read, 200
@@ -1750,8 +1757,12 @@ Do not keep using the older lean skill or the older scripts alongside the plugin
 - At SubagentStop, a return with an empty `agent_type` is judged as the `customAgentType` of its meta file when that names an installed definition; otherwise it passes unchecked. SubagentHandback does not pass a report for an empty `agent_type`: when no installed definition is found, its length is still checked against `return_lines` and `return_chars`.
 - A path on a mount that does not answer holds the hook: the gate calls `stat` on the `return file:` path with no time limit of its own, so the hook ends at its own time limit and the reply goes through without the check mark test.
 - A subagent started or woken in a report turn keeps the main thread's Read restriction until the turn that receives its return notice ends, even when it has nothing to do with the table (at most 60 minutes).
-- A digest or a part limit covers one Read or one `cat <file>`. A Grep, any other Bash read of the same text (`sed`,
-  `head`, `grep`, a pipe, a joined command) and the sum of several parts come under the general limits only.
+- A digest or a part limit covers one Read or one `cat <file>`. Any other Bash read of the same text (`sed`, `head`,
+  `grep`, a pipe, a joined command) whose stdout is over 4,000 characters, with the text's name recognized, gets its
+  start and its end. A Grep, the sum of several parts, a command that runs `python` or `uv` and a command whose name of
+  the text is not recognized come under the general limits only.
+- A name made from a variable, or one with a space, is not recognized in such a command. A `git diff` or another output
+  printed by the same command is shortened with the text. Only the newest 50 saved outputs stay.
 - A text a subagent wrote through a shell command is known only by a verdict's name (`-verdict`, `-xv-codex-<n>`,
   `-xv-claude-<n>`).
 - A path the hook does not recognize brings the text whole, as before: another spelling of the path on a volume that

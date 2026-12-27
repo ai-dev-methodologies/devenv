@@ -161,6 +161,9 @@ subagents can still read what their task needs.
   not open such a text part by part from its start. When the user asks for the text itself (`full text`, `verbatim`; the
   list is in the README), it comes whole until their next message or for 60 minutes, and the general
   limits of a Read and of Bash output still hold in that time.
+  A shell command that opens such a text among other commands and prints over 4,000 characters keeps the
+  start and the end of its stdout, and one line names the lines between and the saved full output (open
+  them only when you need them); a command that runs `python` or `uv` comes as before.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;
   so is one longer than 2,500 characters. Every return is first saved in full at
   `~/.claude/state/returns/<session id>/<agent id>-<n>.md` (removed after 14 days), and a send-back
