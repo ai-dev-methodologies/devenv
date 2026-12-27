@@ -793,6 +793,34 @@ class CoreRuleTests(HookCase):
             keeps_the_layer_limit(kind)
             (folder / f"{kind}.md").unlink()
 
+    def test_c_the_rule_counts_only_under_the_exact_return_heading(self):  # fix pass 1, judge H2
+        self.agent("returns-agent", "Return the result.", head=f"\n## Returns\n\n- {self.RULE}\n")
+        self.agent("value-agent", "Return the result.", tail=f"\n## Return value\n\n- {self.RULE}\n")
+        folder = self.home / ".claude" / "agents"
+        (folder / "only-agent.md").write_text(f"---\nname: only-agent\ndescription: d\n---\n\n## Returns\n\n"
+                                              f"- {self.RULE}\n", encoding="utf-8")
+        for kind in ("only-agent", "returns-agent", "value-agent"):
+            with self.subTest(kind=kind):
+                self.assert_passed(*self.stop("x" * 1500, kind))
+                self.assertIn("the limit is 2500 characters", self.assert_blocked(*self.stop("x" * 2501, kind)))
+        self.agent("later-agent", self.RULE, head="\n## Returns\n\n- Return the result.\n")
+        (folder / "crlf-agent.md").write_bytes(f"---\nname: crlf-agent\ndescription: d\n---\n\n## Return\n\n"
+                                               f"- {self.RULE}\n".replace("\n", "\r\n").encode())
+        for kind in ("later-agent", "crlf-agent"):  # the rule under the real heading holds
+            with self.subTest(kind=kind):
+                self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, kind)))
+
+    def test_c_a_reply_that_was_not_saved_keeps_the_layer_limit(self):  # fix pass 1, judge H1
+        (self.root / "returns").write_text("not a folder", encoding="utf-8")
+        proc, out = self.stop("x" * 1500)
+        self.assert_passed(proc, out)
+        self.assertIsNone(out)
+        self.assertIn("reply not saved", proc.stderr)
+        reason = self.assert_blocked(*self.stop("x" * 2501))
+        self.assertIn("the limit is 2500 characters", reason)
+        self.assertNotIn("full text:", reason)
+        self.assert_passed(*self.stop("x" * 1500, agent_id=""))  # no usable id: nothing is saved either
+
     # --- (d) pointers ---------------------------------------------------------------------------------------------
     def test_d_a_pointer_keeps_its_own_limits_and_path_check(self):
         self.agent("both-agent", self.POINTER, self.RULE)

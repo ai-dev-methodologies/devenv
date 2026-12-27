@@ -51,10 +51,11 @@ rewritten pointer that passes on `stop_hook_active` is never checked for its pat
 request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
 second line alone writes none. Whether the file holds this round's return is not checked.
 
-Core check (the stop point only): while lean mode is on, a reply that is no pointer, from a type whose definition has
-CORE_RULE in its `## Return` section (the type name is not read), is limited to CORE_CHARS characters, or to
-`return_chars` when that is smaller; its line limit stays `return_lines`. A type without the pointer rule makes no
-pointer, so its reply with a `return file:` line has this limit and no path check. The mark and evidence checks go by
+Core check (the stop point only): while lean mode is on, a saved reply that is no pointer, from a type whose definition
+has CORE_RULE in its `## Return` section (the type name is not read), is limited to CORE_CHARS characters, or to
+`return_chars` when that is smaller; its line limit stays `return_lines`. The heading is exactly `## Return` here
+(core_rule). A reply that could not be saved keeps the layer limits: what a core leaves out would be nowhere. A type
+without the pointer rule makes no pointer, so its reply with a `return file:` line has this limit and no path check. The mark and evidence checks go by
 the layer limits: a reply over the core limit alone keeps the verdict-file exemption and has its evidence checked, and
 both reasons go back in one request. The handback point keeps the layer limits: it denies an agent once in the
 session, and a denial used on a reply of 1,500 characters would let the later, longer ones pass.
@@ -105,12 +106,12 @@ once more after its invisible characters are dropped); the length check, the mar
 and SAVE_MAX judge the reply as it came. When lines changed, one stderr line gives their number (never a value) and the
 return record carries it (`masked`). When masking cannot be loaded or raises, one stderr line says so, nothing is saved
 (the send-back record is still taken), the return record carries a fixed head and the mask-failed note (`save_note`),
-and the reply is judged as it would be.
+and the reply is judged as it would be, but without the core limit (the core check).
 
 Saved replies: in every project, lean mode on, off or unreadable, both points write the masked reply text to
 `<state folder>/returns/<session_id>/<agent_id>-<n>.md` (n the first free number from 1; folders 0o700, the file 0o600
-and only ever a new file) before judging, within the limits or not. Nothing is saved, and the judgement goes on with one
-stderr line, for an id outside SAFE_ID, a reply over SAVE_MAX bytes as it came, a `returns` or session place that is not a real
+and only ever a new file) before judging, within the limits or not. Nothing is saved, and the judgement goes on without the
+core limit and with one stderr line, for an id outside SAFE_ID, a reply over SAVE_MAX bytes as it came, a `returns` or session place that is not a real
 folder, a failed write, or a failed masking. Each save removes at most PRUNE_MAX saved replies older than KEEP_SECONDS: regular files named
 `<agent_id>-<n>.md` or `<agent_id>-<n>-rewrite.md` directly in a real session folder (no link is followed or removed).
 A send-back for length names the saved path and asks for a `full text: <path>` line.
@@ -185,7 +186,7 @@ POINTER_RULE = "a pointer of at most 8 lines and 1,200 characters"
 POINTER_LINES = 8
 POINTER_CHARS = 1200
 RETURN_FILE = "return file:"
-# The `## Return` rule for a reply that is no pointer, and its character limit (the stop point only)
+# The `## Return` rule for a reply that is no pointer, and its character limit (a saved reply at the stop point only)
 CORE_RULE = "a core of at most 1,200 characters"
 CORE_CHARS = 1200
 # The peer handoff turn: a teammate's meta `taskKind`, the main session's names as a recipient and a sender, the bytes
@@ -403,9 +404,16 @@ def pointer_rule(found) -> bool:
 
 
 def core_rule(found) -> bool:
-    """True when the resolved definition's `## Return` section holds CORE_RULE (the type name is not read)."""
-    section = return_section(found)
-    return section is not None and CORE_RULE in section
+    """True when the section of the resolved definition headed exactly `## Return` holds CORE_RULE (the type name is not
+    read). return_section also takes a longer heading such as `## Returns`, so it only says here that there is one."""
+    if return_section(found) is None:
+        return False
+    try:
+        text = devenv_state.regular_text(found["path"])
+    except (OSError, UnicodeDecodeError):
+        return False
+    section = re.search(r"^## Return[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return section is not None and CORE_RULE in section.group(1)
 
 
 def return_file_paths(text: str) -> list:
@@ -717,7 +725,7 @@ def hits_for(text: str, payload, core=False) -> tuple:
     """(hits, limits, resolved definition, pointer, clean): hits names what is over the limits or missing (reason_text);
     pointer is True for a reply with a `return file:` line from a type with the pointer rule, whose limits are then
     POINTER_LINES and POINTER_CHARS or the smaller layer limits. Its path is checked only without a length hit. With
-    `core` (the stop point) a reply that is no pointer, from a type with the core rule, has the character limit
+    `core` (the stop point, a saved reply) a reply that is no pointer, from a type with the core rule, has the character limit
     CORE_CHARS or the smaller layer limit. clean is True when nothing but that core limit is hit."""
     limits = limit_for(payload.get("cwd"))
     found = resolved(payload)
@@ -1093,7 +1101,7 @@ def decide_stop(payload, root):
         record("return_block", shown_on, root, lines=lines, bytes=size, chars=chars, no_method=0, **flags)
         mark_sent_back(payload, root)
         return {"decision": "block", "reason": peer_reason_text(hits, limits, saved)}
-    hits, limits, found, pointer, clean = hits_for(text, payload, core=True)
+    hits, limits, found, pointer, clean = hits_for(text, payload, core=saved is not None)  # unsaved: the layer limits
     evidence = evidence_reason(text, found, payload.get("cwd")) if clean else None
     if evidence is not None and not hits:
         record("return_block", shown_on, root, lines=count_lines(text), bytes=size, chars=chars, no_evidence=1, **flags)

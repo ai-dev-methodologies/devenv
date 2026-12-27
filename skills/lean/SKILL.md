@@ -89,8 +89,8 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    write one: its definition's `tools` list holds Write, Edit or Bash, or the definition has no `tools`
    list (every tool). An agent whose `tools` list names read tools only returns its core and writes no
    file. The return also stays within 1,200 characters (the gate holds a type whose definition has the
-   core rule, every baseline definition, to that and any other type to 2,500), and each of its result
-   lines ends with how it was checked: `(ran)`, `(reran)`, `(read)`, `(inferred)` or `(unverified)`. Do not ask for copies of
+   core rule, every baseline definition, to that when it could save the return, and any other to 2,500),
+   and each of its result lines ends with how it was checked: `(ran)`, `(reran)`, `(read)`, `(inferred)` or `(unverified)`. Do not ask for copies of
    the return by message. Judge from the return. The return gate saves every return in full, so never
    write a review verdict out again with Write: record it with the engine's `review record` command,
    `review record <dir> <verdict file> --from-file <saved return> --line2 "<second line>"`
@@ -134,8 +134,8 @@ Code, commands, paths, error messages, numbers and negations are never shortened
 
 Besides what the user must be told, only two things are exempt from the short report cap: security
 warnings and the confirmation block before an irreversible action. Write both in full sentences. The 30-line return gate for subagents has
-no exceptions. Its character limit has none either: 2,500, or 1,200 for a type whose definition has the core
-rule (`a core of at most 1,200 characters`; every baseline definition has it).
+no exceptions. Its character limit has none either: 2,500, or 1,200 for a saved return of a type whose
+definition has the core rule (`a core of at most 1,200 characters`; every baseline definition has it).
 
 ## What the hooks enforce
 
@@ -171,7 +171,7 @@ subagents can still read what their task needs.
   them only when you need them); a command that runs `python` or `uv` comes as before.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;
   so is one longer than 2,500 characters, or than 1,200 when it is no pointer and its type's definition has
-  the core rule. Every return is first saved in full at
+  the core rule (one that could not be saved keeps 2,500). Every return is first saved in full at
   `~/.claude/state/returns/<session id>/<agent id>-<n>.md` (removed after 14 days), and a send-back
   names that file and asks for a `full text: <path>` line in the shorter return. A return from a type
   whose definition asks for the check marks (the baseline definitions do) is sent back when it holds
