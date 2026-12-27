@@ -104,6 +104,8 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    One exception to the Write rule: when a lane's write of its verdict file is refused, write the text it returns
    between `--- verdict ---` and `--- end ---` to the verdict file as it came, without a change, and record that
    file with `review record <dir> <verdict file>` and no `--from-file`.
+   When the call names an order file, keep its prompt within 800 characters: the file lines, the lines the agent
+   type asks for, and what the order does not say.
    An agent whose definition has the pointer rule (the implementers) writes the whole return to the file the
    order names and returns a pointer of at most 8 lines and 1,200 characters with a `return file: <path>`
    line; the gate checks that the path is a non-empty regular file. Read only the lines of that file you need.
@@ -161,6 +163,9 @@ subagents can still read what their task needs.
   not open such a text part by part from its start. When the user asks for the text itself (`full text`, `verbatim`; the
   list is in the README), it comes whole until their next message or for 60 minutes, and the general
   limits of a Read and of Bash output still hold in that time.
+  A shell command that opens such a text among other commands and prints over 4,000 characters keeps the
+  start and the end of its stdout, and one line names the lines between and the saved full output (open
+  them only when you need them); a command that runs `python` or `uv` comes as before.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;
   so is one longer than 2,500 characters. Every return is first saved in full at
   `~/.claude/state/returns/<session id>/<agent id>-<n>.md` (removed after 14 days), and a send-back
@@ -170,7 +175,9 @@ subagents can still read what their task needs.
   none. One send-back per agent names every reason at once.
 - A `TaskCreate` or `TaskUpdate` call whose subject is over 80 characters (a fixed limit) is refused, in
   subagents too. The refusal says how to send that call again (a shorter subject, the cut text at the end
-  of the description); the hook moves no text, so whoever sends the call again moves it.
+  of the description); the hook moves no text, so whoever sends the call again moves it. A `TaskCreate` of
+  the main thread is also refused while the task list holds 12 rows, finished ones included (`task_rows`):
+  take rows off with TaskUpdate as the refusal says, then send the call again in a new message.
 - At session start, a notice says lean mode is on and points back to these rules. While the project
   has no entry (on by default), the notice also names the limits and `/devenv:lean-off`, and the user
   sees it too, at every start.

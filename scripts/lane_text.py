@@ -1,10 +1,12 @@
-"""Texts a subagent wrote (return files, saved returns, verdicts, memos): their list, the test for one, its digest.
+"""Texts a subagent wrote (return files, saved returns, verdicts, memos): their list, the test for one, its stand-ins.
 
 hook_read.py notes each `.md` or `.txt` file a subagent's Write or Edit may change (note) and puts one sentence before
 the refusal of such a file (refusal). hook_bash.py asks whether the file the main thread opened is one (lane_file) and
 replaces what came back: a whole open by a digest that carries the line numbers of the file (digest), a part by its
-first lines up to the limit (part). A hook that cannot load this module, or that gets an exception from it, answers as
-it did before the module was there; `OutOfTime` (hook_read.py, a BaseException) is never caught here.
+first lines up to the limit (part). A command that opens such a text among other words (names_lane_file) keeps the
+start and the end of its output, and the numbers of the lines between (joined). A hook that cannot load this module, or
+that gets an exception from it, answers as it did before the module was there; `OutOfTime` (hook_read.py, a
+BaseException) is never caught here.
 
 The list: `<state folder>/lane-files/<YYYY-MM-DD>.txt` (UTC), one JSON string per line, the path with every link
 resolved. A folder or a day file that is a link is not used, and under a state folder that is itself a link nothing is
@@ -59,6 +61,15 @@ CAT_BYTES = 28000  # the harness cuts a Bash output near 30,000 bytes, so a `cat
 END_LINES, END_BYTES = 60, 1 << 16
 LINE_STEP = 4000  # characters per step through one line over the limit by itself: at four bytes each under bash_bytes
 START_BYTES = 4096  # of a file, read for the blank lines at its start
+# A shell output that opens such a text among other commands: shortened over JOINED_CHARS characters, to at most
+# JOINED_ROOM. No layer key: when a project wants other values, move both to rules_layer.LANE_LIMITS.
+JOINED_CHARS, JOINED_ROOM = 4000, 3000
+# Read from the command's own letters, no shell is parsed: a name that is read nowhere costs no line (joined).
+# The look-behind starts a match at the start of a run only: the same matches, without the quadratic retries.
+NAME = re.compile(r"(?<![\w./~@+-])[\w./~@+-]*[\w-]\.(?:md|txt)\b")
+CD = re.compile(r"(?:^|[;&(\n])[ \t]*cd[ \t]+(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>\"']+)")
+INTERPRETER = re.compile(r"""(?:^|[\s;&|()"'`=/])(?:python[\d.]*|uv)(?=[\s"'`;&|)<>]|$)""")
+NAMES, FOLDERS = 8, 3
 
 # How a line starts, the one thing a digest picks lines by. LEAD: the number and the marks (list, brace, bracket, table,
 # bold) before a head.
@@ -261,6 +272,54 @@ def full_turn(root, session) -> bool:
     except (OSError, ValueError, AttributeError, RecursionError):
         return False
     return isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= time.time() - at < FULL_SECONDS
+
+
+# --- a command that opens one among other words ---------------------------------------------------------
+def names_lane_file(command, cwd, root) -> bool:
+    """True when one of the first NAMES `.md` or `.txt` words of `command` is a text a subagent wrote (lane_file), read
+    from `cwd` or from one of the first FOLDERS `cd` folders written in it. False for a command that runs `python` or
+    `uv`: the engine's runners and tests are called so, and a failed row in their middle must not be left out."""
+    if not isinstance(command, str) or INTERPRETER.search(command):
+        return False
+    folders = [""] + [os.path.expanduser(word.strip("\"'")) for word in CD.findall(command)[:FOLDERS]]
+    names = [os.path.expanduser(name) for name in list(dict.fromkeys(NAME.findall(command)))[:NAMES]]
+    paths = dict.fromkeys(os.path.join(folder, name) for name in names for folder in folders)
+    return any(lane_file(path, cwd, root) for path in paths)  # a relative one is read from `cwd`
+
+
+def joined(text, path, read_lines) -> str:
+    """The start and the end of the output `text` (over JOINED_CHARS characters) within JOINED_ROOM: two thirds of the
+    room to whole lines from the start, the rest to whole lines from the end; the first line of a side that does not fit
+    is cut to it. The promise: the lines shown and the lines the notice names are every line of `text`, none twice.
+    `path` holds the full output, `text` first, so its line numbers are those of `text`; one Read of it takes up to
+    `read_lines` lines. A count of the session records looks for `[devenv] lines ` and `not shown; full output:`: do not
+    change them. Raises ValueError when the notice leaves no room."""
+    lines = file_lines(text)
+    count = len(lines)
+
+    def notice(first, last, limit):
+        return (f"[devenv] lines {first}-{last} of {count} not shown; full output: {path} "
+                f"(Read it with offset={first} limit={limit})")
+
+    def side(rows, room):
+        taken, used = [], 0
+        for line in rows:
+            if used + len(line) + 1 > room:
+                return taken or [cut(line, room - 1)]
+            taken.append(line)
+            used += len(line) + 1
+        return taken
+    room = JOINED_ROOM - len(notice(count, count, count))  # the widest the notice can be
+    if room < 300:
+        raise ValueError("no room for the start and the end")
+    head = side(lines, room * 2 // 3)
+    tail = side(reversed(lines[len(head):]), room - room * 2 // 3)[::-1]
+    first, last = len(head) + 1, count - len(tail)
+    if first <= last:
+        rows = head + [notice(first, last, min(last - first + 1, read_lines))] + tail
+    else:
+        rows = head + tail + [f"[devenv] {count} lines, cut where marked; full output: {path}"]
+    return "\n".join(rows)
 
 
 # --- the digest ----------------------------------------------------------------------------------------

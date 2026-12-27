@@ -73,13 +73,10 @@ not available in this environment, record 0 calls and go on; the transcript then
 
 The briefing reports the calls actually made as `TOOLS USED (Steps 0–3): bash N · read N of plan M · listagents N · agent N`,
 where `read N` counts every Read call and `plan M` is the range count of the `read plan:` total line.
-If the resume needed something this table does not yield, add it to `handoff_state.py`, to
-`check_handoff.py` (so `/handoff` writes it next time), or to the read-only agent's brief, then
-update this table. The table grows by what the resume needs, never by what went wrong once.
 
 ### Step 1: Find the file
 
-The Step 0 script resolves the file and prints `handoff: <path>`; the rules it applies are in `steps/exceptions.md` (`## Step 1`), read in Step 4.
+The Step 0 script resolves the file and prints `handoff: <path>`; the rules it applies are in `steps/exceptions.md` (`## Step 1`).
 
 If the script prints `handoff: none found for this project`, report
 `No handoff file found for this project in its handoff folder or ~/.claude/handoffs/` and stop. When the newest file
@@ -138,7 +135,7 @@ re-dispatch anything in this step.
 
 ### Step 4: Brief
 
-Before you print the briefing, Read `steps/exceptions.md` once when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line, or the read-only agent of Step 3 reported a missing file.
+Before you print the briefing, Read `steps/exceptions.md` once when the Step 0 output held a `WARNING:` line, a `handoff check: exit 1` line or a `continue: no (` line, but only the ranges its `read step:` lines name, each once with that `offset` and `limit` (`(whole file)`: all of it; no such line: do not open it). If a range does not settle its case, read the whole file. A file the Step 3 agent reports missing is the warning `WARNING: <path> not found`.
 
 Before you print the briefing, Read `steps/brief-notes.md` once when the file has a shortened `What Did NOT Work` or `Discarded Hypotheses` item (`· L<n>`), a `Constraints` entry that names a decision or a document as its basis, a `→ unrelated` line that reads as an instruction or a decision, a `## Reviews` row that shows a rejection, or no `Goal (carried)` section. Before doing anything like what a shortened item's title names, read its history line `L<n>` first.
 

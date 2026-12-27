@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""PostToolUse Bash and Read hook: replace a large output with its head and the path of the full output, and a text a
-subagent wrote with its digest.
+"""PostToolUse Bash and Read hook: replace a large output with its head and the path of the full output, a text a
+subagent wrote with its digest, and an output that opens one among other commands with its start and its end.
 
 Registration (matcher `Bash|Read`): hook_bash.py --out-dir <plugin data>/bash-out
 stdin is the PostToolUse input. stdout is empty (output unchanged) or one JSON object.
@@ -15,6 +15,12 @@ the user asked for a whole text (hook_prompt.py), for an answer of another shape
 (`persistedOutputPath`), and when lane_text.py is missing or fails, the rest of this text holds as if the file were any
 other. Each decision over these limits is recorded with events.record("lane_replace", ...). A Read of any other file is
 never changed here.
+
+A Bash command that is not such a `cat` and names a text a subagent wrote (lane_text.names_lane_file; none that runs
+`python` or `uv`) is judged next, on the same thread and lean mode: a stdout over lane_text.JOINED_CHARS characters
+keeps its start and its end within lane_text.JOINED_ROOM, one line names the lines between and the saved full output
+(lane_text.joined), and stderr comes as capped_stderr leaves it. The same turns and answers are left alone as above;
+an output that cannot be saved goes on to the general limits below. Recorded as "lane_replace" with `joined=1`.
 
 It acts only on the main thread (no `agent_id` in the input) of a session or project with lean mode on
 (devenv_state.lean_status, strict, for the input `cwd` and `session_id`: on by default, off only where the user
@@ -249,6 +255,52 @@ def lane_answer(data: dict, out_dir: Path, root) -> dict | None:
     return dict(note, hookSpecificOutput={"hookEventName": "PostToolUse", "updatedToolOutput": updated})
 
 
+def joined_answer(data: dict, out_dir: Path, root) -> dict | None:
+    """The answer for a Bash command that opens a text a subagent wrote among other words (lane_text.names_lane_file)
+    and printed more than lane_text.JOINED_CHARS characters: the start and the end of stdout (lane_text.joined). None
+    when the output stays as it came, or goes on to the general limits."""
+    held = opened_text(data)
+    if held is None:
+        return None
+    lane_text = load_sibling("lane_text")
+    stdout = held[0]
+    # the length first: most calls end here, before any file or git is asked
+    if len(stdout) <= lane_text.JOINED_CHARS or lane_text.opened(data) is not None:
+        return None
+    given = data.get("tool_input")
+    command = given.get("command") if isinstance(given, dict) else None
+    if not lane_text.names_lane_file(command, data.get("cwd"), root) \
+            or lane_text.full_turn(root, data.get("session_id")):
+        return None
+    status = load_sibling("devenv_state").lean_status(data.get("cwd"), data.get("session_id"), root=root, strict=True)
+    unknown = status.get("scope") == "unknown"
+    if not unknown and status.get("on") is not True:  # unreadable: judged as on
+        return None
+    rules_layer = load_sibling("rules_layer")
+    limits, _ = rules_layer.limits(rule_paths(rules_layer, data.get("cwd")))
+    response, lines = data["tool_response"], len(lane_text.file_lines(stdout))
+    try:
+        saved = save_full(out_dir, stdout, response["stderr"])
+        try:
+            prune(out_dir, saved)
+        except OSError:
+            pass  # the new file is saved; old ones are removed on a later run
+        updated = dict(response, stdout=lane_text.joined(stdout, str(saved), limits["read_lines"]),
+                       stderr=capped_stderr(response, limits, out_dir))
+        if output_shape_problems(updated, response):
+            updated = None
+    except (Exception, SystemExit):  # an output that could not be saved too: the general limits answer for it
+        updated = None
+    load_sibling("events").record("lane_replace", lean_on=status.get("on"), root=root, lines=lines,
+                                  bytes=size_of(stdout)[1], replaced=int(updated is not None), whole=0, read=0,
+                                  joined=1)
+    if updated is None:
+        return None
+    note = {"systemMessage": f"[devenv] lean state unknown ({status.get('error')}); Bash output of {lines} lines that "
+                             f"opens a subagent's text was judged as if lean mode were on"} if unknown else {}
+    return dict(note, hookSpecificOutput={"hookEventName": "PostToolUse", "updatedToolOutput": updated})
+
+
 # --- hook ----------------------------------------------------------------------------------------------
 def decide(data: dict, out_dir: Path, root) -> dict | None:
     """The hook's JSON answer for one PostToolUse input, or None to leave the output unchanged."""
@@ -256,6 +308,8 @@ def decide(data: dict, out_dir: Path, root) -> dict | None:
         return None
     try:
         answer = lane_answer(data, out_dir, root)
+        if answer is None and data["tool_name"] == "Bash":
+            answer = joined_answer(data, out_dir, root)
     except (Exception, SystemExit):  # no lane_text.py, or a defect in it: the general limits hold as before
         answer = None
     if answer is not None or data["tool_name"] == "Read":

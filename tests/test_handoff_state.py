@@ -1364,6 +1364,8 @@ class BrokenCheckerRecordTests(StateTestCase):
                 old_history = self.home / ".claude" / "handoffs" / "history" / f"proj-{hashlib.sha1(self.repo.as_posix().encode('utf-8')).hexdigest()[:8]}.md"  # hofhome-u1: K1
                 expected = base.stdout.replace(f"history file: {old_history} ", f"history file: {self.repo / '.devenv-handoff' / 'history.md'} ")  # hofhome-u1: K1
                 expected = self.with_lean_default(expected, "lockfile changed:" if args else "diffstat:")  # leanon
+                if args:  # hofpart: this copy has no step_parts.py, so a warning names the whole step file
+                    expected += f"read step: {self.tmp / 'skills' / 'resume-handoff' / 'steps' / 'exceptions.md'} (whole file)\n"
                 self.assertEqual((new.returncode, plan_free), (base.returncode, expected))  # the read plan is new  # hofhome-u1: K1 K3
                 self.assertIn("WARNING: placeholder check unavailable", new.stdout)
                 recs = [json.loads(ln) for ln in logs["new"].read_text(encoding="utf-8").splitlines()]
