@@ -1769,17 +1769,12 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertIn(common, " ".join(section))
 
     def test_every_agent_definition_says_the_core_rule_once_in_its_return_section(self):  # order ctxfill-u4
-        sentence = ("- Without a `return file:` line your reply is a core of at most 1,200 characters. When the whole "
-                    "does not fit in that, finish with the whole once: while lean mode is on, the hook saves it, names "
-                    "the file and asks for the core; never answer that request with the whole. The core then holds the "
-                    "line `full text: <path>` right before the two closing lines, also when a rule below says to "
-                    "return only certain lines. Only such a whole, over 1,200 characters and with lean mode on, may "
-                    "pass the order's line limit; a shorter reply and every core keep to it. A report sent with "
-                    "SubagentHandback is not held to this core, because nothing saves what it leaves out: put the "
-                    "whole in it when that fits the order's limit and 2,500 characters, and never a longer one. The "
-                    "hook sends a report back at most once in the session: after a send-back for length write the "
-                    "retry as such a core, and keep every later report within those limits yourself, because none is "
-                    "checked.")
+        sentence = ("- When the hook sends your reply back for length and names the file that holds its full text, "
+                    "answer within the limits that request gives (usually a core of at most 1,200 characters) and do "
+                    "not send the whole again. Put the line `full text: <path>` right before the two closing lines, "
+                    "also when a rule below says to return only certain lines. Where the request says otherwise, "
+                    "follow the request. That one line may pass the order's line limit; everything else you send "
+                    "keeps to the limit the order sets.")
         before = "- Do not exceed the line limit the order sets; if something does not fit, say what you left out."
         gate = (ROOT / "scripts" / "hook_return.py").read_text(encoding="utf-8")
         rule = re.search(r'(?m)^CORE_RULE = "([^"]+)"$', gate)

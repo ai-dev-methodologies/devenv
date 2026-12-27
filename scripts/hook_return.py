@@ -54,7 +54,8 @@ second line alone writes none. Whether the file holds this round's return is not
 Core check (the stop point only): while lean mode is on, a saved reply that is no pointer, from a type whose definition
 has CORE_RULE in its `## Return` section (the type name is not read), is limited to CORE_CHARS characters, or to
 `return_chars` when that is smaller; its line limit stays `return_lines`. The heading is exactly `## Return` here
-(core_rule). A reply that could not be saved keeps the layer limits: what a core leaves out would be nowhere. A type
+and the section ends at the next heading of level 1 or 2 (core_rule). A reply that could not be saved keeps the
+layer limits: what a core leaves out would be nowhere. A type
 without the pointer rule makes no pointer, so its reply with a `return file:` line has this limit and no path check. The mark and evidence checks go by
 the layer limits: a reply over the core limit alone keeps the verdict-file exemption and has its evidence checked, and
 both reasons go back in one request. The handback point keeps the layer limits: it denies an agent once in the
@@ -404,15 +405,16 @@ def pointer_rule(found) -> bool:
 
 
 def core_rule(found) -> bool:
-    """True when the section of the resolved definition headed exactly `## Return` holds CORE_RULE (the type name is not
-    read). return_section also takes a longer heading such as `## Returns`, so it only says here that there is one."""
+    """True when the section of the resolved definition headed exactly `## Return`, up to the next heading of level 1 or
+    2, holds CORE_RULE (the type name is not read). return_section also takes a longer heading such as `## Returns` and
+    reads past a level 1 heading, so it only says here that there is one."""
     if return_section(found) is None:
         return False
     try:
         text = devenv_state.regular_text(found["path"])
     except (OSError, UnicodeDecodeError):
         return False
-    section = re.search(r"^## Return[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    section = re.search(r"^## Return[ \t]*\n(.*?)(?=^##? |\Z)", text, re.M | re.S)
     return section is not None and CORE_RULE in section.group(1)
 
 

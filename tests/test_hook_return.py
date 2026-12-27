@@ -681,8 +681,8 @@ class EvidenceGateTests(HookCase):
 
 
 class CoreRuleTests(HookCase):
-    """Order ctxfill-u4: at the stop point a reply that is no pointer, from a type whose `## Return` section holds the
-    core rule, is limited to 1,200 characters (`return_chars` when that is smaller) beside `return_lines`; every other
+    """Order ctxfill-u4: at the stop point a saved reply that is no pointer, from a type whose `## Return` section holds
+    the core rule, is limited to 1,200 characters (`return_chars` when that is smaller) beside `return_lines`; every other
     check goes by the layer limits as before, and the handback point does not use the core limit."""
 
     RULE = "a core of at most 1,200 characters"
@@ -809,6 +809,13 @@ class CoreRuleTests(HookCase):
         for kind in ("later-agent", "crlf-agent"):  # the rule under the real heading holds
             with self.subTest(kind=kind):
                 self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, kind)))
+
+    def test_c_the_return_section_ends_at_the_next_heading_of_level_1_or_2(self):  # fix pass 2, judge r2 H1
+        self.agent("notes-agent", "Return the result.", tail=f"\n# Notes\n\n- {self.RULE}\n")
+        self.assert_passed(*self.stop("x" * 1500, "notes-agent"))
+        self.assertTrue(self.place(f"{self.AID}-1.md").is_file())
+        self.agent("part-agent", "Return the result.", tail=f"\n### Size\n\n- {self.RULE}\n")  # still in the section
+        self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, "part-agent")))
 
     def test_c_a_reply_that_was_not_saved_keeps_the_layer_limit(self):  # fix pass 1, judge H1
         (self.root / "returns").write_text("not a folder", encoding="utf-8")

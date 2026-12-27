@@ -58,8 +58,8 @@ conflict, this exception wins.
 to a question keep their full length, but the main thread does not read source files, handoff files or
 return cards to make them. When the user asks for a full table or a full plan report, have a subagent
 that can write files (rule 2) build the table and print the table it returns as it is. A table over 30
-lines or 1,200 characters comes back as a file plus its first lines and the file's path: print what came
-back and the path.
+lines (or, once the gate has saved it, over the 1,200 characters of the core rule) comes back as a file
+plus its first lines and the file's path: print what came back and the path.
 When the table lacks an item, ask the same agent for that item only (rule 2).
 
 1. **Short reports.** A progress report is at most 5 lines: one line per lane whose state changed, in
@@ -88,9 +88,11 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    verdict, result and next action. Ask for the full text as a file path only from an agent that can
    write one: its definition's `tools` list holds Write, Edit or Bash, or the definition has no `tools`
    list (every tool). An agent whose `tools` list names read tools only returns its core and writes no
-   file. The return also stays within 1,200 characters (the gate holds a type whose definition has the
-   core rule, every baseline definition, to that when it could save the return, and any other to 2,500),
-   and each of its result lines ends with how it was checked: `(ran)`, `(reran)`, `(read)`, `(inferred)` or `(unverified)`. Do not ask for copies of
+   file. The return also stays within 2,500 characters, and each of its result lines ends with how it
+   was checked: `(ran)`, `(reran)`, `(read)`, `(inferred)` or `(unverified)`. Do not lower that limit to
+   1,200 in an order: the agent would drop text before anything is saved. The gate itself asks for a core of
+   1,200, once it has saved a longer return that is no pointer from a type whose definition has the core rule
+   (every baseline definition has it). Do not ask for copies of
    the return by message. Judge from the return. The return gate saves every return in full, so never
    write a review verdict out again with Write: record it with the engine's `review record` command,
    `review record <dir> <verdict file> --from-file <saved return> --line2 "<second line>"`
