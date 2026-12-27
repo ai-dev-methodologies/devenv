@@ -4,8 +4,9 @@
 Reads one PreToolUse input (JSON) on stdin. It acts only on an install where the user chose, in /devenv:setup,
 the baseline group that installs the tier agent definitions: the group of the `agents/*.md` targets of
 baseline/manifest, read at run time, found in `groups` of ~/.claude/state/devenv-baseline.json with consent true.
-Elsewhere every call passes with no output. Lean mode does not matter. A call made inside a subagent (the input
-carries agent_id) is checked the same way: Claude Code lets a subagent spawn subagents up to its depth limit.
+Elsewhere every call passes with no output. Lean mode does not change what is refused or let through; only the note on
+the length of a call's prompt (rule 5, Length note) needs it on. A call made inside a subagent (the input carries
+agent_id) is checked the same way: Claude Code lets a subagent spawn subagents up to its depth limit.
 
 Denied:
   0. A `fork` call (it inherits the session's model and the conversation) whose prompt has no line that is exactly
@@ -90,6 +91,13 @@ Denied:
      this. A refused call carries no warning context: its reason, which the model sees, holds the first CHECK_LINES
      output lines (each cut to 200 characters), failure lines first, leaving out any line with a control or format
      character (Unicode Cc, Cf).
+     Length note (call_note): a main session's call the gate lets through, of a type other than `fork` and the exempt
+     ones, whose prompt has an `Order file:` line with a value and is over CALL_CHARS characters gets one more such
+     line, after the others (so it is left out when they fill ADVICE_LINES): the length, the limit and what belongs in
+     the call, with no word of the prompt. It comes only where lean mode is on (a lean state that cannot be read counts
+     as on), on every such call, with or without a command. It never refuses or changes a call, and an error while it is
+     made leaves the call without it. Limits: the prompt already written stays in the context, nothing makes the next
+     call shorter, and a message (SendMessage) or a call without the line is not measured.
   5a. Order line value (value_problem, u2b G1, ordfile), judged first in rule 5, before the structure gate, the
      commands and the subagent refusal, with or without a command, inside git or not: each `Order file:` value
      (backticks around it dropped as field_values drops them) that holds `-order.md` in any case is made into a path
@@ -213,6 +221,12 @@ ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cu
 # round's key and number, and what the N check refuses; facts only, no step. Within ADVICE_CHARS with the longest key
 # and round (196 and 6 characters).
 STRUCTURE_NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
+# The prompt of a call with an order file is enough within this many characters; over it the call goes ahead with
+# CALL_NOTE. If one project wants another value, move it to `## lean-limits`.
+CALL_CHARS = 800
+CALL_NOTE = ("[devenv] This call's prompt is {n} characters and this gate let the call through. The order file holds "
+             "the task, so {limit} are enough: the file lines, the lines the agent type asks for, and what the order "
+             "does not say. Keep the next call with an order file within {limit}.")
 VERDICT_FIELD = "Verdict file"  # the prompt line naming the file a review role writes its verdict to
 # Rule 6's added fixed text where the project's second-judgment lane is the outside review tool (no Agent call runs
 # it): where the runner runs (its area folder made first), how the answer is recorded, and the two checks the main
@@ -690,6 +704,20 @@ def advise(out, advice: list):
         return out
     spec = {"hookEventName": "PreToolUse", "additionalContext": "\n".join(advice[:ADVICE_LINES])}
     return dict(out or {}, hookSpecificOutput=spec)
+
+
+def call_note(data: dict, prompt, claude: Path) -> list:
+    """[CALL_NOTE] for a main session's prompt over CALL_CHARS that names an order file where lean mode is on (or cannot
+    be read), else []. Any error gives []: main() turns an error into a refusal, and a note never stops a call."""
+    try:
+        if data.get("agent_id") or len(prompt) <= CALL_CHARS or not any(field_values(prompt, ORDER_FIELD)):
+            return []
+        session = data.get("session_id")
+        lean = load_sibling("devenv_state").lean_status(data.get("cwd"), session if isinstance(session, str) else None,
+                                                        root=claude / "state", strict=True)
+        return [] if lean["on"] is False else [CALL_NOTE.format(n=len(prompt), limit=CALL_CHARS)]
+    except Exception:
+        return []
 
 
 def second_judgment_problem(kind: str, prompt, claude: Path, cwd: Path) -> str | None:
@@ -1288,6 +1316,7 @@ def decide(data: dict, claude: Path):
         out = dict(out or {}, systemMessage="\n".join(shown + notices))
     if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
         record_lane(tool_input.get("name"), tool_input.get("prompt"), cwd.resolve())
+        advice += call_note(data, tool_input.get("prompt"), claude)
     return advise(out, advice)
 
 
