@@ -42,6 +42,12 @@ same value that every run writes to the run log as `version`.
   that asks for the text itself (`full text`, `verbatim` or its Korean forms) lifts this until the next message or for
   60 minutes, a subagent always gets the text, and the new `lean-limits` keys `lane_file_lines`, `lane_file_chars`,
   `lane_range_lines` and `lane_range_chars` set the limits.
+- A Bash call that only reads is no longer refused as a write of a guarded place because it holds a harmless word: an
+  assignment to `TZ`, `LANG`, `LC_…` or, standing alone, to a one or two character upper-case name, `[`, `test`, or a
+  `printf` that sets no variable. Such a call is asked again without the word and passes when that text passes and
+  every command of it is a read or a python script file (`P=/usr/bin/python3; $P x.py <path>` too); so does a text that
+  is only saved to a note (`.md`) and names a guarded path or holds backticks, a review lane's verdict included. A call
+  with any other program beside such a word stays refused (C-45).
 
 ## [2026.12.23-3] - 2026-12-23
 

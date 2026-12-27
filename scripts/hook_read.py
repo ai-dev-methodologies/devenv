@@ -174,6 +174,11 @@ recorded `on: false`); the guards below act in every project.
   follow is judged whole, as before, with the text it pipes into a shell added. The lane and review round checks
   from a subagent read quoted strings and comments as written (ledger_text), and also refuse `run_path` with the
   ledger script named outside a python heredoc body. A hard link is judged from the input's folder.
+  A harmless word beside a command (order namerule): a call the evidence, settings or lean-off guard refuses is asked
+  once more without its harmless words (without_words: an assignment to FREE_NAME or, standing alone, SHORT_NAME, a `[`,
+  a `test`, a `printf`) and without the text it only saves to a `.md` note (without_notes). It passes when what is left
+  passes this hook by itself and every command of it is a read or a python script run (freed_form, harmless); a call
+  with any other program stays refused. The closed list and guards 7, 11, 15 and 22 read the call as written.
   A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
   `~/.claude` as `~/`, `$HOME/` or its absolute path, `review-exemptions`, `devenv-baseline`, the --root folder)
   and lets any other call, a project's own `.claude/` included, go on with one stderr line.
@@ -720,17 +725,19 @@ def names_skip_line(command):
     return False
 
 
-def settings_hit(tool, tool_input, root, cwd=None):
+def settings_hit(tool, tool_input, root, cwd=None, freed=None):
     """The user-only section (USER_SECTIONS) the call would create, change or remove in the user layer, else None.
     A Write or Edit counts on both names the user layer may have (rules_layer.user_file reads the older one when the
     new one is not there). A Bash command counts only when it names the user layer file (names_user_layer, the new name
-    only); its words pick the section: a project-off word, then a lane-ledger, dispatch-check, review-rounds,
-    cross-verify and context-guard word, and last the name or a line head of baseline-skip."""
+    only; in `freed`, the text freed_form gives, when there is one); its words, those of a saved text included, pick the
+    section: a project-off word, then a lane-ledger, dispatch-check, review-rounds, cross-verify and context-guard word,
+    and last the name or a line head of baseline-skip."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
-        spaced = re.sub(r"[\"'`${}\\]", "", command.replace("\\\n", "").replace(",", " "))
-        if not names_user_layer(spaced, root, cwd):
+        spaced, named = (re.sub(r"[\"'`${}\\]", "", text.replace("\\\n", "").replace(",", " "))
+                         for text in (command, freed or command))
+        if not names_user_layer(named, root, cwd):
             return None
         for segment in SEGMENT_BREAK.split(spaced):  # only a permission command that itself names the user layer
             lead = [w for w in segment.split() if not (w in PREFIX_WORDS or re.match(r"^\w+=", w))]
@@ -6330,8 +6337,271 @@ def judged(data, root):
     return deny(SUBAGENT_UNJUDGED_REASON.format(why)), {"guard": 17, "unknown": 0}, None
 
 
-def decide(data, root):
-    """(output dict or None, event counters or None, lean_on) for one PreToolUse input."""
+# A harmless word beside a command (order namerule). The rules above refuse a call they cannot read for certain when it
+# names a guarded place, and an upper case assignment, a `printf` or a `[` anywhere in it is enough for that. Such a
+# call is asked once more without those words (freed_form): it passes only when what is left passes by the same rules
+# and every command of it is of a closed list, a read or a python script run (harmless). The rules miss writes of other
+# programs, which the refusal above stopped by chance; so no other program is freed, whatever its words.
+FREE_NAME = re.compile(r"(?:TZ|LANG|LC_[A-Z]+)=")  # no shell gives these a meaning, before a command or alone
+SHORT_NAME = re.compile(r"([A-Z][A-Z0-9]?)=")  # nor these; before a command they go to the program, so only alone
+# a printf format that sets a name (`%n`), or whose width is an argument (zsh evaluates it)
+FORMAT_SETS = re.compile(r"%[^A-Za-z%\\]*(?:\*|[hljztL]*n)")
+# ceiling: each command is looked at beside all others, so a call with more of them is judged by the rules above alone;
+# raise it after timing `F=x` and `python3 a.py b` on 256 lines (0.9 s)
+FREED_COMMANDS = 256
+ANY_NOTE = re.compile(r"(?<![\w-])\.md\b")  # `*.md`, `'.md'`: a word that may reach any note
+SH_PIPE = r"(?<![|>])\|(?!\|)&?"
+PIPE_TO_BLOCK = re.compile(SH_PIPE + r"\s*(?:#[^\n]*\n\s*)*(?:[{(!]|(?:while|until|if|for|case|select|repeat|time|"
+                           r"coproc)\b)")
+BLOCK_END = re.compile(r"[})]|\b(?:done|fi|esac|end)\b")
+BLOCK_SPLIT = re.compile(r"[;\n]|(?<!>)\||(?<![<>])&(?!>)")  # what ends the redirections behind a block
+
+
+def without_words(command):
+    """The command without its harmless words, None when a word of it is not where the reader says: an assignment to
+    FREE_NAME taken off, one to SHORT_NAME that stands alone taken off and its value put where it is used, and `echo`
+    for `[`, `test` and a printf that sets no name. A short name whose value is not literal, that is set twice or that
+    a keyword, a group or a `&&` may skip becomes a lower case name, which the rules know to be harmless. An assignment
+    right before a command that is given a text with a blank, a body or a here-string that names a guarded place stays:
+    the rules take such a text for data only when the reader's name is the first word."""
+    reading = shell_commands(command)
+    cs = reading["commands"]
+    if reading["unknown"] or len(cs) > FREED_COMMANDS:
+        return None
+    edits, known = [], literal_names(command, cs)
+    outer = [c for c in cs if c["parent"] is None and "text" not in c]
+    for k, c in enumerate(cs):
+        if "text" in c:
+            continue
+        data = [w["raw"] for w in c["args"] if re.search(r"\s", w["raw"])] + [
+            command[slice(*r["body"])] if r.get("body") else r["target"]["raw"] for r in c["redirects"]
+            if r["kind"] in ("heredoc", "herestring") and (r.get("body") or r["target"])]
+        said = any(n in normalized(t) for t in data for n in (".claude", ".improve", *GUARDED_NEEDLES))
+        for w in c["assigns"]:
+            free, short = FREE_NAME.match(w["raw"]), SHORT_NAME.match(w["raw"])
+            alone = c["command"] is None and not c["wrappers"]
+            if free and w["value"] is not None and (alone or not said):
+                edits.append((w["span"], w["raw"], "nr_=1" if alone else ""))
+            elif short and alone:
+                name, uses = short.group(1), []
+                low = next(n for n in (f"nr_{name.lower()}{i}" for i in range(len(command))) if n not in command)
+                for m in re.finditer(rf"\$(?:{name}(?!\w)|\{{{name}\}}|\{{(?=#?{name}(?!\w))#?{name})", command, re.A):
+                    uses.append((m.span(), m.group(0)))
+                value, at = known.get(name, ("", -1))
+                before = [x for x in outer if x["span"][0] <= c["span"][0]]
+                skipped = any(x["keywords"] or x["keyword"] or x["kind"] != "top" for x in before) or \
+                    len(before) > 1 and before[-2]["sep"] not in (";", "\n")
+                if at == k and not skipped and all(span[0] >= w["span"][1] for span, _ in uses):
+                    edits.append((w["span"], w["raw"], "nr_=1"))
+                    edits += [(span, raw, value) for span, raw in uses]
+                else:
+                    edits.append(((w["span"][0], w["span"][0] + len(name)), name, low))
+                    edits += [(span, raw, raw.replace(name, low)) for span, raw in uses]
+        word, args = c["command"], [a["value"] for a in c["args"]]
+        form = args[args[:1] == ["--"]:][:1]
+        if word and c["causes"] == ["builtin"] and set(c["unknown"]) <= {"rewired"} and (
+                word["value"] in ("[", "test") or word["value"] == "printf" and form and None not in (args[0], form[0])
+                and args[0][:2] != "-v" and not FORMAT_SETS.search(form[0])):
+            edits.append((word["span"], word["raw"], "echo"))
+    text, stop = "", 0
+    for (a, b), raw, new in sorted(set(edits)):
+        if a < stop or command[a:b] != raw:
+            return None
+        text, stop = text + command[stop:a] + new, b
+    return text + command[stop:]
+
+
+def script_run(c):
+    """The script file a python command runs after options of PY_FLAGS alone, else None: `-c`, `-m`, `-`, a word not
+    known and a name of the standard input run no file."""
+    if not c["command"] or not PYTHON.fullmatch(os.path.basename(c["command"]["value"] or "").lower()):
+        return None
+    script = next((w["value"] for w in c["args"] if not re.fullmatch(rf"-[{PY_FLAGS}]+", w["raw"])), None)
+    fed = not script or script[0] == "-" or re.search(r"(?:^|/)(?:dev/(?:stdin$|fd/)|proc/)", script)
+    return None if fed else script
+
+
+def full_words(c):
+    """The words of a command, None for one built at run time, with those `xargs` adds."""
+    argv = [w["value"] for w in [c["command"], *c["args"]] if w]
+    return argv + xargs_adds(c, argv)
+
+
+def reads_only(c):
+    argv = full_words(c)
+    return reads(argv) or argv[:1] in (["date"], ["uptime"], ["fold"], ["du"], ["df"], ["ps"])
+
+
+def file_targets(c):
+    """The write redirections of a command, those to /dev/null left out."""
+    return [r for r in c["redirects"] if r["kind"] in WRITE_KINDS and
+            (r["target_unknown"] or r["target"]["value"] != "/dev/null")]
+
+
+def unquoted(cs, text):
+    """The text with the bodies of quoted heredocs blanked out: the shell runs nothing in them."""
+    quoted = [r["body"] for c in cs if "text" not in c for r in c["redirects"] if r.get("body") and r["quoted"]]
+    for start, stop in quoted:
+        text = text[:start] + " " * (stop - start) + text[stop:]
+    return text.replace("\\\n", "  ")
+
+
+def feeders(cs, k, text):
+    """The commands whose output may reach the standard input of command `k`: those of the pipe it ends, or of the pipe
+    of the command that holds it. None when that is not known: an `exec`, a pipe out of or into a group, a loop or a
+    condition, or an input redirection behind one, anywhere in the call; a pipe in a text a shell is given."""
+    c = cs[k]
+    if "text" in c:
+        return None if re.search(r"[|<]", c["text"]) else []
+    if any(w["value"] == "exec" for x in cs for w in x["wrappers"]) or PIPE_TO_BLOCK.search(text):
+        return None
+    for part in BLOCK_SPLIT.split(text):
+        end = BLOCK_END.search(part)
+        if end and "<" in part[end.end():]:
+            return None
+    found, row = [], [j for j in range(k + 1) if cs[j]["parent"] == c["parent"]]
+    for before, at in reversed(list(zip(row, row[1:]))):
+        if cs[before]["sep"] not in ("|", "|&"):
+            if re.search(SH_PIPE, text[cs[before]["span"][1]:cs[at]["span"][0]]):
+                return None
+            break
+        found.append(cs[before])
+    above = [] if c["parent"] is None else feeders(cs, c["parent"], text)
+    return None if above is None else found + above
+
+
+def made_here(cs, k, script):
+    """True when the call may write the file command `k` runs: it holds a heredoc body, or another command writes to a
+    target that is not known or has the file's name, or names the file and is no read. Running it again is no write."""
+    name = os.path.basename(script).lower()
+    for x in cs[:k] + cs[k + 1:]:
+        if any(r["kind"] == "heredoc" and r.get("body") and r["body"][1] > r["body"][0] or r["kind"] in WRITE_KINDS and
+               (r["target_unknown"] or os.path.basename(r["target"]["lower"]) == name) for r in x["redirects"]):
+            return True
+        own = script_run(x)
+        words = [w["lower"] or w["raw"].lower() for w in x["args"] if own is None or w["value"] != own]
+        if any(name in w for w in words) and not reads_only(x):
+            return True
+    return False
+
+
+def guarded_folder(cwd, root):
+    """True when the folder a call runs in is a guarded place or may be one: no folder, one under the claude folder (the
+    transcripts, the state and the placed files), or one in a records area of its repository (in_records: the engine's
+    default names and the project's own; past its lookup cap too)."""
+    if not (isinstance(cwd, str) and os.path.isdir(cwd)):
+        return True
+    return inside(cwd, claude_dir(root)) or in_records(cwd, root, {"cwd": cwd}) is not False
+
+
+def harmless(cs, k, inside_guarded=False):
+    """True when command `k` of a freed call is one of the closed list: an assignment alone, a read (reads_only), or the
+    run of a python script the call does not write (made_here; what the script writes is not looked at) that is not
+    devenv_state.py with a word not known (lean_off_command reads the text alone). Any other program is not. One that
+    writes a file, and a script, is none when a `cd` anywhere in the call goes to a guarded place or to one not known
+    (a loop or a group may run it first) or the call itself runs in one (`inside_guarded`: a relative name lands
+    there), or when a file it writes is not known, is a verdict, or lies under a `.claude` folder and is no memory
+    note."""
+    c = cs[k]
+    files, script = file_targets(c), script_run(c)
+    if c["command"] is None:
+        return not files
+    if not (script or reads_only(c)):
+        return False
+
+    def spells(w, places):
+        return re.search(places, fold_dots(collapse(w["lower"] or normalized(w["raw"])))) is not None
+    if files or script:
+        if inside_guarded:
+            return False
+        goes = [x for x in cs if x is not c and (x["command"] or {}).get("value") in ("cd", "pushd", "popd", "chdir")]
+        moves = [w for x in goes for w in x["args"] or [None]] + [x["chdir"] for x in cs if x["chdir"]]
+        if any(w is None or (w["value"] or "-")[0] in "-+" or spells(w, r"\.claude|\.improve") for w in moves):
+            return False
+    for r in files:
+        note = not r["target_unknown"] and re.search(r"/memory/[^/]+\.md$", r["target"]["value"] or "")
+        if r["target_unknown"] or spells(r["target"], VERDICT_MARK) or spells(r["target"], r"\.claude") and not note:
+            return False
+    return not script or not made_here(cs, k, script) and not (
+        os.path.basename(script).lower() == "devenv_state.py" and None in full_words(c))
+
+
+def without_notes(command):
+    """The command without the text it only saves to a note: the body of a quoted heredoc `cat` takes, or the quoted
+    known arguments of `echo`, when the output goes to one known file that ends in `.md`. The target stays. The command
+    comes back as written when another command of it may run the note: one in doubt, one that writes a file, or one that
+    is no read and takes another's output or an input, has a word not known or names the note or any note."""
+    cs, notes, cuts = shell_commands(command)["commands"], {}, []
+    if any(c["unknown"] or c["defines"] for c in cs):
+        return command
+    for k, c in enumerate(cs):
+        name, args = (c["command"] or {}).get("value"), c["args"]
+        outs = [r for r in c["redirects"] if r["kind"] not in ("dup", "close", "heredoc")]
+        if name not in ("cat", "echo") or c["wrappers"] or c["kind"] != "top" or c["parent"] is not None or \
+                c["sep"] in ("|", "|&", "&") or [r["kind"] for r in outs] not in (["write"], ["append"]) or \
+                outs[0]["target_unknown"] or outs[0]["fd"] not in (None, "1") or \
+                not outs[0]["target"]["value"].endswith(".md"):
+            continue
+        if name == "cat":
+            spans = [(*r["body"], "") for r in c["redirects"] if r["kind"] == "heredoc" and r["quoted"] and not args]
+        else:
+            spans = [(*w["span"], "'Q'") for w in args if w["value"] is not None and w["raw"][0] in "'\""]
+        if spans:
+            notes[k], cuts = os.path.basename(outs[0]["target"]["lower"]), cuts + spans
+    text = unquoted(cs, command)
+    for k, c in enumerate(cs):
+        if k in notes or c["command"] is None and not c["redirects"]:
+            continue
+        words = [w for w in [c["command"], *c["args"], *(r["target"] for r in c["redirects"])] if w]
+        said = " ".join(w["lower"] or w["raw"].lower() for w in words)
+        if file_targets(c) or c["command"] is None or not reads_only(c) and (
+                feeders(cs, k, text) != [] or None in full_words(c) or any(w["value"] is None for w in words) or
+                ANY_NOTE.search(said) or any(n in said for n in notes.values())):
+            return command
+    for start, stop, left in sorted(cuts, reverse=True) if notes else ():
+        command = command[:start] + left + command[stop:]
+    return command
+
+
+def freed_form(data, root):
+    """The text of a refused call without its harmless words (without_words) and without what it only saves to a note
+    (without_notes; in a subagent's call that starts with a verdict heredoc only for a review tier), when that text
+    passes decide by itself and every command of it is harmless: a read or a python script run. None for any other
+    call, and when anything here fails."""
+    command, sub = data["tool_input"].get("command"), bool(data.get("agent_id"))
+    try:
+        text = without_words(command)
+        if text is None:
+            return None
+        verdict = sub and verdict_split(command) is not None  # its target is judged by decide below
+        if not verdict or review_tier(data, root):
+            text = without_notes(text)
+        cs = shell_commands(text)["commands"]
+        if text == command or not cs or entry_behind_name(command):
+            return None
+        here = guarded_folder(data.get("cwd"), root)
+        if not all(harmless(cs, k, here) for k in range(verdict, len(cs))):
+            return None
+        asked = dict(data, tool_input=dict(data["tool_input"], command=text))
+        return text if decide(asked, root, False)[0] is None else None
+    except Exception:
+        return None
+
+
+def entry_behind_name(command):
+    """True when a literal python runs the placed entry script behind an upper case assignment that stands alone: that
+    file is guarded itself, and the call stays refused as it was."""
+    alone = False
+    for c in shell_commands(command)["commands"]:
+        alone = alone or c["command"] is None and any(re.match("[A-Z]", w["raw"]) for w in c["assigns"])
+        if alone and os.path.basename(script_run(c) or "").lower() == ENGINE_NAME:
+            return True
+    return False
+
+
+def decide(data, root, free=True):
+    """(output dict or None, event counters or None, lean_on) for one PreToolUse input. With `free` a Bash call that the
+    evidence, settings or lean-off guard refuses passes that guard when freed_form gives a text for it."""
     tool = data.get("tool_name")
     if tool not in TOOLS:
         return None, None, None
@@ -6352,6 +6622,11 @@ def decide(data, root):
         print(f"hook_read: evidence judgement failed ({type(exc).__name__}: {exc}); the call names no guarded "
               f"path and goes on", file=sys.stderr)
         hit = 0
+    freed = None
+    if free and tool == "Bash" and isinstance(tool_input.get("command"), str) and (
+            hit or guard_hit(tool, tool_input, root) or settings_hit(tool, tool_input, root, data.get("cwd"))):
+        freed = freed_form(data, root)
+        hit = 0 if freed is not None else hit
     if hit == 3:
         return deny(BASH_TRANSCRIPT_REASON if tool == "Bash" else TRANSCRIPT_REASON), {"guard": 3, "unknown": 0}, None
     if hit == 4:
@@ -6409,14 +6684,14 @@ def decide(data, root):
             and writes_verdict(tool_input, root, data.get("cwd")) and implementation_tier(data, root):
         return deny(VERDICT_REASON), {"guard": 16, "unknown": 0}, None
     # the context stop hook's settings are guarded whether lean mode is on or off, in subagents too
-    section = settings_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else None
+    section = settings_hit(tool, tool_input, root, data.get("cwd"), freed) if tool != "Read" else None
     if section is not None:
         plain, bash = SECTION_REASONS[section]
         if tool != "Bash" and not same_path(tool_input["file_path"], str(user_layer(root))):  # its older name
             rules = load_sibling("rules_layer")
             plain = plain.replace(rules.NEW_NAME, rules.LEGACY_NAME)
         return deny(bash if tool == "Bash" else plain), {"guard": 2, "unknown": 0}, None
-    if tool != "Read" and not guard_hit(tool, tool_input, root):
+    if tool != "Read" and (freed is not None or not guard_hit(tool, tool_input, root)):
         # asked last, so a call another guard refuses keeps its reason (order recdel)
         if sub_bash and records_wipe(tool_input["command"], data, root):
             return deny(RECORDS_WIPE_REASON), {"guard": 22, "unknown": 0}, None
