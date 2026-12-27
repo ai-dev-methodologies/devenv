@@ -1768,6 +1768,29 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertGreaterEqual(len([ln for ln in section if ln.startswith("- ")]), 2)
                 self.assertIn(common, " ".join(section))
 
+    def test_every_agent_definition_says_the_core_rule_once_in_its_return_section(self):  # order ctxfill-u4
+        sentence = ("- Without a `return file:` line your reply is a core of at most 1,200 characters. When the whole "
+                    "does not fit, finish with the whole once: while lean mode is on, the hook saves it, names the "
+                    "file and asks for the core, which then holds the line `full text: <path>`; never answer that "
+                    "request with the whole. The order's line limit holds for the core, not for that whole. A report "
+                    "sent with SubagentHandback is different: the hook sends one back at most once in the session, so "
+                    "never put a whole there. Keep it to the order's limit, and after a send-back write every later "
+                    "report as such a core, which says what it leaves out and keeps the `full text:` line.")
+        before = "- Do not exceed the line limit the order sets; if something does not fit, say what you left out."
+        gate = (ROOT / "scripts" / "hook_return.py").read_text(encoding="utf-8")
+        rule = re.search(r'(?m)^CORE_RULE = "([^"]+)"$', gate)
+        self.assertIsNotNone(rule, "the gate has no CORE_RULE")
+        self.assertEqual(1, sentence.count(rule.group(1)))
+        names = []
+        for name, _, body in self.agent_bodies():
+            with self.subTest(agent=name):
+                names.append(name)
+                lines = body.split("\n## Return\n", 1)[1].split("\n## ", 1)[0].split("\n")
+                self.assertEqual(1, lines.count(sentence))
+                self.assertEqual(before, lines[lines.index(sentence) - 1])
+                self.assertEqual(1, body.count(rule.group(1)))
+        self.assertEqual(10, len(names))
+
     def test_agent_bodies_point_at_nothing_the_agent_cannot_read(self):
         for name, _, body in self.agent_bodies():
             with self.subTest(agent=name):

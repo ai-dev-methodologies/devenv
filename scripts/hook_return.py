@@ -3,7 +3,8 @@
 mark that says how its results were checked, goes back once to be rewritten; the full reply is saved first.
 
 Two hook points, one rule (count_lines over the reply text, blank lines included; count_chars, Python characters after
-`\r\n` and `\r` become `\n`; the mark check below):
+`\r\n` and `\r` become `\n`; the mark check below; at the stop point a definition can ask for a smaller core, the
+core check below):
   hook_return.py stop [--root DIR]
       SubagentStop. Reads `last_assistant_message`. Blocks with {"decision": "block", "reason": ...} when
       the reply is too long. Passes when `stop_hook_active` is true (so it blocks at most once), when
@@ -32,15 +33,17 @@ line when the section has VERDICT_LINE_RULE, a path line of at most three words 
 and only when that path names an existing regular file with `-verdict` in its file name: taken as it is when absolute,
 else from the input `cwd` (a relative path without a usable `cwd` does not resolve), seen with os.stat (a link is
 followed, the file is never opened); any error there counts as no file, so the reply is checked like any other. A reply
-over a length limit goes back anyway: for it the exemption is not tried and no path is stat'ed, so a stat that hangs
-cannot let it through, and it is checked for marks like any other. Lines are not checked one by one. Length and mark go back together in one request that names each.
+over a layer or pointer limit goes back anyway: for it the exemption is not tried and no path is stat'ed, so a stat
+that hangs cannot let it through, and it is checked for marks like any other. For a reply over the core limit alone
+(below) the exemption is tried. Lines are not checked one by one. Length and mark go back together in one request that names each.
 
 Pointer check: while lean mode is on, a reply from a type whose definition has POINTER_RULE in its `## Return` section
 (the implementers; the type name is not read) is a pointer when a line starts with `return file:` once stripped
 (lower case; a bullet, other case or text before it is not such a line; markdown is not read, so a line inside a
 fence counts). A pointer is limited to POINTER_LINES lines and POINTER_CHARS characters, or the layer limits when
-those are smaller; a reply without the line, and every other type, keep the layer limits. Without a length hit the
-pointer goes back when more than one line starts with `return file:`, or when the path (spaces, one method mark at
+those are smaller; a reply without the line, and every other type, keep the layer limits (but see the core check).
+Without a length hit the pointer goes back when more than one line starts with `return file:`, or when the path
+(spaces, one method mark at
 its end, then backticks and quotes around it stripped) is not a non-empty regular file: taken as it is when
 absolute, else from the input `cwd` (a relative path without a usable `cwd` does not resolve), seen with os.stat (a link is followed, the file is never
 opened, a file outside `cwd` counts); any error there counts as no file. With a length hit no path is stat'ed, so the
@@ -48,16 +51,25 @@ rewritten pointer that passes on `stop_hook_active` is never checked for its pat
 request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
 second line alone writes none. Whether the file holds this round's return is not checked.
 
+Core check (the stop point only): while lean mode is on, a reply that is no pointer, from a type whose definition has
+CORE_RULE in its `## Return` section (the type name is not read), is limited to CORE_CHARS characters, or to
+`return_chars` when that is smaller; its line limit stays `return_lines`. A type without the pointer rule makes no
+pointer, so its reply with a `return file:` line has this limit and no path check. The mark and evidence checks go by
+the layer limits: a reply over the core limit alone keeps the verdict-file exemption and has its evidence checked, and
+both reasons go back in one request. The handback point keeps the layer limits: it denies an agent once in the
+session, and a denial used on a reply of 1,500 characters would let the later, longer ones pass.
+
 Evidence check (the stop point only): a stop with `stop_hook_active` false whose reply the judgement above lets
-through (no peer handoff turn, no length, mark or pointer hit) and that is a verdict-file reply (the mark check's
-exemption: a type found as above whose `## Return` section has `(unverified)` and VERDICT_RULE, its path line naming
+through or sends back for the core limit alone (no peer handoff turn, no layer length, mark or pointer hit) and that
+is a verdict-file reply (the mark check's exemption: a type found as above whose `## Return` section has `(unverified)` and VERDICT_RULE, its path line naming
 an existing `-verdict` file) has its verdict file read (a regular file of at most SAVE_MAX bytes, UTF-8, not a
 `-structure` key). When its line 2 says H 1 or more, the reply goes back when the lines in the definitions' shape
 `{H, …}` (review_rounds.evidence_lines, the one reader of that shape) are not as many as that H, or one of them
 holds no evidence field (evidence_reason: the line numbers and the counts, never the verdict's words). A verdict file
 that cannot be read or has no count line, or a review_rounds that cannot be loaded, is not checked. A stop with
-`stop_hook_active` true passes as before, so a chain of stops sends back at most once: a reply sent back for length,
-marks or the pointer is not checked for evidence. `review record` writes line 2 as it is, so an H the lane leaves
+`stop_hook_active` true passes as before, so a chain of stops sends back at most once: a reply sent back for a layer
+or pointer limit, marks or the pointer is not checked for evidence, and one over the core limit alone goes back with
+both reasons in one request. `review record` writes line 2 as it is, so an H the lane leaves
 without a field counts as H. The handback point does not run this check.
 
 Peer handoff turn (the stop point only): while lean mode is on (an unreadable lean state keeps the usual judgement),
@@ -173,6 +185,9 @@ POINTER_RULE = "a pointer of at most 8 lines and 1,200 characters"
 POINTER_LINES = 8
 POINTER_CHARS = 1200
 RETURN_FILE = "return file:"
+# The `## Return` rule for a reply that is no pointer, and its character limit (the stop point only)
+CORE_RULE = "a core of at most 1,200 characters"
+CORE_CHARS = 1200
 # The peer handoff turn: a teammate's meta `taskKind`, the main session's names as a recipient and a sender, the bytes
 # of the transcript read from its end, the message tags, and the opening words of its rewrite request
 TEAMMATE = "in_process_teammate"
@@ -385,6 +400,12 @@ def pointer_rule(found) -> bool:
     """True when the resolved definition's `## Return` section holds POINTER_RULE (the type name is not read)."""
     section = return_section(found)
     return section is not None and POINTER_RULE in section
+
+
+def core_rule(found) -> bool:
+    """True when the resolved definition's `## Return` section holds CORE_RULE (the type name is not read)."""
+    section = return_section(found)
+    return section is not None and CORE_RULE in section
 
 
 def return_file_paths(text: str) -> list:
@@ -692,10 +713,12 @@ def with_warning(out, warning):
     return dict(out or {}, **warning)
 
 
-def hits_for(text: str, payload) -> tuple:
-    """(hits, limits, resolved definition, pointer): hits names what is over the limits or missing (reason_text);
+def hits_for(text: str, payload, core=False) -> tuple:
+    """(hits, limits, resolved definition, pointer, clean): hits names what is over the limits or missing (reason_text);
     pointer is True for a reply with a `return file:` line from a type with the pointer rule, whose limits are then
-    POINTER_LINES and POINTER_CHARS or the smaller layer limits. Its path is checked only without a length hit."""
+    POINTER_LINES and POINTER_CHARS or the smaller layer limits. Its path is checked only without a length hit. With
+    `core` (the stop point) a reply that is no pointer, from a type with the core rule, has the character limit
+    CORE_CHARS or the smaller layer limit. clean is True when nothing but that core limit is hit."""
     limits = limit_for(payload.get("cwd"))
     found = resolved(payload)
     paths = return_file_paths(text) if pointer_rule(found) else []
@@ -707,7 +730,11 @@ def hits_for(text: str, payload) -> tuple:
         hits["lines"] = lines
     if chars > limits[1]:
         hits["chars"] = chars
-    long = bool(hits)
+    long = bool(hits)  # over the layer or pointer limits; the core limit alone does not count
+    if core and not paths and core_rule(found):
+        limits = (limits[0], min(CORE_CHARS, limits[1]))
+        if chars > limits[1]:
+            hits["chars"] = chars
     if paths and not long:  # a long reply goes back anyway: no path is stat'ed, so a stat that hangs cannot pass it
         if len(paths) > 1:
             hits["pointer"] = "many"
@@ -715,7 +742,7 @@ def hits_for(text: str, payload) -> tuple:
             hits["pointer"] = "path"
     if needs_mark(text, found, payload.get("cwd"), verdict_files=not long):  # a long reply goes back anyway
         hits["method"] = True
-    return hits, limits, found, bool(paths)
+    return hits, limits, found, bool(paths), not long and not set(hits) - {"chars"}
 
 
 # --- peer handoff turn ---------------------------------------------------------------------------------
@@ -1066,22 +1093,27 @@ def decide_stop(payload, root):
         record("return_block", shown_on, root, lines=lines, bytes=size, chars=chars, no_method=0, **flags)
         mark_sent_back(payload, root)
         return {"decision": "block", "reason": peer_reason_text(hits, limits, saved)}
-    hits, limits, found, pointer = hits_for(text, payload)
-    reason = None if hits else evidence_reason(text, found, payload.get("cwd"))  # nothing else to send back
-    if reason is not None:
+    hits, limits, found, pointer, clean = hits_for(text, payload, core=True)
+    evidence = evidence_reason(text, found, payload.get("cwd")) if clean else None
+    if evidence is not None and not hits:
         record("return_block", shown_on, root, lines=count_lines(text), bytes=size, chars=chars, no_evidence=1, **flags)
-        return with_warning({"decision": "block", "reason": reason}, warning)
+        return with_warning({"decision": "block", "reason": evidence}, warning)
     if not hits:
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
         taken(payload, shown, saved, root, masked, mask)
         return with_warning(None, warning)
+    if evidence is not None:
+        flags["no_evidence"] = 1
     record("return_block", shown_on, root, lines=count_lines(text), bytes=size, chars=chars,
            no_method=int("method" in hits), **flags)
     if "lines" in hits or "chars" in hits:
         mark_sent_back(payload, root)
-    return with_warning({"decision": "block", "reason": reason_text(hits, limits, "Then finish again.",
-                                                                    can_write(payload, found), saved, pointer)},
-                        warning)
+    ending = "Then finish again." if evidence is None else evidence.removeprefix(HOOK_MARK).strip()
+    reason = reason_text(hits, limits, ending, can_write(payload, found), saved, pointer)
+    if evidence is not None:  # over the core limit alone: one request, the length first, then the evidence
+        codes = reason.codes + evidence.codes
+        reason = coded(codes, reason)
+    return with_warning({"decision": "block", "reason": reason}, warning)
 
 
 def mark_once(data, agent_id, session_id=None) -> bool:
@@ -1166,7 +1198,7 @@ def decide_handback(payload, root, data):
         taken(payload, shown, saved, root, masked, mask)
         return None
     payload["devenv_judged"] = True
-    hits, limits, found, pointer = hits_for(text, payload)
+    hits, limits, found, pointer, _ = hits_for(text, payload)
     if not hits or not mark_once(data, payload.get("agent_id"), payload.get("session_id")):
         payload["devenv_retry"] = denied_before(data, payload.get("agent_id"), payload.get("session_id"))
         record("return_pass", shown_on, root, bytes=size, chars=chars, **flags)
