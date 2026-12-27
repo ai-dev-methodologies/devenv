@@ -681,11 +681,13 @@ class EvidenceGateTests(HookCase):
 
 
 class CoreRuleTests(HookCase):
-    """Order ctxfill-u4: at the stop point a saved reply that is no pointer, from a type whose `## Return` section holds
-    the core rule, is limited to 1,200 characters (`return_chars` when that is smaller) beside `return_lines`; every other
-    check goes by the layer limits as before, and the handback point does not use the core limit."""
+    """Order ctxfill-u4: at the stop point a saved reply that is neither a pointer nor a peer handoff turn's, from a type
+    whose definition has the frontmatter line `devenv-return-core: 1200`, is limited to 1,200 characters (`return_chars`
+    when that is smaller) beside `return_lines`; every other check goes by the layer limits as before, the handback point
+    does not use the core limit, and the definition's body never sets it."""
 
-    RULE = "a core of at most 1,200 characters"
+    CORE = "1200"
+    OLD = "a core of at most 1,200 characters"  # the sentence that was the switch before fix pass 3
     POINTER = "a pointer of at most 8 lines and 1,200 characters"
     MARKS = "End each line with (ran), (reran), (read), (inferred) or (unverified)."
     VERDICT = "If the order has a line `Verdict file: <path>`, write the verdict there."
@@ -699,14 +701,16 @@ class CoreRuleTests(HookCase):
         self.addCleanup(env.stop)
         os.environ.pop("DEVENV_USAGE_LOG", None)  # the test runner turns the usage record off; codes() reads it
         self.lean_on()
-        self.agent("core-agent", self.RULE)
+        self.agent("core-agent", core=self.CORE)
 
-    def agent(self, name, *rules, head="", tail=""):
-        """A definition whose `## Return` section holds `rules`, with `head` before it and `tail` after it."""
+    def agent(self, name, *rules, core=None, head="", tail=""):
+        """A definition whose `## Return` section holds `rules`, with `head` before it and `tail` after it; `core` is
+        the text after `devenv-return-core:` in its frontmatter (None: no such line)."""
         folder = self.home / ".claude" / "agents"
         folder.mkdir(parents=True, exist_ok=True)
         section = "\n".join(f"- {rule}" for rule in rules)
-        (folder / f"{name}.md").write_text(f"---\nname: {name}\ndescription: d\n---\n\n# A\n{head}\n## Return\n\n"
+        key = "" if core is None else f"devenv-return-core: {core}\n"
+        (folder / f"{name}.md").write_text(f"---\nname: {name}\ndescription: d\n{key}---\n\n# A\n{head}\n## Return\n\n"
                                            f"{section}\n{tail}", encoding="utf-8")
 
     def stop(self, text, kind="core-agent", **changes):
@@ -766,56 +770,67 @@ class CoreRuleTests(HookCase):
         self.assert_passed(*self.handback("x" * 5000))
 
     def test_b_a_handback_without_a_mark_goes_back_for_the_mark_only(self):
-        self.agent("marked-agent", self.RULE, self.MARKS)
+        self.agent("marked-agent", self.MARKS, core=self.CORE)
         reason = self.assert_denied(*self.handback("x" * 1500, "marked-agent"))
         self.assertIn("No result line says how it was checked.", reason)
         self.assertNotIn("-character return", reason)
 
-    # --- (c) types without the rule -------------------------------------------------------------------------------
-    def test_c_types_without_the_rule_keep_the_layer_limit(self):
+    # --- (c) the switch: the frontmatter key, and nothing else ----------------------------------------------------
+    def keeps_the_layer_limit(self, kind):
+        self.assert_passed(*self.stop("x" * 1500, kind))
+        self.assertIn("the limit is 2500 characters", self.assert_blocked(*self.stop("x" * 2501, kind)))
+
+    def test_c_types_without_the_key_keep_the_layer_limit(self):
         self.agent("plain-agent", "Return the result.")
-        self.agent("outside-agent", "Return the result.", head=f"\n- {self.RULE}\n",
-                   tail=f"\n## Notes\n\n- {self.RULE}\n")
-
-        def keeps_the_layer_limit(kind):
+        for kind in ("plain-agent", "no-such-agent", "general-purpose"):
             with self.subTest(kind=kind):
-                self.assert_passed(*self.stop("x" * 2000, kind))
-                self.assertIn("the limit is 2500 characters", self.assert_blocked(*self.stop("x" * 2501, kind)))
-
-        for kind in ("plain-agent", "outside-agent", "no-such-agent", "general-purpose"):
-            keeps_the_layer_limit(kind)
+                self.keeps_the_layer_limit(kind)
         folder = self.home / ".claude" / "agents"
-        rule = f"description: d\n---\n\n## Return\n\n- {self.RULE}\n".encode()
+        rest = b"description: d\ndevenv-return-core: 1200\n---\n\n## Return\n\n- Return the result.\n"
         # one at a time and last: an unreadable file in the folder leaves the other types unknown too
-        for kind, data in (("broken-agent", b"---\nname: &a broken-agent\n" + rule),
-                           ("bytes-agent", b"---\nname: bytes-agent\n" + rule + b"\xff\n")):
-            (folder / f"{kind}.md").write_bytes(data)
-            keeps_the_layer_limit(kind)
-            (folder / f"{kind}.md").unlink()
-
-    def test_c_the_rule_counts_only_under_the_exact_return_heading(self):  # fix pass 1, judge H2
-        self.agent("returns-agent", "Return the result.", head=f"\n## Returns\n\n- {self.RULE}\n")
-        self.agent("value-agent", "Return the result.", tail=f"\n## Return value\n\n- {self.RULE}\n")
-        folder = self.home / ".claude" / "agents"
-        (folder / "only-agent.md").write_text(f"---\nname: only-agent\ndescription: d\n---\n\n## Returns\n\n"
-                                              f"- {self.RULE}\n", encoding="utf-8")
-        for kind in ("only-agent", "returns-agent", "value-agent"):
+        for kind, data in (("broken-agent", b"---\nname: &a broken-agent\n" + rest),
+                           ("bytes-agent", b"---\nname: bytes-agent\n" + rest + b"\xff\n")):
             with self.subTest(kind=kind):
-                self.assert_passed(*self.stop("x" * 1500, kind))
-                self.assertIn("the limit is 2500 characters", self.assert_blocked(*self.stop("x" * 2501, kind)))
-        self.agent("later-agent", self.RULE, head="\n## Returns\n\n- Return the result.\n")
-        (folder / "crlf-agent.md").write_bytes(f"---\nname: crlf-agent\ndescription: d\n---\n\n## Return\n\n"
-                                               f"- {self.RULE}\n".replace("\n", "\r\n").encode())
-        for kind in ("later-agent", "crlf-agent"):  # the rule under the real heading holds
+                (folder / f"{kind}.md").write_bytes(data)
+                self.keeps_the_layer_limit(kind)
+                (folder / f"{kind}.md").unlink()
+
+    def test_c_only_the_value_1200_counts(self):
+        for value in ("", "800", "1201", "2500", "1,200", "1200.0", "01200", "true", "[1200]", "1200 characters",
+                      "\n  a: b"):
+            with self.subTest(value=value):
+                self.agent("value-agent", core=value)
+                self.keeps_the_layer_limit("value-agent")
+        folder = self.home / ".claude" / "agents"
+        self.agent("value-agent", core="1200  # characters")
+        crlf = (folder / "value-agent.md").read_text(encoding="utf-8").replace("name: value", "name: crlf")
+        (folder / "crlf-agent.md").write_bytes(crlf.replace("\n", "\r\n").encode())
+        for kind in ("value-agent", "crlf-agent"):
             with self.subTest(kind=kind):
                 self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, kind)))
 
-    def test_c_the_return_section_ends_at_the_next_heading_of_level_1_or_2(self):  # fix pass 2, judge r2 H1
-        self.agent("notes-agent", "Return the result.", tail=f"\n# Notes\n\n- {self.RULE}\n")
-        self.assert_passed(*self.stop("x" * 1500, "notes-agent"))
-        self.assertTrue(self.place(f"{self.AID}-1.md").is_file())
-        self.agent("part-agent", "Return the result.", tail=f"\n### Size\n\n- {self.RULE}\n")  # still in the section
-        self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, "part-agent")))
+    def test_c_the_body_of_a_definition_never_sets_the_core_limit(self):  # judge r1 H2, r2 H1, r3 H1, structure M1
+        rule = f"- {self.OLD}\n"
+        bodies = {"the section": f"\n{rule}", "a later part": f"\n### Size\n\n{rule}",
+                  "an indented heading": f"\n # Notes\n\n{rule}", "a level 1 heading": f"\n# Notes\n\n{rule}",
+                  "a tab heading": f"\n#\tNotes\n\n{rule}", "a = underline": f"\nNotes\n=====\n\n{rule}",
+                  "a - underline": f"\nNotes\n-----\n\n{rule}", "an empty heading": f"\n##\n\n{rule}",
+                  "a comment": f"\n<!--\n{rule}-->\n", "a fence": f"\n```\n{rule}```\n",
+                  "a negation": f"\n- Your reply is not {self.OLD}.\n",
+                  "the key": "\ndevenv-return-core: 1200\n"}
+        for case, tail in bodies.items():
+            with self.subTest(case=case):
+                self.agent("body-agent", "Return the result.", tail=tail)
+                self.keeps_the_layer_limit("body-agent")
+        for head in (f"\n{rule}", f"\n## Returns\n\n{rule}"):
+            with self.subTest(head=head):
+                self.agent("body-agent", "Return the result.", head=head)
+                self.keeps_the_layer_limit("body-agent")
+        self.agent("bare-agent", core=self.CORE)  # and with the key no text of the body turns it off
+        folder = self.home / ".claude" / "agents"
+        front = (folder / "bare-agent.md").read_text(encoding="utf-8").split("\n# A\n")[0]
+        (folder / "bare-agent.md").write_text(f"{front}\nNo section.\n", encoding="utf-8")
+        self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, "bare-agent")))
 
     def test_c_a_reply_that_was_not_saved_keeps_the_layer_limit(self):  # fix pass 1, judge H1
         (self.root / "returns").write_text("not a folder", encoding="utf-8")
@@ -830,7 +845,7 @@ class CoreRuleTests(HookCase):
 
     # --- (d) pointers ---------------------------------------------------------------------------------------------
     def test_d_a_pointer_keeps_its_own_limits_and_path_check(self):
-        self.agent("both-agent", self.POINTER, self.RULE)
+        self.agent("both-agent", self.POINTER, core=self.CORE)
         (self.proj / "u4-return.md").write_text("the whole return\n", encoding="utf-8")
 
         def rows(lines, chars, name="u4-return.md"):
@@ -903,7 +918,7 @@ class CoreRuleTests(HookCase):
     # --- (h) two reasons in one send-back -------------------------------------------------------------------------
     def test_h_length_and_a_missing_mark_go_back_together(self):
         self.dev_on()
-        self.agent("marked-agent", self.RULE, self.MARKS)
+        self.agent("marked-agent", self.MARKS, core=self.CORE)
         reason = self.assert_blocked(*self.stop("x" * 1500, "marked-agent"))
         self.assertIn("1500-character return; the limit is 1200 characters.", reason)
         self.assertIn("No result line says how it was checked.", reason)
@@ -921,7 +936,7 @@ class CoreRuleTests(HookCase):
 
     def test_i_a_verdict_file_reply_over_the_core_limit_still_has_its_evidence_checked(self):
         self.dev_on()
-        self.agent("review-agent", self.RULE, self.VERDICT, self.MARKS)
+        self.agent("review-agent", self.VERDICT, self.MARKS, core=self.CORE)
         bare, full = "{H, a, no field}", "{H, a, regress: x, y.py:1}"
         length, evidence, mark = "-character return", "no evidence field", "No result line says how it was checked."
 

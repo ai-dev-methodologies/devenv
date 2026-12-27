@@ -1469,8 +1469,8 @@ class PointerTests(LeanReturnCase):
         "- A reply from a type whose definition has the pointer rule is limited to 8 lines and 1,200 characters, or "
         "to `return_lines` and `return_chars` when those are smaller, only when it has a line starting with "
         "`return file:`; a reply without that line keeps the limits `return_lines` and `return_chars` (30 lines and "
-        "2,500 characters by default), and at SubagentStop the character limit of a saved reply is 1,200, or "
-        "`return_chars` when that is smaller, when the definition has the core rule.",
+        "2,500 characters by default), and at SubagentStop, outside a peer handoff turn, the character limit of a saved "
+        "reply is 1,200, or `return_chars` when that is smaller, when the definition has the core rule.",
         "- The gate checks that the `return file:` path is a non-empty regular file, in the same send-back as the "
         "other reasons, and not that the file holds this round's return. A pointer has exactly one line starting "
         "with `return file:`, and a second one is sent back. That line holds the path only, but a check mark after "
@@ -1491,7 +1491,8 @@ class PointerTests(LeanReturnCase):
     KO_LIMITS = (
         "- 가리킴 규칙이 있는 타입의 반환은 `return file:`로 시작하는 줄이 있을 때만 8줄과 1,200자로 제한되고, "
         "`return_lines`나 `return_chars`가 더 작으면 그 값을 받는다. 그 줄이 없는 반환은 `return_lines`와 "
-        "`return_chars`(기본 30줄과 2,500자) 한도를 받고, 정의에 핵심 반환 규칙이 있으면 SubagentStop에서 저장한 반환의 글자 한도가 "
+        "`return_chars`(기본 30줄과 2,500자) 한도를 받고, 정의에 핵심 반환 규칙이 있으면 SubagentStop에서 상대 넘김 턴이 "
+        "아닌 때 저장한 반환의 글자 한도가 "
         "1,200자(`return_chars`가 더 작으면 그 값)다.",
         "- 게이트는 `return file:` 경로가 비어 있지 않은 일반 파일인지를 다른 사유와 같은 되돌림에서 보고, 그 파일이 "
         "이번 회차의 반환인지는 보지 않는다. 가리킴에는 `return file:`로 시작하는 줄이 정확히 하나만 있어야 하며 둘째 "
@@ -1508,14 +1509,15 @@ class PointerTests(LeanReturnCase):
     )
     EN_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse (SubagentHandback) | Saves each subagent reply in every "
               "project, lean mode on or off. Only while lean mode is on, sends one over the layer limits `return_lines` and `return_chars` (30 lines and 2,500 characters by default), "
-              "at SubagentStop a saved one that is no pointer and is over 1,200 characters from a type with the core rule, one "
+              "at SubagentStop a saved one that is neither a pointer nor a peer handoff turn's and is over 1,200 characters "
+              "from a type with the core rule, one "
               "without a check mark, or a pointer reply (a `return file:` line from a type with the pointer rule) over "
               "8 lines or 1,200 characters (the smaller layer limits when those are lower) or naming no non-empty "
               "file, back once to be rewritten |")
     KO_ROW = ("| `hook_return.py` | SubagentStop, PreToolUse(SubagentHandback) | 모든 프로젝트에서 lean 모드가 켜져 "
               "있든 꺼져 있든 서브에이전트 반환을 저장한다. lean 모드가 켜져 있을 때만 층 한도 "
               "`return_lines`와 `return_chars`(기본 30줄과 2,500자)를 넘거나 확인 방법 표기가 없는 반환과, 핵심 반환 규칙이 "
-              "있는 타입이 SubagentStop에서 낸 가리킴 아닌 반환 가운데 저장됐고 1,200자를 넘는 것과, 가리킴 규칙이 "
+              "있는 타입이 SubagentStop에서 낸 가리킴도 상대 넘김 턴의 것도 아닌 반환 가운데 저장됐고 1,200자를 넘는 것과, 가리킴 규칙이 "
               "있는 타입이 `return file:` 줄을 달고 낸 반환 가운데 8줄이나 1,200자(층 한도가 더 작으면 그 값)를 넘거나 "
               "비어 있지 않은 파일을 가리키지 않는 것을 한 번 돌려보내 다시 쓰게 한다 |")
 

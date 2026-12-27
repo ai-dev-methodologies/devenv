@@ -51,12 +51,12 @@ rewritten pointer that passes on `stop_hook_active` is never checked for its pat
 request. A length hit of a pointer writes the send-back record below like any other; a send-back for the path or the
 second line alone writes none. Whether the file holds this round's return is not checked.
 
-Core check (the stop point only): while lean mode is on, a saved reply that is no pointer, from a type whose definition
-has CORE_RULE in its `## Return` section (the type name is not read), is limited to CORE_CHARS characters, or to
-`return_chars` when that is smaller; its line limit stays `return_lines`. The heading is exactly `## Return` here
-and the section ends at the next heading of level 1 or 2 (core_rule). A reply that could not be saved keeps the
-layer limits: what a core leaves out would be nowhere. A type
-without the pointer rule makes no pointer, so its reply with a `return file:` line has this limit and no path check. The mark and evidence checks go by
+Core check (the stop point only): while lean mode is on, a saved reply that is neither a pointer nor a peer handoff
+turn's, from a type whose definition sets the frontmatter key CORE_KEY to CORE_VALUE (core_rule; the type name and the
+definition's body are not read for it), is limited to CORE_CHARS characters, or to `return_chars` when that is smaller;
+its line limit stays `return_lines`. Without the key, or with another value, the layer limits stay. A reply that could
+not be saved keeps the layer limits: what a core leaves out would be nowhere. A peer handoff turn has its own limits
+(below). A type without the pointer rule makes no pointer, so its reply with a `return file:` line has this limit and no path check. The mark and evidence checks go by
 the layer limits: a reply over the core limit alone keeps the verdict-file exemption and has its evidence checked, and
 both reasons go back in one request. The handback point keeps the layer limits: it denies an agent once in the
 session, and a denial used on a reply of 1,500 characters would let the later, longer ones pass.
@@ -187,8 +187,8 @@ POINTER_RULE = "a pointer of at most 8 lines and 1,200 characters"
 POINTER_LINES = 8
 POINTER_CHARS = 1200
 RETURN_FILE = "return file:"
-# The `## Return` rule for a reply that is no pointer, and its character limit (a saved reply at the stop point only)
-CORE_RULE = "a core of at most 1,200 characters"
+# The definition's frontmatter key that turns the core check on, the only value it takes, and the character limit
+CORE_KEY, CORE_VALUE = "devenv-return-core", "1200"
 CORE_CHARS = 1200
 # The peer handoff turn: a teammate's meta `taskKind`, the main session's names as a recipient and a sender, the bytes
 # of the transcript read from its end, the message tags, and the opening words of its rewrite request
@@ -405,17 +405,14 @@ def pointer_rule(found) -> bool:
 
 
 def core_rule(found) -> bool:
-    """True when the section of the resolved definition headed exactly `## Return`, up to the next heading of level 1 or
-    2, holds CORE_RULE (the type name is not read). return_section also takes a longer heading such as `## Returns` and
-    reads past a level 1 heading, so it only says here that there is one."""
-    if return_section(found) is None:
+    """True when the resolved definition's frontmatter (agent_def.frontmatter, as hook_agent reads its keys) sets CORE_KEY
+    to CORE_VALUE. Its body is not read; a definition that cannot be read, or any other value, is False."""
+    if not (isinstance(found, dict) and found.get("found") and isinstance(found.get("path"), str)):
         return False
     try:
-        text = devenv_state.regular_text(found["path"])
-    except (OSError, UnicodeDecodeError):
+        return load_sibling("agent_def").frontmatter(Path(found["path"])).get(CORE_KEY) == CORE_VALUE
+    except Exception:  # an unreadable definition: no core limit, as definition() gives no answer
         return False
-    section = re.search(r"^## Return[ \t]*\n(.*?)(?=^##? |\Z)", text, re.M | re.S)
-    return section is not None and CORE_RULE in section.group(1)
 
 
 def return_file_paths(text: str) -> list:

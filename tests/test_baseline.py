@@ -1693,7 +1693,11 @@ class ShippedBundleTests(unittest.TestCase):
         agents = BUNDLE / "files" / "agents"
         narrow_text = (agents / "judge-med.md").read_text(encoding="utf-8")
         narrow = frontmatter_fields(narrow_text)
-        narrow_lines = narrow_text.split("\n")
+
+        def from_title(text):  # the lines from the first one with text after the frontmatter, however long that is
+            return text.split("\n---\n", 1)[1].lstrip("\n").split("\n")
+
+        narrow_lines = from_title(narrow_text)
         expected = {"judge-xhigh": ("opus", "# Judge (xhigh)"), "judge-unit-max": ("fa" + "ble", "# Judge (unit, max)")}
         for name, (model, title) in expected.items():
             with self.subTest(agent=name):
@@ -1706,9 +1710,9 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertEqual("true", fields.get("omitClaudeMd"))
                 self.assertEqual(set(narrow), set(fields))
                 self.assertEqual(narrow.get("disallowedTools"), fields.get("disallowedTools"))
-                lines = text.split("\n")
-                self.assertEqual(title, lines[9])
-                self.assertEqual(narrow_lines[10:], lines[10:])
+                lines = from_title(text)
+                self.assertEqual(title, lines[0])
+                self.assertEqual(narrow_lines[1:], lines[1:])
         listed = (BUNDLE / "manifest").read_text(encoding="utf-8").splitlines()
         for name in expected:
             self.assertIn(f"files/agents/{name}.md -> agents/{name}.md [delegation]", listed)
@@ -1768,26 +1772,22 @@ class ShippedBundleTests(unittest.TestCase):
                 self.assertGreaterEqual(len([ln for ln in section if ln.startswith("- ")]), 2)
                 self.assertIn(common, " ".join(section))
 
-    def test_every_agent_definition_says_the_core_rule_once_in_its_return_section(self):  # order ctxfill-u4
+    def test_every_agent_definition_has_the_core_key_and_says_once_how_to_answer_a_send_back(self):  # order ctxfill-u4
         sentence = ("- When the hook sends your reply back for length and names the file that holds its full text, "
-                    "answer within the limits that request gives (usually a core of at most 1,200 characters) and do "
-                    "not send the whole again. Put the line `full text: <path>` right before the two closing lines, "
-                    "also when a rule below says to return only certain lines. Where the request says otherwise, "
-                    "follow the request. That one line may pass the order's line limit; everything else you send "
+                    "answer within the limits that request gives and do not send the whole again. Put the line "
+                    "`full text: <path>` right before the two closing lines, also when a rule below says to return "
+                    "only certain lines. That one line may pass the order's line limit; everything else you send "
                     "keeps to the limit the order sets.")
         before = "- Do not exceed the line limit the order sets; if something does not fit, say what you left out."
-        gate = (ROOT / "scripts" / "hook_return.py").read_text(encoding="utf-8")
-        rule = re.search(r'(?m)^CORE_RULE = "([^"]+)"$', gate)
-        self.assertIsNotNone(rule, "the gate has no CORE_RULE")
-        self.assertEqual(1, sentence.count(rule.group(1)))
         names = []
-        for name, _, body in self.agent_bodies():
+        for name, fields, body in self.agent_bodies():
             with self.subTest(agent=name):
                 names.append(name)
+                self.assertEqual("1200", fields.get("devenv-return-core"))
                 lines = body.split("\n## Return\n", 1)[1].split("\n## ", 1)[0].split("\n")
                 self.assertEqual(1, lines.count(sentence))
                 self.assertEqual(before, lines[lines.index(sentence) - 1])
-                self.assertEqual(1, body.count(rule.group(1)))
+                self.assertNotIn("a core of at most", body)
         self.assertEqual(10, len(names))
 
     def test_agent_bodies_point_at_nothing_the_agent_cannot_read(self):
