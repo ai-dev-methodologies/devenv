@@ -12,6 +12,7 @@ same value that every run writes to the run log as `version`.
 
 ### Changed
 
+- The agents a workflow starts no longer add a `lane check could not judge: <id>: no meta <N> min after SubagentStart` line each to every stop, `lanes check` and `lanes table`; they stay in the lane list as before, and any other started agent without a meta file keeps its line (C-45).
 - A main-session stop whose only problem is finished lanes' returns no longer blocks: it passes with one line on the screen that names each lane and its `lanes return <agent id>` command, writes no shown record and leaves the turn's block count as it was; a stop with any other problem, a block of the evidence check included, blocks and shows returns as before (C-45).
 - The two review and four judge agent definitions of the bundle now take the `origin:` of an H finding as the place the input comes from (a call site, a line of a record, or the common retry a refused model makes next): the code line that mishandles the input is where to fix it and is not an origin, and a bypass someone has to build on purpose, such as swapping a function, is M (C-45).
 - A teammate that runs in its own session is no longer refused a new task because the task list holds 12 rows: `hook_tasks.py` knows it by the team and member names in its transcript records; a subject over 80 characters is still refused (C-45).

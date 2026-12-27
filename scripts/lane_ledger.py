@@ -76,6 +76,8 @@ transcript. A meta with parentAgentId is a nested lane and is left out.
   lane outside a stop) is stale once its transcript has not changed for stale-minutes.
 - unjudged: a SubagentStart marker (record_start) over START_GRACE seconds old with no meta, a meta that cannot
   be read, or a meta with no agentType. A row naming such a lane by agent id is not blocked; a notice says why.
+  A marker whose agent has a record right under subagents/workflows/<run>/ (a workflow's inner agent, workflow_agents)
+  gives no notice for its missing meta; it is unjudged all the same.
   While a marker is inside its START_GRACE with no meta yet (a lane dispatched this turn has no name yet), a row
   naming a lane found nowhere is not blocked either; after the grace it is.
 A lane is found by its agent id, then its meta name, then the agent id prefix a<name>-, then its meta description
@@ -682,6 +684,33 @@ def transcript_state(transcript) -> tuple[str, float | None]:
     return state, returned_at
 
 
+WORKFLOW_RECORD = re.compile(r"agent-(.+)\.(?:meta\.json|jsonl)")
+
+
+def workflow_agents(folder) -> set:
+    """The agent ids with a record (meta or transcript) right under a run folder of `subagents/workflows/`, where the
+    harness keeps a workflow's inner agents. Only a regular file counts, at that depth only, and no link is followed;
+    a folder that cannot be read holds no record and an entry whose type cannot be read is none, so the notice stays."""
+    def of_kind(entry, kind):
+        try:
+            return getattr(entry, kind)(follow_symlinks=False)
+        except OSError:
+            return False
+
+    def entries(path, kind):
+        try:
+            with os.scandir(path) as found:
+                return [e for e in found if of_kind(e, kind)]
+        except (OSError, ValueError):
+            return []
+
+    if folder is None or os.path.islink(folder / "workflows"):
+        return set()
+    names = (WORKFLOW_RECORD.fullmatch(e.name) for run in entries(folder / "workflows", "is_dir")
+             for e in entries(run.path, "is_file"))
+    return {m.group(1) for m in names if m}
+
+
 def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_stop=False,
                background_tasks=None, adopted=()) -> tuple[list[dict], list[str]]:
     """(lanes of this session's main thread, notices). Each lane: agent_id, name, description, teammate, shape,
@@ -747,6 +776,7 @@ def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_
                 if now - changed > stale_minutes * 60:
                     lane["state"], lane["reason"] = STALE, f"transcript still for {int((now - changed) // 60)} min"
         lanes.append(lane)
+    inner = None  # read once, and only when a marker is past its grace
     for aid, ts in (markers or {}).items():
         if aid in metas:
             continue
@@ -754,7 +784,9 @@ def read_lanes(session_dir, *, now: float, stale_minutes: int, markers=None, at_
                 "state": UNJUDGED, "reason": "starting", "started": ts, "returned_at": None, "transcript": None}
         if now - ts > START_GRACE:
             lane["reason"] = f"no meta {int((now - ts) // 60)} min after SubagentStart"
-            notices.append(f"lane check could not judge: {aid}: {lane['reason']}")
+            inner = workflow_agents(folder) if inner is None else inner
+            if aid not in inner:  # a workflow's inner agent gives no notice, only a lane
+                notices.append(f"lane check could not judge: {aid}: {lane['reason']}")
         lanes.append(lane)
     return lanes, notices
 
