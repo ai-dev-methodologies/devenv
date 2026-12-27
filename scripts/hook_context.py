@@ -63,7 +63,9 @@ waiting rows of this session without a holding blocker, the background lanes tha
 done (a return the return gate recorded counts until a stop showed its head: such a block carries the heads of up
 to three returns and, right before it goes out, writes a shown record for each, lane_ledger.record_shown; a stop past
 the cap or without a count file writes none), and a table end line in this turn's main text without the ledger's
-current hash block the stop. It is on
+current hash block the stop. Such returns alone do not: when they are the only problem and the evidence check found no
+reason to block, the stop passes with one notice line (lane_ledger.returned_notice), no shown record and the turn's
+count as it was, and a count file it cannot read or write is not named. It is on
 only when the session has a SubagentStart marker, a main-thread lane meta, a ledger event, or a table end line in
 the last message; `## lane-ledger` `off: true` in the user layer turns it off (`## context-guard` `off` does
 not). A block is `{"decision": "block", "reason": ...}` ending in `(lane block N of 3 this turn)`; a context notice
@@ -76,8 +78,8 @@ LANE_TURN_SECONDS of a counted block is the same turn. Count file: <state folder
 {"turn", "count", "last_stop"}; when it cannot be written the lane check does not block. Drops since the last
 stop and the lane check's own `lane check could not judge: ...` lines are notices. An error inside the lane
 check prints one `hook_context: lane check error ...` line on stderr and a `[devenv] lane check error ...`
-systemMessage, and keeps the context output; a count file that cannot be written passes the stop with a
-`[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every stop. Close lines
+systemMessage, and keeps the context output; a count file that cannot be written passes a stop it would block with a
+`[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every such stop. Close lines
 (lane_ledger.text_closes: a line of its own in this turn's main text that starts with `lane-close: ` and goes on with
 the arguments of done, pending, add, defer or drop) are written to the ledger before the lane check judges, and one
 in the last message also turns the check on: an applied line is a notice, a refused one blocks like a row, a close
@@ -590,11 +592,12 @@ def context_part(data, root, settings, home=None):
 def load_lane_state(folder, key):
     """The lane block count of this session; a missing file is no count yet. A file that cannot be read, holds no
     object, or holds one whose fields are not what the stop writes (`turn` text or null, `count` a whole number 0 or
-    more, `last_stop` a number) sets "damaged", so the stop says so instead of starting the count again."""
+    more, `last_stop` a number) sets "damaged", so a stop that would block says so instead of starting the count again;
+    any other stop, one with returns alone too, starts it again without a word."""
     damaged, found = False, True
     try:
         data = json.loads(load_sibling("devenv_state").regular_text(folder / f"{key}.json"))  # a FIFO: damaged
-    except (FileNotFoundError, NotADirectoryError):  # no count yet (a save that fails then says so)
+    except (FileNotFoundError, NotADirectoryError):  # no count yet (a save that fails at a block then says so)
         data, found = {}, False
     except (OSError, ValueError):
         data, damaged = {}, True
@@ -616,7 +619,7 @@ def shown(lanes, verdict, session, ids, started):
         return
     try:
         lanes.record_shown(verdict["ledger"], session, ids, started)
-    except Exception as exc:  # the stop's output stays as decided; the next stop shows them again
+    except Exception as exc:  # the stop's output stays as decided; the next block shows them again
         warn(f"lane check could not record a shown return ({type(exc).__name__}: {exc})")
 
 
@@ -638,6 +641,18 @@ def lane_part(data, root, home=None, started=None):
         return {"systemMessage": "\n".join(verdict["notices"])} if verdict["notices"] else None
     data["devenv_judged"] = True
     now, notices, out = time.time(), list(verdict["notices"]), None
+    if verdict["codes"] == ["returned-lane"] and not data.get("devenv_evidence_blocks"):
+        # finished lanes' returns are the only problem: one line, no shown record, and the turn's count as it was
+        key = verdict["turn"]
+        if key is not None:  # the same turn as the block below counts it
+            same = state["turn"] == key
+        else:
+            same = data.get("stop_hook_active") is True or (
+                state["turn"] is None and state["count"] > 0 and state["last_stop"] is not None
+                and now - state["last_stop"] < LANE_TURN_SECONDS)
+        count = state["count"] if same and not state["damaged"] else 0
+        save_state(folder, session, {"turn": key, "count": count, "last_stop": now})
+        return {"systemMessage": "\n".join(notices + [verdict["returned"]])}
     if verdict["block"]:
         key = verdict["turn"]
         if key is not None:  # the turn is the transcript's last turn start record, whatever stop_hook_active says
@@ -717,6 +732,7 @@ def decide(data, root, home=None):
     found, evidence_notice = evidence_part(data, root, home)
     if found is not None or evidence_notice is not None:
         data["devenv_judged"] = True
+    data["devenv_evidence_blocks"] = bool(found and found["reason"])  # as found, before the seal is written
     try:
         lane = lane_part(data, root, home)
     except Exception as exc:  # a lane check failure never removes the context output, and the user sees it
