@@ -9,6 +9,7 @@ same value that every run writes to the run log as `version`.
 ### Added
 
 - `scripts/improve_find.py` counts from the session records of a window where the hooks stopped a session (refusals, Stop blocks, return send-backs, engine commands that ended in an error), asks the present `hook_read.py` again about refused calls, and prints kinds and counts only; it writes nothing under `~/.claude`, so it leaves no usage record (C-45).
+- An order can ask for a live result: the closure row `live` passes only when `dispatch live record <order file> <result file>` recorded, for the tip of its branch, a result of every scenario with no red and none not run, and `dispatch merge` holds the order to it; paths named in the project layer's new `## live-gate` (`live: <glob>` lines) make `dispatch order` refuse an implementation order without the row, and `dispatch plan` writes it. The results are kept in `live.jsonl` beside the seals, which the Stop check watches. A project without the section and the row keeps its verdicts and exit codes; the usage text names the new command, the failure line of a malformed closure row lists `live` among the kinds, and a branch with a tag of its name is now read under its own name by the seal and the close (C-45).
 
 ### Changed
 

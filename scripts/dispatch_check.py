@@ -7,6 +7,7 @@ of one records area.
                     [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]
   dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]
   dispatch_check.py merge <order file> [--dry-run] [--home <dir>]
+  dispatch_check.py live record <order file> <result file> [--home <dir>]
   dispatch_check.py plan <area folder> <name> --tree <worktree | .> --paths <path>[,<path>...] [--raise <grade>]
                     [--dry-run] [--home <dir>]
   dispatch_check.py audit <area folder> [--home <dir>]
@@ -39,8 +40,9 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
   O5   the role line is `<id> · <model> · <effort>`.
   O6   each closure row is `- C<n> · <kind>: <body> → <expectation>` with a kind of KINDS, numbers unique; run and
        grep0 bodies are one command in one pair of backticks; run expectations follow RUN_EXPECT; grep0 expects
-       zero lines, files0 lists backticked paths and expects 0, verdict expects H 0, registry names a file and a row
-       head and expects a row count.
+       zero lines, files0 lists backticked paths and expects 0, verdict expects H 0, live names one branch of the
+       write list and expects `green >= <n>`, n the number of all scenarios (1 or more), once in an order, registry
+       names a file and a row head and expects a row count.
   O7   run and grep0 commands: no text outside the backticks, no shell connector token (CONNECTORS), not `cd`, not
        `bash -c`/`sh -c`, a program from PROGRAMS (git with read subcommands only, `-C <dir>` and `--no-pager`
        as its only options, no `--output`), the tree named when the order has a tree line (a row whose path
@@ -83,7 +85,14 @@ lines inside ``` fences are not read. `order` runs these checks and prints one `
        a `main-*` note). It must exist, and the file a link leads to must be in the area folder too.
   O15  no line holds a placeholder `plan` writes (a `<<...>>` word equal to one of PLACEHOLDERS; other `<<` and `>>`
        text is not one), at every stage and in the close's check too (check_placeholders): one failure line with
-       the line numbers, none of the order's text.
+       the line numbers, none of the order's text. The placeholder of a live row's count (LIVE_HOLDER) counts in a
+       live row only.
+  O16  implementation stage only (check_live), judged where O3 is: when a `live: <glob>` line of the project layer's
+       `## live-gate` (rules_layer.live_gates) matches a path of the write list or its widening lines (live_paths),
+       the order holds a live row for the one branch the write list names in the trees of those paths. A wrong line of
+       the section fails with its number; a section without one gives an `order: note:` line. Ways of writing the list
+       this does not read as a live path are stopped later: by X2 when a subfolder is given as the tree or a live path
+       in a tree without a branch item is committed there, by M1 when the order names no tree of the branch.
 
   Premise (check_premise, `order` only): the rules file lines the order text cites as `path:line` outside fences
        (rules_layer.rule_cites: a file in a folder named rules, a file named CLAUDE.md, a file the premise section's
@@ -146,9 +155,9 @@ yet and marks it used. `--dry-run` writes nothing and passes when the checks pas
 `--reseal` it is a usage error. A seal whose area is not this order's (an order of the same name in another area)
 fails `order` and `close` alike.
 
-Close (`close`, X0 to X8): the main session runs it after the return, before it writes the registry row.
+Close (`close`, X0 to X9): the main session runs it after the return, before it writes the registry row.
   X0  O1, O2, O4 to O11, O14 and O15 again (the registry check O12 is left out; O9 at grade ④ with the round cap rule),
-      O3 only with `--order-amended` (with the widening lines and the gate globs of now), and each test module a
+      O3 and O16 only with `--order-amended` (with the widening lines and the gate globs of now), and each test module a
       run row names (`discover -p`, `tests.<module>`) exists in the row's tree.
   X1  the seal is there, belongs to this order's area, and its baseline entry is older than the return file; the
       area folder against that entry (evidence_seal.compare, plus the files that are new). The baseline (baseline)
@@ -266,6 +275,11 @@ Close (`close`, X0 to X8): the main session runs it after the return, before it 
       The refusal for a cite the baseline entry holds with the reason it was not read gives that reason.
       The close of a resealed order reads the cited lines again only to list the ones that read differently now or
       cannot be read now (premise_changes); the verdict still comes from the baseline entry's lines.
+  X9  live rows (live_check), in a dry run too: the last live result of this order at the tip X2 read for the row's
+      branch says red 0, unrun 0 and at least the row's count green, the kept copy of its result file has the recorded
+      sha256 and says the same as the ledger line, and no ledger line after it is one that cannot be read. After the
+      rows the branch's exact ref and the last result are read again; a move or a result not green fails. The marker
+      of a close that passes keeps `live` ({branch, commit, k}); only an order with a live row gets that key.
 Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
 sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
 what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
@@ -304,7 +318,9 @@ checks, each failure one `merge: <reason>` line and exit 6 before anything is me
 in its area folder (U6), the order is closed, not abandoned, and its marker is not `undone`, names it (`order`, T5) and
 holds `common` equal to this repository's and `branches` with exactly one item whose `tip` is a full commit id (a tip the
 close left null for changes not committed or files not tracked is told as such, T1, U1) and whose `tree` is not
-null; M2 the branch, read by its exact ref (`show-ref --verify`, Q5; a tag of
+null, and for an order with a live row or a marker with `live`, that result is one of the tip and still passes X9
+with the count of the row now when that is larger (judged once more right before the branch moves);
+M2 the branch, read by its exact ref (`show-ref --verify`, Q5; a tag of
 that name is no branch), is at that tip; M3 the current tree is on a branch other than that one, with no merge,
 rebase, cherry-pick or revert in progress (a `sequencer` folder included, T6) and no change of a tracked path; M4
 `git merge-tree --write-tree` makes a tree without a conflict, and the paths it changes (read as bytes) are one or
@@ -331,6 +347,14 @@ and only then `merge: PASS <order> <12 hex>` is printed (a record that cannot be
 runs M1 to M4.
 The record path must be one git ignores (exit 3).
 
+`live record <order file> <result file>` (the main session; live_record) records the live result of an order: what
+the scenarios gave when they were run for real at one commit. The result file holds one line LIVE_TEMPLATE, written
+by the session that ran them. The order must be sealed and unchanged since (text appended after dispatch aside), hold
+a live row and be the order the line names, and the commit be the tip of that row's branch; a result whose three
+numbers sum to less than an earlier one of the commit is refused, since a result covers every scenario. It then writes
+a copy of the file to `live/` beside the seals and appends one JSON line to `live.jsonl` there (the same file, so the
+Stop compare sees an append). A refusal is one `live: <reason>` line, exit 6, and writes nothing.
+
 `plan <area folder> <name> --tree <tree> --paths <paths>` (gradeplan U2, the main session) writes the template of an
 implementation order `<area folder>/<name>-order.md` once: the area folder and the name are judged first as O1 and
 O2 judge an order's place (plan_name_problem; an area folder directly under records_root with an AREA_RE name that is
@@ -341,7 +365,7 @@ rounds; the only lane name is the second-judgment lane rules_layer.second_judgme
 lines after the grade line, the lane of each role for that grade (rules_layer.lanes, the `lanes-for` lines) as
 `lanes:` lines after them, and the template (plan_template: a role line holding the grade's implementation lane
 `<type> · <model> · <effort>`, or, when the lanes cannot be read, the placeholders the main session fills and one
-`lanes:` line with the reason, the exit code unchanged; the closure rows, the return format, PLACEHOLDERS in the form each line takes) is checked from its bytes with SAMPLES in its placeholders (check_order with `raw`). It
+`lanes:` line with the reason, the exit code unchanged; the closure rows, a live row among them when O16 asks for one, the return format, PLACEHOLDERS in the form each line takes) is checked from its bytes with SAMPLES in its placeholders (check_order with `raw`). It
 is written only when nothing fails but the goal verdict that does not exist yet (PRIOR_MISSING, the whole line) or
 whose latest round has H left (o.held), told in one `plan: note:` line with what opens the seal at that grade; a
 failure of the area or the setup (o.env) is printed as it is, any other as an engine defect, and nothing is written.
@@ -358,8 +382,8 @@ sealed orders not closed yet and those closed before whose last closing check di
 `--home <dir>` replaces the home whose `.claude/devenv.local.md` is the user layer (tests and replay only).
 
 Exit codes: 0 pass, 2 usage, 3 configuration or file (the order cannot be read, records_root does not resolve),
-6 a check failed. Exit 3 also covers a seal, closed marker or merge record that cannot be written. Exit 4 is left
-out: the fixed entry script uses it for "engine not found".
+6 a check failed. Exit 3 also covers a seal, closed marker, merge record or live result that cannot be written. Exit 4
+is left out: the fixed entry script uses it for "engine not found".
 """
 from __future__ import annotations
 
@@ -452,7 +476,7 @@ SEALED_NOTE_TEXT = (f"order: note: {{count}} area files sealed as fixed. Close f
                     f"on the return.")
 SEALED_NOTE = re.compile(re.escape(SEALED_NOTE_TEXT).replace(re.escape("{count}"), r"(?a:\d+)"))
 REQUIRED = ("title", "header", "goal", "grade_reason", "role", "write_list", "closure")
-KINDS = ("run", "files0", "grep0", "verdict", "registry", KO_WORDS["judged"])
+KINDS = ("run", "files0", "grep0", "verdict", "live", "registry", KO_WORDS["judged"])
 ROW = re.compile(r"^- C(\d+) · (" + "|".join(map(re.escape, KINDS)) + r"): (.+) → (.+)$")
 ONE_COMMAND = re.compile(r"`([^`]+)`")
 RUN_EXPECT = re.compile(r"^(?:exit \d+|OK|OK · Ran >= \d+|\d+" + KO_WORDS["lines"] + r"|\d+|`[^`]+`)$")
@@ -475,6 +499,22 @@ PLACEHOLDERS = ("<<title>>", "<<goal>>", "<<clause>>", "<<role-id>>", "<<role-mo
                 "<<branch>>", "<<context>>", "<<decisions>>", "<<test-command>>")
 PLACEHOLDER_WORD = re.compile(r"<<([^<>\n]*)>>")
 PRIOR_MISSING = "{path} does not exist"  # O9: a goal verdict not written yet (a plan template waits for it)
+# The live gate: the placeholder plan writes for the row's count (O15 refuses it in a live row only, so an order that
+# quotes the word reads as it did before), the row's expectation, the one line a result file holds, and what a refusal
+# tells the main session.
+LIVE_HOLDER = "<<live-scenarios>>"
+LIVE_EXPECT = re.compile(r"green >= (?:([1-9][0-9]{0,5})|" + LIVE_HOLDER + ")")
+LIVE_HEAD = re.compile(r"live\s+results?[*_`\s]*[:\uff1a]", re.IGNORECASE)  # anywhere on a line: meant as a result line
+LIVE_LINE = re.compile(r"Live result: order (.+?) · commit ([0-9a-f]{40}|[0-9a-f]{64}) · green (0|[1-9][0-9]{0,5})"
+                       r" · red (0|[1-9][0-9]{0,5}) · unrun (0|[1-9][0-9]{0,5})")
+LIVE_TEMPLATE = ("Live result: order {name} · commit <git rev-parse HEAD of the tree that ran> · green <n> · red <n> · "
+                 "unrun <n>")
+LIVE_AGAIN = "run every scenario again at the tip and record the new result"
+LIVE_WAY_OUT = ("to leave out a scenario that cannot run: lower the count of the live row, dispatch order --reseal "
+                "<reason>, put a new commit on top of the sealed tip (never a rewritten one), run every scenario left "
+                "there and record it, and have the lane write the return again")
+LIVE_LEDGER = "live.jsonl"  # beside the seals: one JSON line per live result, only ever appended (live_record)
+LIVE_COPIES = "live"  # beside the seals: the folder of the result files' copies
 
 
 class Stop(Exception):
@@ -763,7 +803,7 @@ def check_rows(o: Order, out: list):
     tree = tree_of(o)
     if tree == "":
         out.append(f"order: line {label('tree')} names no path in backticks")
-    seen, verdicts, judged = set(), set(), 0
+    seen, verdicts, judged, lives = set(), set(), 0, 0
     allowed = verdict_paths(o)
     for row in o.rows:
         m = ROW.match(row)
@@ -801,6 +841,15 @@ def check_rows(o: Order, out: list):
                 out.append(f"order: C{n}: verdict path must be {shown}")
             else:
                 verdicts.add(path.resolve())
+        elif kind == "live":
+            lives += 1
+            bm = ONE_COMMAND.fullmatch(body)
+            if not bm or bm.group(1) not in branches_of(fragments(o)):
+                out.append(f"order: C{n}: live names one branch in backticks, a branch item of the write list")
+            if not LIVE_EXPECT.fullmatch(expect):
+                out.append(f"order: C{n}: live expects green >= <n>, the number of all scenarios (1 or more)")
+            if lives == 2:
+                out.append(f"order: C{n}: a second live row; an order takes one")
         elif kind == "registry":
             if len(re.findall(r"`[^`]+`", body)) < 2 or not re.fullmatch(r"\d+" + KO_WORDS["rows"], expect):
                 out.append(f"order: C{n}: registry names the file and the row head in backticks and expects "
@@ -1375,6 +1424,83 @@ def check_grade(o: Order, out: list):
                    f"grade, or write one line {KO_LABELS['lowered']} <reason> above the first ## heading")
 
 
+def branches_of(frags) -> set:
+    """The branches the branch items of write list fragments name."""
+    return {m.group(1) for _, items in frags for m in map(BRANCH_ANY.match, items) if m}
+
+
+def live_rows(o: Order) -> list:
+    """[(branch, count)] of the live rows, None for what check_rows refuses (or a count not filled in yet)."""
+    out = []
+    for m in map(ROW.match, o.rows):
+        if m and m.group(2) == "live":
+            branch, count = ONE_COMMAND.fullmatch(m.group(3).strip()), LIVE_EXPECT.fullmatch(m.group(4).strip())
+            out.append((branch.group(1) if branch else None, int(count.group(1)) if count and count.group(1) else None))
+    return out
+
+
+def order_record(o: Order, full: Path) -> bool:
+    """True for a record of this order in its area folder: a file named after it, a main note or a registry file."""
+    return o.area is not None and full.parent == o.area and (
+        full.name.startswith(f"{o.name}-") or full.name in PAIR or MAIN_OWNED.fullmatch(full.name) is not None)
+
+
+def live_paths(o: Order, out: list) -> tuple:
+    """(number, branches) of the live paths: the write list and widening items a glob of the project layer's
+    `## live-gate` matches (rules_layer.live_gates), and the branches the write list names in the trees of those
+    items. An item is read against the deepest tree the order names that holds it, as check_grade reads a gate path,
+    with two differences: an absolute item is matched as written and with its links followed (a link in a live folder
+    is replaced where it stands), and only the order's own records in its area folder are left out (order_record), so
+    a live folder that holds records_root stays live. A wrong line of the section and a path that cannot be read are
+    failures in `out`; the notes of the section join o.gate_notes. What check_grade said already is not said twice."""
+    rl = load_sibling("rules_layer")
+    globs, notes, problems = rl.live_gates(rl.user_file(o.home)[0], rl.project_file(o.top)[0], rl.tracked_file(o.top))
+    o.gate_notes = o.gate_notes + [n for n in notes if n not in o.gate_notes]
+    out += [f"order: {one_line(p)}; the live paths cannot be told (write one live: <glob> per line)" for p in problems
+            if not any(ln.startswith(f"order: {one_line(p)};") for ln in out)]
+    if not globs:
+        return 0, set()
+    frags = fragments_of(o.value("write_list")) + widened(o)
+    try:
+        trees, hit, found = named_trees(o, frags), set(), set()
+        for tree, items in frags:
+            for text in filter(None, map(item_text, items)):
+                if PLACEHOLDER.search(text) or tree != "." and PLACEHOLDER.search(tree):
+                    continue  # no path yet: check_grade fails the order for it
+                full = item_places(o, tree, text)[2]
+                if order_record(o, full):
+                    continue
+                folder = text.endswith("/") or full.is_dir()
+                for path in {full, Path(os.path.normpath(tree_path(o, tree) / Path(text).expanduser()))}:
+                    root = next((up for up in (path, *path.parents) if up.resolve() in trees), None)
+                    if root is not None and is_gate(path.relative_to(root).as_posix(), folder, globs):
+                        hit.add(root.resolve())
+                        found.add(full)
+        return len(found), branches_of(f for f in frags if tree_path(o, f[0]) in hit)
+    except Exception as exc:  # as in check_grade: what cannot be read is never read as no live path
+        out.append(f"order: the live paths cannot be told: a write list path cannot be read ({type(exc).__name__})")
+        return 0, set()
+
+
+def check_live(o: Order, out: list):
+    """O16: an implementation order with live paths (live_paths) holds the live row, for the one branch they are on."""
+    if o.stage != KO_WORDS["implementation"]:
+        return
+    count, on = live_paths(o, out)
+    if not count:
+        return
+    rows, shown_on = live_rows(o), ", ".join(one_line(b) for b in sorted(on))
+    if len(on) > 1:
+        out.append(f"order: live row: the live paths are on {len(on)} branches ({shown_on}) and an order takes one "
+                   f"live row; split the order")
+    elif not rows:
+        out.append(f"order: live row missing: the write list holds {plural(count, 'live path')} (## live-gate); " + (
+            f"add - C<n> · live: `{shown_on}` → green >= <number of all scenarios>" if on else
+            "it names no branch for their tree: add the branch item, and a live row for it"))
+    elif rows[0][0] is not None and {rows[0][0]} != on:
+        out.append(f"order: live row names {one_line(rows[0][0])}, the live paths are on {shown_on or 'no branch'}")
+
+
 def grade_line(o: Order) -> list:
     """G5: [the grade line] for an implementation order, else []."""
     if o.stage != KO_WORDS["implementation"] or o.proposal is None:
@@ -1522,9 +1648,12 @@ def check_premise(o: Order, out: list):
 def check_placeholders(o: Order, out: list):
     """U2 (O15): a placeholder the plan template leaves (a `<<...>>` word equal to one of PLACEHOLDERS) on any line,
     at every stage: one failure naming the line numbers, none of the order's text. Other `<<` and `>>` text is not
-    a placeholder, so an order that only writes about them is not refused."""
-    found = [str(n) for n, line in enumerate(o.text.split("\n"), 1)
-             if any(f"<<{word}>>" in PLACEHOLDERS for word in PLACEHOLDER_WORD.findall(line))]
+    a placeholder, so an order that only writes about them is not refused. LIVE_HOLDER counts in a live row only."""
+    lines = o.text.split("\n")
+    held = {n for n, line in visible(lines) if LIVE_HOLDER in line and line.rstrip() in o.rows
+            and (m := ROW.match(line.rstrip())) and m.group(2) == "live"}
+    found = [str(n) for n, line in enumerate(lines, 1)
+             if n - 1 in held or any(f"<<{word}>>" in PLACEHOLDERS for word in PLACEHOLDER_WORD.findall(line))]
     if found:
         many = len(found) > 1
         out.append(f"order: unfilled placeholder{'s' if many else ''} on line{'s' if many else ''} "
@@ -1555,6 +1684,7 @@ def check_order(path: Path, home, closing=False, amended=False, raw: bytes | Non
     check_raised_by(o, out)
     if amended or not closing:  # G3: a close without --order-amended does not work the grade out again
         check_grade(o, out)
+        check_live(o, out)
     setup(check_layer)
     if not closing:  # O12 judges the next order, not the closing of this one
         setup(check_registry)
@@ -1738,9 +1868,11 @@ def tree_path(o: Order, tree: str) -> Path:
 def branches(top: Path):
     """{local branch: commit}, None when git fails (a failure is never an empty dict). Read as bytes and split at
     git's own line feeds only (G5): a ref name may hold U+2028 and the like (which splitlines() would split at),
-    never a line feed, a carriage return or a tab, so the text read splits whole."""
-    text = git_out(top, "for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads")
-    return None if text is None else dict(line.split("\t", 1) for line in text.split("\n") if "\t" in line)
+    never a line feed, a carriage return or a tab, so the text read splits whole. The name is the full ref without
+    `refs/heads/`: git's own short name of a branch with a tag of its name is `heads/<name>`."""
+    text = git_out(top, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads")
+    return None if text is None else dict(line[len("refs/heads/"):].split("\t", 1) for line in text.split("\n")
+                                          if "\t" in line)
 
 
 def branch_of(where):
@@ -1937,7 +2069,7 @@ def seal_order(o: Order, reseal) -> tuple:
     return 0, [f"order: PASS {o.name}"]
 
 
-# --- close (X0 to X8) ----------------------------------------------------------------------------------
+# --- close (X0 to X9) ----------------------------------------------------------------------------------
 def shown(o: Order, path) -> str:
     path = Path(path)
     try:
@@ -3006,9 +3138,174 @@ def question_problems(o: Order, seal: dict, entry: dict) -> list:
     return out
 
 
-def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=None) -> list:
-    """[(passed, line)] for the closure rows (X3, X5, X6, X7). With the seal `entry`, a registry row also names how
-    many matching rows were added after the seal; `used` collects the verdicts X5 confirmed (verdict_check)."""
+def live_ok(row) -> bool:
+    """True when a line of the live ledger holds what live_check and live_record read, each of its type."""
+    return (isinstance(row, dict)
+            and all(isinstance(row.get(k), str) for k in ("order", "area", "commit", "sha256", "copy"))
+            and FULL_ID.fullmatch(row["commit"]) is not None
+            and all(type(row.get(k)) is int and row[k] >= 0 for k in ("green", "red", "unrun", "made_ns")))
+
+
+def live_results(o: Order) -> tuple:
+    """([(line number, result)] of this order in the live ledger, in the order written; the numbers of the lines that
+    cannot be read). Raises OSError; no ledger is no result."""
+    try:
+        lines = load_sibling("devenv_state").regular_bytes(seal_dir(o) / LIVE_LEDGER).split(b"\n")
+    except FileNotFoundError:
+        return [], []
+    found, bad = [], []
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            row = None
+        if n == len(lines) or not live_ok(row):  # a last piece without its line feed was not written whole
+            bad.append(n)
+        elif (row["order"], row["area"]) == (o.name, str(o.area)):
+            found.append((n, row))
+    return found, bad
+
+
+def live_line(data: bytes) -> tuple:
+    """(number of lines of a result file that read as a result line (LIVE_HEAD), the LIVE_LINE match of the only one
+    or None). Raises UnicodeDecodeError."""
+    found = [ln for ln in data.decode("utf-8").splitlines() if LIVE_HEAD.search(ln)]
+    return len(found), LIVE_LINE.fullmatch(found[0].strip()) if len(found) == 1 else None
+
+
+def live_check(o: Order, branch: str, count: int, tip) -> tuple:
+    """(passed, detail) of X9: the last live result recorded for this order at `tip`, the commit of `branch`, says red
+    0, unrun 0 and at least `count` green, and the copy of its result file is the file recorded and says the same. The
+    engine knows only what was reported (`recorded as reported`), not whether a session ran it."""
+    where = shown(o, seal_dir(o) / LIVE_LEDGER)
+    try:
+        rows, bad = live_results(o)
+    except OSError as exc:
+        return False, f"the live ledger {where} cannot be read ({type(exc).__name__})"
+    if tip is None:
+        return False, f"branch {one_line(branch)} cannot be read"
+    command = f"{ENTRY} dispatch live record {shlex.quote(shown(o, o.path))} <result file>"
+    here = [(n, r) for n, r in rows if r["commit"] == tip]
+    if not here:
+        if rows:
+            return False, f"record is of {rows[-1][1]['commit'][:12]}, tip is {tip[:12]}; {LIVE_AGAIN}: {command}"
+        return False, f"no live record; run the scenarios at {tip[:12]}, then {command}"
+    line, row = here[-1]
+    late = [n for n in bad if n > line]
+    if late:  # it may hold a later result of this commit
+        return False, (f"line {late[0]} of {where}, after the last result of {tip[:12]}, cannot be read; record the "
+                       f"result again: {command}")
+    green, red, unrun = row["green"], row["red"], row["unrun"]
+    copy = seal_dir(o) / row["copy"]
+    why = ([f"green {green} < {count}"] if green < count else []) + ([f"red {red}"] if red else []) + (
+        [f"unrun {unrun}"] if unrun else [])
+    try:
+        data = load_sibling("devenv_state").regular_bytes(copy)
+        m = live_line(data)[1]
+        if hashlib.sha256(data).hexdigest() != row["sha256"]:
+            why.append("the result copy is not the file recorded")
+        elif m is None or m.groups() != (o.name, tip, str(green), str(red), str(unrun)):
+            why.append(f"line {line} of {where} does not say what the result copy says")
+    except (OSError, UnicodeDecodeError) as exc:
+        why.append(f"the result copy cannot be read ({type(exc).__name__})")
+    at = f"at {tip[:12]}; result copy {one_line(shown(o, copy))}"
+    if why:
+        return False, f"{' · '.join(why)} {at}; {LIVE_WAY_OUT if unrun else f'fix it, then {LIVE_AGAIN}'}"
+    past = [f"{r['red']} at {r['commit'][:12]}" for _, r in rows[:rows.index((line, row))] if r["red"]]
+    return True, (f"green {green} · red {red} · unrun {unrun} {at} (recorded as reported)"
+                  + (f"; earlier red: {', '.join(past)}" if past else ""))
+
+
+def live_record(path: Path, result: Path, home) -> tuple:
+    """(exit code, lines) of `live record`: the one LIVE_LINE of the result file, for the tip the live row's branch is
+    at now, appended to the live ledger with a copy of the file. A refusal is one `live: <reason>` line and exit 6
+    (exit 3 for a ledger or copy that cannot be written) and writes nothing. A result covers every scenario: a sum
+    below that of an earlier result of the commit is refused. Limit: two sessions that record at the same moment do
+    not see each other's sums (no lock; one main session runs the engine's commands one after another)."""
+    o = Order(path, home)
+    check_header(o, [])
+
+    def no(why, *more):
+        return EXIT_FAIL, [f"live: {why}", *more]
+    if o.name is None or o.area is None or o.path.resolve().parent != o.area.resolve():
+        return no(f"the order file given is not <name>{ORDER_SUFFIX} in its area folder")
+    elsewhere = repository_problem(o, Path.cwd())
+    if elsewhere:
+        return no(elsewhere)
+    seal = read_seal(seal_dir(o) / f"{o.name}.json")
+    if not isinstance(seal, dict):
+        return no(f"no seal for {o.name}; dispatch it first" if seal is None else
+                  f"seal of {o.name} cannot be read; report it to the user")
+    if seal.get("area") != str(o.area):
+        return no(f"seal of {o.name} belongs to {one_line(seal.get('area'))}")
+    entry = baseline(seal)[0]
+    texts = entry.get("texts") if isinstance(entry.get("texts"), dict) else {}
+    sealed = next((t for k, t in texts.items() if Path(k) == o.path.resolve()), None)
+    if o.text != sealed and not amended_only(sealed, o.text):
+        return no(f"the order {o.name} changed after its seal; dispatch order --reseal <reason> it first")
+    rows = live_rows(o)
+    if len(rows) != 1 or None in rows[0]:
+        return no(f"the order {o.name} has no live row; add - C<n> · live: `<branch>` → green >= <number of all "
+                  f"scenarios> and dispatch order --reseal <reason> it")
+    branch, count = rows[0]
+    name = one_line(shown(o, result))
+    try:
+        data = load_sibling("devenv_state").regular_bytes(result)
+        found, m = live_line(data)
+    except (OSError, UnicodeDecodeError) as exc:
+        return no(f"the result file {name} cannot be read ({type(exc).__name__})")
+    ask = ("live: the session that ran the scenarios writes this one line in its result file (the main session does "
+           "not write it):", LIVE_TEMPLATE.format(name=o.name))
+    if found != 1:
+        return no(f"{name} holds {found or 'no'} `Live result:` line{'s' if found else ''}, and takes one", *ask)
+    if not m:
+        return no(f"the `Live result:` line of {name} is not written as the engine reads it", *ask)
+    if m.group(1) != o.name:
+        return no(f"the result is of the order {one_line(m.group(1))}, not of {o.name}", *ask)
+    commit, (green, red, unrun) = m.group(2), map(int, m.group(3, 4, 5))
+    tip = branch_tip(o.top, branch)
+    if tip is None:
+        return no(f"branch {one_line(branch)} cannot be read")
+    if commit != tip:
+        return no(f"the result is of {commit[:12]}, tip is {tip[:12]} ({one_line(branch)}); {LIVE_AGAIN}", *ask)
+    ledger = seal_dir(o) / LIVE_LEDGER
+    try:  # a reseal does not lift it: fewer scenarios are recorded only at the new commit LIVE_WAY_OUT asks for
+        held = [r["green"] + r["red"] + r["unrun"] for _, r in live_results(o)[0] if r["commit"] == commit]
+        if held and green + red + unrun < max(held):
+            return no(f"sum {green + red + unrun} < {max(held)}, the sum of an earlier result of {commit[:12]}: a "
+                      f"result covers every scenario; {LIVE_AGAIN}, or {LIVE_WAY_OUT}")
+        digest, now = hashlib.sha256(data).hexdigest(), time.time_ns()
+        copy = PurePosixPath(LIVE_COPIES, f"{o.name}-{commit[:12]}-{digest[:12]}.md").as_posix()
+        if any(git_quiet(o.top, "check-ignore", "-q", "--", str(p)) != 0 for p in (ledger, seal_dir(o) / copy)):
+            return EXIT_CONFIG, [f"live: improve_root must be git-ignored ({shown(o, o.improve)}); nothing recorded"]
+        row = {"order": o.name, "area": str(o.area), "branch": branch, "commit": commit, "green": green, "red": red,
+               "unrun": unrun, "k": count, "file": str(result), "sha256": digest, "copy": copy, "made_ns": now,
+               "made": datetime.fromtimestamp(now / 1e9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        state = load_sibling("devenv_state")
+        old = state.regular_bytes(ledger) if os.path.lexists(ledger) else b""
+        # a last line that stopped half way is ended first, with a word that keeps it one line that cannot be read; the
+        # ledger is appended to, never put in place anew: the Stop compare watches it as an append file
+        line = json.dumps(row, sort_keys=True).encode("ascii") + b"\n"
+        line = b" cut\n" + line if old and not old.endswith(b"\n") else line
+        (seal_dir(o) / LIVE_COPIES).mkdir(exist_ok=True)
+        for place, content, append in ((seal_dir(o) / copy, data, False), (ledger, line, True)):  # the copy first
+            if state.regular_write(place, content, append=append) != len(content):
+                raise OSError(errno.ENOSPC, "not written whole")
+    except OSError as exc:
+        return EXIT_CONFIG, [f"live: cannot record in {shown(o, ledger)} ({type(exc).__name__}); record the result "
+                             f"again"]
+    good, detail = live_check(o, branch, count, tip)
+    return 0, [f"live: RECORDED {o.name} {commit[:12]} · green {green} · red {red} · unrun {unrun} (recorded as "
+               f"reported; copy {shown(o, seal_dir(o) / copy)})",
+               "live: next: dispatch close takes this result" if good else f"live: dispatch close refuses it: {detail}"]
+
+
+def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=None, tips=None, live=None) -> list:
+    """[(passed, line)] for the closure rows (X3, X5, X6, X7, X9). With the seal `entry`, a registry row also names how
+    many matching rows were added after the seal; `used` collects the verdicts X5 confirmed (verdict_check). A live row
+    is judged at the tip X2 read (`tips`, the K2 value), and `live` takes what it confirmed."""
     out = []
     sealed_texts = {}
     if isinstance(entry, dict) and isinstance(entry.get("texts"), dict):
@@ -3053,6 +3350,15 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
         elif kind == "verdict":
             pm = re.match(r"`([^`]+)`", body)
             ok, detail = verdict_check(o, pm.group(1), used) if pm else (False, "no path")
+        elif kind == "live":  # check_rows refused a row without a branch and a count, or a second one
+            (branch, count), *_ = live_rows(o)
+            if branch is None or count is None:
+                detail = "no branch or no count"
+            else:
+                tip = branch_tip(o.top, branch) if tips is None else (tips.get(branch) or {}).get("tip")
+                ok, detail = live_check(o, branch, count, tip)
+                if ok and live is not None:
+                    live.update(branch=branch, commit=tip, k=count)
         elif kind == "registry":
             found = re.findall(r"`([^`]+)`", body)
             want = int(expect[:-len(KO_WORDS["rows"])]) if expect[:-len(KO_WORDS["rows"])].isdigit() else -1
@@ -3184,7 +3490,9 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
             failures.append(f"close: C{m.group(1)}: test module {module} does not exist")
     failures += return_problems(o)
     if own: failures += question_problems(o, seal, entry)
-    rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used)
+    live = {}  # X9: the live result the close confirmed, kept in the marker
+    rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used,
+                      info["branches"] if info else None, live)
     auto_lines, by_auto = [], []
     # A1, F4, G6, Q1 to Q3: read again at the end every tree a confirmation leans on (its own lines, or the target of
     # a lane line) and every confirmed lane: all `git status` first, then HEADs and branches, the branch tips last,
@@ -3234,6 +3542,14 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
                         "not confirmed")
         for key, line, rec, _, _ in kept:
             confirm(key, line, rec)
+    if live:  # read again before the marker: the rows may run long, and the branch or the last result may have moved
+        now = branch_tip(o.top, live["branch"])
+        good, why = live_check(o, live["branch"], live["k"], now)
+        if now != live["commit"]:
+            failures.append(f"close: live: branch {one_line(live['branch'])} moved during the close "
+                            f"({live['commit'][:12]} to {now[:12] if now else 'none'}); close it again")
+        elif not good:
+            failures.append(f"close: live: the result recorded during the close is not green: {why}")
     failed = len(failures) + sum(1 for ok, _ in rows if not ok)
     if used:
         extra.append("close: verdicts used: " + ", ".join(f"{p} (round {n}, sha256 {d[:12]})" for p, n, d in used))
@@ -3262,7 +3578,8 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         write_json(marker, {"order": o.name, "closed": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                             "judged": sorted(judged), "sorted": sorted(sorted_keys), "reason": reason,
                             "confirmed": confirmed, "auto": by_auto, "common": str(here) if here else None,
-                            "branches": basis, "list": listed, "first_closed": first})
+                            "branches": basis, "list": listed, "first_closed": first,
+                            **({"live": live} if live else {})})
     except OSError as exc:
         raise Stop(f"close: cannot write closed marker {marker} ({type(exc).__name__})")
     lines.append(f"close: next: write the registry row: {ENTRY} records add {shlex.quote(str(o.top))} "
@@ -3482,6 +3799,19 @@ def merge_order(path: Path, home, dry: bool) -> tuple:
         return no(f"the closed marker of {name} records no tree of the write list on {shown_b}")
     if not isinstance(allowed, list) or not all(isinstance(p, str) for p in allowed):
         return no(f"the closed marker of {name} records no paths of {shown_b}")
+    live, rows, least = data.get("live"), live_rows(o), None
+    if live is not None or rows:  # X9: the live result is one of the tip to merge, and still the last one
+        if not isinstance(live, dict) or type(live.get("k")) is not int:
+            return no(f"the closed marker of {name} records no live result; close it again")
+        if live.get("commit") != tip:
+            return no(f"the closed marker of {name} records the live result of {one_line(str(live.get('commit'))[:12])}"
+                      f", not of the tip {tip[:12]}; record one of the tip and close it again")
+        if len(rows) != 1 or rows[0][0] != branch or rows[0][1] is None:
+            return no(f"the live row of {name} is not the one it was closed with; close it again")
+        least = max(live["k"], rows[0][1])  # the row now: a reseal after the close may ask for more
+        good, why = live_check(o, branch, least, tip)
+        if not good:
+            return no(f"the live result of {shown_b} is not green now: {why}")
     top = git_path(Path.cwd(), "rev-parse", "--show-toplevel")
     if not top:
         return no("the current folder is in no git tree, or its path is not UTF-8")
@@ -3560,6 +3890,9 @@ def merge_order(path: Path, home, dry: bool) -> tuple:
     # Q7: the index is refreshed before the branch moves, and no git call after the move has its result left unread
     if git_quiet(top, "update-index", "-q", "--refresh") != 0:
         return no(f"the index of the current tree cannot be refreshed; nothing was merged ({unreachable})")
+    good, why = live_check(o, branch, least, tip) if least is not None else (True, "")  # X9: once more before the move
+    if not good:
+        return no(f"the live result of {shown_b} is not green now: {why}; nothing was merged ({unreachable})")
     ref, shown_i = f"refs/heads/{into}", one_line(into)
     unknown = f"cannot be known: {one_line(ref)} cannot be read again; sort it by hand (git status, git log)"
 
@@ -3642,7 +3975,8 @@ TEST_HOLDER = "`uv run --no-project --directory {tree} python <<test-command>>`"
 # The sample value of each placeholder for the self check: each one a value its line takes.
 SAMPLES = {"<<title>>": "sample", "<<goal>>": "sample", "<<clause>>": "1", "<<role-id>>": "sample-lane",
            "<<role-model>>": "sample-model", "<<role-effort>>": "sample-effort", "<<branch>>": "sample-branch",
-           "<<context>>": "sample", "<<decisions>>": "sample", "<<test-command>>": "sample.py"}
+           "<<context>>": "sample", "<<decisions>>": "sample", "<<test-command>>": "sample.py",
+           "<<live-scenarios>>": "1"}
 
 
 def plan_name_problem(name: str) -> str | None:
@@ -3919,7 +4253,7 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
     write = (f"{engine} {' · '.join(items + [f'`{ret}`'])}" if tree == "." else
              f"(worktree `{tree}` {KO_WORDS['inside']}) {' · '.join(items)} ; {engine} `{ret}`")
 
-    def build(grade, reason, role=ROLE_HOLDER):
+    def build(grade, reason, role=ROLE_HOLDER, live=False):
         prior = PurePosixPath(records_rel, area, f"{name}-goal-verdict.md").as_posix() if grade in "③④" else None
         runner = f"`uv run --no-project --directory {tree} python scripts/test_runner.py --root ."
         rows = [("run", f"{runner}`" if files is None else f"{runner} --only {' '.join(files)}`" if files else
@@ -3931,6 +4265,8 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
         if grade == "④":
             rows.append(("verdict", f"`{PurePosixPath(records_rel, area, f'{name}-judge-verdict.md').as_posix()}`",
                          "H 0"))
+        if live:
+            rows.append(("live", f"`{branch}`", "green >= <<live-scenarios>>"))
         rows = [f"- C{n} · {kind}: {body} → {expect}" for n, (kind, body, expect) in enumerate(rows, 1)]
         if files is None:  # the close needs more than DEFAULT_TIMEOUT for every test file; no `- ` row, so no check
             rows.insert(1, KO_WORDS["whole_c1"].format(timeout=PLAN_WHOLE_TIMEOUT))  # reads it as one
@@ -3942,6 +4278,10 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
     probe = []
     check_header(first, probe)
     check_grade(first, probe)
+    live, on = live_paths(first, probe)
+    if live and on != {branch}:
+        probe.append(f"order: {plural(live, 'live path')} (## live-gate) not only in the tree {tree}; plan writes one "
+                     f"live row, for the branch of --tree")
     notes = [f"plan: note: {one_line(n)}" for n in first.gate_notes]
     proposed, reason = first.proposal or (None, "")
     if probe or proposed is None:
@@ -3956,7 +4296,7 @@ def plan(folder: Path, name: str, tree: str, given: str, raised, dry: bool, home
         grade = raised
     role, lane_lines = plan_lanes(top, home, grade)
     text, prior = build(grade, reason if grade == proposed else f"{reason}; raised to {grade} (--raise)",
-                        role or ROLE_HOLDER)
+                        role or ROLE_HOLDER, bool(live))
     # the self check (P4): the template's bytes with a sample value in each placeholder, never a file
     sample = text
     for holder, value in SAMPLES.items():
@@ -4116,13 +4456,15 @@ USAGE = ("usage: dispatch_check.py order <order file> [--dry-run | --reseal <rea
          "[--timeout <seconds>] [--sorted <key>[,<key>...] --reason <text>] [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py close <order file> --abandon --reason <text> [--home <dir>]\n"
          "       dispatch_check.py merge <order file> [--dry-run] [--home <dir>]\n"
+         "       dispatch_check.py live record <order file> <result file> [--home <dir>]\n"
          "       dispatch_check.py plan <area folder> <name> --tree <worktree | .> --paths <path>[,<path>...] "
          "[--raise <grade>] [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py plan <area folder> <name> --role review|judge|goal|structure [--dry-run] [--home <dir>]\n"
          "       dispatch_check.py audit <area folder> [--home <dir>]")
 TAKES = {"order": {"--dry-run", "--reseal"},
          "close": {"--judged", "--order-amended", "--timeout", "--sorted", "--reason", "--abandon", "--dry-run"},
-         "merge": {"--dry-run"}, "plan": {"--tree", "--paths", "--raise", "--role", "--dry-run"}, "audit": set()}
+         "merge": {"--dry-run"}, "live": set(),
+         "plan": {"--tree", "--paths", "--raise", "--role", "--dry-run"}, "audit": set()}
 PLAN_VALUES = ("--tree", "--paths", "--raise", "--role")  # each given once (a second one is a usage error)
 
 
@@ -4184,8 +4526,9 @@ def main(argv=None) -> int:
             rest.append(arg)
         i += 1
     abandoning = "--abandon" in seen
-    plan_call = rest[:1] == ["plan"]
-    if len(rest) != (3 if plan_call else 2) or rest[0] not in TAKES or not seen <= TAKES[rest[0]] or \
+    plan_call, live_call = rest[:1] == ["plan"], rest[:2] == ["live", "record"]
+    if len(rest) != (4 if live_call else 3 if plan_call else 2) or rest[0] not in TAKES or \
+            (rest[0] == "live" and not live_call) or not seen <= TAKES[rest[0]] or \
             (plan_call and ("--role" in seen) == bool({"--tree", "--paths", "--raise"} & seen)) or \
             (plan_call and "--role" not in seen and not {"--tree", "--paths"} <= seen) or \
             {"--dry-run", "--reseal"} <= seen or \
@@ -4204,9 +4547,13 @@ def main(argv=None) -> int:
         except RESOLVE_ERRORS as exc:
             print(f"plan: the area folder {one_line(rest[1])} cannot be resolved ({type(exc).__name__})")
             return EXIT_USAGE
-    target = Path(rest[1]).expanduser()
+    target = Path(rest[2 if live_call else 1]).expanduser()
     target = target if target.is_absolute() else Path.cwd() / target
     try:
+        if live_call:
+            code, lines = live_record(target, Path.cwd() / rest[3], home)
+            print("\n".join(lines))
+            return code
         if rest[0] == "audit":
             if not target.is_dir():
                 print(f"audit: not a folder: {target}", file=sys.stderr)

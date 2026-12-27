@@ -23,7 +23,9 @@ kind, so moving `cwd` to another repository changes nothing and the ledgers left
 - present (may not vanish): the subagent `.meta.json` files of the session's project folder, and the closed markers
   `<name>.closed` in `<improve_root>/state/dispatch-seal/`.
 - append, too: the failed close records `<name>.close-fail` in that folder (dispatch_check.py appends one line per
-  failed close; removing one would let the order mask other orders again).
+  failed close; removing one would let the order mask other orders again), and the live results `live.jsonl` there
+  (LIVE_LEDGER; `dispatch live record` appends one line per result). `merges.jsonl` there is not watched: each merge
+  puts a new file in its place.
 - entries (may only gain entries): the order seals `<name>.json` in `<improve_root>/state/dispatch-seal/`
   (dispatch_check.py `dispatch order`; temporary files starting with `.` left out). Entries may be added at the end
   and a reseal entry may turn from unused to used; any other change of the header or an entry is a change.
@@ -124,6 +126,7 @@ SHOWN = 10  # changes named in one reason
 CHUNK = 1 << 20
 KINDS = ("append", "fixed", "present", "sections", "folder", "entries")
 DISPATCH_SEALS = "dispatch-seal"  # dispatch_check.SEAL_PARTS[-1]: the order seals and closed markers
+LIVE_LEDGER = "live.jsonl"  # dispatch_check.LIVE_LEDGER: the live results, in that folder
 SEAL_VERSION = 1
 PRUNED_KEEP_SECONDS = 30 * 24 * 3600
 CLEANUP_DAYS = 30  # Claude Code's transcript cleanup period when settings.json does not set cleanupPeriodDays
@@ -299,6 +302,8 @@ def targets(claude, state, *, transcript=None, cwd=None, home=None, plugin_root=
                 if not path.name.startswith(".") and path.name.endswith((".json", ".closed", ".close-fail")):
                     files[str(path)] = ("entries" if path.name.endswith(".json") else
                                         "append" if path.name.endswith(".close-fail") else "present")
+            if (seals / LIVE_LEDGER).is_file():
+                files[str(seals / LIVE_LEDGER)] = "append"
     fixed = [state / "devenv-baseline.json", claude / "plugins" / "installed_plugins.json",
              claude / "scripts" / "devenv_engine.py"] + [claude / "agents" / n for n in baseline_agents()]
     for path in fixed:
