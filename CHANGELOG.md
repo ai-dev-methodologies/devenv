@@ -6,6 +6,10 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+### Added
+
+- `scripts/improve_find.py` counts from the session records of a window where the hooks stopped a session (refusals, Stop blocks, return send-backs, engine commands that ended in an error), asks the present `hook_read.py` again about refused calls, and prints kinds and counts only; it writes nothing under `~/.claude`, so it leaves no usage record (C-45).
+
 ### Changed
 
 - A main-session stop whose only problem is finished lanes' returns no longer blocks: it passes with one line on the screen that names each lane and its `lanes return <agent id>` command, writes no shown record and leaves the turn's block count as it was; a stop with any other problem, a block of the evidence check included, blocks and shows returns as before (C-45).

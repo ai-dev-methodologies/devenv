@@ -67,6 +67,7 @@ one. A reader skips empty lines (the first line is one) and lines that do not pa
 break: a shell's `while read` misses the last record.
 
 Limits:
+- improve_find.py leaves no line: it writes nothing under ~/.claude, so it does not go through command().
 - A run ended by a signal leaves no line, and a failure after main returned (standard output closed too early) is not
   in `exit`.
 - The run that turns developer mode off leaves no line (the one that turns it on does).
