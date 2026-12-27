@@ -195,8 +195,8 @@ class SectionTests(Case):
         self.assertEqual(set(self.rl.KNOWN_SECTIONS),
                          set(CYCLE) | set(self.rl.HANDOFF_IDS) | {"lean-limits", "paths", "worker-rules", "priority",
                                                                   "premise", "second-judgment", "grade-gates",
-                                                                  "lanes"})
-        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 26)  # gradeplan G2: grade-gates; rolelane: lanes
+                                                                  "live-gate", "lanes"})
+        self.assertEqual(len(self.rl.KNOWN_SECTIONS), 27)  # gradeplan G2: grade-gates; rolelane: lanes; live-gate
         # doctor-settings is read from the user layer only, so a project file gets the warning
         project = self.put(self.repo / NEW, "## doctor-settings\n- env.X\n")
         self.assertEqual(self.rl.section_warnings(project), [f"{OUTSIDE} doctor-settings"])
@@ -208,7 +208,7 @@ class SectionTests(Case):
                          + [f"{OUTSIDE} lean-limits", f"{OUTSIDE} paths",
                             f"{OUTSIDE} worker-rules", f"{OUTSIDE} priority", f"{OUTSIDE} premise",
                             f"{OUTSIDE} second-judgment", f"{OUTSIDE} grade-gates",
-                            f"{OUTSIDE} lanes"])  # gradeplan G2; rolelane
+                            f"{OUTSIDE} live-gate", f"{OUTSIDE} lanes"])  # gradeplan G2; rolelane; live-gate
 
     def test_bad_limit_falls_back_with_warning(self):
         defaults = dict(self.rl.DEFAULT_LIMITS)
@@ -1251,6 +1251,31 @@ class GradeGatesTests(Case):
         globs, _, problems = self.rl.grade_gates(None, legacy)
         self.assertEqual([], globs)
         self.assertTrue(problems)
+
+    def test_live_gate_is_read_by_the_same_rules_and_an_empty_section_gives_a_note(self):
+        path = self.project("## grade-gates\ngate: scripts/x.py\n\n## live-gate\nlive: ./scripts/\nlive: skills/**\n")
+        self.assertEqual((["scripts/**", "skills/**"], [], []), self.rl.live_gates(None, path))
+        self.assertEqual((["scripts/x.py"], [], []), self.rl.grade_gates(None, path))
+        self.assertEqual(([], [], []), self.rl.live_gates(None, None))
+        globs, notes, problems = self.rl.live_gates(None, self.project("## live-gate\nlive: a.py\ngate: b.py\n"))
+        self.assertEqual(([], [], 1), (globs, notes, len(problems)))
+        self.assertIn("line 3: not a `live: <glob>` line", problems[0])
+        globs, notes, problems = self.rl.live_gates(None, self.project("## live-gate\n\n"))
+        self.assertEqual(([], [], 1), (globs, problems, len(notes)))
+        self.assertIn("holds no `live: <glob>` line", notes[0])
+        legacy = self.put(self.repo / LEGACY, "## live-gate\n")
+        self.assertTrue(self.rl.live_gates(None, legacy)[2])
+
+    def test_live_gate_stands_in_the_tracked_file_and_the_points_table_marks_it(self):
+        self.init_repo()
+        self.put(self.repo / ".claude" / "devenv.md", "## live-gate\nlive: scripts/**\n")
+
+        def row():
+            found = self.rl.points(self.repo, self.home)[0]
+            return next(r[1:4] for r in found if r[0] == "live-gate")
+        self.assertEqual(("set (1 line)", "project: none, tracked: set", "user: none"), row())
+        self.put(self.repo / ".claude" / "devenv.md", "## live-gate\nnot a live line\n")
+        self.assertTrue(row()[0].startswith("invalid: "), row())
 
 
 TRACKED = ".claude/devenv.md"

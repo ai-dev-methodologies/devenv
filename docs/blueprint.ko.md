@@ -58,7 +58,7 @@ devenv는 스킬 8개와 훅 등록 12개를 담은 Claude Code 플러그인이�
 
 아래 원칙은 모두 이 저장소의 코드가 지킨다.
 
-- **공통 동작은 엔진에 있고, 프로젝트는 값만 덮어쓴다.** 프로젝트 층에는 목록에 있는 덮어쓰기 지점만 둘 수 있다. 목록은 `scripts/rules_layer.py`에 있다. 핸드오프 지점 4개·cycle 지점 14개·`lean-limits`·`paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`·`lanes`다. 그 밖의 `## ` 절은 `WARNING: rules file section outside override points`를 출력하고 적용하지 않는다.
+- **공통 동작은 엔진에 있고, 프로젝트는 값만 덮어쓴다.** 프로젝트 층에는 목록에 있는 덮어쓰기 지점만 둘 수 있다. 목록은 `scripts/rules_layer.py`에 있다. 핸드오프 지점 4개·cycle 지점 14개·`lean-limits`·`paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`·`live-gate`·`lanes`다. 그 밖의 `## ` 절은 `WARNING: rules file section outside override points`를 출력하고 적용하지 않는다.
 - **층은 셋이고 뒤 층이 이긴다.** 순서는 엔진 기본값, 사용자 층 `~/.claude/devenv.local.md`, 프로젝트 층 `<toplevel>/.claude/devenv.local.md`다. 뒤 층이 적지 않은 것은 앞 층을 따른다. 몇 지점은 다르게 합쳐지고, 지점마다 그렇게 적혀 있다.
 
 | 지점 | 층을 합치는 방식 |
@@ -71,10 +71,10 @@ devenv는 스킬 8개와 훅 등록 12개를 담은 Claude Code 플러그인이�
 | `lean-limits` | 값은 기본값의 4배까지만 올릴 수 있다 |
 | `premise` | 프로젝트 층은 `rule-files:` 줄을 더하기만 할 수 있다 |
 | `second-judgment` | 프로젝트 층에서만 읽는다. 사용자 층의 절은 읽지 않고 경고한다 |
-| `grade-gates` | 프로젝트 층에서만 읽는다. 사용자 층의 절은 읽지 않고 알림 줄을 낸다 |
+| `grade-gates`·`live-gate` | 프로젝트 층에서만 읽는다. 사용자 층의 절은 읽지 않고 알림 줄을 낸다 |
 | `lanes` | 프로젝트 층에서만 읽고, 기본 묶음에 든 엔진 기본표 위에 덮는다. 사용자 층의 절은 읽지 않고 경고한다 |
 
-- **프로젝트 층의 두 절은 추적 파일에 둘 수 있다.** 프로젝트 층의 `## paths`와 `## grade-gates`는 git이 추적하는 `.claude/devenv.md`에도 둘 수 있어서, 모든 클론이 그 저장소의 기록 자리와 게이트 경로를 얻는다. 이 파일은 주 작업 트리의 것을 읽고(연결된 작업 트리에서도 그렇다), git 밖에서는 읽지 않는다. 두 절은 저마다 로컬 `.claude/devenv.local.md`에 그 절이 없을 때만 이 파일에서 읽는다. 이 파일의 다른 절은 읽지 않는다.
+- **프로젝트 층의 세 절은 추적 파일에 둘 수 있다.** 프로젝트 층의 `## paths`, `## grade-gates`, `## live-gate`는 git이 추적하는 `.claude/devenv.md`에도 둘 수 있어서, 모든 클론이 그 저장소의 기록 자리, 게이트 경로, 실물을 요구하는 경로를 얻는다. 이 파일은 주 작업 트리의 것을 읽고(연결된 작업 트리에서도 그렇다), git 밖에서는 읽지 않는다. 세 절은 저마다 로컬 `.claude/devenv.local.md`에 그 절이 없을 때만 이 파일에서 읽는다. 이 파일의 다른 절은 읽지 않는다.
 - **가드를 끄거나 약하게 하는 설정은 사용자 층에서만 읽는다.** 해당하는 설정은 다음과 같다. 프로젝트 파일에서는 읽지 않는다. 프로젝트 파일은 모델이 날마다 고치는 저장소에 있기 때문이다. 예외는 하나다. `lean-limits`는 프로젝트 층이 기본값의 4배까지 올릴 수 있다.
   - `## context-guard`·`## project-off`·`## lean-full-keywords`·`## doctor-settings`·`## cross-critic`
   - `## lane-ledger`의 `off: true`, `## worker-rules`의 `project: off`
@@ -199,7 +199,7 @@ flowchart LR
 - 스킬은 설치 때 지정한 인터프리터로 `bin/devenv-py`를 거쳐 엔진 스크립트를 부른다.
 - 모든 훅은 `rules_layer`로 설정을 읽는다. 예외로 `hook_usage`는 설정을 읽지 않는다. `hook_tasks`는 `## lean-limits`의 `task_rows`만 읽는다. Stop 훅은 `lane_ledger`의 레인 검사를 돌린다.
 - 상태 파일마다 쓰는 스크립트가 정해져 있다. 보호 대상 파일을 바꾸는 도구 호출은 증거 보호와 lean 끄기 보호가 거부한다.
-- `dispatch_check`는 `dispatch order`·`close`·`merge`·`audit`를 담는다. 회차 장부와 층(`## grade-gates` 줄 포함)을 읽는다. Agent 게이트는 층이 적은 `## dispatch-check` 명령(`dispatch order`가 그 하나다)으로 이 스크립트를 돌리고, 봉인 확인(규칙 5b)과 넘기는 경고 줄을 위해 스스로도 불러 읽는다.
+- `dispatch_check`는 `dispatch order`·`close`·`merge`·`live record`·`audit`를 담는다. 회차 장부와 층(`## grade-gates`와 `## live-gate` 줄 포함)을 읽는다. Agent 게이트는 층이 적은 `## dispatch-check` 명령(`dispatch order`가 그 하나다)으로 이 스크립트를 돌리고, 봉인 확인(규칙 5b)과 넘기는 경고 줄을 위해 스스로도 불러 읽는다.
 
 ### 4.3 한 턴: 어느 훅이 무엇을 보는가
 
@@ -417,7 +417,7 @@ flowchart TD
 | `~/.claude/state/lane-files/` | 서브에이전트가 쓴 `.md`·`.txt` 파일의 경로. 하루에 파일 하나이고 14일 동안 둔다 | `hook_read.py` |
 | `~/.claude/state/report-turn/` · `read-plan/` | 보고 턴과 전문 턴의 표지, 재개 읽기 계획 | `hook_prompt.py` · `handoff_state.py` |
 | `~/.claude/state/agent-naming-off/` | 이름 규칙이 걸리는 호출이 없다는 알림을 본 세션마다 표지 하나 | `hook_agent.py` |
-| `<improve_root>/state/dispatch-seal/` | 발주 봉인, 종결 표지, 실패한 종결 기록 | `dispatch order`·`dispatch close` |
+| `<improve_root>/state/dispatch-seal/` | 발주 봉인, 종결 표지, 실패한 종결 기록, 병합 기록, 실물 결과와 결과 파일마다의 사본 | `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch live record` |
 | `<improve_root>/state/review-running.tsv` · `lane-units.tsv` | 잡아 둔 검토 회차, 이름 붙은 레인마다의 단위 | Agent 게이트 |
 | `~/.claude/state/devenv-baseline.json` | 적용한 버전, 동의, 고른 묶음과 항목, 파일 해시. `CLAUDE_CONFIG_DIR`로 설정 폴더를 옮긴 환경에서는 복사본 폴더와 복사본의 해시(`copies`, 폴더가 바뀐 뒤에는 `old_copies`) | `baseline_sync.py` |
 | `~/.claude/backups/devenv-baseline/` | 묶음 적용이 덮어쓴 파일의 사본 | `baseline_sync.py` |
@@ -470,7 +470,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 | 1. 등급 | 프로젝트 층 `## grade-gates`: 게이트인 경로. 그 경로를 쓰는 발주문은 ④로 올라간다 | 게이트인 경로가 없다. 그래서 ④는 메인 세션이 등급을 올릴 때만 생긴다 |
 | 2. 레인 | 역할마다의 에이전트 타입은 프로젝트 층 `## lanes`(엔진 기본표 위에 덮는다). 둘째 판정 레인은 프로젝트 층 `## second-judgment`. 회차 상한은 `## review-rounds`의 `rounds:`(사용자 층이 모든 저장소의 값이나, `<절대 경로>: rounds <n>`으로 저장소 하나의 값을 정하고, 프로젝트 층은 낮추기만 한다) | 엔진 기본표의 역할 레인과 엔진 기본 둘째 판정 레인. 검토 1회와 확인 1회 |
 | 3. 외부 수단 | `## cross-critic`(사용자 층, 질문 4), 사이클의 `external-critic`, `## cross-verify`(사용자 층), `## second-judgment`의 `lane: cross-critic`(프로젝트 층) | 없음. 어느 절차에서도 외부 수단이 돌지 않는다 |
-| 4. 검증 | 어느 층이든 `## dispatch-check` 명령. 발주문 파일을 적은 호출마다 검사를 더한다. 프로젝트 자체 시험은 발주문의 `run` 행 | 엔진의 종결 조건 행 밖에 더한 검사 없음 |
+| 4. 검증 | 어느 층이든 `## dispatch-check` 명령. 발주문 파일을 적은 호출마다 검사를 더한다. 프로젝트 자체 시험은 발주문의 `run` 행. 프로젝트 층 `## live-gate`: 초록인 실물 결과가 있어야만 발주가 닫히는 경로 | 엔진의 종결 조건 행 밖에 더한 검사 없음 |
 | 5. 기록 | `## paths`(`records_root`, 기본값 `.claude/reports`)와 `/devenv:lean`과 그 `## lean-limits`. 핸드오프 폴더는 설정이 없다 | `.claude/reports` 아래 기록, 고정 핸드오프 폴더, lean 모드 켜짐 |
 | 6. 끄기 | 사용자 층 `## project-off`. 자체 게이트가 있는 저장소를 저장소별로 | 아무것도 끄지 않는다 |
 
@@ -544,7 +544,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 | 핸드오프 지점 4개(`runner-completion`·`state-files`·`forbidden-writes`·`values`) | `## context-guard`·`## project-off`·`## lean-full-keywords`·`## doctor-settings`·`## cross-critic` |
 | cycle 지점 14개. `lane-ledger`는 더 엄격하게만 | `## lane-ledger`의 `off: true`나 검사를 느슨하게 하는 값 |
 | `lean-limits`. 기본값의 4배까지 | 목록 밖의 모든 절 |
-| `paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`·`lanes` | 모든 Agent 호출에 model·effort를 적는 규칙 |
+| `paths`·`worker-rules`·`priority`·`premise`·`second-judgment`·`grade-gates`·`live-gate`·`lanes` | 모든 Agent 호출에 model·effort를 적는 규칙 |
 | `review-rounds`의 `rounds:`(낮추기만)와 `dispatch-check`(명령 더하기만) | 더 높은 회차 상한, 사용자 층 `dispatch-check` 명령 빼기 |
 
 자세한 내용: [프로젝트 층이 덮어쓰는 지점](../README.ko.md#프로젝트-층이-덮어쓰는-지점).
@@ -646,7 +646,7 @@ claude plugin marketplace remove devenv
 3. **실행.** 메인 세션이 프롬프트에 `Order file: <절대 경로>` 줄을 하나 적어 레인을 보낸다. Agent 게이트는 호출마다 `model`·`effort`·이름, 그 발주문 줄, 봉인이 있는지, 그 단위가 구조 검토를 받아야 하는지를 본다. [Agent 게이트](../README.ko.md#agent-게이트)를 본다.
 4. **반환.** 레인이 반환 파일 `<name>-return.md`를 쓰고, 검토 레인이 판정문 `<name>-verdict.md`를 쓴다. 구현 발주문은 등급이 요구하는 수만큼 판정문 경로를 적는다. ②와 ③은 하나, ④는 둘이다. ③과 ④의 구현은 그 발주문의 목표 검토가 H 0이고 회차 장부가 그 판정문을 그 키의 마지막 회차로 기록한 뒤에야 시작한다. ③은 H가 남은 검토라도 그 검토의 메인 메모 `main-<order>.md`가 있고 회차 장부가 가장 늦은 회차를 기록했으면 시작할 수 있다. H가 남은 동안에도 `dispatch plan`은 발주문의 틀을 쓰고(다음 목표 검토에 필요하다), 무엇이 있어야 봉인되는지를 알린다.
 5. **반환.** `review record <dir> <verdict file>`이 판정문을 회차 장부에 쓴다. 종결 검사는 장부에 없는 판정문을 받아들이지 않는다. H가 있는 판정문이 쌓이면 그 단위는 구조 검토를 받아야 하고, 그 단위의 판정문을 쓴 적 없는 새 레인만 구조 판정문을 기록할 수 있다. [검토 회차](../README.ko.md#검토-회차)를 본다.
-6. **검증.** `dispatch close <order>`가 종결 조건 행(`run`·`verdict` 등)과 봉인 뒤에 바뀐 것(쓰기 목록 밖의 파일과 브랜치)을 검사한다. `close --dry-run`은 긴 행을 돌리기 전에 반환·봉인·판정문 검사를 먼저 보여 준다. `close: PASS` 뒤에 종결 표지가 생긴다. [발주 종결](../README.ko.md#발주-종결)을 본다.
+6. **검증.** `dispatch close <order>`가 종결 조건 행(`run`·`verdict` 등)과 봉인 뒤에 바뀐 것(쓰기 목록 밖의 파일과 브랜치)을 검사한다. `live` 행은 프로젝트가 `## live-gate`에 건 경로를 고치는 구현 발주문에 필요하고, `dispatch live record`가 그 브랜치 끝에 대해 시나리오 전체의 초록 결과를 기록했을 때만 통과한다. 빨강이나 못 돌림을 답으로 받아들이는 길은 없다. [실물 결과](../README.ko.md#실물-결과)를 본다. `close --dry-run`은 긴 행을 돌리기 전에 반환·봉인·판정문 검사를 먼저 보여 준다. `close: PASS` 뒤에 종결 표지가 생긴다. [발주 종결](../README.ko.md#발주-종결)을 본다.
 7. **기록.** `records add <dir> <area> <report> <status> <summary>`가 결과를 등록부에 쓴다. 봉인한 발주문의 Completed 행은 종결 표지가 생길 때까지 거부되고, 그 뒤의 종결이 통과하지 못한 동안에도 거부된다. 이미 적힌 행은 그대로 남는다. 닫힌 발주의 재종결은 표지를 먼저 무효로 하고 통과해야만 새로 쓰므로, 강제로 끊긴 재종결도 실패로 친다. 다시 종결하면 풀린다. [기록 등록부](../README.ko.md#기록-등록부)를 본다.
 8. **병합.** `dispatch merge <order>`가 닫힌 발주의 브랜치 하나를 종결 표지가 적은 끝과 경로에 견주어, 엔진이 직접 만든 병합 커밋으로, 미리 본 끝에서만 브랜치를 옮겨 병합하고 병합 기록을 쓴다. 그 표지를 쓴 뒤 마지막 종결이 통과하지 못한 발주는 거부한다. 한계: 이 명령들은 메인 세션이 차례로 부르므로, 봉인하는 순간에 목표 판정문이 바뀌거나 병합 · 등록부 쓰기와 같은 순간에 종결이 실패하면 잡지 못한다. 그 병합 전부터 열려 있던 발주의 종결은 병합이 들여온 브랜치 줄과 경로 줄, 병합한 발주의 레인 작업 트리 줄을 스스로 확인한다. 충돌이 나는 병합, 브랜치가 여럿인 발주, 손으로 한 병합은 지금처럼 `--sorted`로 간다. [닫힌 발주 병합](../README.ko.md#닫힌-발주-병합)을 본다.
 
@@ -718,6 +718,7 @@ devenv가 하지 않는 것:
 - 호출의 타입이 발주문의 역할 줄과 맞는지 견주는 것. `lanes-for`는 기본 묶음의 기본표와 프로젝트의 `## lanes`에서 역할마다의 레인(타입·model·effort)을 내고, `dispatch plan`은 그 등급의 구현 레인을 역할 줄에 쓰지만, Agent 게이트는 호출을 그 줄과 견주지 않는다.
 - 엔진이 반환을 처리하는 것. 메인 세션이 `review record`(저장된 반환이면 `--from-file`)를 직접 치고, 반환 길이 훅이 기록하지 않은 반환은 `lanes done`을 친다(기록된 반환은 Stop 훅이 앞부분을 보여 준 뒤 처리된 것으로 본다). 끊긴 레인을 잇는 안내도 없다.
 - 종결 검사를 넘어선 엔진의 검증: 실제 변경을 보고 시험 고르기(`dispatch plan`은 작업 트리에 `scripts/test_runner.py`가 있을 때 쓰기 목록만 보고 C1의 시험 파일을 고른다), 변이 표본, 외부 판정의 브리프와 호출. 외부 판정의 멈춤 규칙도 포함한다(자리마다 1회 + 확인 1회. 그 뒤 남는 것은 후속 목록으로 옮기고, 종결 조건은 그 목록에 실렸는가이다).
+- 초록인 실물 결과가 없는 커밋의 설치나 손으로 한 병합을 막는 것. `live` 종결 조건 행은 종결과 `dispatch merge`만 막는다. 엔진은 시나리오를 돌리지도 않고, 세션이 돌렸는지 확인하지도 않는다. 신고된 것을 기록할 뿐이다.
 - 둘째 판정 밖에서 등급마다 절차에 외부 수단을 끼울 자리. 사이클의 `external-critic` 지점, `## cross-critic` 답, `/devenv:cross-verify`는 있다. 어느 등급의 절차도 그것들을 부르지 않고, 바깥 검토 도구로 돌 수 있는 것은 둘째 판정뿐이다(`lane: cross-critic`).
 - 등급마다의 비용 상한(메인 턴 수, 레인 수, 검토 회차)과 그것을 재는 것.
 - 값을 묻고 써 주는 프로젝트 setup. `points`(와 견본 뒤의 `init-project`)는 덮어쓰기 지점마다 그 읽기가 내는 답, 층마다 그 지점의 절이 있는지, 그대로 두면 일어나는 일을 보이고, 값이 어느 층에서 왔는지는 말하지 않는다. 6.2절의 여섯 묶음을 묶음으로 보이지는 않고, 묻지도 쓰지도 않는다.

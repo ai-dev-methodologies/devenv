@@ -131,7 +131,7 @@ class PointsTests(Case):
         rows = self.rows(out)
         user_only = [name for name, _ in self.rl.USER_ONLY_POINTS]
         self.assertEqual(list(self.rl.KNOWN_SECTIONS) + user_only, [ln.split(SEP)[0] for ln in lines[2:-1]])
-        self.assertEqual(26, len(self.rl.KNOWN_SECTIONS))
+        self.assertEqual(27, len(self.rl.KNOWN_SECTIONS))
         self.assert_marks_none_except(rows)
         for sid in self.rl.KNOWN_SECTIONS:
             with self.subTest(point=sid):
@@ -174,7 +174,7 @@ class PointsTests(Case):
         rows = self.rows(out)
         self.assertTrue(rows["lanes"][0].startswith("invalid: "), rows["lanes"])
         self.assertEqual("project: set", rows["lanes"][1])
-        self.assertEqual(26 + len(self.rl.USER_ONLY_POINTS), len(rows))
+        self.assertEqual(27 + len(self.rl.USER_ONLY_POINTS), len(rows))
         others = [name for name, row in rows.items() if name != "lanes" and row[0].startswith("invalid")]
         self.assertEqual([], others)
         self.assertEqual("points: 1 invalid", out.splitlines()[-1])
@@ -204,7 +204,7 @@ class PointsTests(Case):
         self.assertEqual(list(rl.KNOWN_SECTIONS), list(rl.LEFT_ALONE))
         self.assertEqual(list(rl.KNOWN_SECTIONS), list(rl.READ_BY))
         self.assertTrue(all(where in ("tree", "main") and who for who, where in rl.READ_BY.values()))
-        self.assertEqual({"grade-gates": "main", "premise": "main"},
+        self.assertEqual({"grade-gates": "main", "live-gate": "main", "premise": "main"},
                          {sid: where for sid, (_, where) in rl.READ_BY.items() if where == "main"})
         for sid, phrase in list(rl.LEFT_ALONE.items()) + list(rl.USER_ONLY_POINTS):
             with self.subTest(point=sid):
@@ -216,7 +216,7 @@ class PointsTests(Case):
         for name, rows in (("en", en), ("ko", ko)):
             with self.subTest(readme=name):
                 ids = [re.fullmatch(r"`([a-z-]+)`", r[0]).group(1) for r in rows]
-                self.assertEqual(26, len(ids))
+                self.assertEqual(27, len(ids))
                 self.assertEqual(set(rl.KNOWN_SECTIONS), set(ids))
                 self.assertTrue(all(len(r) == 4 and r[3] for r in rows), rows)
         self.assertEqual(dict(rl.LEFT_ALONE), {re.fullmatch(r"`([a-z-]+)`", r[0]).group(1): r[3] for r in en})
@@ -431,7 +431,7 @@ class PointsTests(Case):
         rows = self.rows(out)
         self.assertEqual(self.rl.READER_FAILED, rows["lanes"][0])
         self.assertEqual("points: 2 invalid", out.splitlines()[-1])
-        self.assertEqual(26 + len(self.rl.USER_ONLY_POINTS), len(rows))
+        self.assertEqual(27 + len(self.rl.USER_ONLY_POINTS), len(rows))
 
     def test_16_init_project_keeps_its_lines_and_exit_when_the_table_fails(self):
         self.user(f"## review-rounds\nrounds: {HUGE}\n")
@@ -648,7 +648,7 @@ class PointsTests(Case):
         self.assertEqual(2, self.main("points", self.repo, "--other", "x")[0])
         plain = self.tmp / "plain"
         plain.mkdir()
-        self.assertEqual(26 + len(self.rl.USER_ONLY_POINTS), len(self.rows(self.points(plain))))
+        self.assertEqual(27 + len(self.rl.USER_ONLY_POINTS), len(self.rows(self.points(plain))))
 
 
 if __name__ == "__main__":

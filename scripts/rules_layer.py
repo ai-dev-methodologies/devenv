@@ -68,6 +68,10 @@ section, an empty, absolute or `..` value, a value with a space, an unreadable
 project file and the section in the older file name are problems with the line number: the order check of an
 implementation order fails on them.
 
+`## live-gate` (live_gates; project layer only) holds `live: <glob>` lines under the rules of `## grade-gates`: an
+implementation order whose write list holds a path one of them matches needs a `live` closure row (dispatch_check.py).
+A section without such a line asks for nothing and gives a note.
+
 `## lanes` (lanes; project layer only) holds `<role>[@<grade>]: <type>` lines (LANE_LINE: a role of LANE_ROLES, an
 optional grade 1 to 4, one type name). It replaces only the keys it writes in the engine's default table, which holds
 the same lines and is read from ~/.claude/LANE_TABLE when setup placed it there, else from the plugin's
@@ -145,14 +149,15 @@ LEGACY_NAME = "handoff-rules.local.md"
 # The tracked project file (C-45): `.claude/devenv.md` of the main worktree, which git tracks, holds the repository's
 # facts. Only TRACKED_IDS are read from it, each only when the local project file holds no such section.
 TRACKED_NAME = "devenv.md"
-TRACKED_IDS = ("paths", "grade-gates")
+TRACKED_IDS = ("paths", "grade-gates", "live-gate")
 HANDOFF_IDS = ("runner-completion", "state-files", "forbidden-writes", "values")
 CYCLE_IDS = ("plan-lane", "approval-points", "critic-lanes", "external-critic", "judge-conditions",
              "review-rounds", "grading", "ledger", "dispatch-check", "priority-queue", "lane-ledger",
              "limits", "naming", "adapters")
 ENGINE_IDS = ("lean-limits", "paths", "worker-rules", "priority", "premise", "second-judgment", "grade-gates",
-              "lanes")
-GATE_LINE = re.compile(r"gate:(.*)")  # `## grade-gates` (grade_gates): one `gate: <glob>` per line, nothing else
+              "live-gate", "lanes")
+# A line that reads as the `## live-gate` heading and may not be one (live_gates).
+LIVE_LOOKALIKE = re.compile(r"[\s\ufeff]*#+\s*live[-_ ]?gates?\s*(?::.*)?", re.IGNORECASE)
 # `## lanes` (lanes; project layer only) and the engine's default table: `<role>[@<grade>]: <type>` lines. The type
 # names live only in the default table of the baseline bundle, which setup places at LANE_TABLE under ~/.claude.
 LANE_ROLES = ("implement", "review", "goal-review", "plan")
@@ -213,6 +218,7 @@ LEFT_ALONE = {
     "premise": "the premise check reads only the engine's rules files",
     "second-judgment": "the engine's default second-judgment lane runs the second judgment",
     "grade-gates": "no gate path, so no write list is proposed grade 4 for one",
+    "live-gate": "no path asks for a live row, so an order closes without a recorded live result",
     "lanes": "every role takes the engine's default lane table",
 }
 # What `points` shows of the user layer's own switches and settings, which a project file cannot set.
@@ -308,6 +314,8 @@ Override points (copy a heading out of the block to use it):
 lane: judge-xhigh
 ## grade-gates
 gate: scripts/check_*.py
+## live-gate
+live: scripts/**
 ## lanes
 # implement@4: <type name>
 # review: <type name>
@@ -733,22 +741,53 @@ def second_judgment(user, project) -> tuple:
 
 
 def grade_gates(user, project, tracked=None) -> tuple:
-    """(globs, notes, problems) of `## grade-gates`: the project layer's `gate: <glob>` lines (one per line, the glob
+    """glob_section of `## grade-gates` (`gate: <glob>` lines): the gate paths of the repository."""
+    return glob_section("grade-gates", "gate", user, project, tracked)
+
+
+def live_gates(user, project, tracked=None) -> tuple:
+    """glob_section of `## live-gate` (`live: <glob>` lines): the paths an implementation order writes only with a
+    `live` closure row. A section without a `live:` line asks for nothing, and one more note says so. A line that only
+    looks like the heading (LIVE_LOOKALIKE: indented, another level, `live-gates`) is a problem with its line number,
+    since the gate would be off without a word. A tracked file that cannot be read declares no live path: the readers
+    of its other sections report it where they need it."""
+    looks = []
+    for path in (project, tracked):
+        try:
+            lines = devenv_state().regular_text(path).splitlines() if path is not None and Path(path).is_file() else []
+        except (OSError, UnicodeDecodeError):
+            tracked = None if path == tracked else tracked
+            continue
+        looks += [f"{ln.strip()[:40]!r} in {path} line {n} is not a `## live-gate` heading; write the heading exactly "
+                  f"`## live-gate` at the start of the line" for n, (ln, fenced) in enumerate(unfenced(lines), 1)
+                  if not fenced and LIVE_LOOKALIKE.fullmatch(ln)
+                  and not (ln.startswith("## ") and section_id(ln[3:].strip(), ("live-gate",)))]
+    globs, notes, problems = glob_section("live-gate", "live", user, project, tracked)
+    if looks:
+        return [], notes, problems + looks
+    source = project_source("live-gate", project, tracked)
+    if not globs and not problems and "live-gate" in present(source, ("live-gate",)):
+        notes.append(f"`## live-gate` in {source} holds no `live: <glob>` line; no order is asked for a live row")
+    return globs, notes, problems
+
+
+def glob_section(section: str, word: str, user, project, tracked) -> tuple:
+    """(globs, notes, problems) of `## <section>`: the project layer's `<word>: <glob>` lines (one per line, the glob
     relative to the repository root with `/` separators; a leading `./` is dropped, a value ending in `/` reads as
     `<value>**`) in file order. The user layer's section is not read and gives one note. Any other non-blank line of
     the section (a list marker included), an empty value, an absolute value, a value with a `..` part and a value
     with a space is a problem naming its line number; so are an
-    unreadable project file and the section in the older file name. No file or no section is no gate. `tracked`, the
+    unreadable project file and the section in the older file name. No file or no section is no glob. `tracked`, the
     tracked project file (tracked_file), is read instead when the project file holds no section (project_source); when
     both hold one, a note says the tracked file's is not read (hidden_note)."""
     notes, problems = [], []
-    hidden = hidden_note("grade-gates", project, tracked)
+    hidden = hidden_note(section, project, tracked)
     notes += [hidden] if hidden else []
-    project = project_source("grade-gates", project, tracked)
+    project = project_source(section, project, tracked)
     if user is not None and Path(user).is_file():
         try:
-            if any(section_id(title, ("grade-gates",)) is not None for title, _ in sections(user)):
-                notes.append(f"`## grade-gates` in {user} is not read; only the project layer declares gate paths")
+            if any(section_id(title, (section,)) is not None for title, _ in sections(user)):
+                notes.append(f"`## {section}` in {user} is not read; only the project layer declares {word} paths")
         except (OSError, UnicodeDecodeError):
             notes.append(f"rules file unreadable: {user}")
     if project is None or not Path(project).is_file():
@@ -760,25 +799,27 @@ def grade_gates(user, project, tracked=None) -> tuple:
     globs, inside = [], False
     for n, (ln, fenced) in enumerate(unfenced(lines), 1):
         if not fenced and ln.startswith("## "):
-            inside = section_id(ln[3:].strip(), ("grade-gates",)) is not None
+            inside = section_id(ln[3:].strip(), (section,)) is not None
             if inside and Path(project).name != NEW_NAME and project != tracked:
-                return [], notes, [f"`## grade-gates` is not read from the older file name; rename {project} to "
+                return [], notes, [f"`## {section}` is not read from the older file name; rename {project} to "
                                    f"{NEW_NAME}"]
             continue
         if not inside or not ln.strip():
             continue
-        m = GATE_LINE.fullmatch(ln.strip())
+        m = re.fullmatch(f"{word}:(.*)", ln.strip())
         raw = m.group(1).strip() if m else None
-        where = f"`## grade-gates` in {project} line {n}"
+        where = f"`## {section}` in {project} line {n}"
         glob = "/".join(p for p in (raw or "").split("/") if p not in ("", "."))
         if m is None:
-            problems.append(f"{where}: not a `gate: <glob>` line")
+            problems.append(f"{where}: not a `{word}: <glob>` line")
         elif re.match(r"^(?:[/\\~]|[A-Za-z]:)", raw):
             problems.append(f"{where}: the glob is an absolute path; write it relative to the repository root")
         elif ".." in re.split(r"[/\\]", raw):
             problems.append(f"{where}: the glob has a .. part")
         elif not glob:
             problems.append(f"{where}: the glob is empty")
+        elif word == "live" and "\\" in raw:  # `gate:` lines take it as before, though it matches no path
+            problems.append(f"{where}: the glob holds a backslash; write its parts with /")
         elif re.search(r"\s", raw):
             problems.append(f"{where}: the glob holds a space; write one glob without spaces or comments")
         else:  # a glob that ends in `/` names everything under that folder
@@ -1829,10 +1870,11 @@ def resolve_paths(folder: Path, home: Path | None = None, main_worktree: bool = 
 INVALID_REASONS = {"paths": "paths --strict stops on this project; run it for the reason",
                    "second-judgment": "second-judgment stops on this project; run it for the reason",
                    "grade-gates": "the order check fails on this section; dispatch order names the line",
+                   "live-gate": "the order check fails on this section; dispatch order names the line",
                    "lanes": "lanes-for stops on this project; run it for the reason"}
 READER_FAILED = "invalid: reader failed"  # a reader that raised: only its row says so
 SKILL_ONLY_IDS = tuple(i for i in HANDOFF_IDS + CYCLE_IDS if i not in ("review-rounds", "dispatch-check", "lane-ledger"))
-PROJECT_ONLY_IDS = ("second-judgment", "grade-gates", "lanes")
+PROJECT_ONLY_IDS = ("second-judgment", "grade-gates", "live-gate", "lanes")
 USER_ONLY_SECTIONS = ("context-guard", "lean-full-keywords", "doctor-settings", "project-off", "cross-critic",
                       "cross-verify")
 # Readers that skip a layer file with the older name (the skill text, `doctor-settings` and the project-only points,
@@ -1856,6 +1898,7 @@ READ_BY = {**{sid: ("the handoff skills, through handoff_state.py", "tree") for 
            "premise": ("dispatch order (the premise check)", "main"),
            "second-judgment": ("second-judgment", "tree"),
            "grade-gates": ("dispatch order (the grade proposal)", "main"),
+           "live-gate": ("dispatch order (the live row)", "main"),
            "lanes": ("lanes-for", "tree")}
 POINTS_SET_LINE = "set: the layer holds a section for the point and the point reads that layer; not that its lines apply"
 POINTS_BOTH_FILES = ("project file: this worktree's; the main worktree holds one too, read where a line says "
@@ -1974,9 +2017,9 @@ def tracked_outside(tracked) -> str | None:
     try:
         n = sum(1 for title, _ in sections(tracked) if section_id(title, TRACKED_IDS) is None)
     except (OSError, UnicodeDecodeError):
-        return None  # the two rows that read the file say it is unreadable
+        return None  # the rows that read the file say it is unreadable
     return (f"tracked file .claude/{TRACKED_NAME}: {n} section{'' if n == 1 else 's'} not read from this file; only "
-            f"{' and '.join(TRACKED_IDS)} are read there") if n else None
+            f"{', '.join(TRACKED_IDS[:-1])} and {TRACKED_IDS[-1]} are read there") if n else None
 
 
 def new_only(path):
@@ -2005,8 +2048,8 @@ def point_value(sid: str, ctx: dict) -> str:
     elif sid == "second-judgment":
         lane, layer, _, problem = second_judgment_here(ctx["folder"], ctx["home"])
         return f"invalid: {INVALID_REASONS[sid]}" if problem is not None else f"{lane} ({layer})"
-    elif sid == "grade-gates":
-        if grade_gates(user, project, ctx["tracked"])[2]:
+    elif sid in ("grade-gates", "live-gate"):
+        if (grade_gates if sid == "grade-gates" else live_gates)(user, project, ctx["tracked"])[2]:
             return f"invalid: {INVALID_REASONS[sid]}"
     elif sid == "lanes":
         rows, _, problem = lanes(ctx["folder"], ctx["home"])
