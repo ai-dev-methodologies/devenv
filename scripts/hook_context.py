@@ -63,7 +63,9 @@ waiting rows of this session without a holding blocker, the background lanes tha
 done (a return the return gate recorded counts until a stop showed its head: such a block carries the heads of up
 to three returns and, right before it goes out, writes a shown record for each, lane_ledger.record_shown; a stop past
 the cap or without a count file writes none), and a table end line in this turn's main text without the ledger's
-current hash block the stop. It is on
+current hash block the stop. Such returns alone do not: when they are the only problem and the evidence check found no
+reason to block, the stop passes with one notice line (lane_ledger.returned_notice), no shown record and the turn's
+count as it was, and a count file it cannot read or write is not named. It is on
 only when the session has a SubagentStart marker, a main-thread lane meta, a ledger event, or a table end line in
 the last message; `## lane-ledger` `off: true` in the user layer turns it off (`## context-guard` `off` does
 not). A block is `{"decision": "block", "reason": ...}` ending in `(lane block N of 3 this turn)`; a context notice
@@ -638,6 +640,18 @@ def lane_part(data, root, home=None, started=None):
         return {"systemMessage": "\n".join(verdict["notices"])} if verdict["notices"] else None
     data["devenv_judged"] = True
     now, notices, out = time.time(), list(verdict["notices"]), None
+    if verdict["codes"] == ["returned-lane"] and not data.get("devenv_evidence_blocks"):
+        # finished lanes' returns are the only problem: one line, no shown record, and the turn's count as it was
+        key = verdict["turn"]
+        if key is not None:  # the same turn as the block below counts it
+            same = state["turn"] == key
+        else:
+            same = data.get("stop_hook_active") is True or (
+                state["turn"] is None and state["count"] > 0 and state["last_stop"] is not None
+                and now - state["last_stop"] < LANE_TURN_SECONDS)
+        count = state["count"] if same and not state["damaged"] else 0
+        save_state(folder, session, {"turn": key, "count": count, "last_stop": now})
+        return {"systemMessage": "\n".join(notices + [verdict["returned"]])}
     if verdict["block"]:
         key = verdict["turn"]
         if key is not None:  # the turn is the transcript's last turn start record, whatever stop_hook_active says
@@ -717,6 +731,7 @@ def decide(data, root, home=None):
     found, evidence_notice = evidence_part(data, root, home)
     if found is not None or evidence_notice is not None:
         data["devenv_judged"] = True
+    data["devenv_evidence_blocks"] = bool(found and found["reason"])  # as found, before the seal is written
     try:
         lane = lane_part(data, root, home)
     except Exception as exc:  # a lane check failure never removes the context output, and the user sees it

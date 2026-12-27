@@ -479,7 +479,8 @@ class StopCase(Record, stops.LaneCase):
 
     def code_returned_lane(self):
         self.lane(self.LANE, "bg", finished=True)
-        self.refused(self.payload(), "returned-lane")
+        self.row("wu-3")  # a return alone does not block
+        self.refused(self.payload(), "waiting-row", "returned-lane")
 
     def code_table_end_line(self):
         self.refused(self.payload(last_assistant_message="| 1 |\nremaining 5 min · done by 10:00"), "table-end-line")

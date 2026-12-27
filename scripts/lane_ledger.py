@@ -120,7 +120,7 @@ Blockers (a row may carry several; it is blocked while one of them holds):
 
 A return not handled: a background lane (teammates included) that returned after its last `done` and after the
 last `baseline` of this session (returns_open), unless its return has a record and every record of it was shown
-(return_records). Foreground lanes are not counted.
+(return_records). Foreground lanes are not counted. Such returns alone block no stop (returned_notice).
 Return and shown records (ops RETURN_OP and SHOWN_OP): the return gate (hook_return.py) writes a return record for
 each reply it takes (record_return: an id the engine makes, the agent id, the head, the saved path or null, the lines
 masking changed and the mask-failed note). A stop that blocks shows the heads of the HEAD_RETURNS oldest records not
@@ -129,7 +129,7 @@ shown record for each right before the block goes out (hook_context.py); a shown
 stop on (one written after a stop's lane check started does not count in it). A lane whose return now has no record
 written after its last prompt is handled by a hand mark only, as before; a record whose head is missing or not a text
 (shown_head) never blocks and gets one notice line, at the stop and in `check` alike, and the table leaves a lane with
-only such records out; a text head is shown whatever it holds (an empty reply blocks once with an empty quote). The records are left out of the hash, the activity signal and the rows; with the
+only such records out; a text head is shown whatever it holds (an empty reply gives an empty quote). The records are left out of the hash, the activity signal and the rows; with the
 lane check off (`off`, `## project-off` lane-check) the commands read the hand marks only.
 """
 from __future__ import annotations
@@ -2491,6 +2491,14 @@ def return_items(ctx, lanes, cmd) -> tuple:
     return items, shown, unread, unread_lines
 
 
+def returned_notice(lanes, cmd) -> str | None:
+    """The one line of a stop whose only problem is the returns of `lanes` (unhandled at the stop): each lane's name
+    (one_line) and the command that prints its return, by agent id; never a word of a return. None without lanes."""
+    named = ", ".join(f"{one_line(lane_label(lane))} (`lanes return {one_line(lane['agent_id'])}`)" for lane in lanes)
+    return (f"[devenv] lane check: {len(lanes)} finished lane(s) whose return was neither shown nor marked handled (no "
+            f"block): {named}; `lanes` is `{cmd}`") if lanes else None
+
+
 def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None) -> dict:
     """The lane part of a main-session Stop. Returns {"active", "block": [lines], "reason": text or None, "notices":
     [lines], "hash", "unresolved": [row and lane names, `main idle`, `table end line`], "turn": this turn's start
@@ -2510,9 +2518,11 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     close lines too; its block line comes after the returns and before the table end line, and `lane-idle` in
     `## project-off` turns it into one notice where it would have blocked. The texts returned ("block", "notices",
     "reason", "unresolved") pass through writable. "codes" has the fixed reason code (usage_log.REASONS) of each kind
-    of problem in "block", never a name the user gave. Raises on unexpected input; the caller keeps its own output."""
+    of problem in "block", never a name the user gave. "returned" is the line (returned_notice) the stop shows in place
+    of the block when `returned-lane` is the only code and the evidence check does not block. Raises on unexpected
+    input; the caller keeps its own output."""
     out = {"active": False, "block": [], "reason": None, "notices": [], "hash": None, "unresolved": [], "turn": None,
-           "shown": [], "unread": [], "ledger": None, "codes": []}
+           "shown": [], "unread": [], "ledger": None, "codes": [], "returned": None}
     path = str(data.get("transcript_path") or "")
     if data.get("agent_id") or re.search(r"/subagents/agent-[^/]+\.jsonl$", path.replace("\\", "/")):
         return out
@@ -2626,6 +2636,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
                          + "\n".join(f"- {line}" for line in block) + "\n"
                          + "".join(f"{line}\n" for line in unread_lines) + ways_out(cmd)
                          + (f"\n{RECORD_WAY}" if shown else ""))  # a block that shows a recorded return
+    out["returned"] = writable(returned_notice(found["unhandled"], cmd))
     out.update({key: writable(out[key]) for key in ("block", "notices", "reason", "unresolved")})  # any text prints
     return out
 
