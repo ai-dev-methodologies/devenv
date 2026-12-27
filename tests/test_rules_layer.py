@@ -251,6 +251,33 @@ class SectionTests(Case):
             f"using 131072",
             f"WARNING: lean-limits read_lines in {proj}: 1601 is over the cap 1600 (4 x the default); using 1600"])
 
+    def test_the_row_limit_of_the_task_list_is_read_by_task_limits_alone(self):
+        self.assertEqual({"task_rows": 12}, self.rl.TASK_LIMITS)
+        self.assertEqual(({"task_rows": 12}, []), self.rl.task_limits([None]))
+        user = self.put(self.home / NEW, "## lean-limits\ntask_rows: 20\nread_lines: 100\npeer_return_lines: 6\n")
+        self.assertEqual(({"task_rows": 20}, []), self.rl.task_limits([user]))
+        self.assertEqual((dict(self.rl.DEFAULT_LIMITS, read_lines=100), []), self.rl.limits([user]))
+        self.assertEqual(({"peer_return_lines": 6, "peer_return_chars": 300}, []), self.rl.peer_limits([user]))
+        proj = self.put(self.repo / NEW, "## lean-limits\ntask_rows: 100\n")
+        self.assertEqual(({"task_rows": 48}, [f"WARNING: lean-limits task_rows in {proj}: 100 is over the cap 48 "
+                                              "(4 x the default); using 48"]), self.rl.task_limits([user, proj]))
+        proj = self.put(self.repo / NEW, "## lean-limits\ntask_rows: many\ntask_row: 5\n")
+        values, warns = self.rl.task_limits([user, proj])
+        self.assertEqual(({"task_rows": 20}, 1), (values, len(warns)), warns)
+        self.assertIn("not a positive integer", warns[0])
+        self.assertEqual([f"WARNING: lean-limits unknown key in {proj}: task_row"], self.rl.limits([proj])[1])
+
+    def test_each_limit_table_is_read_from_one_section_by_its_own_reader(self):
+        tables = {"limits": self.rl.DEFAULT_LIMITS, "peer_limits": self.rl.PEER_LIMITS,
+                  "lane_limits": self.rl.LANE_LIMITS, "task_limits": self.rl.TASK_LIMITS}
+        self.assertEqual(sum(map(len, tables.values())), len({key for table in tables.values() for key in table}))
+        user = self.put(self.home / NEW, "## lean-limits\n" + "".join(
+            f"{key}: {value + 1}\n" for table in tables.values() for key, value in table.items()))
+        for reader, table in tables.items():
+            with self.subTest(reader=reader):
+                self.assertEqual(({key: value + 1 for key, value in table.items()}, []),
+                                 getattr(self.rl, reader)([user]))
+
 
 class OutsideJudgmentValueTests(Case):
     """The outside second-judgment order, decision 1: the project layer's `## second-judgment` may name the outside review tool. The

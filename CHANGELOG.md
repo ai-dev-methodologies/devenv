@@ -30,6 +30,7 @@ same value that every run writes to the run log as `version`.
   alone. It compares every placed file of the install record with the last check and with the record, and the next stop
   that reads the layer compares its guarded sections with what was last read of them. When the session start could not
   read it, the first stop that does gives a notice instead of a block (C-45).
+- While lean mode is on, a `TaskCreate` of the main thread is now refused while the task list already holds 12 rows, finished ones included, because every row is sent to the model again with each task reminder. `hook_tasks.py` counts the rows in the main transcript (the last reminder and the task calls that succeeded after it) and deletes nothing: the refusal names the finished rows, how many rows to take off and where work that only waits goes, and the same call passes once they are off. `task_rows` in `## lean-limits` sets the number, 48 at most. A `TaskUpdate` is never refused for the rows, and a call whose list cannot be counted goes ahead; `/devenv:doctor` replays the new cases (C-45).
 - The main session now gets a text a subagent wrote (a saved return, a `-verdict` file or a cross-verify verdict, a
   `.md` or `.txt` file it wrote in the last 14 days, never one git tracks) as a digest of at most 30 lines and 2,500
   characters when it opens the text whole with Read or `cat <file>`: it picks lines by how they start (the first and
