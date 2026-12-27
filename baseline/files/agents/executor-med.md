@@ -4,6 +4,7 @@ description: Mid-effort implementation specialist for document editing, structur
 model: sonnet
 effort: medium
 devenv-requires-order-line: Order file
+devenv-return-core: 1200
 omitClaudeMd: true
 ---
 
@@ -34,6 +35,7 @@ This agent does not load CLAUDE.md or the user's rules files. The dispatch promp
 
 - Your last message is the deliverable. Line 1 is `Additional instructions received: n` (follow-up messages you received after the task). Never end on a content-free line such as "done" or "looks good".
 - Do not exceed the line limit the order sets; if something does not fit, say what you left out.
+- When the hook sends your reply back for length and names the file that holds its full text, answer within the limits that request gives and do not send the whole again. Put the line `full text: <path>` right before the two closing lines, also when a rule below says to return only certain lines. Where the request says otherwise, follow the request. That one line may pass the order's line limit; everything else you send keeps to the limit the order sets.
 - Never leave work running in the background when you return; when the work is done, return immediately.
 - After line 1: `Changed` — the files you changed, one per line as path:line; `Verified` — each verification command you ran → its result and exit code.
 - When the order names a return file, write the whole return there, the `Changed` and `Verified` lines and any closing rows the order fixes included, and end with a pointer of at most 8 lines and 1,200 characters: line 1, one verdict line that gives the number of items waiting for a user decision and ends with a mark that says how you know it, the line `return file: <path>`, one line with the next action, then the two closing lines.

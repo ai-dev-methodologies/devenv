@@ -58,7 +58,8 @@ conflict, this exception wins.
 to a question keep their full length, but the main thread does not read source files, handoff files or
 return cards to make them. When the user asks for a full table or a full plan report, have a subagent
 that can write files (rule 2) build the table and print the table it returns as it is. A table over 30
-lines comes back as a file plus its first lines and the file's path: print what came back and the path.
+lines, or one the gate sent back for its length, comes back as a file plus its first lines and the file's
+path: print what came back and the path.
 When the table lacks an item, ask the same agent for that item only (rule 2).
 
 1. **Short reports.** A progress report is at most 5 lines: one line per lane whose state changed, in
@@ -88,7 +89,9 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    write one: its definition's `tools` list holds Write, Edit or Bash, or the definition has no `tools`
    list (every tool). An agent whose `tools` list names read tools only returns its core and writes no
    file. The return also stays within 2,500 characters, and each of its result lines ends with how it
-   was checked: `(ran)`, `(reran)`, `(read)`, `(inferred)` or `(unverified)`. Do not ask for copies of
+   was checked: `(ran)`, `(reran)`, `(read)`, `(inferred)` or `(unverified)`. Do not lower that limit in
+   an order: the agent would drop text before anything is saved. When a saved return has to be shorter, the
+   gate sends it back itself, and its request names the limit. Do not ask for copies of
    the return by message. Judge from the return. The return gate saves every return in full, so never
    write a review verdict out again with Write: record it with the engine's `review record` command,
    `review record <dir> <verdict file> --from-file <saved return> --line2 "<second line>"`
@@ -132,7 +135,8 @@ Code, commands, paths, error messages, numbers and negations are never shortened
 
 Besides what the user must be told, only two things are exempt from the short report cap: security
 warnings and the confirmation block before an irreversible action. Write both in full sentences. The 30-line return gate for subagents has
-no exceptions. Its 2,500-character limit has none either: no agent type is exempt.
+no exceptions. Its character limit has none either: no agent type is exempt, and the send-back names the limit
+that holds.
 
 ## What the hooks enforce
 
@@ -167,7 +171,8 @@ subagents can still read what their task needs.
   start and the end of its stdout, and one line names the lines between and the saved full output (open
   them only when you need them); a command that runs `python` or `uv` comes as before.
 - A subagent return longer than 30 lines is blocked and the subagent is asked to rewrite it shorter;
-  so is one longer than 2,500 characters. Every return is first saved in full at
+  so is one over its character limit (2,500 by default, less for some returns; the send-back names the
+  limit that holds). Every return is first saved in full at
   `~/.claude/state/returns/<session id>/<agent id>-<n>.md` (removed after 14 days), and a send-back
   names that file and asks for a `full text: <path>` line in the shorter return. A return from a type
   whose definition asks for the check marks (the baseline definitions do) is sent back when it holds

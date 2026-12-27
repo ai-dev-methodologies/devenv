@@ -680,5 +680,303 @@ class EvidenceGateTests(HookCase):
         self.assert_blocked(*self.stop(path))
 
 
+class CoreRuleTests(HookCase):
+    """Order ctxfill-u4: at the stop point a saved reply that is neither a pointer nor a peer handoff turn's, from a type
+    whose definition has the frontmatter line `devenv-return-core: 1200`, is limited to 1,200 characters (`return_chars`
+    when that is smaller) beside `return_lines`; every other check goes by the layer limits as before, the handback point
+    does not use the core limit, and the definition's body never sets it."""
+
+    CORE = "1200"
+    OLD = "a core of at most 1,200 characters"  # the sentence that was the switch before fix pass 3
+    POINTER = "a pointer of at most 8 lines and 1,200 characters"
+    MARKS = "End each line with (ran), (reran), (read), (inferred) or (unverified)."
+    VERDICT = "If the order has a line `Verdict file: <path>`, write the verdict there."
+    CLOSING = "Key decision and why: none\nOrder wrong or better way: none"
+    AID, SID = "a0123456789abcdef", "fixture-session"
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("DEVENV_USAGE_LOG", None)  # the test runner turns the usage record off; codes() reads it
+        self.lean_on()
+        self.agent("core-agent", core=self.CORE)
+
+    def agent(self, name, *rules, core=None, head="", tail=""):
+        """A definition whose `## Return` section holds `rules`, with `head` before it and `tail` after it; `core` is
+        the text after `devenv-return-core:` in its frontmatter (None: no such line)."""
+        folder = self.home / ".claude" / "agents"
+        folder.mkdir(parents=True, exist_ok=True)
+        section = "\n".join(f"- {rule}" for rule in rules)
+        key = "" if core is None else f"devenv-return-core: {core}\n"
+        (folder / f"{name}.md").write_text(f"---\nname: {name}\ndescription: d\n{key}---\n\n# A\n{head}\n## Return\n\n"
+                                           f"{section}\n{tail}", encoding="utf-8")
+
+    def stop(self, text, kind="core-agent", **changes):
+        return self.run_hook("stop", self.stop_input(text, agent_type=kind, **changes))
+
+    def handback(self, text, kind="core-agent", **changes):
+        return self.run_hook("handback", self.handback_input(text, agent_type=kind, **changes))
+
+    def user_rules(self, text):
+        (self.home / ".claude" / "devenv.local.md").write_text(text, encoding="utf-8")
+
+    def place(self, name):
+        return self.root / "returns" / self.SID / name
+
+    def sent_back(self, agent=AID):
+        return self.place(f"{agent}.sent-back").is_file()
+
+    def codes(self):
+        """The reason codes of the newest usage line."""
+        [log] = (self.root / "usage").glob("*.jsonl")
+        return json.loads(log.read_text(encoding="utf-8").splitlines()[-1])["reasons"]
+
+    # --- (a) the limit ------------------------------------------------------------------------------------------
+    def test_a_1201_characters_go_back_with_the_limit_and_the_saved_path(self):
+        text = "x" * 1201
+        reason = self.assert_blocked(*self.stop(text))
+        saved = self.place(f"{self.AID}-1.md")
+        for words in ("1201-character return", "the limit is 1200 characters", "at most 30 lines and 1200 characters",
+                      f"put the line `full text: {saved}` in it"):
+            self.assertIn(words, reason)
+        self.assertEqual(text, saved.read_text(encoding="utf-8"))
+        self.assertTrue(self.sent_back())
+
+    def test_a_1200_characters_pass(self):
+        crlf = "x" * 600 + "\r\n" + "y" * 599
+        self.assertEqual(1201, len(crlf))
+        for case, text in (("ascii", "x" * 1200), ("korean", chr(0xAC00) * 1200), ("crlf", crlf)):
+            with self.subTest(case=case):
+                proc, out = self.stop(text)
+                self.assert_passed(proc, out)
+                self.assertIsNone(out)
+        self.assertFalse(self.sent_back())
+
+    # --- (b) how often, and the handback point --------------------------------------------------------------------
+    def test_b_a_rewrite_passes_at_any_length_and_the_next_round_is_judged_again(self):
+        self.assert_blocked(*self.stop("x" * 1500))
+        self.assert_passed(*self.stop("y" * 1500, stop_hook_active=True))
+        self.assertEqual("y" * 1500, self.place(f"{self.AID}-2-rewrite.md").read_text(encoding="utf-8"))
+        self.assert_blocked(*self.stop("z" * 1500))
+        self.assertTrue(self.place(f"{self.AID}-3.md").is_file())
+
+    def test_b_the_handback_point_keeps_the_layer_limits(self):
+        self.assert_passed(*self.handback("x" * 1500))
+        self.assertFalse((self.data / "handback").exists(), "the one denial of the agent is not used up")
+        reason = self.assert_denied(*self.handback("x" * 2501))
+        self.assertIn("the limit is 2500 characters", reason)
+        self.assert_passed(*self.handback("x" * 5000))
+
+    def test_b_a_handback_without_a_mark_goes_back_for_the_mark_only(self):
+        self.agent("marked-agent", self.MARKS, core=self.CORE)
+        reason = self.assert_denied(*self.handback("x" * 1500, "marked-agent"))
+        self.assertIn("No result line says how it was checked.", reason)
+        self.assertNotIn("-character return", reason)
+
+    # --- (c) the switch: the frontmatter key, and nothing else ----------------------------------------------------
+    def keeps_the_layer_limit(self, kind):
+        self.assert_passed(*self.stop("x" * 1500, kind))
+        self.assertIn("the limit is 2500 characters", self.assert_blocked(*self.stop("x" * 2501, kind)))
+
+    def test_c_types_without_the_key_keep_the_layer_limit(self):
+        self.agent("plain-agent", "Return the result.")
+        for kind in ("plain-agent", "no-such-agent", "general-purpose"):
+            with self.subTest(kind=kind):
+                self.keeps_the_layer_limit(kind)
+        folder = self.home / ".claude" / "agents"
+        rest = b"description: d\ndevenv-return-core: 1200\n---\n\n## Return\n\n- Return the result.\n"
+        # one at a time and last: an unreadable file in the folder leaves the other types unknown too
+        for kind, data in (("broken-agent", b"---\nname: &a broken-agent\n" + rest),
+                           ("bytes-agent", b"---\nname: bytes-agent\n" + rest + b"\xff\n")):
+            with self.subTest(kind=kind):
+                (folder / f"{kind}.md").write_bytes(data)
+                self.keeps_the_layer_limit(kind)
+                (folder / f"{kind}.md").unlink()
+
+    def test_c_only_the_value_1200_counts(self):
+        for value in ("", "800", "1201", "2500", "1,200", "1200.0", "01200", "true", "[1200]", "1200 characters",
+                      "\n  a: b"):
+            with self.subTest(value=value):
+                self.agent("value-agent", core=value)
+                self.keeps_the_layer_limit("value-agent")
+        folder = self.home / ".claude" / "agents"
+        self.agent("value-agent", core="1200  # characters")
+        crlf = (folder / "value-agent.md").read_text(encoding="utf-8").replace("name: value", "name: crlf")
+        (folder / "crlf-agent.md").write_bytes(crlf.replace("\n", "\r\n").encode())
+        for kind in ("value-agent", "crlf-agent"):
+            with self.subTest(kind=kind):
+                self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, kind)))
+
+    def test_c_the_body_of_a_definition_never_sets_the_core_limit(self):  # judge r1 H2, r2 H1, r3 H1, structure M1
+        rule = f"- {self.OLD}\n"
+        bodies = {"the section": f"\n{rule}", "a later part": f"\n### Size\n\n{rule}",
+                  "an indented heading": f"\n # Notes\n\n{rule}", "a level 1 heading": f"\n# Notes\n\n{rule}",
+                  "a tab heading": f"\n#\tNotes\n\n{rule}", "a = underline": f"\nNotes\n=====\n\n{rule}",
+                  "a - underline": f"\nNotes\n-----\n\n{rule}", "an empty heading": f"\n##\n\n{rule}",
+                  "a comment": f"\n<!--\n{rule}-->\n", "a fence": f"\n```\n{rule}```\n",
+                  "a negation": f"\n- Your reply is not {self.OLD}.\n",
+                  "the key": "\ndevenv-return-core: 1200\n"}
+        for case, tail in bodies.items():
+            with self.subTest(case=case):
+                self.agent("body-agent", "Return the result.", tail=tail)
+                self.keeps_the_layer_limit("body-agent")
+        for head in (f"\n{rule}", f"\n## Returns\n\n{rule}"):
+            with self.subTest(head=head):
+                self.agent("body-agent", "Return the result.", head=head)
+                self.keeps_the_layer_limit("body-agent")
+        self.agent("bare-agent", core=self.CORE)  # and with the key no text of the body turns it off
+        folder = self.home / ".claude" / "agents"
+        front = (folder / "bare-agent.md").read_text(encoding="utf-8").split("\n# A\n")[0]
+        (folder / "bare-agent.md").write_text(f"{front}\nNo section.\n", encoding="utf-8")
+        self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1500, "bare-agent")))
+
+    def test_c_a_reply_that_was_not_saved_keeps_the_layer_limit(self):  # fix pass 1, judge H1
+        (self.root / "returns").write_text("not a folder", encoding="utf-8")
+        proc, out = self.stop("x" * 1500)
+        self.assert_passed(proc, out)
+        self.assertIsNone(out)
+        self.assertIn("reply not saved", proc.stderr)
+        reason = self.assert_blocked(*self.stop("x" * 2501))
+        self.assertIn("the limit is 2500 characters", reason)
+        self.assertNotIn("full text:", reason)
+        self.assert_passed(*self.stop("x" * 1500, agent_id=""))  # no usable id: nothing is saved either
+
+    # --- (d) pointers ---------------------------------------------------------------------------------------------
+    def test_d_a_pointer_keeps_its_own_limits_and_path_check(self):
+        self.agent("both-agent", self.POINTER, core=self.CORE)
+        (self.proj / "u4-return.md").write_text("the whole return\n", encoding="utf-8")
+
+        def rows(lines, chars, name="u4-return.md"):
+            text = "\n".join([f"return file: {name}"] + ["d"] * (lines - 1))
+            return text + "x" * (chars - len(text))
+
+        self.assert_passed(*self.stop(rows(8, 1200), "both-agent"))
+        for case, text in (("9 lines", rows(9, 900)), ("1201 characters", rows(8, 1201))):
+            with self.subTest(case=case):
+                self.assertIn("is a pointer, limited to 8 lines and 1200 characters",
+                              self.assert_blocked(*self.stop(text, "both-agent")))
+        self.assertIn("The path in the `return file:` line",
+                      self.assert_blocked(*self.stop(rows(6, 300, "missing.md"), "both-agent")))
+        plain = "\n".join(["d"] * 9)
+        self.assert_passed(*self.stop(plain + "x" * (900 - len(plain)), "both-agent"))
+        self.assert_passed(*self.stop(body(30), "both-agent"))
+        self.assertIn("the limit is 30 lines", self.assert_blocked(*self.stop(body(31), "both-agent")))
+        self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1201, "both-agent")))
+        # without the pointer rule a `return file:` line makes no pointer: the core limit, and no path check
+        self.assert_passed(*self.stop(rows(9, 1200, "missing.md")))
+        reason = self.assert_blocked(*self.stop(rows(9, 1201, "missing.md")))
+        self.assertIn("the limit is 1200 characters", reason)
+        self.assertNotIn("pointer", reason)
+
+    # --- (e) the layer value --------------------------------------------------------------------------------------
+    def test_e_a_smaller_layer_limit_wins_and_a_larger_one_does_not_raise_the_core(self):
+        self.user_rules("## lean-limits\nreturn_chars: 800\n")
+        self.assert_passed(*self.stop("x" * 800))
+        self.assertIn("the limit is 800 characters", self.assert_blocked(*self.stop("x" * 801)))
+        self.user_rules("## lean-limits\nreturn_chars: 5000\n")
+        self.assert_passed(*self.stop("x" * 1200))
+        self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1201)))
+
+    # --- (f) peer turns and the lean state ------------------------------------------------------------------------
+    def test_f_a_peer_handoff_turn_keeps_its_own_limits(self):
+        sub = self.tmp / "sess" / "subagents"
+        sub.mkdir(parents=True)
+        log = sub / f"agent-{self.AID}.jsonl"
+        (sub / f"agent-{self.AID}.meta.json").write_text(json.dumps(
+            {"agentType": "worker-lane", "taskKind": "in_process_teammate", "customAgentType": "core-agent"}),
+            encoding="utf-8")
+        call = {"type": "tool_use", "id": "t1", "name": "SendMessage", "input": {"to": "peer-b", "message": "m"}}
+        turn = [{"type": "assistant", "message": {"stop_reason": "end_turn",
+                                                  "content": [{"type": "text", "text": "before"}]}},
+                {"type": "user", "message": {
+                    "content": '<teammate-message teammate_id="peer-b">hi</teammate-message>'}},
+                {"type": "assistant", "message": {"stop_reason": "tool_use", "content": [call]}},
+                {"type": "user", "message": {
+                    "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "sent"}]}}]
+        log.write_text("".join(json.dumps(record) + "\n" for record in turn), encoding="utf-8")
+        where = {"kind": "worker-lane", "agent_transcript_path": str(log)}
+        self.assert_passed(*self.stop("x" * 300, **where))
+        self.assertIn("the limit for this turn is 300 characters", self.assert_blocked(*self.stop("x" * 1201, **where)))
+        self.user_rules("## lean-limits\npeer_return_chars: 1000\n")
+        self.assert_passed(*self.stop("x" * 1000, **where))
+        log.write_text("", encoding="utf-8")  # no peer turn: the core limit of the meta file's type
+        self.assertIn("the limit is 1200 characters", self.assert_blocked(*self.stop("x" * 1201, **where)))
+
+    def test_f_lean_off_passes_and_saves(self):
+        self.lean_off()
+        self.assert_passed(*self.stop("x" * 5000))
+        self.assertEqual("x" * 5000, self.place(f"{self.AID}-1.md").read_text(encoding="utf-8"))
+
+    def test_f_an_unreadable_lean_state_judges_with_a_warning(self):
+        (self.root / "lean-mode.json").write_text("{broken", encoding="utf-8")
+        proc, out = self.stop("x" * 1201)
+        self.assertIn("the limit is 1200 characters", self.assert_blocked(proc, out))
+        self.assertIn("lean", out["systemMessage"])
+
+    # --- (h) two reasons in one send-back -------------------------------------------------------------------------
+    def test_h_length_and_a_missing_mark_go_back_together(self):
+        self.dev_on()
+        self.agent("marked-agent", self.MARKS, core=self.CORE)
+        reason = self.assert_blocked(*self.stop("x" * 1500, "marked-agent"))
+        self.assertIn("1500-character return; the limit is 1200 characters.", reason)
+        self.assertIn("No result line says how it was checked.", reason)
+        self.assertEqual(["chars", "method"], sorted(self.codes()))
+        self.assert_passed(*self.stop("x" * 1500, "marked-agent", stop_hook_active=True))
+
+    # --- (i) a verdict-file reply ---------------------------------------------------------------------------------
+    def verdict_reply(self, chars, finding, note=""):
+        """A verdict-file reply of `chars` characters whose verdict file holds the one H line `finding`."""
+        path = self.proj / ("plan-review" + "-verdict.md")
+        path.write_text(f"Additional instructions received: 0\nH 1 · M 0 · L 0\n{finding}\n", encoding="utf-8")
+        ending = f"\nH 1 · M 0 · L 0\n{path}\n{self.CLOSING}"
+        head = f"Additional instructions received: 0 {note}"
+        return head + "x" * (chars - len(head) - len(ending)) + ending
+
+    def test_i_a_verdict_file_reply_over_the_core_limit_still_has_its_evidence_checked(self):
+        self.dev_on()
+        self.agent("review-agent", self.VERDICT, self.MARKS, core=self.CORE)
+        bare, full = "{H, a, no field}", "{H, a, regress: x, y.py:1}"
+        length, evidence, mark = "-character return", "no evidence field", "No result line says how it was checked."
+
+        def judged(chars, finding, agent, note=""):
+            text = self.verdict_reply(chars, finding, note)
+            self.assertEqual(chars, len(text))
+            return self.assert_blocked(*self.stop(text, "review-agent", agent_id=agent))
+
+        with self.subTest(case="1500 characters, no field"):
+            reason = judged(1500, bare, "both")
+            self.assertIn("1500-character return; the limit is 1200 characters.", reason)
+            self.assertIn(evidence, reason)
+            self.assertLess(reason.index(length), reason.index(evidence))
+            self.assertIn(f"full text: {self.place('both-1.md')}", reason)
+            self.assertEqual(1, reason.count("[devenv return length hook;"))
+            self.assertTrue(reason.startswith("[devenv return length hook;"))
+            self.assertNotIn(mark, reason)
+            self.assertEqual(["chars", "evidence"], sorted(self.codes()))
+            self.assertTrue(self.sent_back("both"))
+            last = self.records()[-1]
+            self.assertEqual(("return_block", 1, 1500), (last["kind"], last["no_evidence"], last["chars"]))
+        with self.subTest(case="1200 characters, no field"):
+            reason = judged(1200, bare, "short")
+            self.assertIn(evidence, reason)
+            self.assertNotIn(length, reason)
+            self.assertEqual(["evidence"], self.codes())
+            self.assertFalse(self.sent_back("short"))
+        with self.subTest(case="1500 characters, a field"):
+            reason = judged(1500, full, "long")
+            self.assertIn(length, reason)
+            self.assertNotIn(evidence, reason)
+            self.assertNotIn(mark, reason)
+            self.assertEqual(["chars"], self.codes())
+            self.assertNotIn("no_evidence", self.records()[-1])
+        with self.subTest(case="2501 characters, no field"):
+            reason = judged(2501, bare, "over", "(read) ")  # over the layer limit such a reply needs a mark, as before
+            self.assertIn("2501-character return; the limit is 1200 characters.", reason)
+            self.assertNotIn(evidence, reason)
+            self.assertEqual(["chars"], self.codes())
+
+
 if __name__ == "__main__":
     unittest.main()
