@@ -3,6 +3,7 @@ session folder, returns not handled, the table and its end line).
 
 Every test works in a temporary home with a fake session folder; the real ~/.claude is never read or written.
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -5294,6 +5295,279 @@ class RunBlockerTests(CliCase):  # runwait: a waiting row waits for a background
         self.assertTrue(why.endswith("running now: r1, r2, r3, r4, r5 and 2 more"), why)
         why = self.judged("wait-run", runs[:5])[1]
         self.assertTrue(why.endswith("running now: r1, r2, r3, r4, r5"), why)
+
+
+class StartMarkerNoticeTests(CliCase):  # wfmeta: a workflow's inner agents give no notice, other markers keep theirs
+    HEAD = "lane check could not judge: "
+    HOOK = ROOT / "scripts" / "hook_context.py"
+    SHELL = {"id": "bsdvcikyj", "type": "shell", "status": "running", "command": "sleep 900"}
+    OLD = 4 * 3600 + 30  # seconds; the half minute keeps the printed minute the same while a child process starts
+
+    def mark(self, number, ago=OLD):
+        """A SubagentStart marker `ago` seconds old for a made-up agent id; returns the id."""
+        aid = f"a{number:016x}"
+        self.ll.record_start(self.root, SID, aid, now=self.now - ago)
+        return aid
+
+    def record(self, aid, below="workflows/wf_made-up-1", kinds=(".meta.json", ".jsonl")):
+        """The agent's records in a folder under subagents/."""
+        folder = self.subagents / below
+        folder.mkdir(parents=True, exist_ok=True)
+        for kind in kinds:
+            (folder / f"agent-{aid}{kind}").write_text("{}\n", encoding="utf-8")
+
+    def workflow(self, count, ago=OLD):
+        """`count` inner agents over two runs, recorded by a meta file, a transcript, or both; returns the ids."""
+        ids = [self.mark(0x1000 + i, ago) for i in range(count)]
+        for i, aid in enumerate(ids):
+            self.record(aid, f"workflows/wf_made-up-{i % 2}",
+                        ((".meta.json", ".jsonl"), (".jsonl",), (".meta.json",))[i % 3])
+        return ids
+
+    def hook_stop(self, last="", tasks=()):
+        """The systemMessage and the block reason of a real Stop hook run."""
+        payload = {"hook_event_name": "Stop", "session_id": SID, "transcript_path": str(self.transcript),
+                   "cwd": str(self.repo), "stop_hook_active": False, "last_assistant_message": last,
+                   "background_tasks": list(tasks)}
+        self.ll.sibling("evidence_seal").start(payload, self.root, self.home)  # as at a session's start: no seal block
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), PYTHONIOENCODING="utf-8")
+        proc = subprocess.run([sys.executable, str(self.HOOK), "--root", str(self.root), "--home", str(self.home)],
+                              input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", env=env,
+                              cwd=str(self.repo), timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        for error in ("lane check error", "report-turn error", "report-turn marker kept"):  # both pass the stop too
+            self.assertNotIn(error, out.get("systemMessage", "") + proc.stderr)
+        return out.get("systemMessage", ""), out.get("reason", "")
+
+    def outputs(self):
+        """{output: its lines that hold `no meta`} of the Stop hook, `lanes check` and `lanes table`."""
+        check, table = self.cli("check"), self.cli("table")
+        self.assertEqual((0, 0), (check.returncode, table.returncode), check.stderr + table.stderr)
+        texts = {"stop": "\n".join(self.hook_stop()), "check": check.stdout + check.stderr,
+                 "table": table.stdout + table.stderr}
+        return {name: [ln for ln in text.splitlines() if "no meta" in ln] for name, text in texts.items()}
+
+    def stop(self, last="", tasks=()):
+        return self.ll.stop_verdict({"session_id": SID, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                                     "last_assistant_message": last, "background_tasks": list(tasks)},
+                                    root=self.root, home=self.home, settings=self.settings, now=self.now)
+
+    def test_workflow_agents_give_no_notice_and_stay_unjudged_lanes(self):
+        for count in (3, 107):
+            with self.subTest(count):
+                self.setUp()
+                ids = self.workflow(count)
+                ctx = self.ctx(at_stop=True, background_tasks=[])
+                self.assertEqual([(aid, "unjudged", "no meta 240 min after SubagentStart") for aid in ids],
+                                 [(l["agent_id"], l["state"], l["reason"]) for l in ctx.lanes])
+                self.assertEqual([], ctx.notices)
+
+    def test_107_workflow_agents_print_no_line_in_the_three_outputs(self):
+        self.workflow(107)
+        self.assertEqual({"stop": [], "check": [], "table": []}, self.outputs())
+
+    def test_107_workflow_agents_and_five_others_print_the_five_lines_in_the_three_outputs(self):
+        self.workflow(107)
+        lines = [f"{self.HEAD}{self.mark(i + 1)}: no meta 240 min after SubagentStart" for i in range(5)]
+        self.assertEqual({"stop": lines, "check": [f"lanes: {ln}" for ln in lines], "table": lines}, self.outputs())
+
+    def test_every_other_marker_keeps_its_own_line(self):
+        for count in (1, 2, 5):
+            with self.subTest(count):
+                self.setUp()
+                ages = ((9, 330), (2, 390), (7, 450), (1, 3630), (5, 510))[:count]
+                want = [f"{self.HEAD}{self.mark(n, ago)}: no meta {ago // 60} min after SubagentStart" for n, ago in ages]
+                self.record(self.mark(3, 7230))  # an inner agent, older than all of them
+                ctx = self.ctx()
+                self.assertEqual(want, ctx.notices)
+                self.assertEqual(["unjudged"] * (count + 1), [l["state"] for l in ctx.lanes])
+
+    def test_a_marker_inside_the_grace_is_starting_and_in_no_notice(self):
+        young, old = self.mark(1, 60), self.mark(2)
+        self.add("row", lane("just-dispatched"))
+        ctx = self.ctx(at_stop=True, background_tasks=[])
+        self.assertEqual("starting", ctx.lanes[0]["reason"])
+        self.assertEqual([f"{self.HEAD}{old}: no meta 240 min after SubagentStart"], ctx.notices)
+        status, why, _ = self.ll.judge_row(ctx, ctx.rows["row"])
+        self.assertEqual("unjudged", status)
+        self.assertIn(young, why)
+
+    def test_a_row_naming_an_old_workflow_agent_is_not_blocked(self):
+        aid = self.workflow(1)[0]
+        self.add("row", lane(aid))
+        self.assertEqual("unjudged", self.verdict("row", at_stop=True, background_tasks=[]))
+
+    def test_a_starting_workflow_agent_counts_as_running_for_the_idle_check(self):
+        self.workflow(1, ago=60)
+        out = self.stop(tasks=[self.SHELL])
+        self.assertTrue(out["active"])
+        self.assertEqual(([], []), (out["block"], out["notices"]))
+
+    def test_a_workflow_agent_keeps_the_report_turn(self):
+        for label, count, ago in (("inside the grace", 1, 60), ("past the grace", 1, 1830), ("no agent", 0, 60)):
+            with self.subTest(label):
+                self.setUp()
+                self.workflow(count, ago=ago)
+                marker = self.root / "report-turn" / f"{SID}.json"
+                marker.parent.mkdir(parents=True)
+                marker.write_text(json.dumps({"at": self.now - ago - 60, "written": "2026-11-14T00:00:00Z"}),
+                                  encoding="utf-8")
+                self.assertEqual("", self.hook_stop()[1], "a blocked stop does not judge the report turn")
+                self.assertEqual(count == 1, marker.is_file())
+
+    def test_a_record_not_right_under_a_run_folder_keeps_the_notice(self):
+        for below in ("workflows", "workflows/wf_made-up-1/deeper", "other/wf_made-up-1"):
+            with self.subTest(below):
+                self.setUp()
+                aid = self.mark(1)
+                self.record(aid, below)
+                self.assertEqual([f"{self.HEAD}{aid}: no meta 240 min after SubagentStart"], self.ctx().notices)
+
+    def test_only_a_regular_file_with_the_exact_name_is_a_record(self):
+        def link(path, target):
+            try:
+                path.symlink_to(target, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks cannot be made here")
+
+        def run_folder():
+            folder = self.subagents / "workflows" / "wf_made-up-1"
+            folder.mkdir(parents=True)
+            return folder
+
+        def linked_run(aid):
+            (self.subagents / "workflows").mkdir()
+            link(self.subagents / "workflows" / "wf_made-up-1", "..")
+            self.record(aid, ".", (".jsonl",))
+
+        def linked_workflows(aid):
+            self.record(aid, "elsewhere/wf_made-up-1")
+            link(self.subagents / "workflows", self.subagents / "elsewhere")
+
+        def fifo(aid):
+            if not hasattr(os, "mkfifo"):
+                self.skipTest("no FIFO here")
+            os.mkfifo(run_folder() / f"agent-{aid}.jsonl")
+
+        def linked_file(aid):
+            self.record(aid, "elsewhere")
+            link(run_folder() / f"agent-{aid}.jsonl", self.subagents / "elsewhere" / f"agent-{aid}.jsonl")
+
+        cases = {"a folder": lambda aid: (run_folder() / f"agent-{aid}.jsonl").mkdir(),
+                 "a broken link": lambda aid: link(run_folder() / f"agent-{aid}.jsonl", "nowhere"),
+                 "a link to a file": linked_file, "a FIFO": fifo, "a linked run folder": linked_run,
+                 "a linked workflows folder": linked_workflows,
+                 "a longer id": lambda aid: self.record(f"{aid}9"),
+                 "a shorter id": lambda aid: self.record(aid[:-1]),
+                 "text after the name": lambda aid: self.record(aid, kinds=(".jsonl.bak", ".meta.json~")),
+                 "text before the name": lambda aid: (run_folder() / f"x-agent-{aid}.jsonl").write_text("")}
+        for label, make in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                aid = self.mark(1)
+                make(aid)
+                self.assertEqual([f"{self.HEAD}{aid}: no meta 240 min after SubagentStart"], self.ctx().notices)
+
+    def test_a_workflows_folder_that_cannot_be_read_holds_no_record(self):
+        real = os.scandir
+        for label, broken in (("workflows", "workflows"), ("a run folder", "wf_made-up-1")):
+            with self.subTest(label):
+                self.setUp()
+                read, unread = self.mark(1), self.mark(2)
+                self.record(read, "workflows/wf_made-up-0")
+                self.record(unread)
+                self.add("made-up", lane("totally-made-up-lane"))
+
+                def scandir(path="."):
+                    if Path(os.fsdecode(path)).name == broken:
+                        raise OSError(5, "Input/output error")
+                    return real(path)
+
+                hook = self.ll.sibling("hook_context")
+                data = {"session_id": SID, "transcript_path": str(self.transcript), "background_tasks": []}
+                with mock.patch.object(os, "scandir", scandir):
+                    ctx, out = self.ctx(at_stop=True, background_tasks=[]), self.stop()
+                    held = hook.report_turn_holds(data, self.now - self.OLD - 60, self.root, self.now)
+                    over = hook.report_turn_holds(data, self.now - 60, self.root, self.now)
+                self.assertEqual([read, unread], [l["agent_id"] for l in ctx.lanes])
+                left = [unread] if label == "a run folder" else [read, unread]
+                self.assertEqual([f"{self.HEAD}{aid}: no meta 240 min after SubagentStart" for aid in left], ctx.notices)
+                self.assertEqual(["made-up"], out["unresolved"], "the invalid row still blocks")
+                self.assertEqual(((True, None), (False, None)), (held, over), "judged, not kept for an error")
+
+    def test_an_entry_whose_type_cannot_be_read_drops_no_other_record(self):
+        real = os.scandir
+        read, unread = self.mark(1), self.mark(2)
+        self.record(read)
+        self.record(unread, kinds=(".jsonl",))
+
+        class Entry:
+            def __init__(self, entry):
+                self.entry, self.name, self.path = entry, entry.name, entry.path
+
+            def is_dir(self, **kw):
+                return self.entry.is_dir(**kw)
+
+            def is_file(self, **kw):
+                if unread in self.name:
+                    raise OSError(5, "Input/output error")
+                return self.entry.is_file(**kw)
+
+        @contextlib.contextmanager
+        def scandir(path="."):
+            with real(path) as found:  # the broken entry first, so the others come after its error
+                yield iter(sorted(map(Entry, found), key=lambda e: unread not in e.name))
+
+        with mock.patch.object(os, "scandir", scandir):
+            inner = self.ll.workflow_agents(self.subagents)
+        self.assertEqual({read}, inner)
+
+    def test_a_workflow_agents_id_is_no_question_of_a_pasted_table(self):
+        """The table has no line of an inner agent, so its id is not in the report; another marker's line is."""
+        for label, inner in (("a workflow's agent", True), ("another agent", False)):
+            with self.subTest(label):
+                self.setUp()
+                aid, other = self.mark(1), self.mark(2)
+                self.record(aid if inner else other)
+                self.add("ask", {"kind": "user", "evidence": aid})
+                self.assertEqual(["ask"] if inner else [], self.stop(self.ll.render_table(self.ctx()))["unresolved"])
+
+    def test_a_hand_footer_judges_a_table_of_workflow_agents_as_one_without_markers(self):
+        for label, count, recorded, blocked in (("no marker", 0, 0, False), ("workflow agents", 2, 2, False),
+                                                ("another agent", 2, 1, True)):
+            with self.subTest(label):
+                self.setUp()
+                self.settings["hand-footers"] = ("min after SubagentStart",)
+                self.lane("a1111111111111111", name="wu-1")
+                self.add("wu-2", lane("wu-1"), eta=15)
+                for i in range(count):
+                    aid = self.mark(i + 1)
+                    if i < recorded:
+                        self.record(aid)
+                self.main_records(self.assistant(self.now - 300, text=self.ll.render_table(self.ctx())),
+                                  self.user_input(self.now - 100))
+                text = self.ll.table_if_changed(self.ctx())
+                self.assertIn("unchanged since", text)
+                self.assertNotIn("| wu-2 |", text)
+                tasks = [{"id": "a1111111111111111", "type": "subagent", "status": "running"}]
+                out = self.stop(text, tasks)
+                self.assertEqual(["table end line"] if blocked else [], out["unresolved"], out["block"])
+                wrong = self.stop(text[:-12] + "0" * 12, tasks)
+                self.assertEqual(["table end line"], wrong["unresolved"], "a wrong hash blocks in every case")
+
+    def test_a_pasted_table_with_marker_lines_passes_the_stop(self):
+        self.lane("a1111111111111111", name="wu-1")
+        self.add("wu-2", lane("wu-1"), eta=15)
+        self.workflow(3)
+        for n in range(1, 6):
+            self.mark(n)
+        table = self.ll.render_table(self.ctx())
+        self.assertEqual(5, sum(ln.startswith(self.HEAD) for ln in table.splitlines()), table)
+        out = self.stop(table, [{"id": "a1111111111111111", "type": "subagent", "status": "running"}])
+        self.assertTrue(out["active"])
+        self.assertEqual([], out["block"])
 
 
 if __name__ == "__main__":

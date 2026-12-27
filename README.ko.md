@@ -1357,7 +1357,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 - 경로는 링크를 풀어 비교하고, macOS·Windows에서는 대소문자를 가리지 않는다. 따옴표나 백틱으로 감싼, 공백이 든 경로는 경로 하나로 본다.
 - 레인 검사 안의 오류나, 막을 Stop에서 쓰지 못한 차단 횟수는 조용히 넘어가지 않는다. 끝없이 막는 것보다 나으므로 Stop은 통과시키되, 컨텍스트 출력은 그대로 두고 고칠 때까지 그런 Stop마다 `[devenv] lane check error …`나 `[devenv] lane check could not record its block count …`를 보인다.
 - 사용자 층의 `## project-off`로 저장소 하나에서 끌 수 있다(「project-off」 참고).
-- SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인을 agent id로 적은 행은 막지 않는다. 어디에서도 찾지 못한 이름을 적은 행은 이때도 막는다. 다만 2분 안에 시작해 아직 meta가 없는 레인이 있으면 그 레인은 아직 이름이 없으므로 막지 않고 판정 불가로 알린다.
+- SubagentStart 훅은 시작한 서브에이전트마다 표지 1줄을 남긴다. 2분 안에 meta 파일이 생기지 않은 레인은 `lane check could not judge: <reason>`으로 알린다. 그 레인을 agent id로 적은 행은 막지 않는다. 워크플로가 띄운 에이전트(기록이 세션 폴더의 `subagents/workflows/<실행 id>/` 바로 아래에 있다)는 이 줄을 만들지 않고, 그 에이전트를 agent id로 적은 행도 막지 않는다. 어디에서도 찾지 못한 이름을 적은 행은 이때도 막는다. 다만 2분 안에 시작해 아직 meta가 없는 레인이 있으면 그 레인은 아직 이름이 없으므로 막지 않고 판정 불가로 알린다.
 
 ### lane-ledger 설정
 값은 `devenv.local.md`의 `## lane-ledger` 절에 적는다. 기본값은 다음과 같다.
