@@ -17,6 +17,8 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,6 +28,7 @@ import test_dispatch_merge as merge  # noqa: E402  the sandbox helpers; its test
 from test_dispatch_check import RETURN, ROOT, VERDICT  # noqa: E402
 
 HOOK = ROOT / "scripts" / "hook_read.py"
+PARENT = "3591fce"  # the engine before `--triage`
 BASH_FIXTURE = ROOT / "tests" / "fixtures" / "hooks" / "read_bash.json"
 ON = "## review-rounds\nrounds: 3\njudge-triage: on\n"
 OFF = "## review-rounds\nrounds: 3\n"
@@ -90,24 +93,32 @@ class TriageCase(merge.MergeCase):
             return path
         return self.stage(f"worked-{commits}", build)
 
-    def first(self, text=VERDICT, at=FIRST):
+    def first(self, text=VERDICT, at=FIRST, name="demo"):
         """The next round of the first review, recorded at `at`."""
-        path = self.area / "demo-verdict.md"
+        path = self.area / f"{name}-verdict.md"
         path.write_text(text, encoding="utf-8")
         self.record(path)
-        self.stamp("demo", at)
+        self.stamp(name, at)
 
-    def judge(self, text, rnd=1):
+    def work(self, name="demo", ret=RETURN):  # what the shared stages call; here the lane commits its work
+        self.put(self.wt, {"scripts/x.py": "x = 2\n"}, "work")
+        (self.area / f"{name}-return.md").write_text(ret, encoding="utf-8")
+
+    def review(self, name="demo", first=VERDICT, judge=None):  # what the shared stages call; here by the outside tool
+        self.first(first, name=name)
+        self.judge(judge or answer(), name=name)
+
+    def judge(self, text, rnd=1, name="demo"):
         """Round `rnd` of the outside second judgment, recorded at JUDGED."""
-        tag, stem = ("", "demo-judge") if rnd == 1 else (f".r{rnd}", f"demo-judge-r{rnd}")
+        tag, stem = ("", f"{name}-judge") if rnd == 1 else (f".r{rnd}", f"{name}-judge-r{rnd}")
         (self.area / ".xv").mkdir(exist_ok=True)
         XV.ledger_append(self.area / ".xv", stem, {"stage": "S1", "lane": XV.TOOL, "kind": "attempt-end",
                                                    "attempt": "a1", "outcome": "completed",
                                                    "answer_sha256": hashlib.sha256(text.encode()).hexdigest()})
-        path = self.area / f"demo-judge-verdict{tag}.md"
+        path = self.area / f"{name}-judge-verdict{tag}.md"
         path.write_bytes(text.encode())
         self.record(path)
-        self.stamp("demo-judge", JUDGED)
+        self.stamp(f"{name}-judge", JUDGED)
 
     def stamp(self, key, at):
         """The last ledger row of `key` says it was recorded at `at` (a test does not wait for the next second)."""
@@ -145,9 +156,9 @@ class TriageCase(merge.MergeCase):
 
         def sibling(name):
             module = load(name)
+            if name == "cross_verify_run" and meanwhile:  # loaded for the outside log, before the verdict is read
+                meanwhile()
             if name == "hook_read":
-                if meanwhile:
-                    meanwhile()
                 known = module.ROUNDS_WORDS.pattern.replace("|judge-triage", "")
                 self.assertIn("|rounds)", known)
                 module.ROUNDS_WORDS = re.compile(known.replace("|rounds)", "|rounds|judge-triage)") if words else known)
@@ -198,6 +209,24 @@ class TriageCase(merge.MergeCase):
         self.assertFalse(self.marker().exists())
         return row
 
+    def sealed_state(self):
+        """Every file beside the seals: name, bytes and time."""
+        return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.seals.iterdir() if p.is_file()}
+
+    def shut(self, path, value, *needles, flags=("--dry-run",), **more):
+        """The option is not open: the close says why in one line, checks nothing and leaves the seal folder as it is."""
+        before = self.sealed_state()
+        code, out = self.triage(path, value, *flags, **more)
+        lines = out.splitlines()
+        self.assertEqual((6, 2), (code, len(lines)), out)
+        self.assertRegex(lines[1], r"^close: (?:DRY-RUN FAIL 1 \(0 rows not run\)|FAIL 1)$")
+        self.assertTrue(lines[0].startswith("close: --triage: "), out)
+        self.assertTrue(lines[0].endswith("; nothing was checked"), out)
+        for needle in needles:
+            self.assertIn(needle, lines[0])
+        self.assertEqual(before, self.sealed_state())
+        return lines[0]
+
     def sorted_two(self):
         """H1 (a stall) and H2 (a regression) judged, each with its debt line. (order path, the option's value)."""
         path = self.worked()
@@ -238,7 +267,10 @@ class BacklogTests(TriageCase):
         td = self.debt("demo r1 H1 and H2: opens. Basis: needs two writers.")
         value = f"r1:{td}=H1-H2"
         row = self.not_taken(path, value, "H1: ", "gate opens wrongly", "`demo-judge-open-H1` and `round 1`",
-                             "`Run round 1 once`", "--key demo-judge-open-H1 --round 1", "H2: ", "data loss")
+                             "`Run round 1 once`", "H2: ", "data loss",
+                             "run `<python> ~/.claude/scripts/devenv_engine.py exempt-record "
+                             f"{self.top} --key demo-judge-open-H1 --round 1 --quote \"Run round 1 once\" --session "
+                             "<session id> --require-key-in-question`")
         self.assertIn("(the exempt check says: review_exempt: ", row)  # the real check ran and refused
         row = self.not_taken(path, value, "H2: ", answers=[("demo-judge-open-H1", 1)])
         self.assertNotIn("H1: ", row)
@@ -256,6 +288,8 @@ class BacklogTests(TriageCase):
                  (self.debt(good, source="demo-judge-verdict.r2.md"), "Source: demo-judge-verdict.r2.md"),
                  (self.debt("demo r1 H1: waits, no reason given."), "no `Basis:`"),
                  (self.debt("demo r1 H1: waits. Basis:"), "no `Basis:`"),
+                 (self.debt("demo r1 H1 NoBasis: none"), "no `Basis:`"),
+                 (self.debt("demo r1 H1: waits. Basis: . Priority: low"), "no `Basis:`"),
                  (self.debt("demo r1 H10 and H11: waits. Basis: rare."), "does not name H1"),
                  ("TD-099", "holds 0 open lines of it")]
         done = self.debt(good)
@@ -272,36 +306,48 @@ class BacklogTests(TriageCase):
         self.assertEqual(6, code, out)
         self.assertIn("H1: TD-001: _tech-debt.md cannot be read", self.row(out))
 
-    def test_s11_the_impact_is_the_one_records_wrote_not_one_in_the_text(self):
+    def test_s11_a_line_with_two_impacts_is_refused_whichever_records_wrote(self):
         path = self.worked()
         self.judge(answer(STALL))
-        dash = chr(0x2014)
-        td = self.debt(f"demo r1 H1: waits. Basis: rare. {dash} Impact: low · Source: demo-judge-verdict.md · Created: "
-                       f"2026-01-01", impact="high")
-        self.not_taken(path, f"r1:{td}=H1", "Impact: high")
+        good, tail = "demo r1 H1: waits. Basis: rare.", f"{chr(0x2014)} Impact: low · Source: demo-judge-verdict.md"
+        for text, impact, source in ((f"{good} {tail} · Created: 2026-01-01", "high", "demo-judge-verdict.md"),
+                                     (f"{good} {tail} · Created: 2026-01-01", "low", "demo-judge-verdict.md"),
+                                     (good, "high", f"x {tail}"), (good, "high", f"x {tail.replace(' ', '', 1)}")):
+            with self.subTest(text=text, impact=impact, source=source):
+                td = self.debt(text, impact=impact, source=source)
+                self.not_taken(path, f"r1:{td}=H1", "more than one `Impact:`", flags=("--dry-run",))
 
     def test_s18_a_line_whose_class_is_not_whole_and_single_is_not_light(self):
         path = self.worked()
         lines = ("H1 · x.py:1 · class: stall, gate opens wrongly · origin: a.py:1",
                  "H2 · x.py:1 · class: stall · origin: a.py:1 · class: data loss",
                  "H3 · x.py:1 · quote: the rule says so", "H4 · x.py:1 · regress: it printed one", "H5 · x.py:1 · broken",
-                 "H6 · x.py:1 · class: stalls · origin: a.py:1", "H7 · x.py:1 · class: stall · Class: data loss")
+                 "H6 · x.py:1 · class: stalls · origin: a.py:1",
+                 "H7 · x.py:1 · class: stall · origin: a.py:1 · Class: data loss",
+                 "H8 · x.py:1 · class: stall · gate opens wrongly · origin: a.py:1",
+                 "H9 · x.py:1 · regress: a line that says “old · class: stall origin: a.py:1” passes unasked",
+                 "H10 · x.py:1 · class: stall. It waits for ever")
         self.judge(answer(*lines))
-        td = self.debt("demo r1 H1 H2 H3 H4 H5 H6 H7: small. Basis: rare.")
-        row = self.not_taken(path, f"r1:{td}=H1-H7", answers=[])
-        for n in range(1, 8):
+        td = self.debt("demo r1 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10: small. Basis: rare.")
+        row = self.not_taken(path, f"r1:{td}=H1-H10", answers=[])
+        for n in range(1, 11):
             self.assertIn(f"H{n}: ", row)
-        self.assertEqual([(f"demo-judge-open-H{n}", 1) for n in range(1, 8)], self.asked)
+        self.assertEqual([(f"demo-judge-open-H{n}", 1) for n in range(1, 11)], self.asked)
 
     def test_s18_the_main_session_names_the_class_of_a_regress_line_alone(self):
         path = self.worked()
         self.judge(answer(HEAVY, STALL.replace("H1", "H2"), "H3 · x.py:1 · quote: the rule says so",
-                          "H4 · x.py:1 · class: data loss · regress: it kept the file"))
-        td = self.debt("demo r1 H1 H2 H3 H4: small. Basis: rare.")
-        row = self.not_taken(path, f"r1:{td}=H1/stall+H2/doc+H3/stall+H4/stall",
-                             answers=[(f"demo-judge-open-H{n}", 1) for n in range(1, 5)])
-        for n, word in ((1, "stall"), (2, "doc"), (3, "stall"), (4, "stall")):
-            self.assertIn(f"H{n}: /{word} names the class of a line with `regress:` and no `class:`", row)
+                          "H4 · x.py:1 · class: data loss · regress: it kept the file", "H5 · bin/regress:7 · unknown",
+                          "H6 · x.py:1 · it says `old · regress: it printed one`",
+                          "H7 · x.py:1 · regress: it kept the file · class： data loss",
+                          "H8 · x.py:1 · [H same cause] regress: it printed one"))
+        td = self.debt("demo r1 H1 H2 H3 H4 H5 H6 H7 H8: small. Basis: rare.")
+        words = ("stall", "doc", "stall", "stall", "doc", "stall", "stall")
+        row = self.not_taken(path, f"r1:{td}=" + "+".join(f"H{n}/{w}" for n, w in enumerate((*words, "doc"), 1)),
+                             answers=[(f"demo-judge-open-H{n}", 1) for n in range(1, 9)])
+        for n, word in enumerate(words, 1):
+            self.assertIn(f"H{n}: /{word} names the class of a line with a `regress:` field and no `class:`", row)
+        self.assertNotIn("H8: ", row)
 
 
 class CommitTests(TriageCase):
@@ -332,7 +378,7 @@ class CommitTests(TriageCase):
         path = self.judged(STALL)
         fixed = self.fix()
         value = f"r1:{fixed[:12]}=H1"
-        needle = f"{fixed[:12]}: no round of the first review with H 0 is recorded after it: {ROUND_WAY}"
+        needle = f"{fixed[:12]}: the last round of the first review is not one with H 0 recorded after it: {ROUND_WAY}"
         self.not_taken(path, value, needle)
         self.first(VERDICT + "round 2\n", FIXED)  # in the same second
         self.not_taken(path, value, needle)
@@ -345,8 +391,10 @@ class CommitTests(TriageCase):
         self.first("# verdict\nH 1 · M 0 · L 0\n", AGAIN)
         code, out = self.triage(path, f"r1:{fixed}=H1")
         self.assertEqual(6, code, out)
-        self.assertIn("with H 0 is recorded after it", self.row(out))
+        self.assertIn("is not one with H 0 recorded after it", self.row(out))
         self.assertIn("C5 · verdict · FAIL", out)
+        self.first(VERDICT + "the H is closed\n", "2026-01-01T00:00:40Z")  # the last round counts, not the first one
+        self.taken(path, f"r1:{fixed}=H1")
 
     def test_s12_a_commit_of_before_the_verdict_or_of_another_branch_is_refused(self):
         path = self.judged(STALL)
@@ -399,6 +447,28 @@ class GateTests(TriageCase):
                 self.not_taken(path, f"r{rnd}:{value.replace('TD-001', td)}", "are not the 2 H of the ledger",
                                "--abandon --reason", flags=("--dry-run",))
 
+    def test_an_order_closed_before_is_not_told_to_abandon(self):
+        path = self.worked()
+        self.judge(answer())
+        self.closes(path, "--judged", "C8")
+        self.judge(answer(STALL, h=2), 2)
+        for flags in (("--dry-run",), ()):
+            with self.subTest(flags=flags):
+                code, out = self.triage(path, "r2:TD-001=H1", *flags)
+                self.assertEqual(6, code, out)
+                self.assertIn("are not the 2 H of the ledger", self.row(out))
+                self.assertNotIn("--abandon", out)
+                self.assertIn("a next round of the second judgment", self.row(out))
+                self.assertIn(f"records add {self.top} engine demo Superseded '<summary>'", self.row(out))
+        self.assertIn("undone", json.loads(self.marker().read_text(encoding="utf-8")))
+        abandon = self.run_check("close", str(path), "--abandon", "--reason", "x")
+        self.assertIn("demo is closed already", abandon.stdout)  # the way the text no longer names
+        registry = self.registry.read_bytes()  # the two ways it names are open: this row,
+        proc = self.records_run("add", "demo", "Superseded", "another order took it")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.registry.write_bytes(registry)
+        self.judge(answer().replace("holds", "holds now"), 3)  # and a next round (the bytes of round 1 are recorded)
+        self.closes(path, "--judged", "C8")
     def test_s5_a_subagent_neither_closes_with_a_triage_nor_writes_the_marker(self):
         self.dispatch()
         close = ("python3 ~/.claude/scripts/devenv_engine.py dispatch close .improve/engine/demo-order.md --triage "
@@ -448,16 +518,19 @@ class GateTests(TriageCase):
                      ON.replace("## review-rounds", "## review-rounds\n```\n")):
             with self.subTest(text=text):
                 self.user(text)
-                self.not_taken(path, value, "one line `judge-triage: on`", flags=("--dry-run",))
+                self.shut(path, value, "one line `judge-triage: on`")
+        line = self.shut(path, value, words=False)  # the line alone opens nothing while the guard lacks the word
+        self.assertIn("in this version that line does not open it yet: it opens once the Bash guard refuses", line)
+        self.assertNotIn("in this version", self.shut(path, value))
         (self.home / ".claude" / "devenv.local.md").write_bytes(ON.encode() + b"\xff\n")
         elsewhere = self.tmp / "elsewhere"
         self.user(OFF, home=elsewhere)
-        self.not_taken(path, value, "whether it is open cannot be read", home=elsewhere, flags=("--dry-run",))
+        self.shut(path, value, "whether it is open cannot be read", home=elsewhere)
         (self.home / ".claude" / "devenv.local.md").unlink()
-        self.not_taken(path, value, "one line `judge-triage: on`", flags=("--dry-run",))
+        self.shut(path, value, "one line `judge-triage: on`")
         self.user(ON, name="handoff-rules.local.md")
         self.project(LAYER + OUTSIDE + "\n" + ON)
-        self.not_taken(path, value, "one line `judge-triage: on`")
+        self.shut(path, value, "one line `judge-triage: on`", flags=())
 
     def test_s9_the_first_reviews_row_takes_no_triage(self):
         path, value = self.sorted_two()
@@ -495,7 +568,41 @@ class GateTests(TriageCase):
         for layer in (LAYER, LAYER + OUTSIDE.replace("cross-critic", "judge-med"), LAYER + OUTSIDE + "lane: judge-med\n"):
             with self.subTest(layer=layer):
                 self.project(layer)
-                self.not_taken(path, value, "`## second-judgment`", "cross-critic", flags=("--dry-run",))
+                self.shut(path, value, "`## second-judgment`", "cross-critic")
+
+    def test_a_verdict_the_outside_tool_did_not_give_is_not_sorted_whatever_the_lane_says_now(self):
+        path = self.worked()
+        self.project(LAYER + OUTSIDE.replace("cross-critic", "judge-med"))
+        verdict = self.top / JUDGE
+        verdict.write_text(answer(STALL), encoding="utf-8")  # a Claude judge lane's verdict, numbered as the tool's
+        self.record(verdict)
+        self.stamp("demo-judge", JUDGED)
+        value = f"r1:{self.debt('demo r1 H1: waits. Basis: rare.')}=H1"
+        self.project(LAYER + OUTSIDE)  # the lane line changed afterwards
+        needles = ("not an answer of the outside review tool", "demo-judge-xv-ledger.jsonl")
+        self.not_taken(path, value, *needles)
+        log, digest = self.area / ".xv", hashlib.sha256(verdict.read_bytes()).hexdigest()
+        log.mkdir()
+        end = {"stage": "S1", "lane": XV.TOOL, "kind": "attempt-end", "attempt": "a1", "outcome": "completed",
+               "answer_sha256": digest}
+        for wrong in ({"answer_sha256": "0" * 64}, {"outcome": "transient"}, {"stage": "S2"}, {"kind": "attempt-start"},
+                      {"lane": "claude"}):
+            with self.subTest(wrong=wrong):
+                XV.ledger_append(log, "demo-judge", {**end, **wrong})
+                self.not_taken(path, value, *needles, flags=("--dry-run",))
+        XV.ledger_append(log, "other-judge", end)  # another unit's answer
+        self.not_taken(path, value, *needles, flags=("--dry-run",))
+        ledger = XV.ledger_file(log, "demo-judge")
+        held = ledger.read_bytes()
+        ledger.write_bytes(held + b"not json\n")
+        self.not_taken(path, value, *needles, flags=("--dry-run",))
+        ledger.unlink()
+        ledger.symlink_to(XV.ledger_file(log, "other-judge"))
+        self.not_taken(path, value, *needles, flags=("--dry-run",))
+        ledger.unlink()
+        ledger.write_bytes(held)
+        XV.ledger_append(log, "demo-judge", end)
+        self.taken(path, value)
 
     def test_s13_the_closed_order_merges_and_takes_a_completed_row(self):
         path, value = self.sorted_two()
@@ -535,18 +642,39 @@ class GateTests(TriageCase):
 
     def test_s17_a_guard_without_the_word_keeps_the_option_shut(self):
         path, value = self.sorted_two()
-        self.not_taken(path, value, "guard", "`judge-triage`", words=False)
+        for flags in ((), ("--dry-run",)):
+            self.shut(path, value, "in this version the line `judge-triage: on` does not open it yet",
+                      "it opens once the Bash guard refuses a command that writes that line",
+                      "until then the second judgment needs a round with H 0", words=False, flags=flags)
+
+    def test_s17_an_option_that_is_shut_leaves_a_closed_order_closed(self):
+        path = self.worked()
+        self.judge(answer())
+        self.closes(path, "--judged", "C8")
+        self.user(OFF)
+        before = self.sealed_state()
+        proc = self.close(path, "--judged", "C8", "--triage", "r1:TD-1=H1")
+        self.assertEqual(6, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(before, self.sealed_state())
+        self.shut(path, "r1:TD-1=H1", flags=())
+        self.user(ON)
+        self.shut(path, "r1:TD-1=H1", flags=(), words=False)
+        self.project(LAYER)
+        self.shut(path, "r1:TD-1=H1", flags=())
+        self.assertIn("merge: PASS demo", self.merges(path))
+        proc = self.records_run("add", "demo", "Completed", "closed")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
     def test_s17_the_setting_is_read_in_the_accounts_home_only(self):
         path, value = self.sorted_two()
         account = self.tmp / "account"
         self.user(OFF, home=account)
-        self.not_taken(path, value, "one line `judge-triage: on`", account=account, flags=("--dry-run",))  # HOME has it
+        self.shut(path, value, "one line `judge-triage: on`", account=account)  # HOME has it
         for text in (OFF, ON):
             with self.subTest(text=text):
                 self.user(text, home=account)
-                self.not_taken(path, value, "--home", "the account's home", account=account, home=account,
-                               flags=("--dry-run", "--home", str(self.home)))
+                self.shut(path, value, "--home", "the account's home", account=account, home=account,
+                          flags=("--dry-run", "--home", str(self.home)))
         code, out = self.triage(path, value, "--home", str(self.home), "--dry-run")  # --home is the account's home
         self.assertEqual(0, code, out)
 
@@ -604,6 +732,152 @@ class PlainCloseTests(TriageCase):
                f"engine demo Completed '<summary>'\nclose: PASS")
         return PLAIN.format(row=f"FAIL · {JUDGE}: H {h}" if h else f"PASS · {JUDGE}: H 0 (round 1 in the ledger)",
                             first=first, judge=judge, end=end)
+
+    @classmethod
+    def parent_engine(cls):
+        """The dispatch script of PARENT, unpacked from this repository's history."""
+        proc = subprocess.run(["git", "-C", str(ROOT), "archive", PARENT], capture_output=True)
+        if proc.returncode:
+            raise unittest.SkipTest(f"commit {PARENT} is not in this checkout")
+        root = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(root.cleanup)
+        with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
+            tar.extractall(root.name)
+        return Path(root.name) / "scripts" / "dispatch_check.py"
+
+    def mixed(self, *findings):
+        """merged() of the shared sandbox (another order's engine merge moved the main branch after demo's seal), with
+        demo's second judgment leaving `findings`. The order path."""
+        def build():
+            path, lane, _ = self.closed()
+            self.merges(lane)
+            self.work()
+            self.review(judge=answer(*findings))
+            return path
+        return self.stage(f"mixed-{len(findings)}", build)
+
+    def plain(self, *findings):
+        def build():
+            path = self.worked()
+            self.judge(answer(*findings))
+            return path
+        return self.stage(f"plain-{len(findings)}", build)
+
+    def seen(self, engine, path, steps):
+        """What each step prints with `engine`: a call (its exit code, stdout and stderr whole) and the keys and the
+        values, times left out, of demo's closed marker after it; a step that is no list changes the sandbox."""
+        out = []
+        for step in steps:
+            if callable(step):
+                step()
+                continue
+            proc = subprocess.run([sys.executable, str(engine), step[0], str(path), *step[1:], "--home",
+                                   str(self.home)], capture_output=True, text=True, encoding="utf-8", timeout=120,
+                                  cwd=str(self.top))
+            marker = json.loads(self.marker().read_text(encoding="utf-8")) if self.marker().exists() else None
+            held = marker and {k: "" if k in ("closed", "undone", "first_closed") else v for k, v in marker.items()}
+            text = proc.stdout + proc.stderr
+            if step[0] == "merge":  # the merge commit holds the time it was made at
+                text = re.sub(r"\b[0-9a-f]{12,64}\b", "<id>", text)
+            out.append((step, proc.returncode, text, held))
+        return out
+
+    def test_without_the_option_every_close_is_the_one_of_the_parent(self):
+        """The same calls on the same sandbox with the engine of PARENT and with this one: output, exit code and closed
+        marker are the same, with another order's engine merge in the close and for an order closed before.
+        Ceiling: PARENT is the engine before `--triage`. A later unit that changes a close without the option on
+        purpose moves PARENT to its own parent."""
+        parent, judged = self.parent_engine(), ("--judged", "C8")
+        close, merges = ("close", *judged), ("merge",)
+        gone = (lambda: (self.area / "demo-return.md").unlink())
+        again = (lambda: self.judge(answer(STALL, REGRESS), 2))
+        cases = [
+            ("h0", ON, self.plain, (), [(*close, "--dry-run"), close, close, (*merges, "--dry-run"), merges]),
+            ("h2", ON, self.plain, (STALL, REGRESS), [("close",), close, ("close", "--judged", "C6,C8"),
+                                                      (*close, "--sorted", "feat/x", "--reason", "x"), merges,
+                                                      ("close", "--abandon", "--reason", "x"), merges]),
+            ("h2 off", OFF, self.plain, (STALL, REGRESS), [close]),
+            ("merge", ON, self.mixed, (), [(*close, "--dry-run"), close, close, merges]),
+            ("merge off", OFF, self.mixed, (), [close]),
+            ("merge h2", ON, self.mixed, (STALL, REGRESS), [close]),
+            ("closed, then the return went", ON, self.mixed, (), [close, gone, close, merges]),
+            ("closed, then a round with H", OFF, self.plain, (), [close, again, close, close, merges]),
+        ]
+        inputs = 0
+        for name, user, build, findings, steps in cases:
+            with self.subTest(name=name):
+                seen = []
+                for engine in (parent, merge.SCRIPT):
+                    path = build(*findings)
+                    self.user(user)
+                    seen.append(self.seen(engine, path, steps))
+                self.assertEqual(seen[0], seen[1])
+                inputs += len(seen[0])
+                if name == "merge":
+                    self.assertIn("CONFIRMED (auto: engine merge", seen[1][1][2])
+                    self.assertEqual({"order", "closed", "judged", "sorted", "reason", "confirmed", "auto", "common",
+                                      "branches", "list", "first_closed"}, set(seen[1][1][3]))
+        self.assertEqual(26, inputs)
+
+    def test_a_triage_beside_another_orders_engine_merge_is_kept_whole(self):
+        path = self.mixed(STALL)
+        self.user(ON)
+        td = self.debt("demo r1 H1: waits. Basis: rare.")
+        _, held = self.taken(path, f"r1:{td}=H1")
+        self.assertEqual({td: ["H1"]}, held["debts"])
+        self.assertTrue(json.loads(self.marker().read_text(encoding="utf-8"))["auto"])
+
+
+class GridTests(unittest.TestCase):
+    """What may go to the backlog unasked is one closed form of a line, so no cell of these grids that is not that form
+    passes, whatever separates, quotes or repeats the words."""
+
+    LIGHT = ("stall", "doc mismatch", "멈춤", "문서 어긋남")
+    WEIGHTY = ("gate opens wrongly", "data loss", "secret", "게이트가 잘못 열림", "데이터 유실", "비밀", "stalls", "other")
+    JOINS = (" · ", "·", ", ", ",", "; ", " / ", "/", " + ", "+", ". ", " (", " and ", " ", ": ", " | ", " - ", " · , ")
+    ENDS = (" ", ", ", ". ", " · ", ",", " , ", "· ", " ·. ")
+    HEADS = ("H1 · x.py:1 · ", "H1 · ", "H1 · x.py:1 · [H same cause] ", "[H new] H1 · x.py:1 · ")
+    QUOTES = ("``", '""', "''", "“”", "‘’", "「」", "『』", "«»")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.weigh = staticmethod(load_script("dispatch_check").triage_weight)
+
+    def unasked(self, lines):
+        """(the lines a debt line takes without the user's answer, with no mark or with one; the number of cells)."""
+        cells = [(line, mark) for line in lines for mark in (None, "stall", "doc")]
+        return [cell for cell in cells if self.weigh(*cell) == (False, None)], len(cells)
+
+    def test_no_line_with_a_weighty_class_goes_unasked(self):
+        values = [w for w in self.WEIGHTY] + [
+            v for a in self.LIGHT for b in self.WEIGHTY for j in self.JOINS for v in (f"{a}{j}{b}", f"{b}{j}{a}")]
+        lines = [f"{head}class: {v}{end}{tail}" for v in values for head in self.HEADS[:2] for end in self.ENDS
+                 for tail in ("origin: a.py:1", "no source")]
+        fields = ("class:", "Class:", "class :", "class：", "**class**:", "`class`:", "class =")
+        lines += [f"{head}class: {a} · origin: a.py:1 · {field} {b}" for head in self.HEADS for a in self.LIGHT
+                  for field in fields for b in self.WEIGHTY]
+        lines += [f"{head}{field} {b} · class: {a} · origin: a.py:1" for head in self.HEADS for a in self.LIGHT
+                  for field in fields for b in self.WEIGHTY]
+        passed, cells = self.unasked(lines)
+        self.assertEqual([], passed[:5], f"{len(passed)} of {cells} cells")
+        self.assertEqual(110592, cells)
+
+    def test_no_class_in_a_quotation_or_inside_a_text_goes_unasked(self):
+        lines = [f"{head}{word}{q[0]}{before}class: {a}{end}origin: a.py:1{after}{q[1]} is what it says"
+                 for head in self.HEADS for word in ("regress: the line ", "quote: ", "the note ", "") for q in self.QUOTES
+                 for before in ("", "old ", "old · ", "H2 · x.py:2 · ") for a in self.LIGHT for end in (" ", ", ", " · ")
+                 for after in ("", " · more")]
+        lines += [f"{head}{text}class: {a} origin: a.py:1" for head in self.HEADS for a in self.LIGHT
+                  for text in ("it is ", "(", "sub-", "the ", "x.py:2: ")]
+        passed, cells = self.unasked(lines)
+        self.assertEqual([], passed[:5], f"{len(passed)} of {cells} cells")
+        self.assertEqual(37104, cells)
+
+    def test_every_line_with_one_light_class_goes_unasked(self):
+        lines = [f"{head}class: {a}{end}origin: a.py:1 waits" for head in self.HEADS for a in self.LIGHT
+                 for end in self.ENDS]
+        lines += [f"H1 · `x.py:1` (\"y\") · class: {a} origin: `a.py:1` the file's end" for a in self.LIGHT]
+        self.assertEqual([], [line for line in lines if self.weigh(line, None) != (False, None)])
 
 
 if __name__ == "__main__":

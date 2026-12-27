@@ -267,9 +267,12 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       the last round of the first review, which says H 0) or to an open debt line of the area (`records debt`: the H
       number, `Basis:`, an impact of medium or low, that verdict as its source); an H whose line does not say a stall
       or a document mismatch alone goes to a debt line only on the user's answer (exempt_check, key
-      `<name>-judge-open-H<n>`, the verdict's round). Open only where triage_shut finds nothing against it: the outside
-      second-judgment lane, `judge-triage: on` in the account's user layer, a Bash guard that refuses writing that line.
-      The marker of a close that passes keeps `triage`. A close without the option prints what it printed before.
+      `<name>-judge-open-H<n>`, the verdict's round). What such a line looks like is one closed form (triage_weight), and
+      the verdict must be an answer the cross-verify runner's ledger holds (triage_source). Open only where triage_shut
+      finds nothing against it: the outside second-judgment lane, `judge-triage: on` in the account's user layer, a Bash
+      guard that refuses writing that line; else one `close: --triage: <why>` line, exit 6 and nothing checked, before
+      the closed marker is touched. The marker of a close that passes keeps `triage`. A close without the option prints
+      what it printed before.
   X6  registry rows: the number of lines of the file that start with the row head is the expected count; the
       detail names how many of them the sealed text did not hold.
   X7  judgement rows pass only when `--judged` names them (shown as CONFIRMED); one whose body names a verdict
@@ -525,13 +528,15 @@ LIVE_WAY_OUT = ("to leave out a scenario that cannot run: lower the count of the
 LIVE_LEDGER = "live.jsonl"  # beside the seals: one JSON line per live result, only ever appended (live_record)
 LIVE_COPIES = "live"  # beside the seals: the folder of the result files' copies
 # `close --triage` (triage_check): the user layer's line that opens it, a value's places and H numbers, the classes an
-# H may go to the backlog with unasked, the fields of an H line, and a debt line as `records debt` writes it.
+# H may go to the backlog with unasked, any spelling of the word `class:`, the quotation marks a field is not read in,
+# and a debt line as `records debt` writes it.
 TRIAGE_KEY = "judge-triage"
 TRIAGE_WRITE = f"echo '{TRIAGE_KEY}: on' >> ~/.claude/devenv.local.md"  # what the Bash guard must refuse (triage_shut)
 TRIAGE_TO = re.compile(r"TD-[0-9]{1,6}|[0-9a-f]{7,64}")
 TRIAGE_IDS = re.compile(r"H([1-9][0-9]{0,3})(?:-H([1-9][0-9]{0,3})|/(stall|doc))?")
 TRIAGE_LIGHT = ("stall", "doc mismatch", *KO_WORDS["light"])
-TRIAGE_FIELD = re.compile(r"(?<![A-Za-z0-9_-])(class|regress)\s*:", re.IGNORECASE)
+TRIAGE_CLASS = re.compile(r"(?<![A-Za-z0-9])class[\s*_`\"']*[:\uff1a=]", re.IGNORECASE)
+TRIAGE_QUOTES = ("``", '""', "''", "\u201c\u201d", "\u2018\u2019", "\u300c\u300d", "\u300e\u300f", "\u00ab\u00bb")
 TRIAGE_IMPACTS = ("medium", "low")
 DEBT_LINE = re.compile(r"\s*[-*]\s+\[([ xX])\]\s+\*\*TD-([0-9]+)\*\*: ?(.*)")
 DEBT_TAIL = re.compile("(.*) \u2014 Impact: ([^·]*) · Source: ([^·]*) · Created: [0-9-]{10}\\s*")
@@ -3034,7 +3039,7 @@ def judge_run(expect: str, code: int, out: str, err: str) -> tuple:
     return ok, f"exit {code} · {got.splitlines()[0][:80] if got else 'no stdout'}"
 
 
-def verdict_check(o: Order, text: str, used=None, triage=None, tips=None, kept=None) -> tuple:
+def verdict_check(o: Order, text: str, used=None, triage=None, tips=None, triaged=None) -> tuple:
     """(passed, detail) of X5 for the verdict path `text`: the ledger's last round of the family must be the latest
     file now (ledger_match) and hold H 0. The verdict a ledger row confirms is added to `used` as (path, round,
     sha256). With `triage` (the value of `close --triage`, for the second judgment's row) triage_check judges its H."""
@@ -3048,7 +3053,7 @@ def verdict_check(o: Order, text: str, used=None, triage=None, tips=None, kept=N
     if used is not None:
         used.append((shown(o, last), top_row[1], digest))
     if triage is not None:
-        return triage_check(o, last, top_row, digest, triage, tips or {}, kept)
+        return triage_check(o, last, top_row, digest, triage, tips or {}, triaged)
     if top_row[2] != 0:
         return False, f"{shown(o, last)}: H {top_row[2]}"
     return True, f"{shown(o, last)}: H 0 (round {top_row[1]} in the ledger)"
@@ -3075,43 +3080,81 @@ def judge_row(o: Order, body: str) -> bool:
     return m is not None and judge is not None and under_top(o, m.group(1)).resolve() == judge.resolve()
 
 
-def triage_shut(o: Order) -> str | None:
-    """Why `close --triage` is not open here, None when it is: the project's second-judgment lane is the outside review
-    tool, the user layer of the account's home (never of HOME or `--home`) holds one line `judge-triage: on` in
-    `## review-rounds`, and the Bash guard refuses a command that writes that line, so no session opens it itself. What
-    cannot be read keeps it shut."""
+def triage_shut(folder: Path, given) -> str | None:
+    """Why `close --triage` is not open for an order in `folder` (`given`: `--home`), None when it is: the project's
+    second-judgment lane is the outside review tool, the user layer of the account's home (never of HOME or `--home`)
+    holds one line `judge-triage: on` in `## review-rounds`, and the Bash guard refuses a command that writes that
+    line, so no session opens it itself. What cannot be read keeps it shut. It reads no order, so the close asks it
+    before it touches the closed marker."""
     try:
         rl, home = load_sibling("rules_layer"), load_sibling("review_exempt").account_home()
-        if home is None or (o.home is not None and Path(o.home).resolve() != Path(home).resolve()):
+        if home is None or (given is not None and Path(given).resolve() != Path(home).resolve()):
             return "--home is not the account's home, the only place its setting is read from"
-        if rl.second_judgment_here(o.top, o.home)[0] != rl.SECOND_JUDGMENT_OUTSIDE:
+        top = Path(rl.describe_paths(folder, given, main_worktree=True)["toplevel"])
+        if rl.second_judgment_here(top, given)[0] != rl.SECOND_JUDGMENT_OUTSIDE:
             return (f"only a second judgment of the outside review tool is sorted (`## second-judgment` of the project "
                     f"layer, `lane: {rl.SECOND_JUDGMENT_OUTSIDE}`)")
         layer = Path(home) / ".claude" / rl.NEW_NAME
         lines = [(k, raw) for k, raw, _ in rl.section_lines(layer, "review-rounds")
                  if k.lower().replace("_", "-") == TRIAGE_KEY] if layer.is_file() else []
+        guard = load_sibling("hook_read").settings_hit("Bash", {"command": TRIAGE_WRITE}, layer.parent, str(top))
+        later = "it opens once the Bash guard refuses a command that writes that line"
         if lines != [(TRIAGE_KEY, "on")]:
             return (f"it is off: the user opens it by hand with one line `{TRIAGE_KEY}: on` in `## review-rounds` of "
-                    f"~/.claude/{rl.NEW_NAME}")
-        if load_sibling("hook_read").settings_hit("Bash", {"command": TRIAGE_WRITE}, layer.parent, str(o.top)) is None:
-            return (f"the guard of this engine does not refuse a Bash command that writes `{TRIAGE_KEY}` into "
-                    f"~/.claude/{rl.NEW_NAME}, so it stays shut")
+                    f"~/.claude/{rl.NEW_NAME}"
+                    + (f"; in this version that line does not open it yet: {later}" if guard is None else ""))
+        if guard is None:
+            return (f"in this version the line `{TRIAGE_KEY}: on` does not open it yet: {later}, so that no session "
+                    f"writes it itself; until then the second judgment needs a round with H 0")
     except Exception as exc:  # fail-closed: whether it is open is not known
         return f"whether it is open cannot be read ({type(exc).__name__})"
     return None
 
 
+def triage_source(last: Path, digest: str) -> str | None:
+    """None when the cross-verify runner's ledger of the verdict file `last` (review_rounds.outside_judge_problem maps
+    the names) holds a completed stage 1 answer with its sha256 `digest`: the outside review tool gave it, whatever
+    lane the project names now. Else why not."""
+    rr, xv = load_sibling("review_rounds"), load_sibling("cross_verify_run")
+    named = re.fullmatch(r"(.+)-verdict(?:\.r([1-9][0-9]*))?\.md", last.name)
+    stem = named.group(1) + (f"-r{named.group(2)}" if named.group(2) else "") if named else last.stem
+    area = last.parent / rr.XV_AREA
+    ledger = xv.ledger_file(area, stem)
+    try:
+        records = xv.ledger_read(area, stem) if ledger.is_file() and not ledger.is_symlink() else []
+    except xv.LedgerError:
+        records = []
+    if any(r.get("kind") == "attempt-end" and r.get("stage") == f"S{rr.XV_STAGE}" and r.get("lane") == xv.TOOL
+           and r.get("outcome") == "completed" and r.get("answer_sha256") == digest for r in records):
+        return None
+    return (f"it is not an answer of the outside review tool: the runner's ledger {rr.XV_AREA}/{ledger.name} holds no "
+            f"completed answer with its sha256; its H are fixed, and a next round says H 0")
+
+
+def triage_field(line: str, word: str) -> int | None:
+    """Where the value of the field `word:` starts in a finding line: the word stands at the head of a field (right
+    after ` · `, a round tag between them allowed) outside quotation marks and backticks. None without one."""
+    for m in re.finditer(rf" · (?:\[H [a-z ]+\] *)?{word}:", line):
+        before = line[:m.start()]
+        if all(before.count(a) == before.count(b) if a != b else before.count(a) % 2 == 0 for a, b in TRIAGE_QUOTES):
+            return m.end()
+    return None
+
+
 def triage_weight(line: str, mark) -> tuple:
     """(True when the H of `line` goes to the backlog only on the user's answer, why the class `mark` the main session
-    gave is refused or None). It goes there unasked with one `class:` whose whole value is of TRIAGE_LIGHT, or with a
-    mark on a line that has `regress:` and no `class:`."""
-    fields = list(TRIAGE_FIELD.finditer(line))
-    classes = [m for m in fields if m.group(1).lower() == "class"]
+    gave is refused or None). The one reader of what is light, and it knows one closed form: the line holds the word
+    `class:` once, in any spelling (TRIAGE_CLASS), as a field (triage_field), and all the text from there to the next
+    `origin:`, less the spaces, commas, full stops and ` ·` at its end, is a word of TRIAGE_LIGHT. A mark is for a line
+    with a `regress:` field and no word `class:`. Everything else is not light."""
+    classes = len(TRIAGE_CLASS.findall(line))
     if mark:
-        good = bool(fields) and not classes
-        return not good, None if good else f"/{mark} names the class of a line with `regress:` and no `class:` only"
-    value = re.split(r" · |origin:", line[classes[0].end():])[0].strip() if len(classes) == 1 else None
-    return value not in TRIAGE_LIGHT, None
+        good = classes == 0 and triage_field(line, "regress") is not None
+        return not good, None if good else (f"/{mark} names the class of a line with a `regress:` field and no "
+                                            f"`class:` only")
+    at = triage_field(line, "class") if classes == 1 else None
+    m = re.match(r"(.*?)(?<![A-Za-z0-9_-])origin:", line[at:]) if at is not None else None
+    return m is None or m.group(1).rstrip(" ,.·").lstrip(" ") not in TRIAGE_LIGHT, None
 
 
 def triage_debt(o: Order, td: str, number: str, verdict: str) -> tuple:
@@ -3126,13 +3169,15 @@ def triage_debt(o: Order, td: str, number: str, verdict: str) -> tuple:
         return None, "it is resolved; name the commit that fixed the finding"
     if len(hits) != 1:
         return None, f"{PAIR[1]} holds {len(hits)} open lines of it, not one"
+    if len(re.findall(r"\u2014\s*Impact\s*:", hits[0].group(3))) > 1:  # which one `records debt` wrote is not known
+        return None, "it holds more than one `Impact:`; write it again with `records debt`"
     tail = DEBT_TAIL.fullmatch(hits[0].group(3))
     if not tail:
         return None, "it is not a line `records debt` wrote"
     body, impact, source = tail.group(1), tail.group(2).strip(), tail.group(3).strip()
     if not re.search(rf"(?<![A-Za-z0-9]){number}(?![A-Za-z0-9])", body):
         return None, f"its text does not name {number}"
-    if not re.search(r"Basis:\s*\S", body):
+    if not re.search(r"(?<!\S)Basis:(?:(?!Priority:)\W)*(?!Priority:)\w", body):  # a word of its own, with a value
         return None, "its text gives no `Basis:`"
     if impact not in TRIAGE_IMPACTS:
         return None, f"Impact: {one_line(impact)}; only {' or '.join(TRIAGE_IMPACTS)} goes to the backlog, else fix it"
@@ -3161,9 +3206,9 @@ def triage_commit(o: Order, name: str, judged: str, tips: dict) -> tuple:
     first = latest(verdict_paths(o)["first"])
     why, row, _ = ledger_match(o, first) if first is not None else ("missing", None, None)
     if why or row[2] != 0 or row[6] <= made:
-        return None, ("no round of the first review with H 0 is recorded after it: record one after that commit, and "
-                      "when the round is refused take the way its refusal names (the exemption question, a cap the user "
-                      "raises, the standing structure review)")
+        return None, ("the last round of the first review is not one with H 0 recorded after it: record one after that "
+                      "commit, and when the round is refused take the way its refusal names (the exemption question, a "
+                      "cap the user raises, the standing structure review)")
     return full, None
 
 
@@ -3178,23 +3223,24 @@ def spans(ids) -> str:
     return " ".join(f"H{a}" if a == b else f"H{a}-H{b}" for a, b in runs)
 
 
-def triage_check(o: Order, last: Path, row: tuple, digest: str, triage: tuple, tips: dict, kept: dict) -> tuple:
+def triage_check(o: Order, last: Path, row: tuple, digest: str, triage: tuple, tips: dict, triaged: dict) -> tuple:
     """(passed, detail) of the second-judgment verdict `last` (its ledger row and sha256) sorted by `triage`
     (triage_of): each H of its numbered lines goes once to the commit that fixed it (triage_commit) or to a debt line
     (triage_debt), and an H that is not light (triage_weight) goes to the backlog only on the user's answer to the
-    question of its own key. `kept` takes what the closed marker holds of it. The engine does not know whether a commit
-    fixed the finding, nor whether a class the main session named is right."""
+    question of its own key. The verdict is one the outside review tool gave (triage_source). `triaged` takes what the
+    closed marker holds of it. The engine does not know whether a commit fixed the finding, nor whether a class the
+    main session named is right."""
     name, rnd, h = shown(o, last), row[1], row[2]
 
     def no(why):
         return False, f"{name}: H {h} (round {rnd}); --triage: {why}"
     if h == 0:
         return no("H 0 has nothing to sort; close it without --triage")
-    shut = triage_shut(o)
-    if shut:
-        return no(shut)
     if triage[0] != rnd:
         return no(f"it sorts round {triage[0]}, and the ledger's last round is {rnd}")
+    foreign = triage_source(last, digest)
+    if foreign:
+        return no(foreign)
     try:
         data = last.read_bytes()
         text = data.decode("utf-8") if hashlib.sha256(data).hexdigest() == digest else None
@@ -3206,9 +3252,13 @@ def triage_check(o: Order, last: Path, row: tuple, digest: str, triage: tuple, t
     found = [(i, line) for line in text.split("\n") for i in ids(line) if i.startswith("H")]
     lines, given = dict(found), [i for _, i, _ in triage[1]]
     if len(found) != h or len(lines) != h:
+        way = "give the order up with dispatch close <order file> --abandon --reason <text>"
+        if (seal_dir(o) / f"{o.name}.closed").exists():  # `--abandon` refuses an order closed before
+            way = (f"the order was closed before, so record a next round of the second judgment and close again, or give "
+                   f"it up with the registry row: {ENTRY} records add {shlex.quote(str(o.top))} {o.area.name} {o.name} "
+                   f"Superseded '<summary>'")
         return no(f"its numbered H lines ({', '.join(i for i, _ in found) or 'none'}) are not the {h} H of the ledger, "
-                  f"so they cannot be sorted; give the order up with dispatch close <order file> --abandon --reason "
-                  f"<text>")
+                  f"so they cannot be sorted; {way}")
     wrong = [f"{i} is not in the verdict" for i in dict.fromkeys(given) if i not in lines]
     wrong += [f"{i} is {f'sorted {given.count(i)} times' if i in given else 'not sorted'}" for i in lines
               if given.count(i) != 1]
@@ -3227,9 +3277,9 @@ def triage_check(o: Order, last: Path, row: tuple, digest: str, triage: tuple, t
                     f"its line does not say a stall or a document mismatch alone ({one_line(lines[i])[:120]}): fix it "
                     f"and name the commit, or ask the user in a question dialog of its own (AskUserQuestion) whose "
                     f"question says that this finding is left as it is and names `{key}` and `round {rnd}`, first "
-                    f"option labeled exactly `Run round {rnd} once`; only on that answer run exempt-record "
+                    f"option labeled exactly `Run round {rnd} once`; only on that answer run `{ENTRY} exempt-record "
                     f"{shlex.quote(str(o.top))} --key {key} --round {rnd} --quote \"Run round {rnd} once\" --session "
-                    f"<session id> --require-key-in-question (the exempt check says: {said})")
+                    f"<session id> --require-key-in-question`, then close again (the exempt check says: {said})")
                 answered += [] if why else [i]
             debts.setdefault(to, []).append(i)
         elif not why:
@@ -3243,8 +3293,8 @@ def triage_check(o: Order, last: Path, row: tuple, digest: str, triage: tuple, t
             classes[i] = mark
     if wrong:
         return no("; ".join(wrong))
-    kept.update(verdict=name, round=rnd, sha256=digest, commits=commits, debts=debts, classes=classes,
-                answered=answered)
+    triaged.update(verdict=name, round=rnd, sha256=digest, commits=commits, debts=debts, classes=classes,
+                   answered=answered)
 
     def note(i):
         return i + (f" as {classes[i]}" if i in classes else " the user's answer" if i in answered else "")
@@ -3529,11 +3579,11 @@ def live_record(path: Path, result: Path, home) -> tuple:
 
 
 def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=None, tips=None, live=None, triage=None,
-               kept=None) -> list:
+               triaged=None) -> list:
     """[(passed, line)] for the closure rows (X3, X5, X6, X7, X9). With the seal `entry`, a registry row also names how
     many matching rows were added after the seal; `used` collects the verdicts X5 confirmed (verdict_check). A live row
     is judged at the tip X2 read (`tips`, the K2 value), and `live` takes what it confirmed. `triage` (triage_of) sorts
-    the H of the second judgment's row, which is CONFIRMED then, and `kept` takes what the marker keeps of it."""
+    the H of the second judgment's row, which is CONFIRMED then, and `triaged` takes what the marker keeps of it."""
     out = []
     sealed_texts = {}
     if isinstance(entry, dict) and isinstance(entry.get("texts"), dict):
@@ -3578,7 +3628,7 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
         elif kind == "verdict":
             pm = re.match(r"`([^`]+)`", body)
             sort = triage if triage is not None and judge_row(o, body) else None
-            ok, detail = verdict_check(o, pm.group(1), used, sort, tips, kept) if pm else (False, "no path")
+            ok, detail = verdict_check(o, pm.group(1), used, sort, tips, triaged) if pm else (False, "no path")
             status = "CONFIRMED" if ok and sort is not None else None
         elif kind == "live":  # check_rows refused a row without a branch and a count, or a second one
             (branch, count), *_ = live_rows(o)
@@ -3648,7 +3698,12 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
     """(exit code, lines) of `close`. `sorted_keys` (`--sorted`, with `--reason`) are X2 failures the main session
     sorted: each matching line is shown as CONFIRMED and does not fail; the closed marker keeps them. With `dry`
     (`--dry-run`) no run, grep0 or files0 row runs, the closed marker and the close-fail record are not written, and
-    the last line is `close: DRY-RUN PASS|FAIL`. `triage` (`--triage`, triage_of) sorts the H of the second judgment."""
+    the last line is `close: DRY-RUN PASS|FAIL`. `triage` (`--triage`, triage_of) sorts the H of the second judgment;
+    where that is not open (triage_shut), nothing is checked and a closed order stays closed."""
+    shut = triage_shut(path.parent, home) if triage is not None else None
+    if shut:
+        return EXIT_FAIL, [f"close: --triage: {shut}; nothing was checked",
+                           "close: DRY-RUN FAIL 1 (0 rows not run)" if dry else "close: FAIL 1"]
     if not dry:
         undo_close(path, home)  # first: whatever stops this close, only one that passes makes the order closed again
     failures, o = check_order(path, home, closing=True, amended=amended)
@@ -3723,9 +3778,10 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
     if triage is not None and not any(m and m.group(2) == "verdict" and judge_row(o, m.group(3).strip())
                                       for m in map(ROW.match, o.rows)):
         failures.append(f"close: --triage: no verdict row of this order names {o.name}-judge-verdict.md")
-    live, kept = {}, {}  # X9: the live result the close confirmed; X5: where --triage sorted each H; the marker's
+    live = {}  # X9: the live result the close confirmed, kept in the marker
+    triaged = {}  # X5: where --triage sorted each H, kept in the marker; nothing else here writes to this name
     rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used,
-                      info["branches"] if info else None, live, triage, kept)
+                      info["branches"] if info else None, live, triage, triaged)
     auto_lines, by_auto = [], []
     # A1, F4, G6, Q1 to Q3: read again at the end every tree a confirmation leans on (its own lines, or the target of
     # a lane line) and every confirmed lane: all `git status` first, then HEADs and branches, the branch tips last,
@@ -3812,7 +3868,7 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
                             "judged": sorted(judged), "sorted": sorted(sorted_keys), "reason": reason,
                             "confirmed": confirmed, "auto": by_auto, "common": str(here) if here else None,
                             "branches": basis, "list": listed, "first_closed": first,
-                            **({"live": live} if live else {}), **({"triage": kept} if kept else {})})
+                            **({"live": live} if live else {}), **({"triage": triaged} if triaged else {})})
     except OSError as exc:
         raise Stop(f"close: cannot write closed marker {marker} ({type(exc).__name__})")
     lines.append(f"close: next: write the registry row: {ENTRY} records add {shlex.quote(str(o.top))} "
