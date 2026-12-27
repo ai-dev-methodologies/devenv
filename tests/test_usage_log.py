@@ -459,7 +459,9 @@ def has_main(path):
 def population():
     """The scripts that are run as commands: every one with a `__main__` line that hooks.json does not register."""
     hooks = set(re.findall(r"scripts/(\w+\.py)", (ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")))
-    return [p for p in sorted(SCRIPTS.glob("*.py")) if p.name not in hooks and has_main(p)]
+    # improve_find.py writes nothing under ~/.claude, so it leaves no usage record and is not in MODES.
+    return [p for p in sorted(SCRIPTS.glob("*.py"))
+            if p.name not in hooks and p.name != "improve_find.py" and has_main(p)]
 
 
 # Runs a script with `-h` and writes the subcommands and the mode flags its parsers were given: subcommand names as

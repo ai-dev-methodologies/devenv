@@ -220,7 +220,7 @@ flowchart TD
     E --> T
     T -->|"턴 종료"| ST["Stop: hook_context"]
     ST --> CX["컨텍스트 검사<br/>70퍼센트부터 알림, block 수준에서 차단"]
-    CX --> LC["block 수준 미만: 증거 검사와 레인 검사<br/>대기 행, 처리 안 된 반환, 유휴 백그라운드 실행, 끝 줄의 해시와 행 수, 손으로 쓴 표"]
+    CX --> LC["block 수준 미만: 증거 검사와 레인 검사<br/>대기 행, 처리 안 된 반환(이것만이면 알림만), 유휴 백그라운드 실행, 끝 줄의 해시와 행 수, 손으로 쓴 표"]
     LC --> DONE["턴이 끝나거나 사유와 함께 막힌다"]
 ```
 
@@ -274,9 +274,10 @@ flowchart TD
     TAB --> J
     J -->|"아니오"| BLK["Stop 차단: 띄우기, 새 근거로 defer, drop"]
     BLK --> Q
-    RET -->|"Stop 때 미처리"| BLK2["Stop 차단: lanes done 또는 lanes baseline"]
+    RET -->|"미처리, Stop 때 문제가 이것뿐"| ALONE["Stop 통과<br/>사용자의 화면에 알림 한 줄"]
+    RET -->|"미처리, 기록 없음, Stop 때 다른 문제가 함께 있음"| BLK2["Stop 차단: lanes done 또는 lanes baseline"]
     BLK2 --> HAN
-    RET -->|"반환 길이 훅이 기록함"| SHW["Stop 한 번 차단: 막는 글이 앞부분을 보여 주고<br/>보임 기록을 쓴다"]
+    RET -->|"반환 길이 훅이 기록함, Stop 때 다른 문제가 함께 있음"| SHW["Stop 차단: 막는 글이 앞부분을 한 번 보여 주고<br/>보임 기록을 쓴다"]
     SHW --> PASS["손 표시 없이 반환 처리<br/>그 반환은 다음 Stop을 막지 않는다"]
     TAB --> FT["보고에 lanes table 출력을 싣는다<br/>끝 줄에 rows R과 장부 해시"]
     FT --> K{"Stop 때 마지막 끝 줄이 현재 값인가"}
@@ -378,7 +379,7 @@ flowchart TD
 | PreToolUse(Agent, Task, SendMessage), `timeout` 360초 | `hook_agent.py` | `subagent_type`·`model`·`effort`·`name`, 정의의 고정값, 프롬프트의 `Verdict file:`·`Order file:` 줄, 메시지의 받는 쪽 | `model`이나 `effort`가 없거나 고정값과 다른 호출, 규칙을 어긴 이름이나 fork, 빠진 상향 근거 줄, 기록 안 된 판정문, 면제 없이 상한을 넘은 회차, 검사에 실패한 발주문, 다른 레인으로 보낸 둘째 판정, 판정할 수 없는 호출, 구조 검토가 필요한 단위의 레인에 메인 세션이 보내는 메시지 | `## project-off` `agent-gate`, 또는 위임 구조 묶음을 고르지 않음 |
 | PreToolUse(SubagentHandback) | `hook_return.py handback` | 서브에이전트의 보고, 그 type의 정의에 파일을 쓰는 도구가 있는지 | `return_lines`(30)나 `return_chars`(2,500)를 넘는 보고, 정의가 확인 표시를 요구하는데 없는 보고, 8줄이나 1,200자를 넘거나 파일을 가리키지 않는 포인터 회신. 에이전트마다 한 번 | lean 모드 끄기 |
 | PostToolUse(Bash, Read) | `hook_bash.py` | Bash 출력 크기. Read나 `cat`으로 연, 서브에이전트가 쓴 글의 크기. 그런 글의 이름이 든 Bash 명령의 출력 크기 | 16 KiB나 200줄을 넘는 출력을 앞 40줄과 파일 경로로 바꾸고, 30줄이나 2,500자를 넘는 그런 글을 줄 번호가 든 핵심으로 바꾼다(일부를 열면 100줄이나 6,000자에서 자른다). 그런 글을 다른 명령과 묶어 연 stdout이 4,000자를 넘으면 3,000자 안의 처음과 끝을 싣고 사이의 줄 번호를 댄다 | lean 모드 끄기 |
-| Stop | `hook_context.py` | 컨텍스트 사용량, 레인 장부, 세션 폴더, Stop 입력의 `background_tasks`, 그 턴의 남은 작업 표와 끝 줄, 증거 파일 | block 수준의 턴 종료. 그 미만에서는 레인 문제나 유휴 백그라운드 실행이 남은 동안의 턴 종료, 증거 파일이 바뀐 뒤 턴마다 한 번 | `## context-guard` `off: true`. `## lane-ledger` `off: true`나 `## project-off` `lane-check`·`lane-idle`(사용자 층). 증거 검사는 끄는 곳이 없다 |
+| Stop | `hook_context.py` | 컨텍스트 사용량, 레인 장부, 세션 폴더, Stop 입력의 `background_tasks`, 그 턴의 남은 작업 표와 끝 줄, 증거 파일 | block 수준의 턴 종료. 그 미만에서는 레인 문제(처리 안 된 반환만인 것은 빼고)나 유휴 백그라운드 실행이 남은 동안의 턴 종료, 증거 파일이 바뀐 뒤 턴마다 한 번 | `## context-guard` `off: true`. `## lane-ledger` `off: true`나 `## project-off` `lane-check`·`lane-idle`(사용자 층). 증거 검사는 끄는 곳이 없다 |
 | SubagentStop | `hook_return.py stop` | 서브에이전트의 마지막 회신, 그 판정문 파일, 그 type이 파일을 쓸 수 있는지 | handback 행과 같은 회신, 정의에 `devenv-return-core: 1200`이 있는 type의 저장된 회신 가운데 포인터도 상대 넘김 턴의 것도 아니고 1,200자를 넘는 것, H 줄에 증거 칸이 없거나 그 수가 H 수와 다른 판정문 회신. 한 번 돌려보낸다. 파일을 쓰는 도구가 없는 type에는 줄이라고만 요청한다 | lean 모드 끄기 |
 | SubagentStart | `hook_subagent_start.py` | 에이전트 type과 두 층의 `## worker-rules` | 막지 않는다. 정의에 omitClaudeMd가 있는 에이전트에 worker-rules를 더하고 레인 표지를 남긴다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 |
 | UserPromptExpansion, PreToolUse(Skill) | `hook_usage.py` | 사용자가 치거나 모델이 부른 스킬의 이름 | 아무것도 막거나 바꾸지 않는다. 개발자 모드에서 devenv 스킬 호출마다 사용 기록 1줄을 남긴다 | 개발자 모드 끄기, `DEVENV_USAGE_LOG=off` |
@@ -408,7 +409,7 @@ flowchart TD
 | `<main worktree>/.devenv-handoff/`(git 밖에서는 `~/.claude/handoffs/`) | 핸드오프 파일, 이력 줄, 저장한 결과 | `/devenv:handoff` |
 | `~/.claude/handoffs/.state/` | 상태 파일과 개발자 모드 기록 | `handoff_state.py`·실행 기록과 사건 기록 스크립트 |
 | `~/.claude/state/lean-mode.json` · `devenv-dev.json` | 프로젝트·세션별 lean 모드, 개발자 모드 | `devenv_state.py` |
-| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 개발자 모드의 사용 기록. 엔진 스크립트 실행, devenv 스킬 호출, Agent 게이트·반환 게이트·Stop 훅이 판정한 호출마다 1줄. 거부한 줄에는 이유 코드가 있다 | `usage_log.py`·`hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py` |
+| `~/.claude/state/usage/<YYYY-MM>.jsonl` | 개발자 모드의 사용 기록. 엔진 스크립트 실행(`improve_find.py`는 남기지 않는다), devenv 스킬 호출, Agent 게이트·반환 게이트·Stop 훅이 판정한 호출마다 1줄. 거부한 줄에는 이유 코드가 있다 | `usage_log.py`·`hook_usage.py`·`hook_agent.py`·`hook_return.py`·`hook_context.py` |
 | `~/.claude/state/lanes/` | 레인 장부, 서브에이전트 시작 표지, 차단 횟수 | `lane_ledger.py`·SubagentStart 훅·Stop 훅·반환 길이 훅 |
 | `~/.claude/state/returns/` | 서브에이전트 반환 전문(비밀 값은 가린다) | `hook_return.py` |
 | `~/.claude/state/evidence-seal/` | 세션 증거 파일의 지문 | SessionStart 훅·Stop 훅 |
@@ -511,7 +512,7 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
    <python> ~/.claude/scripts/devenv_engine.py lanes watch
    ```
 
-8. Stop 훅이 턴 종료를 막으면 사유를 읽는다. 사유는 문제마다 그대로 실행되는 명령을 적는다. 행을 띄우거나, 맞는 근거로 `lanes defer`하거나, `lanes drop`하거나, 반환을 `lanes done`한다. 반환 길이 훅이 기록한 반환은 손 표시가 필요 없다: 막는 글이 앞부분을 보여 준 반환은 다음 Stop을 막지 않는다. 기록이 없는 반환은 여전히 `lanes done`이 필요하다. 컨텍스트 때문에 막혔으면 `/devenv:handoff`를 실행한다.
+8. Stop 훅이 턴 종료를 막으면 사유를 읽는다. 사유는 문제마다 그대로 실행되는 명령을 적는다. 행을 띄우거나, 맞는 근거로 `lanes defer`하거나, `lanes drop`하거나, 반환을 `lanes done`한다. 반환만으로는 막지 않고, 다른 문제와 함께 있을 때 사유에 적힌다. 반환 길이 훅이 기록한 반환은 손 표시가 필요 없다: 막는 글이 앞부분을 보여 준 반환은 다음 Stop부터 처리된 것으로 본다. 기록이 없는 반환은 여전히 `lanes done`이 필요하다. 컨텍스트 때문에 막혔으면 `/devenv:handoff`를 실행한다.
 
 손으로 쓴 표를 Stop 훅이 막았을 때는 다음과 같이 한다.
 
@@ -600,6 +601,8 @@ setup은 두 부분이다. `/devenv:setup`은 이 머신을 한 번 setup하고,
 
 자세한 내용: [doctor 출력 읽는 법](../README.ko.md#doctor-출력-읽는-법).
 
+`improve_find.py`는 한 구간의 세션 기록에서 훅이 세션을 멈춘 자리를 세고, 거부된 호출을 지금의 훅에 다시 묻는다. 부류와 수만 출력하고 기록의 글은 출력하지 않는다([훅이 세션을 멈춘 자리 세기](../README.ko.md#훅이-세션을-멈춘-자리-세기)). 한계: 다시 물은 답은 지금 상태의 답이므로, 지금 통과한다는 것은 나아졌다는 증거가 아니다.
+
 ### 6.8 끄기와 제거
 
 | 끌 대상 | 방법 |
@@ -631,7 +634,7 @@ claude plugin marketplace remove devenv
 | 절차 | 그 등급의 레인 구성(type·model·effort), 검토 횟수, 둘째 레인, 고른 외부 수단의 자리, 종결 조건 행 | 그 구성을 바꿀 까닭이 있는지 | `dispatch plan`이 구현 발주문 등급의 단계(역할 낱말, 확인 회차, 프로젝트가 정한 둘째 판정 레인)와, `lanes-for`가 기본 묶음의 기본표와 프로젝트의 `## lanes`에서 읽은 역할마다의 레인을 낸다. tier 에이전트 정의가 레인마다 model과 effort를 고정하고, 엔진은 등급이 요구하는 판정문 경로와 ③ · ④ 구현 앞의 목표 검토를 검사한다. 둘째 판정을 바깥 검토 도구로 고른 프로젝트는 ④에서 그것을 쓴다(실행기 1단계, 실행기 원장으로 기록). 만들지 않은 것: 그 밖의 단계에서 고른 외부 수단의 자리 |
 | 발주 | 발주문의 틀(머리 줄, 쓰기 목록 틀, 종결 조건 행, 반환 형식)과 봉인 | 목표, 결정, 맥락(등록부에서 고른 결과 셋) | `dispatch plan`이 구현 발주문의 틀을 쓰기 전에 검사하고 쓴다. `dispatch order`가 형식을 검사하고, 남은 자리 표시를 거부하고, 봉인한다. 만들지 않은 것: 다른 단계 발주문의 틀 |
 | 실행 | 레인 호출마다의 검사(model·effort·이름·발주문 줄·봉인)와 끊긴 레인을 잇는 안내 | 레인을 한 단계 올릴지 | setup에서 위임 구조 묶음을 고른 뒤의 Agent 게이트. 상향 근거 줄은 그 줄을 요구하는 type의 호출에서 검사한다. 만들지 않은 것: 잇는 안내. 한 단계씩 올리는 것은 라우팅 규칙의 문장이다 |
-| 반환 | 반환 저장, 판정문을 회차 장부에 회차와 함께 옮기는 것, 돌아온 레인의 처리 표시 | 반환을 읽고 원인을 판단하는 것 | 모든 프로젝트에서 반환을 저장하고(길이 검사는 lean 모드가 켜진 동안만 한다), 저장본은 공급자 토큰 형식과 개인 키의 표지·본문 조각을 가린 글이다. `review record --from-file`이 저장된 반환을 옮긴다. 반환 길이 훅이 받아들인 반환마다 기록하고, Stop 훅이 그 앞부분을 한 번 보여 준 뒤 처리된 것으로 본다. 손으로 하는 것: 메인 세션이 `review record`를 직접 치고, 기록이 없는 반환은 `lanes done`을 친다 |
+| 반환 | 반환 저장, 판정문을 회차 장부에 회차와 함께 옮기는 것, 돌아온 레인의 처리 표시 | 반환을 읽고 원인을 판단하는 것 | 모든 프로젝트에서 반환을 저장하고(길이 검사는 lean 모드가 켜진 동안만 한다), 저장본은 공급자 토큰 형식과 개인 키의 표지·본문 조각을 가린 글이다. `review record --from-file`이 저장된 반환을 옮긴다. 반환 길이 훅이 받아들인 반환마다 기록하고, Stop 훅이 다른 까닭으로 막을 때 그 앞부분을 한 번 보여 준 뒤 처리된 것으로 본다. 손으로 하는 것: 메인 세션이 `review record`를 직접 치고, 기록이 없는 반환은 `lanes done`을 친다 |
 | 검증 | 닿는 시험, 변경과 쓰기 목록의 대조, 변이 표본, 고른 외부 판정의 호출 | H를 받아들일지, 다음 단계로 갈지 | 작업 트리에 `scripts/test_runner.py`가 있으면 `dispatch plan`이 쓰기 목록을 보고 C1의 시험 파일을 고른다. `dispatch close`가 `run`·`grep0`·`files0` 행을 다시 돌리고 봉인 뒤 바뀐 것을 대조한다. `scripts/test_runner.py --only`가 이름 붙인 시험 파일을 돌린다. `/devenv:cross-verify`는 사용자가 요청하면 Claude 검토자와 외부 검토자 하나가 따로 판정하게 한다. 만들지 않은 것: 실제 변경을 보고 시험 고르기, 변이 표본, 외부 판정 브리프 |
 | 기록 | 등록부 행과 닫힘 표지 | 한 줄 요약 | `records add`와 `records debt`. 봉인한 발주문의 Completed 행은 닫힘 표지가 생길 때까지, 그리고 그 뒤의 종결이 통과하지 못한 동안 거부된다 |
 | 병합 | 병합과 병합 기록 | 병합할지 | 브랜치가 하나이고 충돌 없는 닫힌 발주의 `dispatch merge`. 나머지는 `--sorted`로 간다 |
@@ -686,7 +689,7 @@ claude plugin marketplace remove devenv
 | 검토 회차 세기(`hook_agent.py`·`review_rounds.py`) | Agent 게이트가 동작하는 곳에서, git 저장소 안의 `Verdict file: <path>` 줄 1개가 있는 호출 | 장부 행이 없는 판정문이 그 경로에 있음. `exempt-check --require-key-in-question`을 통과하지 못한 채 `## review-rounds`의 상한을 넘은 회차(상한 회차가 H 1 이상을 남긴 뒤의 확인 회차 하나는 넘은 것이 아니다). 구조 검토가 필요한 단위 | 읽을 수 없는 장부나 판정문은 거부다. git 밖에서는 회차를 세지 않고 알림 한 줄과 함께 진행한다 | `## project-off` `agent-gate` | 그 줄이 없는 검토 호출은 세지 않는다. 증거 보호가 읽지 못하는 경로로는 장부 행을 쓸 수 있다. 지적 수는 판정문 둘째 줄이 적은 그대로다. SendMessage로 다시 부른 검수는 회차 상한에 걸리지 않고, 회차 장부를 판정할 수 없을 때 메시지는 알림 없이 통과한다 |
 | 발주문 검사(`hook_agent.py`·`## dispatch-check`) | Agent 게이트가 동작하는 곳에서 `Order file: <absolute path>` 줄이 있는 호출. 명령은 어느 층에 `command:` 줄이 있을 때 돌고, 경로·구조·봉인 검사는 명령이 없어도 돈다 | 명령이 있을 때: 0이 아닌 종료 코드, 시작하지 못하거나 300초 안에 끝나지 않은 명령, 발주문 줄 2개, 절대 경로가 아니거나 파일이 아닌 경로, 명령이 있는 프로젝트 층 파일이 사용자가 아니라 저장소에서 왔을 수 있는 경우(어떤 명령도 실행하지 않는다). 명령이 없어도: 읽을 파일을 가리키지 않는 `-order.md` 값, 구조 검토가 필요한 단위의 발주문, records root의 영역 폴더에 있는데 봉인이 없는 발주문 | 거부한다. 훅 자체의 360초 제한 시간보다 먼저 거부한다. lean 모드가 켜진 곳에서 통과한 메인 세션의 호출문이 800자를 넘으면 거부하지 않고 다음 호출을 줄이라는 안내를 붙인다 | `command:` 줄을 지운다(세 검사는 남는다). `## project-off` `agent-gate` | 그 줄이 없는 호출은 검사하지 않는다. 프로젝트 층 파일의 명령은 모델이 바꾸거나 지울 수 있다. 반드시 지켜야 하는 검사는 사용자 층에 둔다. git으로 오지 않은 파일과, 오는 길에 필터가 내용을 바꾼 파일은 사용자의 것으로 본다 |
 | 컨텍스트 정지(`hook_context.py`) | 메인 세션의 모든 Stop. lean 모드와 관계없다 | block 수준의 턴 종료. 채움 주기마다 `max-blocks`(2)번까지(사용량이 `warn` 미만으로 읽힌 정지에서 새 주기가 시작된다) | 사용량을 모르면 stderr 한 줄과 함께 종료를 진행한다. 설정을 읽지 못하면 창 크기의 자체 압축 지점을 쓰고 doctor가 경고한다 | 사용자 층 `## context-guard` `off: true` | 턴 끝에 재지만 Claude Code는 턴 중간에도 압축할 수 있다. `window`를 적지 않으면 창 크기를 추정한다. 사용자 층 파일을 `cp`·`mv`로 바꾸면 `off: true`를 넣을 수 있다(doctor가 보여 준다) |
-| 레인 검사(`hook_context.py`) | 서브에이전트를 시작했거나, 레인 meta 파일·장부 줄이 있거나, 표 끝 줄이나 남은 작업 표로 끝나는 세션의 메인 Stop | 맞는 차단 사유가 없는 대기 행, 처리 표시도 없고 아직 보여 주지도 않은 반환(기록된 반환은 막는 글이 앞부분을 한 번 보여 주고, 기록이 없는 반환은 손 표시가 필요하다), 현재 해시가 없거나 행 수가 다른 표 끝 줄, 끝 줄 없는 남은 작업 표. 한 턴에 세 번까지 | 오류가 나면 종료를 진행하고 매 종료마다 `[devenv] lane check error …`를 보여 준다. 깨진 장부 줄은 알림에 적는다. 2분 안에 meta 파일이 없는 레인은 판정하지 못했다고 알린다. 앞부분을 읽을 수 없는 기록된 반환은 막지 않고 알림 한 줄을 낸다 | 사용자 층 `## lane-ledger` `off: true`나 `## project-off` `lane-check` | 어디에도 적지 않은 일, 거짓 `declared` 사유는 정한 시간 동안 맞는 것으로 친다, 실제 이유가 아닌데 맞는 근거, 행 수를 맞춘 손 표, 앞 세션의 행은 넘어오지 않는다, 보임 기록을 쓴 뒤 하네스가 잃은 막는 글의 반환은 보지 못한 채 처리된 것이 된다. 컨텍스트 block 수준 이상에서는 검사가 돌지 않아, `max-blocks`를 다 썼거나 핸드오프를 쓴 뒤의 그런 종료는 알림 없이 통과한다 |
+| 레인 검사(`hook_context.py`) | 서브에이전트를 시작했거나, 레인 meta 파일·장부 줄이 있거나, 표 끝 줄이나 남은 작업 표로 끝나는 세션의 메인 Stop | 맞는 차단 사유가 없는 대기 행, 현재 해시가 없거나 행 수가 다른 표 끝 줄, 끝 줄 없는 남은 작업 표. 한 턴에 세 번까지. 처리 표시도 없고 아직 보여 주지도 않은 반환은 그것만으로는 막지 않는다: 그 종료는 사용자의 화면에 알림 한 줄을 내고 통과하고, 다른 까닭의 막는 글이 기록된 반환의 앞부분을 한 번 보여 준다(기록이 없는 반환은 손 표시가 필요하다) | 오류가 나면 종료를 진행하고 매 종료마다 `[devenv] lane check error …`를 보여 준다. 깨진 장부 줄은 알림에 적는다. 2분 안에 meta 파일이 없는 레인은 판정하지 못했다고 알린다. 앞부분을 읽을 수 없는 기록된 반환은 막지 않고 알림 한 줄을 낸다 | 사용자 층 `## lane-ledger` `off: true`나 `## project-off` `lane-check` | 어디에도 적지 않은 일, 거짓 `declared` 사유는 정한 시간 동안 맞는 것으로 친다, 실제 이유가 아닌데 맞는 근거, 행 수를 맞춘 손 표, 앞 세션의 행은 넘어오지 않는다, 보임 기록을 쓴 뒤 하네스가 잃은 막는 글의 반환은 보지 못한 채 처리된 것이 된다. 반환만 있는 종료의 알림 줄은 메인 세션이 아니라 사용자에게 간다. 컨텍스트 block 수준 이상에서는 검사가 돌지 않아, `max-blocks`를 다 썼거나 핸드오프를 쓴 뒤의 그런 종료는 알림 없이 통과한다 |
 | 유휴 검사(`hook_context.py`) | 백그라운드 셸 명령이 도는 동안, 레인 검사가 판정하는 메인 세션 Stop | 실행 중인 레인도 대기 행도 없는 턴 종료. 레인 검사의 세 번에 함께 센다 | 백그라운드 작업 목록이 없는 Stop 입력은 판정하지 않는다 | `## project-off` `lane-idle`·`lane-check`, 또는 `## lane-ledger` `off: true`(사용자 층) | `shell` 항목만 실행으로 센다. 기록이 계속 바뀌는 stale 레인은 실행 중으로 친다 |
 | 증거 검사(`hook_context.py`) | 컨텍스트 block 수준 미만의 메인 세션 Stop | 마지막 비교 뒤 바뀌었거나 줄었거나 지워진 증거 파일, 설치 기록과 다른 놓인 파일(`## baseline-skip`에 적은 것은 세션 중에 바뀌었을 때만). 턴마다 한 번까지 막는다 | 오류가 나거나 지문을 쓰지 못하면 알리고 막지 않는다 | 끄지 않는다 | block 수준 이상의 종료(`max-blocks`를 다 쓰면 알림도 없다), 사용자 중단, 컨텍스트 한도 종료는 비교하지 않는다. 덧붙인 위조 줄, 새 파일, 파일 가운데의 같은 길이 변경은 보지 못한다 |
 | worker-rules(`hook_subagent_start.py`) | 정의에 `omitClaudeMd: true`가 있는 에이전트, 또는 그 정의의 고정값으로 이름 붙인 레인(`<task>-<model>-<effort>`)이 시작함 | 막지 않는다. 사용자 층과 프로젝트 층의 `## worker-rules`를 더한다 | 4000자를 넘으면 아무것도 더하지 않고 stderr 한 줄을 남긴다. doctor가 경고한다 | 사용자 층의 `project: off`가 프로젝트 몫을 뺀다 | 내장 type과 플러그인 type에는 type 이름으로는 더하지 않는다. 이름 붙은 레인은 type과 관계없이 이름의 토큰으로 판정한다. 다른 모양의 이름을 붙인 레인에는 더하지 않는다. 메인 세션으로 돌린 에이전트에서는 `omitClaudeMd`가 무시된다 |
