@@ -1776,8 +1776,8 @@ class ShippedBundleTests(unittest.TestCase):
         sentence = ("- When the hook sends your reply back for length and names the file that holds its full text, "
                     "answer within the limits that request gives and do not send the whole again. Put the line "
                     "`full text: <path>` right before the two closing lines, also when a rule below says to return "
-                    "only certain lines. That one line may pass the order's line limit; everything else you send "
-                    "keeps to the limit the order sets.")
+                    "only certain lines. Where the request says otherwise, follow the request. That one line may pass "
+                    "the order's line limit; everything else you send keeps to the limit the order sets.")
         before = "- Do not exceed the line limit the order sets; if something does not fit, say what you left out."
         names = []
         for name, fields, body in self.agent_bodies():
