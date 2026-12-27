@@ -27,7 +27,7 @@ session folder.
                    sessions: N open rows`, and the end line `<footer> · ledger <hash>` (footer `remaining N min ·
                    done by HH:MM` in local time unless the user layer sets one). A stop compares that hash with the
                    ledger, so a table is pasted from this output, not written by hand.
-  check            the stop's row and return judgment without this turn's text
+  check            the stop's row and return judgment without this turn's text (a return alone blocks no stop)
   watch [--timeout-min N]   wait for a background lane of this session to return (default 40 min); prints each
                    as `<label> (<agent id>)`; exit 7 when none returned in time. Run it in the background.
   table --if-changed   the table, or, when its rows match the table of an earlier report of this session, the notice

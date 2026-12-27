@@ -78,8 +78,8 @@ LANE_TURN_SECONDS of a counted block is the same turn. Count file: <state folder
 {"turn", "count", "last_stop"}; when it cannot be written the lane check does not block. Drops since the last
 stop and the lane check's own `lane check could not judge: ...` lines are notices. An error inside the lane
 check prints one `hook_context: lane check error ...` line on stderr and a `[devenv] lane check error ...`
-systemMessage, and keeps the context output; a count file that cannot be written passes the stop with a
-`[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every stop. Close lines
+systemMessage, and keeps the context output; a count file that cannot be written passes a stop it would block with a
+`[devenv] lane check could not record its block count ...` systemMessage. Both repeat on every such stop. Close lines
 (lane_ledger.text_closes: a line of its own in this turn's main text that starts with `lane-close: ` and goes on with
 the arguments of done, pending, add, defer or drop) are written to the ledger before the lane check judges, and one
 in the last message also turns the check on: an applied line is a notice, a refused one blocks like a row, a close
@@ -592,11 +592,12 @@ def context_part(data, root, settings, home=None):
 def load_lane_state(folder, key):
     """The lane block count of this session; a missing file is no count yet. A file that cannot be read, holds no
     object, or holds one whose fields are not what the stop writes (`turn` text or null, `count` a whole number 0 or
-    more, `last_stop` a number) sets "damaged", so the stop says so instead of starting the count again."""
+    more, `last_stop` a number) sets "damaged", so a stop that would block says so instead of starting the count again;
+    any other stop, one with returns alone too, starts it again without a word."""
     damaged, found = False, True
     try:
         data = json.loads(load_sibling("devenv_state").regular_text(folder / f"{key}.json"))  # a FIFO: damaged
-    except (FileNotFoundError, NotADirectoryError):  # no count yet (a save that fails then says so)
+    except (FileNotFoundError, NotADirectoryError):  # no count yet (a save that fails at a block then says so)
         data, found = {}, False
     except (OSError, ValueError):
         data, damaged = {}, True
@@ -618,7 +619,7 @@ def shown(lanes, verdict, session, ids, started):
         return
     try:
         lanes.record_shown(verdict["ledger"], session, ids, started)
-    except Exception as exc:  # the stop's output stays as decided; the next stop shows them again
+    except Exception as exc:  # the stop's output stays as decided; the next block shows them again
         warn(f"lane check could not record a shown return ({type(exc).__name__}: {exc})")
 
 
