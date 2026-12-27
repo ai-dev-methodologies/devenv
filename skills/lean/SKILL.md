@@ -107,6 +107,10 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    One exception to the Write rule: when a lane's write of its verdict file is refused, write the text it returns
    between `--- verdict ---` and `--- end ---` to the verdict file as it came, without a change, and record that
    file with `review record <dir> <verdict file>` and no `--from-file`.
+   Handle a returned lane with one command, `lanes settle <lane>`, and `--verdict <verdict file>` when it returned a
+   verdict (with the same `--from-file` and `--line2` as above for a saved return): it records the verdict as
+   `review record` does, marks the lane done and names the waiting rows that waited on it, in at most six lines. Run
+   the same command again after a failure; it writes nothing twice. Then dispatch, defer or drop the rows it names.
    When the call names an order file, keep its prompt within 800 characters: the file lines, the lines the agent
    type asks for, and what the order does not say.
    An agent whose definition has the pointer rule (the implementers) writes the whole return to the file the

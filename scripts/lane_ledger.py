@@ -18,6 +18,13 @@ session folder.
                    with that one not among them, it is refused). It is handled up to that
                    TaskStop: a prompt to the lane after it opens the lane again, a return after it is a return to
                    handle, and the next stop shows the note.
+  settle <lane> [--verdict <path> [--from-file <saved return> --line2 <text>]]   one returned lane handled in one
+                   command (cmd_settle): the round of its verdict as `review record <folder of the verdict> <path>`
+                   writes it, then its `done` mark, then the names of the waiting rows whose lane or files blocker
+                   names it (no row is changed). What `done` or `review record` refuses is refused with their reason,
+                   and `done` is judged before the round is written. Run again, it writes nothing twice. At most six
+                   lines: `settled:`, `<key> r<round>: H n · M n · L n`, `next:`, `waiting on it:`, one reason and one
+                   line of warnings.
   pending <lane> --note <why>   a returned lane that will be woken again: running for blockers, not a return to
                    handle, until it returns again; run again on a pending lane gone stale, it renews it
   drop <name> --note <why>   the row leaves the table; the next stop shows the note
@@ -57,7 +64,8 @@ its main transcript, the folder the Stop hook judges), else the folder the comma
 Exit: 0 done · 1 the ledger could not be written · 2 usage, or a `done` or `pending` target that lanes share as
 their description · 3 no session id · 5 no such row or lane, or `done` on a
 lane that has not returned, or a refused `done --stopped` · 6 no blocker holds (add, defer), or check found a row or a
-return to fix · 7 watch timed out.
+return to fix, or settle could not judge whether a row waited on the lane · 7 watch timed out. A verdict that
+`review record` refuses ends settle with that command's code (2, 3 or 5).
 Exit 8 (return): the lane returned but its text cannot be printed whole.
 
 Ledger: <state folder>/lanes/<project folder>-<sha1(project key)[:8]>.jsonl (state folder ~/.claude/state), one
@@ -134,8 +142,10 @@ lane check off (`off`, `## project-off` lane-check) the commands read the hand m
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -151,7 +161,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 KINDS = ("lane", "files", "user", "busy", "declared", "capacity", "run", "none")
-MUTATING = ("add", "defer", "done", "drop", "baseline", "pending")
+MUTATING = ("add", "defer", "done", "drop", "baseline", "pending", "settle")
 COMMANDS = MUTATING + ("table", "check", "watch", "return")
 WATCH_TIMEOUT_MIN, WATCH_POLL_SECONDS = 40, 15
 SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
@@ -2766,6 +2776,7 @@ USAGE = ("usage: lane_ledger.py add|defer <name> --blocker <kind> --evidence <te
          "[--files <path>...] [--eta-min N]\n"
          "       lane_ledger.py done <lane> [--stopped --note <text>] | pending <lane> --note <text> "
          "| drop <name> --note <text>\n"
+         "       lane_ledger.py settle <lane> [--verdict <path> [--from-file <saved return> --line2 <text>]]\n"
          "       lane_ledger.py baseline | table | check | watch [--timeout-min N]\n"
          "       lane_ledger.py table [--if-changed] | return <agent id or row name> [--lines A-B] [--page N]\n"
          f"       kinds: {', '.join(KINDS)}")
@@ -2868,6 +2879,8 @@ def parse(cmd: str, args: list) -> tuple:
         return (bool(args),)
     if cmd == "return":
         return parse_return(args)
+    if cmd == "settle":
+        return parse_settle(args)
     if args:
         raise Usage(f"{cmd} takes no arguments")
     return ()
@@ -2898,6 +2911,21 @@ def parse_return(args) -> tuple:
             found[arg] = int(value)
         i += 2
     return args[0], found.get("--lines"), found.get("--page")
+
+
+def parse_settle(args) -> tuple:
+    """(target, verdict path or None, saved return or None, its second line or None) of `settle`. That --from-file and
+    --line2 go together is `review record`'s own check."""
+    if not args or args[0].startswith("--"):
+        raise Usage("settle takes one lane first")
+    found = {}
+    for i in range(1, len(args), 2):
+        if args[i] not in ("--verdict", "--from-file", "--line2") or args[i] in found or i + 1 >= len(args):
+            raise Usage(f"settle: {args[i]!r} is no option of it, is given twice or has no value")
+        found[args[i]] = args[i + 1]
+    if found and "--verdict" not in found:
+        raise Usage("settle: --from-file and --line2 go with --verdict")
+    return args[0], found.get("--verdict"), found.get("--from-file"), found.get("--line2")
 
 
 def projects_folders(home) -> list[Path]:
@@ -3070,6 +3098,126 @@ def cmd_drop(ctx, name, note) -> int:
         return EXIT_WRITE
     say(f"lanes: dropped {name}")
     return 0
+
+
+# --- `settle`: one returned lane handled in one command --------------------------------------------------------
+RECORDED = re.compile(r"(already )?recorded: (\S+) round (\d+): (H \d+ · M \d+ · L \d+)")  # `review record`, line 1
+
+
+def settled_row(rr, verdict: Path, saved, line2, state: Path, top: Path):
+    """(the round ledger row, every row) when the verdict file's bytes already have a row of its key and are the bytes
+    of the saved return `saved`, whose second line is `line2`; else None, and `review record` judges the call. Without
+    this a run that made the verdict file and then failed could not be run again: --from-file never takes a file that
+    is there. Raises review_rounds.Stop for a round ledger that cannot be read."""
+    ds = sibling("devenv_state")
+    try:
+        data = ds.regular_bytes(verdict)
+        if ds.regular_bytes(Path(saved).expanduser()) != data:
+            return None
+        lines = data.decode("utf-8").splitlines()
+    except (OSError, RuntimeError, UnicodeDecodeError):
+        return None
+    if len(lines) < 2 or lines[1].strip() != line2.strip():
+        return None
+    rows, digest = rr.read_rows(state / rr.LEDGER_NAME, top), hashlib.sha256(data).hexdigest()
+    row = next((r for r in rows if r[0] == rr.key_of(verdict) and r[5] == digest), None)
+    return None if row is None else (row, rows)
+
+
+def settle_round(rr, verdict: str, saved, line2) -> list[str]:
+    """[`<key> r<round>: H n · M n · L n`, the `next:` line] of the verdict file `verdict` (read from the current
+    folder), recorded by review_rounds.record in the repository that holds it; ` (already recorded)` ends the first
+    line when this call wrote no row. The structure review line names the command that prints its return rules in
+    place of the rules. Raises review_rounds.Stop for what `review record` refuses, or OSError."""
+    path = Path.cwd() / verdict
+    call = ["record", str(path.parent), str(path)]
+    args = rr.parse(call + [w for flag, value in (("--from-file", saved), ("--line2", line2)) if value is not None
+                            for w in (flag, value)])
+    top, state = rr.state_location(Path(args.dir), args.home)
+    known = settled_row(rr, path, saved, line2, state, top) if saved is not None else None
+    if known is not None:
+        (key, rnd, h, m, l, *_), rows = known
+        if key.endswith(rr.STRUCTURE_ENDING):  # `review record` refuses it without --from-file: the row answers
+            now = rr.unit_state(rows, key)
+            return [f"{key} r{rnd}: H {h} · M {m} · L {l} (already recorded)",
+                    f"next: before the next order or review of {now['unit']}, write the chosen option in "
+                    f"main-{now['unit']}.md as the line `{rr.KO_STRUCTURE['chosen']} {key} r{rnd} · <option> · <reason>`"
+                    + (" and record the user's decision" if now["structures"] >= 2 else "")]
+        args = rr.parse(call)
+    first, step = rr.record(args, state, top).split("\n")[:2]
+    again, key, rnd, counts = RECORDED.match(first).groups()
+    if step.startswith("next: structure review"):
+        rules = rr.structure_rules_tail(path.resolve(strict=False).parent, rr.unit_state([], key)["unit"], top)
+        command = re.search(r"`(cd .+? && )?dispatch_check\.py (plan .+? --role structure)`", rules)
+        if command is not None and step.endswith(rules):  # none for a unit no structure verdict can be ordered for
+            step = f"{step[:-len(rules)]} (rules: {command.group(1) or ''}dispatch {command.group(2)})"
+    return [f"{key} r{rnd}: {counts}" + (" (already recorded)" if again else ""), step]
+
+
+def waited_on(ctx, lane) -> tuple[list[str], list[str]]:
+    """(the waiting rows with a lane or files blocker that names `lane`, found as judge_blocker finds it; `<row>: <why
+    not judged>` for each row whose evidence is a description `lane` shares with other lanes)."""
+    names, unclear = [], {}
+    for name, row in ctx.waiting.items():
+        for b in row["blockers"]:
+            ev = b.get("evidence")
+            if b.get("kind") not in ("lane", "files") or not isinstance(ev, str):
+                continue
+            found, shared = lane_match(ctx.lanes, ev)
+            if b["kind"] == "lane" and ev in ctx.waiting and (found is None or found["state"] != RUNNING):
+                continue  # judge_blocker follows the waiting row of that name
+            if found is not None and found["agent_id"] == lane["agent_id"]:
+                names.append(name)
+                break
+            if any(l["agent_id"] == lane["agent_id"] for l in shared):
+                unclear[name] = f"{one_line(name)}: {ambiguous_text(ev, shared)}"
+    return names, [why for name, why in unclear.items() if name not in names]
+
+
+def settle(ctx, target, verdict, saved, line2) -> tuple[int, list[str], list[str]]:
+    """(the exit code, the lines for stdout, the lines for stderr) of cmd_settle."""
+    lane, shared = lane_match(ctx.lanes, target)
+    if shared:
+        return EXIT_USAGE, [], [f"lanes: {ambiguous_text(target, shared)}"]
+    event, why = done_check(lane, target)  # before the round is written: a refused lane leaves no round
+    if event is None:
+        return EXIT_NOT_FOUND, [], [f"lanes: {why}"]
+    label, out = f"{one_line(lane_label(lane))} ({lane['agent_id']})", []
+    unmarked = f"lanes: settle: not written: the done mark of {label}"
+    if verdict is not None:
+        rr = sibling("review_rounds")
+        try:
+            out = settle_round(rr, verdict, saved, line2)
+        except rr.Stop as exc:
+            return exc.code, [], [f"lanes: settle: the verdict is not recorded: {one_line(exc.reason)}", unmarked]
+        except OSError as exc:
+            return EXIT_WRITE, [], [f"lanes: settle: the record ended in an error: {one_line(exc)}", unmarked]
+    closed, back = ctx.folded["done"].get(lane["agent_id"]), lane["returned_at"]
+    marked = lane["state"] == RETURNED and None not in (closed, back) and closed >= back  # this return, no earlier one
+    if not marked and not write(ctx, event):
+        return EXIT_WRITE, out, [f"lanes: settle: written: {line}" for line in out[:1]] + [
+            f"{unmarked}; run the same command again"]
+    names, unclear = waited_on(ctx, lane)
+    out = [f"settled: {label}" + (" (already marked done)" if marked else ""), *out]
+    if names:
+        out.append(f"waiting on it: {', '.join(map(one_line, names))}")
+    if unclear:
+        return EXIT_INVALID, out, [f"lanes: settle: not judged whether it waited on the lane: {'; '.join(unclear)}"]
+    return 0, out, []
+
+
+def cmd_settle(ctx, parsed, warns) -> int:
+    """A returned lane handled in one command: its verdict's round, its done mark, the rows that waited on it. The
+    layer warnings (`warns`, and those of the record) and a failed write's reason come as one line."""
+    notes = io.StringIO()
+    with contextlib.redirect_stderr(notes):
+        code, out, err = settle(ctx, *parsed)
+    joined = " | ".join(dict.fromkeys([*warns, *notes.getvalue().splitlines()]))
+    for line in out:
+        say(line)
+    for line in ([joined] if joined else []) + err:
+        say(line, err=True)
+    return code
 
 
 def baseline_text(ev) -> str:
@@ -3364,7 +3512,7 @@ def main(argv=None) -> int:
     session_dir, transcript = find_session(home, sid)
     cwd = session_cwd(transcript) or Path.cwd()  # the folder the Stop hook judges, wherever the command runs
     settings, warns = load_settings(cwd, home)
-    for w in warns:
+    for w in warns if cmd != "settle" else ():  # cmd_settle keeps them to one line
         say(w, err=True)
     rl = sibling("rules_layer")  # with the lane check off here, the commands keep the hand marks alone
     judged = not (settings["off"] or "lane-check" in rl.project_off_here(rl.user_file(home)[0], cwd)[0])
@@ -3377,6 +3525,8 @@ def main(argv=None) -> int:
         return cmd_row(ctx, cmd, parsed)
     if cmd == "done":
         return cmd_done(ctx, *parsed)
+    if cmd == "settle":
+        return cmd_settle(ctx, parsed, warns)
     if cmd == "drop":
         return cmd_drop(ctx, *parsed)
     if cmd == "pending":

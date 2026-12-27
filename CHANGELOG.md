@@ -9,6 +9,7 @@ same value that every run writes to the run log as `version`.
 ### Added
 
 - `scripts/improve_find.py` counts from the session records of a window where the hooks stopped a session (refusals, Stop blocks, return send-backs, engine commands that ended in an error), asks the present `hook_read.py` again about refused calls, and prints kinds and counts only; it writes nothing under `~/.claude`, so it leaves no usage record (C-45).
+- `lanes settle <lane> [--verdict <path> [--from-file <saved return> --line2 <text>]]` handles one returned lane in one command: it records the verdict as `review record` does, writes the lane's `done` mark and names the waiting rows that waited on it, in at most six lines; run again it writes nothing twice, what `review record` or `lanes done` refuses it refuses with the same reason, and a subagent's call is refused like the other ledger changes (C-45).
 
 ### Changed
 

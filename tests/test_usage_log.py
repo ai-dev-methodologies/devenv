@@ -416,6 +416,7 @@ class RealRunTests(Case):
                 ("doctor.py", ["--verbose", "dev", "on"], None),  # a limit: `dev` reads as the option's value
                 ("lane_ledger.py", ["done", "x", "--note", "table"], "done"),
                 ("lane_ledger.py", ["x", "table"], None),
+                ("lane_ledger.py", ["settle", "x", "--verdict", "done"], "settle"),
                 ("context_budget.py", ["--cwd", "x", "--line"], "--line"),
                 ("handoff_state.py", ["x", "--after-all", "--resume"], "--resume"),
                 ("handoff_state.py", ["-h"], "handoff"),
