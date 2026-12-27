@@ -8,6 +8,7 @@ The samples follow the shapes of real verdicts and returns, with names and paths
 import importlib.util
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -476,7 +477,7 @@ class NotCutTests(LaneCase):  # (b)
         self.assertIsNone(lane_text.lane_file(str(other), None, None))
 
     def test_another_command_keeps_the_general_limits(self):
-        path = self.lane_writes(self.proj / "a.md", words(180, 30))
+        path = self.lane_writes(self.proj / "a.md", words(120, 30))
         text = path.read_text(encoding="utf-8")
         for command in ("cat a.md; git diff", "cat a.md | head -40", "sed -n '1,80p' a.md", "cat -n a.md",
                         "cat a.md b.md", "cat < a.md", "cd . && cat a.md", "head a.md", "cat 'a.md", "cat *.md",
@@ -1110,6 +1111,241 @@ class CostTests(LaneCase):  # (k)
             self.assertIsNone(lane_text.lane_file(path, None, self.root))
             spent.append(time.perf_counter() - started)
         self.assertLessEqual(min(spent), 0.040)
+
+
+MIDDLE = re.compile(r"\[devenv\] lines (\d+)-(\d+) of (\d+) not shown; full output: (.+) "
+                    r"\(Read it with offset=(\d+) limit=(\d+)\)")
+TRAILING = re.compile(r"\[devenv\] (\d+) lines, cut where marked; full output: (.+)")
+
+
+def kept(case, out, text, read_lines=400):
+    """The path of the full output that `out`, the shortened form of `text`, names, after the promise is checked: the
+    rows shown (each its line, or that line cut and saying by how much) and the range the notice names are every line of
+    `text`, none twice; offset and limit lead to that range; and `out` is at most 3,000 characters."""
+    case.assertIsNotNone(out, "the output came as it was")
+    case.assertLessEqual(len(out), 3000)
+    lines = text.split("\n")
+    lines = lines[:-1] if lines[-1] == "" else lines
+    rows = out.split("\n")
+    notices = [(n, m) for n, m in ((n, MIDDLE.fullmatch(row)) for n, row in enumerate(rows)) if m]
+    if notices:
+        case.assertEqual(1, len(notices), out)
+        at, m = notices[0]
+        first, last, count, offset, limit = (int(m.group(g)) for g in (1, 2, 3, 5, 6))
+        head, tail, path = rows[:at], rows[at + 1:], m.group(4)
+        case.assertEqual((len(lines), first, min(last - first + 1, read_lines)), (count, offset, limit))
+        case.assertTrue(1 <= first <= last <= len(lines), (first, last))
+        case.assertEqual((first - 1, len(lines) - last), (len(head), len(tail)), out)
+        pairs = list(zip(head, lines[:first - 1])) + list(zip(tail, lines[last:]))
+    else:
+        m = TRAILING.fullmatch(rows[-1])
+        case.assertIsNotNone(m, rows[-1])
+        path = m.group(2)
+        case.assertEqual((len(lines), len(lines)), (int(m.group(1)), len(rows) - 1), out)
+        pairs = list(zip(rows[:-1], lines))
+    for row, whole in pairs:
+        if row != whole:
+            marks = [(row[:m.start()], int(m.group(1)), row[m.end():]) for m in CUT.finditer(row)]
+            case.assertTrue([left for front, left, back in marks if left > 0 and whole.startswith(front)
+                             and whole.endswith(back) and len(front) + left + len(back) == len(whole)], row)
+    return path
+
+
+class JoinedTests(LaneCase):  # a command that opens a subagent's text among other words
+    TEXT = words(60, 93)  # 5,640 characters in 60 lines: within the general limits
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.lane_writes(self.proj / "a.md", self.TEXT)
+
+    def joined(self, command="cat a.md; ls", stdout=None, **extra):
+        return self.bash_input(command, self.TEXT if stdout is None else stdout, **extra)
+
+    def untouched(self, data):
+        self.assertEqual((0, None, ""), self.call("hook_bash.py", data, "--out-dir", str(self.tmp / "out")))
+
+    def assert_kept(self, data):
+        new = self.post(data)
+        self.assertIsNotNone(new, data["tool_input"]["command"])
+        stdout = data["tool_response"]["stdout"]
+        saved = Path(kept(self, new["stdout"], stdout)).read_text(encoding="utf-8")
+        self.assertTrue(saved.startswith(stdout))
+        return new
+
+    def git(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "-C", str(self.proj), *args], check=True, capture_output=True, env=env, timeout=60)
+
+    def test_commands_that_open_the_text_among_other_words(self):
+        other = self.tmp / "other folder" / "x"
+        self.lane_writes(other / "far.md", self.TEXT)
+        self.lane_writes(self.proj / "sub" / "only.md", self.TEXT)
+        self.lane_writes(self.proj / "b.md", self.TEXT)
+        lines = self.TEXT.split("\n")
+        for command in (f"cd '{other}' && cat far.md", "cd sub && cat only.md", "git status; cat a.md",
+                        "sed -n '1,60p' a.md; ls", "cat a.md | head -80", "cat a.md b.md", f"grep -n row {self.path}"):
+            with self.subTest(command):
+                new = self.assert_kept(self.joined(command))
+                rows = new["stdout"].split("\n")
+                self.assertEqual((lines[0], lines[59]), (rows[0], rows[-1]))
+                self.assertIn(" not shown; full output: ", new["stdout"])
+
+    def test_only_stdout_changes(self):
+        data = self.joined()
+        data["tool_response"]["extra"] = "kept"
+        new = self.post(data)
+        self.assertEqual(dict(data["tool_response"], stdout=None), dict(new, stdout=None))
+
+    def test_the_room_goes_two_thirds_to_the_start(self):
+        rows = self.post(self.joined())["stdout"].split("\n")
+        at = next(n for n, row in enumerate(rows) if MIDDLE.fullmatch(row))
+        room = 3000 - len(rows[at]) + 2  # a notice reserved with the widest numbers is a few characters longer
+        head, tail = 94 * at, 94 * (len(rows) - at - 1)
+        self.assertTrue(room * 2 // 3 - 94 - 8 <= head <= room * 2 // 3, (head, room))
+        self.assertTrue(room // 3 - 94 - 8 <= tail <= room // 3 + 8, (tail, room))
+
+    def test_the_promise_holds_for_random_outputs(self):
+        lane_text = load("lane_text")
+        rand = random.Random(20261225)
+        path = "/srv/somebody/plugins/data/bash-out/20261225T000000000000Z-0123abcd.txt"
+        done = 0
+        while done < 500:
+            longest = rand.choice((1, 40, 200, 1000, 6000))
+            rows = ["" if rand.random() < 0.2 else
+                    f"{n}:".ljust(rand.randint(1, longest), rand.choice("xy가"))
+                    for n in range(rand.randint(1, rand.choice((2, 3, 20, 200, 900))))]
+            text = "\n".join(rows) + rand.choice(("", "\n"))
+            if len(text) <= 4000:
+                continue
+            done += 1
+            read_lines = rand.choice((1, 20, 400))
+            self.assertEqual(path, kept(self, lane_text.joined(text, path, read_lines), text, read_lines))
+
+    def test_long_and_blank_lines(self):
+        for name, text in (("one line", "y" * 5000), ("a long line between two", "a\n" + "b" * 4900 + "\nc\n"),
+                           ("two long lines", "a" * 3000 + "\n" + "b" * 3000),
+                           ("blank lines", "head\n" + "\n" * 5000 + "tail\n"), ("only newlines", "\n" * 4001)):
+            with self.subTest(name):
+                self.assert_kept(self.joined(stdout=text))
+        self.assertIn("\n[devenv] 1 lines, cut where marked; full output: ",
+                      self.post(self.joined(stdout="y" * 5000))["stdout"])
+
+    def test_the_outputs_that_stay(self):
+        self.assert_kept(self.joined(stdout=self.TEXT[:4001]))
+        self.assert_kept(self.joined("cat a.md python-notes.md"))
+        self.assert_kept(self.joined("grep uvx a.md; ls uv.lock"))
+        self.untouched(self.joined(stdout=self.TEXT[:4000]))
+        for command in ("python x.py; cat a.md", "uv run x; cat a.md", "/usr/bin/python3 -c 'pass'; cat a.md",
+                        "python3<<'EOF'\nprint()\nEOF\ncat a.md", "echo `python3 -V`; cat a.md",
+                        "PY=python3; $PY x; cat a.md", "cat a.md | python3", "cat $D/a.md", "cat nothing.md; ls",
+                        "ls; git diff"):
+            with self.subTest(command):
+                self.untouched(self.joined(command))
+        self.put(self.proj / "plain.md", self.TEXT)  # no subagent wrote it
+        self.untouched(self.joined("cat plain.md; ls"))
+        self.untouched(self.joined(agent_id="a1"))
+        for change in ({"persistedOutputPath": "/tmp/copy.txt"}, {"interrupted": True}, {"isImage": True}):
+            with self.subTest(**change):
+                self.untouched(self.joined(response=change))
+        self.lean(False)
+        self.untouched(self.joined())
+        self.lean(True)
+        self.prompt("the full text, please")
+        self.untouched(self.joined())
+        self.prompt("thanks")
+        self.assert_kept(self.joined())
+        self.git("init", "-q")
+        self.assert_kept(self.joined())
+        self.git("add", "a.md")
+        self.untouched(self.joined())
+
+    def test_an_output_that_cannot_be_saved_stays(self):
+        self.put(self.tmp / "out", "a file where the folder should be")
+        self.untouched(self.joined())
+
+    def test_a_cat_of_one_file_is_left_to_its_own_rule(self):
+        self.put(self.home / ".claude" / "devenv.local.md",
+                 "## lean-limits\nlane_file_lines: 100\nlane_file_chars: 9000\n")
+        self.untouched(self.joined("cat a.md"))
+        self.assert_kept(self.joined("cat a.md; ls"))
+
+    def test_stderr_comes_as_under_the_general_limits(self):
+        data = self.joined()
+        data["tool_response"]["stderr"] = short = "".join(f"error {n}\n" for n in range(40))
+        self.assertEqual(short, self.assert_kept(data)["stderr"])
+        errors = "".join(f"error {n}\n" for n in range(1, 202))
+        data["tool_response"]["stderr"] = errors
+        data["tool_response"]["extra"] = "kept"
+        new = self.assert_kept(data)
+        rows = new["stderr"].splitlines()
+        self.assertEqual(([f"error {n}" for n in range(1, 11)], 11), (rows[:10], len(rows)))
+        saved = re.fullmatch(r"\[devenv\] stderr of 201 lines/\d+ bytes cut; full output: (.+) "
+                             r"\(read it with offset/limit\)", rows[10]).group(1)
+        self.assertEqual(self.TEXT + "[devenv] stderr:\n" + errors, Path(saved).read_text(encoding="utf-8"))
+        self.assertEqual(dict(data["tool_response"], stdout=None, stderr=None), dict(new, stdout=None, stderr=None))
+
+    def test_an_unreadable_lean_state_counts_as_on(self):
+        (self.root / "lean-mode.json").write_text("{", encoding="utf-8")
+        code, out, _ = self.call("hook_bash.py", self.joined(), "--out-dir", str(self.tmp / "out"))
+        self.assertEqual(0, code)
+        self.assertIn("lean state unknown", out["systemMessage"])
+        kept(self, out["hookSpecificOutput"]["updatedToolOutput"]["stdout"], self.TEXT)
+
+    def test_without_the_module_the_general_limits_hold(self):
+        self.scripts = self.tmp / "copy" / "scripts"
+        for part in ("scripts", "baseline"):
+            shutil.copytree(ROOT / part, self.tmp / "copy" / part, ignore=shutil.ignore_patterns("__pycache__"))
+        (self.scripts / "lane_text.py").unlink()
+        self.untouched(self.joined())
+        self.assertIn("300 lines/", self.post(self.joined(stdout=words(300, 30)))["stdout"])
+
+    @unittest.skipUnless(POSIX, "a stand-in git script")
+    def test_a_short_output_costs_no_more_git_calls_than_before(self):
+        self.git("init", "-q")
+        count = self.tmp / "git-calls"
+        stand_in = self.put(self.tmp / "bin" / "git",
+                            f"#!/bin/sh\necho x >> '{count}'\nexec '{shutil.which('git')}' \"$@\"\n")
+        stand_in.chmod(0o755)
+        self.env = {"PATH": f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}"}
+        self.untouched(self.joined(stdout=self.TEXT[:4000]))
+        self.assertEqual(GIT_CALLS_BEFORE, len(count.read_text().splitlines()) if count.exists() else 0)
+
+    def test_an_output_over_the_general_limits_gets_the_start_and_the_end(self):
+        stdout = words(300, 30)
+        self.assertNotIn("replaced; full output:", self.assert_kept(self.joined(stdout=stdout))["stdout"])
+        many = words(600, 30)
+        new = self.assert_kept(self.joined(stdout=many))["stdout"]
+        first, last, limit = map(int, re.search(r"lines (\d+)-(\d+) of 600 .* limit=(\d+)\)", new).groups())
+        self.assertGreater(last - first + 1, 400)
+        self.assertEqual(400, limit)
+
+    def test_the_decision_is_recorded_without_the_path_or_the_command(self):
+        load("devenv_state").dev_set(True, root=self.root)
+        self.post(self.joined("cat a.md; echo marker-word"))
+        lines = (self.root / "events.jsonl").read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in lines.splitlines()]
+        rows = [{k: r.get(k) for k in ("kind", "lines", "bytes", "replaced", "whole", "read", "joined")} for r in rows]
+        self.assertEqual([{"kind": "lane_replace", "lines": 60, "bytes": 5640, "replaced": 1, "whole": 0, "read": 0,
+                           "joined": 1}], rows)
+        self.assertNotIn("a.md", lines)
+        self.assertNotIn("marker-word", lines)
+
+    def test_a_text_under_home_is_found(self):
+        self.lane_writes(self.home / "h.md", self.TEXT)
+        self.assert_kept(self.joined("cat ~/h.md; ls"))
+        self.assert_kept(self.joined("cd ~ && cat h.md"))
+
+    def test_the_first_eight_names_and_three_folders_are_asked(self):
+        names = " ".join(f"n{n}.md" for n in range(7))
+        self.assert_kept(self.joined(f"cat n0.md {names} a.md"))  # the same name again is no second one
+        self.untouched(self.joined(f"cat {names} n7.md a.md"))
+        self.lane_writes(self.tmp / "d" / "deep.md", self.TEXT)
+        three = f"cd x; (cd y); cd z\ncd {self.tmp / 'd'}; cat deep.md"
+        self.untouched(self.joined(three))
+        self.assert_kept(self.joined(f"cd x && cd y; cd {self.tmp / 'd'} && cat deep.md"))
+
+
+GIT_CALLS_BEFORE = 1  # counted on the hook before the joined rule, for this input
 
 
 if __name__ == "__main__":

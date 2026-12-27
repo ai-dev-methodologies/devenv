@@ -243,5 +243,437 @@ class InputTests(HookCase):
                     self.assertPassed(stdin, PYTHONIOENCODING="ascii")
 
 
+def rows_text(n, limit=12, finished=None):
+    return (f"[devenv] Denied: the task list already holds {n} rows (limit {limit}); every row is sent to the model "
+            "again with each task reminder. Nothing was created. "
+            + (f"Finished rows: {finished}. " if finished else "")
+            + f"Next: take at least {n - limit + 1} rows off the list, and after those calls have returned, send this "
+              "call again in a new message. Delete finished rows with TaskUpdate (status \"deleted\"). Fold the rows "
+              "of one piece of work into one row. Move work that only waits into the file where this project keeps its "
+              "remaining work (the lane ledger does not carry over to the next session). Before you delete any row, a "
+              "finished one too, read it with TaskGet and save what that file does not hold. If it cannot wait, add it "
+              "to the description of a related row with TaskUpdate (read the row with TaskGet first; a description "
+              "replaces the saved one); with no related row, write it into that file as work to do now.")
+
+
+def rows(total, *finished):
+    """{id: status} of rows 1 to `total`, the ones in `finished` completed."""
+    return {str(i): "completed" if i in finished else "pending" for i in range(1, total + 1)}
+
+
+class RowsCase(HookCase):
+    """A made-up main transcript: `notice`, `create` and `update` add the records Claude Code writes."""
+    TITLE = "ROW-TITLE-NOT-TO-REPEAT"
+
+    def setUp(self):
+        super().setUp()
+        # its own repository, so the row limit of one around the temporary folder is not read
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True, capture_output=True)
+        self.transcript = self.tmp / "main.jsonl"
+        self.lines = []
+        self.calls = 0
+
+    def add(self, **record):
+        self.lines.append(json.dumps(record, ensure_ascii=False))
+
+    def notice(self, listed, **fields):
+        """A task reminder; `listed` is {id: status}, or a number of pending rows."""
+        listed = rows(listed) if isinstance(listed, int) else listed
+        content = [{"id": i, "subject": f"{self.TITLE} {i}", "status": s, "blockedBy": []} for i, s in listed.items()]
+        self.add(type="attachment", **fields,
+                 attachment={"type": "task_reminder", "content": content, "itemCount": len(content)})
+
+    def exchange(self, name, tool_input, result, text="ok", call_type="assistant", answer_type="user"):
+        self.calls += 1
+        use = f"toolu_{self.calls}"
+        self.add(type=call_type, message={"role": "assistant", "content": [
+            {"type": "tool_use", "id": use, "name": name, "input": tool_input}]})
+        self.add(type=answer_type, toolUseResult=result, message={"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": use, "content": text}]})
+
+    def create(self, row, **kinds):
+        self.exchange("TaskCreate", {"subject": self.TITLE, "description": "d"},
+                      {"task": {"id": str(row), "subject": self.TITLE}}, **kinds)
+
+    def update(self, row, status, was="pending"):
+        self.exchange("TaskUpdate", {"taskId": str(row), "status": status},
+                      {"success": True, "taskId": str(row), "updatedFields": ["status"],
+                       "statusChange": {"from": was, "to": status}})
+
+    def new_task(self, tool="TaskCreate", **tool_input):
+        """The call the hook judges, with the transcript as written so far."""
+        self.transcript.write_text("".join(line + "\n" for line in self.lines), encoding="utf-8")
+        tool_input = tool_input or {"subject": "a new task", "description": "d"}
+        return dict(self.call(tool, **tool_input), transcript_path=str(self.transcript))
+
+    def assertFull(self, payload, n, limit=12, finished=None, keys=("hookSpecificOutput",)):
+        """The one answer of a refusal for the rows: exactly these keys and this text (no `updatedInput`)."""
+        code, out, err = self.run_hook(payload)
+        self.assertEqual((0, ""), (code, err))
+        self.assertIsNotNone(out, "the call was let through")
+        self.assertEqual(set(keys), set(out))
+        self.assertEqual({"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                          "permissionDecisionReason": rows_text(n, limit, finished)},
+                         out["hookSpecificOutput"])
+        self.assertNotIn("NOT-TO-REPEAT", json.dumps(out))
+        return out
+
+
+class RowCountTests(RowsCase):
+    def test_a_full_list_refuses_a_new_task(self):
+        for total in (12, 36):
+            with self.subTest(rows=total):
+                self.lines = []
+                self.notice(total)
+                self.assertFull(self.new_task(), total)
+
+    def test_eleven_rows_pass_in_silence(self):
+        self.notice(rows(11, 3, 7))
+        self.assertPassed(self.new_task())
+
+    def test_the_finished_rows_are_named_by_their_state_now(self):
+        self.notice(rows(12, 3, 7, 10))
+        self.update(2, "completed")
+        self.update(7, "in_progress", was="completed")
+        self.assertFull(self.new_task(), 12, finished="#2 #3 #10")
+
+    def test_at_most_ten_finished_rows_are_named(self):
+        self.notice(rows(36, *range(20, 30)))
+        self.assertFull(self.new_task(), 36, finished=" ".join(f"#{i}" for i in range(20, 30)))
+        self.update(5, "completed")
+        self.update(36, "completed")
+        self.assertFull(self.new_task(), 36,
+                        finished=" ".join(f"#{i}" for i in (5, *range(20, 29))) + " and 2 more")
+
+    def test_only_a_number_made_of_digits_is_named(self):
+        self.notice(dict(rows(11), **{"NOT-TO-REPEAT": "completed", "\u00b2": "completed"}))
+        self.assertFull(self.new_task(), 13)
+
+    def test_successful_calls_after_the_notice_count(self):
+        self.notice(11)
+        self.create(12)
+        self.assertFull(self.new_task(), 12)
+        self.update(12, "deleted")
+        self.assertPassed(self.new_task())
+
+    def test_a_row_deleted_after_the_notice_does_not_count(self):
+        self.notice(rows(12, 4))
+        self.update(4, "deleted", was="completed")
+        self.assertPassed(self.new_task())
+
+    def test_calls_that_changed_nothing_do_not_count(self):
+        self.notice(11)
+        self.exchange("TaskCreate", {"subject": "x"}, "Error: refused", "refused")
+        self.assertPassed(self.new_task())
+        self.create(12)
+        for result in ("Error: refused by a hook",
+                       {"success": False, "taskId": "4", "updatedFields": [], "error": "busy"}):
+            self.exchange("TaskUpdate", {"taskId": "4", "status": "deleted"}, result, "refused")
+        self.exchange("TaskUpdate", {"taskId": "4", "status": "completed"}, "Error: refused by a hook", "refused")
+        self.assertFull(self.new_task(), 12)
+
+    def test_a_deletion_without_an_answer_yet_does_not_count(self):
+        self.notice(12)
+        self.add(type="assistant", message={"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_x", "name": "TaskUpdate",
+             "input": {"taskId": "4", "status": "deleted"}}]})
+        self.assertFull(self.new_task(), 12)
+
+    def test_a_repeated_call_in_another_kind_of_record_does_not_count(self):
+        self.notice(11)
+        self.create(12, call_type="api-request-blob", answer_type="api-request-blob")
+        self.create(13, call_type="api-request-blob")
+        self.create(14, answer_type="api-request-blob")
+        self.assertPassed(self.new_task())
+
+    def test_an_answer_written_twice_counts_once(self):
+        self.notice(10)
+        self.create(12)
+        answer = self.lines[-1]
+        self.update(12, "deleted")
+        self.lines.append(answer)
+        self.create(11)
+        self.assertPassed(self.new_task())
+        self.notice(11)  # the answer again, now with a notice between the two
+        self.lines.append(answer)
+        self.assertPassed(self.new_task())
+        self.create(13)
+        self.assertFull(self.new_task(), 12)
+
+    def test_the_last_notice_is_the_one_that_counts(self):
+        self.notice(36)
+        self.create(37)
+        self.notice(5)
+        self.assertPassed(self.new_task())
+        self.notice(14)
+        self.assertFull(self.new_task(), 14)
+
+    def test_a_line_separator_inside_a_record_does_not_cut_it(self):
+        self.notice(11)
+        text = "a\u2028b\u0085c"
+        self.exchange("TaskCreate", {"subject": text}, {"task": {"id": "12", "subject": text}})
+        self.assertFull(self.new_task(), 12)
+
+
+class WayOutTests(RowsCase):
+    def test_the_same_call_passes_once_enough_rows_are_gone(self):
+        for total, k in ((12, 1), (36, 25)):
+            with self.subTest(rows=total):
+                self.lines = []
+                self.notice(total)
+                for row in range(1, k):
+                    self.update(row, "deleted")
+                self.assertFull(self.new_task(), 12)
+                self.update(k, "deleted")
+                self.assertPassed(self.new_task())
+
+    def test_an_update_is_never_refused_for_the_rows(self):
+        self.notice(rows(36, 3, 7))
+        self.assertFull(self.new_task(), 36, finished="#3 #7")
+        for fields in ({"taskId": "3", "status": "deleted"}, {"taskId": "7", "status": "deleted"},
+                       {"taskId": "9", "description": "more"}, {"taskId": "9", "subject": "short"}):
+            with self.subTest(fields=fields):
+                self.assertPassed(self.new_task("TaskUpdate", **fields))
+
+    def test_a_list_that_was_all_finished_is_not_counted_until_the_next_notice(self):
+        self.notice(rows(29, *range(1, 28)))
+        self.assertFull(self.new_task(), 29, finished=" ".join(f"#{i}" for i in range(1, 11)) + " and 17 more")
+        self.update(28, "completed")
+        self.update(29, "completed")
+        self.assertPassed(self.new_task())
+        self.create(30)
+        self.assertPassed(self.new_task())
+        self.notice(rows(12, 1))
+        self.assertFull(self.new_task(), 12, finished="#1")
+
+    def test_a_notice_of_finished_rows_only_is_not_counted(self):
+        self.notice(rows(12, *range(1, 13)))
+        self.assertPassed(self.new_task())
+
+    def test_an_empty_list_is_counted_from_zero(self):
+        self.notice(0)
+        for row in range(1, 12):
+            self.create(row)
+        self.assertPassed(self.new_task())
+        self.create(12)
+        self.assertFull(self.new_task(), 12)
+
+    def test_a_row_that_a_deletion_did_not_find_is_not_counted(self):
+        for name, result, text in (
+                ("error field", {"success": False, "taskId": "4", "updatedFields": [], "error": "Task not found"}, ""),
+                ("both, as a real session answers", {"success": False, "taskId": "4", "updatedFields": [],
+                                                     "error": "Task not found"}, "Task not found"),
+                ("answer text", {"success": False}, "Task not found"),
+                ("answer blocks", {"success": False}, [{"type": "text", "text": "Task not found"}]),
+                ("a string answer", "Task not found", "")):
+            with self.subTest(name):
+                self.lines = []
+                self.notice(12)
+                self.exchange("TaskUpdate", {"taskId": "4", "status": "deleted"}, result, text)
+                self.assertPassed(self.new_task())
+        for name, result, text in (
+                ("another hook's refusal", "Error: refused", "hook not found"),
+                ("another error", {"success": False, "error": "config file not found"}, ""),
+                ("another case", "Error: failed", [{"type": "text", "text": "Task #4 NOT FOUND"}]),
+                ("with more text", {"success": False, "error": "Task not found"}, "Task not found: refused by a hook"),
+                ("no text", {"success": False}, "")):
+            with self.subTest(name):
+                self.lines = []
+                self.notice(12)
+                self.exchange("TaskUpdate", {"taskId": "4", "status": "deleted"}, result, text)
+                self.assertFull(self.new_task(), 12)
+        self.lines = []
+        self.notice(12)
+        self.exchange("TaskUpdate", {"taskId": "4", "status": "completed"}, {"success": False}, "Task not found")
+        self.assertFull(self.new_task(), 12)
+
+
+class NotJudgedTests(RowsCase):
+    def test_a_subagent_is_not_held_to_the_rows(self):
+        self.notice(36)
+        self.assertPassed(dict(self.new_task(), agent_id="a1", agent_type="t"))
+        self.assertDenied(dict(self.new_task(subject="a" * 81), agent_id="a1", agent_type="t"), 81)
+
+    def test_lean_off_passes(self):
+        self.notice(36)
+        devenv_state.lean_set(False, str(self.proj), root=self.root)
+        self.assertPassed(self.new_task())
+
+    def test_rows_that_cannot_be_counted_are_said_only_while_lean_is_on(self):
+        missing = dict(self.new_task(), transcript_path=str(self.tmp / "main-missing.jsonl"))
+        self.add(type="attachment", attachment={"type": "task_reminder", "content": None, "itemCount": 1})
+        calls = (missing, self.new_task(), dict(self.new_task(), transcript_path=None))
+        for payload in calls:
+            self.assertNotCounted(payload)
+        self.break_state()  # an unreadable state is judged as on
+        self.assertNotCounted(missing)
+        (self.root / "lean-mode.json").unlink()
+        devenv_state.lean_set(False, str(self.proj), root=self.root)
+        for payload in calls:
+            self.assertPassed(payload)
+
+    def test_a_sidechain_record_is_not_read(self):
+        self.notice(36, isSidechain=True)
+        self.assertPassed(self.new_task())
+        self.notice(12)
+        self.notice(3, isSidechain=True)
+        self.assertFull(self.new_task(), 12)
+
+    def test_no_notice_in_reach_passes_in_silence(self):
+        call = self.new_task()
+        del call["transcript_path"]
+        self.assertPassed(call)
+        self.create(1)
+        self.assertPassed(self.new_task())
+        self.notice(36)
+        self.add(type="user", message={"role": "user", "content": "x" * 1000000})
+        self.assertFull(self.new_task(), 36)
+        self.add(type="user", message={"role": "user", "content": "x" * 50000})
+        self.assertPassed(self.new_task())
+
+    def assertNotCounted(self, payload):
+        err = self.assertError(self.run_hook(payload))
+        self.assertRegex(err, r"\Ahook_tasks: task rows not counted \([^()]+\); call let through\r?\n\Z")
+        for text in ("main", str(self.tmp), "NOT-TO-REPEAT"):
+            self.assertNotIn(text, err)
+
+    def test_a_transcript_that_cannot_be_read_is_said(self):
+        call = self.new_task()
+        cases = [("missing", str(self.tmp / "main-missing.jsonl")), ("folder", str(self.tmp)), ("a NUL", "main\x00"),
+                 ("a number", 7), ("null", None), ("a list", ["main"])]
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.tmp / "main-fifo")
+            cases.append(("fifo", str(self.tmp / "main-fifo")))
+        for name, value in cases:
+            with self.subTest(name):
+                self.assertNotCounted(dict(call, transcript_path=value))
+
+    def test_a_last_notice_of_another_shape_is_said(self):
+        for name, content in (("no content", None), ("text", "NOT-TO-REPEAT"), ("a dict", {"NOT-TO-REPEAT": 1}),
+                              ("rows of text", ["NOT-TO-REPEAT"]),
+                              ("a row without an id", [{"status": "pending", "subject": "x"}]),
+                              ("a row without a status", [{"id": "NOT-TO-REPEAT", "subject": "x"}]),
+                              ("rows without a subject", [{"id": str(i), "status": "pending"} for i in range(1, 13)]),
+                              ("a subject that is no text", [{"id": "1", "status": "pending", "subject": 7}])):
+            with self.subTest(name):
+                self.lines = []
+                self.notice(36)
+                self.add(type="attachment", attachment={"type": "task_reminder", "content": content, "itemCount": 1})
+                self.assertNotCounted(self.new_task())
+                self.notice(12)
+                self.assertFull(self.new_task(), 12)
+
+    def test_rows_that_cannot_be_counted_do_not_lift_the_refusal_of_a_long_subject(self):
+        call = self.new_task(subject="a" * 81)
+        self.assertDenied(dict(call, transcript_path=str(self.tmp / "main-missing.jsonl")), 81)
+
+
+class BothTests(RowsCase):
+    def slow_hook(self, seconds):
+        """A copy of the hook where opening the transcript leaves the file `opened`, takes `seconds` and fails, and
+        where no thread can be started (on Windows subprocess needs them)."""
+        scripts = self.tmp / "scripts"
+        scripts.mkdir()
+        for name in (HOOK.name, "devenv_state.py", "rules_layer.py", "lane_ledger.py"):
+            shutil.copy(SCRIPTS / name, scripts)
+        with open(scripts / "devenv_state.py", "a", encoding="utf-8") as fh:
+            fh.write(f"""
+
+import threading
+import time
+
+_open = regular_open
+
+
+def regular_open(path):
+    if not str(path).endswith("main.jsonl"):
+        return _open(path)
+    with open({str(self.tmp / "opened")!r}, "w"):
+        time.sleep({seconds})
+    raise OSError("slow")
+
+
+def _no_thread(self):
+    raise RuntimeError("can't start new thread")
+
+
+if sys.platform != "win32":
+    threading.Thread.start = _no_thread
+""")
+        return scripts / HOOK.name
+
+    def test_a_long_subject_is_refused_without_opening_the_transcript(self):
+        hook = self.slow_hook(12)
+        self.notice(12)
+        for tool, text in (("TaskCreate", TEXT_A), ("TaskUpdate", TEXT_B)):
+            deny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": text.format(n=81)}}
+            call = self.new_task(tool, subject="a" * 81)
+            no_path = {k: v for k, v in call.items() if k != "transcript_path"}
+            for name, payload in (("slow", call), ("no path", no_path), ("null", dict(call, transcript_path=None)),
+                                  ("missing", dict(call, transcript_path=str(self.tmp / "no" / "main.jsonl")))):
+                with self.subTest(tool=tool, transcript=name):
+                    self.assertEqual((0, deny, ""), self.run_hook(payload, hook=hook))
+                    self.assertFalse((self.tmp / "opened").exists(), "the transcript was opened")
+            with self.subTest(tool=tool, lean="unknown"):
+                self.break_state()
+                code, out, err = self.run_hook(call, hook=hook)
+                self.assertRegex(out.pop("systemMessage"), r"\A\[devenv\] lean state unknown \(.+\); a task subject of "
+                                                           r"81 characters judged as if lean mode were on\Z")
+                self.assertEqual((0, deny, ""), (code, out, err))
+            (self.root / "lean-mode.json").unlink()
+            with self.subTest(tool=tool, lean="off"):
+                devenv_state.lean_set(False, str(self.proj), root=self.root)
+                self.assertEqual((0, None, ""), self.run_hook(call, hook=hook))
+            (self.root / "lean-mode.json").unlink()
+            self.assertFalse((self.tmp / "opened").exists(), "the transcript was opened")
+
+    def test_a_slow_transcript_that_fails_is_said_for_a_short_subject(self):
+        hook = self.slow_hook(1)
+        self.notice(12)
+        self.assertPassed(self.new_task("TaskUpdate", subject="short"), hook=hook)
+        self.assertFalse((self.tmp / "opened").exists(), "an update needs no rows")
+        code, out, err = self.run_hook(self.new_task(), hook=hook)
+        self.assertEqual((1, None, "hook_tasks: task rows not counted (transcript not readable); call let through"),
+                         (code, out, err.strip()))
+        self.assertTrue((self.tmp / "opened").exists())
+
+    def test_a_long_subject_on_a_full_list_is_refused_for_one_reason_at_a_time(self):
+        self.notice(rows(12, 3))
+        self.assertDenied(self.new_task(subject="a" * 81), 81)
+        self.assertFull(self.new_task(subject="a" * 80), 12, finished="#3")
+
+    def test_an_unreadable_lean_state_is_judged_as_on_and_said(self):
+        self.break_state()
+        self.notice(11)
+        self.assertPassed(self.new_task())
+        self.create(12)
+        keys = ("hookSpecificOutput", "systemMessage")
+        said = self.assertFull(self.new_task(), 12, keys=keys)["systemMessage"]
+        self.assertRegex(said, r"\A\[devenv\] lean state unknown \(.+\); a task list of 12 rows judged as if lean mode "
+                               r"were on\Z")
+
+
+class RowLimitTests(RowsCase):
+    def layer(self, folder, value):
+        folder.mkdir(exist_ok=True)
+        (folder / "devenv.local.md").write_text(f"## lean-limits\n- task_rows: {value}\n", encoding="utf-8")
+
+    def assertLimit(self, limit):
+        self.lines = []
+        self.notice(limit - 1)
+        self.assertPassed(self.new_task())
+        self.create(limit)
+        self.assertFull(self.new_task(), limit, limit)
+
+    def test_a_layer_sets_the_limit(self):
+        self.layer(self.root, 14)  # the user layer under --root
+        self.assertLimit(14)
+        for value, limit in ((20, 20), (5, 5), (100, 48)):
+            with self.subTest(project=value):
+                self.layer(self.proj / ".claude", value)
+                self.assertLimit(limit)
+
+
 if __name__ == "__main__":
     unittest.main()
