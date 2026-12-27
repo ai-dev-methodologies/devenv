@@ -190,6 +190,8 @@ class Records:
         self.engine = re.compile(r"(?:devenv_engine\.py\"?\s+(?:--gate\s+)?([a-z-]+)|/scripts/(" + names + r")\.py)")
 
     def read(self, base, skip, here):
+        if not base.exists():
+            return  # no records yet: not an unreadable folder
         floor = datetime.strptime(self.since, STAMP).replace(tzinfo=timezone.utc).timestamp() - 2 * 86400
 
         def unread(_error):

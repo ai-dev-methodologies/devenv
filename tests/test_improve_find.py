@@ -571,6 +571,7 @@ class EmptyAndWrongTests(Case):
 
     def test_f_empty_home(self):
         out = self.report()
+        self.assertIn("files read 0, unreadable files 0, unreadable lines 0", out)
         self.assertIn("refused 0:", out)
         self.assertIn("stops 0, blocked 0; subagents 0, sent back 0; engine commands ended in error 0", out)
 
