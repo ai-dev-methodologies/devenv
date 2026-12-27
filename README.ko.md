@@ -787,6 +787,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 ```
 
 - 사용자 층에 두면 명령이 모든 저장소에 걸린다. 그러면 모든 저장소의 구현 tier 셋 호출에 그 저장소 기록 영역의 엔진 형식 발주문이 필요해진다. 모든 저장소가 이 형식을 쓸 때만 사용자 층에 둔다.
+- 사용자 층 `~/.claude/devenv.local.md`의 `## review-rounds`에 적은 `judge-triage: on`은 `dispatch close --triage`를 연다([발주 종결](#발주-종결) 참고). 기본은 꺼짐이고, 사용자가 손으로 적는다. 계정의 홈에서만 읽고 `HOME`이나 `--home`이 가리키는 폴더에서는 읽지 않는다. 다른 값, 둘째 줄, 읽을 수 없는 파일, 옛 이름의 파일, 프로젝트 층의 줄은 모두 꺼짐이다. 이 옵션은 프로젝트의 `## second-judgment` 레인이 `cross-critic`이고, 그 줄을 쓰는 명령을 Bash 가드가 거부할 때만 열린다.
 
 - main worktree의 발주문 `<records_root>/<area>/<name>-order.md` 1개를 읽는다. records_root는 `paths`가 푸는 값이다.
 - 실패한 검사마다 `order: <reason>` 1줄을 출력한다. 하나라도 실패하면 exit 6이고, 통과하면 `order: PASS <name>`을 출력한다.
@@ -855,7 +856,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 서브에이전트가 Bash로 부른 `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch live record`·`dispatch plan`은 `hook_read.py`가 거부한다. `--reseal` 없는 `dispatch order --dry-run`, `dispatch plan --dry-run`, `dispatch_check.py plan <area folder> <name> --role review|judge|goal`, `dispatch audit`은 통과한다(「증거 보호」 참고).
 
 #### 발주 종결
-`dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>] [--dry-run]`는 종결 검사다. 메인 세션이 반환을 읽은 뒤, 등록부 행을 쓰기 전에 실행한다. 실패한 검사마다 1줄, 종결 조건 행마다 1줄(`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`)을 출력하고 끝에 `close: PASS`를 낸다. 실패하면 `close: FAIL <n>`과 exit 6이다. 통과하면 종결 표지 `<improve_root>/state/dispatch-seal/<name>.closed`를 쓰고 다음에 실행할 등록부 명령(`close: next:`)을 출력한다.
+`dispatch close <order file> [--judged C<n>,...] [--order-amended] [--timeout <seconds>] [--sorted <key>,... --reason <text>] [--triage r<round>:<commit | TD-n>=<H numbers>,...] [--dry-run]`는 종결 검사다. 메인 세션이 반환을 읽은 뒤, 등록부 행을 쓰기 전에 실행한다. 실패한 검사마다 1줄, 종결 조건 행마다 1줄(`C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`)을 출력하고 끝에 `close: PASS`를 낸다. 실패하면 `close: FAIL <n>`과 exit 6이다. 통과하면 종결 표지 `<improve_root>/state/dispatch-seal/<name>.closed`를 쓰고 다음에 실행할 등록부 명령(`close: next:`)을 출력한다.
 
 - 전체 시험을 돌리는 행은 도구 호출 1번의 제한 시간을 넘을 수 있다. `close`는 백그라운드로 실행하고 로그를 본다.
 - `close --dry-run`은 run · grep0 · files0 행을 돌리지 않고 종결 표식과 종결 실패 기록을 쓰지 않으며, 나머지 검사가 모두 통과할 때만 종료 코드 0으로 끝난다.
@@ -869,6 +870,12 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 키는 브랜치 이름·worktree 경로·`<tree>:<path>`·트리다. 트리는 그 트리의 경로 전부를 덮는다.
   - 확인한 줄은 `close: CONFIRMED (--sorted):`로 보이고, 키마다 `close: sorted key <key>: <n> lines` 줄이 나온다. 종결 표지에는 키·사유·확인한 줄을 남긴다.
   - 대조하지 못한 줄(쓰기 목록 트리·다른 worktree·브랜치 목록·worktree 목록·브랜치 커밋 수)은 확인할 수 없다.
+- `--triage r<회차>:<갈 곳>=<H 번호>,...`는 바깥 검토 도구가 낸 둘째 판정에 H가 남은 발주를 닫는다. 메인 세션이 그 회차의 H가 저마다 어디로 갔는지 적으면 `<name>-judge-verdict.md`의 행이 `CONFIRMED`가 된다. 행은 H의 수를 그대로 보이고 H 0으로 적지 않는다. 예: `--triage 'r1:69afde1=H1-H4+H6,TD-118=H5/stall'`. 사용자가 열기 전에는 꺼져 있고(`judge-triage: on`, [발주문 검사](#발주문-검사) 참고), 이 옵션이 없는 종결의 출력은 전과 같다.
+  - 갈 곳은 그 지적을 고친 커밋이거나 영역 `_tech-debt.md`의 `TD-<n>` 줄이다. 판정문이 번호를 붙인 H는 저마다 한 곳에 한 번만 간다. 번호 붙은 H 줄이 장부의 H 수와 다르면 가를 수 없고, 그 발주는 `--abandon`으로 버린다.
+  - 커밋은 쓰기 목록의 브랜치에 있고, 판정을 기록한 뒤에 만들어졌고, 첫째 검수의 마지막 회차가 그 뒤에 H 0으로 기록되었을 때 받는다(같은 초는 뒤가 아니다). 회차 상한이 2 이상이면 첫째 검수 회차 하나를 둘째 판정 뒤로 남겨 둔다. 상한이 1이면 남길 회차가 없으므로, 회차는 그 거부 글이 대는 길(면제 질문, 사용자가 올리는 상한, 서 있는 구조 검토)로 연다.
+  - 부채 줄은 `records debt`가 썼고, 열려 있고, 글에 그 H 번호와 `Basis:`가 있고, impact가 `medium`이나 `low`이고, source가 그 판정문의 파일 이름일 때 받는다.
+  - 묻지 않고 부채 줄로 갈 수 있는 H는 둘뿐이다. 하나는 줄의 `class:`가 하나이고 그 값이 통째로 `stall`·`멈춤`·`doc mismatch`·`문서 어긋남` 가운데 하나인 H다. 다른 하나는 `class:` 없이 `regress:`가 있고 메인 세션이 번호 뒤에 `/stall`이나 `/doc`을 적은 H다. 그 밖의 H는 고치거나, 그 지적 하나에 대한 사용자의 답을 받는다. 지적마다 따로 띄운 질문 창이 그 지적을 고치지 않고 넘긴다고 말하고 `<name>-judge-open-H<n>`과 `round <회차>`를 적으며, `exempt-record`가 `Run round <회차> once`라는 답을 남긴다.
+  - 행은 커밋마다 H의 수와 그 두 부류가 아닌 H(`heavy`)를, 부채 줄마다 H와 적은 부류와 사용자의 답을 보인다. 종결 표지는 이것을 `triage`에 남기고, `dispatch merge`와 Completed 행은 더 묻지 않는다. 종결을 다시 칠 때마다 옵션도 다시 준다. 표지를 건드리지 않는 `--dry-run`으로 먼저 돌려 본다.
 - `--sorted` 없이도 종결은 엔진 병합(`dispatch merge`, [닫힌 발주 병합](#닫힌-발주-병합) 참고)이 들여온 줄을 스스로 확인한다.
   - 봉인 옆 병합 기록 `merges.jsonl`을 읽고, git 공통 폴더가 이 저장소의 것이고 이 봉인 항목 뒤에 만들어졌으며 그 발주가 닫혀 있고 버려지지 않았고 맺음 줄이 바로 뒤에 붙은 기록만 쓴다. 두 줄 모두 줄바꿈으로 끝난 온전한 줄이어야 한다. 쓰기를 끝내지 못한 기록은 읽지 않는다.
   - 쓰기 목록의 트리는 다음일 때만 그런 병합으로 움직였다고 본다: 봉인 항목이 그 트리가 올라 있던 브랜치(`on`, 이름을 줄이지 않고 읽는다. 이 판 전에 쓴 봉인에는 없다)를 적었고, 봉인의 브랜치 목록이 그 브랜치를 그 트리의 봉인 때 HEAD로 적었고, 트리가 지금도 그 브랜치 위에 있고, 그 브랜치가 이 발주의 브랜치 항목이 아니며, HEAD에서 첫 부모를 따라 봉인 때 HEAD에 닿는 길의 커밋이 모두 기록이 적은 병합(두 부모가 정확히 그것, 그 브랜치, 이 트리)이다.
@@ -904,7 +911,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 | 쓰기 목록 | 쓰기 목록 트리를 대조할 수 없음(트리가 사라졌거나 트리가 아님, 그곳에서 git이 실패함, HEAD가 봉인 때 커밋을 담지 않음. 봉인 뒤 rebase·amend·reset이나 다른 브랜치로 바꾼 경우이며, 실패 줄은 rebase 대신 merge를 쓰고 이미 다시 쓰였으면 `dispatch order <order> --reseal <reason>`으로 다시 봉인하라고 적는다). 봉인 뒤에 생긴 트리는 첫 부모 줄이 봉인 때 브랜치에서 갈라진 커밋부터 대조하고, 그 커밋이 없으면 대조할 수 없다. 트리가 봉인 뒤에 바꾼 경로가 그 트리 항목 밖임. 바꾼 경로는 봉인 때 커밋이 닿지 않는 커밋의 경로와, 내용이 봉인 때와 다른 `git status` 경로다. 같은 트리의 조각은 한 목록으로 읽고, 엔진 저장소에서 영역 폴더는 영역 폴더 검사가 맡는다. 봉인 때 있던 다른 worktree의 `git status` 경로가 바뀌거나 그 worktree가 사라짐. 브랜치 항목의 첫 부모 커밋·합치기 수가 적힌 동작과 다름, 다른 브랜치가 움직이거나 생기거나 사라짐, 새 worktree가 worktree 항목이 아님. 함께 열린 발주(봉인이 있고 이 봉인 전에 닫히지 않음)의 봉인된 쓰기 목록에 든 경로·브랜치·worktree는 실패가 아니라 `close: other open order <name>:` 줄로 보인다 |
 | run 행 | run·grep0·files0 행을 다시 돌린 결과가 기대와 다름. 셸 없이 toplevel에서, 행마다 `--timeout`초(기본 900초) 안에 돌린다. 제한에 닿으면 그 행의 프로세스 그룹에 SIGTERM을 보내고 5초 뒤 SIGKILL을 보낸다. 봉인이 없거나 발주문이 바뀌었으면 행을 돌리지 않는다 |
 | 반환 | 반환 파일이 없음, `주요 결정과 이유`·`더 나은 길`로 시작하는 줄이나 run·grep0·files0 행마다 `C<n>`으로 시작하는 줄이 없음. 두 맺음 줄은 각각 한국어 머리말이나 에이전트 정의가 시키는 영어 머리말(`Key decision and why`·`Order wrong or better way`)로 시작하면 되고, 섞어 써도 된다. 실패 글은 한국어 머리말을 적는다 |
-| verdict 행 | 그 레인의 가장 늦은 파일(`.r<N>`의 N이 가장 큰 것)의 sha256이 그 key로 회차 장부에 없음, 장부에서 그 key의 마지막 회차가 다른 파일임(늦은 회차를 지우거나 바꾼 경우), 그 마지막 회차의 H가 0이 아님. 사용한 판정문은 `close: verdicts used:` 1줄에 적는다 |
+| verdict 행 | 그 레인의 가장 늦은 파일(`.r<N>`의 N이 가장 큰 것)의 sha256이 그 key로 회차 장부에 없음, 장부에서 그 key의 마지막 회차가 다른 파일임(늦은 회차를 지우거나 바꾼 경우), 그 마지막 회차의 H가 0이 아님(`--triage`가 둘째 판정의 H를 모두 가른 때는 빼고). 사용한 판정문은 `close: verdicts used:` 1줄에 적는다 |
 | live 행 | 그 행의 브랜치 끝 커밋에 대해 이 발주의 실물 결과가 기록되지 않았거나, 그 커밋의 마지막 기록에 `red`나 `unrun`이 0보다 크거나, `green`이 행이 요구한 수보다 작거나, 보관한 사본이 바뀌었거나 없음. `close --dry-run`도 이 행을 판정한다. [실물 결과](#실물-결과) 참고 |
 | 등록부·판단 행 | 행 머리로 시작하는 등록부 줄 수가 기대와 다름, 판단 행 번호가 `--judged`에 없음. 등록부 행은 그 줄 가운데 봉인 뒤에 더해진 수도 적는다 |
 
@@ -919,6 +926,9 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 한계: `/devenv:doctor init-project`는 improve_root 무시 줄을 `.gitignore`에 넣지 않는다. 사용자가 넣기 전까지 그 저장소의 `dispatch order`는 exit 3이다.
 - 한계: 함께 열린 발주는 그 봉인에 든 쓰기 목록으로 읽는다. 그 발주에 발주 뒤 덧붙인 확대 줄은 세지 않는다. 표지에 `list`가 있는 닫힌 발주는 그 목록으로 읽는다.
 - 한계: verdict 행은 장부에 든 회차만 본다. 메인 세션이 기록하기 전에 지운 판정문은 흔적이 남지 않는다.
+- 한계: `--triage`는 이 판에서 열리지 않는다. 사용자 층 파일에 `judge-triage`를 쓰는 명령을 Bash 가드가 거부할 때만 열리는데, 가드가 아직 그 낱말을 모른다. 그래서 그 줄이 있어도 이 까닭으로 실패한다.
+- 한계: `--triage`에서 엔진은 커밋이 그 지적을 정말 고쳤는지, 메인 세션이 번호 뒤에 적은 부류가 맞는지 모른다. 커밋의 시각은 git이 가진 그대로 읽는다. 종결 뒤에 H가 있는 회차가 기록되어도 `dispatch merge`는 전처럼 그것을 보지 않는다.
+- 한계: `--triage`를 메인 세션만 쓰게 하는 것은 서브에이전트의 `dispatch close` 거부뿐이다. 스크립트 파일을 거친 실행은 막지 못한다.
 - 메인 세션이 봉인 뒤에 쓰는 기록(처리 기록, 후속 목록)은 `main-<name>-followup.md`처럼 `main-<name>…` 이름으로 둔다. 쓰기 목록 밖에 있는 이 발주 이름의 새 파일 가운데 이 발주의 판정문도 아니고 이름으로 가르는 메인 메모(`main-*.md`·`*-main.md`·`*-decision.md`)도 아닌 것은 실패 줄이 된다.
 - 한계: 메인 세션의 파일은 이름으로만 가른다. 구현 레인이 그 이름의 파일을 쓰는 것을 막는 가드는 없다.
 - 한계: 발주문을 봉인 뒤에 고쳐 다시 봉인하면(개정 줄) 봉인이 커밋보다 늦어지므로 브랜치 순서의 확인이 필요한 것은 그대로다.
@@ -2246,6 +2256,7 @@ DOCTOR summary pass=17 warn=0 fail=0 skip=8
 - 훅이 읽는 파일이 정규 파일이 아니면 열지 않는다. 대상은 FIFO·장치·소켓·폴더와 그리로 가는 링크다. 그 파일은 읽을 수 없는 파일로 보므로 훅이 멈추지 않는다. 이런 증거 봉인은 손상된 봉인이라 `seal lost`로 종료를 막는다. lean 상태 파일은 경로로 검사한 뒤에 읽는다. 그래서 그 사이에 FIFO로 바뀌면 훅이 여전히 기다릴 수 있다. 검토 회차 장부 등 몇몇 파일은 아직 이렇게 검사하지 않는다.
 - `lanes return`은 `return_lines`와 `return_chars` 값과 상관없이 한 쪽에 30줄과 2,500자까지만 출력한다. 서브에이전트가 부르면 서브에이전트는 레인 장부를 바꿀 수 없다는 문구로 거부된다.
 - 메타 파일이 없거나 읽을 수 없는 팀원은 PreToolUse 가드가 타입을 알 수 없으므로, 구현 tier의 판정문 쓰기 거부가 닿지 않고 검수 팀원의 판정문 heredoc도 면제를 받지 못한다. 가드는 `agent_type`으로 정의를 찾지 못할 때만 그 파일을 읽는다. 팀원은 `agent_type`이 레인 이름이라 이 경우에 든다. 파일은 서브에이전트가 시작한 뒤 아주 짧은 시간 뒤에 쓰이므로 그 전의 호출도 타입을 알 수 없다.
+- `dispatch close --triage`는 커밋이 지적을 고쳤다는 말과 메인 세션이 적은 부류를 그대로 믿는다. Bash 가드가 그 설정의 낱말을 알기 전에는 열리지 않는다([발주 종결](#발주-종결) 참고).
 - `dispatch plan`은 시험 파일의 날 본문에서만 쓰기 목록 파일 이름을 맞춘다. 문자열 안의 이스케이프로 경로를 쓴 시험(`"lib\x2ffoo.py"`)은 C1에 들지 않는다.
 - `dispatch plan`은 쓰기 목록에 준 경로의 이름으로만 맞춘다. 목록의 링크가 가리키는 파일 이름만 쓰고 링크 이름은 쓰지 않는 시험은 C1에 들지 않는다.
 - `dispatch plan`은 이름을 맞추려고 시험 파일을 통째로 읽으므로, 수 GB짜리 시험 파일은 메모리를 다 써서 plan을 멈출 수 있다.
