@@ -97,7 +97,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 
 - 요청만 보고 등급을 고르기.
 - 구현이 아닌 단계의 발주문 틀.
-- 메인 세션 없이 반환을 처리하기. 반환 글의 저장은 훅이 하지만, 검토 판정의 기록과 기록되지 않은 반환의 정리는 아직 메인 세션이 한다.
+- 메인 세션 없이 반환을 처리하기. 반환 글의 저장은 훅이 하지만, 검토 판정의 기록과 기록되지 않은 반환의 정리는 아직 메인 세션이 한다. 두 일은 한 명령(`lanes settle`)으로 한다.
 - 값을 묻고 써 주는 프로젝트 설정.
 
 전체 목록은 [청사진 8절](docs/blueprint.ko.md#8-범위-밖과-앞으로-devenv가-하지-않는-것과-확인하지-않은-것)에 있다. 버전은 [plugin.json](.claude-plugin/plugin.json)에, 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에 있다.
@@ -1050,7 +1050,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 설정 절 보호와 lean-off 보호는 명령 어디에 있든 낱말을 본다. 그래서 그 낱말이 함께 나오기만 한 명령도 거부한다.
 - 사용자가 시킨 정리 명령도 거부한다. 예: `rm -rf ~/.claude/projects/<slug>`. 이런 명령은 사용자가 터미널에서 직접 실행한다.
 - 서브에이전트는 레인 장부를 읽을 수만 있다. `lanes table`·`lanes check`는 통과한다.
-- `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
+- `agent_id`가 붙은 Bash 호출이 `lanes add`·`defer`·`done`·`drop`·`baseline`·`settle`을 부르면 거부한다. 진입 스크립트로 부르든 `lane_ledger.py`로 부르든 같다.
 - 같은 단순 명령에서 `devenv_engine.py` 뒤 어디에 `lanes`가 있든, 그 뒤에는 글자 그대로의 `table`·`check`만 통과한다. 진입 스크립트 자신의 플래그(`--gate` 등)와 리다이렉션(`2>&1`·`>/dev/null`·`<<< x`·`3<&0` 등)은 건너뛰고 본다. 그 자리의 변수·명령 치환·xargs 자리표시는 거부한다.
 - 인터프리터로 돌린 `lane_ledger.py`(`runpy` 포함)도 뒤에 `table`·`check`가 없으면 거부한다. 변수에 통째로 담은 명령과 스크립트 파일에 적은 명령은 잡지 못한다.
 - 서브에이전트는 `review status`만 부를 수 있고 `review record`는 부를 수 없다. 회차는 메인 세션만 기록한다. `agent_id`가 붙은 Bash 호출이 `review` 뒤에 글자 그대로의 `status`가 아닌 것을 적거나 `review_rounds.py record`를 부르면 같은 방식으로 거부한다. 인터프리터 옵션을 앞에 둔 실행, `-m review_rounds`, 스크립트를 프로그램으로 실행한 것도 같다. 이름이 `test_`로 시작하는 파일은 스크립트로 보지 않는다.
@@ -1278,6 +1278,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 <python> ~/.claude/scripts/devenv_engine.py lanes add <name> --blocker <kind> --evidence <text> [--needs <path>] [--blocker ...] [--files <path>...] [--eta-min N]
 <python> ~/.claude/scripts/devenv_engine.py lanes defer <name> --blocker <kind> --evidence <text> [...]
 <python> ~/.claude/scripts/devenv_engine.py lanes done <lane> [--stopped --note <why>]
+<python> ~/.claude/scripts/devenv_engine.py lanes settle <lane> [--verdict <path> [--from-file <saved return> --line2 '<second line>']]
 <python> ~/.claude/scripts/devenv_engine.py lanes drop <name> --note <why>
 <python> ~/.claude/scripts/devenv_engine.py lanes baseline
 <python> ~/.claude/scripts/devenv_engine.py lanes table
@@ -1292,6 +1293,7 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
 | `add` | 대기 행을 더한다. 차단 사유 가운데 하나가 맞을 때만 기록한다. 이름에 `→`·`->`·`=>`가 있으면 거부한다. 행 하나는 발주 하나다 |
 | `defer` | 대기 행의 차단 사유를 새로 적는다. 판정은 `add`와 같다 |
 | `done` | 반환한 레인의 결과를 처리했다고 적는다. pending 레인과 반환 없이 stale이 된 레인도 닫는다. `--stopped --note <why>`를 붙이면, 이 세션의 메인 기록에 그 레인의 마지막 프롬프트 뒤 TaskStop이 있으면 반환하지 않은 실행 중 레인도 닫는다(호출은 에이전트 id나, 이 세션에서 그 레인만 가진 이름으로 겨눈다. 이름으로 겨눈 성공은 결과의 command가 레인 설명과 같을 때만 세고, No task found 답은 팀원의 이름일 때만 센다). 다른 세션 폴더의 레인, 반환한 레인, pending 레인은 거부하고, 이 세션의 메인 기록 파일이 둘 이상이면 --stopped는 모두 거부한다. 그 TaskStop 뒤에 레인에 프롬프트가 오면 다시 열리고, 그 뒤의 반환은 처리할 반환이며, 다음 Stop이 메모를 보인다 |
+| `settle` | 돌아온 레인 하나를 한 명령으로 처리한다. `--verdict`가 있으면 `review record <판정문 파일의 폴더> <판정문 파일>`과 같이 판정을 기록하고(그 파일이 있는 저장소의 회차 장부에 적는다. 상대 경로는 명령을 친 폴더 기준), 그 레인의 `done` 표시를 쓰고, `lane`·`files` 차단 사유가 그 레인을 가리키는 대기 행의 이름을 낸다. 행은 바꾸지 않는다. 출력은 많아야 6줄이다: `settled: <lane>`, `<key> r<round>: H n · M n · L n`, `next:` 줄, `waiting on it: <rows>`, 까닭 한 줄, 층 설정 경고 한 줄. `next: structure review` 줄은 `review record`가 붙이는 반환 규칙 자리에 `dispatch plan <area> <unit> --role structure`를 적는다. `done`이나 `review record`가 거부하는 입력은 같은 까닭으로 거부한다. `done`을 먼저 판정하므로 도는 레인은 회차를 남기지 않는다. 쓰기가 실패하면 적은 것과 적지 못한 것을 한 줄씩 말한다. 같은 명령을 다시 돌려도 회차와 표시가 늘지 않는다. `--from-file`이 있어도 판정문 파일, 그 장부 행, 저장된 반환의 바이트가 같으면 그렇다. 바이트가 바뀐 판정문은 `review record`에서처럼 다음 회차이고, `--from-file`을 주었으면 거부된다 |
 | `drop` | 행을 뺀다. 다음 Stop이 메모를 보여 준다 |
 | `baseline` | 지금까지의 반환을 모두 처리한 것으로 적는다. 장부 없이 레인을 돌린 세션에 쓴다. 처리로 친 레인 이름을 출력하고, 다음 Stop이 사용자에게도 보인다 |
 | `table` | 남은 작업 표와 끝 줄을 출력한다. Stop이 아직 보여 주지 않은 반환 기록이 있는 반환 레인은 `returned (N not shown)`으로 적는다 |
@@ -1315,9 +1317,10 @@ lean 모드가 켜져 있으면 `hook_prompt.py`가 사용자가 보낸 메시�
   - 2: 사용법 오류. 여러 레인이 함께 쓰는 description으로 부른 `done`·`pending`과, 그 레인들 때문에 모호한 행의 `return`도 포함
   - 3: 세션 id 없음
   - 5: 그런 행이나 레인이 없음. 반환하지 않은 레인에 `done`을 부른 경우와 거부된 `done --stopped`도 포함
-  - 6: 맞는 차단 사유가 없음. `check`가 문제를 찾은 경우도 포함
+  - 6: 맞는 차단 사유가 없음. `check`가 문제를 찾은 경우와, 대기 행의 근거가 여러 레인이 함께 쓰는 description이라 `settle`이 그 행이 이 레인을 기다렸는지 판단하지 못한 경우(회차와 표시는 적혀 있다)도 포함
   - 7: `watch`가 시간 안에 반환을 보지 못함
   - 8: `return`이 돌아온 레인을 찾았으나 글을 온전히 출력하지 못함
+  - `review record`가 판정문을 거부하면 `settle`은 그 명령의 코드(2, 3, 5)로 끝나고 레인을 표시하지 않는다.
 
 ### 차단 사유
 | 종류 | 근거 | 유효한 동안 |
