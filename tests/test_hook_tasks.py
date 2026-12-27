@@ -568,6 +568,40 @@ class NotJudgedTests(RowsCase):
         self.assertDenied(dict(call, transcript_path=str(self.tmp / "main-missing.jsonl")), 81)
 
 
+class TeammateTests(RowsCase):
+    """A teammate with its own session has no `agent_id`; the records of its transcript name its team and itself."""
+    MARK = {"teamName": "session-0123abcd", "agentName": "helper"}
+
+    def test_a_teammate_is_not_held_to_the_rows(self):
+        for total in (12, 36):
+            with self.subTest(rows=total):
+                self.lines = []
+                self.notice(total, **self.MARK)
+                self.assertPassed(self.new_task())
+                self.create(total + 1)
+                self.assertPassed(self.new_task())
+
+    def test_the_same_list_without_both_names_is_refused(self):
+        for name, fields in (("none", {}), ("team only", {"teamName": "session-0123abcd"}),
+                             ("agent only", {"agentName": "helper"}),
+                             ("empty", {"teamName": "", "agentName": ""})):
+            with self.subTest(name):
+                self.lines = []
+                self.notice(12, **fields)
+                self.assertFull(self.new_task(), 12)
+
+    def test_the_last_notice_says_whose_session_it_is(self):
+        self.notice(12, **self.MARK)
+        self.notice(12)
+        self.assertFull(self.new_task(), 12)
+        self.notice(12, **self.MARK)
+        self.assertPassed(self.new_task())
+
+    def test_a_long_subject_of_a_teammate_is_refused(self):
+        self.notice(12, **self.MARK)
+        self.assertDenied(self.new_task(subject="a" * 81), 81)
+
+
 class BothTests(RowsCase):
     def slow_hook(self, seconds):
         """A copy of the hook where opening the transcript leaves the file `opened`, takes `seconds` and fails, and

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PreToolUse hook for TaskCreate and TaskUpdate: while lean mode is on, refuse a task subject over 80 characters, and a
-new task of the main thread while the task list holds 12 rows.
+new task of the main thread while the task list holds 12 rows. A teammate with its own session is not held to the rows.
 
   hook_tasks.py [--root DIR]
 
@@ -19,6 +19,9 @@ calls of the main thread and of subagents alike (they share the list), the rows 
   most) and MAKE_ROOM; no subject is in it. A TaskUpdate is never refused for the rows: it is the way to make room.
   The hook changes and deletes no task.
 - Any other call (no subject, a shorter one, one that is not a string, a shorter list, lean mode off): no output.
+A teammate with its own session (its own process, so no `agent_id`) is told by its transcript: the last
+`task_reminder` record holds `teamName` and `agentName`, both not empty. The main session's records do not. The second
+rule does not refuse such a call; the first still does.
 Lean mode is asked for only when a limit is reached or the rows cannot be counted. An unreadable lean state is judged
 as on, and the refusal then carries a `systemMessage` that says so. The transcript is opened only for a call the
 second rule judges, so nothing about it can lift the refusal of a long subject.
@@ -148,7 +151,7 @@ def all_finished(rows):
 
 def task_rows(records):
     """{id: status} of the rows the task list holds at the end of `records` (transcript records, oldest first), or
-    None when that is not known (see the module text)."""
+    None when that is not known or the session is a teammate's (see the module text)."""
     records = [r for r in records if not r.get("isSidechain")]
     last = None
     for at, record in enumerate(records):
@@ -156,8 +159,8 @@ def task_rows(records):
         if record.get("type") == "attachment" and isinstance(attachment, dict) \
                 and attachment.get("type") == "task_reminder":
             last = at
-    if last is None:
-        return None
+    if last is None or (records[last].get("teamName") and records[last].get("agentName")):
+        return None  # no reminder, or a teammate's own session: not held to the rows
     rows, uses, answered = reminder_rows(records[last]["attachment"]), {}, set()
     if all_finished(rows):
         return None

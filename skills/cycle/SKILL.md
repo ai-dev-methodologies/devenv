@@ -103,9 +103,9 @@ format. These rules cover both in every project.
 ## Lane ledger
 
 A role call may run as a background lane. Where the lane ledger is on, the Stop hook's lane check holds the end of
-a turn while such a lane's return is not handled, and while a hand-written remaining-work table stands in the
-report. Skip this section where it is off (`off: true` in the user layer's `## lane-ledger`, or `lane-check` for
-this repository in `## project-off`).
+a turn while a hand-written remaining-work table stands in the report. Such a lane's return that is not handled
+does not hold it alone: one line on the user's screen names the lane. Skip this section where it is off
+(`off: true` in the user layer's `## lane-ledger`, or `lane-check` for this repository in `## project-off`).
 
 - After handling a returned lane's result, mark it:
   `devenv-py ${CLAUDE_PLUGIN_ROOT}/scripts/lane_ledger.py done <agent id> --py ${user_config.python}`.

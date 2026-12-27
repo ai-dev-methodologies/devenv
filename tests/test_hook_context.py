@@ -641,9 +641,12 @@ class LaneStopTests(LaneCase):
         self.assert_silent(*self.stop(last_assistant_message="```\nremaining 5 min · done by 10:00\n```"))
         self.assert_blocked(*self.stop(last_assistant_message="remaining 5 min · done by 10:00 · ledger 000000000000"))
 
-    def test_a_return_not_handled_blocks(self):  # AC12 at the stop
+    def test_a_return_not_handled_passes_with_one_line(self):  # AC12 at the stop; returnseen2: a return alone passes
         self.lane("a1111111111111111", "bg", finished=True)
-        self.assertIn("lane_ledger.py done a1111111111111111", self.assert_blocked(*self.stop()))
+        proc, out = self.stop()
+        self.assertEqual((0, ["systemMessage"]), (proc.returncode, list(out or {})), proc.stderr)
+        self.assertEqual(1, len(out["systemMessage"].splitlines()), out)
+        self.assertIn("bg (`lanes return a1111111111111111`)", out["systemMessage"])
 
     def test_three_blocks_per_turn_then_a_notice_and_again_next_turn(self):  # AC16
         self.user_input()
@@ -1381,6 +1384,9 @@ class ReportTurnStopTests(ReportTurnCase):
     def test_18_a_lane_block_keeps_it(self):
         self.put_marker()
         self.lane(self.LANE, [self.prompt(self.T - 300), self.end(self.T - 200)])
+        lane_ledger.append_event(lane_ledger.ledger_file(self.root, lane_ledger.project_key(self.proj)), {
+            "op": "add", "session": SESSION, "ts": time.time(), "name": "wu-3",
+            "blockers": [{"kind": "none", "evidence": ""}]})  # a return alone does not block
         proc, out = self.stop()
         self.assertIn("lane check", self.assert_blocked(proc, out))
         self.assert_kept(proc)
@@ -1963,10 +1969,13 @@ class LaneCloseLineTests(LaneCase):
         self.assertIsNone(evidence_seal.start(self.payload(), self.root, self.home))
         self.lane(self.AID, "bg", finished=True)
         self.turn_start()
+        self.row("wu-3")  # a return alone does not block
         reason = self.assert_blocked(*self.stop())
+        self.assertIn(f"returned lane bg ({self.AID})", reason)
         self.assertIn("Where the ledger command cannot run, write `lane-close: ` and the same arguments", reason)
         self.assertEqual(0, self.applicable(reason))
         self.lane_feedback(reason)
+        self.row("wu-3", "declared", REASON, op="defer")
         proc, out = self.stop(last_assistant_message=f"lane-close: done {self.AID}")
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertNotIn("decision", out or {})
@@ -2188,8 +2197,9 @@ class LaneCiteStopTests(LaneCase):
             self.assertNotIn("decision", out)
             self.assertIn(self.NOTICE, out["systemMessage"].split("\n"))
             self.assertFalse((self.root / "lanes").exists())
-        with self.subTest("(b) a session with a return not handled"):
+        with self.subTest("(b) a session with a return not handled beside a waiting row"):
             self.lane("a1111111111111111", "bg", finished=True)
+            self.row("wu-3")  # a return alone does not block
             proc, out = self.stop(last_assistant_message=last)
             reason = self.assert_blocked(proc, out)
             self.assertIn("returned lane bg (a1111111111111111)", reason)
@@ -2200,8 +2210,8 @@ class LaneCiteStopTests(LaneCase):
 
 class LaneSeenStopTests(LaneCase):
     """laneseen: the return gate (hook_return.py stop, as the harness calls it) writes a return record; the first stop
-    blocks with its head and writes a shown record right before the block goes out; the next stop passes without a
-    hand mark. A stop that passes for the cap or a count it cannot write writes nothing."""
+    that blocks (for a waiting row here: a return alone passes, returnseen2) holds its head and writes a shown record
+    right before the block goes out; the next stop passes without a hand mark. A stop that passes for the cap or a count it cannot write writes nothing."""
 
     AID = "a1111111111111111"
 
@@ -2226,6 +2236,7 @@ class LaneSeenStopTests(LaneCase):
         self.user_input()
         self.lane(self.AID, "bg", finished=True)
         rid = self.returned()
+        self.row("wu-3")
         reason = self.assert_blocked(*self.stop())
         self.assertIn(f"returned lane bg ({self.AID}): 1 return(s) not shown yet; a return shown here does not "
                       "block the next stop", reason)
@@ -2233,6 +2244,7 @@ class LaneSeenStopTests(LaneCase):
         self.assertIn(f"  return {rid} · full text: {saved}\n  | all green\n  | next: merge", reason)
         self.assertEqual([rid], [ev["id"] for ev in self.ops("shown")])
         self.feedback()
+        self.row("wu-3", "declared", REASON, op="defer")
         self.assert_silent(*self.stop(stop_hook_active=True))
         self.assertEqual([], self.ops("done"), "no hand mark was needed")
         self.assertEqual(1, len(self.ops("shown")), "a pass writes no shown record")
@@ -2257,6 +2269,7 @@ class LaneSeenStopTests(LaneCase):
     def test_v2_a_count_that_cannot_be_written_writes_no_shown_record(self):
         self.lane(self.AID, "bg", finished=True)
         self.returned()
+        self.row("wu-3")
         (self.root / "lanes" / "stop").write_text("not a folder", encoding="utf-8")
         proc, out = self.stop()
         self.assertNotIn("decision", out or {})
@@ -2281,17 +2294,20 @@ class LaneSeenStopTests(LaneCase):
                     self.ledger().unlink()
                 self.lane(self.AID, "bg", finished=True)
                 rid = self.returned(text)
+                self.row("wu-3")
                 reason = self.assert_blocked(*self.stop())
                 saved = self.root / "returns" / SESSION / f"{self.AID}-{n}.md"  # order retsave: saved with lean off too
                 self.assertIn(f"  return {rid} · full text: {saved}\n  | ", reason)
                 self.assertNotIn("no readable text", reason)
                 self.assertEqual([rid], [ev["id"] for ev in self.ops("shown")])
                 self.feedback()
+                self.row("wu-3", "declared", REASON, op="defer")
                 self.assert_silent(*self.stop(stop_hook_active=True))
 
     def test_v3_the_stop_reads_its_start_time_before_the_shown_records(self):
         self.lane(self.AID, "bg", finished=True)
         rid = self.returned()
+        self.row("wu-3")
         started = time.time()
         lane_ledger.append_event(self.ledger(), {"op": "shown", "session": SESSION, "ts": started + 5, "id": rid,
                                                  "stop": started})
