@@ -189,6 +189,10 @@ Exit codes: 0 ok · 1 resume found no handoff for this project · 2 usage, Pytho
 than 3.9, or --carry / --append-history refused (a refused handoff folder among the reasons) · 3 checker missing
 or crashed (a `WARNING: checker ...` line says which) · 4 internal
 error (traceback tail on stderr).
+A --resume or --carry run ends with one `read step: <path> offset=<o> limit=<l> (<title>)` line (or `(whole file)`) for
+each section of a step file of the two handoff skills that its warnings need, none when they need none
+(step_parts.py). The checker's own lines of this kind are left out of the excerpt.
+
 Set HANDOFF_CHECKER to use a checker other than check_handoff.py next to this file.
 """
 from __future__ import annotations
@@ -254,6 +258,7 @@ UNREADABLE_WARNING = "WARNING: unreadable handoff skipped:"
 SKIPPED_WARNING = "WARNING: newer handoff skipped"
 SIZE_WARNING = "WARNING: handoff file is "
 LONG_LINE_WARNING = "WARNING: handoff line "  # = check_handoff.LONG_LINE_WARNING; the plan carries these lines
+READ_STEP = "read step: "  # = step_parts.PREFIX
 PLAN_TOKENS = 20000  # one Read range, below the Read tool's 25,000-token output cap
 SPLIT_TOKENS = 25000  # a line over this cannot be read in one Read: its pieces go to the long-line file
 COMMON_TOKENS = 2  # estimated tokens of a Hangul syllable, kana, Latin, Greek, Cyrillic, Arabic letter or symbol (COMMON_RE); basis in CHANGELOG
@@ -1659,8 +1664,10 @@ def run_checker(path: Path, in_git: bool) -> int:
     )
     RUN["checker"] = proc.returncode
     out = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
-    # a resume cannot shrink the file, and the read plan carries the long lines
-    out = [ln for ln in out if not ln.lstrip().startswith((SIZE_WARNING, LONG_LINE_WARNING))]
+    # a resume cannot shrink the file, and the read plan carries the long lines; it fixes nothing, so it reads no
+    # part of the handoff step files either
+    out = [ln for ln in out if not ln.lstrip().startswith((SIZE_WARNING, LONG_LINE_WARNING))
+           and not ln.startswith(READ_STEP)]
     crashed_1 = proc.returncode == 1 and not any(ln.startswith("[FAIL]") for ln in out)
     if proc.returncode not in (0, 1) or crashed_1:
         why = " without a [FAIL] line" if crashed_1 else ""
@@ -2265,8 +2272,11 @@ def main(argv: list[str]) -> int:
         if len(rest) != 2:
             print(__doc__)
             return 2
+        RUN["steps"] = "carry"
         return carry(cwd, rest[1])
     resume = bool(rest) and rest[0] == "--resume"
+    if resume:
+        RUN["steps"] = "resume"
     in_git, branch = state_block(cwd, with_diffstat=not resume)
     if not resume:
         session_lines()
@@ -2305,6 +2315,26 @@ def run_mode(argv: list[str]) -> str:
     return "append-history" if rest[:1] == ["--append-history"] else "handoff"
 
 
+def step_lines(printed: list[str], mode: str | None, code: int) -> list[str]:
+    """The `read step:` lines of a --resume or --carry run (step_parts.py). Without that module they name the whole
+    step file: when a line the module would look at was printed, or --carry wrote nothing."""
+    if mode is None:
+        return []
+    carry_failed = mode == "carry" and code == 2
+    try:
+        spec = importlib.util.spec_from_file_location("step_parts", Path(__file__).with_name("step_parts.py"))
+        parts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parts)
+        return parts.resume_lines(printed) if mode == "resume" else parts.check_lines(printed, carry_failed)
+    except Exception:
+        seen = ("WARNING:", "continue: no (", "handoff check: exit 1") if mode == "resume" else ("WARNING:",)
+        if not (carry_failed or any(ln.startswith(seen) for ln in printed)):
+            return []
+        skill, name = ("resume-handoff", "exceptions.md") if mode == "resume" else ("handoff", "fix.md")
+        root = Path(__file__).absolute().parent.parent  # no resolve(): the path the skill's Read rule names
+        return [f"{READ_STEP}{root / 'skills' / skill / 'steps' / name} (whole file)"]
+
+
 def log_run(argv: list[str], code: int, lines: list[str]) -> None:
     """Append one run record; a failure only prints a WARNING line on stderr. The recorded lines go through the
     checker's redact (a Live subagents name can hold a token); without the checker the record keeps no line."""
@@ -2328,7 +2358,9 @@ def log_run(argv: list[str], code: int, lines: list[str]) -> None:
 
 
 def run(argv: list[str]) -> int:
-    """main() plus the run log. An unexpected exception prints its traceback tail on stderr and exits 4."""
+    """main() plus the `read step:` lines and the run log. An unexpected exception prints its traceback tail on
+    stderr and exits 4."""
+    RUN.pop("steps", None)
     tee = _Tee(sys.stdout)
     sys.stdout, code = tee, INTERNAL_ERROR
     try:
@@ -2339,6 +2371,8 @@ def run(argv: list[str]) -> int:
         code = INTERNAL_ERROR
     finally:
         sys.stdout = tee.stream
+        for line in step_lines(tee.lines(), RUN.get("steps"), code):
+            tee.write(line + "\n")
         log_run(argv, code, tee.lines())
     return code
 

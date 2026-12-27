@@ -55,6 +55,10 @@ Every run appends one record to the run log (run_log.py next to this file).
 
 Exit 0 = every check passes. Exit 1 = at least one check failed (listed). Exit 2 = usage error, file missing
 or unreadable, or an unexpected error (traceback tail on stderr).
+
+A run ends with one `read step: <path> offset=<o> limit=<l> (<title>)` line (or `(whole file)`) for each section of a
+step file of the handoff skill that its failures and warnings need, none when they need none (step_parts.py); the
+exit code is unchanged.
 """
 import importlib.util
 import json
@@ -2893,6 +2897,26 @@ def project_of(lines: "list[str] | None") -> "str | None":
         return None
 
 
+def step_lines(printed: "list[str]") -> "list[str]":
+    """The `read step:` lines of this run (step_parts.py). Without that module they name the whole step files: fix.md
+    when a `WARNING:` or `[FAIL]` line was printed, and gates.md too when a failure names one of its sections."""
+    try:
+        spec = importlib.util.spec_from_file_location("step_parts", Path(__file__).with_name("step_parts.py"))
+        parts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parts)
+        return parts.check_lines(printed)
+    except Exception:
+        seen = [ln for ln in printed if ln.startswith(("WARNING:", "[FAIL]"))]
+        if not seen:
+            return []
+        names = ["fix.md"]
+        if any(ln.startswith("[FAIL]") and any(f'"{title}"' in ln for title in (AFTER_SECTION, WORK_SECTION,
+                                                                               REVIEWS_SECTION)) for ln in seen):
+            names.append("gates.md")
+        steps = Path(__file__).absolute().parent.parent / "skills" / "handoff" / "steps"  # no resolve()
+        return [f"read step: {steps / name} (whole file)" for name in names]
+
+
 def log_run(argv: "list[str]", code: int, stdout_lines: "list[str]") -> None:
     """Append one run record; a failure only prints a WARNING line on stderr. Every field is computed in the try."""
     try:
@@ -2919,7 +2943,8 @@ def log_run(argv: "list[str]", code: int, stdout_lines: "list[str]") -> None:
 
 
 def run(argv: "list[str]") -> int:
-    """main() plus the run log; an unexpected exception prints its traceback tail and exits 2."""
+    """main() plus the `read step:` lines and the run log; an unexpected exception prints its traceback tail and
+    exits 2."""
     RUN.clear()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -2934,6 +2959,8 @@ def run(argv: "list[str]") -> int:
         code = 2
     finally:
         sys.stdout = tee.stream
+    for line in step_lines(tee.lines()):
+        tee.write(line + "\n")
     log_run(argv, code, tee.lines())
     return code
 
