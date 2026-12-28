@@ -185,6 +185,7 @@ class PointsTests(Case):
 
     def test_04_a_user_only_section_in_the_project_layer_is_not_read_here(self):
         self.project("## context-guard\noff: true\n\n## cross-verify\nlanes: x\n\n## cross-critic\nprovider: none\n\n"
+                     "## live-install\ninstall: /a /b\n\n"
                      "## doctor-settings\n- env.X\n\n## lean-full-keywords\n- word\n\n"
                      f"## project-off\n{self.repo}: agent-gate\n\n## lane-ledger\noff: true\n\n"
                      "## worker-rules\nproject: off\nuse the project's formatter\n")

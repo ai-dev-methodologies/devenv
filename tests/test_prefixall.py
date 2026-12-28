@@ -283,8 +283,8 @@ REASONS = {  # the whole refusal text by guard (@LAYER@, @ABSI@ and @TMP@ stand 
           'return what should be run. Refused here: write into a guarded place.'),
     'G2': ('[devenv] Denied: this command changes the permissions or attributes of the user rules file '
           '~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, `## project-'
-          'off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`) belong to the user. Ask the user to do'
-          ' it by hand.'),
+          'off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`, `## live-install`) belong to '
+          'the user. Ask the user to do it by hand.'),
     'G14F': ('[devenv] Denied: engine name in a subagent command outside the allowed forms. An engine script, the order '
           'seal or state folder (dispatch-seal, <improve_root>/state/) or a verdict file (-verdict) counts where a '
           'subagent command runs it, writes it or hands it to a program that is no read. What passes is a read (cat, '

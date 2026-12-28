@@ -33,9 +33,9 @@ kind, so moving `cwd` to another repository changes nothing and the ledgers left
   sections (hook_read.USER_SECTIONS, read by hook_read.guard_section) counts, so an edit of another section is no
   change. The file read at the seal and the file read at this stop are compared by those sections even when their names
   differ (read_layer), so sections that come, go or change with a new name are a change, and the same ones under the
-  other name are none. `## baseline-skip` is one of them (the user's list below, which a session may not write); it is
-  in the digest only while it is there (sections_digest), so of the sessions open when an engine that guards it was
-  installed only those with the section block, once.
+  other name are none. `## baseline-skip` is one of them (the user's list below, which a session may not write); it and
+  `## live-install` are in the digest only while they are there (sections_digest), so of the sessions open when an
+  engine that guards one was installed only those with the section block, once.
 Not watched: the hooks' own state (review-running.tsv, context-guard, agent-gate-off, handback, lanes/stop, the
 evidence seals), transcripts of other project folders, plugin code outside the devenv install, memory notes.
 
@@ -363,14 +363,14 @@ def layer_bytes(path):
 
 def sections_digest(layer):
     """The digest of the guarded sections of the user layer `layer`: its bytes, or the path to read them from
-    (None or an unreadable file: no text). A section that is not there counts as null, but for `## baseline-skip`, which
-    counts only while it is there: without it the digest is the one an engine from before that section was guarded
-    wrote, so a session open at the update is quiet."""
+    (None or an unreadable file: no text). A section that is not there counts as null, but for `## baseline-skip` and
+    `## live-install`, which count only while they are there: without one the digest is the one an engine from before
+    that section was guarded wrote, so a session open at the update is quiet."""
     data = layer if layer is None or isinstance(layer, bytes) else layer_bytes(layer)
     text = (data or b"").decode("utf-8", errors="replace")
     read = load_sibling("hook_read")
     found = [(s, read.guard_section(text, s)) for s in read.USER_SECTIONS]
-    found = [lines for s, lines in found if lines is not None or s != read.SKIP_SECTION]
+    found = [lines for s, lines in found if lines is not None or s not in (read.SKIP_SECTION, read.INSTALL_SECTION)]
     return hashlib.sha256(json.dumps(found, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -754,7 +754,10 @@ def reason_text(changes, home, lost):
         lines.append("The evidence check's seal was removed or damaged during the session (or the session started "
                      "before this engine wrote seals), so the changes since the last check cannot be listed.")
     if any(change == "section changed" for _, change in changes):  # the digest does not say which one
-        names = ", ".join(f"`## {name}`" for name in load_sibling("hook_read").USER_SECTIONS)
+        read = load_sibling("hook_read")  # `## live-install` is named only when the file holds it now
+        held = any(read.guard_section(read.file_text(path), read.INSTALL_SECTION) is not None
+                   for path, change in changes if change == "section changed")
+        names = ", ".join(f"`## {name}`" for name in read.USER_SECTIONS if held or name != read.INSTALL_SECTION)
         lines.append(f"The guarded sections of the user rules file, which only the user edits: {names}.")
     lines.append("Tell the user in this turn which files changed and whether a call of this session did it. "
                  + LEGITIMATE + " The check reports a change once and cannot undo it.")
