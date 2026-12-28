@@ -830,6 +830,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - Limit: the verdict rows see only the rounds the ledger holds. A verdict file removed before the main session records it leaves no trace.
 - Limit: the Bash guard knows the line that opens `--triage` by its word `judge-triage` only. A `cp` or `mv` that replaces the user layer file, a word built at run time and a script file that writes the line are not refused.
 - Limit: with `--triage` the engine does not know whether a commit really fixed the finding it is named for, nor whether the class the main session wrote after a number is right. It reads a commit's time as git holds it. A round with H recorded after the close is not seen by `dispatch merge`, as before.
+- Limit: an H whose line holds `regress:` beside its `class: stall` needs a fix commit or the user's answer, also when the judge named that class itself.
 - Limit: only the refusal of a subagent's `dispatch close` keeps `--triage` to the main session, so a run through a script file is not stopped.
 - The records the main session writes after the seal (its notes, the follow-up list) are named `main-<name>…`, such as `main-<name>-followup.md`. A new file named after this order outside the write list is a failure line unless it is a verdict of this order or a main note by its name (`main-*.md`, `*-main.md`, `*-decision.md`).
 - Limit: a main session file is told apart by its name only. No guard stops an implementation lane from writing a file of that name.
