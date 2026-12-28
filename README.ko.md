@@ -93,7 +93,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 4. git 저장소에서는 먼저 `.gitignore`에 `/.devenv-handoff/`를 넣는다(없으면 `/devenv:handoff`가 아무것도 쓰지 않고 까닭을 보이며 멈춘다). 그다음 `/devenv:handoff`를 써 본다. 다음 세션의 `/devenv:resume-handoff`는 브리핑하고 기다리며, `--c`를 붙이면 바로 이어 간다.
 
 ## 지금의 상태
-세션 이어 가기는 된다. 발주, 서브에이전트 계속 돌리기, 프로젝트가 올라설 자리는 일부만 된다. 아직 만들지 않은 것은 스물두 가지다. 그 가운데 넷은 이렇다.
+세션 이어 가기는 된다. 발주, 서브에이전트 계속 돌리기, 프로젝트가 올라설 자리는 일부만 된다. 아직 만들지 않은 것은 스물한 가지다. 그 가운데 넷은 이렇다.
 
 - 요청만 보고 등급을 고르기.
 - 구현이 아닌 단계의 발주문 틀.

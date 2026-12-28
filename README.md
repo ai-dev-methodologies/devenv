@@ -93,7 +93,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 4. In a git repository, first add `/.devenv-handoff/` to `.gitignore` (without it `/devenv:handoff` writes nothing and stops with the reason). Then try `/devenv:handoff`. In the next session `/devenv:resume-handoff` briefs and waits; with `--c` it continues at once.
 
 ## Status
-Session handoff works. Dispatch, keeping subagents running and the place for projects to stand on are partly built. Twenty-two things are not built yet. Four of them:
+Session handoff works. Dispatch, keeping subagents running and the place for projects to stand on are partly built. Twenty-one things are not built yet. Four of them:
 
 - Choosing a grade from the request alone.
 - Order templates for stages other than implementation.
