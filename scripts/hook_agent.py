@@ -223,11 +223,14 @@ ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cu
 # round's key and number, and what the N check refuses; facts only, no step. Within ADVICE_CHARS with the longest key
 # and round (196 and 6 characters).
 STRUCTURE_NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
-# Rule 4's refusal for a running round: what to do when its lane ended without a verdict or its call started none.
+# Rule 4's refusal for a running round: what to do when its lane ended without a verdict, its call started none, or
+# whether it did is not known. It follows the sentence that says when the reservation ends.
 WAKE_LANE = (" If its lane started and ended without a verdict, do not wait: send that lane a message (SendMessage to "
              "its name, or to its agent id when it has none) to finish this round; the reservation is its own. A call "
              "refused before its lane started holds no round: the next call after the session record shows the refusal "
-             "passes.")
+             "passes. When the session ended before a named call's result was recorded, whether its lane runs is not "
+             "known: send a message to that name (SendMessage) to see whether the lane answers; if it does not, the "
+             "reservation ends only as said above.")
 # The prompt of a call with an order file is enough within this many characters; over it the call goes ahead with
 # CALL_NOTE. If one project wants another value, move it to `## lean-limits`.
 CALL_CHARS = 800

@@ -62,7 +62,8 @@ A reservation's session cell therefore holds `<session> <tool_use id> <session r
 the call's result, a subagent's own for its call; the session alone when the hook's input does not name them). Where the
 gate would refuse the next call of the key for a reservation whose verdict file is unchanged, never_started reads that
 record: when the call's result is an error and no lane of the call exists, the reservation is let go and the next call
-reserves the round for itself. A lane that started, a call without a result and what cannot be read keep it.
+reserves the round for itself. A lane that started, a call without a result, a named call whose session ended before its
+result was recorded (its lane may run in a split pane, with no file there) and what cannot be read keep it.
 
 Second judgment: round 1 of a key that ends in `-judge` (JUDGE_SUFFIX, case ignored; the key of
 `<name>-judge-verdict.md`) is recorded only when the running rounds file holds the Agent gate's reservation of that
@@ -804,15 +805,16 @@ def never_started(reserved: tuple) -> bool:
     """True when the session record shows that the call of this reservation (call_ref) ended in an error (another hook,
     the user or Claude Code refused it, or the session ended first) and no lane of it exists: no lane's meta file holds
     the call's id, and no file of a lane with the call's name was written since the reservation (a named lane's meta
-    file does not hold the id). Only `user` and `assistant` lines count: other lines hold copies. Anything missing or
-    unreadable is False: the reservation holds."""
+    file does not hold the id). A named call whose result is marked `interrupted` (the session ended first) is False
+    without such a file too: a lane in a split pane leaves none there. Only `user` and `assistant` lines count: other
+    lines hold copies. Anything missing or unreadable is False: the reservation holds."""
     cells = reserved[4].split(" ", 2)
     if len(cells) != 3:
         return False
     call, record = cells[1], Path(cells[2])
     try:
         ds = load_sibling("devenv_state")
-        used, name, errors = False, None, []
+        used, name, errors, cut_off = False, None, [], False
         with ds.regular_open(record) as fh:
             for line in fh:
                 if call.encode() not in line:
@@ -824,7 +826,8 @@ def never_started(reserved: tuple) -> bool:
                         used, name = True, block["input"].get("name")
                     elif block.get("type") == "tool_result" and block.get("tool_use_id") == call:
                         errors.append(block.get("is_error") is True)
-        if not (used and errors and all(errors)):
+                        cut_off = cut_off or entry.get("toolDenialKind") == "interrupted"
+        if not (used and errors and all(errors)) or (name and cut_off):
             return False
         lanes = record.parent if record.parent.name == "subagents" else record.with_suffix("") / "subagents"
         try:

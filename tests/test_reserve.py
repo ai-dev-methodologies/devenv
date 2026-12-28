@@ -29,7 +29,11 @@ NAME = "look-opus-xhigh"
 LEAD = "alead-opus-high-0123456789abcdef"  # the id of a subagent that calls a review lane itself
 WAKE = (" If its lane started and ended without a verdict, do not wait: send that lane a message (SendMessage to its "
         "name, or to its agent id when it has none) to finish this round; the reservation is its own. A call refused "
-        "before its lane started holds no round: the next call after the session record shows the refusal passes.")
+        "before its lane started holds no round: the next call after the session record shows the refusal passes. When "
+        "the session ended before a named call's result was recorded, whether its lane runs is not known: send a "
+        "message to that name (SendMessage) to see whether the lane answers; if it does not, the reservation ends only "
+        "as said above.")
+CUT_OFF = {"toolDenialKind": "interrupted", "toolCallEnded": "end_unknown"}  # the marks of an INTERRUPTED line
 
 
 class ReserveCase(gate.Case):
@@ -153,8 +157,8 @@ class ReleasedTests(ReserveCase):
         self.refused_start()
         self.passed(self.data())
 
-    def test_an_interrupted_call_without_a_lane_holds_no_round(self):
-        self.result(self.start(), INTERRUPTED, True)
+    def test_an_interrupted_unnamed_call_without_a_lane_holds_no_round(self):
+        self.result(self.start(), INTERRUPTED, True, **CUT_OFF)
         self.passed(self.data())
 
 
@@ -219,14 +223,24 @@ class HeldTests(ReserveCase):
     def test_an_interrupted_call_whose_lane_started(self):
         call = self.start()
         self.lane(call)
-        self.result(call, INTERRUPTED, True)
+        self.result(call, INTERRUPTED, True, **CUT_OFF)
         self.running_refusal()
 
     def test_an_interrupted_call_whose_named_lane_started(self):
         call = self.start(name=NAME)
         self.lane(name=NAME)
-        self.result(call, INTERRUPTED, True)
+        self.result(call, INTERRUPTED, True, **CUT_OFF)
         self.running_refusal(name=NAME)
+
+    def test_an_interrupted_named_call_without_a_lane_file(self):  # a lane in a split pane leaves no file there
+        for key, folder in (("a", True), ("b", False)):
+            with self.subTest(folder=folder):
+                if not folder:
+                    self.lanes.rmdir()
+                self.result(self.start(key=key, name=NAME), INTERRUPTED, True, **CUT_OFF)
+                reason = self.running_refusal(key=key, name=NAME)
+                self.assertRegex(reason, r"at \d\d:\d\d UTC while its verdict file is unchanged\.")
+                self.assertTrue(reason.endswith(WAKE), reason)
 
     def test_k6_a_refused_call_of_another_key(self):
         other = self.start(key="b")
