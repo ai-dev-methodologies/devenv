@@ -72,8 +72,8 @@ def rows(why, file, function, *parts):
     return tuple((file, function, part, why) for part in parts)
 
 
-ORDER_LINE = (f"{ELSEWHERE}: a line of the order check; the Agent gate quotes it and ends with `Fix the order, then "
-              "call again`; a `dispatch order` or `dispatch close` run by hand prints it alone")
+ORDER_LINE = (f"{FIX}: a line of the order check; a `dispatch order` or `dispatch close` run by hand prints it alone "
+              "(only the Agent gate, which quotes it, ends with `Fix the order, then call again`)")
 CLOSE_LINE = f"{FIX}: `dispatch close` prints the line and no line beside it says what to do"
 ORDER_STOP = f"{FIX}: `dispatch order` stops on the line alone"
 MERGE_LINE = f"{FIX}: `dispatch merge` stops on the line alone"
@@ -220,8 +220,7 @@ DEAD_ENDS = (
           "is not green now", "(git diff failed)", "a path that is not UTF-8", "with a control character",
           "changes no path", "paths outside the write list", "paths git does not track here",
           "names no area folder", "without a conflict", "nothing was done here", "was abandoned"),
-    *rows(f"{ELSEWHERE}: wraps the order check's lines", "dispatch_check.py", "plan", "{}"),
-    *rows(PLAN_LINE, "dispatch_check.py", "plan", "--paths item {} cannot be resolved", "--paths takes paths",
+    *rows(PLAN_LINE, "dispatch_check.py", "plan", "{}", "--paths item {} cannot be resolved", "--paths takes paths",
           "--tree takes one path", "--tree {} cannot be resolved", "is the state folder of improve_root",
           "area {} is not [a-z]", "cannot write {}", "the template fails the order check", "not a folder",
           "records_root does not resolve", "the grade cannot be proposed", "plan does not overwrite an order",
