@@ -2615,7 +2615,10 @@ def before_reseal(o: Order, entries, entry: dict, tree: str, k0: tuple, own, don
     start = was["head"] if was.get("head") is not None else fork_point(where, was, first, at)[0]
     left = None if unread else left_since(where, start, was.get("status"), at)
     if left is None:
-        return [(None, f"close: {tree}: cannot be checked (git cannot compare it with the first seal)")], []
+        return [(None, f"close: {tree}: cannot be checked (git cannot compare it with the first seal): close it again; "
+                       f"when it says so again, the commit of that seal is gone: run its closure rows by hand, merge "
+                       f"it by hand once they pass and give the order up with `dispatch close <order> --abandon "
+                       f"--reason <text>`")], []
     committed, loose = left
     listed = list_items(o, fragments(o) + widened(o), [])[0].get(str(where), [])  # the sealed text's own widening lines
     area = o.area.resolve()
@@ -2640,26 +2643,24 @@ def before_reseal(o: Order, entries, entry: dict, tree: str, k0: tuple, own, don
     refs = git_out(where, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes") or ""
     refs = [ln[len("refs/remotes/"):].split("\t") for ln in refs.split("\n") if ln.count("\t") == 1]
     far = brought(where, start, at, off - loose, [(n, tip) for n, tip in refs if n.partition("/")[2] in names])
-    fails, notes, told = [], [], set()
+    step = f"add the next commit on top (or confirm the branch with `--sorted {on} --reason <text>`), " \
+        if on in own else ""
+    fails, notes = [], []
     for rel in sorted(off):
         owners = [name for name, paths in others if allowed_in(rel, paths)]
         if owners:
             notes.append(f"close: other open order {', '.join(owners)}: {tree}: {one_line(rel)}")
             continue
-        line = f"close: {tree}: {one_line(rel)} changed outside the write list before the last reseal"
-        name, commit = far.get(rel, (None, None))
-        if name in told:
-            line += one_line(f": it came with {name} too")
-        elif name:
-            told.add(name)
+        way = "put it in the write list, or back as it was with a commit"
+        if rel in far:
+            name, commit = far[rel]
             local = name.partition("/")[2]
-            step = (f"add the next commit on top (or confirm the branch with `--sorted {on} --reason <text>`), "
-                    if on in own else "")
-            line += one_line(f": it came with {name}, which the local branch {local} did not hold at that seal; bring "
-                             f"{local} up to {commit[:12]}, seal again with `dispatch order <order> --reseal "
-                             f"<reason>`, {step}and have the lane write its return again, or confirm the path with "
-                             f"`--sorted {tree}:{rel} --reason <text>`")
-        fails.append((f"{tree}:{rel}", line))
+            way = (f"it came with {name}, which the local branch {local} did not hold at that seal; bring {local} up "
+                   f"to {commit[:12]}")
+        fails.append((f"{tree}:{rel}", one_line(
+            f"close: {tree}: {rel} changed outside the write list before the last reseal: {way}, then run `dispatch "
+            f"order <order> --reseal <reason>`, {step}and have the lane write its return again; or confirm the path "
+            f"with `--sorted {tree}:{rel} --reason <text>`")))
     return fails, notes
 
 

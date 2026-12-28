@@ -29,7 +29,10 @@ C1 = "- C1 · run: `git -C ../wt branch --show-current` → `feat/x`"
 ANY_BRANCH = "- C1 · run: `test -d ../wt/scripts` → exit 0"
 LATE = "changed outside the write list before the last reseal"
 Y_LATE = f"close: ../wt: scripts/y.py {LATE}"
-UNREAD = "close: ../wt: cannot be checked (git cannot compare it with the first seal)"
+UNREAD = ("close: ../wt: cannot be checked (git cannot compare it with the first seal): close it again; when it says "
+          "so again, the commit of that seal is gone: run its closure rows by hand, merge it by hand once they pass "
+          "and give the order up with `dispatch close <order> --abandon --reason <text>`")
+OWN_WAY = "put it in the write list, or back as it was with a commit"
 NO_FAILURE = re.compile(r"close: (?:main to sort|other open order|resealed|verdicts used|next|sorted key|CONFIRMED|PASS"
                         r"|FAIL|DRY-RUN)\b")
 WITHOUT = """import importlib.util, sys
@@ -48,6 +51,18 @@ def failures(out):
 
 
 class GapCase(fix.FixCase):
+    item = "feat/x"  # the branch item the compared tree stands on
+
+    def whole(self, line, way=OWN_WAY):
+        """A line that ends in LATE with the next steps the close names after it: `way`, the reseal and what follows."""
+        found = re.fullmatch(f"close: (.+?): (.+) {LATE}", line)
+        if not found:
+            return line
+        step = (f"add the next commit on top (or confirm the branch with `--sorted {self.item} --reason <text>`), "
+                if self.item else "")
+        return (f"{line}: {way}, then run `dispatch order <order> --reseal <reason>`, {step}and have the lane write "
+                f"its return again; or confirm the path with `--sorted {found[1]}:{found[2]} --reason <text>`")
+
     # --- the two answers
     def before(self, path, flags):
         """What the close said before: the same engine without the second comparison, in a dry run."""
@@ -62,7 +77,7 @@ class GapCase(fix.FixCase):
         old = self.before(path, flags)
         self.assertEqual((0, []), (old.returncode, failures(old.stdout)), old.stdout)
         out = self.refuses(path, flags=flags)
-        self.assertEqual(sorted(lines), sorted(failures(out)), out)
+        self.assertEqual(sorted(map(self.whole, lines)), sorted(failures(out)), out)
         self.assertEqual(f"close: FAIL {len(lines)}", out.splitlines()[-1])
         self.assertFalse(self.marker().exists())
         return out
@@ -85,7 +100,8 @@ class GapCase(fix.FixCase):
         old = self.before(path, flags)
         self.assertEqual(6, old.returncode, old.stdout)
         out = self.refuses(path, flags=flags)
-        self.assertEqual([], [ln for ln in (*failures(old.stdout), *lines) if ln not in out.splitlines()], out)
+        wanted = (*failures(old.stdout), *map(self.whole, lines))
+        self.assertEqual([], [ln for ln in wanted if ln not in out.splitlines()], out)
         return out
 
     # --- the ways to a close
@@ -437,6 +453,8 @@ class PassTests(GapCase):
     def test_l6_l6w_the_write_list_widened(self):
         path = self.begun()
         self.y()
+        self.again(path)
+        self.stops(path, Y_LATE)  # then what its line says first
         kept = path.read_text(encoding="utf-8")
         path.write_text(kept.replace(X_ITEM, f"{X_ITEM} · `scripts/y.py`"), encoding="utf-8")
         self.again(path)
@@ -506,7 +524,7 @@ class PassTests(GapCase):
         self.again(path)
         self.stops(path, Y_LATE)
         out = self.closes(path, *SORTED, "../wt:scripts/y.py")
-        self.assertIn(f"close: CONFIRMED (--sorted): {Y_LATE[len('close: '):]}", out)
+        self.assertIn(f"close: CONFIRMED (--sorted): {self.whole(Y_LATE)[len('close: '):]}", out)
 
     def test_l12_l12o_another_order_that_works_in_the_same_tree(self):
         text = super(fix.FixCase, self).text("other")
@@ -637,6 +655,7 @@ class BroughtTests(GapCase):
 
     def main_lane(self, change, early=None):
         """The order works in the main worktree itself, on its own branch item feat/m; `change` before the reseal."""
+        self.item = "feat/m"
         self.integration("feat/m")
         if early:
             self.y(early, self.top)
@@ -721,13 +740,9 @@ class BroughtTests(GapCase):
         self.merge(f"origin/{self.main}")
         return path, commit
 
-    def far_line(self, commit, item=True):
-        step = ("add the next commit on top (or confirm the branch with `--sorted feat/x --reason <text>`), " if item
-                else "")
-        return (f"{Y_LATE}: it came with origin/{self.main}, which the local branch {self.main} did not hold at that "
-                f"seal; bring {self.main} up to {commit[:12]}, seal again with `dispatch order <order> --reseal "
-                f"<reason>`, {step}and have the lane write its return again, or confirm the path with `--sorted "
-                f"../wt:scripts/y.py --reason <text>`")
+    def far_line(self, commit, line=Y_LATE):
+        return self.whole(line, f"it came with origin/{self.main}, which the local branch {self.main} did not hold at "
+                                f"that seal; bring {self.main} up to {commit[:12]}")
 
     def test_e1_a_merge_of_the_remote_branch_names_the_next_step_and_the_step_closes(self):
         path, commit = self.far()
@@ -744,22 +759,18 @@ class BroughtTests(GapCase):
 
     def test_e1_without_a_branch_item_the_line_asks_for_no_commit(self):
         path, commit = self.far(text=self.text().replace(ON_X, ""))
+        self.item = None
         self.reseal(path)
-        self.stops(path, self.far_line(commit, item=False))
+        self.stops(path, self.far_line(commit))
         git(self.top, "merge", "-q", "--ff-only", commit)
         self.reseal(path)
         self.goes(path)
 
-    def test_e1_more_paths_point_to_the_first_line(self):
+    def test_e1_each_path_names_its_own_way(self):
         path, commit = self.far(files=("scripts/y.py", "scripts/z.py"))
         self.y("y = 7\n")  # and one the lane changed itself: no word of the remote branch
         self.again(path)
-        self.stops(path, Y_LATE, self.far_line(commit).replace("y.py", "z.py"))
-        self.setUp()
-        path, commit = self.far(files=("scripts/y.py", "scripts/z.py"))
-        self.again(path)
-        self.stops(path, self.far_line(commit), f"close: ../wt: scripts/z.py {LATE}: it came with "
-                                                f"origin/{self.main} too")
+        self.stops(path, Y_LATE, self.far_line(commit, f"close: ../wt: scripts/z.py {LATE}"))
 
     def test_the_pushed_branch_of_the_lane_is_no_source(self):
         path = self.begun()
@@ -803,6 +814,7 @@ class BroughtTests(GapCase):
 
 class NoBranchItemTests(GapCase):
     """N0 to N3: the write list names no branch, so the lane's own branch is one of the others in the seal's map."""
+    item = None
 
     def text(self, name="demo", commits=1, **rows):
         return super().text(name, commits, **rows).replace(ON_X, "")
