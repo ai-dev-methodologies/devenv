@@ -2020,7 +2020,8 @@ def snapshot(o: Order, reason) -> dict:
     entry = {"made": datetime.fromtimestamp(now / 1e9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "made_ns": now, "reason": reason, "files": load_sibling("evidence_seal").fingerprint(files),
              "links": sorted(area_links(o.area)), "texts": texts, "trees": trees, "branches": heads,
-             "worktrees": found, "others": others, "ids": {p: tree_id(Path(p)) for p in (*sorted(listed), *others)},
+             "worktrees": found, "others": others,
+             "ids": {p: tree_id(Path(p)) or tree_id(Path(p)) for p in (*sorted(listed), *others)},  # read once more
              "premise": o.premise}  # the cited rules lines (check_premise); close judges from them and reads the files again only to list a changed line (premise_changes)
     if reason is not None:
         entry["used"] = False
@@ -2567,7 +2568,7 @@ def stood_on(entries, entry: dict, where: Path, top: Path) -> set:
 
 
 def moved_from(trees, entry: dict) -> dict:
-    """The one of `trees`, those of a first seal without identities, that a lane's tree of another path and another
+    """The one of `trees`, records of a first seal without an identity, that a lane's tree of another path and another
     branch was moved from: the baseline `entry` names it no more and no worktree was left at its path. {} when there is
     none, or more than one: never a guess."""
     kept = [t.get("path") for t in trees_of(entry)] + list(entry.get("worktrees") or [])
@@ -2577,14 +2578,30 @@ def moved_from(trees, entry: dict) -> dict:
 
 def same_tree(old: dict, where: Path, me):
     """What the seal entry `old` holds of the tree whose tree_id is `me` (now at `where`), wherever it stood then: its
-    record, {"status"} for a worktree the write list did not name, {} for none. None: a seal without identities."""
+    record, {"status"} for a worktree the write list did not name, {} for none. None: a seal without identities, or
+    `me` is None (git could not give it at the close)."""
     ids, others = old.get("ids"), old.get("others")
-    if not isinstance(ids, dict):
+    if not isinstance(ids, dict) or me is None:
         return None
     held = {p: {"status": s} for p, s in others.items()} if isinstance(others, dict) else {}
     held.update((t.get("path"), t) for t in trees_of(old))
-    found = [p for p in held if me and ids.get(p) == me]
+    found = [p for p in held if ids.get(p) == me]
     return held[str(where) if str(where) in found else found[0]] if found else {}
+
+
+def unread_tree(old: dict, where: Path, on, entry: dict) -> dict:
+    """For a tree same_tree finds nothing of: its record among those of `old` whose identity is null (git could not
+    give it at the seal), found as in a seal without identities, by path and, for the lane's tree (`on`, else None), by
+    branch or as the tree it was moved from. A record with an identity is another tree's and is never taken."""
+    ids, others = old["ids"], old.get("others")
+    trees = [t for t in trees_of(old) if ids.get(t.get("path")) is None]
+    found = next((t for t in trees if t.get("path") == str(where)), None)
+    if found is None and on:
+        found = next((t for t in trees if t.get("on") == on), None)
+        if found is None and isinstance(others, dict) and str(where) in others and ids.get(str(where)) is None:
+            found = {"status": others[str(where)]}
+        found = found or moved_from(trees, entry)
+    return found or {}
 
 
 def first_named(entries, entry: dict, where: Path, on, own):
@@ -2593,15 +2610,18 @@ def first_named(entries, entry: dict, where: Path, on, own):
     tree the first seal does not name that stands on a branch item of this order (`on`, `own`) is the lane's tree,
     moved or put right by a reseal: it starts from that branch as the first seal holds it, or, on a branch that seal
     does not hold, from where it left the sealed commits (fork_point). So does a tree the entry names at another path.
-    What was dirty then is read from the entry's record of the same tree (same_tree) and of no other; a seal without
-    identities gives the record of its path, or of the tree it was moved from (moved_from)."""
+    What was dirty then is read from the entry's record of the same tree (same_tree, or unread_tree when the seal could
+    not read its identity) and of no other; a seal without identities gives the record of its path, or of the tree it
+    was moved from (moved_from)."""
     me = tree_id(where)
     for n, old in enumerate(entries):
         if old is entry:
             break
-        trees, same = trees_of(old), same_tree(old, where, me)
+        trees, same, lane = trees_of(old), same_tree(old, where, me), n == 0 and on in own
+        if same == {}:
+            same = unread_tree(old, where, on if lane else None, entry)
         found = next((t for t in trees if t.get("path") == str(where)), None)
-        if found is None and (n == 0 and on in own or same and "path" in same):
+        if found is None and (lane or same and "path" in same):
             tips, others = (old[k] if isinstance(old.get(k), dict) else {} for k in ("branches", "others"))
             found = next((t for t in trees if on and t.get("on") == on), None)
             if found is None:

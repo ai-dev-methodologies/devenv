@@ -42,6 +42,10 @@ spec.loader.exec_module(module)
 module.before_reseal = lambda *args, **kwargs: ([], [])
 sys.exit(module.main())
 """
+NO_ID = WITHOUT.replace("module.before_reseal = lambda *args, **kwargs: ([], [])",
+                        "module.tree_id = lambda where: None")
+ID_AT_THE_SECOND_READ = NO_ID.replace("lambda where: None", """(lambda real, seen: lambda where: real(where)
+                  if where in seen else seen.add(where))(module.tree_id, set())""")
 
 
 def failures(out):
@@ -64,9 +68,10 @@ class GapCase(fix.FixCase):
                 f"its return again; or confirm the path with `--sorted {found[1]}:{found[2]} --reason <text>`")
 
     # --- the two answers
-    def before(self, path, flags):
-        """What the close said before: the same engine without the second comparison, in a dry run."""
-        proc = subprocess.run([sys.executable, "-c", WITHOUT, str(SCRIPT), "close", "--dry-run", *flags, str(path),
+    def before(self, path, flags, code=WITHOUT):
+        """What the close said before: the same engine without the second comparison (or as `code` patches it), in a
+        dry run."""
+        proc = subprocess.run([sys.executable, "-c", code, str(SCRIPT), "close", "--dry-run", *flags, str(path),
                                "--home", str(self.home)], capture_output=True, text=True, encoding="utf-8",
                               cwd=str(self.top), timeout=120)
         self.assertIn(proc.returncode, (0, 6), proc.stdout + proc.stderr)
@@ -461,6 +466,13 @@ class StopTests(GapCase):
         self.again(path)
         self.stops(path, Y_LATE.replace("../wt", "../wt2"))
 
+    def test_a_copy_gets_nothing_when_another_identity_is_null(self):
+        path = self.moved_lane("copied")
+        self.rewrite_seal(lambda first: first["ids"].update({str(self.top): None}))
+        self.put("y = 6\n")
+        self.again(path)
+        self.stops(path, Y_LATE.replace("../wt", "../wt2"))
+
     def test_t16_t17_the_lane_goes_on_in_another_tree_and_branch(self):
         """T16: the tree moved, its branch renamed or left for a new one. T17: a new tree on a new branch from the
         lane's; the old ones stay."""
@@ -647,6 +659,56 @@ class PassTests(GapCase):
                 path.write_text(self.text().replace("../wt", "../wt2").replace("feat/x", "feat/y"), encoding="utf-8")
                 self.again(path)
                 self.goes(path)
+
+    def unread(self, *names):
+        """The identity of these paths null in the first seal, as when git could not give it."""
+        def change(first):
+            self.assertLessEqual(set(names), first["ids"].keys())
+            first["ids"].update(dict.fromkeys(names))
+        self.rewrite_seal(change)
+
+    def test_an_identity_the_first_seal_could_not_read_is_found_by_place(self):
+        """`moved_lane` first (`here`: the lane stays). The lane's own identity is null, or (`other`) only that of the
+        clean worktree that stood where the lane stands now: the record of the same identity wins."""
+        for how, other in (("here", False), ("renamed", False), ("spare", False), ("spare", True)):
+            for text in ("y = 6\n", "y = 7\n"):
+                with self.subTest(how=how, other=other, text=text):
+                    self.setUp()
+                    self.item, lane, line = "feat/x", str(self.wt), Y_LATE
+                    if how == "here":
+                        path = self.begun(prepare=lambda: self.put("y = 6\n"))
+                    else:
+                        path, line = self.moved_lane(how), Y_LATE.replace("../wt", "../wt2")
+                    self.unread(str(self.wt) if other else lane)
+                    self.put(text)
+                    self.again(path)
+                    if text == "y = 6\n":
+                        self.goes(path)
+                    else:
+                        self.stops(path, line)
+
+    def test_an_identity_the_close_cannot_read_is_found_by_place(self):
+        path = self.begun(prepare=lambda: self.put("y = 6\n"))
+        self.again(path)
+        self.returned()
+        for text, code, lines in (("y = 6\n", 0, []), ("y = 7\n", 6, [self.whole(Y_LATE)])):
+            with self.subTest(text=text):
+                self.put(text)
+                if code:
+                    self.reseal(path)
+                    self.step()
+                    self.returned()
+                proc = self.before(path, JUDGED, NO_ID)
+                self.assertEqual((code, lines), (proc.returncode, failures(proc.stdout)), proc.stdout)
+
+    def test_the_seal_reads_an_identity_once_more(self):
+        path = self.order("demo", self.text())
+        proc = subprocess.run([sys.executable, "-c", ID_AT_THE_SECOND_READ, str(SCRIPT), "order", str(path), "--home",
+                               str(self.home)], capture_output=True, text=True, encoding="utf-8", cwd=str(self.top),
+                              timeout=120)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        ids = json.loads((self.seals / "demo.json").read_text(encoding="utf-8"))["entries"][0]["ids"]
+        self.assertEqual({str(self.wt), str(self.top)}, {where for where, found in ids.items() if found})
 
     def test_l16_a_deletion_of_before_the_dispatch_committed_as_it_was(self):
         path = self.begun(prepare=lambda: (self.wt / "scripts" / "y.py").unlink())
