@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs every tests/test_*.py of a root as its own process, in parallel, and checks that none was left out.
 
-  test_runner.py [--root DIR] [--only NAME [NAME ...]] [--jobs N | --serial] [--timeout SECONDS] [--log FILE]
+  test_runner.py [--root DIR] [--only NAME [NAME ...] | --changed BASE [--list]] [--jobs N | --serial]
+                 [--timeout SECONDS] [--log FILE]
 
 --root     the folder whose tests/ is run (default: the folder this script's scripts/ sits in).
 --only     run just these files of tests/ (names such as `test_x.py`, not paths; a name given twice runs once) and not
@@ -9,6 +10,20 @@
            names are listed on stderr and the exit code is 2. The line `only <k> of <n> files` is printed before the
            summary, and the check that no file was left out is made against the chosen files. Without `--only`
            every file runs, as before.
+--changed  run the files of tests/ that reach what changed since the commit BASE: the paths of `git diff --name-only
+           BASE` (commits and uncommitted changes; a rename counts under both names) and the untracked files git does
+           not ignore. A test file is picked when it changed itself; when its text names a changed file by its file
+           name, or a changed `.py` by its module name, as a whole word; when it names in the same way a
+           `scripts/*.py` that loads a changed `scripts/*.py` (one step, no further); or when it cannot be read. As
+           `dispatch plan` does, `test_crossplatform.py`, `test_docs.py` and `test_baseline.py` are added when code
+           under a `scripts` folder changed, and `test_docs.py` when a `.md` file changed (each only when tests/ holds
+           it). Code is every file but `.md`, `.txt` and `.rst`. One `pick <name>: <reasons>` line per picked file
+           goes to standard output before the run, which is then that of `--only`. When the files cannot be picked,
+           every file runs and one `whole: <reason>` line per reason says why: BASE is no commit; git does not answer;
+           the root is not the top of its work tree; a file of tests/ other than tests/test_*.py changed (a test
+           helper); scripts/test_runner.py changed; no test file reaches a changed code file; no test file is picked at
+           all. When nothing changed, nothing runs and the exit code is 3. Not with `--only`.
+--list     with `--changed`: print the `pick` or `whole` lines and `picked <k> of <n> files`, and run nothing.
 --jobs     files run at the same time (default 2, so other work on the machine keeps its CPU; never above the number
            of files, whatever the value).
 --serial   one file at a time (same as --jobs 1).
@@ -38,12 +53,14 @@ The file names in the log must be the names found after the run; a name on one s
 named test_*.py in sub-folders of tests/ are not run; when there are any, one stderr line lists them.
 
 Exit codes: 0 every file ok or skipped and the names in the log equal the names found; 1 any file failed or timed out,
-or the names differ (a file added, removed or swapped during the run, or a log line lost); 2 usage, a root that is not
+or the names differ (a file added, removed or swapped during the run, or a log line lost); 3 `--changed` with no changed
+file (nothing was run); 2 usage, a root that is not
 a folder, no tests/test_*.py, an `--only` name that is not one of them, or a `--log` path that is not a log of this
 runner; 130 stopped by SIGINT, SIGTERM or SIGHUP (running files are stopped, the log keeps what it has). Limit: SIGKILL
 of the runner cannot be handled; the files it started then run on without a time limit.
 """
 import argparse
+import fnmatch
 import importlib.util
 import os
 import re
@@ -57,7 +74,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 DEFAULT_TIMEOUT = 1800.0
 DEFAULT_JOBS = 2
@@ -66,6 +83,10 @@ RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 SKIPPED = re.compile(r"^(?:OK|FAILED) \(.*?\bskipped=(\d+)", re.MULTILINE)
 GRACE = 1.0  # seconds between SIGTERM and SIGKILL for what a file left running
 LOG_LINE = re.compile(r"\S+ rc=-?\d+ ran=\d+ (?:ok|failed|timeout|skipped) secs=\d+(?:\.\d+)?")  # run_file writes these
+NOTHING_CHANGED = 3  # the exit code of `--changed` with no changed file: nothing ran, so it is not a pass
+DOC_SUFFIXES = (".md", ".txt", ".rst")  # a changed file with another suffix, or with none, is code
+SCRIPTS_TESTS = ("test_crossplatform.py", "test_docs.py", "test_baseline.py")  # dispatch_check.PLAN_SCRIPTS_TESTS
+GIT_TIMEOUT = 60.0
 
 
 def positive(kind):
@@ -88,6 +109,109 @@ def find_nested_tests(root):
     tests = root / "tests"
     return sorted(p.relative_to(tests).as_posix() for p in tests.rglob("test_*.py")
                   if p.is_file() and p.parent != tests)
+
+
+def git(root, *args):
+    """What `git -C root` prints, or None when it exits non-zero. OSError and TimeoutExpired pass through."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    proc = subprocess.run(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                          timeout=GIT_TIMEOUT, env={**env, "GIT_NO_REPLACE_OBJECTS": "1"})
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def changed_files(root, base):
+    """(the paths below `root` changed since the commit `base`, None), or (None, why they cannot be told)."""
+    silent = "git does not answer for the root"
+    try:
+        top = git(root, "rev-parse", "--show-toplevel")
+        if top is None:
+            return None, silent
+        if not Path(os.fsdecode(top).rstrip("\r\n")).samefile(root):
+            return None, "the root is not the top of its git work tree"
+        commit = git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}")
+        if commit is None:
+            return None, f"the base {base!r} is not a commit git can resolve"
+        # --no-renames: the old name of a renamed file is a changed name too, and tests may still name it
+        tracked = git(root, "diff", "--name-only", "--no-renames", "-z", commit.decode("ascii").strip(), "--")
+        new = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    except (OSError, subprocess.TimeoutExpired):
+        return None, silent
+    if tracked is None or new is None:
+        return None, silent
+    paths = {os.fsdecode(p) for p in (tracked + new).split(b"\0") if p}
+    return sorted(p for p in paths if "__pycache__" not in p.split("/")), None
+
+
+def word_of(rel):
+    """The pattern of the words that name the file `rel`: its file name, and the module name of a `.py`."""
+    p = PurePosixPath(rel)
+    words = [p.name, p.stem] if p.suffix == ".py" else [p.name]
+    return re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(map(re.escape, words)) + r")(?![A-Za-z0-9_])")
+
+
+def loaders(root, script):
+    """The names of the other scripts/*.py of `root` that load the script `script` (a file name). A script that cannot
+    be read counts as one. Ceiling: the load forms are read from the text (import, `*sibling("x")`, `/ "x.py"`,
+    `with_name("x.py")`); add a form here when a script starts to use another."""
+    stem = re.escape(PurePosixPath(script).stem)
+    loads = re.compile(rf"""sibling\(\s*["']{stem}["']|(?:with_name\(|/)\s*["']{stem}\.py["']|"""
+                       rf"""^\s*(?:import|from)\s+{stem}\b""", re.MULTILINE)
+    found = []
+    for other in sorted((root / "scripts").glob("*.py")):
+        if other.name == script:
+            continue
+        try:
+            if loads.search(other.read_text(encoding="utf-8")):
+                found.append(other.name)
+        except (OSError, UnicodeError):
+            found.append(other.name)
+    return found
+
+
+def pick_tests(root, changed, names):
+    """({test file of `names`: why it is picked}, [why every file must run instead]) for the changed paths."""
+    picked, whole, texts = {}, [], {}
+
+    def pick(test, why):
+        if test in names and why not in picked.setdefault(test, []):
+            picked[test].append(why)
+
+    for test in names:
+        try:
+            texts[test] = (root / "tests" / test).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            pick(test, "cannot be read")
+    for rel in changed:
+        p = PurePosixPath(rel)
+        in_tests = p.parts[0] == "tests"
+        test_file = in_tests and len(p.parts) == 2 and fnmatch.fnmatchcase(p.name, "test_*.py")
+        code = p.suffix not in DOC_SUFFIXES
+        if in_tests and not test_file:
+            whole.append(f"a test helper changed: {rel}")
+        if rel == "scripts/test_runner.py":
+            whole.append(f"the runner changed: {rel}")
+        if test_file:
+            pick(p.name, "changed")
+        searched = [(word_of(rel), f"names {rel}")]
+        if len(p.parts) == 2 and p.parts[0] == "scripts" and p.suffix == ".py":
+            searched += [(word_of(other), f"names scripts/{other}, which loads {rel}")
+                         for other in loaders(root, p.name)]
+        reached = False
+        for word, why in searched:
+            for test, text in texts.items():
+                if word.search(text):
+                    pick(test, why)
+                    reached = True
+        if code and not in_tests and not reached:
+            whole.append(f"no test file reaches {rel}")
+        if code and "scripts" in p.parts[:-1]:
+            for test in SCRIPTS_TESTS:
+                pick(test, "always run with a code change under scripts/")
+        if p.suffix == ".md":
+            pick("test_docs.py", "always run with a .md change")
+    if not whole and not picked:
+        whole.append("no test file is picked for the changed files")
+    return picked, whole
 
 
 def group_alive(pgid):
@@ -206,6 +330,8 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(prog="test_runner.py", description="Run every tests/test_*.py as its own process.")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--only", nargs="+", action="extend", metavar="NAME")
+    parser.add_argument("--changed", metavar="BASE")
+    parser.add_argument("--list", action="store_true")
     parser.add_argument("--jobs", type=positive(int))
     parser.add_argument("--serial", action="store_true")
     parser.add_argument("--timeout", type=positive(float), default=DEFAULT_TIMEOUT)
@@ -213,6 +339,10 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if args.serial and args.jobs is not None:
         parser.error("--serial and --jobs cannot be used together")
+    if args.only is not None and args.changed is not None:
+        parser.error("--only and --changed cannot be used together")
+    if args.list and args.changed is None:
+        parser.error("--list needs --changed")
     return args
 
 
@@ -235,6 +365,26 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         total, names = len(names), sorted(chosen)
+    elif args.changed is not None:
+        changed, problem = changed_files(root, args.changed)
+        if changed == []:
+            print(f"test_runner: no file changed since {args.changed}; nothing was run.", file=sys.stderr)
+            return NOTHING_CHANGED
+        picked, whole = ({}, [problem]) if problem else pick_tests(root, changed, names)
+        for reason in whole:
+            print(f"whole: {reason}")
+        if not whole:
+            chosen = sorted(picked)
+            for test in chosen:
+                why = picked[test]
+                more = f"; {len(why) - 3} more" if len(why) > 3 else ""
+                print(f"pick {test}: {'; '.join(why[:3])}{more}")
+        if args.list:
+            print(f"picked {len(names if chosen is None else chosen)} of {len(names)} files")
+            return 0
+        sys.stdout.flush()
+        if chosen is not None:
+            total, names = len(names), chosen
     log_path = args.log or Path(tempfile.gettempdir()) / f"devenv-test-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.log"
     log_path = log_path.resolve()
     problem = log_problem(log_path)
