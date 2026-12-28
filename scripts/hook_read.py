@@ -4933,9 +4933,13 @@ def standing_acts(reading, cwd, root):
         act = {"to": set(), "over": set(), "lands": []}
         sources, target, kind = copied or ((), "", "")
         there = os.path.isdir(os.path.join(folder, target))
-        for word in sources if kind != "tree" else ():  # a file: it lands in a folder that is there by its own name
+        # a file lands in a folder that is there by its own name; that is asked in the claude folder alone, for a guard
+        # that looks at the name only would refuse a copy kept anywhere else. Elsewhere the folder itself is asked
+        named = there and under(os.path.realpath(os.path.join(folder, target)).lower(), claude)
+        for word in sources if kind != "tree" else ():
             if not os.path.isdir(os.path.join(folder, word)) and (there or len(sources) == 1):
-                found.append((os.path.join(target, os.path.basename(word)) if there else target, kind))
+                found.append((os.path.join(target, os.path.basename(word)), kind) if named else
+                             (target, "file" if there else kind))
         for word, how in found:
             full = os.path.join(folder, word)
             head, last = os.path.split(full.rstrip("/"))

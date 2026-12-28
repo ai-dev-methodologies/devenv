@@ -77,12 +77,16 @@ W = {
         "cp /tmp/x away.txt", "mv /tmp/x.jsonl lnk",
         f"cd {D} && cp /tmp/x.jsonl .", "cp docs/a.md z/projects/p/a.jsonl lnk")),
     "W16 where a copy lands": (FOUR, None, (
-        "cd ~ && cp -R %/full/.claude .", f"cp -R z/state {C}", "cd full && cp -R . ~", f"cp -R named/agents {C}/")),
+        "cd ~ && cp -R %/full/.claude .", f"cp -R z/state {C}", "cd full && cp -R . ~", f"cp -R named/agents {C}/",
+        f"cp named/agents/{AGENT} {C}/agents/", f"cp /tmp/CLAUDE.md {C}/", f"cp /tmp/{AGENT} defs")),
     "W17 a verdict's folder, other folder changes": (SEALED, 22, (
         f"cd /tmp; cd %; mv {R} /tmp/x", "cd .improve/engine && trash old", f"cd tmp; cd ..; trash {R}")),
+    "W18 a link to a guarded folder that is not in the claude folder": (FOUR, None, (
+        "mv docs/a.md kept", "cp docs/a.md kept")),
 }
 K = {"K1 refused as before by the leading cd": (SEALED, 22, (
-    f"cd tmp/lnk/.. && rm -r {R}", f"cd nope && rm -r {R}"))}
+    f"cd tmp/lnk/.. && rm -r {R}", f"cd nope && rm -r {R}")),
+    "K2 refused as before by the rule of the seal folder": (SEALED, 14, (f"cp {G} /tmp/", f"cp {G} docs/"))}
 PASS = {
     "R1 a read, and a write elsewhere": (FOUR, (
         f"sort {J} | head", f"shasum {J}", f"awk 'NR<3' {J}", f"sort -o out.txt {J}", f"gzip -c {J} > /tmp/x.gz",
@@ -201,6 +205,9 @@ PASS = {
         f"cd {C} && zip -qr /tmp/c.zip skills", f"cd {D} && gzip -9 /tmp/x", f"cd {C} && mv /tmp/x /tmp/y",
         "mv /tmp/x away.txt", f"cd {D}; mv -n /tmp/x a.jsonl", f"cd {D}; cp -i /tmp/x a.jsonl", f"cd {D}; rm -r .",
         f"cd docs; cp -R .. {C}/skills", f"cp -R lnk {C}/skills", f"cp -R links/projects {C}")),
+    # the four of the second confirming review, the ledger's where no seal folder adds its own refusal to a subagent (K2)
+    "R29 a guarded file copied to a folder elsewhere": (FOUR, (f"cp {B} /tmp/", f"cp {B} docs/")),
+    "R30 the round ledger copied to a folder elsewhere": ((("seal", MAIN),) + BARE, (f"cp {G} /tmp/", f"cp {G} docs/")),
 }
 # What is not read for certain. Some of these write to a guarded place: the README names them as limits, and nothing
 # here says they should pass, only that this unit does not change the answer.
@@ -335,6 +342,8 @@ class GuardHoleCase(unittest.TestCase):
             (repo / "links").mkdir()
             (repo / "links/projects").symlink_to("../z/projects")
             (repo / "lnk").symlink_to(claude / "projects" / "p")
+            (repo / "defs").symlink_to(claude / "agents")
+            (repo / "kept").symlink_to(repo / ".improve/state/review-archive")
             (repo / "away.txt").symlink_to(claude / "projects" / "p" / "a.jsonl")
             if name != "bare":
                 (repo / ".improve/state/dispatch-seal").mkdir()
