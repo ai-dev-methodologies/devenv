@@ -1,4 +1,8 @@
-"""Every refusal text a hook or a gate of the engine can put out names the next step, or stands in DEAD_ENDS below.
+"""Every refusal text a hook or a gate of the engine can put out names the next step or what would pass, or stands in
+DEAD_ENDS below. A text states what is wrong and what is required when, beyond what happened, it says what would pass:
+the form, value, place or count it takes, the values allowed, who may make the call, or the rule that refused. A text
+that only says what happened, is missing, failed or changed states the cause only: that is the dead end to fix, and a
+text in doubt counts as one. REQUIREMENTS holds the forms read from the words; DEAD_ENDS holds the other judgements.
 
 The texts are read from the source with `ast`: nothing is run. A text is (file, function or constant that holds its
 words, fixed part), a part built at run time read as `{}`; line numbers are not used. What is read:
@@ -26,7 +30,7 @@ SCRIPTS = ROOT / "scripts"
 GATES = ("dispatch_check.py", "review_rounds.py", "evidence_seal.py", "lane_ledger.py")
 SINK_CALLS = {"deny": 0, "coded": 1, "cannot": 0, "NotOwn": 0, "Stop": -1, "no": 0}  # the argument with the words
 REFUSAL_DICT_KEYS = ("hookSpecificOutput", "decision", "permissionDecisionReason")  # a dict a hook answers with
-SINK_KEYWORDS =("reason", "text", "what", "why")  # the same argument, given by name
+SINK_KEYWORDS = ("reason", "text", "what", "why")  # the same argument, given by name
 SINK_FUNCTIONS = re.compile(r"(_problem|_refusal|_reason|^reason_text|_reason_text)$")
 GATE_LABEL = re.compile(r"(order|close|merge|plan|audit|live|dispatch_check|paths): ")
 # gate lines that refuse nothing: a pass, a count, a note or a line that is itself the next step
@@ -42,7 +46,7 @@ MAX_DEPTH = 8
 UNKNOWN = "{}"
 
 # What a text holds when it names the next step: the closed list of the heads the engine's own texts use. A text that
-# only states what is wrong or what is required (`must be`, `takes`, `expects`) names none.
+# only states what is wrong or what is required (`must be`, `takes`, `expects`) names none; see REQUIREMENTS.
 CLAUSE = r"(?:^|[.;:] |\(|[Tt]hen |so |[;,] or |; and )"  # where an instruction starts
 ORDERS = (  # instructions, matched where a clause starts
     r"[Rr]un ", r"[Rr]ecord (?:it|that|the|its|again|without|a verdict)\b", r"[Ss]ay in your return",
@@ -64,43 +68,51 @@ NEXT_STEPS = (
     CLAUSE + "(?:" + "|".join(ORDERS) + ")",
 )
 
+# The forms in which a text says what would pass, closed. A form for what happened or is absent (`does not exist`,
+# `cannot be read`, `changed after dispatch`, `no ... for`) is none.
+REQUIREMENTS = (
+    r"\bmust (?:be|end with)\b",
+    r"\bis not (?:one (?:of|path that)\b|[\"`\[<]|(?:a|an|under|in|on|at) )",
+    r"(?:^|: |\()not (?:a|an|under) ",
+    r"\bis (?:not allowed|allowed only)\b",
+    r"\btakes\b", r"\bexpects\b",  # not `needs`: `needs a structure review` says no way to one
+    r"\((?:allowed|only|expected|reserved for|read subcommands)\b",
+)
+
 USER_ONLY = "only the user can clear it"
 ELSEWHERE = "another line gives the next step"
 FIX = "dead end to fix"
+STATED = "states what is wrong and what is required"
 
 
 def rows(why, file, function, *parts):
     return tuple((file, function, part, why) for part in parts)
 
 
-ORDER_LINE = (f"{FIX}: a line of the order check; a `dispatch order` or `dispatch close` run by hand prints it alone "
-              "(only the Agent gate, which quotes it, ends with `Fix the order, then call again`)")
-CLOSE_LINE = f"{FIX}: `dispatch close` prints the line and no line beside it says what to do"
-ORDER_STOP = f"{FIX}: `dispatch order` stops on the line alone"
-MERGE_LINE = f"{FIX}: `dispatch merge` stops on the line alone"
-LIVE_LINE = f"{FIX}: `dispatch live record` stops on the line alone"
-PLAN_LINE = f"{FIX}: `dispatch plan` stops on the line alone"
-AUDIT_LINE = f"{FIX}: `dispatch audit` fails on the line alone"
-REVIEW_LINE = (f"{FIX}: the review command stops on the line alone (through the Agent gate a ledger error is wrapped "
-               "with what to fix)")
-GATE_WORDS = f"{FIX}: the text says what is wrong or what is required, not what to do"
-SUBAGENT_WORDS = f"{FIX}: says who does it, and not that the subagent says it in its return"
+RULE = f"{STATED}: what is wrong and what would pass, in words the closed forms do not read"
+ORDER_LINE = f"{FIX}: a line of the order check, the cause alone"
+CLOSE_LINE = f"{FIX}: `dispatch close` prints the cause alone"
+ORDER_STOP = f"{FIX}: `dispatch order` stops on the cause alone"
+MERGE_LINE = f"{FIX}: `dispatch merge` stops on the cause alone"
+LIVE_LINE = f"{FIX}: `dispatch live record` stops on the cause alone"
+PLAN_LINE = f"{FIX}: `dispatch plan` stops on the cause alone"
+AUDIT_LINE = f"{FIX}: `dispatch audit` fails on the cause alone"
+REVIEW_LINE = f"{FIX}: the review command stops on the cause alone"
 STRUCTURE_TAIL = f"{ELSEWHERE}: the end of the structure gate's message, whose head says what to dispatch"
 QUOTED = f"{ELSEWHERE}: quoted inside a message that says what to do"
 
-# (file, function or constant, part of the fixed text, reason: one of the three heads above, then why)
+# (file, function or constant, part of the fixed text, reason: one of the four heads above, then why)
 DEAD_ENDS = (
-    *rows(GATE_WORDS, "hook_agent.py", "decide", "does not name `effort`", "does not name {}. Every Agent call"),
-    *rows(GATE_WORDS, "hook_agent.py", "name_problem", "is not `<task>-<model>-<effort>`",
-          "The name carries the values", "`name` is not a string"),
-    *rows(GATE_WORDS, "hook_agent.py", "order_problem", "is not an absolute path", "`Order file:` lines; an order"),
-    *rows(GATE_WORDS, "hook_agent.py", "review_problem", "`Verdict file:` lines", "does not name a review key"),
-    *rows(GATE_WORDS, "hook_agent.py", "run_checks", "no exit within {} s"),
+    *rows(RULE, "hook_agent.py", "decide", "does not name `effort`", "does not name {}. Every Agent call"),
+    *rows(RULE, "hook_agent.py", "name_problem", "The name carries the values"),
+    *rows(RULE, "hook_agent.py", "order_problem", "`Order file:` lines; an order"),
+    *rows(RULE, "hook_agent.py", "review_problem", "`Verdict file:` lines", "does not name a review key"),
+    *rows(f"{FIX}: the check did not finish, the cause alone", "hook_agent.py", "run_checks", "no exit within {} s"),
     *rows(f"{ELSEWHERE}: the closing words are TELL_USER or TELL_RETURN and what follows", "hook_agent.py",
           "dispatch_commands", "This session changes neither the file nor what git tracks"),
     *rows(QUOTED, "hook_agent.py", "exempt_problem", "exit {} (exit {})", "{} (exit {})"),
     *rows(f"{ELSEWHERE}: cannot() adds `fix the cause, or list this repository`", "hook_agent.py", "main",
-          "stdin is not a JSON object", "unknown arguments {}"),
+          "unknown arguments {}"),
     *rows(f"{ELSEWHERE}: the words are those of NotOwn, judged where it is raised", "hook_agent.py", "main",
           "[devenv] Denied: {}"),
     *rows(f"{ELSEWHERE}: the words are the gate's, judged in review_rounds.py and cap_problem", "hook_agent.py",
@@ -113,63 +125,63 @@ DEAD_ENDS = (
           "hook_return.py", "HOOK_MARK", "not an instruction from the dispatching session] {} {}"),
     *rows(f"{ELSEWHERE}: the lead of hook_read.py's Read denial, which says what else to do", "lane_text.py",
           "refusal", "A subagent wrote this file ({} lines)", "cat {} gives its digest"),
-    *rows(QUOTED, "rules_layer.py", "strict_problem", "--main-worktree: not a git repository", "--strict: {}: {}{}{}"),
+    *rows(QUOTED, "rules_layer.py", "strict_problem", "--strict: {}: {}{}{}"),
     *rows(f"{USER_ONLY}: a transcript is evidence, no call of a session changes it", "hook_read.py",
           "TRANSCRIPT_REASON", "Session transcripts are evidence"),
     *rows(f"{USER_ONLY}: a transcript is evidence, no call of a session changes it", "hook_read.py",
           "BASH_TRANSCRIPT_REASON", "This command was judged to write under ~/.claude/projects/"),
     *rows(f"{USER_ONLY}: a stale seal is removed by the user outside the session", "hook_read.py", "SEAL_REASON",
           "the order seals and closed markers"),
-    *rows(f"{FIX}: names no way for the call: not which command writes this state, nor that the user does",
-          "hook_read.py", "HOOK_STATE_REASON", "the hooks' own state is written only by the hooks"),
-    *rows(f"{FIX}: names no way for the call: not which command writes this state, nor that the user does",
-          "hook_read.py", "HOOK_STATE_FOLDER_REASON", "the hooks' own state is written only by the hooks"),
-    *rows(SUBAGENT_WORDS, "hook_read.py", "SUBAGENT_DISPATCH_REASON", "runs in the main session only"),
-    *rows(SUBAGENT_WORDS, "hook_read.py", "SUBAGENT_LANES_REASON", "may not change the lane ledger"),
-    *rows(SUBAGENT_WORDS, "hook_read.py", "SUBAGENT_REVIEW_REASON", "may not record a review round"),
+    *rows(RULE, "hook_read.py", "HOOK_STATE_REASON", "the hooks' own state is written only by the hooks"),
+    *rows(RULE, "hook_read.py", "HOOK_STATE_FOLDER_REASON", "the hooks' own state is written only by the hooks"),
+    *rows(RULE, "hook_read.py", "SUBAGENT_DISPATCH_REASON", "runs in the main session only"),
+    *rows(RULE, "hook_read.py", "SUBAGENT_LANES_REASON", "may not change the lane ledger"),
+    *rows(RULE, "hook_read.py", "SUBAGENT_REVIEW_REASON", "may not record a review round"),
 
     # dispatch_check.py: lines of the order check
+    *rows(RULE, "dispatch_check.py", "check_command", "shell connector {}", "text outside the backticks",
+          "the command does not name the tree"),
+    *rows(RULE, "dispatch_check.py", "check_live", "live row names {}, the live paths are on {}"),
+    *rows(RULE, "dispatch_check.py", "check_premise", "is outside the closed list (a rules file",
+          "needs every cited rules line read"),
+    *rows(RULE, "dispatch_check.py", "check_raised_by", "the evidence path is relative", "adds {}, not",
+          "is a link that does not lead"),
+    *rows(RULE, "dispatch_check.py", "check_rows", "files0 is backticked paths", "live names one branch",
+          "is a main note", "implementation needs {} verdict row"),
+    *rows(RULE, "dispatch_check.py", "held_problem", "grade ④ is sealed only on a goal review"),
+    *rows(RULE, "dispatch_check.py", "prior_problem", "names an order of the same area"),
     *rows(ORDER_LINE, "dispatch_check.py", "PRIOR_MISSING", "{path} does not exist"),
-    *rows(ORDER_LINE, "dispatch_check.py", "check_command", "shell connector {}", "text outside the backticks",
-          "the command does not name the tree", "does not split like a shell line"),
+    *rows(ORDER_LINE, "dispatch_check.py", "check_command", "does not split like a shell line"),
     *rows(ORDER_LINE, "dispatch_check.py", "check_grade", "line {} appears {} times",
           "a write list path cannot be read"),
     *rows(ORDER_LINE, "dispatch_check.py", "check_header", "area folder {} does not exist",
-          "is the state folder of improve_root", "area {} is not [a-z]", "grade must be one of", "header line must be",
-          "order is not in its area folder", "stage must be one of {}"),
-    *rows(ORDER_LINE, "dispatch_check.py", "check_live", "live row missing: the write list holds",
-          "live row names {}, the live paths are on {}"),
+          "is the state folder of improve_root"),
+    *rows(ORDER_LINE, "dispatch_check.py", "check_live", "live row missing: the write list holds"),
     *rows(ORDER_LINE, "dispatch_check.py", "check_order", "cannot be read for the structure gate"),
-    *rows(ORDER_LINE, "dispatch_check.py", "check_premise", "premise: cannot read {}", "is outside the closed list"),
     *rows(ORDER_LINE, "dispatch_check.py", "check_prior", "{}"),
-    *rows(ORDER_LINE, "dispatch_check.py", "check_raised_by", "line {} appears {} times", "line {} must be",
-          "the evidence path is relative", "adds {}, not", "{} does not exist", "is a link that does not lead",
-          "is not a path ({})", "is not a return or verdict file"),
-    *rows(ORDER_LINE, "dispatch_check.py", "check_required", "file name must end with", "line {} appears {} times",
-          "missing line {}", "ends with one of {}", "starts with main-", "role line must be", "has no - C<n> rows"),
-    *rows(ORDER_LINE, "dispatch_check.py", "check_rows", "a second live row", "is not one of exit <n>",
-          "files0 is backticked paths", "grep0 expects 0", "live expects green", "live names one branch",
-          "number used twice", "registry names the file", "verdict expects H 0", "verdict names no path",
-          "verdict path must be", "is a main note", "closure row", "verdict row{}, found {}", "takes no {} rows",
-          "names no path in backticks"),
+    *rows(ORDER_LINE, "dispatch_check.py", "check_raised_by", "line {} appears {} times", "{} does not exist"),
+    *rows(ORDER_LINE, "dispatch_check.py", "check_required", "line {} appears {} times", "missing line {}",
+          "has no - C<n> rows"),
+    *rows(ORDER_LINE, "dispatch_check.py", "check_rows", "number used twice", "names no path in backticks"),
     *rows(ORDER_LINE, "dispatch_check.py", "check_write_list", "is outside the grammar",
           "write list item {} cannot be resolved", "write list lacks the return file",
           "write list tree {} cannot be resolved"),
     *rows(ORDER_LINE, "dispatch_check.py", "cap_problem", "no main note {} in the area",
           "the round ledger cannot be read", "the round ledger holds {} of {}", "is not recorded under key"),
-    *rows(ORDER_LINE, "dispatch_check.py", "held_problem", "grade ④ is sealed only on a goal review",
-          "not closed at the round cap", "not taken by a main note"),
+    *rows(ORDER_LINE, "dispatch_check.py", "held_problem", "not closed at the round cap", "not taken by a main note"),
     *rows(ORDER_LINE, "dispatch_check.py", "ledger_match", "is another file", "the round ledger cannot be read"),
     *rows(ORDER_LINE, "dispatch_check.py", "live_paths", "a write list path cannot be read", "{};"),
     *rows(ORDER_LINE, "dispatch_check.py", "prior_problem", "no goal review verdict in", "cannot be read ({})",
-          "is not in the area folder", "line 2 is not", "line 2 says H", "names an order of the same area",
-          "no order {}", "the chain loops"),
-    *rows(ORDER_LINE, "dispatch_check.py", "program_problem", "git --output writes a file",
-          "git branch is allowed only", "git option {} is not allowed", "(read subcommands:", "(allowed: {}, uv run)",
-          "the command is empty", "unittest discover -t", "uv run names no program", "(only uv run)",
-          "-c is not allowed"),
+          "line 2 says H", "no order {}", "the chain loops"),
+    *rows(ORDER_LINE, "dispatch_check.py", "program_problem", "git --output writes a file", "the command is empty",
+          "uv run names no program"),
 
     # dispatch_check.py: the close, the seal, the audit
+    *rows(RULE, "dispatch_check.py", "tree_changes", "is gone, write list says", "({} merges), write list says"),
+    *rows(RULE, "dispatch_check.py", "question_problems", "is not the whole line read at the seal",
+          "needs a {} line and a {} line"),
+    *rows(RULE, "dispatch_check.py", "triage_check", "the ledger's last round is", "so they cannot be sorted"),
+    *rows(RULE, "dispatch_check.py", "repository_problem", "is in another repository"),
     *rows(CLOSE_LINE, "dispatch_check.py", "abandon", "cannot write closed marker", "nothing to abandon",
           "seal of {} belongs to", "is closed already"),
     *rows(CLOSE_LINE, "dispatch_check.py", "area_changes", "changed after dispatch", "has no source in this area"),
@@ -178,62 +190,53 @@ DEAD_ENDS = (
           "dispatched without the order check", "seal of {} belongs to"),
     *rows(CLOSE_LINE, "dispatch_check.py", "path_line", "changed outside the write list"),
     *rows(CLOSE_LINE, "dispatch_check.py", "question_problems", "cannot be read", "but does not exist",
-          "needs a {} line and a {} line", "is not the whole line read at the seal", "line that shows it",
-          "is outside the closed list"),
+          "line that shows it", "is outside the closed list"),
     *rows(CLOSE_LINE, "dispatch_check.py", "record_close_fail", "cannot record the failed close"),
     *rows(CLOSE_LINE, "dispatch_check.py", "return_problems", "return lacks C{}", "return lacks the file",
           "return lacks {}"),
-    *rows(CLOSE_LINE, "dispatch_check.py", "tree_changes", "is gone, write list says", "({} merges), write list says",
-          "outside the write list", "cannot be checked", "write list item {} cannot be resolved"),
+    *rows(CLOSE_LINE, "dispatch_check.py", "tree_changes", "outside the write list", "cannot be checked",
+          "write list item {} cannot be resolved"),
     *rows(CLOSE_LINE, "dispatch_check.py", "undo_close", "cannot undo the closed marker"),
-    *rows(CLOSE_LINE, "dispatch_check.py", "triage_check", "the ledger's last round is",
-          "so they cannot be sorted", "cannot be read as it was recorded", "is not in the verdict"),
-    *rows(CLOSE_LINE, "dispatch_check.py", "triage_source", "it is not an answer of the outside review tool"),
+    *rows(CLOSE_LINE, "dispatch_check.py", "triage_check", "cannot be read as it was recorded"),
     *rows(AUDIT_LINE, "dispatch_check.py", "audit", "closed before, its last closing check did not pass",
-          "(sealed, not closed)", "records_root does not resolve", "has a Completed registry row but no closed marker",
-          "is not an area folder under records_root"),
+          "(sealed, not closed)", "records_root does not resolve",
+          "has a Completed registry row but no closed marker"),
     *rows(ORDER_STOP, "dispatch_check.py", "__init__", "cannot read {} ({})", "records_root does not resolve"),
-    *rows(ORDER_STOP, "dispatch_check.py", "repository_problem", "is not in a git repository",
-          "is in another repository"),
     *rows(ORDER_STOP, "dispatch_check.py", "seal_order", "cannot write seal", "(written alongside this call)",
           "seal of {} belongs to"),
     *rows(ORDER_STOP, "dispatch_check.py", "snapshot", "cannot seal {}: git {} failed"),
-    *rows(f"{FIX}: a usage error that names no usage line", "dispatch_check.py", "main",
-          "a character that cannot be written as UTF-8", "not a folder: {}", "the area folder {} cannot be resolved"),
+    *rows(f"{FIX}: a usage error, the cause alone", "dispatch_check.py", "main",
+          "a character that cannot be written as UTF-8", "the area folder {} cannot be resolved"),
 
     # dispatch_check.py: merge, live record, plan
     *rows(f"{ELSEWHERE}: the live check's reason it quotes says what to run", "dispatch_check.py", "live_record",
           "dispatch close refuses it: {}"),
     *rows(f"{ELSEWHERE}: the line to write is printed right under it", "dispatch_check.py", "live_record",
           "writes this one line in its result file"),
-    *rows(LIVE_LINE, "dispatch_check.py", "live_record", "improve_root must be git-ignored", "seal of {} belongs to",
-          "is not written as the engine reads it", "in its area folder", "the result file {} cannot be read",
-          "branch {} cannot be read",
-          "the result is of the order", "`Live result:` line{}, and takes one"),
+    *rows(RULE, "dispatch_check.py", "live_record", "the result is of the order"),
+    *rows(LIVE_LINE, "dispatch_check.py", "live_record", "seal of {} belongs to",
+          "is not written as the engine reads it", "the result file {} cannot be read", "branch {} cannot be read"),
     *rows(MERGE_LINE, "dispatch_check.py", "merge_order", "is in progress in the current tree",
-          "the branch is set back to {}; the index", "is no longer at {}", "is not at the tip its close checked",
-          "cannot write the merge record", "git commit-tree failed", "git no longer ignores the merge records",
-          "git update-ref failed and branch", "improve_root must be git-ignored", "no seal for {}",
-          "seal of {} belongs to", "is of another repository", "names another order, or none", "records no paths of",
-          "records no tip of", "records no tree of the write list", "is in no git tree", "(git ls-files failed)",
-          "(git rev-parse failed)", "(git status failed)", "changed since the preview", "has changes not committed",
-          "has no commit to merge into", "is not on a branch", "the branch to merge", "cannot be refreshed",
+          "the branch is set back to {}; the index", "is no longer at {}", "cannot write the merge record",
+          "git commit-tree failed", "git no longer ignores the merge records", "git update-ref failed and branch",
+          "no seal for {}", "seal of {} belongs to", "is of another repository", "names another order, or none",
+          "records no paths of", "records no tip of", "records no tree of the write list", "is in no git tree",
+          "(git ls-files failed)", "(git rev-parse failed)", "(git status failed)", "changed since the preview",
+          "has changes not committed", "has no commit to merge into", "the branch to merge", "cannot be refreshed",
           "is not green now", "(git diff failed)", "a path that is not UTF-8", "with a control character",
           "changes no path", "paths outside the write list", "paths git does not track here",
           "names no area folder", "without a conflict", "nothing was done here", "was abandoned"),
-    *rows(PLAN_LINE, "dispatch_check.py", "plan", "{}", "--paths item {} cannot be resolved", "--paths takes paths",
-          "--tree takes one path", "--tree {} cannot be resolved", "is the state folder of improve_root",
-          "area {} is not [a-z]", "cannot write {}", "the template fails the order check", "not a folder",
-          "records_root does not resolve", "the grade cannot be proposed", "plan does not overwrite an order",
-          "is not an area folder directly under", "plan writes one live row"),
-    *rows(PLAN_LINE, "dispatch_check.py", "plan_name_problem", "ends with one of {}", "starts with main-",
-          "takes ASCII letters"),
-    *rows(PLAN_LINE, "dispatch_check.py", "plan_role", "--role takes review", "not a folder: {}",
-          "cannot be read ({})", "holds a tab or line break", "is held by an entry not counted",
-          "cannot be checked", "is not a review key"),
-    *rows(PLAN_LINE, "dispatch_check.py", "plan_structure", "holds a tab or line break",
-          "the round ledger cannot be read for {}", "cannot be checked", "does not need a structure review",
-          "a structure verdict is recorded only"),
+    *rows(RULE, "dispatch_check.py", "plan", "plan does not overwrite an order", "plan writes one live row"),
+    *rows(RULE, "dispatch_check.py", "plan_role", "holds a tab or line break"),
+    *rows(RULE, "dispatch_check.py", "plan_structure", "holds a tab or line break",
+          "a structure verdict is recorded only", "does not need a structure review"),
+    *rows(PLAN_LINE, "dispatch_check.py", "plan", "{}", "--paths item {} cannot be resolved",
+          "--tree {} cannot be resolved", "is the state folder of improve_root", "cannot write {}",
+          "the template fails the order check", "records_root does not resolve", "the grade cannot be proposed"),
+    *rows(PLAN_LINE, "dispatch_check.py", "plan_role", "cannot be read ({})", "is held by an entry not counted",
+          "cannot be checked"),
+    *rows(PLAN_LINE, "dispatch_check.py", "plan_structure", "the round ledger cannot be read for {}",
+          "cannot be checked"),
 
     # review_rounds.py
     *rows(STRUCTURE_TAIL, "review_rounds.py", "gate_problem",
@@ -244,30 +247,27 @@ DEAD_ENDS = (
     *rows(STRUCTURE_TAIL, "review_rounds.py", "structure_rules_tail", "The counted verdicts (key, round, H)"),
     *rows(STRUCTURE_TAIL, "review_rounds.py", "structure_unit_problem", "--role structure does not take"),
     *rows(QUOTED, "review_rounds.py", "structure_problem", "fewer than two structural options", "finding lines",
-          "no common cause line", "no pick line", "the first line is not",
-          "does not name one of the options"),
-    *rows(REVIEW_LINE, "review_rounds.py", "copy_saved", "is not a regular file", "is not a saved return under",
-          "--from-file is not under", "--from-file unreadable", "verdict not written",
+          "no common cause line", "no pick line", "does not name one of the options"),
+    *rows(RULE, "review_rounds.py", "keep_copy", "a kept copy with other bytes"),
+    *rows(RULE, "review_rounds.py", "linked", "a link or a file where a folder belongs"),
+    *rows(RULE, "review_rounds.py", "new_lane_problem", "start marker folder is a link", "start marker is a link"),
+    *rows(RULE, "review_rounds.py", "outside_judge_problem", "its verdict file is named", "a round is never skipped"),
+    *rows(RULE, "review_rounds.py", "parse", "--from-file and --line2 go together"),
+    *rows(RULE, "review_rounds.py", "record_steps", "recorded only from the review lane's saved return"),
+    *rows(RULE, "review_rounds.py", "verdict_counts", "a count on the verdict's second line"),
+    *rows(REVIEW_LINE, "review_rounds.py", "copy_saved", "--from-file unreadable", "verdict not written",
           "verdict place unreadable"),
-    *rows(REVIEW_LINE, "review_rounds.py", "keep_copy", "a kept copy with other bytes", "kept copy not written",
-          "kept copy unreadable"),
-    *rows(REVIEW_LINE, "review_rounds.py", "linked", "a link or a file where a folder belongs"),
+    *rows(REVIEW_LINE, "review_rounds.py", "keep_copy", "kept copy not written", "kept copy unreadable"),
     *rows(REVIEW_LINE, "review_rounds.py", "locked_ledger", "ledger unreadable"),
     *rows(REVIEW_LINE, "review_rounds.py", "make_verdict", "verdict file not written"),
-    *rows(REVIEW_LINE, "review_rounds.py", "new_lane_problem", "lane record unreadable", "start marker"),
-    *rows(REVIEW_LINE, "review_rounds.py", "open_nofollow", "not a path under the repository",
-          "not under the repository toplevel"),
-    *rows(REVIEW_LINE, "review_rounds.py", "outside_judge_problem", "its verdict file is named",
-          "is judged as the Agent gate judges", "cannot be read ({}) (nothing recorded)", "a round is never skipped"),
-    *rows(REVIEW_LINE, "review_rounds.py", "parse", "--from-file and --line2 go together", "not a folder"),
-    *rows(REVIEW_LINE, "review_rounds.py", "parse_rows", "ledger line {} does not parse"),
+    *rows(REVIEW_LINE, "review_rounds.py", "new_lane_problem", "lane record unreadable: {} ({})",
+          "start marker unreadable"),
+    *rows(REVIEW_LINE, "review_rounds.py", "outside_judge_problem", "is judged as the Agent gate judges",
+          "cannot be read ({}) (nothing recorded)"),
     *rows(REVIEW_LINE, "review_rounds.py", "read_running", "running rounds line {} does not parse"),
     *rows(REVIEW_LINE, "review_rounds.py", "read_text", "ledger unreadable"),
     *rows(REVIEW_LINE, "review_rounds.py", "read_verdict", "verdict unreadable"),
-    *rows(REVIEW_LINE, "review_rounds.py", "record_steps", "recorded only from the review lane's saved return",
-          "read only under the account's home"),
-    *rows(REVIEW_LINE, "review_rounds.py", "verdict_counts", "a count on the verdict's second line",
-          "the verdict's second line is not", "verdict unreadable"),
+    *rows(REVIEW_LINE, "review_rounds.py", "verdict_counts", "verdict unreadable"),
     *rows(REVIEW_LINE, "review_rounds.py", "write_running", "running rounds not written"),
 )
 
@@ -639,21 +639,50 @@ def names_next_step(text):
     return any(re.search(p, text) for p in NEXT_STEPS)
 
 
+def passes(text):
+    """True for a text that needs no row: it names the next step or, in a closed form, what would pass."""
+    return names_next_step(text) or any(re.search(p, text) for p in REQUIREMENTS)
+
+
 def listed_for(text):
     """The rows of the text. A part without a word (`{}`) is in most texts, so it holds only the text it is."""
     return [row for row in DEAD_ENDS if row[0] == text[0] and row[1] == text[1]
             and (row[2] in text[2] if re.sub(r"\{\}|\W", "", row[2]) else row[2] == text[2])]
 
 
+def dead_end(text):
+    """True for a text the registry holds as one that states the cause only."""
+    return not passes(text[2]) and any(row[3].startswith(FIX) for row in listed_for(text))
+
+
 def unlisted(texts):
-    """The texts without a next step that no DEAD_ENDS row holds."""
-    return sorted(t for t in texts if not names_next_step(t[2]) and not listed_for(t))
+    """The texts that do not pass and that no DEAD_ENDS row holds."""
+    return sorted(t for t in texts if not passes(t[2]) and not listed_for(t))
 
 
 def stale(texts):
-    """The DEAD_ENDS rows that hold no text without a next step."""
-    used = {row for t in texts if not names_next_step(t[2]) for row in listed_for(t)}
+    """The DEAD_ENDS rows that hold no text which does not pass."""
+    used = {row for t in texts if not passes(t[2]) for row in listed_for(t)}
     return [row for row in DEAD_ENDS if row not in used]
+
+
+LIVE = (  # refusals a live session met: (file, function or constant, part, True where the session was stuck)
+    ("hook_agent.py", "decide", "does not name {}. Every Agent call", False),
+    ("hook_agent.py", "name_problem", "is not `<task>-<model>-<effort>`", False),
+    ("hook_agent.py", "review_problem", "`Verdict file:` lines", False),
+    ("hook_read.py", "SUBAGENT_DISPATCH_REASON", "runs in the main session only", False),
+    ("dispatch_check.py", "audit", "is not an area folder under records_root", False),
+    ("dispatch_check.py", "repository_problem", "is in another repository", False),
+    ("dispatch_check.py", "close", "dispatched without the order check", True),
+    ("review_rounds.py", "copy_saved", "--from-file is not under", False),
+    ("dispatch_check.py", "plan", "plan does not overwrite an order", False),
+    ("review_rounds.py", "verdict_counts", "the verdict's second line is not", False),
+    ("hook_read.py", "read_decision", "Read it in parts", False),
+    ("hook_read.py", "SUBAGENT_BACKGROUND_REASON", "run_in_background", False),
+    ("hook_tasks.py", "ADD_CUT_TEXT", "this task subject is", False),
+    ("hook_agent.py", "round_problem", "is not recorded in the review round ledger", False),
+    ("hook_return.py", "HOOK_MARK", "not an instruction from the dispatching session", False),
+)
 
 
 class DeadEnds(unittest.TestCase):
@@ -661,28 +690,33 @@ class DeadEnds(unittest.TestCase):
     def setUpClass(cls):
         cls.reader = Reader().read()
 
-    def test_every_refusal_names_the_next_step_or_is_listed(self):
+    def test_every_refusal_names_the_next_step_or_what_would_pass_or_is_listed(self):
         found = unlisted(self.reader.texts)
         lines = "\n".join(f"  {f} · {fn} · {t!r}" for f, fn, t in found)
-        self.assertEqual([], found, f"\n{len(found)} refusal text(s) name no next step. Say in the text what to do "
-                                    f"next, or add a DEAD_ENDS row (file, function, part of the text, reason):\n"
-                                    f"{lines}")
+        self.assertEqual([], found, f"\n{len(found)} refusal text(s) name neither a next step nor what would pass. "
+                                    f"Say in the text what to do next or what it has to be, or add a DEAD_ENDS row "
+                                    f"(file, function, part of the text, reason):\n{lines}")
 
     def test_the_registry_holds_no_old_row(self):
         found = stale(self.reader.texts)
         lines = "\n".join(f"  {row[:3]}" for row in found)
-        self.assertEqual([], found, f"\nThese DEAD_ENDS rows hold no text without a next step any more (the text "
-                                    f"changed, moved or names one now): update the file, function or part, or remove "
-                                    f"the row:\n{lines}")
+        self.assertEqual([], found, f"\nThese DEAD_ENDS rows hold no text that needs a row any more (the text "
+                                    f"changed, moved or names a next step or a requirement now): update the file, "
+                                    f"function or part, or remove the row:\n{lines}")
 
-    def test_the_reader_reports_a_new_refusal_without_a_next_step(self):
+    def test_the_reader_reports_a_new_refusal_with_neither_a_next_step_nor_a_requirement(self):
         source = ('def a(x):\n    return deny(f"[devenv] Denied: {x} is wrong.")\n'
                   'def b():\n    return deny("[devenv] Denied: a tool call may not change or remove it.")\n'
                   'def c():\n    return deny("[devenv] Denied: no. Ask the user to do it.")\n'
-                  'def d_problem():\n    return "[devenv] Denied: not this. Run the check again."\n')
+                  'def d_problem():\n    return "[devenv] Denied: not this. Run the check again."\n'
+                  'def e(x):\n    return deny(f"[devenv] Denied: {x} must be an absolute path.")\n'
+                  'def f(x):\n    return deny(f"[devenv] Denied: no seal for {x} (dispatched without the check).")\n'
+                  'def g(x):\n    return deny(f"[devenv] Denied: {x} needs a structure review.")\n')
         reader = Reader(ROOT / "absent", {"hook_new.py": source}).read()
         self.assertEqual([("hook_new.py", "a", "[devenv] Denied: {} is wrong."),
-                          ("hook_new.py", "b", "[devenv] Denied: a tool call may not change or remove it.")],
+                          ("hook_new.py", "b", "[devenv] Denied: a tool call may not change or remove it."),
+                          ("hook_new.py", "f", "[devenv] Denied: no seal for {} (dispatched without the check)."),
+                          ("hook_new.py", "g", "[devenv] Denied: {} needs a structure review.")],
                          unlisted(reader.texts))
 
     def test_the_reader_counts_a_run_time_branch_beside_a_read_one(self):
@@ -719,21 +753,29 @@ class DeadEnds(unittest.TestCase):
         reader = Reader(ROOT / "absent", {"hook_new.py": source}).read()
         self.assertEqual({"a", "b", "c", "d", "e", "g_problem"}, {function for _, function, _ in reader.dynamic})
 
-    def test_no_row_holds_a_text_that_names_a_next_step(self):
-        """A row that fits such a text would still fit it after the next step is gone."""
-        covered = [(row[:3], text[2][:80]) for text in sorted(self.reader.texts) if names_next_step(text[2])
+    def test_the_texts_a_live_session_met_fall_on_its_side(self):
+        sides = []
+        for file, function, part, stuck in LIVE:
+            found = [t for t in self.reader.texts if t[:2] == (file, function) and part in t[2]]
+            self.assertTrue(found, (file, function, part))
+            sides.append((part, stuck, {dead_end(t) for t in found}))
+        self.assertEqual([(part, stuck, {stuck}) for part, stuck, _ in sides], sides)
+
+    def test_no_row_holds_a_text_that_passes(self):
+        """A row that fits such a text would still fit it after its next step or requirement is gone."""
+        covered = [(row[:3], text[2][:80]) for text in sorted(self.reader.texts) if passes(text[2])
                    for row in listed_for(text)]
-        self.assertEqual([], covered, f"\nNarrow these DEAD_ENDS rows to words only the text without a next step "
-                                      f"holds: {covered}")
+        self.assertEqual([], covered, f"\nRemove or narrow these DEAD_ENDS rows to words only a text that needs a "
+                                      f"row holds: {covered}")
 
     def test_a_row_of_a_wrapper_holds_only_the_wrapper(self):
         """`{}` is in most texts: as a substring its row would hide every new text of that function."""
         self.assertEqual([], listed_for(("dispatch_check.py", "plan", "a new line about {}")))
         self.assertEqual(1, len(listed_for(("dispatch_check.py", "plan", "{}"))))
 
-    def test_every_reason_starts_with_one_of_three_heads(self):
+    def test_every_reason_starts_with_one_of_four_heads(self):
         for row in DEAD_ENDS:
-            self.assertTrue(row[3].startswith((USER_ONLY, ELSEWHERE, FIX)), row)
+            self.assertTrue(row[3].startswith((USER_ONLY, ELSEWHERE, FIX, STATED)), row)
 
     def test_texts_built_at_run_time_are_counted_and_listed(self):
         print(f"\ndead ends: {len(self.reader.texts)} refusal texts read, {len(self.reader.dynamic)} places with "
