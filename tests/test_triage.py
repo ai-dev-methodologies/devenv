@@ -348,6 +348,20 @@ class BacklogTests(TriageCase):
         self.assertEqual([(f"demo-judge-open-H{n}", 1) for n in range(1, 10)], self.asked)  # H10 alone is not asked
         self.assertNotIn("H10: ", row)
 
+    def test_s18_a_field_name_in_curly_quotation_marks_keeps_the_class_from_being_light(self):
+        path, old = self.worked(), "(old · class: stall origin: x.py:1)"
+        fields = [f"{a}{word}{b}{colon}" for word in ("quote", "regress", "Quote") for a, b in ("“”", "‘’", "”“", "’‘")
+                  for colon in (":", " ：")]
+        light = ["class: stall origin: x.py:1 the “note”: it waits", "‘x’ “y”: z · class: stall origin: x.py:1"]
+        lines = [f"H{n} · x.py:1 · {line}" for n, line in enumerate([*(f"{f} {old}" for f in fields), *light], 1)]
+        self.judge(answer(*lines))
+        td = self.debt("demo r1 " + " ".join(f"H{n}" for n in range(1, len(lines) + 1)) + ": small. Basis: rare.")
+        self.not_taken(path, f"r1:{td}=H1-H{len(lines)}", "H1: its line does not say a stall", answers=[])
+        self.assertEqual([(f"demo-judge-open-H{n}", 1) for n in range(1, len(fields) + 1)], self.asked)
+        weigh = load_script("dispatch_check").triage_weight  # which lines take a mark is as before
+        self.assertEqual([True, False], [weigh(f"H1 · x.py:1 · {line}", "stall")[0]
+                                         for line in ("“regress”: it printed one", "regress: it printed a “quote”: x")])
+
     def test_s18_the_main_session_names_the_class_of_a_regress_line_alone(self):
         path = self.worked()
         self.judge(answer(HEAVY, STALL.replace("H1", "H2"), "H3 · x.py:1 · quote: the rule says so",

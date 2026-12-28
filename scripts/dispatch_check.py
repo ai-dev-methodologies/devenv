@@ -540,8 +540,9 @@ TRIAGE_WRITE = f"echo '{TRIAGE_KEY}: on' >> ~/.claude/devenv.local.md"  # what t
 TRIAGE_TO = re.compile(r"TD-[0-9]{1,6}|[0-9a-f]{7,64}")
 TRIAGE_IDS = re.compile(r"H([1-9][0-9]{0,3})(?:-H([1-9][0-9]{0,3})|/(stall|doc))?")
 TRIAGE_LIGHT = ("stall", "doc mismatch", *KO_WORDS["light"])
-TRIAGE_CLASS, TRIAGE_BESIDE = (re.compile(rf"(?<![A-Za-z0-9]){word}[\s*_`\"']*[:\uff1a=]", re.IGNORECASE)
-                               for word in ("class", "(?:regress|quote)"))
+TRIAGE_CLASS = re.compile(r"(?<![A-Za-z0-9])class[\s*_`\"']*[:\uff1a=]", re.IGNORECASE)
+TRIAGE_BESIDE = re.compile(r"(?<![A-Za-z0-9])(?:regress|quote)[\s*_`\"'\u201c\u201d\u2018\u2019]*[:\uff1a=]",
+                           re.IGNORECASE)
 TRIAGE_QUOTES = ("``", '""', "''", "\u201c\u201d", "\u2018\u2019", "\u300c\u300d", "\u300e\u300f", "\u00ab\u00bb")
 TRIAGE_IMPACTS = ("medium", "low")
 DEBT_LINE = re.compile(r"\s*[-*]\s+\[([ xX])\]\s+\*\*TD-([0-9]+)\*\*: ?(.*)")
