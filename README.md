@@ -1218,7 +1218,7 @@ A project with its own lane tool and its own Stop hook moves like this:
 | `finished` | 0 | The marker has the end. `exit:` is the exit code of the command |
 | `running` | 3 | The process that watches the command (the supervisor) or the command itself runs |
 | `cut` | 4 | No end in the marker and neither runs: the process is gone, or its number now belongs to another one (the start times are compared) |
-| `unknown` | 5 | No marker, a marker that cannot be read, or processes that cannot be looked at. `why:` gives the reason |
+| `unknown` | 5 | No marker, a marker that cannot be read, processes that cannot be looked at, or a supervisor that is gone before it recorded the process of the command. `why:` gives the reason |
 
 Exit code 2 is a usage error or a refused start.
 

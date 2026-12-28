@@ -88,6 +88,12 @@ class Base(unittest.TestCase):
     def finish(self):
         return self.answer(FINISHED, "wait", str(self.log), "--timeout", str(LIMIT))
 
+    def wait_for_the_log(self, word):
+        end = time.monotonic() + 30
+        while word not in self.log.read_text(encoding="utf-8"):
+            self.assertLess(time.monotonic(), end, f"the log never said {word!r}")
+            time.sleep(0.05)
+
     def kill_and_reap(self, *roles):
         """SIGKILL the recorded processes and return once none of them runs."""
         import run_detached
@@ -166,6 +172,37 @@ class AnswerTests(Base):
         self.kill_and_reap("child")
         self.answer(CUT, "status", str(self.log))
 
+    def test_a_supervisor_gone_before_it_recorded_the_command_is_unknown(self):
+        """The supervisor kills itself where it would record the command it has just started, so the command runs on
+        and the marker does not say which process it is."""
+        code = ("import os, signal, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import run_detached\n"
+                "identity = run_detached.identity\n"
+                "def die_at_the_command(pid):\n"
+                "    if pid != os.getpid():\n"
+                "        os.kill(os.getpid(), signal.SIGKILL)\n"
+                "    return identity(pid)\n"
+                "run_detached.identity = die_at_the_command\n"
+                "run_detached.supervise()\n")
+        self.log.write_bytes(b"")
+        spec = {"id": "1", "name": None, "cwd": str(self.tmp), "log": str(self.log),
+                "command": [sys.executable, "-c", WAIT_FOR, str(self.gate)]}
+        done = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent)], input=json.dumps(spec),
+                              capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=LIMIT)
+        self.assertEqual(-signal.SIGKILL, done.returncode, done.stderr)
+        self.addCleanup(self.release)
+        self.assertIsNone(self.record()["child"])
+        self.wait_for_the_log("started")
+        out = self.answer(UNKNOWN, "status", str(self.log))
+        self.assertIn("\nwhy: the command's process was not recorded, so it cannot be told whether it runs\n", out)
+        self.release()
+        self.wait_for_the_log("released")  # it was running all along
+
+    def test_a_command_that_signals_its_own_process_group_still_leaves_its_exit_code(self):
+        self.assertEqual(0, self.start("sh", "-c", "kill -TERM 0; sleep 2").returncode)
+        self.assertIn(f"\nexit: {128 + signal.SIGTERM}\n", self.finish())
+
     def test_a_process_number_taken_by_another_process_is_cut(self):
         """The recorded numbers belong to a live process (this one): only the start time tells them apart."""
         import run_detached
@@ -176,7 +213,7 @@ class AnswerTests(Base):
         other = {"pid": os.getpid(), "started": "another time"}
         gone = {"pid": record["supervisor"]["pid"], "started": "another time"}
         for supervisor, child, code in ((mine, gone, RUNNING), (gone, mine, RUNNING), (other, gone, CUT),
-                                        (gone, other, CUT), (other, other, CUT), (other, None, CUT)):
+                                        (gone, other, CUT), (other, other, CUT), (other, None, UNKNOWN)):
             with self.subTest(supervisor=supervisor, child=child):
                 self.write_record({**record, "end": None, "exit": None, "supervisor": supervisor, "child": child})
                 self.answer(code, "status", str(self.log))

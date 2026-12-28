@@ -25,7 +25,8 @@ An answer starts with `state:`, ends with the last lines of the log, and the exi
   0  finished  the marker has the end; `exit:` is the command's exit code
   3  running   the supervisor or the command runs, with the start time the marker holds
   4  cut       no end in the marker, and neither process runs (gone, or its number now belongs to another process)
-  5  unknown   no marker, a marker that cannot be read, or processes that cannot be looked at; `why:` says which
+  5  unknown   no marker, a marker that cannot be read, processes that cannot be looked at, or a supervisor that is
+               gone and left the command's process unrecorded; `why:` says which
 
 Exit 2: a usage error, or a start that is refused (a refused start leaves no new log and no marker), among them any
 system that is neither macOS nor Linux.
@@ -99,8 +100,6 @@ def identity(pid):
 
 def runs(who):
     """Whether the process a marker recorded still runs: the same number with the same start time."""
-    if who is None:
-        return False
     info = process_info(who["pid"])
     return info is not None and info[0] == who["started"] and not info[1]
 
@@ -172,6 +171,8 @@ def judge(marker):
             return "unknown", None, why
         if record["end"] is not None:
             return "finished", record, None
+        if record["child"] is None:
+            return "unknown", record, "the command's process was not recorded, so it cannot be told whether it runs"
         if runs(record["child"]):
             return "running", record, "the supervisor is gone, so no exit code will be written"
     except OSError as exc:
