@@ -23,13 +23,14 @@ Commands (a closed list; no other script can be run through it):
   review         scripts/review_rounds.py ...
   dispatch       scripts/dispatch_check.py ...
   publish-check  scripts/publish_check.py ...
+  next           scripts/next_step.py ...
 
 Finding the engine: the entries under `devenv@<marketplace>` keys. One entry is used; with several, the one
 user-scope entry is used; anything else is ambiguous. The cache folders are never scanned.
 
 Exit codes: the engine script's own (paths, second-judgment and lanes-for 0 to 3; priority and points 0 and 2; exempt-record and exempt-check 0 to 3 and 5 to 7; agent-def 0 to
 3 and 5; records 0 to 3, 5 and 6; lanes 0 to 3, 5 to 7; review 0, 2, 3 and 5; dispatch and publish-check 0, 2, 3
-and 6), or
+and 6; next 0, 2 and 3), or
   2  a command outside the list, or no command
   4  the engine was not found: no install record, an install record that cannot be read, no devenv entry,
      more than one devenv entry, no engine script at the entry's installPath, or a path that cannot be checked
@@ -52,7 +53,8 @@ COMMANDS = {"paths": ("rules_layer.py", ["paths"]), "second-judgment": ("rules_l
             "points": ("rules_layer.py", ["points"]), "exempt-record": ("review_exempt.py", ["record"]),
             "exempt-check": ("review_exempt.py", ["check"]), "agent-def": ("agent_def.py", []),
             "records": ("records.py", []), "lanes": ("lane_ledger.py", []), "review": ("review_rounds.py", []),
-            "dispatch": ("dispatch_check.py", []), "publish-check": ("publish_check.py", [])}
+            "dispatch": ("dispatch_check.py", []), "publish-check": ("publish_check.py", []),
+            "next": ("next_step.py", [])}
 EXIT_USAGE, EXIT_NO_ENGINE = 2, 4
 
 
