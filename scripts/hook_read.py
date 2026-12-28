@@ -157,6 +157,11 @@ recorded `on: false`); the guards below act in every project.
     guards, for its write redirections and the commands of a closed table (PLAIN_FORMS) that stand in a folder that is
     certain, a `cp` of a tree by where its content lands (standing_acts, standing_hit). What is not read for certain is
     not asked.
+  - Installed clone (order liveinstall): while the user layer holds `## live-install` (rules_layer.live_install), a Bash
+    call every other rule passed that moves the clone it names, or installs a plugin from it, goes on only as a
+    `checkout --detach <commit>` alone, to a commit with a green live record (install_refusal). Reads, `fetch` and any
+    command not known to aim at the clone keep their answer. Counter `guard` 23. The section itself is guarded as those
+    above are (Bash word `live-install`).
   - Teammates: a teammate's agent_type is its lane name, so for a call with an agent_id whose agent_type finds no
     definition (an empty agent_type included) the customAgentType of its meta file (agent_def.meta_type) names the
     type that guards 14 and 16 and the verdict heredoc exemption look at. No meta file, or one that cannot be read,
@@ -562,7 +567,9 @@ ROUNDS_SECTION = "review-rounds"
 ATTR_SECTION = "file attributes"  # not a section: a permission or attribute change of the whole user layer file
 OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check|lane-idle)(?![\w-])")
 DISPATCH_WORDS = re.compile(r"(?<![\w-])(dispatch-check|command)(?![\w-])")
-ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])")
+# `judge-triage` opens `dispatch close --triage`. It counts right after a letter too: a sed text may follow its command
+# letter (`$ajudge-triage: on`), and `normalized` joins the `a\` and the text of the next line the same way.
+ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])|judge-triage(?![\w-])")
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
 LANE_WORDS = re.compile(r"(?<![\w-])(lane-ledger|declared-minutes|declared-renewals|busy-minutes|stale-minutes|"
                         r"max-running|shared-files|footer)(?![\w-])")
@@ -618,10 +625,19 @@ SKIP_SETTINGS_REASON = ("[devenv] Denied: the `## baseline-skip` section of the 
                         "by hand. Other sections of the file can still be edited.")
 BASH_SKIP_SETTINGS_REASON = (SKIP_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
                              "together with a word of that section.")
+INSTALL_SECTION = "live-install"
+INSTALL_WORDS = re.compile(r"(?<![\w-])live-install(?![\w-])")
+INSTALL_SETTINGS_REASON = ("[devenv] Denied: the `## live-install` section of the user rules file "
+                           "~/.claude/devenv.local.md names the installed clone that only a commit with a green live "
+                           "record may move, and belongs to the user, so a tool call may not create, change or remove "
+                           "it. Ask the user to edit that section by hand. Other sections of the file can still be "
+                           "edited.")
+BASH_INSTALL_SETTINGS_REASON = (INSTALL_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
+                                "together with a word of that section.")
 ATTR_REASON = ("[devenv] Denied: this command changes the permissions or attributes of the user rules file "
                "~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, "
-               "`## project-off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`) "
-               "belong to the user. Ask the user to do it by hand.")
+               "`## project-off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`, "
+               "`## live-install`) belong to the user. Ask the user to do it by hand.")
 SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
                    GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
                    LANE_SECTION: (LANE_SETTINGS_REASON, BASH_LANE_SETTINGS_REASON),
@@ -629,9 +645,10 @@ SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
                    DISPATCH_SECTION: (DISPATCH_SETTINGS_REASON, BASH_DISPATCH_SETTINGS_REASON),
                    ROUNDS_SECTION: (ROUNDS_SETTINGS_REASON, BASH_ROUNDS_SETTINGS_REASON),
                    VERIFY_SECTION: (VERIFY_SETTINGS_REASON, BASH_VERIFY_SETTINGS_REASON),
-                   SKIP_SECTION: (SKIP_SETTINGS_REASON, BASH_SKIP_SETTINGS_REASON)}
+                   SKIP_SECTION: (SKIP_SETTINGS_REASON, BASH_SKIP_SETTINGS_REASON),
+                   INSTALL_SECTION: (INSTALL_SETTINGS_REASON, BASH_INSTALL_SETTINGS_REASON)}
 USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROUNDS_SECTION, VERIFY_SECTION,
-                 SKIP_SECTION)
+                 SKIP_SECTION, INSTALL_SECTION)
 
 
 def guard_section(text, section=GUARD_SECTION):
@@ -736,7 +753,7 @@ def settings_hit(tool, tool_input, root, cwd=None, freed=None):
     new one is not there). A Bash command counts only when it names the user layer file (names_user_layer, the new name
     only; in `freed`, the text freed_form gives, when there is one); its words, those of a saved text included, pick the
     section: a project-off word, then a lane-ledger, dispatch-check, review-rounds, cross-verify and context-guard word,
-    and last the name or a line head of baseline-skip."""
+    then the name or a line head of baseline-skip, and last the name of live-install."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
@@ -760,7 +777,9 @@ def settings_hit(tool, tool_input, root, cwd=None, freed=None):
             return VERIFY_SECTION
         if GUARD_WORDS.search(text):
             return GUARD_SECTION
-        return SKIP_SECTION if SKIP_WORDS.search(text) or names_skip_line(command) else None
+        if SKIP_WORDS.search(text) or names_skip_line(command):
+            return SKIP_SECTION
+        return INSTALL_SECTION if INSTALL_WORDS.search(text) else None
     path, rules = tool_input.get("file_path"), load_sibling("rules_layer")
     if not isinstance(path, str) or not any(same_path(path, str(claude_dir(root) / name))
                                             for name in (rules.NEW_NAME, rules.LEGACY_NAME)):
@@ -6032,11 +6051,9 @@ def known_writer(c, name, args):
         any(re.match(r"--?o|of=", a) for a in args) or name == "git" and not {"-c", *GIT_WRITERS}.isdisjoint(args)
 
 
-def literal_names(command, cs):
-    """{name: (value, index of its command)} of the variables acting_places fills in (main decision 4): bound once, by
-    `=` to literal text, in the shell that runs the call (no subshell, pipe or background), and standing nowhere else
-    in the text than in a plain `$NAME` or `${NAME}`, so no loop, `read`, `+=`, array or `unset` binds it again."""
-    found = {}
+def literal_assigns(cs):
+    """(name, value, index of its command) of each assignment by `=` to literal text in the shell that runs the call
+    (no subshell, pipe or background)."""
     for k, c in enumerate(cs):
         if c["kind"] != "top" or "text" in c or c["parent"] is not None or c["wrappers"] or \
                 c["sep"] in ("|", "|&", "&") or k and cs[k - 1]["sep"] in ("|", "|&"):
@@ -6044,11 +6061,58 @@ def literal_names(command, cs):
         name = c["command"]["value"] if c["command"] else None
         for w in c["assigns"] if c["command"] is None else c["args"] if name in ("export", "readonly") else ():
             m = re.fullmatch(r"([A-Za-z_]\w*)=([\w./:@%+,-]*)", w["value"] or "", re.A)
-            n = m.group(1) if m else ""
-            uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
-            if m and len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
-                found[n] = (m.group(2), k)
+            if m:
+                yield m.group(1), m.group(2), k
+
+
+def literal_names(command, cs):
+    """{name: (value, index of its command)} of the variables acting_places fills in (main decision 4): bound once, by
+    `=` to literal text, in the shell that runs the call (no subshell, pipe or background), and standing nowhere else
+    in the text than in a plain `$NAME` or `${NAME}`, so no loop, `read`, `+=`, array or `unset` binds it again."""
+    found = {}
+    for n, value, k in literal_assigns(cs):
+        uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
+        if len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
+            found[n] = (value, k)
     return found
+
+
+def names_bound(c):
+    """The names the command `c` binds, one entry per binding: an assignment (`=`, `+=`, a subscript; before a command
+    too), one handed to EXPORTERS, the name of a `for` or `select`, the words of `read`, `unset` and the like, the one
+    after `printf -v`, `${NAME:=...}`, and each name an arithmetic text holds without a `$`."""
+    def text(w):
+        return re.sub(r"[\"'\\]", "", w["raw"]) if w["value"] is None else w["value"]
+    prog, words = (c["command"] or {}).get("value"), [text(w) for w in c["args"]]
+    heads = [text(w) for w in c["assigns"]] + (words if prog in EXPORTERS else [])
+    names = [m.group(1) for m in map(SH_ASSIGN.match, heads) if m] + [n for w in c["words"] for n in w["sets"]]
+    if c["keyword"] in ("for", "select"):
+        names += [w["raw"] for w in c["words"][:1]]
+    if prog == "printf":
+        words = words[1:2] if words[:1] == ["-v"] else []
+    if prog in ("read", "unset", "mapfile", "readarray", "getopts", "vared", "printf"):
+        names += [m.group(1) for m in (re.fullmatch(rf"({SH_NAME})(?:[\[?].*)?", w, re.S) for w in words) if m]
+    sums = [t or "" for w in c["words"] for _, t in w["arith"]] + (words if prog == "let" else []) + (
+        [w["raw"] for w in c["words"]] if c["keyword"] == "((" else [])
+    return names + [n for t in sums for n in re.findall(r"(?<![\w${])[A-Za-z_]\w*", t, re.A)]
+
+
+def install_names(cs):
+    """literal_names for the install gate: a name bound once in the whole call keeps its value wherever else it stands
+    in the text, as an option (`C=<clone>; git -C $C pull`), in a path or in a message."""
+    bound = [n for c in cs for n in names_bound(c)]
+    return {n: (value, k) for n, value, k in literal_assigns(cs) if bound.count(n) == 1}
+
+
+def bound_word(w, k, c, bound):
+    """The word `w` of `c`, the command at index `k`, with the variables of `bound` (literal_names) filled in; the word
+    as it is when it is known, holds a quote, an escape or a substitution, or stands in a text a shell is given."""
+    raw = w["raw"]
+    if w["value"] is None and "text" not in c and not re.search(r"['\\`]|\$\(", raw):
+        for n, (value, at) in bound.items():
+            raw = re.sub(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", value, raw) if at < k else raw
+        w = shell_word(raw) if raw != w["raw"] else w
+    return w
 
 
 def acting_places(command, data, root, named=False):
@@ -6086,12 +6150,8 @@ def acting_places(command, data, root, named=False):
     states = [os.path.join(imp, "state") for imp in layout[1]]
 
     def text(w, k):  # (a word as the shell fills it in, whether that is all of it: a glob stands for its names)
-        raw = w["raw"]
-        if w["value"] is None and "text" not in cs[k] and not re.search(r"['\\`]|\$\(", raw):
-            for n, (value, at) in bound.items():
-                raw = re.sub(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", value, raw) if at < k else raw
-            w = shell_word(raw) if raw != w["raw"] else w
-        return (w["value"], True) if w["value"] is not None else (unquote(raw), set(w["marks"]) == {"glob"})
+        w = bound_word(w, k, cs[k], bound)
+        return (w["value"], True) if w["value"] is not None else (unquote(w["raw"]), set(w["marks"]) == {"glob"})
 
     bases, unsure = {cache["cwd"]}, not os.path.isdir(cache["cwd"])  # the folders the call's commands may stand in
     for k, c in enumerate(cs):
@@ -6458,6 +6518,178 @@ def closed_refusal(command, data, root):
     except Exception:  # the refusal stands; only its kinds are lost
         kinds = []
     return f"{CLOSED_REASON} Refused here: {'; '.join(kinds or [CLOSED_UNCLASSIFIED])}."
+
+
+# The install gate (order liveinstall). It stops an install that was forgotten to be checked, not a call made to get past
+# it: a command not known to aim at the clone keeps its answer, so a form this reader does not know adds no refusal.
+INSTALL_MOVES = {"checkout", "switch", "reset", "merge", "pull", "restore", "rebase", "cherry-pick", "revert", "am",
+                 "apply", "stash", "read-tree", "checkout-index", "update-ref", "symbolic-ref", "bisect"}
+INSTALL_READS = {  # the forms of those that move nothing, by the words after the verb
+    "checkout": lambda words: set(words) <= {"-q", "--quiet"},
+    "stash": lambda words: words[:1] in (["list"], ["show"]),
+    "bisect": lambda words: words[:1] == ["log"],
+    "apply": lambda words: not {"--check", "--stat"}.isdisjoint(words) and "--apply" not in words,
+    "symbolic-ref": lambda words: sum(w is None or w[:1] != "-" for w in words) == 1 and
+    {"-d", "--delete"}.isdisjoint(words)}
+GIT_PLACES = ("-C", "--git-dir", "--work-tree")
+GIT_VALUED = GIT_PLACES + ("-c", "--namespace", "--config-env", "--attr-source")  # their value may be the next word
+INSTALL_GIT_SECONDS = 3
+
+
+def install_folders(cs, cwd):
+    """The folder each command stands in, None where it is not certain. Without a folder change it is the call's, and an
+    assignment, `||`, `if` or a subshell changes nothing; what stands before the first one is in the call's folder too.
+    A change is followed as certain_folders reads it, and the rest of the call stands where the last one leads. A text a
+    shell is given starts where its command stands."""
+    found = [None] * len(cs)
+    for parent in dict.fromkeys(c["parent"] for c in cs):  # a command is listed before the ones inside it
+        row = [k for k, c in enumerate(cs) if c["parent"] == parent]
+        start = found[parent] if parent is not None else cwd if isinstance(cwd, str) and os.path.isdir(cwd) else None
+        moves = [n for n, k in enumerate(row) if cs[k]["command"] and
+                 os.path.basename(cs[k]["command"]["value"] or "") in MOVE_WORDS]
+        view = []
+        for n, k in enumerate(row) if moves else ():
+            c = dict(cs[k], parent=None, unknown=[u for u in cs[k]["unknown"] if u != "rewired"])
+            c["kind"] = "top" if c["kind"] == "shell-string" else c["kind"]
+            if n >= moves[-1] and c["sep"] == "||":  # the change succeeds, or its folder is not certain
+                c["sep"] = "&&"
+            if n > moves[-1]:
+                c.update(kind="top", keywords=[], keyword=None, defines=0, unknown=[], chdir=None,
+                         sep=c["sep"] if c["sep"] in (";", "\n") else "&&")
+            view.append(c)
+        after = certain_folders(view, start) if moves else [start] * len(row)
+        for n, k in enumerate(row):
+            found[k] = start if moves and n < moves[0] else after[n]
+    return found
+
+
+def install_target(args, here):
+    """(verb or None, its words, the folders a git command acts on) of the words after `git`, None for one built at run
+    time; `here` is the folder it stands in or None. `-C` is followed one by one, then `--git-dir` and `--work-tree`."""
+    def at(value):
+        return None if value is None else here if not value else value if os.path.isabs(value) else \
+            here and os.path.join(here, value)
+    named = {}
+    while args and (args[0] or "")[:1] == "-":
+        flag, joined, value = args[0].partition("=")
+        if flag in GIT_VALUED and not joined:
+            value, args = (args[1:2] or [None])[0], args[1:]
+        args = args[1:]
+        if flag == "-C":
+            here = at(value)
+        elif flag in GIT_PLACES:
+            named[flag] = value
+    places = [at(named[flag]) if flag in named else here for flag in GIT_PLACES[1:]]
+    return (args or [None])[0], args[1:], [p for p in places if p]
+
+
+def install_market(args, meant, root):
+    """True when the words after `claude` install or update a plugin of a marketplace whose source is a folder of
+    `meant`: `<plugin>@<marketplace>`, read in Claude Code's list of marketplaces. A list that cannot be read, a plugin
+    without its marketplace and a source of any other kind give False."""
+    if args[:1] not in (["plugin"], ["plugins"]) or args[1:2] not in (["install"], ["i"], ["update"]):
+        return False
+    try:
+        listed = json.loads(load_sibling("devenv_state").regular_text(
+            claude_dir(root) / "plugins" / "known_marketplaces.json"))
+        sources = [listed[w.rsplit("@", 1)[1]]["source"] for w in args[2:]
+                   if w and w[0] != "-" and w.rsplit("@", 1)[-1] in listed and "@" in w]
+        return any(s["source"] == "directory" and inside(s["path"], folder) for s in sources for folder in meant)
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def install_refusal(command, cwd, root):
+    """The refusal of a Bash command that moves the installed clone of `## live-install`, or installs a plugin from it,
+    to a commit without a green live record; None for any other command, and always without the section. A checkout of
+    the clone passes as `checkout --detach <commit>`, with `-q` and redirections, beside nothing but assignments of
+    literal text; a plugin command is judged by the commit the clone is at. A wrong `install:` line refuses every move
+    of the clone it means."""
+    if not re.search(r"git|claude", command):
+        return None
+    rules = load_sibling("rules_layer")
+    found = rules.live_install(file_text(user_layer(root)))
+    if found is None:
+        return None
+    (clones, repository, problem), cs = found, shell_commands(command)["commands"]
+    bound = install_names(cs)
+    cs = [dict(c, command=c["command"] and bound_word(c["command"], k, c, bound),
+               args=[bound_word(w, k, c, bound) for w in c["args"]],
+               chdir=c["chdir"] and bound_word(c["chdir"], k, c, bound)) for k, c in enumerate(cs)]
+    # a line that is wrong still means a clone: a relative path from the repository or from the call's folder
+    meant = clones if not problem else [os.path.join(base, os.path.expanduser(p)) for p in clones
+                                        for base in (repository, cwd) if isinstance(base, str)]
+    elsewhere = any(re.match("GIT_(?:DIR|WORK_TREE)=", w["raw"]) for c in cs for w in c["assigns"] + c["args"])
+    head = (f"[devenv] Denied: `## {INSTALL_SECTION}` of ~/.claude/devenv.local.md lets a tool call move the installed "
+            f"clone {clones[0] if clones else ''} only to a commit with a green live record. ")
+    for k, (c, here) in enumerate(zip(cs, install_folders(cs, cwd))):
+        argv = full_words(c)
+        program, plugin = os.path.basename((argv or [None])[0] or ""), False
+        if program == "git" and not elsewhere:
+            chdir = ["-C", c["chdir"]["value"]] if c["chdir"] else []
+            verb, words, places = install_target(chdir + argv[1:], here)
+            if verb not in INSTALL_MOVES or INSTALL_READS.get(verb, lambda words: False)(words) or not any(
+                    inside(p, folder) for p in places for folder in meant):
+                continue
+        elif program == "claude" and install_market(argv[1:], meant, root):
+            verb, words, plugin = "plugin", ["HEAD"], True
+        else:
+            continue
+        if problem:
+            return (f"{head}The `install:` line there is wrong ({problem}), so no move of that clone can be judged; reads "
+                    f"and `fetch` pass. Next: ask the user to put it right by hand, as one line `install: <clone> "
+                    f"<repository>` with the absolute path of the clone and of the repository that keeps the live ledger.")
+        git_at = f"git -C {shlex.quote(clones[0])}"
+        fetch, move = f"`{git_at} fetch {shlex.quote(repository)} <branch>`", f"{git_at} checkout --detach"
+        operands = [w for w in words if w not in ("-q", "--quiet", "--detach", "-d")]
+        if not plugin and (verb != "checkout" or not {"--detach", "-d"} & set(words) or len(operands) > 1 or
+                           operands and (operands[0] or "")[:1] == "-"):
+            return (f"{head}It takes only checkout --detach, so this `git {verb}` does not pass. Next: {fetch}, then "
+                    f"`{move} <commit>`, each as a call of its own.")
+        word = (operands or ["HEAD"])[0]
+        if word is None:
+            return (f"{head}The commit of this checkout is built at run time, so it is not known here. Next: {fetch}, then "
+                    f"`{move} FETCH_HEAD` (or the commit written out), each as a call of its own.")
+        literal = [at for _, at in bound.values()]  # one entry per assignment of literal text, which is no command
+        if not plugin and any(n != k and not (x["assigns"] and literal.count(n) == len(x["assigns"]) and
+                                              not x["command"] and not x["redirects"]) for n, x in enumerate(cs)):
+            return (f"{head}This checkout is joined with other commands, so what it moves to is not known here: call it "
+                    f"alone. Next: `{move} {shlex.quote(word)}` as a call of its own, and a `fetch` before it as another.")
+        reason = install_verdict(head, clones[0], repository, word, root, fetch, " ".join(
+            shlex.quote(w) for w in argv if w) if plugin else f"{move} {shlex.quote(word)}")
+        if reason is not None:
+            return reason
+    return None
+
+
+def install_verdict(head, clone, repository, word, root, fetch, call):
+    """The refusal of `call`, which installs the commit `word` names in `clone`, or None when the live ledger of
+    `repository` holds a green result of it (dispatch_check.live_commit)."""
+    rules = load_sibling("rules_layer")
+    env = {name: value for name, value in os.environ.items() if not name.upper().startswith("GIT_")}
+    code, commit = rules.git(Path(clone), "rev-parse", "--verify", "--quiet", word + "^{commit}",
+                             timeout=INSTALL_GIT_SECONDS, env=dict(env, GIT_NO_REPLACE_OBJECTS="1"))
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        return (f"{head}The commit {word[:80]!r} cannot be resolved in it. Next: {fetch}, then `{call}`, each as a call of "
+                f"its own.")
+    ledger = repository
+    try:
+        dispatch = load_sibling("dispatch_check")
+        folders = state_folders(os.path.join(repository, "x"), root) if os.path.isdir(repository) else []
+        if not folders:
+            raise NotADirectoryError(repository)
+        ledger = str(folders[0] / SEAL_NAME / dispatch.LIVE_LEDGER)
+        why = dispatch.live_commit(folders[0] / SEAL_NAME, commit)
+    except Exception as exc:  # what cannot be read is no green record
+        return (f"{head}The live ledger {ledger} cannot be read ({type(exc).__name__}), so {commit} cannot be judged; reads "
+                f"and `fetch` pass. Next: ask the user to repair that path, or to type this command in a terminal "
+                f"outside the tool calls: `{call}`.")
+    if why is None:
+        return None
+    return (f"{head}There is no green live record of {commit} in {ledger}: {why}. Next: make the commit to install the tip "
+            f"of the version order's branch, run every scenario there, and record the result in {repository} with "
+            f"`{dispatch.ENTRY} dispatch live record <order file> <result file>`; then call `{call}` with that commit. "
+            f"Going back to a version without a record is the user's, who types it outside the tool calls.")
 
 
 def judged(data, root):
@@ -6870,6 +7102,9 @@ def decide(data, root, free=True):
             refusal = evidence_refusal(hit, tool)
             if refusal is not None:
                 return refusal
+        reason = install_refusal(tool_input["command"], data.get("cwd"), root) if tool == "Bash" and free else None
+        if reason is not None:
+            return deny(reason), {"guard": 23, "unknown": 0}, None
         return None, None, None
     cwd, session = data.get("cwd"), data.get("session_id")
     status = load_sibling("devenv_state").lean_status(cwd, session if isinstance(session, str) else None,

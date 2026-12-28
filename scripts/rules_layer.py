@@ -94,6 +94,8 @@ layer, or with another value, warns and is not applied.
 `## lean-full-keywords` (lean_full_keywords: `- <keyword>` lines and `defaults: on|off`), `## doctor-settings`
 (USER_ONLY_IDS, read by doctor.py) and `## project-off` are read from the user layer only. They are not override
 points, so a project file that holds them gets the outside-override-points warning and the section is not applied.
+So is `## live-install` (live_install; user layer only): one line `install: <clone> <repository>`, the installed clone
+hook_read.py lets a call move only to a commit with a green live record, and the repository that keeps the records.
 
 CLI (exit 0 done, 1 write failure or the line was appended but the file is still not ignored, 2 usage):
   rules_layer.py init-project <top> [--append-gitignore] [--home <dir>]
@@ -229,6 +231,7 @@ USER_ONLY_POINTS = (
     ("project-off", "every device runs in this repository"),
     ("cross-critic", "not chosen; the user is asked once when a cross critic is called"),
     ("cross-verify", "each reviewer of cross-verify runs its engine default"),
+    ("live-install", "a session may move an installed clone to any commit"),
     ("lane-ledger (off)", "the lane check runs"),
     ("worker-rules (project: off)", "the project layer's worker rules reach the workers"),
 )
@@ -825,6 +828,43 @@ def glob_section(section: str, word: str, user, project, tracked) -> tuple:
         else:  # a glob that ends in `/` names everything under that folder
             globs.append(glob + "/**" if raw.endswith("/") else glob)
     return ([] if problems else globs), notes, problems
+
+
+INSTALL_LINE = "`install: <clone> <repository>` line"
+INSTALL_WORD = re.compile(r'"([^"]*)"|(\S+)')  # a path that holds a blank stands in double quotes
+
+
+def live_install(text: str) -> tuple | None:
+    """`## live-install` in the text of the user layer: None without the section, else (clones, repository, problem).
+    The section holds one line `install: <clone> <repository>` (a list marker allowed), two absolute paths: the
+    installed clone and the repository that keeps the live ledger. `clones` then holds that clone, and `problem` is
+    None. Anything else in the section is a problem with its line number, never a gate that is off without a word:
+    `clones` then holds the first path of each `install:` line as written, a relative one too, and the first absolute
+    one of any other line, so a caller can tell the clone meant, and `repository` the last absolute one or None. A
+    problem names no path (the `points` table shows it)."""
+    clones, repository, problem, held, inside = [], None, None, False, False
+    for n, (ln, fenced) in enumerate(unfenced(text.splitlines()), 1):
+        if not fenced and ln.startswith("## "):
+            inside = section_id(ln[3:].strip(), ("live-install",)) is not None
+            held = held or inside
+            continue
+        if not inside or not ln.strip():
+            continue
+        m = re.fullmatch(r"(?:[-*]\s+)?install\s*:(.*)", ln.strip())
+        found = [a or b for a, b in INSTALL_WORD.findall(m.group(1) if m else ln)]
+        if m is None:
+            found = list(filter(os.path.isabs, found))
+            wrong = f"not an {INSTALL_LINE}"
+        elif clones:
+            wrong = "a second `install:` line"
+        elif len(found) != 2:
+            wrong = f"it takes two paths and holds {len(found)} (a path with a blank stands in double quotes)"
+        else:
+            wrong = None if all(map(os.path.isabs, found)) else "a path is not absolute"
+        problem = problem or (f"line {n}: {wrong}" if wrong else None)
+        clones += found[:1]
+        repository = next(filter(os.path.isabs, found[1:]), repository)
+    return (clones, repository, problem or (None if clones else f"no {INSTALL_LINE}")) if held else None
 
 
 def lane_pins(found: dict) -> dict:
@@ -1876,7 +1916,7 @@ READER_FAILED = "invalid: reader failed"  # a reader that raised: only its row s
 SKILL_ONLY_IDS = tuple(i for i in HANDOFF_IDS + CYCLE_IDS if i not in ("review-rounds", "dispatch-check", "lane-ledger"))
 PROJECT_ONLY_IDS = ("second-judgment", "grade-gates", "live-gate", "lanes")
 USER_ONLY_SECTIONS = ("context-guard", "lean-full-keywords", "doctor-settings", "project-off", "cross-critic",
-                      "cross-verify")
+                      "cross-verify", "live-install")
 # Readers that skip a layer file with the older name (the skill text, `doctor-settings` and the project-only points,
 # which refuse the section there, read either name).
 NEW_NAME_ONLY = ("review-rounds", "dispatch-check", "lane-ledger", "lean-limits", "paths", "worker-rules", "priority",
@@ -2077,6 +2117,10 @@ def user_only_value(name: str, ctx: dict) -> str:
     path = ctx["user"] if name == "doctor-settings" else unew  # the doctor reads either name
     if name not in present(path, (name,)):
         return NOT_SET
+    if name == "live-install":  # its reader refuses every move of the clone until the line is right
+        problem = live_install(devenv_state().regular_text(path))[2]
+        if problem:
+            return f"invalid: {problem}"
     shown = set_lines(len(section_body(path, name)))
     return shown + (", defaults off" if name == "lean-full-keywords" and not lean_full_keywords(unew)[1] else "")
 
