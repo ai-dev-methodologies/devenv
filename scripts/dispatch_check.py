@@ -2553,11 +2553,22 @@ def stood_on(entries, entry: dict, where: Path, top: Path) -> set:
     return out
 
 
+def moved_from(trees, entry: dict) -> dict:
+    """The one of `trees`, those of the first seal, that a lane's tree of another path and another branch was moved
+    from: the baseline `entry` names it no more and no worktree was left at its path. {} when there is none, or more
+    than one: never a guess."""
+    kept = [t.get("path") for t in trees_of(entry)] + list(entry.get("worktrees") or [])
+    gone = [t for t in trees if t.get("path") not in kept]
+    return gone[0] if len(gone) == 1 else {}
+
+
 def first_named(entries, entry: dict, where: Path, on, own):
     """(seal entry, its record of the tree) the tree `where` is compared with once more: the first entry before the
     baseline `entry` that names it, by its `path` and never by the name the write list gives it; None without one. A
     tree the first seal does not name that stands on a branch item of this order (`on`, `own`) is the lane's tree,
-    moved or put right by a reseal: it starts from that branch as the first seal holds it."""
+    moved or put right by a reseal: it starts from that branch as the first seal holds it, or, on a branch that seal
+    does not hold, from where it left the sealed commits (fork_point). What was dirty then is read from the seal's
+    record of its path, or of the tree it was moved from (moved_from)."""
     for n, old in enumerate(entries):
         if old is entry:
             break
@@ -2565,8 +2576,11 @@ def first_named(entries, entry: dict, where: Path, on, own):
         found = next((t for t in trees if t.get("path") == str(where)), None)
         if found is None and n == 0 and on in own:
             tips, others = (old[k] if isinstance(old.get(k), dict) else {} for k in ("branches", "others"))
-            found = next((t for t in trees if t.get("on") == on), None) \
-                or {"head": tips.get(on), "status": others.get(str(where))}
+            found = next((t for t in trees if t.get("on") == on), None)
+            if found is None:
+                was = {} if str(where) in others else moved_from(trees, entry)
+                found = {"head": tips.get(on), "base": was.get("head"),  # base: one more commit fork_point starts from
+                         "status": others.get(str(where), was.get("status"))}
         if found is not None:
             return old, found
     return None

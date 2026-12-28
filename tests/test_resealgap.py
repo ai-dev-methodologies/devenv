@@ -105,6 +105,24 @@ class GapCase(fix.FixCase):
         return out
 
     # --- the ways to a close
+    def moved_lane(self, how):
+        """y.py dirty before the dispatch, x.py changed after it; then the tree moved to `../wt2`, or a new one made
+        there beside it (`beside`), its branch feat/x renamed to feat/y or left for a new feat/y. The order names both
+        anew."""
+        self.item, moved = "feat/y", self.tmp / "wt2"
+        self.put("y = 6\n")
+        path = self.dispatch()
+        self.put("x = 2\n", "scripts/x.py")
+        self.review()
+        if how == "beside":
+            git(self.top, "worktree", "add", "-q", "-b", "feat/y", str(moved), "feat/x")
+        else:
+            git(self.wt, *(("branch", "-m") if how == "renamed" else ("checkout", "-q", "-b")), "feat/y")
+            git(self.top, "worktree", "move", str(self.wt), str(moved))
+        self.wt = moved
+        path.write_text(self.text().replace("../wt", "../wt2").replace("feat/x", "feat/y"), encoding="utf-8")
+        return path
+
     def begun(self, text=None, prepare=None):
         """demo sealed (after `prepare`), one commit of scripts/x.py, reviewed: the order path."""
         def build():
@@ -389,6 +407,15 @@ class StopTests(GapCase):
         self.again(path)  # the entry that put it right is one before the last now
         self.stops(path, Y_LATE)
 
+    def test_a_moved_lane_that_changes_what_was_dirty_or_a_copy_of_it_beside(self):
+        for how, text in (("renamed", "y = 7\n"), ("left", "y = 7\n"), ("beside", "y = 6\n")):
+            with self.subTest(how=how):
+                self.setUp()
+                path = self.moved_lane(how)
+                self.put(text)
+                self.again(path)
+                self.stops(path, Y_LATE.replace("../wt", "../wt2"))
+
     def test_t16_t17_the_lane_goes_on_in_another_tree_and_branch(self):
         """T16: the tree moved, its branch renamed or left for a new one. T17: a new tree on a new branch from the
         lane's; the old ones stay."""
@@ -544,6 +571,37 @@ class PassTests(GapCase):
         path.write_text(self.text(), encoding="utf-8")
         self.again(path)
         self.goes(path)
+
+    def test_l8_l9_a_lane_moved_and_on_another_branch_keeps_what_was_dirty_before_the_dispatch(self):
+        for how in ("renamed", "left"):
+            for committed in (False, True):
+                with self.subTest(branch=how, committed_as_it_was=committed):
+                    self.setUp()
+                    path = self.moved_lane(how)
+                    if committed:
+                        self.y("y = 6\n")
+                    self.again(path)
+                    self.goes(path)
+
+    def test_a_lane_moved_to_a_new_branch_starts_from_the_sealed_commits(self):
+        """`anew`: the new branch leaves the integration branch, without what the old one held at the first seal.
+        `detached`: the tree of the first seal stood on a commit no branch held."""
+        for how in ("anew", "detached"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.item, moved = "feat/y", self.tmp / "wt2"
+                if how == "detached":
+                    git(self.wt, "checkout", "-q", "--detach")
+                self.y()
+                path = self.dispatch()
+                git(self.wt, "checkout", "-q", "-b", "feat/y", *([self.main] if how == "anew" else []))
+                git(self.top, "worktree", "move", str(self.wt), str(moved))
+                self.wt = moved
+                self.step()
+                self.review()
+                path.write_text(self.text().replace("../wt", "../wt2").replace("feat/x", "feat/y"), encoding="utf-8")
+                self.again(path)
+                self.goes(path)
 
     def test_l16_a_deletion_of_before_the_dispatch_committed_as_it_was(self):
         path = self.begun(prepare=lambda: (self.wt / "scripts" / "y.py").unlink())
@@ -917,6 +975,23 @@ class NoBranchItemTests(GapCase):
         self.stops(path, Y_LATE, flags=(*SORTED, "feat/new"))
         self.reseal(path)  # the branch it stood on at a seal between the first and the last
         self.stops(path, Y_LATE)
+
+    def test_t06_a_detached_head_after_another_branch_at_a_seal(self):
+        for listed_only in (False, True):
+            with self.subTest(listed_only=listed_only):
+                self.setUp()
+                path = self.begun(self.text().replace(C1, ANY_BRANCH), lambda: git(self.top, "branch", "feat/b"))
+                git(self.wt, "checkout", "-q", "feat/b")
+                self.step()
+                if not listed_only:
+                    self.y()
+                self.reseal(path)
+                git(self.wt, "checkout", "-q", "--detach")
+                self.again(path)
+                if listed_only:
+                    self.goes(path)
+                else:
+                    self.stops(path, Y_LATE)
 
     def test_the_branch_it_stands_on_now_is_not_taken_for_another(self):
         path = self.begun(self.text().replace(C1, ANY_BRANCH), lambda: git(self.top, "branch", "feat/b"))
