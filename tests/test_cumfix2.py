@@ -82,7 +82,9 @@ class TestResealBaseline(Base):
                      f"close: worktree {third}: scripts/y.py changed outside the write list")
         self.assertEqual(0, self.run_check("order", "--reseal", "fix pass", str(path)).returncode)
         self.returned()
-        out = self.closes(path, "--judged", "C8")
+        out = self.refuses(path, "close: ../wt: scripts/evil.py changed outside the write list before the last "
+                                 "reseal\n")
+        self.assertEqual("close: FAIL 1", out.splitlines()[-1])  # the lane's own tree only (resealgap)
         self.assertIn("close: main to sort: resealed: ../wt: scripts/evil.py changed", out)
         self.assertIn(f"close: main to sort: resealed: worktree {third}: scripts/y.py changed", out)
 

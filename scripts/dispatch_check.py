@@ -190,9 +190,22 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       differs from the seal (so a path dirty before the seal counts only when it changes). A path dirty at the seal
       whose content at HEAD and in the tree is still the sealed one is not counted again and is shown as `close:
       main to sort: pre-seal: <tree>: <path>`. The start is the sealed HEAD; for a tree without one, fork_point. In
-      tree `.` the area folder is X1's. Every other worktree of the seal must keep its `git status` content and
-      still be there. A branch item's first-parent commits and merges since the seal match its action; any other
-      branch that moved, appeared or went fails, and so does a worktree that is new and not a worktree item. A git
+      tree `.` the area folder is X1's. Once the order was resealed, a tree on a branch item of this order and a
+      linked worktree of this repository are compared with the first seal entry that names them too (before_reseal;
+      found by path): a path outside the write list (the widening lines of the sealed text included) that the tree
+      still holds otherwise, in HEAD or in `git status`, is `close: <tree>: <path> changed outside the write list
+      before the last reseal`, with the key of any path line, and `cannot be checked (git cannot compare it with the
+      first seal)` when git cannot tell. So a path taken off the write list at a reseal fails for its earlier change
+      too: a fix pass only adds to the list. Left out is what a branch of the first seal's map brought and HEAD holds
+      as it came, up to that branch's commit in the baseline; a branch item, and a branch the tree stood on now, at
+      the baseline or at that first seal, never counts as one. A merge of a remote branch ahead of the local one fails,
+      and its line names the next step. Limits: only what came from a branch made between the two seals is caught of
+      what was merged in before the reseal; what came through the integration branch or another branch of the first
+      seal shows only as `resealed:` lines, as do branches, worktrees, area files and what changed in other worktrees
+      or in the main worktree. A main worktree on a branch item of this order is compared, not only shown: `--sorted`
+      confirms what the main session changed there. Every other worktree of the seal must keep its `git status`
+      content and still be there. A branch item's first-parent commits and merges since the seal match its action; any
+      other branch that moved, appeared or went fails, and so does a worktree that is new and not a worktree item. A git
       command that fails is never read as zero or an empty list: `close: branches: cannot be checked`, `close:
       worktrees: cannot be checked`, `close: branch <name>: cannot be checked`. A path, branch or worktree the
       sealed write list of an order open alongside names (open_alongside) is a `close: other open order <name>:
@@ -300,7 +313,8 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
 Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
 sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
 what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
-the status content of the other worktrees, area files; reseal_changes), for a resealed order with a question file
+the status content of the other worktrees, area files; reseal_changes; a commit without the names of its paths), for
+a resealed order with a question file
 `close: main to sort: resealed: rules line <cite> ...` lines for the cited rules lines that read differently now or
 cannot be read now (premise_changes), with `--order-amended` `close: main to
 sort: amended: <line>` for every line appended to the sealed order and `close: main to sort: amended: widened:
@@ -2481,9 +2495,12 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> 
         return None, None, (f"HEAD no longer holds the sealed commit {start[:12]}: a rebase, amend or reset rewrote "
                             f"the branch after the seal, or another branch is checked out in that tree; to take in "
                             f"the integration branch, merge it, never rebase; once the branch is rewritten, seal "
-                            f"again with `dispatch order <order> --reseal <reason>`, or run its closure rows by hand, "
-                            f"merge it by hand once they pass and give the order up with `dispatch close <order> "
-                            f"--abandon --reason <text>`; a fix pass adds commits, it never rewrites them"), True
+                            f"again with `dispatch order <order> --reseal <reason>`, add the next commit on top (or "
+                            f"confirm the branch with `--sorted <branch>`) and have the lane write its return again; "
+                            f"a path outside the write list since the first seal still fails then. Or run its closure "
+                            f"rows by hand, merge it by hand once they pass and give the order up with `dispatch "
+                            f"close <order> --abandon --reason <text>`; a fix pass adds commits, it never rewrites "
+                            f"them"), True
     log = git_bytes(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", at, "--not",
                     start, *values)
     now = status_paths(where)
@@ -2508,6 +2525,142 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> 
         if rel not in sealed_status or file_state(where / rel) != sealed_status[rel]:
             paths.add(rel)
     return paths, pre - paths, None, lossy
+
+
+def tree_diff(where: Path, a: str, b: str):
+    """{path: (mode at a, mode at b)} of the paths two commits hold otherwise, None when git cannot tell."""
+    out = git_bytes(where, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", a, b)
+    parts = git_text(out).split("\0") if out is not None else []
+    return None if out is None else {name: tuple(meta[1:].split()[:2]) for meta, name in zip(parts[::2], parts[1::2])}
+
+
+def first_named(entries, entry: dict, where: Path, on, own):
+    """(seal entry, its record of the tree) the tree `where` is compared with once more: the first entry before the
+    baseline `entry` that names it, by its `path` and never by the name the write list gives it; None without one. A
+    tree the first seal does not name that stands on a branch item of this order (`on`, `own`) is the lane's tree,
+    moved or put right by a reseal: it starts from that branch as the first seal holds it."""
+    for n, old in enumerate(entries):
+        if old is entry:
+            break
+        trees = old.get("trees") if isinstance(old.get("trees"), dict) else {}
+        trees = [t for t in trees.values() if isinstance(t, dict)]
+        found = next((t for t in trees if t.get("path") == str(where)), None)
+        if found is None and n == 0 and on in own:
+            tips, others = (old[k] if isinstance(old.get(k), dict) else {} for k in ("branches", "others"))
+            found = next((t for t in trees if t.get("on") == on), None) \
+                or {"head": tips.get(on), "status": others.get(str(where))}
+        if found is not None:
+            return old, found
+    return None
+
+
+def left_since(where: Path, start, sealed_status, at: str):
+    """(committed, not committed): the paths the tree holds otherwise now than at `start` with `sealed_status`, in the
+    commit `at` and in `git status`. It reads what is left and not the commits between, so a rewritten branch has an
+    answer too and a path put back is not in it. A path dirty at that seal and committed as it was is left out, but not
+    a submodule pointer nor a path whose mode is another one (the seal holds no mode: a new file counts unless it is a
+    plain one or a link). None when git cannot tell, or `start` is no commit id."""
+    known = isinstance(start, str) and FULL_ID.fullmatch(start)
+    left, now = tree_diff(where, start, at) if known else None, status_paths(where)
+    if left is None or now is None:
+        return None
+    was = sealed_status if isinstance(sealed_status, dict) else {}
+    same = {rel for rel, (old, new) in left.items() if rel in was and new != "160000"
+            and (new in (old, "000000", "120000") or (old, new) == ("000000", "100644"))
+            and head_state(where, rel, at) == was[rel]}
+    return left.keys() - same, {rel for rel in now if rel not in was or file_state(where / rel) != was[rel]}
+
+
+def brought(where: Path, start: str, at: str, paths, tips) -> dict:
+    """{path: (name, commit)} of the `paths` that came to `at` with another branch, (name, commit) of `tips`: that
+    branch changed the path between where it left `start` and the commit the tree took in, and `at` still holds it as
+    it was there. What git cannot tell is not brought."""
+    out, seen = {}, set()
+    for name, tip in tips:
+        point = git_out(where, "merge-base", at, tip) if len(out) < len(paths) else None
+        if not point or point in seen:
+            continue
+        seen.add(point)
+        base = git_out(where, "merge-base", start, point.strip())
+        if not base or base == point:  # nothing of it is new since `start`
+            continue
+        came, since = tree_diff(where, base.strip(), point.strip()), tree_diff(where, point.strip(), at)
+        if came is not None and since is not None:
+            for rel in (paths & came.keys()) - since.keys() - out.keys():
+                out[rel] = (name, point.strip())
+    return out
+
+
+def before_reseal(o: Order, entries, entry: dict, tree: str, k0: tuple, own, done) -> tuple:
+    """(failures, notes) of X2 for a tree of a resealed order: the baseline moved with the reseal, so the tree is
+    compared with the first seal that names it too (first_named, left_since), and a path outside the write list that
+    changed before the last reseal fails like one that changed after it. It only adds failures; `done` are the paths
+    the comparison with the baseline `entry` named. Compared are the trees that stand on a branch item of this order
+    (`own`) and the linked worktrees of this repository; the main worktree on another branch is where the main session
+    and other units work, and stays a `resealed:` line (reseal_changes). What another branch of the first seal brought
+    (the integration branch merged in) is left out, each branch at its commit of the baseline, but never a branch the
+    tree itself stood on: now, at the baseline or at its first seal. `k0`: the path, HEAD id and branch X2 read."""
+    where, at, ref = k0
+    sealed = entry["trees"].get(tree) if isinstance(entry.get("trees"), dict) else None
+    on = ref or (sealed.get("on") if isinstance(sealed, dict) else None)  # detached: the branch of the last seal
+    on = on if isinstance(on, str) else None
+    found = first_named(entries, entry, where, on, own)
+    if found is None:
+        return [], []
+    root, here, common = git_path(where, "rev-parse", "--show-toplevel"), common_dir(o.top), common_dir(where)
+    unread = None in (root, here, common)
+    if not unread and (here != common or on not in own and (where == o.top or Path(root).resolve() != where)):
+        return [], []
+    first, was = found
+    start = was["head"] if was.get("head") is not None else fork_point(where, was, first, at)[0]
+    left = None if unread else left_since(where, start, was.get("status"), at)
+    if left is None:
+        return [(None, f"close: {tree}: cannot be checked (git cannot compare it with the first seal)")], []
+    committed, loose = left
+    listed = list_items(o, fragments(o) + widened(o), [])[0].get(str(where), [])  # the sealed text's own widening lines
+    area = o.area.resolve()
+    area_rel = area.relative_to(o.top).as_posix() + "/" if tree == "." and area.is_relative_to(o.top) else None
+    off = {rel for rel in (committed | loose) - done
+           if not allowed_in(rel, listed) and not (area_rel and rel.startswith(area_rel))}
+    if not off:
+        return [], []
+    held, last = (e["branches"] if isinstance(e.get("branches"), dict) else {} for e in (entries[0], entry))
+    names = [b for b in sorted(held) if b not in own and b not in (on, was.get("on"))]
+    tips = [(b, last[b]) for b in names if isinstance(last.get(b), str) and FULL_ID.fullmatch(last[b])]
+    off -= brought(where, start, at, off - loose, tips).keys()
+    if not off:
+        return [], []
+    others = []
+    for name, frags in open_alongside(o, first):
+        try:
+            others.append((name, list_items(o, frags)[0].get(str(where), [])))
+        except RESOLVE_ERRORS:  # as in tree_changes: no mask
+            continue
+    # a merge of a remote branch ahead of the local one still fails: this only finds the next step its line names
+    refs = git_out(where, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes") or ""
+    refs = [ln[len("refs/remotes/"):].split("\t") for ln in refs.split("\n") if ln.count("\t") == 1]
+    far = brought(where, start, at, off - loose, [(n, tip) for n, tip in refs if n.partition("/")[2] in names])
+    fails, notes, told = [], [], set()
+    for rel in sorted(off):
+        owners = [name for name, paths in others if allowed_in(rel, paths)]
+        if owners:
+            notes.append(f"close: other open order {', '.join(owners)}: {tree}: {one_line(rel)}")
+            continue
+        line = f"close: {tree}: {one_line(rel)} changed outside the write list before the last reseal"
+        name, commit = far.get(rel, (None, None))
+        if name in told:
+            line += one_line(f": it came with {name} too")
+        elif name:
+            told.add(name)
+            local = name.partition("/")[2]
+            step = (f"add the next commit on top (or confirm the branch with `--sorted {on} --reason <text>`), "
+                    if on in own else "")
+            line += one_line(f": it came with {name}, which the local branch {local} did not hold at that seal; bring "
+                             f"{local} up to {commit[:12]}, seal again with `dispatch order <order> --reseal "
+                             f"<reason>`, {step}and have the lane write its return again, or confirm the path with "
+                             f"`--sorted {tree}:{rel} --reason <text>`")
+        fails.append((f"{tree}:{rel}", line))
+    return fails, notes
 
 
 def plain_name(text: str) -> bool:
@@ -2640,12 +2793,13 @@ def merged_way(where: Path, now, sealed: dict, ref, own, records, sealed_b=None)
     return way, None
 
 
-def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) -> tuple:
+def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=(), entries=()) -> tuple:
     """X2: (failures, notes, info) of tracked paths, branches and worktrees against the seal entry. A failure is
     (key, line): `close --sorted <key>` confirms it (a branch name, a worktree path, `<tree>:<path>` or the tree for
     all its paths); a key of None (cannot be checked) is never confirmed. A change another open order's write list
     names (open_alongside) is a note `close: other open order <name>: ...`, not a failure; a path dirty at the seal
-    and committed as it was is a note `close: main to sort: pre-seal: <tree>: <path>`. Paths are printed through
+    and committed as it was is a note `close: main to sort: pre-seal: <tree>: <path>`. `entries`, the seal's, add the
+    lines of before_reseal for a resealed order (no merge record explains those). Paths are printed through
     one_line. Each tree's HEAD id and branch are read once (K0) and only they are used. `info`: "auto" {failure
     index: (tree, record)} of the failures the usable merge `records` explain (A1 to A3, A5), "owner" {failure index:
     tree} of the path lines and the lines of a tree's branch moving, "why" {tree: reason} of the trees A1 does not
@@ -2721,6 +2875,9 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) ->
             path_line(tree, where, rel)
         notes += [f"close: main to sort: pre-seal: {tree}: {one_line(rel)}" for rel in sorted(pre)
                   if not allowed_in(rel, listed.get(str(where), []))]
+        late, late_notes = before_reseal(o, entries, entry, tree, k0[tree], branch_items, paths)
+        out += late
+        notes += late_notes
     sealed_others = entry.get("others") if isinstance(entry.get("others"), dict) else {}
     unread_trees = set()  # worktree paths git gave in bytes that are not UTF-8 (G5): nothing confirmed on them
     now_list = worktrees(o.top, unread_trees)
@@ -2881,7 +3038,7 @@ def basis_now(k2: dict) -> dict:
 def reseal_changes(o: Order, first: dict, last: dict) -> list:
     """`close: main to sort: resealed: ...` lines: what differs between the seal's first entry and its baseline
     (tree HEADs, the git status content of each tree, branches, worktrees and the status content of the other
-    worktrees, area files), so a reseal never hides what changed before it."""
+    worktrees, area files). A commit shows as the two HEADs only: before_reseal names the paths of the lane's tree."""
     if first is last:
         return []
     out = []
@@ -3751,7 +3908,8 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         here = common_dir(o.top)  # K1
         records, record_notes = merge_records(o, entry, here)
         unread = []  # U4: the closed markers that cannot be read
-        fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records)
+        fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records,
+                                          seal["entries"])
         notes = unread + notes
         left = []
         for i, (key, line) in enumerate(fails):
