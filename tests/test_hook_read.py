@@ -1774,6 +1774,34 @@ class OrderSettingsGuardTests(HookReadCase):
         self.assertAllowed(self.payload("edit", file_path=str(self.layer), old_string="improve_root: .improve",
                                         new_string="improve_root: .work"))
 
+    TRIAGE = "judge-triage: on"  # the line that opens `dispatch close --triage` (S16 of tests/test_triage.py)
+
+    def test_a_command_that_writes_the_triage_line_is_denied(self):
+        """No command here names the section, so only the setting's own word stops it. A sed text may stand right after
+        the letter of its command."""
+        name, on = "~/.claude/devenv.local.md", self.TRIAGE
+        for cmd in (f"echo '{on}' >> {name}", f'echo "{on}" >> $HOME/.claude/devenv.local.md',
+                    f"echo '{on}' >> {self.layer}", f"sed -i '' '$a\\\n{on}' {name}", f"sed -i '2i {on}' {name}",
+                    f"sed -i '$a{on}' {name}", f"sed -i '2i{on}' {name}", f"printf '%s\\n' '{on}' >> {name}",
+                    f"printf '\\012{on}\\n' >> {name}", f"cat >> {name} <<'EOF'\n{on}\nEOF",
+                    f"cd {self.root} && echo '{on}' >> devenv.local.md", f"true\necho '{on}' >> {name}",
+                    f"echo '{on}' | tee -a {name}"):
+            for lane in ({}, {"agent_id": "a0123456789abcdef"}):
+                with self.subTest(cmd=cmd, lane=bool(lane)):
+                    self.assertIn("## review-rounds", self.assertDenied({**self.bash(cmd), **lane}))
+
+    def test_the_triage_word_refuses_only_a_command_that_names_the_user_layer_too(self):
+        self.layer.write_text(f"## review-rounds\n{self.TRIAGE}\n", encoding="utf-8")
+        for cmd in ("cat ~/.claude/devenv.local.md", f"echo '{self.TRIAGE}' >> .claude/devenv.local.md",
+                    f"echo '{self.TRIAGE}' >> notes.md", "grep judge-triage README.md",
+                    "grep judge-triage-notes ~/.claude/devenv.local.md"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd))
+        for word in ("rounds", "judge-triage"):  # a read that names both is refused, for the one word as for the other
+            with self.subTest(word):
+                reason = self.assertDenied(self.bash(f"grep {word} ~/.claude/devenv.local.md"))
+                self.assertIn("## review-rounds", reason)
+
     def test_the_project_layer_sections_stay_writable(self):
         project = self.proj / ".claude" / "devenv.local.md"
         for cmd in ("printf '## dispatch-check\\ncommand: true\\n' >> .claude/devenv.local.md",
