@@ -976,14 +976,18 @@ install: <clone> <repository>
 - 거부하는 것(메인 세션과 서브에이전트 모두, 카운터 `guard` 23): 초록 결과가 없는 커밋의 checkout, 다른 명령과 이은 checkout(`call it alone`), 그리고 복제본의 HEAD나 파일을 옮기는 그 밖의 git 명령(`only checkout --detach`)이다. `switch`·`reset`·`merge`·`pull`·`restore`·`rebase`·`cherry-pick`·`revert`·`am`·`apply`·`stash`·`read-tree`·`checkout-index`·`update-ref`·`symbolic-ref`·`bisect`와 다른 형식의 `checkout`이 여기에 든다. 거부 글은 커밋, 까닭, 다음 명령을 댄다.
 - `claude plugin install`과 `update`에 적은 `<plugin>@<marketplace>`의 마켓이 그 복제본을 `directory` 원본으로 두었으면(`~/.claude/plugins/known_marketplaces.json`) 복제본의 HEAD로 판정한다.
 - 장부를 읽지 못하면 옮기는 명령을 거부하고 장부의 자리를 댄다. 줄이 틀리면(경로가 하나, 상대 경로, 둘째 줄, 절 안의 다른 글) 그 줄이 뜻하는 복제본을 옮기는 명령을 모두 거부하고, `points`가 `invalid: <까닭>`을 보인다. 두 경우 모두 읽기와 `fetch`는 통과한다.
-- 설치하려면 그 커밋을 판 올림 발주의 브랜치 끝으로 만들고, 거기서 시나리오를 모두 돌려 결과를 기록한다. 기록이 없는 판으로 되돌리는 것은 사용자의 몫이다. 도구 호출 밖에서 `!`로 직접 친다.
+- 설치하려면 그 커밋을 판 올림 발주의 브랜치 끝으로 만들고, 거기서 시나리오를 모두 돌려 결과를 기록한다. 기록이 없는 판으로 되돌리는 것은 사용자의 몫이다. 도구 밖의 터미널에서 친다.
 - 막지 못하는 것:
   - 사용자가 `!`로 친 명령과 `/plugin` 화면
-  - 확실히 읽히지 않는 방법으로 가리킨 복제본(소괄호 안의 `cd`, `pushd`, `GIT_DIR=`, 글자 값 하나가 아닌 변수, alias, 스크립트)
+  - 확실히 읽히지 않는 방법으로 가리킨 복제본(소괄호 안의 `cd`, `cd --`로 들어간 뒤의 명령, `pushd`, `GIT_DIR=`, 글자 값 하나가 아닌 변수, 빈칸이 든 경로를 따옴표로 넣은 변수, alias, 스크립트)
   - 복제본에서 친 `git commit`·`clean`·`rm`·`mv`와 파일의 직접 쓰기, 커밋하지 않은 변경(HEAD만 읽는다)
   - 마켓을 적지 않은 플러그인, git·github 원본, 읽지 못하는 마켓 목록
   - 기록 뒤에 시나리오 수를 올린 재봉인. 판 올림 발주가 아닌 다른 발주의 초록 끝 커밋도 통과한다.
   - `live-install`이라는 낱말 없이 `install:` 줄을 바꾸는 셸 명령. 이것은 턴 끝의 증거 검사가 찾는다.
+- 무해한데 거부하는 것:
+  - 복제본에서 친 `git pull --dry-run`
+  - 복제본 안에 따로 있는 저장소를 옮기는 git 명령(대상은 경로로만 판정한다)
+  - `live-install`이라는 낱말이 든 사용자 층 파일의 Bash 읽기(Read 도구로 읽으면 된다)
 
 #### 닫힌 발주 병합
 `dispatch merge <order file> [--dry-run]`은 닫힌 발주의 브랜치를 지금 트리(명령을 돌린 폴더의 최상위, 경로를 줄이지 않고 읽는다)의 브랜치에 `--no-ff`처럼 병합 커밋으로 병합하고 그 병합을 기록한다. 그래서 다른 발주의 종결이 그 병합이 들여온 것을 스스로 확인한다. `dispatch order`·`dispatch close`처럼 메인 세션이 돌린다. 충돌이 나는 병합, 브랜치가 둘 이상인 발주, 손으로 한 병합은 이 명령의 일이 아니다. 그런 것은 손으로 `--no-ff` 병합하고 다른 발주의 종결에서 `--sorted`로 가른다. 병합한 발주의 작업 트리는 다른 열린 발주가 모두 닫힌 뒤에 지운다. 그 전에 지우면 그 종결이 `worktree ... is gone` 줄로 본다.
