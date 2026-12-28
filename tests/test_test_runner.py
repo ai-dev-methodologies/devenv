@@ -411,8 +411,9 @@ class AloneTests(RunnerCase):
     HANG = "def test_a(self): time.sleep(120)"
     SKIP = "@unittest.skip('later')\n"  # joined at run time: written out before the next line it reads as an address
 
-    def by_run(self, name, first, later):
-        """A test file whose test class holds the methods `first` in its first start and `later` in every other."""
+    def by_run(self, name, first, later, also=""):
+        """A test file whose test class holds the methods `first` in its first start and `later` in every other;
+        `also` is module code of every start."""
         head = textwrap.dedent(f"""
             import time, unittest
             from pathlib import Path
@@ -422,7 +423,7 @@ class AloneTests(RunnerCase):
         """)
         body = "class T(unittest.TestCase):\n" + "{}"
         return (head + "if N == 1:\n" + textwrap.indent(body.format(textwrap.indent(first, "    ")), "    ")
-                + "\nelse:\n" + textwrap.indent(body.format(textwrap.indent(later, "    ")), "    ") + "\n")
+                + "\nelse:\n" + textwrap.indent(body.format(textwrap.indent(later, "    ")), "    ") + "\n" + also)
 
     def once(self, name):
         self.add(name, self.by_run(name, self.FAIL, self.PASS))
@@ -535,12 +536,40 @@ class AloneTests(RunnerCase):
             self.SKIP + "def test_a(self): pass\n" + self.SKIP + "def test_b(self): pass"))
         self.assert_stays_failed(self.run_runner(), "test_skips.py")
 
-    def test_a_file_that_died_beside_others_and_only_skips_alone_stays_a_failure(self):
-        # no `Ran` line beside the others: a count of 0 tells nothing, so only `ok` itself keeps the skip out
+    def test_a_file_that_only_skips_alone_stays_a_failure_even_with_the_same_counts(self):
+        # as many tests ran and as many were skipped as beside the others, so only `ok` itself keeps the skip out
         self.add("test_a.py")
-        self.add("test_dies.py", self.by_run("test_dies.py", "def test_a(self): __import__('os')._exit(1)",
-                                             self.SKIP + "def test_a(self): pass"))
-        self.assert_stays_failed(self.run_runner(), "test_dies.py")
+        self.add("test_teardown.py", self.by_run(
+            "test_teardown.py",
+            "@classmethod\ndef tearDownClass(cls): raise RuntimeError('first')\n" + self.SKIP + "def test_a(self): pass",
+            self.SKIP + "def test_a(self): pass"))
+        self.assert_stays_failed(self.run_runner(), "test_teardown.py")
+
+    # first starts whose count of tests falls short of what the file holds
+    BROKEN = {"signal": "def test_a(self): __import__('os').kill(__import__('os').getpid(), 9)",
+              "setup": "@classmethod\ndef setUpClass(cls): raise RuntimeError('first')\ndef test_a(self): pass",
+              "import": "raise ImportError('first')"}
+
+    def add_broken(self, later):
+        other = "class Other(unittest.TestCase):\n    def test_z(self): pass\n"
+        self.add("test_a.py")
+        for way, first in self.BROKEN.items():
+            self.add(f"test_{way}.py", self.by_run(f"test_{way}.py", first, later, also=other))
+
+    def test_a_skip_that_only_the_run_alone_has_is_a_failure_when_the_count_beside_fell_short(self):
+        self.add_broken(self.SKIP + "def test_a(self): pass")
+        proc = self.run_runner()
+        self.assertEqual([], self.unstable_lines(proc))
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(("3", "0"), (self.last(proc)["failed"], self.last(proc)["unstable"]))
+        for way in self.BROKEN:
+            self.assertIn(" alone-failed", self.lines_of(f"test_{way}.py")[-1])
+
+    def test_a_file_that_passes_whole_alone_is_unstable_however_its_count_beside_fell_short(self):
+        self.add_broken(self.PASS)
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(("0", "3"), (self.last(proc)["failed"], self.last(proc)["unstable"]))
 
     def test_a_file_that_runs_fewer_tests_alone_stays_a_failure(self):
         self.add("test_a.py")

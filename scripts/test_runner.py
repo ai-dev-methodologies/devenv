@@ -51,9 +51,11 @@ but counted apart).
 When files ran beside each other (jobs 2 or more) and 1 to 3 of them ended `failed`, each of these runs once more
 after every file has ended, one at a time, with the same command and time limit. Its second log line is `alone-ok` or
 `alone-failed` (the `failed` line stays) and its output is `<log>.d/<file>.alone.txt`. It is `alone-ok` only when it
-is `ok` and at least as many of its tests ran and were not skipped as beside the other files. A `timeout` file is
-never run again, and neither is any file when more than 3 failed. Limit: the runner cannot tell a real fault that
-shows only now and then from one that load caused, so look at an `unstable` file on its own.
+is `ok`, ran at least as many tests as beside the other files and skipped no more of them than there (none at all
+when that run ended with no result line). A `timeout` file is never run again, and neither is any file when more than
+3 failed. Limit: the runner cannot tell a real fault that shows only now and then from one that load caused, so look
+at an `unstable` file on its own. A runner from before the `alone-` lines refuses a log that holds one, so do not
+share a `--log` path between versions.
 
 On standard output come one line per file that passed alone, which no option turns off, and then the summary (an
 `--only` run adds its `only` line before them), counted from the log read back and from a fresh look at tests/ after
@@ -333,8 +335,8 @@ class Runner:
         self.stopped = False
 
     def run_file(self, name, beside=None):
-        """Run one file, write its log line and return (status, tests run and not skipped), or None when stopped.
-        `beside` is that count of its failed run beside other files: the file then runs once more, alone."""
+        """Run one file, write its log line and return (status, (tests run, of them skipped)), or None when stopped.
+        `beside` are those counts of its failed run beside other files: the file then runs once more, alone."""
         started = time.monotonic()
         status = None
         out_path = self.out_dir / (f"{name}.txt" if beside is None else f"{name}.alone.txt")
@@ -364,19 +366,19 @@ class Runner:
         ran = int(found[-1][1]) if found and status != "timeout" else 0
         # the skips of the result line after the last `Ran`, not of one that a failure message quotes above it
         result = SKIPPED.search(text, found[-1].end()) if found else None
-        executed = ran - (int(result[1]) if result else 0)
+        skips = int(result[1]) if result else 0  # 0 with no result to read, so that run allows no skip alone
         if status is None:
             status = "ok" if rc == 0 and ran > 0 else "failed"
             if status == "ok" and skipped and int(skipped[-1]) == ran:
                 status = "skipped"
-        if beside is not None:
-            status = "alone-ok" if status == "ok" and executed >= beside else "alone-failed"
+        if beside is not None:  # a count that fell short beside (a class or an import that failed) must hide no skip
+            status = "alone-ok" if status == "ok" and ran >= beside[0] and skips <= beside[1] else "alone-failed"
         secs = time.monotonic() - started
         with self.lock:
             if not self.stopped:
                 self.log.write(f"{name} rc={rc} ran={ran} {status} secs={secs:.1f}\n")
                 self.log.flush()
-        return status, executed
+        return status, (ran, skips)
 
     def stop(self):
         with self.lock:
