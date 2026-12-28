@@ -192,7 +192,7 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       main to sort: pre-seal: <tree>: <path>`. The start is the sealed HEAD; for a tree without one, fork_point. In
       tree `.` the area folder is X1's. Once the order was resealed, a tree on a branch item of this order and a
       linked worktree of this repository are compared with the first seal entry that names them too (before_reseal;
-      found by path): a path outside the write list (the widening lines of the sealed text included) that the tree
+      found by path, a moved one by tree_id): a path outside the write list (the widening lines of the sealed text included) that the tree
       still holds otherwise, in HEAD or in `git status`, is `close: <tree>: <path> changed outside the write list
       before the last reseal`, with the key of any path line, and `cannot be checked (git cannot compare it with the
       first seal)` when git cannot tell. So a path taken off the write list at a reseal fails for its earlier change
@@ -1985,6 +1985,18 @@ def tree_status(where: Path):
     return None if found is None else {rel: file_state(where / rel) for rel in sorted(found)}
 
 
+def tree_id(where: Path):
+    """[path of the git folder of the worktree `where`, its inode]: a moved tree and one put on another branch keep
+    both; a tree made again may get the name of a removed one's folder, so the inode counts too. None when git cannot
+    tell."""
+    out = git_path(where, "rev-parse", "--git-dir")
+    try:
+        folder = (where / out).resolve() if out else None
+        return [str(folder), folder.stat().st_ino] if folder else None
+    except OSError:
+        return None
+
+
 def snapshot(o: Order, reason) -> dict:
     files = area_files(o.area)
     texts = {p: read_text_or_none(p) for p in files if Path(p).name in PAIR or Path(p) == o.path.resolve()}
@@ -2008,7 +2020,7 @@ def snapshot(o: Order, reason) -> dict:
     entry = {"made": datetime.fromtimestamp(now / 1e9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "made_ns": now, "reason": reason, "files": load_sibling("evidence_seal").fingerprint(files),
              "links": sorted(area_links(o.area)), "texts": texts, "trees": trees, "branches": heads,
-             "worktrees": found, "others": others,
+             "worktrees": found, "others": others, "ids": {p: tree_id(Path(p)) for p in (*sorted(listed), *others)},
              "premise": o.premise}  # the cited rules lines (check_premise); close judges from them and reads the files again only to list a changed line (premise_changes)
     if reason is not None:
         entry["used"] = False
@@ -2541,25 +2553,38 @@ def trees_of(entry: dict) -> list:
 
 
 def stood_on(entries, entry: dict, where: Path, top: Path) -> set:
-    """The branches the lane's tree `where` stood on at the seals up to the baseline `entry`: its own (by its path), and
-    those of a tree an earlier entry names and the baseline does not (the lane went on in another tree), but not of the
-    main worktree `top`."""
-    out, kept = set(), [t.get("path") for t in trees_of(entry)] + [str(top)]
+    """The branches the lane's tree `where` stood on at the seals up to the baseline `entry`: its own (by its path and
+    by same_tree), and those of a tree an earlier entry names and the baseline does not (the lane went on in another
+    tree), but not of the main worktree `top`."""
+    out, kept, me = set(), [t.get("path") for t in trees_of(entry)] + [str(top)], tree_id(where)
     for old in entries:
+        same = same_tree(old, where, me)
         out |= {t["on"] for t in trees_of(old) if isinstance(t.get("on"), str)
-                and (t.get("path") == str(where) or t.get("path") not in kept)}
+                and (t is same or t.get("path") == str(where) or t.get("path") not in kept)}
         if old is entry:
             break
     return out
 
 
 def moved_from(trees, entry: dict) -> dict:
-    """The one of `trees`, those of the first seal, that a lane's tree of another path and another branch was moved
-    from: the baseline `entry` names it no more and no worktree was left at its path. {} when there is none, or more
-    than one: never a guess."""
+    """The one of `trees`, those of a first seal without identities, that a lane's tree of another path and another
+    branch was moved from: the baseline `entry` names it no more and no worktree was left at its path. {} when there is
+    none, or more than one: never a guess."""
     kept = [t.get("path") for t in trees_of(entry)] + list(entry.get("worktrees") or [])
     gone = [t for t in trees if t.get("path") not in kept]
     return gone[0] if len(gone) == 1 else {}
+
+
+def same_tree(old: dict, where: Path, me):
+    """What the seal entry `old` holds of the tree whose tree_id is `me` (now at `where`), wherever it stood then: its
+    record, {"status"} for a worktree the write list did not name, {} for none. None: a seal without identities."""
+    ids, others = old.get("ids"), old.get("others")
+    if not isinstance(ids, dict):
+        return None
+    held = {p: {"status": s} for p, s in others.items()} if isinstance(others, dict) else {}
+    held.update((t.get("path"), t) for t in trees_of(old))
+    found = [p for p in held if me and ids.get(p) == me]
+    return held[str(where) if str(where) in found else found[0]] if found else {}
 
 
 def first_named(entries, entry: dict, where: Path, on, own):
@@ -2567,22 +2592,24 @@ def first_named(entries, entry: dict, where: Path, on, own):
     baseline `entry` that names it, by its `path` and never by the name the write list gives it; None without one. A
     tree the first seal does not name that stands on a branch item of this order (`on`, `own`) is the lane's tree,
     moved or put right by a reseal: it starts from that branch as the first seal holds it, or, on a branch that seal
-    does not hold, from where it left the sealed commits (fork_point). What was dirty then is read from the seal's
-    record of its path, or of the tree it was moved from (moved_from)."""
+    does not hold, from where it left the sealed commits (fork_point). So does a tree the entry names at another path.
+    What was dirty then is read from the entry's record of the same tree (same_tree) and of no other; a seal without
+    identities gives the record of its path, or of the tree it was moved from (moved_from)."""
+    me = tree_id(where)
     for n, old in enumerate(entries):
         if old is entry:
             break
-        trees = trees_of(old)
+        trees, same = trees_of(old), same_tree(old, where, me)
         found = next((t for t in trees if t.get("path") == str(where)), None)
-        if found is None and n == 0 and on in own:
+        if found is None and (n == 0 and on in own or same and "path" in same):
             tips, others = (old[k] if isinstance(old.get(k), dict) else {} for k in ("branches", "others"))
-            found = next((t for t in trees if t.get("on") == on), None)
+            found = next((t for t in trees if on and t.get("on") == on), None)
             if found is None:
-                was = {} if str(where) in others else moved_from(trees, entry)
+                was = same if same is not None else {} if str(where) in others else moved_from(trees, entry)
                 found = {"head": tips.get(on), "base": was.get("head"),  # base: one more commit fork_point starts from
                          "status": others.get(str(where), was.get("status"))}
         if found is not None:
-            return old, found
+            return old, found if same is None else {**found, "status": same.get("status")}
     return None
 
 
