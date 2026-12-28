@@ -179,23 +179,17 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       (masks: sealed, and closed after this seal entry and not abandoned, or not closed and no close of it failed
       after its own baseline).
   X2  each tree of the write list (fragments of one tree read as one list) must be readable: a tree that is gone or
-      not a tree, a git command that fails there, or a HEAD that no longer holds the sealed commit (but for the case
-      below) is `close: <tree>: cannot be checked (<why>)`. The paths it changed after the seal (changed_since) are
-      write list items of that tree (a folder item covers what is under it; with `--order-amended` the widening lines
-      of the after-dispatch section count too, each item for the tree its head names, fragments_of): the paths of the
+      not a tree, a git command that fails there, or a HEAD that no longer holds the sealed commit is `close:
+      <tree>: cannot be checked (<why>)`. The paths it changed after the seal (changed_since) are write list items
+      of that tree (a folder item covers what is under it; with `--order-amended` the widening lines of the
+      after-dispatch section count too, each item for the tree its head names, fragments_of): the paths of the
       commits no sealed commit reaches (so a merge of work there at the seal brings none, and a merge of work
       made after it brings its paths), what such a merge commit holds apart from merging its two parents
       (merge_changes, `git merge-tree --write-tree`: a conflict resolution or a change put into the merge; git
       cannot tell for a merge of more parents, which cannot be checked), and each `git status` path whose content
       differs from the seal (so a path dirty before the seal counts only when it changes). A path dirty at the seal
       whose content at HEAD and in the tree is still the sealed one is not counted again and is shown as `close:
-      main to sort: pre-seal: <tree>: <path>`. A HEAD that no longer holds the sealed commit of a resealed order is
-      compared all the same when the tree is on the branch the seal entry records and HEAD holds the commit of the
-      tree in the first seal entry (its `head`, else its `base`): the lane rewrote its own commits. Then the paths
-      that differ between the sealed commit and HEAD count too, and so does everything that differs from the first
-      entry (its commit and its `git status` content), a path merged in from another branch included, and one `close:
-      main to sort: rewritten: <tree>: ...` line says so. The start is the sealed HEAD; for a tree without one,
-      fork_point. In
+      main to sort: pre-seal: <tree>: <path>`. The start is the sealed HEAD; for a tree without one, fork_point. In
       tree `.` the area folder is X1's. Every other worktree of the seal must keep its `git status` content and
       still be there. A branch item's first-parent commits and merges since the seal match its action; any other
       branch that moved, appeared or went fails, and so does a worktree that is new and not a worktree item. A git
@@ -304,8 +298,7 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       rows the branch's exact ref and the last result are read again; a move or a result not green fails. The marker
       of a close that passes keeps `live` ({branch, commit, k}); only an order with a live row gets that key.
 Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
-sort: pre-seal: ...`, `close: main to sort: rewritten: ...` and `close: other open order <name>: ...` lines,
-`close: main to sort: resealed: ...` lines for
+sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
 what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
 the status content of the other worktrees, area files; reseal_changes), for a resealed order with a question file
 `close: main to sort: resealed: rules line <cite> ...` lines for the cited rules lines that read differently now or
@@ -474,7 +467,7 @@ PROGRAMS = ("test", "grep", "python", "git")  # and `uv run` before one of them
 SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
 KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:", "rule_line": "규칙 문장:", "keep_type": "지키는 유형:", "act_type": "동작 유형:", "lowered": "등급 내림:"}
-KO_WORDS = {"light": ("멈춤", "문서 어긋남"), "stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}, "whole_c1": "C1은 `--only` 없이 모든 시험 파일을 돌린다. 종결은 `dispatch close`에 `--timeout {timeout}`을 주어 돌린다.", "context_heading": "## 맥락", "decisions_heading": "## 메인 결정", "return_heading": "## 반환 형식", "return_lines": ("첫 줄은 받은 추가 지시 수다.", "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.", "마지막 두 줄은 「{decisions}」와 「{better}」로 시작한다.")}
+KO_WORDS = {"light": ("멈춤", "문서 어긋남"), "stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}, "whole_c1": "C1은 `--only` 없이 모든 시험 파일을 돌린다. 종결은 `dispatch close`에 `--timeout {timeout}`을 주어 돌린다.", "context_heading": "## 맥락", "decisions_heading": "## 메인 결정", "return_heading": "## 반환 형식", "return_lines": ("첫 줄은 받은 추가 지시 수다.", "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.", "마지막 두 줄은 「{decisions}」와 「{better}」로 시작한다.", "수정 패스는 커밋을 고쳐 쓰지 않고 새 커밋을 더한다.")}
 # The warning line W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py) imports
 # these to hand exactly these lines to the model (gradeplan G3 took W1 to W3 out: the order check fails instead).
 GRADE_WARNINGS = ("WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)",)
@@ -2472,7 +2465,7 @@ def merge_changes(where: Path, start: str, values, at="HEAD"):
     return out
 
 
-def changed_since(where: Path, start: str, sealed_status, values, at="HEAD", first=None) -> tuple:
+def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> tuple:
     """(paths, pre-seal paths, None) a tree changed after the seal, or (None, None, why) when git cannot tell.
     Committed: the paths of the commits after `start` up to `at` (the HEAD X2 read once, K0) that no sealed commit
     reaches (`git log --no-merges <at> --not <start> <sealed branch values>`), so a merge of work that was there at
@@ -2480,53 +2473,41 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD", fir
     (merge_changes). A path dirty at the seal whose content at HEAD and in the tree is still the sealed one is not
     counted again (committed as it was) and is returned as a pre-seal path. Not committed: a `git status` path whose
     content (file_state) is not what it was at the seal, and a path dirty at the seal that changed since.
-    A HEAD without `start` cannot be compared, unless the line was rewritten above the commit the order's first seal
-    entry holds for the tree (`first`, that entry's tree; None on another branch than the sealed one). Then two more
-    differences count, and the third value says so: from `start` to `at` (a path only the dropped commits held is in
-    no new commit) and from that first commit to `at`, with the status of the first entry in place of the seal's (a
-    path that changed between the two seals is in no new commit either, or was dirty at the later one).
     The paths are the ones this check gave before (the same decoding and filter, G7). `lossy` (the fourth value) is
     True when any name of the log, judged on its bytes before any filter, starts or ends with a line feed (a name of
     line feeds alone included), holds a carriage return or is not UTF-8 (F6, G7); the close then
     confirms no path line of the tree on its own."""
-    rewritten = git_out(where, "merge-base", "--is-ancestor", start, at) is None
-    floor = (first.get("head") or first.get("base")) if first else None
-    if rewritten and (not floor or git_out(where, "merge-base", "--is-ancestor", floor, at) is None):
+    if git_out(where, "merge-base", "--is-ancestor", start, at) is None:
         return None, None, (f"HEAD no longer holds the sealed commit {start[:12]}: a rebase, amend or reset rewrote "
                             f"the branch after the seal, or another branch is checked out in that tree; to take in "
                             f"the integration branch, merge it, never rebase; once the branch is rewritten, seal "
-                            f"again with `dispatch order <order> --reseal <reason>`"), True
+                            f"again with `dispatch order <order> --reseal <reason>`, or run its closure rows by hand, "
+                            f"merge it by hand once they pass and give the order up with `dispatch close <order> "
+                            f"--abandon --reason <text>`; a fix pass adds commits, it never rewrites them"), True
     log = git_bytes(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", at, "--not",
                     start, *values)
     now = status_paths(where)
     if log is None or now is None:
         return None, None, "git log or git status failed", True
-    told = [(log, sealed_status)]  # the names git gave, with the status of the seal they are compared from
-    for old, status in ((start, sealed_status), (floor, first.get("status"))) if rewritten else ():
-        told.append((git_bytes(where, "diff-tree", "-r", "--name-only", "-z", "--no-renames", old, at), status))
-        if told[-1][0] is None:
-            return None, None, "git diff-tree failed for the rewritten branch", True
     merged = merge_changes(where, start, values, at)
     if merged is None:
         return None, None, "git merge-tree failed for a merge since the seal", True
+    sealed_status = sealed_status if isinstance(sealed_status, dict) else {}
     paths, pre = set(merged), set()
     # G7: the names exactly as before (git_text, then the old filter), and the loss checked apart, on every name
     lossy = any(x != x.strip(b"\n") or b"\r" in x or x.decode("utf-8", "replace").encode("utf-8") != x
-                for data, _ in told for x in data.split(b"\0") if x)
-    for data, status in told:
-        status = status if isinstance(status, dict) else {}
-        names = [x for x in git_text(data).split("\0") if x.strip("\n")]
-        for rel in {x.strip("\n") for x in names} - merged:
-            if rel in status and file_state(where / rel) == status[rel] and head_state(where, rel, at) == status[rel]:
-                pre.add(rel)  # dirty at the seal and committed as it was
-                continue
+                for x in log.split(b"\0") if x)
+    names = [x for x in git_text(log).split("\0") if x.strip("\n")]
+    for rel in {x.strip("\n") for x in names} - merged:
+        if rel in sealed_status and file_state(where / rel) == sealed_status[rel] \
+                and head_state(where, rel, at) == sealed_status[rel]:
+            pre.add(rel)  # dirty at the seal and committed as it was
+            continue
+        paths.add(rel)
+    for rel in now | set(sealed_status):
+        if rel not in sealed_status or file_state(where / rel) != sealed_status[rel]:
             paths.add(rel)
-        for rel in now | set(status):
-            if rel not in status or file_state(where / rel) != status[rel]:
-                paths.add(rel)
-    return paths, pre - paths, (f"HEAD no longer holds the sealed commit {start[:12]}; the new commits and what "
-                                f"differs from the first and the last seal were compared with the write list"
-                                if rewritten else None), lossy
+    return paths, pre - paths, None, lossy
 
 
 def plain_name(text: str) -> bool:
@@ -2659,15 +2640,13 @@ def merged_way(where: Path, now, sealed: dict, ref, own, records, sealed_b=None)
     return way, None
 
 
-def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=(), first=None) -> tuple:
+def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) -> tuple:
     """X2: (failures, notes, info) of tracked paths, branches and worktrees against the seal entry. A failure is
     (key, line): `close --sorted <key>` confirms it (a branch name, a worktree path, `<tree>:<path>` or the tree for
     all its paths); a key of None (cannot be checked) is never confirmed. A change another open order's write list
     names (open_alongside) is a note `close: other open order <name>: ...`, not a failure; a path dirty at the seal
     and committed as it was is a note `close: main to sort: pre-seal: <tree>: <path>`. Paths are printed through
-    one_line. `first` is the first seal entry: a tree still on its sealed branch whose line was rewritten above the
-    commit that entry holds is compared all the same, with a note `close: main to sort: rewritten: <tree>: ...`.
-    Each tree's HEAD id and branch are read once (K0) and only they are used. `info`: "auto" {failure
+    one_line. Each tree's HEAD id and branch are read once (K0) and only they are used. `info`: "auto" {failure
     index: (tree, record)} of the failures the usable merge `records` explain (A1 to A3, A5), "owner" {failure index:
     tree} of the path lines and the lines of a tree's branch moving, "why" {tree: reason} of the trees A1 does not
     stand for while there are usable records, "k0" {tree: (path, HEAD id, branch)}, "branches" the K2 value."""
@@ -2683,7 +2662,6 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=(), fi
         except (RuntimeError, OSError, ValueError):  # a path it names cannot be resolved (`~` of no user): no mask
             continue
     sealed_trees = entry.get("trees") if isinstance(entry.get("trees"), dict) else {}
-    first_trees = first.get("trees") if isinstance(first, dict) and isinstance(first.get("trees"), dict) else {}
     sealed_b = entry.get("branches") if isinstance(entry.get("branches"), dict) else {}
     values = [v for v in sealed_b.values() if isinstance(v, str)]
     area_rel = o.area.resolve().relative_to(o.top).as_posix() + "/" if o.area.resolve().is_relative_to(o.top) else None
@@ -2731,18 +2709,14 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=(), fi
             if start is None:
                 out.append((None, f"close: {tree}: cannot be checked ({why})"))
                 continue
-        same = sealed.get("on") and sealed["on"] == k0[tree][2]
-        root = first_trees.get(tree) if same and isinstance(first_trees.get(tree), dict) else None
         paths, pre, why, lossy = changed_since(where, start, sealed.get("status") if head else {},
                                                values + ([sealed["base"]] if isinstance(sealed.get("base"), str)
-                                                         else []), at, root)
+                                                         else []), at)
         if lossy:
             unwhole.add(tree)  # F6: no path line of this tree is confirmed on its own
         if paths is None:
             out.append((None, f"close: {tree}: cannot be checked ({why})"))
             continue
-        if why:
-            notes.append(f"close: main to sort: rewritten: {tree}: {why}")
         for rel in sorted(paths):
             path_line(tree, where, rel)
         notes += [f"close: main to sort: pre-seal: {tree}: {one_line(rel)}" for rel in sorted(pre)
@@ -3777,8 +3751,7 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         here = common_dir(o.top)  # K1
         records, record_notes = merge_records(o, entry, here)
         unread = []  # U4: the closed markers that cannot be read
-        fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records,
-                                          seal["entries"][0])
+        fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records)
         notes = unread + notes
         left = []
         for i, (key, line) in enumerate(fails):

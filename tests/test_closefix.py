@@ -1,6 +1,6 @@
-"""Tests for three places where `dispatch close` stopped an order whose closure rows all pass: a branch rewritten after
-a reseal (RewrittenTests), a check that failed before the run rows (EarlyFailureTests) and `grep -c` that counts 0
-(ZeroCountTests).
+"""Tests for three places where `dispatch close` stops an order whose closure rows all pass: a branch rewritten after a
+reseal, which still cannot be checked and now names the next step (RewrittenTests), a check that failed before the run
+rows (EarlyFailureTests) and `grep -c` that counts 0 (ZeroCountTests).
 
 The names A<n>, B<n>, C-<x>, E<n> and H<n> are the scenarios of the design memo and its review. The cases build on the
 sandbox of tests/test_dispatch_merge.py (MergeCase: a git repository with an ignored improve layer and a linked worktree
@@ -14,7 +14,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_dispatch_merge as merge  # noqa: E402  the sandbox helpers; its test classes are not imported
-import test_livegate as livegate  # noqa: E402  LiveCase, likewise
 from test_dispatch_check import RETURN, VERDICT, git  # noqa: E402
 
 AS_USER = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
@@ -24,8 +23,12 @@ ITEMS = "`tests/`(시험 폴더) ;"
 C2 = "- C2 · run: `test -f ../wt/scripts/x.py` → exit 0"
 FLAG_ROW = "- C2 · run: `python -c \"import sys; open(sys.argv[1], 'w').close()\" ../wt/tests/ran.flag` → exit 0"
 C3 = "- C3 · grep0: `grep -rn NEEDLE ../wt/scripts` → 0줄"
-Y_LINE = "close: ../wt: scripts/y.py changed outside the write list"
 BROKEN = "close: ../wt: cannot be checked (HEAD no longer holds the sealed commit "
+REWROTE = ("a rebase, amend or reset rewrote the branch after the seal, or another branch is checked out in that tree; "
+           "to take in the integration branch, merge it, never rebase; once the branch is rewritten, seal again with "
+           "`dispatch order <order> --reseal <reason>`")  # up to here the text of before
+NEXT_STEP = (", or run its closure rows by hand, merge it by hand once they pass and give the order up with `dispatch "
+             "close <order> --abandon --reason <text>`; a fix pass adds commits, it never rewrites them)")
 NOT_RUN = "not run: another check failed first; repair it and close again"
 
 
@@ -66,17 +69,15 @@ class FixCase(merge.MergeCase):
             proc = self.run_check("order", *flags, str(path))
             self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
 
-    def resealed(self, files=None, commits=1):
-        """demo sealed, one commit of `files` (scripts/x.py alone by default), reviewed, resealed. The order path."""
-        files = files or {"scripts/x.py": "x = 2\n"}
-
+    def resealed(self):
+        """demo sealed, one commit of scripts/x.py, reviewed, resealed. The order path."""
         def build():
-            path = self.dispatch(text=self.text(commits=commits))
-            self.save(files)
+            path = self.dispatch()
+            self.save({"scripts/x.py": "x = 2\n"})
             self.review()
             self.reseal(path)
             return path
-        return self.stage(f"resealed-{commits}-{sorted(files)}", build)
+        return self.stage("resealed", build)
 
     def fails(self, path, count, *lines, flags=JUDGED):
         """The close ends with `close: FAIL <count>`, prints each of `lines` whole and writes no marker."""
@@ -89,226 +90,110 @@ class FixCase(merge.MergeCase):
 
 
 class RewrittenTests(FixCase):
-    def broken(self, path, count, flags=JUDGED):
-        """The close cannot check the tree, and no key confirms that."""
-        out = self.fails(path, count, flags=flags)
-        self.assertIn(BROKEN, out)
-        self.assertNotIn(": rewritten: ", out)
-        return out
+    def broken(self, path, sealed, flags=JUDGED):
+        """The close fails on the tree alone, in the words of before, and then names the next step."""
+        out = self.fails(path, 1, flags=flags)
+        line = next((ln for ln in out.splitlines() if ln.startswith(BROKEN)), "")
+        self.assertTrue(line.startswith(f"{BROKEN}{sealed[:12]}: {REWROTE}"), out)
+        self.assertEqual(NEXT_STEP, line[len(f"{BROKEN}{sealed[:12]}: {REWROTE}"):])
+        self.assertIn(f"C2 · run · FAIL · {NOT_RUN}", out.splitlines())
 
-    def test_a1_an_amend_inside_the_write_list_closes_and_is_told(self):
+    def test_a1_an_amend_inside_the_write_list_cannot_be_checked(self):
         path = self.resealed()
-        old = self.head(self.wt)
+        sealed = self.head(self.wt)
         self.save({"scripts/x.py": "x = 3\n"}, amend=True)
         self.returned()
-        out = self.closes(path, *JUDGED)
-        self.assertEqual([f"close: main to sort: rewritten: ../wt: HEAD no longer holds the sealed commit {old[:12]}; "
-                          f"the new commits and what differs from the first and the last seal were compared with the "
-                          f"write list"], [ln for ln in out.splitlines() if ": rewritten: " in ln])
-        self.assertTrue(self.flag.exists())  # a line to sort is no failure: the run rows ran
+        self.broken(path, sealed)
+        self.broken(path, sealed, (*SORTED, "../wt"))  # no key confirms it
 
-    def test_a1p_a1n_a_line_that_still_holds_the_seal_closes_as_before(self):
+    def test_a1p_a1n_a_line_that_still_holds_the_seal_closes(self):
         path = self.resealed()
         self.save({"scripts/x.py": "x = 3\n"})
         self.returned()
-        self.assertNotIn(": rewritten: ", self.closes(path, *JUDGED))
+        self.assertIn("close: main to sort: resealed: ", self.closes(path, *JUDGED))
+        self.assertTrue(self.flag.exists())  # a line to sort is no failure: the run rows ran
         self.setUp()
         path = self.dispatch()  # never resealed: the seal holds none of the lane's commits
         self.save({"scripts/x.py": "x = 2\n"})
         self.save({"scripts/x.py": "x = 3\n"}, amend=True)
         self.review()
         self.returned()
-        self.assertNotIn(": rewritten: ", self.closes(path, *JUDGED))
+        self.closes(path, *JUDGED)
 
-    def test_a2_an_amend_that_adds_a_path_outside_fails_until_it_is_sorted(self):
-        path = self.resealed()
-        self.save({"scripts/y.py": "y = 9\n"}, amend=True)
-        self.returned()
-        self.fails(path, 1, Y_LINE)
-        self.closes(path, *SORTED, "../wt:scripts/y.py")
+    def test_what_a_rewrite_could_hide_never_closes(self):
+        """Why a rewritten branch is not compared with the write list instead: the inputs the reviews of such a
+        comparison named, H3, H4, H5, H8 and H10 of the second judgment, both M of the first review, and E7. The rewrite
+        itself is an amend of the lane's last commit, but for the dropped commit."""
+        y = self.wt / "scripts" / "y.py"
+        third = self.tmp / "wt-third"
 
-    def test_a3_a_path_outside_in_the_amended_commit_fails(self):
-        path = self.resealed({"scripts/x.py": "x = 2\n", "scripts/y.py": "y = 2\n"})
-        self.save({"scripts/x.py": "x = 3\n"}, amend=True)
-        self.returned()
-        self.fails(path, 1, Y_LINE)
+        def amend(**files):
+            self.save({"scripts/x.py": "x = 3\n", **files}, amend=True)
 
-    def test_a8_a_commit_between_the_seals_that_a_reset_drops_fails(self):
-        path = self.resealed({"scripts/y.py": "y = 5\n"})
-        git(self.wt, "reset", "-q", "--hard", "HEAD~1")
-        self.save({"scripts/x.py": "x = 2\n"})
-        self.returned()
-        self.fails(path, 1, Y_LINE)
+        def new_branch_and_tree():
+            git(self.top, "worktree", "add", "-q", "-b", "feat/third", str(third))
 
-    def test_e2_a_path_outside_changed_and_put_back_in_new_commits_fails(self):
-        path = self.resealed(commits=2)
-        kept = (self.wt / "scripts" / "y.py").read_text(encoding="utf-8")
-        self.save({"scripts/y.py": "y = 9\n"}, amend=True)
-        self.save({"scripts/y.py": kept})
-        self.returned()
-        self.fails(path, 1, Y_LINE)
+        def sibling():
+            git(self.top, "worktree", "add", "-q", "--detach", str(third))
 
-    def between(self, first):
-        """`first()` run in the lane after the first seal, then a commit of tests/z.py and a reseal, and that last
-        commit alone amended. The order path."""
-        path = self.dispatch()
-        first()
-        self.save({"tests/z.py": "z = 1\n"})
-        self.review()
-        self.reseal(path)
-        self.save({"tests/z.py": "z = 2\n"}, amend=True)
-        self.returned()
-        return path
+        def sibling_commit():
+            self.save({"scripts/y.py": "y = 5\n"}, where=third)
+            amend()
 
-    def test_e7_a_path_outside_in_an_earlier_commit_not_amended_fails(self):
-        path = self.between(lambda: self.save({"scripts/y.py": "y = 2\n"}))
-        self.fails(path, 1, Y_LINE)
+        def dirty(text="y = 6\n", where=y):
+            where.write_text(text, encoding="utf-8")
 
-    def test_a_path_outside_dirty_at_the_reseal_is_judged_by_the_first_seal(self):
-        """E7 not committed: scripts/y.py is changed between the seals, and the amend takes it in as it was then or
-        leaves it dirty. A change that was there at the first seal is the one the order found, told and not counted, as
-        without an amend."""
-        for before, taken in ((False, True), (False, False), (True, True)):
-            with self.subTest(before=before, taken=taken):
-                self.setUp()
-                y = self.wt / "scripts" / "y.py"
-                if before:
-                    y.write_text("y = 6\n", encoding="utf-8")
-                path = self.dispatch()
-                y.write_text("y = 6\n", encoding="utf-8")
-                self.save({"scripts/x.py": "x = 2\n"})
-                self.review()
-                self.reseal(path)
-                self.save({"scripts/x.py": "x = 3\n", **({"scripts/y.py": "y = 6\n"} if taken else {})}, amend=True)
-                self.returned()
-                if before:
-                    self.assertIn("close: main to sort: pre-seal: ../wt: scripts/y.py", self.closes(path, *JUDGED))
-                else:
-                    self.fails(path, 1, Y_LINE)
+        def mode():
+            y.chmod(0o755)
+            amend(**{"scripts/y.py": "y = 6\n"})
 
-    def test_a_path_of_an_integration_merge_between_the_seals_is_sorted(self):
-        def merged():
-            self.save({"scripts/y.py": "y = 7\n"}, where=self.top)
-            git(self.wt, *AS_USER, "merge", "-q", "--no-ff", "-m", "take in", self.main)
-        path = self.between(merged)
-        self.fails(path, 1, Y_LINE)
-        self.closes(path, *SORTED, "../wt:scripts/y.py")
+        def other_content_between():
+            amend(**{"scripts/y.py": "y = 9\n"})
+            self.save({"scripts/y.py": "y = 6\n"})
 
-    def test_a10_a_path_put_into_a_merge_of_the_new_line_fails(self):
-        path = self.resealed()
-        git(self.wt, "reset", "-q", "--hard", "HEAD~1")
-        git(self.wt, "checkout", "-q", "-b", "side")
-        self.save({"tests/s.py": "s = 1\n"})
-        git(self.wt, "checkout", "-q", "feat/x")
-        self.save({"scripts/x.py": "x = 2\n"})
-        git(self.wt, *AS_USER, "merge", "-q", "--no-ff", "--no-commit", "side")
-        self.save({"scripts/y.py": "y = 8\n"})
-        git(self.wt, "branch", "-q", "-D", "side")
-        self.returned()
-        self.fails(path, 2, Y_LINE)  # and the branch moved a merge the write list does not say
+        def changed_and_put_back():
+            kept = y.read_text(encoding="utf-8")
+            self.save({"scripts/y.py": "y = 9\n"})
+            self.save({"scripts/y.py": kept})
 
-    def test_a5_a5d_another_branch_or_no_branch_cannot_be_checked(self):
-        for name, flags, count in (("A5", ("-b", "feat/z"), 3), ("A5d", ("--detach",), 2)):
+        def other_order():
+            text = super(FixCase, self).text("other")
+            line = next(ln for ln in text.splitlines() if ln.startswith("쓰기 목록:"))
+            self.dispatch("other", text.replace(line, "쓰기 목록: (worktree `../wt` 안) `scripts/y.py` ; (엔진 저장소 안) "
+                                                      "`.improve/engine/other-return.md`"))
+
+        def dropped():
+            git(self.wt, "reset", "-q", "--hard", "HEAD~2")
+            self.save({"scripts/x.py": "x = 3\n"})
+
+        def nothing():
+            pass
+        cases = (  # name, commits of the write list, before the first seal, between the seals, the rewrite
+            ("H3: a branch and a worktree added between the seals", 1, nothing, new_branch_and_tree, amend),
+            ("H4: another worktree changed between the seals", 1, sibling,
+             lambda: dirty(where=third / "scripts" / "y.py"), amend),
+            ("H5: a commit in a detached worktree after the reseal", 1, sibling, nothing, sibling_commit),
+            ("H8: the mode of a path dirty at both seals", 1, dirty, nothing, mode),
+            ("H10: a path dirty at both seals, changed and put back", 2, dirty, nothing, other_content_between),
+            ("M: a path changed and put back between the seals", 1, nothing, changed_and_put_back, amend),
+            ("M: a commit of another open order dropped", 1, other_order,
+             lambda: self.save({"scripts/y.py": "y = 5\n"}), dropped),
+            ("E7: a path outside in an earlier commit", 1, nothing, lambda: self.save({"scripts/y.py": "y = 5\n"}),
+             amend),
+        )
+        for name, commits, before, between, rewrite in cases:
             with self.subTest(name=name):
                 self.setUp()
-                path = self.resealed()
-                git(self.wt, "checkout", "-q", *flags, "HEAD~1")
-                self.save({"scripts/x.py": "x = 3\n"})
-                self.returned()
-                self.broken(path, count)
-
-    def test_a5b_only_the_branch_of_the_seal_is_compared(self):
-        """No branch item and no row that reads the branch: only the seal's own branch tells. The tree is left on
-        another branch of the seal, or was on none at the reseal and is on none now."""
-        for detached in (False, True):
-            with self.subTest(detached=detached):
-                self.setUp()
-                git(self.wt, "branch", "feat/old")
-                text = self.text().replace(" · 브랜치 `feat/x`(커밋 1개)", "").replace(
-                    "`git -C ../wt branch --show-current` → `feat/x`", "`test -d ../wt/scripts` → exit 0")
-                path = self.dispatch(text=text)
-                if detached:
-                    git(self.wt, "checkout", "-q", "--detach")
+                before()
+                path = self.dispatch(text=self.text(commits=commits))
+                between()
                 self.save({"scripts/x.py": "x = 2\n"})
                 self.review()
                 self.reseal(path)
-                git(self.wt, "checkout", "-q", *(("HEAD~1",) if detached else ("feat/old",)))
+                sealed = self.head(self.wt)
+                rewrite()
                 self.returned()
-                self.broken(path, 1)
-
-    def test_a6_a9_a_commit_the_first_seal_held_may_not_be_rewritten(self):
-        for resealed in (False, True):
-            with self.subTest(resealed=resealed):
-                self.setUp()
-                self.save({"tests/z.py": "z = 1\n"}, "before the first seal")
-                path = self.dispatch()
-                if resealed:
-                    self.save({"tests/z.py": "z = 2\n"})
-                self.review()
-                if resealed:
-                    self.reseal(path)
-                git(self.wt, "reset", "-q", "--hard", "HEAD~2" if resealed else "HEAD~1")
-                self.save({"scripts/x.py": "x = 2\n"})
-                self.returned()
-                self.broken(path, 1, (*SORTED, "../wt"))
-
-    def test_a7_a_rebase_onto_a_later_integration_commit_fails(self):
-        path = self.resealed()
-        self.save({"scripts/y.py": "y = 7\n"}, where=self.top)
-        git(self.wt, *AS_USER, "rebase", "-q", self.main)
-        self.returned()
-        out = self.refuses(path, Y_LINE, flags=(*SORTED, self.main))
-        self.assertFalse(self.marker().exists(), out)
-
-    def test_a_tree_made_after_the_first_seal_is_held_to_its_base(self):
-        """H1, and E7 for it: the first seal entry holds no HEAD of the tree, only the engine repository's."""
-        for outside in (False, True):
-            with self.subTest(outside=outside):
-                self.setUp()
-                git(self.top, "worktree", "remove", "--force", str(self.wt))
-                git(self.top, "branch", "-q", "-D", "feat/x")
-                path = self.dispatch()
-                git(self.top, "worktree", "add", "-q", "-b", "feat/x", str(self.wt))
-                self.save({"scripts/y.py" if outside else "scripts/x.py": "x = 2\n"})
-                self.save({"tests/z.py": "z = 1\n"})
-                self.review()
-                self.reseal(path)
-                self.save({"tests/z.py": "z = 2\n"}, amend=True)
-                self.returned()
-                if outside:
-                    self.fails(path, 1, Y_LINE)
-                else:
-                    self.assertIn(": rewritten: ../wt: ", self.closes(path, *JUDGED))
-
-    def test_e9_h2_a_sealed_commit_git_cannot_read_cannot_be_checked(self):
-        for rev, why in (("HEAD", "git log or git status failed"),
-                         ("HEAD^{tree}", "git diff-tree failed for the rewritten branch")):
-            with self.subTest(rev=rev):
-                self.setUp()
-                path = self.resealed()
-                gone = self.head(self.wt, rev)
-                self.save({"scripts/x.py": "x = 3\n"}, amend=True)
-                self.returned()
-                (self.top / ".git" / "objects" / gone[:2] / gone[2:]).unlink()
-                out = self.refuses(path)
-                self.assertIn(f"close: ../wt: cannot be checked ({why})", out.splitlines())
-                self.assertFalse(self.marker().exists())
-
-
-class RewrittenLiveTests(livegate.LiveCase):
-    def test_an_amended_commit_needs_a_live_result_of_its_own(self):
-        path = self.worked()
-        self.recorded(path)
-        for flags in (("--reseal", "fix pass"), ()):
-            proc = self.run_check("order", *flags, str(path))
-            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        old = self.tip()
-        (self.wt / "scripts" / "x.py").write_text("x = 3\n", encoding="utf-8")
-        git(self.wt, *AS_USER, "commit", "-q", "-a", "--amend", "-m", "work, amended")
-        (self.area / "demo-return.md").write_text(RETURN, encoding="utf-8")
-        self.live_fails(path, f"record is of {old[:12]}, tip is {self.tip()[:12]}")
-        self.recorded(path)
-        self.closes(path, "--judged", "C8")
+                self.broken(path, sealed)
 
 
 class EarlyFailureTests(FixCase):
