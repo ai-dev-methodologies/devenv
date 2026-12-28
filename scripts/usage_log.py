@@ -121,6 +121,7 @@ MODES = {
     "handoff_state.py": ("--resume", "--append-history", "--carry"),
     "lane_ledger.py": ("add", "defer", "done", "drop", "baseline", "pending", "settle", "table", "check", "watch",
                        "return"),
+    "next_step.py": (),
     "publish_check.py": (),
     "records.py": ("init", "add", "debt", "resolve", "check"),
     "records_move.py": ("check", "apply"),
