@@ -74,7 +74,8 @@ W = {
         "cd ~; rm -r .claude",
         f"cd {C}; echo x > plugins/installed_plugins.json", "echo x > lnk/a.jsonl", "rm lnk/a.jsonl",
         "echo x > away.txt",
-        "cp /tmp/x away.txt", "mv /tmp/x lnk")),
+        "cp /tmp/x away.txt", "mv /tmp/x.jsonl lnk",
+        f"cd {D} && cp /tmp/x.jsonl .", "cp docs/a.md z/projects/p/a.jsonl lnk")),
     "W16 where a copy lands": (FOUR, None, (
         "cd ~ && cp -R %/full/.claude .", f"cp -R z/state {C}", "cd full && cp -R . ~", f"cp -R named/agents {C}/")),
     "W17 a verdict's folder, other folder changes": (SEALED, 22, (
@@ -184,6 +185,10 @@ PASS = {
     "R26 the same for a verdict's folder": ((("seal", SUB),), ("cd docs; f() { cd ../.improve/engine; }; rm -r old",)),
     "R27 the same in the records": ((("records", SUB),), ("cd -P -- link/.. && rm -r old",)),
     "R28 harmless calls made only of what the table reads": (FOUR, (
+        # a note put in the memory folder lands there by its own name (the four of the confirming review); a folder
+        # that is moved replaces none
+        f"cd {D}/memory && mv /tmp/n.md .", f"cd {D}/memory && cp /tmp/n.md .", f"cd {D} && cp /tmp/n.md memory/",
+        f"cd {D} && mv /tmp/n.md memory/", f"cd {D} && cp /tmp/n.md /tmp/m.md memory", f"cd {C} && mv %/z/projects .",
         "cd ~ && mv dev/x .", "cd ~ && cp /tmp/x .", f"cd {C} && cp -R %/docs skills/",
         f"cd {C} && cp -R %/docs/. skills/x",
         f"cd {D}; sort a.jsonl -o /tmp/o", f"cd {D}; tee /tmp/x < a.jsonl", f"cd {D}; cp a.jsonl /tmp/",

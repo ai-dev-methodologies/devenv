@@ -4880,10 +4880,10 @@ def certain_folders(cs, cwd):
 
 
 def plain_writes(c):
-    """What a command of PLAIN_FORMS writes over or takes away, as ([(word, how)], (sources, target) of a `cp` of a tree
-    or None). `how`: "file" a link of that name is followed, "name" it is not, "tree" nor is it and a folder over a
-    guarded one counts, "into" it is followed to a folder only. ([], None) for any other command, one with an option
-    that is not in the table, `-`, a word not known, or a `.` or `..` to remove."""
+    """What a command of PLAIN_FORMS writes over or takes away, as ([(word, how)], (sources, target, how) of a `cp` or
+    `mv` or None). `how`: "file" a link of that name is followed, "name" it is not, "tree" nor is it and a folder over a
+    guarded one counts; a copy has that of the files it leaves, "tree" for a `cp` of folders. ([], None) for any other
+    command, one with an option that is not in the table, `-`, a word not known, or a `.` or `..` to remove."""
     name = os.path.basename((c["command"] or {}).get("value") or "").lower()
     args, out = [a["value"] for a in c["args"]], []
     if name not in PLAIN_FORMS or c["wrappers"]:
@@ -4910,11 +4910,9 @@ def plain_writes(c):
     if any(os.path.basename(o.rstrip("/")) in (".", "..") for o in taken) or name in ("mv", "cp") and len(ops) < 2:
         return [], None
     found = [(o, "tree") for o in taken]
-    if name == "cp" and re.search("[rRa]", given):
-        return [], (ops[:-1], ops[-1])
     if name in ("mv", "cp"):
-        found += [(ops[-1], "into" if name == "mv" else "file")] if name == "mv" or len(ops) == 2 else []
-    elif name in ("sort", "uniq", "zip"):
+        return found, (ops[:-1], ops[-1], "name" if name == "mv" else "tree" if re.search("[rRa]", given) else "file")
+    if name in ("sort", "uniq", "zip"):
         found += [(o, "file") for o in (out if name == "sort" else ops[1:2] if name == "uniq" else ops[:1])]
     elif name not in ("rm", "trash"):
         found += [(o, "name" if name in PACKERS else "file") for o in ops]
@@ -4929,22 +4927,26 @@ def standing_acts(reading, cwd, root):
     for c, folder in zip(reading["commands"], certain_folders(reading["commands"], cwd)):
         if folder is None:
             continue
-        found, tree = plain_writes(c)
+        found, copied = plain_writes(c)
         found = found + [(r["target"]["value"], "file") for r in c["redirects"]
                          if r["kind"] in WRITE_KINDS and r["target"] and r["target"]["value"]]
         act = {"to": set(), "over": set(), "lands": []}
+        sources, target, kind = copied or ((), "", "")
+        there = os.path.isdir(os.path.join(folder, target))
+        for word in sources if kind != "tree" else ():  # a file: it lands in a folder that is there by its own name
+            if not os.path.isdir(os.path.join(folder, word)) and (there or len(sources) == 1):
+                found.append((os.path.join(target, os.path.basename(word)) if there else target, kind))
         for word, how in found:
             full = os.path.join(folder, word)
             head, last = os.path.split(full.rstrip("/"))
-            follows = how == "file" or how == "into" and os.path.isdir(full)
-            led = os.path.realpath(full) if follows else os.path.join(os.path.realpath(head), last)
+            led = os.path.realpath(full) if how == "file" else os.path.join(os.path.realpath(head), last)
             act["over" if how == "tree" else "to"] |= {os.path.normpath(full).lower(), led.lower()}
-        for word in tree[0] if tree else ():
-            source, target = os.path.join(folder, word), os.path.join(folder, tree[1])
-            last = os.path.basename(word)  # empty behind a closing `/`, which BSD and GNU cp read two ways
-            if last in ("", "..") or os.path.islink(source) or not (os.path.isdir(source) and os.path.isdir(target)):
+        for word in sources if kind == "tree" and there else ():
+            source, last = os.path.join(folder, word), os.path.basename(word)
+            # `last` is empty behind a closing `/`, which BSD and GNU cp read two ways
+            if last in ("", "..") or os.path.islink(source) or not os.path.isdir(source):
                 continue
-            land = os.path.realpath(target if last == "." else os.path.join(target, last)).lower()
+            land = os.path.realpath(os.path.join(folder, target, "" if last == "." else last)).lower()
             act["lands"] += [(land, source)] if under(land, claude) or under(claude, land) else []
         if any(act.values()):
             acts.append(act)
