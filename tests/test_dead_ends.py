@@ -9,9 +9,10 @@ words, fixed part), a part built at run time read as `{}`; line numbers are not 
 followed through local names, constants, local calls and the calls into sibling scripts. A place where only run-time
 words arrive cannot be judged; it is listed by its expression in DYNAMIC, so a new one is seen too.
 Limits: a part filled into a text that has words of its own is read as `{}` where it can be more than one text, so a
-next step only that part names is not seen (the text is listed) and a part that names none is not judged by itself. A
-text with one next step anywhere passes. Not read: the usage and file errors of the other command line scripts
-(records, lanes, publish_check, cross_verify).
+next step only that part names is not seen (the text is listed) and a part that names none is not judged by itself.
+A text with one next step anywhere passes. Not read: the closing rows of `dispatch close`
+(`C<n> · <kind> · FAIL · <why>`), the refusals of the lane ledger's commands (`lanes`), and the refusals, usage and
+file errors of the other command line scripts (records, publish_check, cross_verify).
 """
 import ast
 import itertools
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 GATES = ("dispatch_check.py", "review_rounds.py", "evidence_seal.py", "lane_ledger.py")
 SINK_CALLS = {"deny": 0, "coded": 1, "cannot": 0, "NotOwn": 0, "Stop": -1, "no": 0}  # the argument with the words
+SINK_KEYWORDS = ("reason", "text", "what", "why")  # the same argument, given by name
 SINK_FUNCTIONS = re.compile(r"(_problem|_refusal|_reason|^reason_text|_reason_text)$")
 GATE_LABEL = re.compile(r"(order|close|merge|plan|audit|live|dispatch_check|paths): ")
 # gate lines that refuse nothing: a pass, a count, a note or a line that is itself the next step
@@ -168,7 +170,7 @@ DEAD_ENDS = (
 
     # dispatch_check.py: the close, the seal, the audit
     *rows(CLOSE_LINE, "dispatch_check.py", "abandon", "cannot write closed marker", "nothing to abandon",
-          "seal of {} belongs to", "{}", "is closed already"),
+          "seal of {} belongs to", "is closed already"),
     *rows(CLOSE_LINE, "dispatch_check.py", "area_changes", "changed after dispatch", "has no source in this area"),
     *rows(CLOSE_LINE, "dispatch_check.py", "close", "--triage: no verdict row", "nothing was checked",
           "test module {} does not exist", "cannot write closed marker", "recorded during the close is not green",
@@ -204,7 +206,8 @@ DEAD_ENDS = (
     *rows(f"{ELSEWHERE}: the line to write is printed right under it", "dispatch_check.py", "live_record",
           "writes this one line in its result file"),
     *rows(LIVE_LINE, "dispatch_check.py", "live_record", "improve_root must be git-ignored", "seal of {} belongs to",
-          "is not written as the engine reads it", "in its area folder", "cannot be read",
+          "is not written as the engine reads it", "in its area folder", "the result file {} cannot be read",
+          "branch {} cannot be read",
           "the result is of the order", "`Live result:` line{}, and takes one"),
     *rows(MERGE_LINE, "dispatch_check.py", "merge_order", "is in progress in the current tree",
           "the branch is set back to {}; the index", "is no longer at {}", "is not at the tip its close checked",
@@ -233,7 +236,11 @@ DEAD_ENDS = (
           "a structure verdict is recorded only"),
 
     # review_rounds.py
-    *rows(STRUCTURE_TAIL, "review_rounds.py", "gate_problem", "The counted verdicts (key, round, H)"),
+    *rows(STRUCTURE_TAIL, "review_rounds.py", "gate_problem",
+          "{}. This is structure review {}{} of {}: it clears only with the user's decision recorded as well. "
+          "The counted",
+          "{}. The user's word does not open {} here: {} has {} lines naming user-open, and that way is on only with "
+          "one line `user-open: on` in `## review-rounds` of a devenv.local.md (or none). The counted"),
     *rows(STRUCTURE_TAIL, "review_rounds.py", "structure_rules_tail", "The counted verdicts (key, round, H)"),
     *rows(STRUCTURE_TAIL, "review_rounds.py", "structure_unit_problem", "--role structure does not take"),
     *rows(QUOTED, "review_rounds.py", "structure_problem", "fewer than two structural options", "finding lines",
@@ -266,13 +273,14 @@ DEAD_ENDS = (
 
 # (file, function, expression): a refusal place that gets run-time words only
 DYNAMIC = (
-    ("dispatch_check.py", "prior_problem", "f\"{label('inherits')} {parent}: {exc}\""),  # the Stop of an order read
+    ("dispatch_check.py", "prior_problem", "f'{label('inherits')} {parent}: {exc}'"),  # the Stop of an order read
+    ("dispatch_check.py", "prior_problem", "f'{label('inherits')} {parent}: {why}' if why else None"),  # the same Stop
+    ("dispatch_check.py", "prior_problem", "f'{shown}: {why}'"),  # and again, one order further up
     ("hook_agent.py", "main", "f'{type(exc).__name__}: {exc}'.replace('\\n', ' ')"),  # inside cannot()
     ("hook_agent.py", "main", "str(exc).replace('\\n', ' ')"),  # the Skip and NotOwn words, inside cannot()
     ("hook_context.py", "decide", "evidence_reason"),  # evidence_seal.reason_text, judged there
     ("hook_context.py", "joined", "'\\n\\n'.join(reasons)"),  # the evidence and lane reasons, each judged
     ("review_rounds.py", "error", "message"),  # argparse's own words after the usage
-    ("review_rounds.py", "outside_judge_problem", "outside_take(verdict, taken)"),
 )
 
 
@@ -289,6 +297,26 @@ class Module:
         for node in ast.walk(self.tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.funcs.setdefault(node.name, node)
+        self.sinks = dict(SINK_CALLS)  # and the other names the script gives a sink (`refuse = deny`)
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name) and node.value.id in self.sinks:
+                self.sinks.update({t.id: self.sinks[node.value.id] for t in node.targets if isinstance(t, ast.Name)})
+
+    def read_at_call(self, node):
+        """A refusal that is read where it is made: a sink call, or a dict (call) that holds the reason."""
+        if isinstance(node, ast.Call):
+            return called(node) in self.sinks or refusal_keywords(node) is not None
+        return isinstance(node, ast.Dict)
+
+
+def called(node):
+    return node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
+
+
+def refusal_keywords(node):
+    """The reason given by name to `dict(...)` or `.update(...)` of a refusal, else None."""
+    given = {k.arg: k.value for k in node.keywords}
+    return given.get("permissionDecisionReason") or (given.get("reason") if "decision" in given else None)
 
 
 def loaded(node):
@@ -337,9 +365,14 @@ class Reader:
                         value = ret.value.elts[0] if isinstance(ret.value, ast.Tuple) else ret.value
                         self.sink(mod, func, value)
             if isinstance(node, ast.Call):
-                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
-                if name in SINK_CALLS and node.args:
-                    self.sink(mod, func, node.args[SINK_CALLS[name]])
+                name = called(node)
+                if name in mod.sinks:
+                    index = mod.sinks[name]
+                    words = next((k.value for k in node.keywords if k.arg in SINK_KEYWORDS), None)
+                    if words is None and -len(node.args) <= index < len(node.args):
+                        words = node.args[index]
+                    self.sink(mod, func, words)
+                self.sink(mod, func, refusal_keywords(node))
             if isinstance(node, ast.Dict):  # a refusal: a `decision` with its `reason`, or a PreToolUse deny
                 pairs = {k.value: v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)}
                 for key, value in pairs.items():
@@ -359,18 +392,17 @@ class Reader:
         visit(mod.tree, None)
 
     def sink(self, mod, func, node):
-        if node is None or (isinstance(node, ast.Constant) and node.value is None):
+        if node is None or mod.read_at_call(node):
             return
-        found = False
-        for text, owner in self.resolve(node, mod, func, ()) + self.gathered(node, mod, func):
+        unread = False  # a branch of run-time words only is counted, also beside a branch that was read
+        for text, owner in self.gathered(node, mod, func) or self.resolve(node, mod, func, ()):
             if not re.sub(r"\{\}|\W", "", text):
-                continue
-            found = True
-            if not text.startswith(NOT_REFUSALS):
+                unread = unread or UNKNOWN in text
+            elif not text.startswith(NOT_REFUSALS):
                 label = GATE_LABEL.match(text)  # `order: x` of a gate line and `x` of the function are one text
                 self.texts.add((owner[0], owner[1], text[label.end():] if label else text))
-        if not found:
-            self.dynamic.add((mod.name, func.name if func else "", ast.unparse(node)[:80]))
+        if unread:  # quotes as one character: Python versions unparse an f-string with different ones
+            self.dynamic.add((mod.name, func.name if func else "", ast.unparse(node).replace('"', "'")[:80]))
 
     def gathered(self, node, mod, func):
         """A message that is one `"sep".join(lines)` of a list built line by line: the lines as one text."""
@@ -381,18 +413,21 @@ class Reader:
         lines = [value for value, index, _ in assigned(func, name) if index is None]
         lines += [n.args[0] for n in ast.walk(func) if isinstance(n, ast.Call) and n.args
                   and getattr(n.func, "attr", None) == "append" and getattr(n.func.value, "id", None) == name]
-        texts = [self.resolve(line, mod, func, ())[0][0] for line in lines]
+        texts = [(self.resolve(line, mod, func, ()) or [(UNKNOWN, None)])[0][0] for line in lines]
         return [(" ".join(texts), (mod.name, func.name))] if texts else []
 
     def resolve(self, node, mod, func, seen):
-        """[(text, (file, owner))] the expression can hold; an unread part is ('{}', None)."""
+        """[(text, (file, owner))] the expression can hold; an unread part is ('{}', None). None, a sink call (read
+        where it is made) and a name that only leads back to itself hold no text."""
         here = (mod.name, func.name if func else "")
         unknown = [(UNKNOWN, None)]
         if len(seen) > MAX_DEPTH:
             return unknown
         go = lambda n: self.resolve(n, mod, func, seen)
         if isinstance(node, ast.Constant):
-            return [(node.value, here)] if isinstance(node.value, str) else unknown
+            if isinstance(node.value, str):
+                return [(node.value, here)]
+            return [] if node.value is None or isinstance(node.value, bool) else unknown
         if isinstance(node, ast.JoinedStr):
             lead = only_a_lead("".join(v.value for v in node.values if isinstance(v, ast.Constant)))
             parts = []
@@ -401,13 +436,15 @@ class Reader:
                     parts.append([(value.value, here)])
                 else:  # a place with words of its own takes a filled part only where it can be one text
                     alts = go(value.value)
-                    if lead:
+                    if lead:  # nothing to lead (the function calls itself) is no text, not a run-time one
                         parts.append([a if is_sentence(a[0]) else unknown[0] for a in alts])
                     else:
                         parts.append(alts if len(set(alts)) == 1 else unknown)
             return combine(parts, here)
         if isinstance(node, ast.BinOp):
-            return combine([go(node.left), go(node.right)], here) if isinstance(node.op, ast.Add) else go(node.left)
+            if not isinstance(node.op, ast.Add):
+                return go(node.left)
+            return combine([go(node.left) or unknown, go(node.right) or unknown], here)
         if isinstance(node, ast.IfExp):
             return go(node.body) + go(node.orelse)
         if isinstance(node, ast.BoolOp):
@@ -449,12 +486,15 @@ class Reader:
         if isinstance(target, ast.Name):
             if target.id in ("coded", "Refusal", "str") and node.args:
                 return self.resolve(node.args[-1], mod, func, seen)
+            if target.id in mod.sinks:
+                return []
             return self.returned(mod, target.id, None, seen)
         if isinstance(target, ast.Attribute):
             if target.attr in ("format", "replace", "strip", "lstrip", "rstrip", "removeprefix"):
                 return self.resolve(target.value, mod, func, seen)
             if target.attr == "join" and node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
-                return combine([self.resolve(v, mod, func, seen) for v in node.args[0].elts], (mod.name, ""))
+                parts = [self.resolve(v, mod, func, seen) or unknown for v in node.args[0].elts]
+                return combine(parts, (mod.name, ""))
             other = self.alias(target.value, mod, func)
             if other:
                 return self.returned(other, target.attr, None, seen)
@@ -468,7 +508,9 @@ class Reader:
             return self.returned(mod, node.func.id, index, seen)
         if isinstance(node, ast.Name):
             key = (mod.name, func.name if func else "", node.id, index)
-            values = assigned(func, node.id) if func and key not in seen else []
+            if key in seen:
+                return []
+            values = assigned(func, node.id) if func else []
             out = [a for value, at, _ in values if at is None
                    for a in self.element(value, index, mod, func, (*seen, key))]
             return out or [(UNKNOWN, None)]
@@ -481,8 +523,10 @@ class Reader:
     def returned(self, mod, name, index, seen):
         """What the function `name` of `mod` returns (of a tuple, the element `index` or all of them)."""
         func = mod.funcs.get(name)
-        if func is None or (mod.name, name, index) in seen:
+        if func is None:
             return [(UNKNOWN, None)]
+        if (mod.name, name, index) in seen:
+            return []
         out = []
         for ret in returns(func):
             value = ret.value
@@ -491,13 +535,13 @@ class Reader:
             if index is not None and isinstance(value, ast.Tuple) and index < len(value.elts):
                 value = value.elts[index]
             out += self.resolve(value, mod, func, (*seen, (mod.name, name, index)))
-        return list(dict.fromkeys(out)) or [(UNKNOWN, None)]
+        return list(dict.fromkeys(out))
 
     def name_of(self, name, mod, func, seen):
         unknown = [(UNKNOWN, None)]
         key = (mod.name, func.name if func else "", "=" + name)
         if key in seen:
-            return unknown
+            return []
         seen = (*seen, key)
         values = assigned(func, name) if func else []
         if values:
@@ -506,7 +550,7 @@ class Reader:
                 got = self.resolve(value, mod, func, seen) if index is None \
                     else self.element(value, index, mod, func, seen)
                 (added if augmented else base).extend(got)
-            base = list(dict.fromkeys(base)) or unknown
+            base = list(dict.fromkeys(base))
             joined = [combine([[a], [b]], a[1] or b[1])[0] for a in base for b in added][:MAX_VARIANTS]
             return base + joined
         if func and name in {a.arg for a in ast.walk(func.args) if isinstance(a, ast.arg)}:
@@ -583,8 +627,9 @@ def names_next_step(text):
 
 
 def listed_for(text):
+    """The rows of the text. A part without a word (`{}`) is in most texts, so it holds only the text it is."""
     return [row for row in DEAD_ENDS if row[0] == text[0] and row[1] == text[1]
-            and (row[2] == text[2] if row[2] == UNKNOWN else row[2] in text[2])]
+            and (row[2] in text[2] if re.sub(r"\{\}|\W", "", row[2]) else row[2] == text[2])]
 
 
 def unlisted(texts):
@@ -627,6 +672,36 @@ class DeadEnds(unittest.TestCase):
                           ("hook_new.py", "b", "[devenv] Denied: a tool call may not change or remove it.")],
                          unlisted(reader.texts))
 
+    def test_the_reader_counts_a_run_time_branch_beside_a_read_one(self):
+        source = 'def e(x, y):\n    return deny("[devenv] Denied: stop. Ask the user." if x else y)\n'
+        reader = Reader(ROOT / "absent", {"hook_new.py": source}).read()
+        self.assertEqual({("hook_new.py", "e", "'[devenv] Denied: stop. Ask the user.' if x else y")}, reader.dynamic)
+
+    def test_the_reader_reads_keywords_dict_calls_and_other_names_of_a_sink(self):
+        source = ('refuse = deny\n'
+                  'def f():\n    return deny(reason="[devenv] Denied: keyword.")\n'
+                  'def g():\n    return dict(decision="block", reason="[devenv] Denied: dict call.")\n'
+                  'def h():\n    return refuse("[devenv] Denied: module alias.")\n'
+                  'def i():\n    no_go = deny\n    return no_go("[devenv] Denied: local alias.")\n')
+        reader = Reader(ROOT / "absent", {"hook_new.py": source}).read()
+        self.assertEqual([("f", "[devenv] Denied: keyword."), ("g", "[devenv] Denied: dict call."),
+                          ("h", "[devenv] Denied: module alias."), ("i", "[devenv] Denied: local alias.")],
+                         sorted((function, text) for _, function, text in reader.texts))
+
+    def test_a_refusal_helper_that_returns_a_sink_call_adds_no_run_time_place(self):
+        source = ('R = "[devenv] Denied: no. Ask the user."\n'
+                  'def x_refusal(hit):\n    if hit:\n        return deny(R), {}, None\n    return None\n'
+                  'def y_refusal():\n    return deny(R)\n')
+        reader = Reader(ROOT / "absent", {"hook_new.py": source}).read()
+        self.assertEqual(set(), reader.dynamic)
+
+    def test_no_row_holds_a_text_that_names_a_next_step(self):
+        """A row that fits such a text would still fit it after the next step is gone."""
+        covered = [(row[:3], text[2][:80]) for text in sorted(self.reader.texts) if names_next_step(text[2])
+                   for row in listed_for(text)]
+        self.assertEqual([], covered, f"\nNarrow these DEAD_ENDS rows to words only the text without a next step "
+                                      f"holds: {covered}")
+
     def test_a_row_of_a_wrapper_holds_only_the_wrapper(self):
         """`{}` is in most texts: as a substring its row would hide every new text of that function."""
         self.assertEqual([], listed_for(("dispatch_check.py", "plan", "a new line about {}")))
@@ -640,8 +715,10 @@ class DeadEnds(unittest.TestCase):
         print(f"\ndead ends: {len(self.reader.texts)} refusal texts read, {len(self.reader.dynamic)} places with "
               f"run-time words only", file=sys.stderr)
         self.assertEqual(set(DYNAMIC), self.reader.dynamic,
-                         "\nDYNAMIC lists the refusal places whose words arrive only at run time: add a new one (after "
-                         "a look that what it passes on names the next step) and remove a gone one.")
+                         "\nDYNAMIC lists the refusal places that can get words the reader cannot read. A gone one: "
+                         "remove its row. A new one: if the words are in the source (a constant, a helper), teach the "
+                         "reader to follow them; if they arrive only at run time, look that they name the next step "
+                         "and add the row.")
 
     def test_no_denial_words_stay_unread(self):
         """A `Denied` text in a hook that reaches no sink would never be judged."""
