@@ -179,17 +179,23 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       (masks: sealed, and closed after this seal entry and not abandoned, or not closed and no close of it failed
       after its own baseline).
   X2  each tree of the write list (fragments of one tree read as one list) must be readable: a tree that is gone or
-      not a tree, a git command that fails there, or a HEAD that no longer holds the sealed commit is `close:
-      <tree>: cannot be checked (<why>)`. The paths it changed after the seal (changed_since) are write list items
-      of that tree (a folder item covers what is under it; with `--order-amended` the widening lines of the
-      after-dispatch section count too, each item for the tree its head names, fragments_of): the paths of the
+      not a tree, a git command that fails there, or a HEAD that no longer holds the sealed commit (but for the case
+      below) is `close: <tree>: cannot be checked (<why>)`. The paths it changed after the seal (changed_since) are
+      write list items of that tree (a folder item covers what is under it; with `--order-amended` the widening lines
+      of the after-dispatch section count too, each item for the tree its head names, fragments_of): the paths of the
       commits no sealed commit reaches (so a merge of work there at the seal brings none, and a merge of work
       made after it brings its paths), what such a merge commit holds apart from merging its two parents
       (merge_changes, `git merge-tree --write-tree`: a conflict resolution or a change put into the merge; git
       cannot tell for a merge of more parents, which cannot be checked), and each `git status` path whose content
       differs from the seal (so a path dirty before the seal counts only when it changes). A path dirty at the seal
       whose content at HEAD and in the tree is still the sealed one is not counted again and is shown as `close:
-      main to sort: pre-seal: <tree>: <path>`. The start is the sealed HEAD; for a tree without one, fork_point. In
+      main to sort: pre-seal: <tree>: <path>`. A HEAD that no longer holds the sealed commit of a resealed order is
+      compared all the same when the tree is on the branch the seal entry records and HEAD holds the commit of the
+      tree in the first seal entry (its `head`, else its `base`): the lane rewrote its own commits. Then the paths
+      that differ between the sealed commit and HEAD count too, and so does everything that differs from the first
+      entry (its commit and its `git status` content), a path merged in from another branch included, and one `close:
+      main to sort: rewritten: <tree>: ...` line says so. The start is the sealed HEAD; for a tree without one,
+      fork_point. In
       tree `.` the area folder is X1's. Every other worktree of the seal must keep its `git status` content and
       still be there. A branch item's first-parent commits and merges since the seal match its action; any other
       branch that moved, appeared or went fails, and so does a worktree that is new and not a worktree item. A git
@@ -254,8 +260,13 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       DEFAULT_TIMEOUT seconds; at the limit the process group gets SIGTERM and, TERM_GRACE seconds later,
       SIGKILL; TERM_GRACE seconds after that the pipes a process of another session still holds are closed). run: `exit <n>`; `OK` (exit 0, the last
       stderr line starts with OK) and `OK · Ran >= <n>`; `<n>` lines of stdout; stdout trimmed equal to `<n>` or
-      to the backticked text, these three with exit 0. grep0 passes on exit 1 only. files0 passes when no path or
-      glob matches. No row runs without a seal or after the order changed without `--order-amended`.
+      to the backticked text, these three with exit 0; the one exception is a command that starts with `grep`, whose
+      stdout `0` with exit 1 (`grep -c` that counts 0) meets an expected `0`. grep0 passes on exit 1 only. files0
+      passes when no path or glob matches. No row runs without a seal or after the order changed without
+      `--order-amended`. A run row (it may run long) does not run either when a check before the rows failed: it is
+      shown as `FAIL · not run: another check failed first; repair it and close again` and is not in the count of
+      `close: FAIL <n>`. grep0 and files0 rows run then, and a verdict, live, registry or judgement row that fails
+      stops no run row.
   X4  the return file has a line that starts (after `- `) with each of the two closing labels or its English pair
       (CLOSING_ENGLISH; a failure names the Korean label), and one that starts
       with `C<n>` for every run, grep0 and files0 row.
@@ -293,7 +304,8 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       rows the branch's exact ref and the last result are read again; a move or a result not green fails. The marker
       of a close that passes keeps `live` ({branch, commit, k}); only an order with a live row gets that key.
 Output: one `order:` or `close:` line per failed check, `close: main to sort: <path> (<reason>)`, `close: main to
-sort: pre-seal: ...` and `close: other open order <name>: ...` lines, `close: main to sort: resealed: ...` lines for
+sort: pre-seal: ...`, `close: main to sort: rewritten: ...` and `close: other open order <name>: ...` lines,
+`close: main to sort: resealed: ...` lines for
 what differs between the first entry and the baseline (tree HEADs and git status content, branches, worktrees and
 the status content of the other worktrees, area files; reseal_changes), for a resealed order with a question file
 `close: main to sort: resealed: rules line <cite> ...` lines for the cited rules lines that read differently now or
@@ -2460,7 +2472,7 @@ def merge_changes(where: Path, start: str, values, at="HEAD"):
     return out
 
 
-def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> tuple:
+def changed_since(where: Path, start: str, sealed_status, values, at="HEAD", first=None) -> tuple:
     """(paths, pre-seal paths, None) a tree changed after the seal, or (None, None, why) when git cannot tell.
     Committed: the paths of the commits after `start` up to `at` (the HEAD X2 read once, K0) that no sealed commit
     reaches (`git log --no-merges <at> --not <start> <sealed branch values>`), so a merge of work that was there at
@@ -2468,11 +2480,18 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> 
     (merge_changes). A path dirty at the seal whose content at HEAD and in the tree is still the sealed one is not
     counted again (committed as it was) and is returned as a pre-seal path. Not committed: a `git status` path whose
     content (file_state) is not what it was at the seal, and a path dirty at the seal that changed since.
+    A HEAD without `start` cannot be compared, unless the line was rewritten above the commit the order's first seal
+    entry holds for the tree (`first`, that entry's tree; None on another branch than the sealed one). Then two more
+    differences count, and the third value says so: from `start` to `at` (a path only the dropped commits held is in
+    no new commit) and from that first commit to `at`, with the status of the first entry in place of the seal's (a
+    path that changed between the two seals is in no new commit either, or was dirty at the later one).
     The paths are the ones this check gave before (the same decoding and filter, G7). `lossy` (the fourth value) is
     True when any name of the log, judged on its bytes before any filter, starts or ends with a line feed (a name of
     line feeds alone included), holds a carriage return or is not UTF-8 (F6, G7); the close then
     confirms no path line of the tree on its own."""
-    if git_out(where, "merge-base", "--is-ancestor", start, at) is None:
+    rewritten = git_out(where, "merge-base", "--is-ancestor", start, at) is None
+    floor = (first.get("head") or first.get("base")) if first else None
+    if rewritten and (not floor or git_out(where, "merge-base", "--is-ancestor", floor, at) is None):
         return None, None, (f"HEAD no longer holds the sealed commit {start[:12]}: a rebase, amend or reset rewrote "
                             f"the branch after the seal, or another branch is checked out in that tree; to take in "
                             f"the integration branch, merge it, never rebase; once the branch is rewritten, seal "
@@ -2482,25 +2501,32 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> 
     now = status_paths(where)
     if log is None or now is None:
         return None, None, "git log or git status failed", True
+    told = [(log, sealed_status)]  # the names git gave, with the status of the seal they are compared from
+    for old, status in ((start, sealed_status), (floor, first.get("status"))) if rewritten else ():
+        told.append((git_bytes(where, "diff-tree", "-r", "--name-only", "-z", "--no-renames", old, at), status))
+        if told[-1][0] is None:
+            return None, None, "git diff-tree failed for the rewritten branch", True
     merged = merge_changes(where, start, values, at)
     if merged is None:
         return None, None, "git merge-tree failed for a merge since the seal", True
-    sealed_status = sealed_status if isinstance(sealed_status, dict) else {}
     paths, pre = set(merged), set()
     # G7: the names exactly as before (git_text, then the old filter), and the loss checked apart, on every name
     lossy = any(x != x.strip(b"\n") or b"\r" in x or x.decode("utf-8", "replace").encode("utf-8") != x
-                for x in log.split(b"\0") if x)
-    names = [x for x in git_text(log).split("\0") if x.strip("\n")]
-    for rel in {x.strip("\n") for x in names} - merged:
-        if rel in sealed_status and file_state(where / rel) == sealed_status[rel] \
-                and head_state(where, rel, at) == sealed_status[rel]:
-            pre.add(rel)  # dirty at the seal and committed as it was
-            continue
-        paths.add(rel)
-    for rel in now | set(sealed_status):
-        if rel not in sealed_status or file_state(where / rel) != sealed_status[rel]:
+                for data, _ in told for x in data.split(b"\0") if x)
+    for data, status in told:
+        status = status if isinstance(status, dict) else {}
+        names = [x for x in git_text(data).split("\0") if x.strip("\n")]
+        for rel in {x.strip("\n") for x in names} - merged:
+            if rel in status and file_state(where / rel) == status[rel] and head_state(where, rel, at) == status[rel]:
+                pre.add(rel)  # dirty at the seal and committed as it was
+                continue
             paths.add(rel)
-    return paths, pre - paths, None, lossy
+        for rel in now | set(status):
+            if rel not in status or file_state(where / rel) != status[rel]:
+                paths.add(rel)
+    return paths, pre - paths, (f"HEAD no longer holds the sealed commit {start[:12]}; the new commits and what "
+                                f"differs from the first and the last seal were compared with the write list"
+                                if rewritten else None), lossy
 
 
 def plain_name(text: str) -> bool:
@@ -2633,13 +2659,15 @@ def merged_way(where: Path, now, sealed: dict, ref, own, records, sealed_b=None)
     return way, None
 
 
-def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) -> tuple:
+def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=(), first=None) -> tuple:
     """X2: (failures, notes, info) of tracked paths, branches and worktrees against the seal entry. A failure is
     (key, line): `close --sorted <key>` confirms it (a branch name, a worktree path, `<tree>:<path>` or the tree for
     all its paths); a key of None (cannot be checked) is never confirmed. A change another open order's write list
     names (open_alongside) is a note `close: other open order <name>: ...`, not a failure; a path dirty at the seal
     and committed as it was is a note `close: main to sort: pre-seal: <tree>: <path>`. Paths are printed through
-    one_line. Each tree's HEAD id and branch are read once (K0) and only they are used. `info`: "auto" {failure
+    one_line. `first` is the first seal entry: a tree still on its sealed branch whose line was rewritten above the
+    commit that entry holds is compared all the same, with a note `close: main to sort: rewritten: <tree>: ...`.
+    Each tree's HEAD id and branch are read once (K0) and only they are used. `info`: "auto" {failure
     index: (tree, record)} of the failures the usable merge `records` explain (A1 to A3, A5), "owner" {failure index:
     tree} of the path lines and the lines of a tree's branch moving, "why" {tree: reason} of the trees A1 does not
     stand for while there are usable records, "k0" {tree: (path, HEAD id, branch)}, "branches" the K2 value."""
@@ -2655,6 +2683,7 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) ->
         except (RuntimeError, OSError, ValueError):  # a path it names cannot be resolved (`~` of no user): no mask
             continue
     sealed_trees = entry.get("trees") if isinstance(entry.get("trees"), dict) else {}
+    first_trees = first.get("trees") if isinstance(first, dict) and isinstance(first.get("trees"), dict) else {}
     sealed_b = entry.get("branches") if isinstance(entry.get("branches"), dict) else {}
     values = [v for v in sealed_b.values() if isinstance(v, str)]
     area_rel = o.area.resolve().relative_to(o.top).as_posix() + "/" if o.area.resolve().is_relative_to(o.top) else None
@@ -2702,14 +2731,18 @@ def tree_changes(o: Order, entry: dict, amended: bool, others=(), records=()) ->
             if start is None:
                 out.append((None, f"close: {tree}: cannot be checked ({why})"))
                 continue
+        same = sealed.get("on") and sealed["on"] == k0[tree][2]
+        root = first_trees.get(tree) if same and isinstance(first_trees.get(tree), dict) else None
         paths, pre, why, lossy = changed_since(where, start, sealed.get("status") if head else {},
                                                values + ([sealed["base"]] if isinstance(sealed.get("base"), str)
-                                                         else []), at)
+                                                         else []), at, root)
         if lossy:
             unwhole.add(tree)  # F6: no path line of this tree is confirmed on its own
         if paths is None:
             out.append((None, f"close: {tree}: cannot be checked ({why})"))
             continue
+        if why:
+            notes.append(f"close: main to sort: rewritten: {tree}: {why}")
         for rel in sorted(paths):
             path_line(tree, where, rel)
         notes += [f"close: main to sort: pre-seal: {tree}: {one_line(rel)}" for rel in sorted(pre)
@@ -3579,11 +3612,12 @@ def live_record(path: Path, result: Path, home) -> tuple:
 
 
 def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=None, tips=None, live=None, triage=None,
-               triaged=None) -> list:
+               triaged=None, early=False) -> list:
     """[(passed, line)] for the closure rows (X3, X5, X6, X7, X9). With the seal `entry`, a registry row also names how
     many matching rows were added after the seal; `used` collects the verdicts X5 confirmed (verdict_check). A live row
     is judged at the tip X2 read (`tips`, the K2 value), and `live` takes what it confirmed. `triage` (triage_of) sorts
-    the H of the second judgment's row, which is CONFIRMED then, and `triaged` takes what the marker keeps of it."""
+    the H of the second judgment's row, which is CONFIRMED then, and `triaged` takes what the marker keeps of it. With
+    `early` (a check before the rows failed, so nothing a row gives can close the order) no run row runs."""
     out = []
     sealed_texts = {}
     if isinstance(entry, dict) and isinstance(entry.get("texts"), dict):
@@ -3596,6 +3630,8 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
         ok, detail, status = False, "", None
         if kind in ("run", "grep0", "files0") and no_run:
             detail = f"not run: {no_run}"
+        elif kind == "run" and early:
+            detail = "not run: another check failed first; repair it and close again"
         elif kind == "files0":
             hits = sorted(h for pat in re.findall(r"`([^`]+)`", body)
                           for h in glob.glob(str(under_top(o, pat))))
@@ -3624,6 +3660,9 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
                             f" · {stdout.splitlines()[0][:80]}" if stdout.strip() else "")
                     else:
                         ok, got = judge_run(expect, code, stdout, stderr)
+                        # `grep -c` that counts 0 prints the 0 the row asks for and ends with 1; an error of grep is 2
+                        ok = ok or (tokens[0] == "grep" and code == 1 and expect.strip("`") == "0"
+                                    and stdout.strip() == "0")
                         detail = got if ok else f"expected {expect}, got {got}"
         elif kind == "verdict":
             pm = re.match(r"`([^`]+)`", body)
@@ -3738,7 +3777,8 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         here = common_dir(o.top)  # K1
         records, record_notes = merge_records(o, entry, here)
         unread = []  # U4: the closed markers that cannot be read
-        fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records)
+        fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records,
+                                          seal["entries"][0])
         notes = unread + notes
         left = []
         for i, (key, line) in enumerate(fails):
@@ -3780,8 +3820,9 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         failures.append(f"close: --triage: no verdict row of this order names {o.name}-judge-verdict.md")
     live = {}  # X9: the live result the close confirmed, kept in the marker
     triaged = {}  # X5: where --triage sorted each H, kept in the marker; nothing else here writes to this name
+    early = bool(failures) and not no_run and not dry  # a run row may run long, and this close fails already
     rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used,
-                      info["branches"] if info else None, live, triage, triaged)
+                      info["branches"] if info else None, live, triage, triaged, early)
     auto_lines, by_auto = [], []
     # A1, F4, G6, Q1 to Q3: read again at the end every tree a confirmation leans on (its own lines, or the target of
     # a lane line) and every confirmed lane: all `git status` first, then HEADs and branches, the branch tips last,
@@ -3839,13 +3880,13 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
                             f"({live['commit'][:12]} to {now[:12] if now else 'none'}); close it again")
         elif not good:
             failures.append(f"close: live: the result recorded during the close is not green: {why}")
-    failed = len(failures) + sum(1 for ok, _ in rows if not ok)
+    kinds = [m.group(2) for m in map(ROW.match, o.rows) if m]  # one per row; a run row `early` left out is no failure
+    failed = len(failures) + sum(1 for (ok, _), kind in zip(rows, kinds) if not ok and not (early and kind == "run"))
     if used:
         extra.append("close: verdicts used: " + ", ".join(f"{p} (round {n}, sha256 {d[:12]})" for p, n, d in used))
     keys = [f"close: sorted key {one_line(k)}: {n} lines" for k, n in covered.items()] if sorted_keys else []
     lines = failures + sort + confirmed + auto_lines + keys + [line for _, line in rows] + extra
     if dry:  # a row it did not run is no failure: f counts the failure lines and the other rows that failed
-        kinds = [m.group(2) for m in map(ROW.match, o.rows) if m]
         skipped = [ok for (ok, _), kind in zip(rows, kinds) if kind in ("run", "grep0", "files0")]
         f = failed - len(skipped) + sum(skipped)
         return (EXIT_FAIL if f else 0), lines + [f"close: DRY-RUN {'FAIL ' + str(f) if f else 'PASS'} "

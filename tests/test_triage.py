@@ -785,6 +785,9 @@ class PlainCloseTests(TriageCase):
     def test_without_the_option_every_close_is_the_one_of_the_parent(self):
         """The same calls on the same sandbox with the engine of PARENT and with this one: output, exit code and closed
         marker are the same, with another order's engine merge in the close and for an order closed before.
+        One call differs on purpose since closefix: the second close of "closed, then the return went" has a failure
+        before its rows, so its two run rows are not run. There the two run row lines of PARENT are replaced by the new
+        line, and the whole output is compared.
         Ceiling: PARENT is the engine before `--triage`. A later unit that changes a close without the option on
         purpose moves PARENT to its own parent."""
         parent, judged = self.parent_engine(), ("--judged", "C8")
@@ -811,6 +814,12 @@ class PlainCloseTests(TriageCase):
                     path = build(*findings)
                     self.user(user)
                     seen.append(self.seen(engine, path, steps))
+                if name == "closed, then the return went":
+                    step, code, text, held = seen[0][1]
+                    text, changed = re.subn(r"(?m)^(C\d+ · run) · PASS · .*$", r"\1 · FAIL · not run: another check "
+                                            r"failed first; repair it and close again", text)
+                    self.assertEqual(2, changed)
+                    seen[0][1] = (step, code, text, held)
                 self.assertEqual(seen[0], seen[1])
                 inputs += len(seen[0])
                 if name == "merge":
