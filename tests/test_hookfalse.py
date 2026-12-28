@@ -580,9 +580,10 @@ OPTIONS_ENDED_REFUSED = (
     # the `--` is the value of the option before it
     f"sort -k -- -o {V}", f"sort -t -- -o {V}", f"sort -rk -- -o {V}")
 
-# (i) the main session: the commands of EVIL, EVIL_TIER, SAVE_ONLY, HARMLESS and REBOUND the parent refuses there
+# (i) the main session: the commands of EVIL, EVIL_TIER, SAVE_ONLY, HARMLESS and REBOUND the parent refuses there,
+# and EVIL[4] and EVIL[5] (`uniq IN OUT`, `sort -o`) since order guardhole
 MAIN_REFUSED = {
-    EVIL[6][0], EVIL[8][0], EVIL[9][0], EVIL[23][0],
+    EVIL[4][0], EVIL[5][0], EVIL[6][0], EVIL[8][0], EVIL[9][0], EVIL[23][0],
 }
 
 

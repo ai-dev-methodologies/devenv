@@ -295,7 +295,8 @@ def judge(module, command, kind, proj, root):
 # no temporary path) and the commands above. A test run calls no git for it. Memo optable changed nine rows, each a
 # line of its "calls whose judgement changes": the `--cache-dir=/tmp/test_runner.py` and `--index=...` rows (now
 # refused: options out of the uv table) and the seven `timeout <number>` rows (now passing). Order hookfalse changed the
-# rows that only read, print or mention a guarded name, or change the repository's engine source (now passing).
+# rows that only read, print or mention a guarded name, or change the repository's engine source (now passing). Order
+# guardhole changed one, `uniq` writing over a round ledger (now refused).
 PARENT = (
 # --- parent table start
     ('g', 'cat .improve/engine/x-verdict.md; echo $HOME', False, 'allow', None),
@@ -439,7 +440,7 @@ PARENT = (
     ('g', "python3 - <<'X'\nprint('build/' + 'out.txt')\nX", False, 'allow', None),
     ('g', 'python3 -c "open(\'.improve/sta\'+"', False, 'allow', None),
     ('g', 'python3 -c "open(\'.improve/state/x\' +"', True, 'deny', 14),
-    ('g', 'uniq /tmp/v s/review-rounds.tsv', False, 'allow', None),
+    ('g', 'uniq /tmp/v s/review-rounds.tsv', False, 'deny', 10),
     ('g', 'echo 1 > s/dispatch-seal/x.json', True, 'deny', 14),
     ('g', 'cat s/review-rounds.tsv; echo $HOME', False, 'allow', None),
     ('g', 'touch s/x', False, 'allow', None),

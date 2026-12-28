@@ -215,10 +215,9 @@ the subagent and reaches the main thread as a UserPromptSubmit prompt (`<agent-m
 background task's completion notice reaches it as a UserPromptSubmit prompt (`<task-notification>`);
 no hook limits the length of either. Whether a hook fires for an idle notification's `result` was not
 measured. The state file guard has the limits of the engine's other guarded places (the README's
-"Not refused" lines under "Evidence Guard"): a write to a relative name after changing into the folder,
-a path with `..` or a glob in it, a path through a link, a command that takes its output file as an
-option (`sort -o`) or edits a file in place, code written out for an interpreter, and a command one more
-shell builds at run time are not refused, and neither are an unpack tool's bundled or long option forms
-(`-xC`, `--cd`, `-od`) or an unpack tool outside the guard's list. So an off is shown as well as guarded:
-while lean mode is off for a project, every session start tells the user on screen. The hooks decide the project by the call's working folder, so a call
+"Not refused" lines under "Evidence Guard"): a path with `..` above the home or a glob in it, a path through a
+link the same call makes, a program the guard does not know as a writer (`ex`), code written out for an
+interpreter, and a command one more shell builds at run time are not refused, and neither are an unpack
+tool's bundled or long option forms (`-xC`, `--cd`, `-od`) or an unpack tool outside the guard's list. So an
+off is shown as well as guarded: while lean mode is off for a project, every session start tells the user on screen. The hooks decide the project by the call's working folder, so a call
 that changes folder out of the repository does not follow that project's off.
