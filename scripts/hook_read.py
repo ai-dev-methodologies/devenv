@@ -149,13 +149,14 @@ recorded `on: false`); the guards below act in every project.
   - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
     `.r<N>.md`, as the name written or of the real path; in_records, for the path as written and its real path) by a
     subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
-  - Verdicts taken away by folder or glob (order recdel): a subagent's `rm`, `mv` or `trash` of a folder that holds a
-    verdict file of its repository's records areas, or of a glob that gives one, is denied in the scope of the closed
+  - Verdicts taken away by folder or glob (order recdel): a subagent's `rm`, `mv` or plain `trash` of a folder that holds
+    a verdict file of its repository's records areas, or of a glob that gives one, is denied in the scope of the closed
     list, when the command is of a form records_wipe reads for certain; every other form passes (wipe_unsure). Counter
     `guard` 22.
   - Where a command stands (order guardhole): a Bash call every other rule passed is asked once more by the evidence
-    guards, with its relative names read from the folders each command may stand in, the programs of added_writes, a
-    copied tree by where its content lands, and the names `xargs` hands a remover (standing_acts, standing_hit).
+    guards, for its write redirections and the commands of a closed table (PLAIN_FORMS) that stand in a folder that is
+    certain, a `cp` of a tree by where its content lands (standing_acts, standing_hit). What is not read for certain is
+    not asked.
   - Teammates: a teammate's agent_type is its lane name, so for a call with an agent_id whose agent_type finds no
     definition (an empty agent_type included) the customAgentType of its meta file (agent_def.meta_type) names the
     type that guards 14 and 16 and the verdict heredoc exemption look at. No meta file, or one that cannot be read,
@@ -185,9 +186,10 @@ recorded `on: false`); the guards below act in every project.
   A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
   `~/.claude` as `~/`, `$HOME/` or its absolute path, `review-exemptions`, `devenv-baseline`, the --root folder)
   and lets any other call, a project's own `.claude/` included, go on with one stderr line.
-  Not caught (accepted limit): paths built at run time, a relative name behind a `cd` to a folder not known, a
+  Not caught (accepted limit): paths built at run time, a relative name behind a `cd` that is not certain, a
   program on no list of writers, code an interpreter runs (`python -c`, `node -e`, a python heredoc, runpy inside a
-  heredoc), shell code handed to another program in a quoted string with no separator (`ssh`, `awk`, `osascript`, a git alias,
+  heredoc), shell code handed to another program in a quoted string with no separator (`ssh`, `awk`, `osascript`, a
+  git alias,
   `find -exec`, and any other program that runs shell code), process substitution, a script file written and then
   run by a later call, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
   `guard` 3 (transcript) and 4 (exemption file).
@@ -210,7 +212,6 @@ import argparse
 import ast
 import fnmatch
 import functools
-import glob
 import importlib.util
 import json
 import math
@@ -1091,7 +1092,7 @@ def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0, rea
     if depth == 0:
         matches, folder = either_spelling(matches), either_spelling(folder) if folder is not None else None
         if reading is not None and "stands" in reading:  # the rules below have passed the call: only the last question
-            return standing_hit(reading, matches, folder, ancestors)
+            return standing_hit(reading["stands"], matches, ancestors)
         bare = re.sub(r"\\[ntr]", " ", command)
         text, cased = normalized(bare), normalized(bare, lower=False)
         pieces = quoted_pieces(bare, normalized)
@@ -2996,7 +2997,7 @@ def evidence_hit(tool, tool_input, root, cwd=None, last=False):
         except Exception:  # nothing taken out
             reading["plain"] = whole
         if last:  # its words read from where each command stands
-            reading["stands"] = standing_acts(whole, reading, cwd, root)
+            reading["stands"] = standing_acts(reading, cwd, root)
             if not reading["stands"]:
                 return 0
         if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects"), reading=reading):
@@ -4835,528 +4836,135 @@ def shell_write_hit(reading, matches, folder, ancestors):
 
 
 # Where a command stands (order guardhole). The rules above take a word as it is spelled, so a relative name behind a
-# `cd`, or in a call that runs in a guarded folder, named nothing. standing_acts reads each command once more: the
-# folders it may stand in (standing), its words as paths from there, and what the programs outside WRITE_CAPABLE listed
-# here write to. standing_hit asks the same rules of the result. All of it only adds refusals; a program that is on no
-# list stays no writer.
+# `cd`, or in a call that runs in a guarded folder, named nothing. A command is asked once more when its folder is
+# certain (certain_folders) and it is of a closed table (PLAIN_FORMS, plain_writes), or for its write redirections. What
+# is not read for certain is not asked, and the answer above stays: a new option or program adds no refusal. When a
+# program of the table refuses a harmless call, take it out of the table; do not read more of its options.
 MOVE_WORDS = ("cd", "pushd", "popd", "chdir")
-OWN_SHELL = frozenset({"command", "builtin", "noglob", "nocorrect", "time", "-p", "--"})  # `sudo cd x` moves nothing
 PIPES = ("|", "|&")
-SHELL_OPS = frozenset({"&&", "||", ";", ";;", "&", "\n", *PIPES})
-NEST_OPENS = {"(": "(", "{": "{", "if": "if", "for": "loop", "select": "loop", "while": "loop", "until": "loop",
-              "case": "case"}
-NEST_CLOSES = {")": "(", "}": "{", "fi": "if", "done": "loop", "esac": "case"}
-NEST_WORDS = frozenset({*NEST_OPENS, *NEST_CLOSES, "then", "elif", "else"})
-# what stands between two commands: a joined line and a comment (left out), an operator, a word
-GAP = re.compile(r"\\\n|(?:^|(?<=[\s;&|()]))#[^\n]*|&&|\|\||\|&|;;|[;&|()`\n]|[^\s;&|()`]+")
-REGION_OPEN = re.compile(r"\$\(|[<>=]\(|`")
-NEST_CLOSER = re.compile(r"done|fi|esac|[)}]")
-MAX_STEPS = 20000  # tokens read by standing: past it no loop and no function is read again; raise it with a timing
-MAX_STANDS = 8  # folders one command is judged from, the shortest first: a chain of `cd` to folders not there adds up
-TRASHERS = frozenset({"trash"})
-PACKERS = frozenset({"gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz"})  # they replace the file they are given
-PACK_READS = re.compile(r"-\w*[ckltVh]\w*|--(?:stdout|to-stdout|keep|list|test|version|help)")
-SED_LIKE = {"sed": r"-\w*[ef]", "perl": r"-\w*[eE]", "ruby": r"-\w*[eE]"}  # the option that takes the script
-# the options whose value is the next word and no file the program writes
-WORD_VALUES = {"mkdir": r"-\w*m", "mkfifo": r"-\w*m", "mknod": r"-\w*m", "touch": r"-\w*[tdrA]",
-               "truncate": r"-\w*[sr]", "shred": r"-\w*[ns]",
-               "uniq": r"-\w*[fsw]|--(?:skip-fields|skip-chars|check-chars)",
-               "zip": r"-\w*[PbtnsOxiZ]",
-               "rsync": r"-\w*[efMTB]|--(?:rsh|filter|exclude|include|exclude-from|include-from|files-from|temp-dir|"
-                        r"rsync-path|chmod|bwlimit|port|suffix|compare-dest|copy-dest|link-dest)",
-               **{name: rf"-\w*[{letters}]" for name, letters in COPY_VALUE_LETTERS.items()}}
-FOLDER_VALUES = {"tar": ("-C", "--directory"), "bsdtar": ("-C", "--directory"), "gtar": ("-C", "--directory"),
-                 "unzip": ("-d",), "curl": ("-o", "--output"), "wget": ("-O", "-o", "--output-document"),
-                 "git": ("-C",)}
-TREE_COPIES = {"cp": r"-\w*[raR]\w*|--(?:recursive|archive)", "rsync": r"-\w*[ar]\w*|--(?:recursive|archive)",
-               "ditto": None}  # what makes a copy take a tree
+PACKERS = ("gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz")  # they replace the file they are given
+# program -> the option letters that leave what it writes as it is; none that asks, keeps, lists or takes a value
+PLAIN_FORMS = {"rm": "rRfvd", "mv": "fv", "trash": "vF", "tee": "ai", "touch": "acm", "uniq": "cdiu", "zip": "qmr",
+               "sort": "bdfgnruVMhs", "cp": "RrapPfvLH", **dict.fromkeys(PACKERS, "fnNqv123456789")}
 
 
-class GlobWord(str):
-    """An unquoted word with a glob in it, as written: a pattern of paths and no name of one."""
-
-
-def shell_events(command, cs):
-    """[(the command that holds the text or None, its tokens)] of the text and of every inner one: a command's index, an
-    operator, a word that opens or closes a compound, ("def", name) before a function's body, and (closer, index) for
-    a closer with redirections of its own. The commands come from the shared reading; the tokens between them are read
-    here, from what stands between their spans. Each substitution is a text of its own."""
-    lists, last = [], {}
-
-    def between(seen, gap, pattern):
-        """Adds the tokens of `gap`; the text behind a closed substitution comes back, else None."""
-        tokens, word = seen["tokens"], None
-        for m in GAP.finditer(gap):
-            t = m.group()
-            if t[0] == "\\" or t[0] == "#":
-                continue
-            if t == ")" and seen["pattern"]:  # it closes a case pattern
-                seen["pattern"] = False
-            elif seen["region"] and (t == "`" or t == ")" and not seen["parens"]):
-                return gap[m.end():]
-            elif t == "(":
-                if not pattern or gap[m.end():].strip():  # else it opens a case pattern
-                    tokens.append(t)
-                    seen["parens"] += 1
-            elif t == ")":
-                seen["parens"] -= 1
-                if word and tokens[-1:] == ["("]:  # `name ()`
-                    tokens[-1] = ("def", word)
-                else:
-                    tokens.append(t)
-            elif t in SHELL_OPS or t in NEST_WORDS:
-                tokens.append(t)
-                word = None
-            elif word == "function":
-                tokens.append(("def", t))
-            else:
-                word = t
-        return None
-
-    def behind(seen, stop):
-        """The text from the last command of `seen` on, its heredoc bodies blank: they are no code of this text."""
-        end, gap = seen["end"], seen["text"][seen["end"]:stop]
-        for a, b in seen["bodies"]:
-            a, b = max(a - end, 0), min(max(b - end, 0), len(gap))
-            gap = gap[:a] + " " * (b - a) + gap[b:] if a < b else gap
-        return gap
+def certain_folders(cs, cwd):
+    """The folder each command of the shared reading stands in for certain, else None: the call's folder, then each
+    plain `cd` to one literal folder that is there and that nothing before it can keep from running. What is not read
+    for certain ends it for the rest of the call: a compound, a function, `||`, `&`, any other folder change."""
+    found, here = [None] * len(cs), os.path.normpath(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else None
+    lead, skipped, piped = True, False, False  # only `cd` in this `&&` list so far; one that may be skipped; in a pipe
     for k, c in enumerate(cs):
-        text, (start, stop) = c.get("text", command), c.get("text_span", c["span"])
-        key, holder = (c["parent"], c.get("text")), cs[c["parent"]] if c["parent"] is not None else None
-        region = holder is not None and c.get("text") == holder.get("text")  # a substitution: its text is the holder's
-        seen, pattern = last.get(key), c["keyword"] == "pattern"
-        if seen is None:
-            rest = text[holder.get("text_span", holder["span"])[0] if region else 0:start]
-        else:
-            rest = between(seen, behind(seen, start), pattern)
-        if rest is not None:
-            if region:
-                rest = rest[max((m.end() for m in REGION_OPEN.finditer(rest)), default=0):]
-            seen = last[key] = {"tokens": [], "region": region, "parens": 0, "pattern": False, "bodies": [],
-                                "text": text}
-            lists.append((c["parent"], seen["tokens"]))
-            between(seen, rest, pattern)
-        tokens = seen["tokens"]
-        closer = NEST_CLOSER.match(text, start) if c["command"] is None and not (c["keyword"] or c["assigns"]) else None
-        if closer:
-            seen["parens"] -= closer.group() == ")"
-            tokens.append((closer.group(), k))
-        else:
-            tokens += [w["value"] for w in c["keywords"] if w["value"] in NEST_WORDS]
-            tokens += [c["keyword"]] * (c["keyword"] in ("for", "select", "case", "pattern"))
-            tokens.append(k)
-        seen["pattern"], seen["end"] = pattern, stop
-        seen["bodies"] = [b for b in seen["bodies"] if b[1] > stop] + [
-            r["body"] for r in c["redirects"] if r["kind"] == "heredoc" and r["body"]]
-    for seen in last.values():  # what closes behind the last command
-        between(seen, behind(seen, len(seen["text"])), False)
-    return lists
-
-
-def filled_words(command, cs):
-    """The words of every command, its command word first: the value, a GlobWord, or None for a word not known. A
-    `$NAME` bound once to literal text (literal_names), or to such a text behind `~` or `$HOME`, is filled in."""
-    names = dict(literal_names(command, cs))
-    for k, c in enumerate(cs):
-        if c["kind"] == "top" and "text" not in c and c["parent"] is None and c["command"] is None and \
-                c["sep"] not in ("|", "|&", "&") and not (k and cs[k - 1]["sep"] in PIPES):
-            for w in c["assigns"]:
-                m = re.fullmatch(r"([A-Za-z_]\w*)=\"?(?:~|\$HOME|\$\{HOME\})(/[\w./@%+-]*)?\"?", w["raw"], re.A)
-                n = m.group(1) if m else ""
-                uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
-                if m and len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
-                    names.setdefault(n, (os.path.expanduser("~") + (m.group(2) or ""), k))
-
-    def word(w, k):
-        if w["value"] is not None:
-            return w["value"]
-        raw = w["raw"]
-        if re.search(r"['\\`]|\$\(", raw):
-            return None
-        for n, (value, bound) in names.items() if "text" not in cs[k] else ():
-            if bound < k:
-                raw = re.sub(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", lambda m: value, raw)
-        if raw != w["raw"]:
-            w = shell_word(raw)
-        return w["value"] if w["value"] is not None else GlobWord(unquote(raw)) if set(w["marks"]) == {"glob"} else None
-    return [[word(w, k) for w in ([c["command"]] if c["command"] else []) + c["args"]] or [None]
-            for k, c in enumerate(cs)], word
-
-
-def standing(command, cs, filled, cwd, records=False):
-    """The folders each command may stand in when it runs: paths, and for a folder not known a tuple of the pieces of
-    the `cd` word that leads there. The text is followed as the shell runs it: a subshell, a pipe part and what runs
-    in the background keep their `cd` to themselves; one behind `&&` or `||` may be skipped, so past its own `&&` the
-    folder before it counts too; a branch may be the one taken; a loop's body is read a second time from where it ends;
-    a function's body is read where it is called. A folder that is not there leaves the shell where it was, too. For
-    records_wipe (`records`) it does not (a copy made and cleaned up in one call), and a function's body counts where it
-    is written."""
-    (words, fill), where, ever, funcs, steps = filled, [frozenset() for _ in cs], set(), {}, 0
-    real, there = functools.lru_cache(None)(os.path.realpath), functools.lru_cache(None)(os.path.isdir)
-    home = os.path.expanduser("~")
-
-    def few(folders):
-        return frozenset(folders) if len(folders) <= MAX_STANDS else frozenset(
-            sorted(folders, key=lambda f: (len(f), repr(f)))[:MAX_STANDS])
-
-    def merged(*states):
-        """A state: the folders, the ones before the last change, the stack of `pushd` (None: not known)."""
-        folders = frozenset().union(*(s[0] for s in states))
-        olds = [s[1] for s in states if s[1] is not None]
-        return few(folders), frozenset().union(*olds) if olds else None, \
-            states[0][2] if all(s[2] == states[0][2] for s in states) else None
-
-    def goes(folders, word, raw, physical=False):
-        if word is None or isinstance(word, GlobWord):
-            return {tuple(p for p in SPELL_SPLIT.split(normalized(raw if word is None else word)) if p)}
-        found = set()
-        for f in folders:
-            if isinstance(f, tuple) and not os.path.isabs(word):
-                found.add(f)
-                continue
-            full = word if os.path.isabs(word) else os.path.join(f, word)
-            if len(full) > LINK_LENGTH:  # no path of a file system
-                continue
-            found |= {real(full)} if physical else {os.path.normpath(full), real(full)}
-        return found
-
-    def moved(k, state):
-        """The state behind command `k`, and whether it went to a folder that is not there."""
-        (folders, old, dirs), c, prog = state, cs[k], words[k][0]
-        if prog not in MOVE_WORDS or any(w["value"] not in OWN_SHELL for w in c["wrappers"]):
-            return state, False
-        args, physical = list(zip(words[k][1:], c["args"])), False
-        while args and args[0][0] and re.fullmatch(r"-[PLeqs@]+|--", args[0][0]):
-            physical = "P" in args.pop(0)[0]
-        word, raw = (args[0][0], args[0][1]["raw"].strip('"')) if args else (home, "~")
-        if prog == "popd" or prog == "pushd" and (not args or word and re.match(r"[-+]\d", word)):
-            known = dirs and not args  # the pair is known
-            new = dirs[0] if known else frozenset(ever)
-            dirs = ((() if prog == "popd" else (folders,)) + dirs[1:]) if known else None
-        else:
-            new = goes(folders, word, raw, physical)
-            if args and (word == "-" or raw in ("$OLDPWD", "${OLDPWD}", "~-")):
-                new = old if old is not None else frozenset(ever)
-            if prog == "pushd":
-                dirs = (folders,) + dirs if dirs is not None else None
-        absent = not any(isinstance(f, tuple) or there(f) for f in new)
-        ever.update(new)
-        return (few(new | folders if absent and not records else new), folders, dirs), absent
-
-    def joined(was, state, before, after, pending):
-        """What an item (a command, a compound) leaves: the state behind it, and one that counts once its `&&` ends."""
-        if before in PIPES or after in PIPES or after == "&":
-            state = was
-        elif state != was and before in ("&&", "||"):
-            if after == "&&":
-                pending = merged(pending, was) if pending else was
-            else:
-                state = merged(state, was)
-        if pending and after != "&&" and after not in PIPES:
-            state, pending = merged(state, pending), None
-        return state, pending
-
-    def run(tokens, i, state, called=()):
-        """The state behind the tokens from `i` on; of a function `called`, behind its body alone."""
-        nonlocal steps
-        frames, before, pending, defines = [], "", None, None
-        while i < len(tokens):
-            t, k = tokens[i] if isinstance(tokens[i], tuple) else (tokens[i], None)
-            i, steps = i + 1, steps + 1
-            after = tokens[i] if i < len(tokens) and tokens[i] in SHELL_OPS else ""
-            if t == "def":
-                defines = state
-                if i < len(tokens) and tokens[i] in ("{", "("):
-                    funcs[k] = tokens, i
-            elif t in SHELL_OPS:
-                before = before if t == "\n" and before in ("&&", "||", *PIPES) else t
-            elif isinstance(t, int):
-                c, was, absent = cs[t], state, False
-                where[t] |= goes(state[0], fill(c["chdir"], t), c["chdir"]["raw"]) if c["chdir"] else state[0]
-                if words[t][0] in funcs and words[t][0] not in called and steps < MAX_STEPS:
-                    state = run(*funcs[words[t][0]], state, (*called, words[t][0]))
-                elif words[t][0] in ("break", "continue"):
-                    for f in [f for f in frames if f["kind"] == "loop"][-1:]:
-                        f["ends"].append(state)
-                else:
-                    state, absent = moved(t, state)
-                state, pending = joined(was, state, "" if absent and records else before, after, pending)
-                before = ""
-            elif t in NEST_OPENS:
-                frames.append({"kind": NEST_OPENS[t], "entry": state, "before": before, "pending": pending, "from": i,
-                               "ends": [], "tested": state, "else": False, "again": False, "defines": defines})
-                before, pending, defines = "", None, None
-            elif t in ("then", "elif", "else", "pattern"):
-                before, pending, f = "", None, frames[-1] if frames else None
-                if f and t == "then":
-                    f["tested"] = state
-                elif f:
-                    f["ends"].append(state)
-                    f["else"] = f["else"] or t == "else"
-                    state = f["entry"] if t == "pattern" else f["tested"]
-            elif t in NEST_CLOSES and any(f["kind"] == NEST_CLOSES[t] for f in frames):
-                while frames[-1]["kind"] != NEST_CLOSES[t]:
-                    frames.pop()
-                f = frames.pop()
-                if k is not None:  # its redirections are opened before it runs
-                    where[k] |= f["entry"][0]
-                if t == ")":
-                    state = f["entry"]
-                elif t == "done":
-                    state = merged(f["entry"], state, *f["ends"])
-                    if not f["again"] and state != f["entry"] and steps < MAX_STEPS:
-                        frames.append(dict(f, again=True, ends=[]))
-                        i, before, pending = f["from"], "", None
-                        continue
-                elif t == "fi":
-                    state = merged(state, *f["ends"], *[] if f["else"] else [f["tested"]])
-                elif t == "esac":
-                    state = merged(f["entry"], state, *f["ends"])
-                if f["defines"] is not None and not records and not called:
-                    state = f["defines"]
-                state, pending = joined(f["entry"], state, f["before"], after, f["pending"])
-                before = ""
-                if called and not frames:
-                    return state
-        return state
-    start = os.path.normpath(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else ()
-    for holder, tokens in shell_events(command, cs):
-        folders = where[holder] if holder is not None else frozenset({start, real(start)} if start else {()})
-        ever.update(folders)
-        run(tokens, 0, (folders, None, ()))
-    return where
-
-
-def operands(name, args):
-    """[(place, word)] of the words of `args` that are no option and no option's value; a word not known counts."""
-    found, i, valued = [], 0, WORD_VALUES.get(name)
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            return found + list(enumerate(args))[i + 1:]
-        if a is None or a[:1] != "-" or a == "-":
-            found.append((i, a))
-        elif valued and re.fullmatch(valued, a):
-            i += 1
-        i += 1
-    return found
-
-
-def path_places(name, args):
-    """The places in `args` of the words a program of WRITE_CAPABLE takes as files: those a relative name is read from
-    the command's folder for. A mode, a script, a pattern and a git subcommand are none."""
-    if name in FOLDER_VALUES:
-        return [i for i in range(1, len(args)) if args[i - 1] in FOLDER_VALUES[name]]
-    if name == "find":
-        return list(range(next((i for i, a in enumerate(args) if a is None or a[:1] in ("-", "(", "!")), len(args))))
-    if name in SED_LIKE:
-        found, scripts, i = [], 0, 0
-        while i < len(args):
-            a = args[i] or ""
-            if a[:1] != "-":
-                found += [i] * (args[i] != "")
-            elif re.fullmatch(SED_LIKE[name], a):
-                scripts, i = scripts + 1, i + 1
-            elif a == "-i" and i + 1 < len(args) and (args[i + 1] or "x")[0] == ".":  # BSD: the suffix is the next word
-                i += 1
-            i += 1
-        return found if scripts else found[1:]
-    found = [i for i, _ in operands(name, args)]
-    if name in ("xattr", "setfacl"):
-        return found[-1:]
-    if name in ("chown", "chgrp", "chflags") or name in ATTR_COMMANDS and found and \
-            re.fullmatch(r"[0-7]+|[ugoa]*[-+=].*", args[found[0]] or ""):
-        return found[1:]
-    return found[:1] if name == "mknod" else found
-
-
-def added_writes(name, args):
-    """[(word, whether a folder over a guarded one counts)] of what a program outside WRITE_CAPABLE writes over or takes
-    away: trash, a compressor that keeps no copy, `sort -o`, the second file of uniq, zip's archive and, with `-m`, what
-    it packs. Every other program has none; a word not known is None."""
-    given = [a for _, a in operands(name, args)]
-    if name in TRASHERS | PACKERS:
-        whole = name in TRASHERS or any(re.fullmatch(r"-\w*r\w*|--recursive", a or "") for a in args)
-        return [(a, whole) for a in given] if packs(name, args) else []
-    if name == "sort":
-        found = []
-        for a, after in zip(args, args[1:] + [None]):
-            if a == "--":
-                break
-            m = re.fullmatch(r"(?:-[bcCdfghiMmnrRsuVz]*o|--o[a-z]*(?:=|$))(.*)", a or "", re.S)
-            found += [(m.group(1) or after, False)] if m else []
-        return found
-    if name == "uniq":
-        return [(a, False) for a in given[1:2]]
-    if name == "zip" and not any(re.fullmatch(r"-sf|--show-files", a or "") for a in args):
-        # the archive stands first, whether it is known or not
-        return [(a, False) for a in given[:1] if a != "-"] + [(a, True) for a in given[1:] if packs(name, args)]
-    return []
-
-
-def packs(name, args):
-    """True for a call that takes away what it is given: trash, a compressor that keeps no copy, `zip -m`."""
-    return name in TRASHERS or name in PACKERS and not any(PACK_READS.fullmatch(a or "") for a in args) or \
-        name == "zip" and any(re.fullmatch(r"-\w*m\w*|--move", a or "") for a in args)
-
-
-def landings(name, args, folders, claude):
-    """[(the folder the content of a copied tree lands in, its source, whether what is not in the source goes)] of a
-    `cp -R`, `rsync -a` or `ditto` from the folders it may stand in, those at, in or over the claude folder alone. The
-    source is a path; for one that is not there yet it is empty at or over the claude folder (it may hold any name),
-    else None. A glob is judged by the names it gives now."""
-    tree = TREE_COPIES.get(name, "")  # "" fits no option
-    if tree is not None and not any(tree and re.fullmatch(tree, a or "") for a in args) or name == "rsync" and any(
-            re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*|--dry-run", a or "") for a in args):
-        return []
-    into = [args[i + 1] for i, a in enumerate(args[:-1]) if name == "cp" and a in ("-t", TARGET_OPTION)]
-    given = [a for _, a in operands(name, args) if a]
-    if into:
-        given = [a for a in given if a != into[0]] + into[:1]
-    wipes, found = name == "rsync" and any((a or "").startswith("--del") for a in args), []
-    for folder in folders if len(given) > 1 else ():
-        def full(word):
-            word = os.path.expanduser(word) if isinstance(word, GlobWord) else word
-            return word if os.path.isabs(word) else os.path.join(folder, word) if isinstance(folder, str) else None
-        target = full(given[-1])
-        if target is None or isinstance(given[-1], GlobWord):
+        if c["parent"] is not None:  # a substitution or a shell's text: it moves no one else
             continue
-        for word in given[:-1]:
-            source = full(word)
-            if source is None or name == "rsync" and re.match(r"[^/]+:", word):  # another machine's: not known
-                continue
-            names = sorted(glob.glob(source))[:64] if isinstance(word, GlobWord) else [source]
-            for path in names:
-                inside = os.path.join(target, os.path.basename(os.path.normpath(path)))
-                if name == "ditto" or word in (".", "..") or word.endswith(("/.", "/..")) or \
-                        name == "cp" and not os.path.isdir(target):
-                    lands = {target}
-                elif word.endswith("/"):  # BSD cp and rsync put the content in, GNU cp the folder
-                    lands = {target, inside} if name == "cp" else {target}
-                else:
-                    lands = {inside}
-                for land in {spell(x).lower() for x in lands for spell in (os.path.normpath, os.path.realpath)}:
-                    above = any(under(c, land) for c in claude)
-                    if above or any(under(land, c) for c in claude):
-                        found.append((land, path if os.path.lexists(path) else "" if above else None, wipes))
+        if here is None or c["kind"] != "top" or c["keywords"] or c["keyword"] or c["defines"] or c["unknown"] or \
+                c["chdir"] or c["sep"] in ("||", "&"):
+            break
+        found[k], name = here, c["command"] and c["command"]["value"]
+        if c["command"] and (name is None or os.path.basename(name) in MOVE_WORDS):
+            word = c["args"][0]["value"] if len(c["args"]) == 1 else None
+            full = os.path.join(here, word) if word and word[0] not in "-+" else ""
+            if name != "cd" or c["wrappers"] or c["assigns"] or piped or c["sep"] in PIPES or not (
+                    os.path.isdir(full) and os.path.isdir(os.path.normpath(full))) or \
+                    word[0] not in "/." and os.environ.get("CDPATH"):  # it may lead elsewhere
+                break
+            here, skipped = os.path.normpath(full), skipped or not lead
+        else:
+            lead = False
+        piped = c["sep"] in PIPES
+        if c["sep"] in (";", "\n"):
+            if skipped:
+                break
+            lead = True
     return found
 
 
-def standing_acts(command, reading, cwd, root):
-    """What each command writes, by the folders it may stand in (standing), as paths in lower case, for standing_hit:
-    `to` the files of its write redirections and of the programs added_writes lists, `over` those of them a folder over
-    a guarded one counts for, `words` its words again with the relative ones as paths, `fed` the names a pipe hands to a
-    remover behind `xargs`, `lands` where a copied tree lands, `blind` the pieces of the `cd` words that lead to a
-    folder not known when it writes to a relative name there, `unsure` whether a program that takes its files away is
-    given a word not known."""
-    cs, acts = reading["commands"], {}
-    if reading["unknown"] or not cs:
-        return []
-    words, fill = filled = filled_words(command, cs)
-    where = standing(command, cs, filled, cwd)
-    claude = {str(claude_dir(root)).lower(), os.path.realpath(claude_dir(root)).lower()}
-    real = functools.lru_cache(None)(os.path.realpath)
+def plain_writes(c):
+    """What a command of PLAIN_FORMS writes over or takes away, as ([(word, how)], (sources, target) of a `cp` of a tree
+    or None). `how`: "file" a link of that name is followed, "name" it is not, "tree" nor is it and a folder over a
+    guarded one counts, "into" it is followed to a folder only. ([], None) for any other command, one with an option
+    that is not in the table, `-`, a word not known, or a `.` or `..` to remove."""
+    name = os.path.basename((c["command"] or {}).get("value") or "").lower()
+    args, out = [a["value"] for a in c["args"]], []
+    if name not in PLAIN_FORMS or c["wrappers"]:
+        return [], None
+    if name == "sort":
+        for i, a in enumerate(args[:args.index("--")] if "--" in args else args):
+            if a == "-o" and args[i + 1:]:
+                out, args = args[i + 1:i + 2], args[:i] + args[i + 2:]
+                break
+            if a is not None and a.startswith("--output="):
+                out, args = [a[9:]], args[:i] + args[i + 1:]
+                break
+    ops, given, ended = [], "", False
+    for a in args + out:
+        if not a or not ended and a[0] == "-" and a != "--" and (a == "-" or a[1:].strip(PLAIN_FORMS[name])):
+            return [], None
+        if ended or a[0] != "-":
+            ops.append(a)
+        else:
+            given += a
+        ended = ended or a == "--"
+    taken = ops if name in ("rm", "trash") else ops[:-1] if name == "mv" else \
+        ops[1:] if name == "zip" and "m" in given else []
+    if any(os.path.basename(o.rstrip("/")) in (".", "..") for o in taken) or name in ("mv", "cp") and len(ops) < 2:
+        return [], None
+    found = [(o, "tree") for o in taken]
+    if name == "cp" and re.search("[rRa]", given):
+        return [], (ops[:-1], ops[-1])
+    if name in ("mv", "cp"):
+        found += [(ops[-1], "into" if name == "mv" else "file")] if name == "mv" or len(ops) == 2 else []
+    elif name in ("sort", "uniq", "zip"):
+        found += [(o, "file") for o in (out if name == "sort" else ops[1:2] if name == "uniq" else ops[:1])]
+    elif name not in ("rm", "trash"):
+        found += [(o, "name" if name in PACKERS else "file") for o in ops]
+    return found, None
 
-    def paths(folder, word, follow=True):
-        """The path a word names from a folder, as written and as the links lead. With `follow` off the last name is
-        not followed: a link that is removed or moved is only a link."""
-        word = os.path.expanduser(word) if isinstance(word, GlobWord) else word
-        if not os.path.isabs(word):
-            if isinstance(folder, tuple):
-                return ()
-            word = os.path.join(folder, word)
-        head, last = os.path.split(word)
-        end = "/" if not last and head != "/" else ""
-        led = real(word) if follow or last in ("", ".", "..") else os.path.join(real(head), last)
-        return os.path.normpath(word).lower() + end, led.lower() + end
 
-    def relative(word):
-        return word is not None and not os.path.isabs(os.path.expanduser(word) if isinstance(word, GlobWord) else word)
-    for k, c in enumerate(cs):
-        folders, name = where[k], os.path.basename(words[k][0]).lower() if words[k][0] else None
-        args, act = words[k][1:], {"to": set(), "over": set(), "words": [], "fed": set(), "lands": [], "blind": set()}
-        act["unsure"] = name in TRASHERS | PACKERS and packs(name, args) and any(
-            w["value"] is None or ZSH_OPTION_WORD.search(w["raw"]) is not None for w in c["args"])
-        written = [fill(r["target"], k) for r in c["redirects"] if r["kind"] in WRITE_KINDS and r["target"]]
-        act["to"].update(p for w in written if w for f in folders for p in paths(f, w))
-        added = added_writes(name, args) if name else []
-        for word, whole in added:
-            act["over" if whole else "to"].update(
-                p for f in folders if word for p in paths(f, word, not (whole or name in PACKERS)))
-        written += [word for word, _ in added]
-        places = path_places(name, args) if name in WRITE_CAPABLE else []
-        for f in folders if places or name == "dd" else ():
-            both = [["?" if w is None else w for w in words[k]] for _ in range(2)]
-            for i in places:
-                if not args[i]:
-                    continue
-                full = args[i] if not relative(args[i]) else os.path.join(f, args[i]) if isinstance(f, str) else None
-                stays = name in ("rm", "rmdir", "unlink") or name in ("mv", "ln") and not (
-                    i == places[-1] and full and os.path.isdir(full))
-                for spelled, p in zip(both, paths(f, args[i], not stays)):
-                    spelled[i + 1] = p
-            for i, a in enumerate(args if name == "dd" else ()):
-                for spelled, p in zip(both, paths(f, a[3:]) if (a or "").startswith("of=") else ()):
-                    spelled[i + 1] = "of=" + p
-            for spelled in both:
-                if spelled not in act["words"]:
-                    act["words"].append(spelled)
-        if name in WRITE_COMMANDS | MOVE_COMMANDS | {"touch", "mkdir", "mkfifo", "mknod"}:
-            written += [args[i] for i in places]
-        elif name in TARGET_COMMANDS:
-            written += [args[i] for i in places[-1:]]
-        elif name in SED_LIKE and any(re.match(r"-\w*i|--in-place", a or "") for a in args):
-            written += [args[i] for i in places]
-        if any(relative(w) for w in written):
-            act["blind"].update(p for f in folders if isinstance(f, tuple) for p in f)
-        act["lands"] = landings(name, args, folders, claude)
-        wrapped = [w["value"] or "" for w in c["wrappers"]]
-        if any(w.endswith("xargs") for w in wrapped) and (name in ("rm", "mv") or packs(name, args)):
-            sign = next((wrapped[i + 1] if w in ("-I", "-J") else w[2:] for i, w in enumerate(wrapped)
-                         if re.match("-[IJ]", w) and wrapped[i + 1:]), None)
-            j = k if not sign or any((a or "").startswith(sign) for a in args) else None  # else: only part of a name
-            while j is not None:
-                j = next((i for i in range(j - 1, -1, -1) if cs[i]["parent"] == c["parent"]), None)
-                if j is None or cs[j]["sep"] not in PIPES:
-                    break
-                fed = [a for _, a in operands(None, words[j][1:]) if a]
-                for f in where[j]:
-                    act["fed"].update(p for a in fed or ["."] for p in paths(f, a) if not relative(a) or isinstance(
-                        a, GlobWord) or os.path.lexists(os.path.join(f, a)))
+def standing_acts(reading, cwd, root):
+    """What the commands of a call write that are read for certain, as paths in lower case, each as written and as its
+    links lead, for standing_hit: `to`, those of them a folder over a guarded one counts for (`over`), and where a
+    copied tree that is on the disk lands with its source (`lands`), at, in or over the claude folder alone."""
+    acts, claude = [], os.path.realpath(claude_dir(root)).lower()
+    for c, folder in zip(reading["commands"], certain_folders(reading["commands"], cwd)):
+        if folder is None:
+            continue
+        found, tree = plain_writes(c)
+        found = found + [(r["target"]["value"], "file") for r in c["redirects"]
+                         if r["kind"] in WRITE_KINDS and r["target"] and r["target"]["value"]]
+        act = {"to": set(), "over": set(), "lands": []}
+        for word, how in found:
+            full = os.path.join(folder, word)
+            head, last = os.path.split(full.rstrip("/"))
+            follows = how == "file" or how == "into" and os.path.isdir(full)
+            led = os.path.realpath(full) if follows else os.path.join(os.path.realpath(head), last)
+            act["over" if how == "tree" else "to"] |= {os.path.normpath(full).lower(), led.lower()}
+        for word in tree[0] if tree else ():
+            source, target = os.path.join(folder, word), os.path.join(folder, tree[1])
+            last = os.path.basename(word)  # empty behind a closing `/`, which BSD and GNU cp read two ways
+            if last in ("", "..") or os.path.islink(source) or not (os.path.isdir(source) and os.path.isdir(target)):
+                continue
+            land = os.path.realpath(target if last == "." else os.path.join(target, last)).lower()
+            act["lands"] += [(land, source)] if under(land, claude) or under(claude, land) else []
         if any(act.values()):
-            acts.setdefault(repr(act), act)  # the same write once
-    return list(acts.values())
+            acts.append(act)
+    return acts
 
 
-def standing_hit(reading, matches, folder, ancestors):
-    """True when a write of `reading["stands"]` (standing_acts) goes to a path the guard accepts: the rules of the guard
-    asked of the paths, a copied tree judged by the names its source has on the disk where it lands over a guarded
-    place, a word not known by the name rule of shell_write_hit."""
-    matches = functools.lru_cache(None)(matches)
-
-    def over(path):
-        return path.rstrip("/") in ancestors
-
-    def lands(land, source, wipes):
-        if matches(land) or folder is not None and folder(land):
+def standing_hit(acts, matches, ancestors):
+    """True when a write of `acts` (standing_acts) goes to a path the guard accepts. A copied tree that lands over a
+    guarded place is judged by the names its source has on the disk."""
+    def lands(land, source):
+        if matches(land):
             return True
-        if not over(land):
+        if land not in ancestors or os.path.islink(source) or not os.path.isdir(source):
             return False
-        if wipes or source == "":
-            return True
         try:
-            names = os.listdir(source) if source else []
-        except OSError:  # a file
+            return any(lands(land.rstrip("/") + "/" + n.lower(), os.path.join(source, n)) for n in os.listdir(source))
+        except OSError:  # a folder that cannot be read is not copied either
             return False
-        return any(lands(land.rstrip("/") + "/" + n.lower(), os.path.join(source, n), False) for n in names)
-    for act in reading["stands"]:
-        if any(matches(p) for key in ("to", "over", "fed", "blind") for p in act[key]) or any(map(over, act["over"])):
-            return True
-        if any(segment_writes([w.lower() for w in words], matches, folder, ancestors, 3, words)
-               for words in act["words"]) or any(lands(*landing) for landing in act["lands"]):
-            return True
-    return any(act["unsure"] for act in reading["stands"]) and all(any(
-        p and matches(collapse(p)) for p in SPELL_SPLIT.split(normalized(reading[text]))) for text in ("cut", "plain"))
+    return any(any(matches(p) for p in act["to"] | act["over"]) or any(p in ancestors for p in act["over"]) or
+               any(lands(*x) for x in act["lands"]) for act in acts)
 
 
 def lean_off_command(command):
@@ -5743,16 +5351,16 @@ def wipe_unsure():
 
 
 def records_wipe(command, data, root):
-    """True when an `rm`, `mv` or `trash` of the command takes away a verdict file (VERDICT_FILE) in a records area of
-    the repository of the call's folder (repo_records), in the scope of the closed list (seal_scope): the file itself, a
+    """True when an `rm` or `mv` (or a `trash` of the closed table) of the command takes away a verdict file
+    (VERDICT_FILE) in a records area of the repository of the call's folder (repo_records), in the scope of the closed list (seal_scope): the file itself, a
     folder that holds it, or a folder over the area (order recdel). What reaches no area is not opened (AreaSearch).
     It judges the forms it reads for certain:
     - a word: a literal one, or an unquoted one whose only glob characters are `*` and `?` (WIPE_PLAIN; `**` as `*`).
       Of an `mv` with several words the last is the target, unless an option names it.
     - its folder: an absolute path has none. A relative one is read from the call's folder before the first folder
       change of the text, and from led_folders between a leading `cd` and the second change. A folder change is a `cd`,
-      `pushd`, `popd`, `chdir` or `env -C` wherever it is written; a function body is read where it stands. The
-      folders the command may stand in (standing) are added to these (order guardhole).
+      `pushd`, `popd`, `chdir` or `env -C` wherever it is written; a function body is read where it stands. The one
+      folder a command of the closed table stands in for certain is added (certain_folders, plain_writes).
     Any other word or folder, and a text shell_commands does not know, goes to wipe_unsure."""
     cwd = data.get("cwd")
     if not (isinstance(cwd, str) and os.path.isdir(cwd)) or not re.search("rm|mv|trash", normalized(command)):
@@ -5766,15 +5374,14 @@ def records_wipe(command, data, root):
         return re.search(r"\b(?:rm|mv)\b", command) is not None and wipe_unsure() and sealed()
     commands = reading["commands"]
     programs = [os.path.basename((c["command"] or {}).get("value") or "").lower() for c in commands]
-    if not {"rm", "mv", *TRASHERS}.intersection(programs):
-        return False
     moves = [k for k, c in enumerate(commands) if c["chdir"] or programs[k] in ("cd", "pushd", "popd", "chdir")]
     first, second = (moves + [len(commands)] * 2)[:2]
     led = led_folders(commands[0], cwd) if moves[:1] == [0] else []
-    stands = standing(command, commands, filled_words(command, commands), cwd, records=True)
+    # the folder a command of the closed table stands in for certain, beside these (order guardhole)
+    stands = [folder if plain_writes(c)[0] else None for c, folder in zip(commands, certain_folders(commands, cwd))]
     try:
         for k, (c, program) in enumerate(zip(commands, programs)):
-            if program not in ("rm", "mv", *TRASHERS):
+            if program not in ("rm", "mv") and not (program == "trash" and stands[k]):
                 continue
             cased = [a["value"] or a["raw"] for a in c["args"]]
             args = [Operand(w.lower()) for w in cased]
@@ -5790,8 +5397,8 @@ def records_wipe(command, data, root):
                 read = WIPE_PLAIN.fullmatch(raw) if value is None else not re.search(r"[~$]", raw)
                 if (not (read and folders) or value is None and "**/" in raw) and wipe_unsure() and sealed():
                     return True
-                if not os.path.isabs(text):  # added to the folders above, which stay as they are
-                    folders = folders + sorted(f for f in stands[k] if isinstance(f, str) and f not in folders)
+                if stands[k] and not os.path.isabs(text) and stands[k] not in folders:
+                    folders = folders + [stands[k]]
                 for folder in folders if read else ():
                     if value is not None:
                         search.take(os.path.join(folder, text), False)
