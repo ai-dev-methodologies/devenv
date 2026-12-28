@@ -6049,11 +6049,9 @@ def known_writer(c, name, args):
         any(re.match(r"--?o|of=", a) for a in args) or name == "git" and not {"-c", *GIT_WRITERS}.isdisjoint(args)
 
 
-def literal_names(command, cs):
-    """{name: (value, index of its command)} of the variables acting_places fills in (main decision 4): bound once, by
-    `=` to literal text, in the shell that runs the call (no subshell, pipe or background), and standing nowhere else
-    in the text than in a plain `$NAME` or `${NAME}`, so no loop, `read`, `+=`, array or `unset` binds it again."""
-    found = {}
+def literal_assigns(cs):
+    """(name, value, index of its command) of each assignment by `=` to literal text in the shell that runs the call
+    (no subshell, pipe or background)."""
     for k, c in enumerate(cs):
         if c["kind"] != "top" or "text" in c or c["parent"] is not None or c["wrappers"] or \
                 c["sep"] in ("|", "|&", "&") or k and cs[k - 1]["sep"] in ("|", "|&"):
@@ -6061,11 +6059,47 @@ def literal_names(command, cs):
         name = c["command"]["value"] if c["command"] else None
         for w in c["assigns"] if c["command"] is None else c["args"] if name in ("export", "readonly") else ():
             m = re.fullmatch(r"([A-Za-z_]\w*)=([\w./:@%+,-]*)", w["value"] or "", re.A)
-            n = m.group(1) if m else ""
-            uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
-            if m and len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
-                found[n] = (m.group(2), k)
+            if m:
+                yield m.group(1), m.group(2), k
+
+
+def literal_names(command, cs):
+    """{name: (value, index of its command)} of the variables acting_places fills in (main decision 4): bound once, by
+    `=` to literal text, in the shell that runs the call (no subshell, pipe or background), and standing nowhere else
+    in the text than in a plain `$NAME` or `${NAME}`, so no loop, `read`, `+=`, array or `unset` binds it again."""
+    found = {}
+    for n, value, k in literal_assigns(cs):
+        uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
+        if len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
+            found[n] = (value, k)
     return found
+
+
+def names_bound(c):
+    """The names the command `c` binds, one entry per binding: an assignment (`=`, `+=`, a subscript; before a command
+    too), one handed to EXPORTERS, the name of a `for` or `select`, the words of `read`, `unset` and the like, the one
+    after `printf -v`, `${NAME:=...}`, and each name an arithmetic text holds without a `$`."""
+    def text(w):
+        return re.sub(r"[\"'\\]", "", w["raw"]) if w["value"] is None else w["value"]
+    prog, words = (c["command"] or {}).get("value"), [text(w) for w in c["args"]]
+    heads = [text(w) for w in c["assigns"]] + (words if prog in EXPORTERS else [])
+    names = [m.group(1) for m in map(SH_ASSIGN.match, heads) if m] + [n for w in c["words"] for n in w["sets"]]
+    if c["keyword"] in ("for", "select"):
+        names += [w["raw"] for w in c["words"][:1]]
+    if prog == "printf":
+        words = words[1:2] if words[:1] == ["-v"] else []
+    if prog in ("read", "unset", "mapfile", "readarray", "getopts", "vared", "printf"):
+        names += [m.group(1) for m in (re.fullmatch(rf"({SH_NAME})(?:[\[?].*)?", w, re.S) for w in words) if m]
+    sums = [t or "" for w in c["words"] for _, t in w["arith"]] + (words if prog == "let" else []) + (
+        [w["raw"] for w in c["words"]] if c["keyword"] == "((" else [])
+    return names + [n for t in sums for n in re.findall(r"(?<![\w${])[A-Za-z_]\w*", t, re.A)]
+
+
+def install_names(cs):
+    """literal_names for the install gate: a name bound once in the whole call keeps its value wherever else it stands
+    in the text, as an option (`C=<clone>; git -C $C pull`), in a path or in a message."""
+    bound = [n for c in cs for n in names_bound(c)]
+    return {n: (value, k) for n, value, k in literal_assigns(cs) if bound.count(n) == 1}
 
 
 def bound_word(w, k, c, bound):
@@ -6576,7 +6610,7 @@ def install_refusal(command, cwd, root):
     if found is None:
         return None
     (clones, repository, problem), cs = found, shell_commands(command)["commands"]
-    bound = literal_names(command, cs)
+    bound = install_names(cs)
     cs = [dict(c, command=c["command"] and bound_word(c["command"], k, c, bound),
                args=[bound_word(w, k, c, bound) for w in c["args"]],
                chdir=c["chdir"] and bound_word(c["chdir"], k, c, bound)) for k, c in enumerate(cs)]
@@ -6646,8 +6680,8 @@ def install_verdict(head, clone, repository, word, root, fetch, call):
         why = dispatch.live_commit(folders[0] / SEAL_NAME, commit)
     except Exception as exc:  # what cannot be read is no green record
         return (f"{head}The live ledger {ledger} cannot be read ({type(exc).__name__}), so {commit} cannot be judged; reads "
-                f"and `fetch` pass. Next: tell the user, who repairs that path or types the command outside the tool "
-                f"calls: `! {call}`.")
+                f"and `fetch` pass. Next: ask the user to repair that path, or to type this command in a terminal "
+                f"outside the tool calls: `{call}`.")
     if why is None:
         return None
     return (f"{head}There is no green live record of {commit} in {ledger}: {why}. Next: make the commit to install the tip "

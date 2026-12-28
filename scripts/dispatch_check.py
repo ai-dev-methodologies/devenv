@@ -3532,7 +3532,7 @@ def live_check(o: Order, branch: str, count: int, tip) -> tuple:
                        f"result again: {command}")
     green, red, unrun = row["green"], row["red"], row["unrun"]
     copy, why = seal_dir(o) / row["copy"], live_faults(seal_dir(o), line, row, count, where)
-    at =f"at {tip[:12]}; result copy {one_line(shown(o, copy))}"
+    at = f"at {tip[:12]}; result copy {one_line(shown(o, copy))}"
     if why:
         return False, f"{' · '.join(why)} {at}; {LIVE_WAY_OUT if unrun else f'fix it, then {LIVE_AGAIN}'}"
     past = [f"{r['red']} at {r['commit'][:12]}" for _, r in rows[:rows.index((line, row))] if r["red"]]

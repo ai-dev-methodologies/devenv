@@ -317,6 +317,34 @@ class TargetTests(GateCase):
             with self.subTest(command=command):
                 self.denied(command, ONLY)
 
+    def test_a_variable_set_once_is_read_wherever_else_its_name_stands(self):
+        """The name may stand in an option (`-C`), a path or a text: only a second binding makes its value unknown."""
+        for command in ("C=../clone; git -C $C pull", f"C={self.clone}; git -C $C pull", f'C={self.clone}; git -C "${{C}}" pull',
+                        f"clone={self.clone}; git -C $clone pull", 'I=../clone; echo "I moved"; git -C $I pull',
+                        "P=../clone; grep -P x notes.md; git -C $P pull", "C=../clone; export C; git -C $C pull",
+                        "C=../clone; echo 'for C in; read C; C=1'; git -C $C pull", "C=../clone; cd $C && git pull"):
+            with self.subTest(command=command):
+                self.denied(command, ONLY)
+        out = "checkout --detach FETCH_HEAD"
+        for command in (f"C={self.clone}; git -C $C {out}", f"clone={self.clone}; git -C $clone {out}"):
+            with self.subTest(command=command):
+                self.denied(command, NO_RECORD, self.c2)
+        with self.subTest("joined"):
+            self.denied(f'I=../clone; echo "I moved"; git -C $I {out}', ALONE, f"`{self.move} FETCH_HEAD`")
+        with self.subTest("commit without a record"):
+            self.denied(f"C={self.c2}; {self.move} $C", NO_RECORD, self.c2)
+        self.row(self.c2)
+        self.passes(f"C={self.c2}; {self.move} $C", f"C={self.clone}; git -C $C {out}")
+
+    def test_a_variable_bound_again_keeps_the_answer(self):
+        for again in ("C=../other", "C+=-old", "unset C", "read -r x C < f", "echo x | read C", "for C in a b; do echo; done",
+                      "select C in a b; do echo; done", "while read C; do echo; done < f", "export C=../other", "C[1]=x",
+                      "printf -v C x", "mapfile -t C < f", "getopts ab C", "((C=3))", "let C=3", "echo $((C+=1))",
+                      "echo ${C:=x}", "eval 'C=../other'", "if C=../other; then echo; fi", "f() { local C=x; }"):
+            with self.subTest(again=again):
+                self.passes(f"C=../clone; {again}; git -C $C pull")
+        self.passes("for C in ../clone; do git -C $C pull; done", "C=../clone git -C $C pull", "git -C $C pull; C=../clone")
+
     def test_a_commit_that_is_not_known_is_refused_with_a_fetch(self):
         self.row(self.c2)
         fetch = f"`git -C {self.clone} fetch {self.origin} <branch>`"
@@ -384,8 +412,9 @@ class LedgerTests(GateCase):
     def test_a_ledger_that_cannot_be_read_refuses_the_move_and_leaves_the_reads(self):
         reads = (f"git -C {self.clone} status --short", f"git -C {self.clone} fetch {self.origin} fix/x")
         (self.seals / "live.jsonl").mkdir(parents=True)
-        self.refused("cannot be read", str(self.seals / "live.jsonl"), f"! {self.move} {self.c2}")
-        self.denied("claude plugin update p@m", "cannot be read", "! claude plugin update p@m")
+        self.refused("cannot be read", str(self.seals / "live.jsonl"),
+                     f"in a terminal outside the tool calls: `{self.move} {self.c2}`")
+        self.denied("claude plugin update p@m", "cannot be read", "outside the tool calls: `claude plugin update p@m`")
         self.passes(*reads)
         for repository in (self.tmp / "gone", self.home):  # no folder, and no repository
             self.on(f"install: {self.clone} {repository}")
