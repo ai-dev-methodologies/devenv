@@ -853,17 +853,17 @@ def live_install(text: str) -> tuple | None:
         m = re.fullmatch(r"(?:[-*]\s+)?install\s*:(.*)", ln.strip())
         found = [a or b for a, b in INSTALL_WORD.findall(m.group(1) if m else ln)]
         if m is None:
-            found = list(filter(os.path.isabs, found))
+            found = [w for w in found if Path(w).is_absolute()]
             wrong = f"not an {INSTALL_LINE}"
         elif clones:
             wrong = "a second `install:` line"
         elif len(found) != 2:
             wrong = f"it takes two paths and holds {len(found)} (a path with a blank stands in double quotes)"
         else:
-            wrong = None if all(map(os.path.isabs, found)) else "a path is not absolute"
+            wrong = None if all(Path(w).is_absolute() for w in found) else "a path is not absolute"
         problem = problem or (f"line {n}: {wrong}" if wrong else None)
         clones += found[:1]
-        repository = next(filter(os.path.isabs, found[1:]), repository)
+        repository = next((w for w in found[1:] if Path(w).is_absolute()), repository)
     return (clones, repository, problem or (None if clones else f"no {INSTALL_LINE}")) if held else None
 
 

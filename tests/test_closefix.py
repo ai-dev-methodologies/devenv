@@ -27,8 +27,10 @@ BROKEN = "close: ../wt: cannot be checked (HEAD no longer holds the sealed commi
 REWROTE = ("a rebase, amend or reset rewrote the branch after the seal, or another branch is checked out in that tree; "
            "to take in the integration branch, merge it, never rebase; once the branch is rewritten, seal again with "
            "`dispatch order <order> --reseal <reason>`")  # up to here the text of before
-NEXT_STEP = (", or run its closure rows by hand, merge it by hand once they pass and give the order up with `dispatch "
-             "close <order> --abandon --reason <text>`; a fix pass adds commits, it never rewrites them)")
+NEXT_STEP = (", add the next commit on top (or confirm the branch with `--sorted <branch> --reason <text>`) and have "
+             "the lane write its return again; a path outside the write list since the first seal still fails then. Or "
+             "run its closure rows by hand, merge it by hand once they pass and give the order up with `dispatch close "
+             "<order> --abandon --reason <text>`; a fix pass adds commits, it never rewrites them)")
 NOT_RUN = "not run: another check failed first; repair it and close again"
 
 
