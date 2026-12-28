@@ -117,8 +117,16 @@ class PickCase(unittest.TestCase):
 class Rules(PickCase):
     def test_a_changed_test_file_runs_itself(self):
         self.change("tests/test_gamma.py")
-        picks = self.assert_picked("test_gamma.py")
+        picks = self.assert_picked("test_gamma.py", "test_docs.py")
         self.assertEqual("changed", picks["test_gamma.py"])
+
+    def test_every_change_adds_the_test_that_scans_every_published_file(self):
+        self.write("tests/test_user.py", "import test_docs\n" + BODY)
+        self.commit()
+        with (self.repo / "tests" / "test_gamma.py").open("a", encoding="utf-8", newline="\n") as f:
+            f.write("# a text that may not be published\n")
+        picks = self.assert_picked("test_gamma.py", "test_docs.py")  # no importer of test_docs comes with it
+        self.assertEqual("always run with a change", picks["test_docs.py"])
 
     def test_the_tests_that_name_a_changed_file_or_its_module_run(self):
         self.change("scripts/beta.py")  # test_beta.py names the module only
@@ -300,11 +308,11 @@ class Runs(PickCase):
         proc = self.run_runner("--changed", "HEAD")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         lines = proc.stdout.splitlines()
-        self.assertEqual("pick test_gamma.py: changed", lines[0])
-        self.assertEqual(f"only 1 of {len(TESTS)} files", lines[1])
-        self.assertTrue(lines[2].startswith("files 1/1 rc0 1 "), lines[2])
-        self.assertEqual(["test_gamma.py"],
-                         [ln.split()[0] for ln in self.log.read_text(encoding="utf-8").splitlines()])
+        self.assertEqual(["pick test_docs.py: always run with a change", "pick test_gamma.py: changed"], lines[:2])
+        self.assertEqual(f"only 2 of {len(TESTS)} files", lines[2])
+        self.assertTrue(lines[3].startswith("files 2/2 rc0 2 "), lines[3])
+        self.assertEqual(["test_docs.py", "test_gamma.py"],
+                         sorted(ln.split()[0] for ln in self.log.read_text(encoding="utf-8").splitlines()))
 
     def test_no_change_runs_nothing_and_is_not_a_pass(self):
         for extra in ((), ("--list",)):
@@ -340,7 +348,7 @@ class Runs(PickCase):
         other.mkdir()
         subprocess.run(["git", "init", "-q", str(other)], env=self.env, check=True, capture_output=True)
         self.change("tests/test_gamma.py")
-        self.assert_picked("test_gamma.py", env={"GIT_DIR": str(other / ".git")})
+        self.assert_picked("test_gamma.py", "test_docs.py", env={"GIT_DIR": str(other / ".git")})
 
     def test_the_tests_always_added_are_those_of_dispatch_plan(self):
         modules = {}
