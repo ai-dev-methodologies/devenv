@@ -533,14 +533,15 @@ LIVE_WAY_OUT = ("to leave out a scenario that cannot run: lower the count of the
 LIVE_LEDGER = "live.jsonl"  # beside the seals: one JSON line per live result, only ever appended (live_record)
 LIVE_COPIES = "live"  # beside the seals: the folder of the result files' copies
 # `close --triage` (triage_check): the user layer's line that opens it, a value's places and H numbers, the classes an
-# H may go to the backlog with unasked, any spelling of the word `class:`, the quotation marks a field is not read in,
-# and a debt line as `records debt` writes it.
+# H may go to the backlog with unasked, any spelling of the word `class:` and of the two fields that keep a class beside
+# them from being light, the quotation marks a field is not read in, and a debt line as `records debt` writes it.
 TRIAGE_KEY = "judge-triage"
 TRIAGE_WRITE = f"echo '{TRIAGE_KEY}: on' >> ~/.claude/devenv.local.md"  # what the Bash guard must refuse (triage_shut)
 TRIAGE_TO = re.compile(r"TD-[0-9]{1,6}|[0-9a-f]{7,64}")
 TRIAGE_IDS = re.compile(r"H([1-9][0-9]{0,3})(?:-H([1-9][0-9]{0,3})|/(stall|doc))?")
 TRIAGE_LIGHT = ("stall", "doc mismatch", *KO_WORDS["light"])
-TRIAGE_CLASS = re.compile(r"(?<![A-Za-z0-9])class[\s*_`\"']*[:\uff1a=]", re.IGNORECASE)
+TRIAGE_CLASS, TRIAGE_BESIDE = (re.compile(rf"(?<![A-Za-z0-9]){word}[\s*_`\"']*[:\uff1a=]", re.IGNORECASE)
+                               for word in ("class", "(?:regress|quote)"))
 TRIAGE_QUOTES = ("``", '""', "''", "\u201c\u201d", "\u2018\u2019", "\u300c\u300d", "\u300e\u300f", "\u00ab\u00bb")
 TRIAGE_IMPACTS = ("medium", "low")
 DEBT_LINE = re.compile(r"\s*[-*]\s+\[([ xX])\]\s+\*\*TD-([0-9]+)\*\*: ?(.*)")
@@ -3152,14 +3153,15 @@ def triage_weight(line: str, mark) -> tuple:
     """(True when the H of `line` goes to the backlog only on the user's answer, why the class `mark` the main session
     gave is refused or None). The one reader of what is light, and it knows one closed form: the line holds the word
     `class:` once, in any spelling (TRIAGE_CLASS), as a field (triage_field), and all the text from there to the next
-    `origin:`, less the spaces, commas, full stops and ` ·` at its end, is a word of TRIAGE_LIGHT. A mark is for a line
-    with a `regress:` field and no word `class:`. Everything else is not light."""
+    `origin:`, less the spaces, commas, full stops and ` ·` at its end, is a word of TRIAGE_LIGHT. A line that holds
+    `regress:` or `quote:` in any spelling (TRIAGE_BESIDE) is not that form: its text may cite another line's class. A
+    mark is for a line with a `regress:` field, plainly spelled, and no word `class:`. Everything else is not light."""
     classes = len(TRIAGE_CLASS.findall(line))
     if mark:
         good = classes == 0 and triage_field(line, "regress") is not None
         return not good, None if good else (f"/{mark} names the class of a line with a `regress:` field and no "
                                             f"`class:` only")
-    at = triage_field(line, "class") if classes == 1 else None
+    at = triage_field(line, "class") if classes == 1 and not TRIAGE_BESIDE.search(line) else None
     m = re.match(r"(.*?)(?<![A-Za-z0-9_-])origin:", line[at:]) if at is not None else None
     return m is None or m.group(1).rstrip(" ,.·").lstrip(" ") not in TRIAGE_LIGHT, None
 

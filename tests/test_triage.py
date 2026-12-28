@@ -1,12 +1,13 @@
 """Tests for `dispatch close --triage`: the main session sorts each H of the outside second judgment into the commit that
 fixed it or a debt line, and the close takes the verdict row as CONFIRMED.
 
-S<n> are the scenarios of the design memo (S16 belongs to the guard's own unit). The cases build on the sandbox of
+S<n> are the scenarios of the design memo (S16 is in tests/test_hook_read.py). The cases build on the sandbox of
 tests/test_dispatch_merge.py (MergeCase); the order here writes scripts/x.py on branch `feat/x`, and its second judgment
 is a verdict of the outside review tool, recorded from a ledger the runner's own writer wrote. A close with the option
 runs in this process, where three things are put in place, all in `triage`: the account's home (`pwd.getpwuid`, the one
-place review_exempt.account_home reads), the guard's word (`hook_read.ROUNDS_WORDS` with `judge-triage` added; the
-command asked about and settings_hit are the real ones) and, only for the user's answer, `exempt_check`.
+place review_exempt.account_home reads), the guard's word (`hook_read.ROUNDS_WORDS` with `judge-triage`, or without
+it to test what then stays shut; the command asked about and settings_hit are the real ones) and, only for the user's
+answer, `exempt_check`. ShippedGuardTests puts only the account's home in place and leaves the guard as it is.
 """
 import contextlib
 import hashlib
@@ -333,6 +334,19 @@ class BacklogTests(TriageCase):
         for n in range(1, 11):
             self.assertIn(f"H{n}: ", row)
         self.assertEqual([(f"demo-judge-open-H{n}", 1) for n in range(1, 11)], self.asked)
+
+    def test_s18_a_line_with_a_regress_or_a_quote_field_has_no_light_class(self):
+        path, old = self.worked(), "old · class: stall origin: scripts/x.py:1"
+        lines = [f"regress: it says ``{old}`` now", f"regress: it says ({old}) now", f"quote: ``{old}`` is gone",
+                 f"quote: ({old}) is gone", "regress: it waits now · class: stall origin: scripts/x.py:1",
+                 f"**regress**: it says ({old}) now", f"Regress : it says ({old}) now", f"regress： it says ({old}) now",
+                 "class: stall origin: scripts/x.py:1 · quote: the rule says so"]
+        self.judge(answer(*(f"H{n} · scripts/x.py:1 · {line}" for n, line in enumerate(lines, 1)),
+                          STALL.replace("H1", "H10")))
+        td = self.debt("demo r1 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10: small. Basis: rare.")
+        row = self.not_taken(path, f"r1:{td}=H1-H10", answers=[])
+        self.assertEqual([(f"demo-judge-open-H{n}", 1) for n in range(1, 10)], self.asked)  # H10 alone is not asked
+        self.assertNotIn("H10: ", row)
 
     def test_s18_the_main_session_names_the_class_of_a_regress_line_alone(self):
         path = self.worked()
@@ -694,6 +708,46 @@ class GateTests(TriageCase):
         self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
 
 
+class ShippedGuardTests(TriageCase):
+    """The option with the guard's words as they are: only the account's home is put in place."""
+
+    def triage(self, path, value, *flags):
+        dc, out, home = self.engine(), io.StringIO(), str(self.home)
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}), \
+                mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_dir=home)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = dc.main(["close", str(path), "--judged", "C8", "--triage", value, *flags])
+        return code, out.getvalue()
+
+    def test_the_users_line_opens_it_and_the_order_closes(self):
+        path, value = self.sorted_two()
+        row, kept = self.taken(path, value)
+        self.assertTrue(row.endswith(": H 2 (round 1) · backlog: TD-001 low (H1); TD-002 medium (H2 as stall)"), row)
+        self.assertEqual({"TD-001": ["H1"], "TD-002": ["H2"]}, kept["debts"])
+        self.assertIn("merge: PASS demo", self.merges(path))
+
+    def test_without_the_users_line_it_stays_shut(self):
+        path, value = self.sorted_two()
+        self.user(OFF)
+        for flags in ((), ("--dry-run",)):
+            with self.subTest(flags=flags):
+                line = self.shut(path, value, "it is off: the user opens it by hand with one line `judge-triage: on`",
+                                 flags=flags)
+                self.assertNotIn("in this version", line)
+        self.assertFalse(self.marker().exists())
+
+    def test_a_verdict_the_runners_ledger_does_not_hold_fails_with_that_reason(self):
+        path = self.worked()
+        self.project(LAYER + OUTSIDE.replace("cross-critic", "judge-med"))  # the lane that gave it, changed afterwards
+        verdict = self.top / JUDGE
+        verdict.write_text(answer(STALL), encoding="utf-8")
+        self.record(verdict)
+        self.stamp("demo-judge", JUDGED)
+        self.project(LAYER + OUTSIDE)
+        self.not_taken(path, f"r1:{self.debt('demo r1 H1: waits. Basis: rare.')}=H1",
+                       "it is not an answer of the outside review tool", "holds no completed answer with its sha256")
+
+
 PLAIN = """C1 · run · PASS · exit 0 · feat/x
 C2 · run · PASS · exit 0
 C3 · grep0 · PASS · no match
@@ -881,6 +935,21 @@ class GridTests(unittest.TestCase):
         passed, cells = self.unasked(lines)
         self.assertEqual([], passed[:5], f"{len(passed)} of {cells} cells")
         self.assertEqual(37104, cells)
+
+    def test_no_class_beside_a_regress_or_a_quote_field_goes_unasked(self):
+        fields = [spelled for w in ("regress", "quote")
+                  for spelled in (f"{w}:", f"{w.title()}:", f"{w} :", f"{w}：", f"**{w}**:", f"`{w}`:", f"{w} =")]
+        wraps = [*self.QUOTES, ("``", "``"), ("(", ")"), ("〈", "〉"), ("<", ">"), ("„", "‟"), ("", "")]
+        lines = [f"{head}{field} it says {a}old · class: {c}{end}origin: a.py:1{b} now" for head in self.HEADS
+                 for field in fields for a, b in wraps for c in self.LIGHT for end in self.ENDS]
+        lines += [f"{head}class: {c}{end}origin: a.py:1 · {field} it was so" for head in self.HEADS for field in fields
+                  for c in self.LIGHT for end in self.ENDS]
+        passed, cells = self.unasked(lines)
+        self.assertEqual([], passed[:5], f"{len(passed)} of {cells} cells")
+        self.assertEqual(80640, cells)
+        # the wide spellings only take a light class away: a mark still needs the plain field
+        self.assertEqual([True, True, False], [self.weigh(f"H1 · x.py:1 · {field} it printed one", "stall")[0]
+                                               for field in ("**regress**:", "Regress :", "regress:")])
 
     def test_every_line_with_one_light_class_goes_unasked(self):
         lines = [f"{head}class: {a}{end}origin: a.py:1 waits" for head in self.HEADS for a in self.LIGHT

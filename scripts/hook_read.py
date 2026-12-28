@@ -562,7 +562,9 @@ ROUNDS_SECTION = "review-rounds"
 ATTR_SECTION = "file attributes"  # not a section: a permission or attribute change of the whole user layer file
 OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check|lane-idle)(?![\w-])")
 DISPATCH_WORDS = re.compile(r"(?<![\w-])(dispatch-check|command)(?![\w-])")
-ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])")
+# `judge-triage` opens `dispatch close --triage`. It counts right after a letter too: a sed text may follow its command
+# letter (`$ajudge-triage: on`), and `normalized` joins the `a\` and the text of the next line the same way.
+ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])|judge-triage(?![\w-])")
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
 LANE_WORDS = re.compile(r"(?<![\w-])(lane-ledger|declared-minutes|declared-renewals|busy-minutes|stale-minutes|"
                         r"max-running|shared-files|footer)(?![\w-])")
