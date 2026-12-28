@@ -294,11 +294,11 @@ class TestFixPass1(Case):
         proc = self.plan("lib/foo.py")
         notes = self.notes(proc)
         self.assertEqual(1, len(notes), proc.stdout)
-        self.assertTrue(notes[0].endswith("; close this order with --timeout 2700"), notes[0])
+        self.assertTrue(notes[0].endswith("; close this order with --timeout 5400"), notes[0])
         out = proc.stdout.splitlines()
         row = out.index(self.c1(proc))
         self.assertEqual("C1은 `--only` 없이 모든 시험 파일을 돌린다. 종결은 `dispatch close`에 "
-                         "`--timeout 2700`을 주어 돌린다.", out[row + 1])
+                         "`--timeout 5400`을 주어 돌린다.", out[row + 1])
         self.assertTrue(out[row + 2].startswith("- C2 · "), out[row + 2])
 
     def test_e_an_only_c1_names_no_timeout(self):

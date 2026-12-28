@@ -405,7 +405,7 @@ Details: [Baseline](../README.md#baseline).
 | `~/.claude/state/lane-files/` | The paths of the `.md` and `.txt` files subagents wrote, one file per day, kept 14 days | `hook_read.py` |
 | `~/.claude/state/report-turn/` · `read-plan/` | Report turn and whole-text turn markers, and resume read plans | `hook_prompt.py` · `handoff_state.py` |
 | `~/.claude/state/agent-naming-off/` | One marker per session that has seen the notice that the naming rule holds no call | `hook_agent.py` |
-| `<improve_root>/state/dispatch-seal/` | Order seals, closed markers, failed close records, merge records, live results with a copy of each result file | `dispatch order`, `dispatch close`, `dispatch merge`, `dispatch live record` |
+| `<improve_root>/state/dispatch-seal/` | Order seals, closed markers, failed close records, run rows a close kept, merge records, live results with a copy of each result file | `dispatch order`, `dispatch close`, `dispatch merge`, `dispatch live record` |
 | `<improve_root>/state/review-running.tsv` · `lane-units.tsv` | Reserved review rounds, and the unit of each named lane | The Agent gate |
 | `~/.claude/state/devenv-baseline.json` | Applied version, consent, chosen groups and items, file hashes; where `CLAUDE_CONFIG_DIR` moves the configuration folder, the copy folder and the hashes of the copies (`copies`, and `old_copies` after a change of folder) | `baseline_sync.py` |
 | `~/.claude/backups/devenv-baseline/` | Copies of files a baseline run overwrote | `baseline_sync.py` |
