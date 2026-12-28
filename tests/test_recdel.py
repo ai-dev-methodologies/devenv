@@ -110,6 +110,11 @@ DENIED = (
     "(cd @/other && rm -r @/proj/.improve/engine)",
     "cd @/copy && ls && cd @/other && rm -f @/proj/.improve/engine/*.md",
     "env -C @/other rm -r @/proj/.improve/engine",
+    # another folder change than a leading `cd`, where the folder is certain (order guardhole)
+    "cd docs && cd .. && rm -r .improve/engine",
+    "bash -c 'cd @/other; ls'; rm -r .improve/engine",
+    "cd ~/../proj && rm -r .improve/engine",
+    "CD docs; rm -r .improve/engine",
 )
 # (b) passed, as before
 PASSED = (
@@ -178,7 +183,6 @@ UNSURE = (
     "f() { cd @/other; }; rm -r .improve/engine",
     "cd a.md && cd docs; rm -r .improve/engine",
     # the same forms where the shell does take the verdicts (the README names them)
-    "cd docs && cd .. && rm -r .improve/engine",
     "cd \"$X\"; cd @/proj && rm -r .improve/engine",
     "env -C .improve rm -r engine",
     "(cd @/other; ls # x\n); (rm -r .improve/engine)",
@@ -187,18 +191,15 @@ UNSURE = (
     "({ cd @/other; }); rm -r .improve/engine",
     "(cd @/other); ({ ls docs; rm -r .improve/engine; })",
     "echo $(cd @/other; ls) $(rm -r .improve/engine)",
-    "bash -c 'cd @/other; ls'; rm -r .improve/engine",
     "cd @/other | cat; rm -r .improve/engine",
     "cd @/other & rm -r .improve/engine",
     "{ cd .improve/engine; }; rm -r ../engine",
     "cd -P records/.. && rm -r engine",
     "cd -- .improve && rm -r engine",
-    "cd ~/../proj && rm -r .improve/engine",
     "cd .impr*e && rm -r engine",
     "command cd .claude && rm -r reports",
     "sudo cd docs; rm -r .improve/engine",
     "CDPATH=.. cd docs; rm -r .improve/engine",
-    "CD docs; rm -r .improve/engine",
     "while cd docs; do rm -r .improve/engine; done",
     "cd nosuchdir; cd nosuchdir; rm -r .improve/engine",
     "[ -d nosuchdir ] && cd nosuchdir; rm -r .improve/engine",
