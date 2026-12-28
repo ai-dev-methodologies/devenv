@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -361,6 +362,27 @@ class BacklogTests(TriageCase):
         weigh = load_script("dispatch_check").triage_weight  # which lines take a mark is as before
         self.assertEqual([True, False], [weigh(f"H1 · x.py:1 · {line}", "stall")[0]
                                          for line in ("“regress”: it printed one", "regress: it printed a “quote”: x")])
+
+    def test_s18_any_marks_beside_a_field_name_keep_the_class_from_being_light(self):
+        path, old = self.worked(), "old · class: stall origin: x.py:1"
+        pairs = ("「」", "『』", "«»", "()", "[]", "{}", "**", "__", "~~", ("([~ ", " ~]) — "))
+        fields = [f"{a}{word}{b}{end} ({old})" for a, b in pairs for word, end in (("quote", ":"), ("regress", "："))]
+        light = [f"class: stall origin: x.py:1 {tail}" for tail in (
+            "it waits", "it prints the quote here: x", "the 「quote」 of a rule: it waits", "(regress) 1: it waits",
+            "a prequote: it waits", "it waits at a (quote)")]
+        lines = [f"H{n} · x.py:1 · {line}" for n, line in enumerate([*fields, *light], 1)]
+        self.judge(answer(*lines))
+        td = self.debt("demo r1 " + " ".join(f"H{n}" for n in range(1, len(lines) + 1)) + ": small. Basis: rare.")
+        self.not_taken(path, f"r1:{td}=H1-H{len(lines)}", "H1: its line does not say a stall", answers=[])
+        self.assertEqual([(f"demo-judge-open-H{n}", 1) for n in range(1, len(fields) + 1)], self.asked)
+        weigh, plain = load_script("dispatch_check").triage_weight, "H1 · x.py:1 · class: stall origin: x.py:1 "
+        self.assertEqual((False, None), weigh(plain + "a quote\n: x", None))  # a field ends with its line
+        self.assertEqual([True, False], [weigh(f"H1 · x.py:1 · {line}", "stall")[0]  # a mark: as before
+                                         for line in ("「regress」: it printed one", "regress: it printed a 「quote」: x")])
+        start = time.monotonic()
+        self.assertEqual([False, True, False], [weigh(plain + tail, None)[0] for tail in (
+            "quote" + "(_ " * 3400 + "x", "quote" + "(_ " * 3400 + ":", "quote(_ " * 1300 + "x")])
+        self.assertLess(time.monotonic() - start, 2)  # milliseconds; a reading that backtracks would take minutes
 
     def test_s18_the_main_session_names_the_class_of_a_regress_line_alone(self):
         path = self.worked()
