@@ -54,8 +54,15 @@ changed (the reviewer wrote it) holds, and the gate refuses every next call of t
 reservation past the cap (a confirmation or an exempted round) holds too, so neither lapses with time. Only a
 reservation within the cap whose verdict file is unchanged also lapses RESERVE_SECONDS after it was made (a reviewer
 that ended without writing). The user may delete the file by hand outside the session to lift a reservation sooner;
-that lifts every key's reservations. A round that never ran is cleared only that way: a verdict written to clear it
-would count as a round no reviewer ran.
+that lifts every key's reservations. A verdict written to clear a round that never ran would count as a round no
+reviewer ran.
+
+A call that never started its lane: another hook, the user or Claude Code can refuse a call the Agent gate let through.
+A reservation's session cell therefore holds `<session> <tool_use id> <session record>` (call_ref: the record that gets
+the call's result, a subagent's own for its call; the session alone when the hook's input does not name them). Where the
+gate would refuse the next call of the key for a reservation whose verdict file is unchanged, never_started reads that
+record: when the call's result is an error and no lane of the call exists, the reservation is let go and the next call
+reserves the round for itself. A lane that started, a call without a result and what cannot be read keep it.
 
 Second judgment: round 1 of a key that ends in `-judge` (JUDGE_SUFFIX, case ignored; the key of
 `<name>-judge-verdict.md`) is recorded only when the running rounds file holds the Agent gate's reservation of that
@@ -165,6 +172,7 @@ import contextlib
 import errno
 import hashlib
 import importlib.util
+import json
 import math
 import os
 import re
@@ -188,6 +196,7 @@ READ_MAX = 1024 * 1024  # an earlier saved return over this many bytes is not re
 AGENT_ID_RE = re.compile(r"a(.+)-[0-9a-f]{16}")  # a named lane's agent id, as hook_agent.message_problem reads it
 RUNNING_HEADER = "# devenv running review rounds: key, round, verdict path, sha256 of the verdict then or -, session, epoch\n"
 RESERVE_SECONDS = 3600  # a reserved round lapses after this; provisional value, listed for the user to confirm
+CALL_RE = re.compile(r"[A-Za-z0-9_.-]{1,200}")  # a tool_use id or an agent id (call_ref)
 COUNT_MAX = 999999  # NUMBER_RE holds six digits
 COPY_HASH = 32  # hex digits of the key's sha256 in a kept copy's name
 HEADER = "# devenv review rounds: key, round, H, M, L, sha256 of the verdict, UTC time, kept copy; one row per verdict\n"
@@ -774,6 +783,63 @@ def file_digest(path: Path) -> str:
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
     except FileNotFoundError:
         return "-"
+
+
+def call_ref(data: dict) -> str:
+    """What a reservation's session cell holds after the session: ` <tool_use id> <record>`, `record` being the session
+    record that gets the call's result (a subagent's own record for its call), or "" when the hook's input `data` does
+    not name them."""
+    call, record, agent = data.get("tool_use_id"), data.get("transcript_path"), data.get("agent_id")
+    if not (isinstance(call, str) and CALL_RE.fullmatch(call) and isinstance(record, str) and record.isprintable()
+            and os.path.isabs(record) and record.endswith(".jsonl")):
+        return ""
+    if agent:
+        if not (isinstance(agent, str) and CALL_RE.fullmatch(agent)):
+            return ""
+        record = f"{record[:-len('.jsonl')]}/subagents/agent-{agent}.jsonl"
+    return f" {call} {record}"
+
+
+def never_started(reserved: tuple) -> bool:
+    """True when the session record shows that the call of this reservation (call_ref) ended in an error (another hook,
+    the user or Claude Code refused it, or the session ended first) and no lane of it exists: no lane's meta file holds
+    the call's id, and no file of a lane with the call's name was written since the reservation (a named lane's meta
+    file does not hold the id). Only `user` and `assistant` lines count: other lines hold copies. Anything missing or
+    unreadable is False: the reservation holds."""
+    cells = reserved[4].split(" ", 2)
+    if len(cells) != 3:
+        return False
+    call, record = cells[1], Path(cells[2])
+    try:
+        ds = load_sibling("devenv_state")
+        used, name, errors = False, None, []
+        with ds.regular_open(record) as fh:
+            for line in fh:
+                if call.encode() not in line:
+                    continue
+                entry = json.loads(line)
+                content = entry["message"]["content"] if entry["type"] in ("user", "assistant") else None
+                for block in content if isinstance(content, list) else []:
+                    if block.get("type") == "tool_use" and block.get("id") == call:
+                        used, name = True, block["input"].get("name")
+                    elif block.get("type") == "tool_result" and block.get("tool_use_id") == call:
+                        errors.append(block.get("is_error") is True)
+        if not (used and errors and all(errors)):
+            return False
+        lanes = record.parent if record.parent.name == "subagents" else record.with_suffix("") / "subagents"
+        try:
+            files = os.listdir(lanes)
+        except FileNotFoundError:  # no lane of this session ever started
+            files = []
+        named = re.compile(rf"agent-a{re.escape(name.strip())}-[0-9a-f]{{16}}\..+") if name else None
+        for file in files:
+            if file.endswith(".meta.json") and call.encode() in ds.regular_bytes(lanes / file):
+                return False
+            if named and named.fullmatch(file) and os.stat(lanes / file).st_mtime >= reserved[5]:
+                return False
+        return True
+    except Exception:  # what cannot be read proves nothing
+        return False
 
 
 def live_running(running: list, rows: list, now: float, cap: int) -> list:

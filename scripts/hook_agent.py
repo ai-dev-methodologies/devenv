@@ -60,8 +60,10 @@ Denied:
      its one confirmation round, which checks only that those findings are closed and needs no exemption. A call
      that passes reserves its round under the ledger's lock (review_rounds RUNNING_NAME); the reservation ends when
      the round is recorded, and one within the cap whose verdict file is unchanged also lapses after
-     review_rounds.RESERVE_SECONDS (review_rounds.live_running). This rule is judged after rule 5, so a call another
-     engine rule refuses reserves nothing. A link anywhere below the repository
+     review_rounds.RESERVE_SECONDS (review_rounds.live_running). A reservation whose call was refused after this gate
+     let it through (by another hook or the user) is let go by the key's next call, once the session record shows the
+     refusal and no lane of the call exists (review_rounds.never_started). This rule is judged after rule 5, so a call
+     another engine rule refuses reserves nothing. A link anywhere below the repository
      toplevel in the ledger's path is a refusal. Outside a git repository the ledger has no place: the round is not counted, the call
      passes this rule, and one `systemMessage` line says so (the other rules still apply).
   5. Order check: when `## dispatch-check` holds `command: <command line>` lines (user layer ~/.claude/devenv.local.md,
@@ -221,6 +223,11 @@ ADVICE_LINES, ADVICE_CHARS = 10, 300  # at most this many warning lines, each cu
 # round's key and number, and what the N check refuses; facts only, no step. Within ADVICE_CHARS with the longest key
 # and round (196 and 6 characters).
 STRUCTURE_NOTE = "{} r{} is reserved, unrecorded; N check refuses structure lanes not started after every unit row"
+# Rule 4's refusal for a running round: what to do when its lane ended without a verdict or its call started none.
+WAKE_LANE = (" If its lane started and ended without a verdict, do not wait: send that lane a message (SendMessage to "
+             "its name, or to its agent id when it has none) to finish this round; the reservation is its own. A call "
+             "refused before its lane started holds no round: the next call after the session record shows the refusal "
+             "passes.")
 # The prompt of a call with an order file is enough within this many characters; over it the call goes ahead with
 # CALL_NOTE. If one project wants another value, move it to `## lean-limits`.
 CALL_CHARS = 800
@@ -775,10 +782,11 @@ def exempt_problem(top: Path, key: str, rnd: int) -> str | None:
 
 
 def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str = "-",
-                   advice: list | None = None) -> str | None:
+                   advice: list | None = None, data: dict | None = None) -> str | None:
     """The refusal reason for a review round (a prompt with a `Verdict file:` line), or None. Outside a git
     repository the ledger has no place: the round is not counted and `notices` gets one line. `advice` gets the note
-    of round_problem. Raises Skip when the round ledger or the paths cannot be read."""
+    of round_problem; `data` is the hook's input, which names the call (review_rounds.call_ref). Raises Skip when the
+    round ledger or the paths cannot be read."""
     verdicts = field_values(prompt, VERDICT_FIELD)
     if not verdicts:
         return None
@@ -803,7 +811,8 @@ def review_problem(prompt, claude: Path, cwd: Path, notices: list, session: str 
         state_top, state = rr.state_location(cwd)
         with rr.locked_ledger(state, state_top) as (_, rows):  # judged and reserved under the ledger's lock
             return coded("verdict-unrecorded",
-                         round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice))
+                         round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice,
+                                       rr.call_ref(data or {})))
     except rr.Stop as exc:
         raise Skip(f"review round ledger: {exc.reason}")
 
@@ -841,12 +850,14 @@ def cap_problem(own: list, cap: int, top: Path, key: str, session) -> str | None
     return None
 
 
-def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice=None) -> str | None:
+def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, advice=None, call="") -> str | None:
     """review_problem's judgement under the ledger's lock: an unrecorded verdict, a reserved round of the key whose
     verdict was written but not recorded, the cap (one confirmation round after a round that reached it with H above
-    0), then a round of the same key that is still running. A call that passes reserves its round (review_rounds
-    RUNNING_NAME); a structure key's call that passes while a round of its unit (`<unit>`, `<unit>-goal`,
-    `<unit>-judge`) still holds adds STRUCTURE_NOTE for the first such round to `advice`, judging nothing."""
+    0), then a round of the same key that is still running, unless its call never started a lane
+    (review_rounds.never_started). A call that passes reserves its round (review_rounds RUNNING_NAME) with `call`, the
+    review_rounds.call_ref of the call, after the session; a structure key's call that passes while a round of its unit
+    (`<unit>`, `<unit>-goal`, `<unit>-judge`) still holds adds STRUCTURE_NOTE for the first such round to `advice`,
+    judging nothing."""
     entry = "<python> ~/.claude/scripts/devenv_engine.py review record"
     try:
         digest = rr.file_digest(path)
@@ -887,13 +898,15 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
     if why:
         return coded("round-cap", f"[devenv] Denied: {why}")
     mine = next((r for r, _ in live if r[0] == key), None)
+    if mine is not None and rr.never_started(mine):
+        live, mine = [(r, changed) for r, changed in live if r is not mine], None
     if mine is not None:
         until = time.strftime("%H:%M UTC", time.gmtime(mine[5] + rr.RESERVE_SECONDS))
         lapse = (f"It lapses when that round is recorded, or at {until} while its verdict file is unchanged."
                  if mine[1] <= cap else
                  f"Past the cap it does not lapse with time: record its verdict; if the verdict is lost, {lost} "
                  f"A round that never ran is cleared only by the user deleting that file; never write a verdict "
-                 f"yourself to clear it.")
+                 f"yourself to clear it.") + WAKE_LANE
         if key.endswith(rr.STRUCTURE_ENDING):
             # a lane whose start is not after a row of the unit can never record this round; a refusal for a start
             # marker that cannot be read, or a changed-while refusal, may pass on a later try, so neither is named
@@ -907,7 +920,7 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
                 f"[devenv] Denied: round {mine[1]} of review target {key} is running (called at "
                 f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(mine[5]))} with verdict file {mine[2]}); one round "
                 f"runs at a time. Wait for its verdict and record it, then call again. {lapse}")
-    rr.write_running(state, state_top, [r for r, _ in live] + [(key, done + 1, str(path), digest, session, now)])
+    rr.write_running(state, state_top, [r for r, _ in live] + [(key, done + 1, str(path), digest, session + call, now)])
     if advice is not None and key.endswith(rr.STRUCTURE_ENDING):
         unit = rr.unit_state([], key)["unit"]  # as the N check reads it
         held = next((r for r, _ in live if r[0] in (unit, unit + "-goal", unit + "-judge")), None)
@@ -917,14 +930,14 @@ def round_problem(rr, rows, state, state_top, key, path, claude, cwd, session, a
 
 
 def prompt_problem(prompt, claude: Path, cwd: Path, notices: list, session=None, subagent=False,
-                   advice: list | None = None) -> str | None:
+                   advice: list | None = None, data: dict | None = None) -> str | None:
     """The refusal reason from the order check (`## dispatch-check`) or the review round count, or None. The round
     is judged last, so the round it reserves belongs to a call that goes ahead. `advice` collects the warning lines
-    of the order checks and the note of a structure review (round_problem)."""
+    of the order checks and the note of a structure review (round_problem); `data` is the hook's input."""
     session = session if isinstance(session, str) and SESSION_KEY.fullmatch(session) else "-"
     return (coded("order-check", order_problem(prompt, claude, cwd, subagent, advice))
             or coded("order-seal", seal_problem(prompt, claude, cwd))
-            or coded("verdict-line", review_problem(prompt, claude, cwd, notices, session, advice)))
+            or coded("verdict-line", review_problem(prompt, claude, cwd, notices, session, advice, data)))
 
 
 def named_orders(orders, cwd: Path) -> list:
@@ -1226,7 +1239,7 @@ def decide(data: dict, claude: Path):
         # the exemption covers model and effort (and so the pins and the name); rounds and order checks still hold
         notices, advice = [], []
         problem = prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices, data.get("session_id"),
-                                 bool(data.get("agent_id")), advice)
+                                 bool(data.get("agent_id")), advice, data)
         out = deny(problem) if problem else None
         out = dict(out or {}, systemMessage="\n".join(notices)) if notices else out
         if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
@@ -1305,7 +1318,7 @@ def decide(data: dict, claude: Path):
             problem = coded("order-line", order_line_problem(tool_input.get("prompt"), kind, where, order_label, claude,
                                                              cwd.resolve(), subagent))
         problem = problem or prompt_problem(tool_input.get("prompt"), claude, cwd.resolve(), notices,
-                                            data.get("session_id"), bool(data.get("agent_id")), advice)
+                                            data.get("session_id"), bool(data.get("agent_id")), advice, data)
         out = deny(problem) if problem else None
     if naming_off:  # every check is done (a Skip above leaves the output to cannot()): the line goes out with it
         tail = once_per_session(claude, NAMING_OFF_PARTS, data.get("session_id"), str(cwd.resolve()))
