@@ -7,8 +7,9 @@ For an order it prints at most three lines. The first is one of `next: <command 
 `main: <what to decide>`, `done`, or `cannot tell: <why>; look at <file>`; then `why:`, then `note:` when there is one.
 For an area folder (a folder right under records_root) it prints one line per open order (sealed and not closed, or a
 draft with a recorded round or a lane record), the drafts and orders whose file did not change for STALE_DAYS days
-named in one line, and one fixed line about lanes. It reads only: the rounds, the seal, the closed marker, the lane
-record, this session's lanes and the outside runner's ledger, each through the function that already reads it; it
+named in one line (but no draft the registry records as Completed or Superseded), and one fixed line about lanes. It
+reads only: the registry, the verdict files, the rounds, the seal, the closed marker, the lane record, this session's
+lanes and the outside runner's ledger, each through the function that already reads it where there is one; it
 decides nothing a gate or a hook reads. Output holds fixed engine words, names, paths and times, never an order's text.
 The only thing it leaves is the usage record line of developer mode (usage_log.py).
 
@@ -190,6 +191,15 @@ class Unit:
             return None, 0
         row = max(enumerate(found), key=lambda p: (p[1][1], p[0]))[1]
         return row, seconds(row[6])
+
+    def judged(self, row):
+        """When the verdict of a ledger row was there: the last write of its file or the record time, the earlier. A
+        round is recorded some time after its verdict, and a fix committed in between is a fix."""
+        at = seconds(row[6])
+        name = re.compile(re.escape(row[0]) + r"-verdict(\.r[0-9]+)?\.md")
+        written = [p.stat().st_mtime_ns // 10 ** 9 for p in self.area.iterdir()
+                   if name.fullmatch(p.name) and p.is_file() and rr.file_digest(p) == row[5]]
+        return min(at, max(written, default=at))
 
     def order_lanes(self, name=None):
         wanted = str(self.area / f"{name or self.name}{dc.ORDER_SUFFIX}")
@@ -518,7 +528,9 @@ class Unit:
         """The fix pass, the next round or the sorting that H left, or None when no H is left."""
         rev, rev_at = self.last(need[0][0])
         jud, jud_at = self.last(need[1][0]) if len(need) > 1 else (None, 0)
-        if rev[2] > 0 and newest <= rev_at:
+        # commits and returns are compared with the verdict's own time; a running lane with the record time
+        rev_seen, jud_seen = self.judged(rev), self.judged(jud) if jud else 0
+        if rev[2] > 0 and newest <= rev_seen:
             found = self.waiting(lanes, rev_at)
             if found:
                 return found
@@ -527,12 +539,12 @@ class Unit:
                 return self.cap_refusal(rev[0]) or answer(
                     f"next: fix pass, then review round {rev[1] + 1}", "an exemption is recorded", NOT_SEEN)
             return answer(f"next: {step}", f"review round {rev[1]} has H {rev[2]} and nothing changed since "
-                          f"{when(rev_at)}", NOT_SEEN)
-        if jud is not None and jud[2] > 0 and newest <= jud_at:
+                          f"{when(rev_seen)}", NOT_SEEN)
+        if jud is not None and jud[2] > 0 and newest <= jud_seen:
             return self.waiting(lanes, jud_at) or answer(
                 "main: fix pass, close --triage, split, or record the debt and abandon",
-                f"the second judgment has H {jud[2]} and nothing changed since {when(jud_at)}", NOT_SEEN)
-        if rev[2] > 0 or (jud is not None and jud[2] > 0 and rev_at < newest):
+                f"the second judgment has H {jud[2]} and nothing changed since {when(jud_seen)}", NOT_SEEN)
+        if rev[2] > 0 or (jud is not None and jud[2] > 0 and rev_seen < newest):
             return self.cap_refusal(rev[0]) or answer(
                 f"next: {command('dispatch', 'plan', self.area, self.name, '--role', 'review')}",
                 f"a commit or a return after round {rev[1]}; round {rev[1] + 1} of {self.cap}")
@@ -623,6 +635,20 @@ def drafts_with_records(folder, home):
     return out
 
 
+def over_in_registry(folder):
+    """The names whose last registry row says Completed or Superseded."""
+    try:
+        text = (folder / dc.REGISTRY).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return set()
+    status = {}
+    for line in text.splitlines():
+        cells = line.strip().strip("|").split("|") if line.startswith("|") else []
+        if len(cells) > 1:
+            status[dc.report_name(cells[0])] = cells[1].strip()
+    return {name for name, state in status.items() if state.startswith(("Completed", "Superseded"))}
+
+
 def area_lines(folder, home):
     """The lines for an area folder: the open orders of `dispatch audit`, the drafts with records, the stale names."""
     code, audit = dc.audit(folder, home)
@@ -631,15 +657,16 @@ def area_lines(folder, home):
     names = [m.group(1) for m in (re.match(r"audit: open order (\S+) \(", ln) for ln in audit) if m]
     drafts = [n for n in drafts_with_records(folder, home) if n not in names]
     lines, old = [], []
+    over = over_in_registry(folder)
     for name in sorted(names + drafts):
         path = folder / f"{name}{dc.ORDER_SUFFIX}"
-        if time.time() - path.stat().st_mtime > STALE_DAYS * 86400:
-            old.append(name)
-        else:
+        if time.time() - path.stat().st_mtime <= STALE_DAYS * 86400:
             lines.append(f"{name}: {next_of(path, home)[0]}")
+        elif name in names or name not in over:  # a sealed order stays until it is closed, whatever its row says
+            old.append(name)
     if old:
         lines.append(f"unchanged for {STALE_DAYS} days or more: {', '.join(old)}")
-    if not names and not drafts:
+    if not lines:
         lines.append("no open order")
     return lines + ["A lane sent without an order file is not listed here; `lanes table` shows it."]
 

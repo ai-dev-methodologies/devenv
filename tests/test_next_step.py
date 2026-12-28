@@ -172,6 +172,12 @@ class Case(unittest.TestCase):
     def closed_row(self, *names):
         self.registry("".join(f"| {n} | Completed 2026-01-01 00:00 | ok |\n" for n in names or ("demo",)))
 
+    def judged(self, file, written, recorded, h=1, key=None):
+        """A verdict file last written at `written` and put in the ledger at `recorded`."""
+        path = self.verdict(file, h=h, when=recorded, key=key)
+        os.utime(path, (written, written))
+        return path
+
     # --- running ------------------------------------------------------------------------------------------
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "DEVENV_USAGE_LOG")}
@@ -487,6 +493,62 @@ class GradeFourReviewRunningTests(Case):
         self.first("wait: rev, sent ")
 
 
+class FixBeforeRecordTests(Case):
+    """A round is recorded some time after its verdict is written: what changed in between is seen as changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.order()
+        self.seal()
+        self.returned()
+
+    def test_a_commit_between_the_verdict_and_the_record_asks_for_the_next_round(self):
+        self.judged("demo-verdict.md", written=T0 + 100, recorded=T0 + 300)
+        self.commit(T0 + 200)
+        line, _ = self.first("next: ")
+        self.assertIn("--role review", line)
+
+    def test_the_numbered_file_of_a_later_round_is_the_one_timed(self):
+        self.verdict("demo-verdict.md", h=1, when=T0 + 100)
+        self.commit(T0 + 150)
+        self.judged("demo-verdict.r2.md", written=T0 + 200, recorded=T0 + 300, key="demo")
+        self.commit(T0 + 250)
+        line, _ = self.first("next: ")
+        self.assertIn("--role review", line)
+
+    def test_a_commit_after_the_record_asks_for_the_next_round(self):
+        self.judged("demo-verdict.md", written=T0 + 100, recorded=T0 + 110)
+        self.commit(T0 + 200)
+        line, _ = self.first("next: ")
+        self.assertIn("--role review", line)
+
+    def test_a_commit_before_the_verdict_is_no_fix(self):
+        self.commit(T0 + 100)
+        self.judged("demo-verdict.md", written=T0 + 200, recorded=T0 + 300)
+        self.first("next: fix pass")
+
+    def test_a_verdict_file_of_other_bytes_or_no_file_leaves_the_record_time(self):
+        path = self.judged("demo-verdict.md", written=T0 + 100, recorded=T0 + 300)
+        self.commit(T0 + 200)
+        path.write_text("# edited\nH 1 · M 0 · L 0\n", encoding="utf-8")
+        os.utime(path, (T0 + 100, T0 + 100))
+        self.first("next: fix pass")
+        path.unlink()
+        self.first("next: fix pass")
+
+
+class SecondJudgmentFixBeforeRecordTests(Case):
+    def test_a_commit_between_the_second_judgment_and_its_record_is_confirmed_by_review(self):
+        self.order(grade="④", rows=["demo-verdict.md", "demo-judge-verdict.md"])
+        self.seal()
+        self.returned()
+        self.verdict("demo-verdict.md", h=0, when=T0 + 100)
+        self.judged("demo-judge-verdict.md", written=T0 + 200, recorded=T0 + 400, key="demo-judge")
+        self.commit(T0 + 300)
+        line, _ = self.first("next: ")
+        self.assertIn("--role review", line)
+
+
 class NotOwnStageTests(Case):
     def test_a_plan_stage_and_a_grade_one_order_close_without_a_review(self):
         for grade, stage in (("③", "계획"), ("①", "구현")):
@@ -645,6 +707,39 @@ class AreaTests(Case):
         proc = self.run_next(self.area)
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertIn("no open order", proc.stdout)
+
+
+class AreaRegistryTests(Case):
+    """An old draft the registry records as over is not named among the unchanged ones."""
+
+    def drafts(self, *names):
+        for name in names:
+            self.order(name, age=4 * 86400)
+            self.sent("lane", T0 + 10, order=name)
+
+    def area_output(self):
+        proc = self.run_next(self.area)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return proc.stdout
+
+    def test_a_completed_or_superseded_draft_is_left_out(self):
+        self.drafts("finished", "replaced", "reopened")
+        self.registry("| finished | Completed | ok |\n| `replaced-order.md` | Superseded 2026-01-01 00:00 | ok |\n"
+                      "| reopened | Active 2026-01-01 00:00 | ok |\n| reopened | Completed 2026-01-02 00:00 | ok |\n")
+        out = self.area_output()
+        for name in ("finished", "replaced", "reopened", "unchanged for"):
+            self.assertNotIn(name, out)
+        self.assertIn("no open order", out)
+
+    def test_an_active_draft_one_with_no_row_and_a_sealed_order_stay(self):
+        self.drafts("running", "bare", "again", "sealed")
+        self.seal("sealed")
+        self.registry("| running | Active 2026-01-01 00:00 | ok |\n| again | Completed 2026-01-01 00:00 | ok |\n"
+                      "| again | Active 2026-01-02 00:00 | ok |\n| sealed | Completed 2026-01-01 00:00 | ok |\n")
+        out = self.area_output()
+        stale = next(ln for ln in out.splitlines() if ln.startswith("unchanged for"))
+        self.assertEqual("again, bare, running, sealed", stale.split(": ", 1)[1], out)
+        self.assertNotIn("no open order", out)
 
 
 class UsageTests(Case):
