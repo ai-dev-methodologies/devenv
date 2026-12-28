@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 GATES = ("dispatch_check.py", "review_rounds.py", "evidence_seal.py", "lane_ledger.py")
 SINK_CALLS = {"deny": 0, "coded": 1, "cannot": 0, "NotOwn": 0, "Stop": -1, "no": 0}  # the argument with the words
-SINK_KEYWORDS = ("reason", "text", "what", "why")  # the same argument, given by name
+REFUSAL_DICT_KEYS = ("hookSpecificOutput", "decision", "permissionDecisionReason")  # a dict a hook answers with
+SINK_KEYWORDS =("reason", "text", "what", "why")  # the same argument, given by name
 SINK_FUNCTIONS = re.compile(r"(_problem|_refusal|_reason|^reason_text|_reason_text)$")
 GATE_LABEL = re.compile(r"(order|close|merge|plan|audit|live|dispatch_check|paths): ")
 # gate lines that refuse nothing: a pass, a count, a note or a line that is itself the next step
@@ -305,7 +306,8 @@ class Module:
         """A refusal that is read where it is made: a sink call, or a dict (call) that holds the reason."""
         if isinstance(node, ast.Call):
             return called(node) in self.sinks or refusal_keywords(node) is not None
-        return isinstance(node, ast.Dict)
+        return isinstance(node, ast.Dict) and any(isinstance(k, ast.Constant) and k.value in REFUSAL_DICT_KEYS
+                                                  for k in node.keys)
 
 
 def called(node):
@@ -549,7 +551,7 @@ class Reader:
                 got = self.resolve(value, mod, func, seen) if index is None \
                     else self.element(value, index, mod, func, seen)
                 (added if augmented else base).extend(got)
-            base = list(dict.fromkeys(base))
+            base = list(dict.fromkeys(base + (unknown if bound_otherwise(func, name) else [])))
             joined = [combine([[a], [b]], a[1] or b[1])[0] for a in base for b in added][:MAX_VARIANTS]
             return base + joined
         if func and name in {a.arg for a in ast.walk(func.args) if isinstance(a, ast.arg)}:
@@ -587,6 +589,18 @@ def assigned(func, name):
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
             out.append((node.value, None, True))
     return out
+
+
+def bound_otherwise(func, name):
+    """True when `name` also gets a value no `=` shows: a parameter, or bound by for, with, except or `:=`."""
+    for node in ast.walk(func):
+        if isinstance(node, ast.arg) and node.arg == name or isinstance(node, ast.ExceptHandler) and node.name == name:
+            return True
+        target = node.target if isinstance(node, (ast.For, ast.AsyncFor, ast.NamedExpr)) else \
+            node.optional_vars if isinstance(node, ast.withitem) else None
+        if target and any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(target)):
+            return True
+    return False
 
 
 def leftmost(node):
@@ -693,6 +707,17 @@ class DeadEnds(unittest.TestCase):
                   'def y_refusal():\n    return deny(R)\n')
         reader = Reader(ROOT / "absent", {"hook_new.py": source}).read()
         self.assertEqual(set(), reader.dynamic)
+
+    def test_the_reader_counts_words_a_name_gets_another_way_and_a_plain_dict(self):
+        source = ('def a(xs):\n    why = None\n    for why in xs:\n        pass\n    return deny(why)\n'
+                  'def b(x):\n    why = None\n    if why := f(x):\n        return deny(why)\n'
+                  'def c():\n    why = None\n    try:\n        f()\n    except OSError as why:\n'
+                  '        return deny(why)\n'
+                  'def d():\n    why = None\n    with f() as why:\n        pass\n    return deny(why)\n'
+                  'def e(text=None):\n    text = text or "[devenv] Denied: no. Ask the user."\n    return deny(text)\n'
+                  'def g_problem(x):\n    return {"first": x}\n')
+        reader = Reader(ROOT / "absent", {"hook_new.py": source}).read()
+        self.assertEqual({"a", "b", "c", "d", "e", "g_problem"}, {function for _, function, _ in reader.dynamic})
 
     def test_no_row_holds_a_text_that_names_a_next_step(self):
         """A row that fits such a text would still fit it after the next step is gone."""
