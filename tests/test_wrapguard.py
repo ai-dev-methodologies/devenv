@@ -1,5 +1,5 @@
 """Tests for a command that scripts/run_detached.py runs (scripts/hook_read.py, order wrapguard, C-45): the call is asked
-as the plain command it stands for, `>LOG; cd DIR && COMMAND`, and then as it is written, so a wrapped command, its
+as the plain command it stands for, `>LOG && cd DIR && COMMAND`, and then as it is written, so a wrapped command, its
 `--log` and its `--cwd` get the answer and the words of the plain one, and nothing refused before passes. With it: a
 file or a tree copied into the state folder of the records is judged by the name it lands under (TD-153).
 
@@ -11,6 +11,7 @@ import contextlib
 import functools
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -78,8 +79,15 @@ REFUSED = {
     "F3": ("3 3 3 3", f"@ --log /tmp/x.log '--cwd' {D} -- rm a.jsonl"),
     "F4": ("14 14 14 14", f'@ "--log"={SEALS}/new.json -- echo ok'),
     "F6": ("14 14 10 10", '@ "--log=/tmp/x.log" "--cwd=.improve/state" -- cp ../../docs/review-rounds.tsv .'),
-    # a limit the README names: the folder of a wrapped call is read for a plain command behind it too
-    "F5": ("3 3 3 3", f"@ --log /tmp/x.log --cwd {D} -- ls; echo a > n.jsonl"),
+    # a limit the README names: the folder of a wrapped call is read for a plain command behind its `&&` too
+    "F5": ("3 3 3 3", f"@ --log /tmp/x.log --cwd {D} -- ls && echo a > n.jsonl"),
+    # behind a command that may fail, the folder is as certain as in the plain call
+    "F7": ("3 3 3 3", f"mkdir -p scratch/l && cd {D} && @ --log /tmp/x.log -- rm a.jsonl"),
+    "F8": ("3 3 3 3", f"ls && cd docs && @ --log /tmp/x.log --cwd {D} -- rm a.jsonl"),
+    # a file copied with the options for a tree
+    "F9": ("14 14 10 10", "cd .improve/state && cp -a ../../docs/review-rounds.tsv ."),
+    "F10": ("14 14 10 10", "cd .improve/state && cp -R ../../docs/review-rounds.tsv ."),
+    "F11": ("10 14 10 10", "cp -a docs/review-rounds.tsv lnk/"),
 }
 SAME = {  # answered as before
     "P1a": ("- - - -", f"@ --log /tmp/x.log -- {RUNNER} --changed main --jobs 2"),
@@ -99,6 +107,10 @@ SAME = {  # answered as before
     "P4c": ("- 14 - -", "cp -R tests/. .improve/state/"),
     "P4d": ("- 14 - -", f"cp {ROUNDS} /tmp/"),
     "K1": ("- 14 - -", f"@ --log /tmp/x.log -- cat {ROUNDS}"),
+    "P6": ("- - - -", f"@ --log /tmp/x.log --cwd {D} -- ls; echo a > n.jsonl"),
+    "P7": ("- 14 - -", f"cp -a {ROUNDS} /tmp/"),
+    "P8": ("- - - -", "cp -a docs/review-rounds.tsv scratch/"),
+    "P9": ("- 14 - -", "cp -R docs/note.md .improve/state/"),
     # an option word that is only known when it runs is read as it is spelled
     "P5": ("- - - -", '@ --log="$L" --cwd="$D" -- sleep 60'),
 }
@@ -201,6 +213,25 @@ class TestCost(WrapGuardCase):
             with self.subTest(line):
                 self.assertEqual(runs(line), runs("\n".join([line] * 40)))
 
+    def test_the_hook_asks_git_once_for_a_folder_in_one_call(self):
+        count, line = [], f"{RD} --log /tmp/x.log --cwd scratch -- sleep 60"
+
+        def counted(args, *rest, **kw):
+            count.extend([args] if args[:1] == ["git"] else [])
+            return self.run_git(args, *rest, **kw)
+        for kind in (MAIN, SUB):
+            data = {"tool_name": "Bash", "cwd": str(self.top / "bare"), "session_id": "s",
+                    "tool_input": {"command": "\n".join([line] * 6)}, **({"agent_id": "a1"} if kind else {})}
+            count.clear()
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            with mock.patch.object(subprocess, "run", counted), mock.patch("sys.stdin", io.StringIO(json.dumps(data))), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual((0, ""), (hook.main([]), said.getvalue()))
+            with self.subTest(kind=kind):
+                self.assertEqual(1, len(count))
+                self.assertEqual({}, hook.SHARED)  # only while the call is judged
+
 
 class TestFailure(WrapGuardCase):
     """An error in reading the wrapped call: the main session gets the answer to the call as it is written, for an error
@@ -222,7 +253,7 @@ class TestFailure(WrapGuardCase):
         decide = hook_read.decide
 
         def broken(data, root, free=True):
-            if ">/tmp/x.log;" in data["tool_input"]["command"]:
+            if ">/tmp/x.log &&" in data["tool_input"]["command"]:
                 raise ValueError("made up")
             return decide(data, root, free)
         self.check("decide", broken)

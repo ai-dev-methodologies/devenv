@@ -158,7 +158,7 @@ recorded `on: false`); the guards below act in every project.
     certain, a `cp` of a tree by where its content lands (standing_acts, standing_hit). What is not read for certain is
     not asked.
   - Detached runs (order wrapguard): a Bash call that names run_detached.py is asked first as the plain call it stands
-    for, `>LOG; cd DIR && COMMAND` (without_detached), by every rule here, then as it is written.
+    for, `>LOG && cd DIR && COMMAND` (without_detached), by every rule here, then as it is written.
   - Installed clone (order liveinstall): while the user layer holds `## live-install` (rules_layer.live_install), a Bash
     call every other rule passed that moves the clone it names, or installs a plugin from it, goes on only as a
     `checkout --detach <commit>` alone, to a commit with a green live record (install_refusal). Reads, `fetch` and any
@@ -253,10 +253,18 @@ class Parser(argparse.ArgumentParser):
         raise ArgumentError(message)
 
 
+SHARED = {}  # while main() judges its one call: the rules_layer that asks git once for a folder, which nothing changes
+
+
 def load_sibling(name):
+    if name in SHARED:
+        return SHARED[name]
     spec = importlib.util.spec_from_file_location(f"devenv_{name}", Path(__file__).with_name(name + ".py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if SHARED and name == "rules_layer":
+        module.git_layers = functools.lru_cache(None)(module.git_layers)
+        SHARED[name] = module
     return module
 
 
@@ -4974,6 +4982,8 @@ def standing_acts(reading, cwd, root):
             act["over" if how == "tree" else "to"] |= {os.path.normpath(full).lower(), led.lower()}
         for word in sources if kind == "tree" and there else ():
             source, last = os.path.join(folder, word), os.path.basename(word)
+            if last and not os.path.isdir(source) and state()(real):  # a file: by its name, as above
+                act["to"].add(os.path.join(real, last.lower()))
             # `last` is empty behind a closing `/`, which BSD and GNU cp read two ways
             if last in ("", "..") or os.path.islink(source) or not os.path.isdir(source):
                 continue
@@ -7031,8 +7041,9 @@ DETACHED = "run_detached"  # scripts/run_detached.py
 
 def without_detached(command):
     """`command` with each `run_detached.py start --log LOG [--cwd DIR] [--name NAME] -- COMMAND` in it spelled as what
-    it does, `<the words before it> >LOG; cd DIR && COMMAND`, so every guard reads the command, the log and the folder
-    as in a plain call. Any command of the call with the words `start` and, after it, `--` is one, whatever runs
+    it does, `<the words before it> >LOG && cd DIR && COMMAND`, so every guard reads the command, the log and the folder
+    as in a plain call (`&&`, for behind `;` a folder that a command before it may keep from being reached is not
+    certain). Any command of the call with the words `start` and, after it, `--` is one, whatever runs
     the script (python, `uv run`, a variable), once the call names the script. The last one alone when one before it
     has a DIR, for what follows would be read from there: decide asks the text again. None when the call has none."""
     edits = set()
@@ -7054,7 +7065,7 @@ def without_detached(command):
         start, stop = (at + n for n in words[last]["span"])
         if at >= 0 and command[start:stop] == words[last]["raw"]:
             log, cwd = given.get("--log"), given.get("--cwd")
-            edits.add((start, stop, f">{log}; " if log else "; ", f"cd {cwd} &&" if cwd else ""))
+            edits.add((start, stop, f">{log} && " if log else " && ", f"cd {cwd} &&" if cwd else ""))
     edits = sorted(edits)
     for start, stop, log, cwd in reversed(edits[-1:] if any(e[3] for e in edits[:-1]) else edits):
         command = command[:start] + log + cwd + command[stop:]
@@ -7201,11 +7212,14 @@ def main(argv=None):
     if not isinstance(data, dict):
         print("hook_read: stdin is not a JSON object; call passed unchecked", file=sys.stderr)
         return 1
+    SHARED["judging"] = None
     try:
         out, counters, lean_on = judged(data, args.root)
     except ValueError as exc:
         print(f"hook_read: unexpected input ({exc}); call passed unchecked", file=sys.stderr)
         return 1
+    finally:
+        SHARED.clear()
     if out is None:
         note_lane_file(data, args.root)
     if counters is not None:
