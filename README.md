@@ -143,6 +143,8 @@ The goal is the first paragraph of this README. The foundation does four jobs, a
 | 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | [Handoff and Resume](#handoff-and-resume), [Context Stop Hook](#context-stop-hook) |
 | 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle, the machine setup and the `points` table (every override point with its value in use and what happens when it is left alone) work. Not built: a project setup that asks for a value and writes it, adding items at further places, and replacing a device with the project's own tool | [Rule Layers](#rule-layers), [Baseline](#baseline) |
 
+In a unit the main session starts as a loop, the review lane and the implementation lane pass findings and fixes to each other directly, and the main session takes the one last return and records the rounds; whether this becomes the default procedure is decided after five units are measured. One judgment from outside the loop still follows it.
+
 Principles ([Design Principles](docs/blueprint.md#3-design-principles-the-engine-owns-the-rules-the-layers-own-the-values) keeps the reasons and the code that holds each):
 
 - The frame and direction of the harness are controlled, and inside them the model works on its own judgment.
