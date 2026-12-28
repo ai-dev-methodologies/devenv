@@ -23,8 +23,8 @@
            goes to standard output before the run, which is then that of `--only`. When the files cannot be picked,
            every file runs and one `whole: <reason>` line per reason says why: BASE is no commit; git does not answer;
            the root is not the top of its work tree; a file of tests/ other than tests/test_*.py changed (a test
-           helper); scripts/test_runner.py changed; no test file reaches a changed code file; no test file is picked at
-           all. When nothing changed, nothing runs and the exit code is 3. Not with `--only`.
+           helper); scripts/test_runner.py changed; a file under baseline/ changed (tests read that bundle folder by
+           folder); no test file reaches a changed code file; no test file is picked at all. When nothing changed, nothing runs and the exit code is 3. Not with `--only`.
 --list     with `--changed`: print the `pick` or `whole` lines and `picked <k> of <n> files`, and run nothing.
 --jobs     files run at the same time (default 2, so other work on the machine keeps its CPU; never above the number
            of files, whatever the value).
@@ -216,6 +216,8 @@ def pick_tests(root, changed, names):
             whole.append(f"a test helper changed: {rel}")
         if rel == "scripts/test_runner.py":
             whole.append(f"the runner changed: {rel}")
+        if p.parts[0] == "baseline":  # tests read the bundle folder by folder, so no name leads to all of them
+            whole.append(f"a file of the baseline bundle changed: {rel}")
         if test_file:
             pick(p.name, "changed")
         searched = [(word_of(rel), f"names {rel}")]

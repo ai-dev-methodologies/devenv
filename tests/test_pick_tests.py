@@ -41,6 +41,7 @@ SOURCES = {
     "notes.txt": "a\n",
     "GUIDE.md": "# guide\n",
     "tests/helper.py": "H = 1\n",
+    "baseline/files/agents/low.md": "lines: 1\n",
     ".gitignore": "ignored/\n",
 }
 BODY = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n"
@@ -265,6 +266,10 @@ class Whole(PickCase):
     def test_a_file_in_a_folder_of_tests_is_a_helper(self):
         self.write("tests/fixtures/test_data.py", "x\n")
         self.assert_whole("a test helper changed: tests/fixtures/test_data.py")
+
+    def test_a_file_of_the_baseline_bundle_changed(self):
+        self.change("baseline/files/agents/low.md")  # tests read the bundle folder by folder, naming no file
+        self.assert_whole("a file of the baseline bundle changed: baseline/files/agents/low.md")
 
     def test_the_runner_changed(self):
         self.change("scripts/test_runner.py")
