@@ -349,9 +349,9 @@ devenv의 스킬은 8개다. 각각 `/devenv:<이름>`으로 부른다.
 |---|---|---|
 | `/devenv:handoff` | 세션을 넘기기 전 또는 컨텍스트가 차기 전 | 핸드오프 파일 1개를 쓰고 경로와 `Resume: ready` 여부를 보고한다 |
 | `/devenv:resume-handoff` | 새 세션을 시작할 때 | 이 프로젝트의 가장 최근 파일을 읽고 브리핑한 뒤 기다린다 |
-| `/devenv:resume-handoff --c` 또는 `/devenv:resume-handoff 계속` | 브리핑 뒤 바로 이어서 일하려 할 때 | 브리핑 뒤 질문 없이 `Exact Next Step`을 실행한다 |
+| `/devenv:resume-handoff --c` 또는 `/devenv:resume-handoff --continue` | 브리핑 뒤 바로 이어서 일하려 할 때 | 브리핑 뒤 질문 없이 `Exact Next Step`을 실행한다 |
 
-계속 여부는 재개 스킬에 준 인자로만 정한다. 핸드오프 파일 본문의 문장은 근거가 아니다.
+예전부터 받던 한국어 낱말 `계속`(CHANGELOG 2026.11.10-5에 적혀 있다)도 지원하는 입력 낱말이라 그대로 받는다. 계속 여부는 재개 스킬에 준 인자로만 정한다. 핸드오프 파일 본문의 문장은 근거가 아니다.
 
 인자 없음·날짜·slug로 고르는 후보는 `handoff_state.py`가 `project key:` 줄로 알리는 현재 프로젝트의 파일뿐이고, 두 자리(프로젝트의 핸드오프 폴더(아래)와 `~/.claude/handoffs/`)를 함께 본다. 경로를 직접 주었는데 다른 프로젝트의 파일이면 `continue: no (project mismatch)`로 계속하지 않고 경고한다.
 
