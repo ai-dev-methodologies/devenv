@@ -17,8 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "test_runner.py"
-SUMMARY = re.compile(r"^files (\d+)/(\d+) rc0 (\d+) ran (\d+) failed (\d+) timeout (\d+) skipped (\d+) log (.+)$")
-LINE = re.compile(r"^(\S+) rc=(-?\d+) ran=(\d+) (ok|failed|timeout|skipped) secs=\d+\.\d$")
+SUMMARY = re.compile(r"^files (\d+)/(\d+) rc0 (\d+) ran (\d+) failed (\d+) timeout (\d+) skipped (\d+) log (.+) unstable (\d+)$")
+LINE = re.compile(r"^(\S+) rc=(-?\d+) ran=(\d+) (ok|failed|timeout|skipped|alone-ok|alone-failed) secs=\d+\.\d$")
 
 PASSING = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
 FAILING = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): self.fail('boom')\n"
@@ -128,7 +128,7 @@ class CountAndStatusTests(RunnerCase):
         self.assertEqual(1, proc.returncode)
         found = self.summary(proc)
         self.assertEqual(("2", "2", "1", "3", "1", "0"), found.groups()[:6])
-        by_name = {line.split()[0]: line for line in self.log_lines()}
+        by_name = {line.split()[0]: line for line in self.log_lines() if " alone-" not in line}
         self.assertRegex(by_name["test_f.py"], r"rc=1 ran=1 failed ")
         self.assertRegex(by_name["test_a.py"], r"rc=0 ran=2 ok ")
 
@@ -359,6 +359,7 @@ class ParallelTests(RunnerCase):
         self.add("test_b.py", self.rendezvous("b", ["a"]))
         proc = self.run_runner("--jobs", "2")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual("0", self.summary(proc).group(9))
 
     def test_serial_runs_one_file_at_a_time(self):
         self.add("test_a.py", self.spans("a"))
@@ -381,23 +382,241 @@ class ParallelTests(RunnerCase):
             self.add(f"test_{name}.py", self.rendezvous(name, others, seconds=3))
         proc = self.run_runner()
         # three files each wait for the other two: the first two run together and cannot meet the third, which
-        # only starts when one of them has ended
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        self.assertEqual("3", self.summary(proc).group(2))
-        self.assertEqual(3, len(self.log_lines()))
+        # only starts when one of them has ended; alone they then find the marks and pass
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertEqual(2, sum(" failed " in line for line in self.log_lines()), self.log_lines())
+        self.assertEqual(2, sum(" alone-ok " in line for line in self.log_lines()), self.log_lines())
 
     def test_two_files_meet_by_default(self):
         self.add("test_a.py", self.rendezvous("a", ["b"]))
         self.add("test_b.py", self.rendezvous("b", ["a"]))
         proc = self.run_runner()
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual("0", self.summary(proc).group(9))
 
     def test_jobs_above_the_default_are_allowed(self):
         for name, others in (("a", ["b", "c"]), ("b", ["a", "c"]), ("c", ["a", "b"])):
             self.add(f"test_{name}.py", self.rendezvous(name, others))
         proc = self.run_runner("--jobs", "3")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual("0", self.summary(proc).group(9))
+
+
+class AloneTests(RunnerCase):
+    """A file that failed beside other files runs once more, alone. What a generated file does depends on how many
+    times it has been started (a count kept in a file), so no load or timing decides which run fails."""
+
+    PASS = "def test_a(self): pass"
+    FAIL = "def test_a(self): self.assertLess(7.5, 5)"
+    HANG = "def test_a(self): time.sleep(120)"
+    SKIP = "@unittest.skip('later')\n"  # joined at run time: written out before the next line it reads as an address
+
+    def by_run(self, name, first, later):
+        """A test file whose test class holds the methods `first` in its first start and `later` in every other."""
+        head = textwrap.dedent(f"""
+            import time, unittest
+            from pathlib import Path
+            COUNT = Path({str(self.marks)!r}, {name!r})
+            N = int(COUNT.read_text()) + 1 if COUNT.exists() else 1
+            COUNT.write_text(str(N))
+        """)
+        body = "class T(unittest.TestCase):\n" + "{}"
+        return (head + "if N == 1:\n" + textwrap.indent(body.format(textwrap.indent(first, "    ")), "    ")
+                + "\nelse:\n" + textwrap.indent(body.format(textwrap.indent(later, "    ")), "    ") + "\n")
+
+    def once(self, name):
+        self.add(name, self.by_run(name, self.FAIL, self.PASS))
+
+    def starts(self, name):
+        return int((self.marks / name).read_text())
+
+    def lines_of(self, name):
+        return [line.rsplit(" ", 1)[0] for line in self.log_lines() if line.split()[0] == name]  # without secs=
+
+    def last(self, proc):
+        found = SUMMARY.match(proc.stdout.splitlines()[-1])
+        self.assertIsNotNone(found, proc.stdout + proc.stderr)
+        return dict(zip(("logged", "found", "rc0", "ran", "failed", "timeout", "skipped", "log", "unstable"),
+                        found.groups()))
+
+    def unstable_lines(self, proc):
+        return [line for line in proc.stdout.splitlines() if line.startswith("unstable ")]
+
+    def assert_stays_failed(self, proc, name):
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(("1", "0"), (self.last(proc)["failed"], self.last(proc)["unstable"]))
+        self.assertEqual([], self.unstable_lines(proc))
+        self.assertEqual(2, self.starts(name))
+        self.assertIn(" alone-failed", self.lines_of(name)[-1])
+
+    def test_a_file_that_fails_only_beside_another_is_unstable_and_the_run_passes(self):
+        self.add("test_a.py")
+        self.once("test_once.py")
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(["unstable test_once.py: failed beside other files, passed alone"],
+                         proc.stdout.splitlines()[:-1])
+        found = self.last(proc)
+        self.assertEqual(("2", "2", "2", "3", "0", "0", "0", "1"), tuple(found[k] for k in (
+            "logged", "found", "rc0", "ran", "failed", "timeout", "skipped", "unstable")))
+        self.assertEqual(2, self.starts("test_once.py"))
+        self.assertEqual(["test_once.py rc=1 ran=1 failed", "test_once.py rc=0 ran=1 alone-ok"],
+                         self.lines_of("test_once.py"))
+        for line in self.log_lines():
+            self.assertRegex(line, LINE)
+        out = Path(str(self.log) + ".d")
+        self.assertIn("7.5 not less than 5", (out / "test_once.py.txt").read_text(encoding="utf-8"))
+        self.assertRegex((out / "test_once.py.alone.txt").read_text(encoding="utf-8"), r"(?m)^OK$")
+
+    def test_a_log_with_alone_lines_can_be_used_again(self):
+        self.add("test_a.py")
+        self.once("test_once.py")
+        self.assertEqual(0, self.run_runner().returncode)
+        second = self.run_runner()
+        self.assertEqual(0, second.returncode, second.stdout + second.stderr)
+        self.assertEqual(2, len(self.log_lines()))
+        self.assertFalse((Path(str(self.log) + ".d") / "test_once.py.alone.txt").exists())
+
+    def test_a_file_that_also_fails_alone_stays_a_failure(self):
+        self.add("test_a.py")
+        self.add("test_bad.py", self.by_run("test_bad.py", self.FAIL, self.FAIL))
+        proc = self.run_runner()
+        self.assert_stays_failed(proc, "test_bad.py")
+        self.assertEqual("1", self.last(proc)["rc0"])
+        self.assertEqual(["test_bad.py rc=1 ran=1 failed", "test_bad.py rc=1 ran=1 alone-failed"],
+                         self.lines_of("test_bad.py"))
+
+    def test_one_real_failure_and_one_unstable_file_are_told_apart(self):
+        self.add("test_bad.py", self.by_run("test_bad.py", self.FAIL, self.FAIL))
+        self.once("test_once.py")
+        proc = self.run_runner()
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(("1", "1"), (self.last(proc)["failed"], self.last(proc)["unstable"]))
+        self.assertEqual(["unstable test_once.py: failed beside other files, passed alone"], self.unstable_lines(proc))
+
+    def test_three_failed_files_are_each_run_again(self):
+        self.add("test_a.py")
+        names = [f"test_once{i}.py" for i in (1, 2, 3)]
+        for name in names:
+            self.once(name)
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(("0", "3"), (self.last(proc)["failed"], self.last(proc)["unstable"]))
+        self.assertEqual([2, 2, 2], [self.starts(n) for n in names])
+        self.assertEqual(3, len(self.unstable_lines(proc)))
+
+    def test_four_failed_files_are_not_run_again(self):
+        self.add("test_a.py")
+        names = [f"test_once{i}.py" for i in (1, 2, 3, 4)]
+        for name in names:
+            self.once(name)
+        proc = self.run_runner()
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(("4", "0"), (self.last(proc)["failed"], self.last(proc)["unstable"]))
+        self.assertEqual([1, 1, 1, 1], [self.starts(n) for n in names])
+        self.assertEqual(5, len(self.log_lines()))
+
+    def test_one_file_at_a_time_runs_nothing_again(self):
+        self.add("test_a.py")
+        for args in (("--serial",), ("--jobs", "1"), ("--only", "test_once.py")):
+            with self.subTest(args=args):
+                (self.marks / "test_once.py").unlink(missing_ok=True)
+                self.once("test_once.py")
+                proc = self.run_runner(*args)
+                self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+                self.assertEqual(("1", "0"), (self.last(proc)["failed"], self.last(proc)["unstable"]))
+                self.assertEqual(1, self.starts("test_once.py"))
+                self.assertEqual(["test_once.py rc=1 ran=1 failed"], self.lines_of("test_once.py"))
+
+    def test_a_file_whose_every_test_is_skipped_alone_stays_a_failure(self):
+        self.add("test_a.py")
+        self.add("test_skips.py", self.by_run(
+            "test_skips.py", self.FAIL + "\ndef test_b(self): pass",
+            self.SKIP + "def test_a(self): pass\n" + self.SKIP + "def test_b(self): pass"))
+        self.assert_stays_failed(self.run_runner(), "test_skips.py")
+
+    def test_a_file_that_died_beside_others_and_only_skips_alone_stays_a_failure(self):
+        # no `Ran` line beside the others: a count of 0 tells nothing, so only `ok` itself keeps the skip out
+        self.add("test_a.py")
+        self.add("test_dies.py", self.by_run("test_dies.py", "def test_a(self): __import__('os')._exit(1)",
+                                             self.SKIP + "def test_a(self): pass"))
+        self.assert_stays_failed(self.run_runner(), "test_dies.py")
+
+    def test_a_file_that_runs_fewer_tests_alone_stays_a_failure(self):
+        self.add("test_a.py")
+        self.add("test_fewer.py", self.by_run(
+            "test_fewer.py", self.FAIL + "\ndef test_b(self): pass\ndef test_c(self): pass", self.PASS))
+        self.assert_stays_failed(self.run_runner(), "test_fewer.py")
+
+    def test_a_test_skipped_alone_is_not_one_that_ran(self):
+        # the same `Ran 2`, but the test that failed did not run; the skip line its message quotes is not the result
+        self.add("test_a.py")
+        self.add("test_dodges.py", self.by_run(
+            "test_dodges.py",
+            "def test_a(self): self.fail('quoted:\\nOK (skipped=1)\\n')\ndef test_b(self): pass",
+            self.SKIP + "def test_a(self): pass\ndef test_b(self): pass"))
+        self.assert_stays_failed(self.run_runner(), "test_dodges.py")
+
+    def test_a_timed_out_file_is_not_run_again_and_a_failed_one_beside_it_is(self):
+        self.add("test_a.py")
+        self.add("test_slow.py", self.by_run("test_slow.py", self.HANG, self.PASS))
+        self.once("test_once.py")
+        proc = self.run_runner("--timeout", "10")
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        found = self.last(proc)
+        self.assertEqual(("0", "1", "1"), (found["failed"], found["timeout"], found["unstable"]))
+        self.assertEqual((1, 2), (self.starts("test_slow.py"), self.starts("test_once.py")))
+
+    def test_a_file_that_times_out_alone_stays_a_failure(self):
+        self.add("test_a.py")
+        self.add("test_hangs.py", self.by_run("test_hangs.py", self.FAIL, self.HANG))
+        proc = self.run_runner("--timeout", "10")
+        self.assert_stays_failed(proc, "test_hangs.py")
+        self.assertEqual("0", self.last(proc)["timeout"])  # counted as the failure it was, not twice
+        self.assertIn(" ran=0 alone-failed", self.lines_of("test_hangs.py")[-1])
+
+    def test_the_files_run_again_one_at_a_time_after_every_other_file_has_ended(self):
+        def span(name):
+            return ("def test_a(self):\n    start = time.time()\n    time.sleep(0.6)\n"
+                    f"    Path({str(self.marks)!r}, {name!r}).write_text(f'{{start}} {{time.time()}}')")
+
+        self.add("test_a_slow.py", self.by_run("test_a_slow.py", "def test_a(self):\n    time.sleep(3)\n    "
+                                               f"Path({str(self.marks)!r}, 'slow').write_text(str(time.time()))",
+                                               self.PASS))
+        for name in ("b", "c"):
+            self.add(f"test_{name}.py", self.by_run(f"test_{name}.py", self.FAIL, span(name)))
+        proc = self.run_runner()
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        slow = float((self.marks / "slow").read_text())
+        (b0, b1), (c0, c1) = ([float(x) for x in (self.marks / n).read_text().split()] for n in ("b", "c"))
+        self.assertTrue(b1 <= c0 or c1 <= b0, (b0, b1, c0, c1))
+        self.assertLessEqual(slow, min(b0, c0))
+
+    def test_a_signal_while_a_file_runs_again_stops_it(self):
+        pidfile = self.marks / "again.pid"
+        self.add("test_a.py")
+        self.add("test_hang.py", self.by_run(
+            "test_hang.py", self.FAIL,
+            f"def test_a(self):\n    import os\n    Path({str(pidfile)!r}).write_text(str(os.getpid()))\n"
+            "    time.sleep(120)"))
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "--root", str(self.repo), "--log", str(self.log)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(200):
+                if pidfile.exists() and pidfile.read_text():
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the failed file never ran again")
+            proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertEqual(130, proc.returncode, err)
+        self.assertEqual("", out)
+        self.assert_gone(int(pidfile.read_text()), "the file running again")
+        self.assertEqual(["test_hang.py rc=1 ran=1 failed"], self.lines_of("test_hang.py"))
 
 
 class NiceTests(RunnerCase):
@@ -543,7 +762,8 @@ class OnlyTests(RunnerCase):
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         found = SUMMARY.match(proc.stdout.splitlines()[-1])
         self.assertEqual(("2", "2", "1", "3", "1", "0", "0"), found.groups()[:7])
-        self.assertEqual(["test_bad.py", "test_ok.py"], sorted(line.split()[0] for line in self.log_lines()))
+        self.assertEqual(["test_bad.py", "test_bad.py", "test_ok.py"],  # test_bad.py ran once more, alone
+                         sorted(line.split()[0] for line in self.log_lines()))
 
     def test_a_chosen_file_removed_while_the_run_is_going_is_a_count_mismatch(self):
         self.add("test_a.py", textwrap.dedent(f"""
