@@ -1479,10 +1479,13 @@ def order_record(o: Order, full: Path) -> bool:
 def live_paths(o: Order, out: list) -> tuple:
     """(number, branches) of the live paths: the write list and widening items a glob of the project layer's
     `## live-gate` matches (rules_layer.live_gates), and the branches the write list names in the trees of those
-    items. An item is read against the deepest tree the order names that holds it, as check_grade reads a gate path,
-    with two differences: an absolute item is matched as written and with its links followed (a link in a live folder
-    is replaced where it stands), and only the order's own records in its area folder are left out (order_record), so
-    a live folder that holds records_root stays live. A wrong line of the section and a path that cannot be read are
+    items. An item is read against the trees the order names that hold it, from the deepest up to the first one a glob
+    matches in, so a worktree item for the live folder itself hides none of its paths; an item written in the fragment
+    of its deepest tree is read against that tree alone (a subfolder given as the tree: X2 stops the close). That is
+    one difference from how check_grade reads a gate path (the deepest tree alone); two more: an absolute item is
+    matched as written and with its links followed (a link in a live folder is replaced where it stands), and only the
+    order's own records in its area folder are left out (order_record), so a live folder that holds records_root stays
+    live. A wrong line of the section and a path that cannot be read are
     failures in `out`; the notes of the section join o.gate_notes. What check_grade said already is not said twice."""
     rl = load_sibling("rules_layer")
     globs, notes, problems = rl.live_gates(rl.user_file(o.home)[0], rl.project_file(o.top)[0], rl.tracked_file(o.top))
@@ -1503,8 +1506,11 @@ def live_paths(o: Order, out: list) -> tuple:
                     continue
                 folder = text.endswith("/") or full.is_dir()
                 for path in {full, Path(os.path.normpath(tree_path(o, tree) / Path(text).expanduser()))}:
-                    root = next((up for up in (path, *path.parents) if up.resolve() in trees), None)
-                    if root is not None and is_gate(path.relative_to(root).as_posix(), folder, globs):
+                    holds = [up for up in (path, *path.parents) if up.resolve() in trees]
+                    if holds and holds[0].resolve() == tree_path(o, tree):
+                        del holds[1:]
+                    root = next((up for up in holds if is_gate(path.relative_to(up).as_posix(), folder, globs)), None)
+                    if root is not None:
                         hit.add(root.resolve())
                         found.add(full)
         return len(found), branches_of(f for f in frags if tree_path(o, f[0]) in hit)
@@ -3431,11 +3437,11 @@ def live_ok(row) -> bool:
             and all(type(row.get(k)) is int and row[k] >= 0 for k in ("green", "red", "unrun", "made_ns")))
 
 
-def live_results(o: Order) -> tuple:
-    """([(line number, result)] of this order in the live ledger, in the order written; the numbers of the lines that
-    cannot be read). Raises OSError; no ledger is no result."""
+def live_ledger(seals: Path) -> tuple:
+    """([(line number, result)] of the live ledger in the seal folder `seals`, in the order written; the numbers of the
+    lines that cannot be read). Raises OSError; no ledger is no result."""
     try:
-        lines = load_sibling("devenv_state").regular_bytes(seal_dir(o) / LIVE_LEDGER).split(b"\n")
+        lines = load_sibling("devenv_state").regular_bytes(seals / LIVE_LEDGER).split(b"\n")
     except FileNotFoundError:
         return [], []
     found, bad = [], []
@@ -3448,9 +3454,15 @@ def live_results(o: Order) -> tuple:
             row = None
         if n == len(lines) or not live_ok(row):  # a last piece without its line feed was not written whole
             bad.append(n)
-        elif (row["order"], row["area"]) == (o.name, str(o.area)):
+        else:
             found.append((n, row))
     return found, bad
+
+
+def live_results(o: Order) -> tuple:
+    """live_ledger with the results of this order alone."""
+    rows, bad = live_ledger(seal_dir(o))
+    return [(n, row) for n, row in rows if (row["order"], row["area"]) == (o.name, str(o.area))], bad
 
 
 def live_line(data: bytes) -> tuple:
@@ -3458,6 +3470,44 @@ def live_line(data: bytes) -> tuple:
     or None). Raises UnicodeDecodeError."""
     found = [ln for ln in data.decode("utf-8").splitlines() if LIVE_HEAD.search(ln)]
     return len(found), LIVE_LINE.fullmatch(found[0].strip()) if len(found) == 1 else None
+
+
+def live_faults(seals: Path, line: int, row: dict, count: int, where) -> list:
+    """Why the result `row` (line `line` of the live ledger `where`) is not green for `count` scenarios; empty when it
+    says red 0, unrun 0 and at least `count` green, and the copy of its result file is the file recorded and says the
+    same. The one meaning of green: the close (live_check) and the install gate (live_commit) both ask here."""
+    green, red, unrun = row["green"], row["red"], row["unrun"]
+    why = ([f"green {green} < {count}"] if green < count else []) + ([f"red {red}"] if red else []) + (
+        [f"unrun {unrun}"] if unrun else [])
+    try:
+        data = load_sibling("devenv_state").regular_bytes(seals / row["copy"])
+        m = live_line(data)[1]
+        if hashlib.sha256(data).hexdigest() != row["sha256"]:
+            why.append("the result copy is not the file recorded")
+        elif m is None or m.groups() != (row["order"], row["commit"], str(green), str(red), str(unrun)):
+            why.append(f"line {line} of {where} does not say what the result copy says")
+    except (OSError, UnicodeDecodeError) as exc:
+        why.append(f"the result copy cannot be read ({type(exc).__name__})")
+    return why
+
+
+def live_commit(seals: Path, commit: str) -> str | None:
+    """Why `commit` may not be installed by the live ledger in the seal folder `seals`, None when it may (hook_read.py,
+    `## live-install`): the last result of each order that has one of that commit is green (live_faults) for the count
+    in its line, and no line after it is unreadable, as live_check asks. No order file is read, so a reseal that asks
+    for more scenarios after the result is not seen. Raises OSError for a ledger that cannot be read."""
+    (rows, bad), last = live_ledger(seals), {}
+    for n, row in rows:
+        if row["commit"] == commit:
+            last[row["order"], row["area"]] = n, row
+    for line, row in last.values():
+        late, count = [n for n in bad if n > line], row.get("k")
+        why = [f"line {late[0]} of the ledger, after its last result, cannot be read"] if late else \
+            live_faults(seals, line, row, count, "the ledger") if type(count) is int and count > 0 else \
+            [f"line {line} of the ledger holds no count of scenarios"]
+        if why:
+            return f"order {one_line(row['order'])}: {' · '.join(why)}"
+    return None if last else "no result of it is recorded"
 
 
 def live_check(o: Order, branch: str, count: int, tip) -> tuple:
@@ -3483,18 +3533,7 @@ def live_check(o: Order, branch: str, count: int, tip) -> tuple:
         return False, (f"line {late[0]} of {where}, after the last result of {tip[:12]}, cannot be read; record the "
                        f"result again: {command}")
     green, red, unrun = row["green"], row["red"], row["unrun"]
-    copy = seal_dir(o) / row["copy"]
-    why = ([f"green {green} < {count}"] if green < count else []) + ([f"red {red}"] if red else []) + (
-        [f"unrun {unrun}"] if unrun else [])
-    try:
-        data = load_sibling("devenv_state").regular_bytes(copy)
-        m = live_line(data)[1]
-        if hashlib.sha256(data).hexdigest() != row["sha256"]:
-            why.append("the result copy is not the file recorded")
-        elif m is None or m.groups() != (o.name, tip, str(green), str(red), str(unrun)):
-            why.append(f"line {line} of {where} does not say what the result copy says")
-    except (OSError, UnicodeDecodeError) as exc:
-        why.append(f"the result copy cannot be read ({type(exc).__name__})")
+    copy, why = seal_dir(o) / row["copy"], live_faults(seal_dir(o), line, row, count, where)
     at = f"at {tip[:12]}; result copy {one_line(shown(o, copy))}"
     if why:
         return False, f"{' · '.join(why)} {at}; {LIVE_WAY_OUT if unrun else f'fix it, then {LIVE_AGAIN}'}"

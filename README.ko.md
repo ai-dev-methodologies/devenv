@@ -963,7 +963,31 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
 - 빨강이나 못 돌림을 사용자의 답으로 받아들이는 길은 없다. 돌릴 수 없는 시나리오를 빼려면 `live` 행의 수를 낮추고, `dispatch order --reseal <reason>`을 돌리고, 봉인된 끝 위에 새 커밋을 얹고(빈 커밋도 된다. 고쳐 쓴 커밋은 안 된다), 거기서 남은 시나리오를 모두 돌려 기록하고, 레인이 반환을 다시 쓰게 한다.
 - 종결은 표지를 쓰기 직전에 브랜치와 마지막 결과를 다시 읽는다. 표지는 그 결과의 커밋을 담는다. 그것이 병합할 끝과 다르거나, 그 커밋의 마지막 결과가 이제 초록이 아니거나(브랜치를 옮기기 직전에 다시 읽는다), 그 뒤 재봉인한 `live` 행이 초록을 더 요구하면 `dispatch merge`가 거부한다.
 - 절이 생기기 전에 봉인한 발주는 전처럼 닫힌다. `--order-amended`와 `--reseal`은 행을 요구한다.
-- 한계: 엔진은 이 파일이 그 커밋의 결과라고 신고됐고 그 뒤로 바뀌지 않았다는 것까지만 안다. 세션이 시나리오를 실제로 돌렸는지는 모른다. 손으로 한 병합은 거부하지 않는다. 이 장치는 메인 세션 하나가 차례로 치는 명령을 지킨다. 두 세션이 같은 발주의 결과를 같은 순간에 기록하는 것은 가르지 못한다. `dispatch order`는 쓰기 목록을 적힌 대로 읽는다. 하위 폴더를 트리로 적거나, 발주문이 이름하지 않은 작업 트리의 경로를 적거나, 건 경로를 브랜치 항목이 없는 트리에 적으면 행을 요구하지 못하고, 종결이나 `dispatch merge`가 대신 막는다. 추적 프로젝트 파일을 읽을 수 없는 동안에는 그 파일에만 있는 절이 아무것도 요구하지 않는다. 발주 하나는 `live` 행 하나만 받으므로, 건 경로가 두 브랜치에 있으면 발주를 둘로 나눈다. 프로젝트 층에서 절을 지우면 새 발주에는 요구가 꺼진다.
+- 한계: 엔진은 이 파일이 그 커밋의 결과라고 신고됐고 그 뒤로 바뀌지 않았다는 것까지만 안다. 세션이 시나리오를 실제로 돌렸는지는 모른다. 손으로 한 병합은 거부하지 않는다. 이 장치는 메인 세션 하나가 차례로 치는 명령을 지킨다. 두 세션이 같은 발주의 결과를 같은 순간에 기록하는 것은 가르지 못한다. `dispatch order`는 쓰기 목록을 적힌 대로 읽는다. 하위 폴더를 트리로 적거나, 발주문이 이름하지 않은 작업 트리의 경로를 적거나, 건 경로를 브랜치 항목이 없는 트리에 적으면 행을 요구하지 못하고, 종결이나 `dispatch merge`가 대신 막는다. 건 폴더 자체를 작업 트리 항목(``worktree `../wt/scripts` ``)으로도 적어도 그 바깥 트리의 건 경로는 가려지지 않는다. 추적 프로젝트 파일을 읽을 수 없는 동안에는 그 파일에만 있는 절이 아무것도 요구하지 않는다. 발주 하나는 `live` 행 하나만 받으므로, 건 경로가 두 브랜치에 있으면 발주를 둘로 나눈다. 프로젝트 층에서 절을 지우면 새 발주에는 요구가 꺼진다.
+
+설치 문은 플러그인을 설치하는 복제본을 같은 장부로 지킨다. 기본은 꺼짐이다. 사용자가 사용자 층 `~/.claude/devenv.local.md`에 한 줄을 손으로 적어 켠다. 설치용 복제본의 절대 경로를 먼저, 실물 장부를 가진 저장소의 절대 경로를 그다음에 적는다(빈칸이 든 경로는 큰따옴표로 감싼다).
+
+```
+## live-install
+install: <clone> <repository>
+```
+
+- 통과하는 것: 그 복제본의 읽기, 그 안의 `git fetch`, 그리고 단독으로 친 `git -C <clone> checkout --detach <commit>`. 마지막 것은 그 커밋의 결과가 있는 발주마다 마지막 실물 결과가 함께 기록된 수만큼 초록일 때만 통과한다. `FETCH_HEAD`, 브랜치, 짧은 id는 그 복제본에서 푼다. `-q`, 출력 돌리기, 앞에 둔 글자 값의 변수 대입(`I=<clone> && git -C $I checkout …`)은 함께 있어도 된다.
+- 거부하는 것(메인 세션과 서브에이전트 모두, 카운터 `guard` 23): 초록 결과가 없는 커밋의 checkout, 다른 명령과 이은 checkout(`call it alone`), 그리고 복제본의 HEAD나 파일을 옮기는 그 밖의 git 명령(`only checkout --detach`)이다. `switch`·`reset`·`merge`·`pull`·`restore`·`rebase`·`cherry-pick`·`revert`·`am`·`apply`·`stash`·`read-tree`·`checkout-index`·`update-ref`·`symbolic-ref`·`bisect`와 다른 형식의 `checkout`이 여기에 든다. 거부 글은 커밋, 까닭, 다음 명령을 댄다.
+- `claude plugin install`과 `update`에 적은 `<plugin>@<marketplace>`의 마켓이 그 복제본을 `directory` 원본으로 두었으면(`~/.claude/plugins/known_marketplaces.json`) 복제본의 HEAD로 판정한다.
+- 장부를 읽지 못하면 옮기는 명령을 거부하고 장부의 자리를 댄다. 줄이 틀리면(경로가 하나, 상대 경로, 둘째 줄, 절 안의 다른 글) 그 줄이 뜻하는 복제본을 옮기는 명령을 모두 거부하고, `points`가 `invalid: <까닭>`을 보인다. 두 경우 모두 읽기와 `fetch`는 통과한다.
+- 설치하려면 그 커밋을 판 올림 발주의 브랜치 끝으로 만들고, 거기서 시나리오를 모두 돌려 결과를 기록한다. 기록이 없는 판으로 되돌리는 것은 사용자의 몫이다. 도구 밖의 터미널에서 친다.
+- 막지 못하는 것:
+  - 사용자가 `!`로 친 명령과 `/plugin` 화면
+  - 확실히 읽히지 않는 방법으로 가리킨 복제본(소괄호 안의 `cd`, `cd --`로 들어간 뒤의 명령, `pushd`, `GIT_DIR=`, 글자 값 하나가 아닌 변수, 빈칸이 든 경로를 따옴표로 넣은 변수, alias, 스크립트)
+  - 복제본에서 친 `git commit`·`clean`·`rm`·`mv`와 파일의 직접 쓰기, 커밋하지 않은 변경(HEAD만 읽는다)
+  - 마켓을 적지 않은 플러그인, git·github 원본, 읽지 못하는 마켓 목록
+  - 기록 뒤에 시나리오 수를 올린 재봉인. 판 올림 발주가 아닌 다른 발주의 초록 끝 커밋도 통과한다.
+  - `live-install`이라는 낱말 없이 `install:` 줄을 바꾸는 셸 명령. 이것은 턴 끝의 증거 검사가 찾는다.
+- 무해한데 거부하는 것:
+  - 복제본에서 친 `git pull --dry-run`
+  - 복제본 안에 따로 있는 저장소를 옮기는 git 명령(대상은 경로로만 판정한다)
+  - `live-install`이라는 낱말이 든 사용자 층 파일의 Bash 읽기(Read 도구로 읽으면 된다)
 
 #### 닫힌 발주 병합
 `dispatch merge <order file> [--dry-run]`은 닫힌 발주의 브랜치를 지금 트리(명령을 돌린 폴더의 최상위, 경로를 줄이지 않고 읽는다)의 브랜치에 `--no-ff`처럼 병합 커밋으로 병합하고 그 병합을 기록한다. 그래서 다른 발주의 종결이 그 병합이 들여온 것을 스스로 확인한다. `dispatch order`·`dispatch close`처럼 메인 세션이 돌린다. 충돌이 나는 병합, 브랜치가 둘 이상인 발주, 손으로 한 병합은 이 명령의 일이 아니다. 그런 것은 손으로 `--no-ff` 병합하고 다른 발주의 종결에서 `--sorted`로 가른다. 병합한 발주의 작업 트리는 다른 열린 발주가 모두 닫힌 뒤에 지운다. 그 전에 지우면 그 종결이 `worktree ... is gone` 줄로 본다.
@@ -1218,7 +1242,7 @@ command: <python> <home>/.claude/scripts/devenv_engine.py dispatch order
   - 기준 폴더에 표지(`.sealed`·`.unsealed`·`.pruned`)를 쓰거나 지운 것
   - 세션의 첫 기준 전에 바꾼 정리 기간 설정(`cleanupPeriodDays`)
 - 다음 호출이 실행하는 파일·이전 호출이 깔아 둔 git 훅·`~/.zshenv` 같은 셸 시작 파일도 감지하지 않는다.
-- `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds`·`## cross-verify`·`## baseline-skip` 절은 Write·Edit·Bash로부터만 지킨다(`## review-rounds`의 Bash 낱말은 `review-rounds`·`rounds`·`judge-triage`이고, `## cross-verify`의 Bash 낱말은 `cross-verify`·`codex-reads`이고, `## baseline-skip`의 Bash 낱말은 그 이름과, 줄·인용 글·sed 무늬의 머리에 온 `- file:`이다). 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일의 이름과 그 낱말이 함께 든 Bash 명령은 읽기만 해도, 다른 파일에 적는 글이어도, 커밋 메시지여도 거부한다(일곱 절에 공통인 알려진 거짓 거부). 따옴표가 든 변수 기본값(`${X:-"y"}`)처럼 가드가 부분으로 나누지 못하는 명령은 통째로 판정한다. 그래서 그 명령의 다른 곳에 `sed`가 있으면 `/`·`|`·`^`·역따옴표 뒤의 `- file:`도 센다.
+- `## context-guard`·`## lane-ledger`·`## project-off`·`## dispatch-check`·`## review-rounds`·`## cross-verify`·`## baseline-skip`·`## live-install` 절은 Write·Edit·Bash로부터만 지킨다(`## review-rounds`의 Bash 낱말은 `review-rounds`·`rounds`·`judge-triage`이고, `## cross-verify`의 Bash 낱말은 `cross-verify`·`codex-reads`이고, `## baseline-skip`의 Bash 낱말은 그 이름과, 줄·인용 글·sed 무늬의 머리에 온 `- file:`이고, `## live-install`의 Bash 낱말은 그 이름이다). 그 절의 낱말 없이 `devenv.local.md`를 바꿔치는 셸 명령(`cp`·`mv`), 실행 중에 만든 파일 이름, 다른 도구는 거부하지 않는다. 사용자 층 파일의 이름과 그 낱말이 함께 든 Bash 명령은 읽기만 해도, 다른 파일에 적는 글이어도, 커밋 메시지여도 거부한다(여덟 절에 공통인 알려진 거짓 거부). 따옴표가 든 변수 기본값(`${X:-"y"}`)처럼 가드가 부분으로 나누지 못하는 명령은 통째로 판정한다. 그래서 그 명령의 다른 곳에 `sed`가 있으면 `/`·`|`·`^`·역따옴표 뒤의 `- file:`도 센다.
 - 사용자 층 파일은 어떤 철자로 적어도 같다. `~/.claude/devenv.local.md`, `$HOME/.claude/…`, `..`·`.`·`//`가 든 경로, `~<user>/…`, 그 파일로 가는 링크, 같은 명령 앞쪽 `cd` 뒤의 상대 이름을 모두 사용자 층으로 본다. 옛 이름 `~/.claude/handoff-rules.local.md`는 Write·Edit에서만 사용자 층으로 본다. 그 파일에 Bash로 적은 것은 호출 때 통과하고, 그 파일이 읽히는 때라면(`devenv.local.md`가 없을 때) 보호 절이 바뀐 것을 그 턴 끝에서 한 번 막아 알린다.
 - 프로젝트의 `.claude/devenv.local.md`는 보호 대상이 아니라 Bash로 어떤 낱말이든 쓸 수 있다. 한 호출 안에서 링크를 만들고 그 링크로 쓰는 것은 잡지 못한다.
 - 메인 세션 자신의 보고 길이는 lean 스킬의 규약이고 훅이 아니다.
@@ -1632,7 +1656,7 @@ flowchart TD
 마지막 열은 엔진이 지점마다 가진 구절(`scripts/rules_layer.py`)을 한국어로 옮긴 것이다. `points`가 그 구절을 출력하고, `init-project`가 쓰는 예시 파일이 그 목록을 싣고, 사이클 지점의 구절은 `skills/cycle/SKILL.md`의 기본값 열과 같다.
 
 #### 프로젝트의 모든 지점을 한 표로
-`<python> ~/.claude/scripts/devenv_engine.py points <toplevel> [--home <dir>]`는 그 폴더를 담은 프로젝트에 대해 머리 줄, `set`의 뜻을 적은 줄, 덮어쓰기 지점마다 한 줄 `<지점> · <값> · project: <표시> · user: <표시> · <그대로 두면>`을 위 표의 순서대로 출력한다. 그 뒤에 사용자 층 자신의 줄 `<이름> · <값> · project: <표시> · user-only · <그대로 두면>`이 온다: `context-guard`·`lean-full-keywords`·`doctor-settings`·`project-off`·`cross-critic`·`cross-verify`·`lane-ledger (off)`·`worker-rules (project: off)`. 보여 주기만 하고 값을 쓰지 않는다. `/devenv:doctor init-project`는 파일을 만든 뒤 종료 코드 0인 모든 길에서 같은 표를 출력한다. 표를 만들 수 없거나 출력의 인코딩이 표의 글자를 받지 못하면 그 앞의 줄과 종료 코드는 그대로 두고 stderr에 한 줄을 낸다.
+`<python> ~/.claude/scripts/devenv_engine.py points <toplevel> [--home <dir>]`는 그 폴더를 담은 프로젝트에 대해 머리 줄, `set`의 뜻을 적은 줄, 덮어쓰기 지점마다 한 줄 `<지점> · <값> · project: <표시> · user: <표시> · <그대로 두면>`을 위 표의 순서대로 출력한다. 그 뒤에 사용자 층 자신의 줄 `<이름> · <값> · project: <표시> · user-only · <그대로 두면>`이 온다: `context-guard`·`lean-full-keywords`·`doctor-settings`·`project-off`·`cross-critic`·`cross-verify`·`live-install`·`lane-ledger (off)`·`worker-rules (project: off)`. 보여 주기만 하고 값을 쓰지 않는다. `/devenv:doctor init-project`는 파일을 만든 뒤 종료 코드 0인 모든 길에서 같은 표를 출력한다. 표를 만들 수 없거나 출력의 인코딩이 표의 글자를 받지 못하면 그 앞의 줄과 종료 코드는 그대로 두고 stderr에 한 줄을 낸다.
 - 표시는 그 층에 그 지점의 절이 있는지와 그 지점이 그 층을 읽는지만 말한다: `none`, `set`, `set (not read here)`(사용자 층에 적은 프로젝트 전용 지점 `second-judgment`·`grade-gates`·`live-gate`·`lanes`, 프로젝트 파일에 적은 사용자 층 전용 절, 그 지점의 읽기가 건너뛰는 옛 이름 파일, 사용자 층의 `worker-rules`에 `project: off` 줄이 있을 때 프로젝트 층의 `worker-rules`, 프로젝트 층의 절이 먼저 답하는 `priority`의 사용자 층 절). 파일을 읽지 못한 층은 그 쪽만 `unreadable`이고, 그 줄은 `points: <n> invalid`에 센다. `set`은 그 절의 줄이 적용됐다는 뜻이 아니다. `lane-ledger`를 느슨하게 하거나 `rounds:`를 올리는 프로젝트 값도 `set`이고, 값 칸은 읽기가 남긴 값을 보인다. `review-rounds`의 값은 사용자 층의 이 저장소 줄(`<절대 경로>: rounds <n>`)까지 읽은 이 저장소의 상한이고, 다른 저장소의 경로는 보이지 않는다. 표는 값이 어느 층에서 왔는지 말하지 않는다.
 - `paths`·`grade-gates`·`live-gate`는 추적 프로젝트 파일 `.claude/devenv.md`가 그 절을 갖고 그 지점이 그것을 읽으면 `project:` 칸에 `, tracked: set`을, 로컬 프로젝트 파일도 그 절을 가지면 `, tracked: set (not read here)`를 덧붙인다. 그때 줄 수는 추적 파일에서 읽은 줄도 센다. 추적 파일에 그 셋 밖의 절이 있으면 `set` 줄 뒤에 한 줄을 낸다: `tracked file .claude/devenv.md: <n> section(s) not read from this file; only paths, grade-gates and live-gate are read there`.
 - 값은 그 지점의 기준 소비자가 쓰는 읽기의 답이다(`second-judgment`는 명령 자신의 판정을 돌린다). 답과 함께 층을 돌려주는 읽기(`second-judgment`·`lanes`·`priority`)는 그 층을 값 옆에 붙인다. 그 지점의 명령이 멈추는 경우에는 그 줄이 `invalid: <까닭>`이 된다. 파일과 줄은 그 명령을 돌려 확인한다. 읽기가 실패하면 그 줄만 `invalid: reader failed`다. 나머지 줄은 이어서 나오고, 마지막 줄은 언제나 `points: <n> invalid`이며(0일 때도 내서 잘린 출력과 구별한다), 종료 코드는 0이다. 스킬 글만 읽는 지점은 `set (<n> lines)`나 `(not set)`이다.
