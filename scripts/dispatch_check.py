@@ -197,9 +197,9 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       before the last reseal`, with the key of any path line, and `cannot be checked (git cannot compare it with the
       first seal)` when git cannot tell. So a path taken off the write list at a reseal fails for its earlier change
       too: a fix pass only adds to the list. Left out is what a branch of the first seal's map brought and HEAD holds
-      as it came, up to that branch's commit in the baseline; a branch item, and a branch the tree stood on now, at
-      the baseline or at that first seal, never counts as one. A merge of a remote branch ahead of the local one fails,
-      and its line names the next step. Limits: only what came from a branch made between the two seals is caught of
+      as it came, up to that branch's commit in the baseline; a branch item, and a branch the lane's tree stands on
+      now or stood on at any seal (a tree the baseline no longer names included), never counts as one. A merge of a
+      remote branch ahead of the local one fails, and its line names the next step. Limits: only what came from a branch made between the two seals is caught of
       what was merged in before the reseal; what came through the integration branch or another branch of the first
       seal shows only as `resealed:` lines, as do branches, worktrees, area files and what changed in other worktrees
       or in the main worktree. A main worktree on a branch item of this order is compared, not only shown: `--sorted`
@@ -2496,11 +2496,11 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> 
                             f"the branch after the seal, or another branch is checked out in that tree; to take in "
                             f"the integration branch, merge it, never rebase; once the branch is rewritten, seal "
                             f"again with `dispatch order <order> --reseal <reason>`, add the next commit on top (or "
-                            f"confirm the branch with `--sorted <branch>`) and have the lane write its return again; "
-                            f"a path outside the write list since the first seal still fails then. Or run its closure "
-                            f"rows by hand, merge it by hand once they pass and give the order up with `dispatch "
-                            f"close <order> --abandon --reason <text>`; a fix pass adds commits, it never rewrites "
-                            f"them"), True
+                            f"confirm the branch with `--sorted <branch> --reason <text>`) and have the lane write its "
+                            f"return again; a path outside the write list since the first seal still fails then. Or "
+                            f"run its closure rows by hand, merge it by hand once they pass and give the order up "
+                            f"with `dispatch close <order> --abandon --reason <text>`; a fix pass adds commits, it "
+                            f"never rewrites them"), True
     log = git_bytes(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", at, "--not",
                     start, *values)
     now = status_paths(where)
@@ -2534,6 +2534,25 @@ def tree_diff(where: Path, a: str, b: str):
     return None if out is None else {name: tuple(meta[1:].split()[:2]) for meta, name in zip(parts[::2], parts[1::2])}
 
 
+def trees_of(entry: dict) -> list:
+    """The records of the trees a seal entry holds (`path`, `head`, `status`, `on`)."""
+    trees = entry.get("trees")
+    return [t for t in trees.values() if isinstance(t, dict)] if isinstance(trees, dict) else []
+
+
+def stood_on(entries, entry: dict, where: Path, top: Path) -> set:
+    """The branches the lane's tree `where` stood on at the seals up to the baseline `entry`: its own (by its path), and
+    those of a tree an earlier entry names and the baseline does not (the lane went on in another tree), but not of the
+    main worktree `top`."""
+    out, kept = set(), [t.get("path") for t in trees_of(entry)] + [str(top)]
+    for old in entries:
+        out |= {t["on"] for t in trees_of(old) if isinstance(t.get("on"), str)
+                and (t.get("path") == str(where) or t.get("path") not in kept)}
+        if old is entry:
+            break
+    return out
+
+
 def first_named(entries, entry: dict, where: Path, on, own):
     """(seal entry, its record of the tree) the tree `where` is compared with once more: the first entry before the
     baseline `entry` that names it, by its `path` and never by the name the write list gives it; None without one. A
@@ -2542,8 +2561,7 @@ def first_named(entries, entry: dict, where: Path, on, own):
     for n, old in enumerate(entries):
         if old is entry:
             break
-        trees = old.get("trees") if isinstance(old.get("trees"), dict) else {}
-        trees = [t for t in trees.values() if isinstance(t, dict)]
+        trees = trees_of(old)
         found = next((t for t in trees if t.get("path") == str(where)), None)
         if found is None and n == 0 and on in own:
             tips, others = (old[k] if isinstance(old.get(k), dict) else {} for k in ("branches", "others"))
@@ -2599,7 +2617,7 @@ def before_reseal(o: Order, entries, entry: dict, tree: str, k0: tuple, own, don
     (`own`) and the linked worktrees of this repository; the main worktree on another branch is where the main session
     and other units work, and stays a `resealed:` line (reseal_changes). What another branch of the first seal brought
     (the integration branch merged in) is left out, each branch at its commit of the baseline, but never a branch the
-    tree itself stood on: now, at the baseline or at its first seal. `k0`: the path, HEAD id and branch X2 read."""
+    lane's tree stands on now or stood on at a seal (stood_on). `k0`: the path, HEAD id and branch X2 read."""
     where, at, ref = k0
     sealed = entry["trees"].get(tree) if isinstance(entry.get("trees"), dict) else None
     on = ref or (sealed.get("on") if isinstance(sealed, dict) else None)  # detached: the branch of the last seal
@@ -2628,7 +2646,8 @@ def before_reseal(o: Order, entries, entry: dict, tree: str, k0: tuple, own, don
     if not off:
         return [], []
     held, last = (e["branches"] if isinstance(e.get("branches"), dict) else {} for e in (entries[0], entry))
-    names = [b for b in sorted(held) if b not in own and b not in (on, was.get("on"))]
+    stood = stood_on(entries, entry, where, o.top) | {on}
+    names = [b for b in sorted(held) if b not in own and b not in stood]
     tips = [(b, last[b]) for b in names if isinstance(last.get(b), str) and FULL_ID.fullmatch(last[b])]
     off -= brought(where, start, at, off - loose, tips).keys()
     if not off:

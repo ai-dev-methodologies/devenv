@@ -389,6 +389,35 @@ class StopTests(GapCase):
         self.again(path)  # the entry that put it right is one before the last now
         self.stops(path, Y_LATE)
 
+    def test_t16_t17_the_lane_goes_on_in_another_tree_and_branch(self):
+        """T16: the tree moved, its branch renamed or left for a new one. T17: a new tree on a new branch from the
+        lane's; the old ones stay."""
+        def moved(where):
+            git(self.wt, "branch", "-m", "feat/y")
+            git(self.top, "worktree", "move", str(self.wt), str(where))
+
+        def left(where):
+            git(self.wt, "checkout", "-q", "-b", "feat/y")
+            git(self.top, "worktree", "move", str(self.wt), str(where))
+
+        def new(where):
+            git(self.top, "worktree", "add", "-q", "-b", "feat/y", str(where), "feat/x")
+        self.item = "feat/y"
+        for change in (moved, left, new):
+            for reseals in (1, 2):
+                with self.subTest(change=change.__name__, reseals=reseals):
+                    self.setUp()
+                    path = self.begun()
+                    self.y()
+                    where = self.tmp / "wt2"
+                    change(where)
+                    self.wt = where
+                    path.write_text(self.text().replace("../wt", "../wt2").replace("feat/x", "feat/y"),
+                                    encoding="utf-8")
+                    for _ in range(reseals):
+                        self.again(path)
+                    self.stops(path, Y_LATE.replace("../wt", "../wt2"))
+
 
 class PassTests(GapCase):
     """What has to go on passing after a reseal."""
@@ -411,6 +440,17 @@ class PassTests(GapCase):
         self.again(path)
         self.goes(path)
         self.y("y = 3\n", self.top)  # and it moved on before the next reseal
+        self.again(path)
+        self.goes(path)
+
+    def test_l3_the_lane_goes_on_in_another_tree_and_takes_in_the_integration_branch(self):
+        path = self.begun()
+        self.y("y = 2\n", self.top)
+        where = self.tree("2", "-b", "feat/y")
+        self.merge("feat/x", where)
+        self.merge(self.main, where)
+        path.write_text(self.text().replace("../wt", "../wt-2").replace("feat/x", "feat/y"), encoding="utf-8")
+        self.wt = where
         self.again(path)
         self.goes(path)
 
@@ -556,6 +596,15 @@ class PassTests(GapCase):
         self.goes(path, *SORTED, "feat/x")
         self.step()
         self.goes(path)
+
+    def test_the_line_of_a_rewritten_branch_followed_to_the_letter_closes(self):
+        path = self.begun()
+        self.reseal(path)
+        self.save({"scripts/x.py": "x = 3\n"}, amend=True)
+        out = self.still(path)
+        found = re.search(r"seal again with `dispatch order <order> --reseal <reason>`, .*?`(--sorted [^`]*)`", out)
+        self.reseal(path)
+        self.goes(path, *JUDGED, *[{"<branch>": "feat/x", "<text>": "rewritten"}.get(x, x) for x in found[1].split()])
 
     def test_l14_a_tree_added_by_the_reseal(self):
         path = self.begun(prepare=lambda: self.tree("four"))
@@ -855,6 +904,26 @@ class NoBranchItemTests(GapCase):
         self.review()
         self.reseal(path)
         git(self.wt, "checkout", "-q", "--detach")
+        self.stops(path, Y_LATE)
+
+    def test_t06_another_branch_at_the_last_seal_and_a_new_one_now(self):
+        path = self.begun(self.text().replace(C1, ANY_BRANCH), lambda: git(self.top, "branch", "feat/b"))
+        git(self.wt, "checkout", "-q", "feat/b")
+        self.save({"scripts/x.py": "x = 2\n"})
+        self.y()
+        self.reseal(path)
+        git(self.wt, "checkout", "-q", "-b", "feat/new")
+        self.step()
+        self.stops(path, Y_LATE, flags=(*SORTED, "feat/new"))
+        self.reseal(path)  # the branch it stood on at a seal between the first and the last
+        self.stops(path, Y_LATE)
+
+    def test_the_branch_it_stands_on_now_is_not_taken_for_another(self):
+        path = self.begun(self.text().replace(C1, ANY_BRANCH), lambda: git(self.top, "branch", "feat/b"))
+        self.y()
+        git(self.top, "branch", "-f", "feat/b", "feat/x")
+        self.reseal(path)
+        git(self.wt, "checkout", "-q", "feat/b")
         self.stops(path, Y_LATE)
 
     def test_l3_the_integration_branch_merged_in(self):
