@@ -1199,6 +1199,31 @@ A project with its own lane tool and its own Stop hook moves like this:
 - Write a new device name such as lane-idle only after the installed version knows it, and not on the same line as another device before that: a version that does not know the name drops the whole line, the other devices on it included.
 - To move a repository onto the engine's gate and lane check, remove its line and, in the same step, the repository's own hook.
 
+## Long Commands
+
+`run_detached.py` runs a command that outlasts the time limit of a tool call. It starts the command apart from its caller, so the run goes on when the call or the session ends, and one later command tells whether it ended, with which exit code, and how its log ends.
+
+```
+<python> <plugin root>/scripts/run_detached.py start --log <file> [--cwd <folder>] [--name <name>] -- <command...>
+<python> <plugin root>/scripts/run_detached.py status <marker or log>
+<python> <plugin root>/scripts/run_detached.py wait <marker or log> [--timeout <seconds>]
+```
+
+- `start` returns at once and prints the run id, the log and the marker (`<log>.run.json`). The command is an argument list, not a shell line, and its standard output and standard error go to the log. An existing log or marker is not overwritten, so each run takes a new log path.
+- `status` answers once. `wait` returns when the run is no longer running, or after `--timeout` seconds (default 540); give the tool call that runs it a longer time limit than that.
+- `<python>` and `<plugin root>` are as in "Counting Where Hooks Stopped Sessions".
+
+| Answer (`state:`) | Exit code | When |
+|---|---|---|
+| `finished` | 0 | The marker has the end. `exit:` is the exit code of the command |
+| `running` | 3 | The process that watches the command (the supervisor) or the command itself runs |
+| `cut` | 4 | No end in the marker and neither runs: the process is gone, or its number now belongs to another one (the start times are compared) |
+| `unknown` | 5 | No marker, a marker that cannot be read, or processes that cannot be looked at. `why:` gives the reason |
+
+Exit code 2 is a usage error or a refused start.
+
+- Limits: macOS and Linux only, and the answers are about the machine that started the run. Only the supervisor and the command are looked at, not what the command starts. A supervisor that dies while its command runs leaves no exit code. The marker holds the argument list as given, so keep secrets out of the arguments. On macOS, where `/bin/ps` cannot run, `start` is refused and a run without an end is `unknown`. No command stops a run.
+
 ## Turning Lean Mode Off
 Lean mode is on by default. The user turns it off for a project by typing `/devenv:lean-off`, which records `on: false` for the project in the state file. The model cannot invoke that skill, and the Read hook refuses a Write or Edit of the state file, a shell command that changes it, and the state tool's `lean off` command, lean mode on or off, in subagents too. `/devenv:lean off` answers with one line and changes nothing. `/devenv:lean` removes the recorded off, so the project is on by default again.
 
