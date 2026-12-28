@@ -184,10 +184,53 @@ class Rules(PickCase):
 
     def test_a_test_file_that_cannot_be_read_runs(self):
         (self.repo / "tests" / "test_gamma.py").write_bytes(b"# \xff\xfe\n")
+        self.write("tests/test_user.py", "def (:\n")  # read, but its imports cannot be told
         self.commit()
         self.change("scripts/beta.py")
         picks, _, _ = self.listed()
         self.assertEqual("cannot be read", picks["test_gamma.py"])
+        self.assertEqual("cannot be read", picks["test_user.py"])
+
+    def test_the_importers_of_a_picked_test_run_to_the_end_of_the_chain(self):
+        self.write("tests/test_gamma.py", "import test_beta\n" + BODY)
+        self.write("tests/test_user.py", "from test_gamma import T\n" + BODY)
+        self.write("tests/test_beta.py", "# covers the beta module\nimport test_second\n" + BODY)
+        self.commit()
+        self.change("scripts/beta.py")
+        picks = self.assert_picked("test_beta.py", "test_gamma.py", "test_user.py", "test_crossplatform.py",
+                                   "test_docs.py", "test_baseline.py")  # not test_second, which test_beta imports
+        self.assertEqual("imports tests/test_beta.py", picks["test_gamma.py"])
+        self.assertEqual("imports tests/test_gamma.py", picks["test_user.py"])
+
+    def test_a_helper_of_tests_is_a_link_of_the_chain(self):
+        self.write("tests/helper.py", "from test_beta import T\n")
+        self.write("tests/test_gamma.py", "import helper\n" + BODY)
+        self.commit()
+        self.change("scripts/beta.py")
+        picks, whole, _ = self.listed()
+        self.assertEqual([], whole)
+        self.assertEqual("imports tests/helper.py", picks.get("test_gamma.py"), picks)
+        self.assertNotIn("helper.py", picks)
+
+    def test_every_form_of_an_import_of_a_test_counts(self):
+        forms = ("import os, test_beta as b\n", "from tests import test_beta\n", "from tests.test_beta import T\n",
+                 "def f():\n    import test_beta\n", "m = importlib.import_module('test_beta')\n",
+                 "p = ROOT / 'tests' / 'test_beta.py'\n")
+        for form in forms:
+            with self.subTest(form=form):
+                self.write("tests/test_gamma.py", form)
+                self.commit()
+                self.change("scripts/beta.py")
+                picks, whole, _ = self.listed()
+                self.assertEqual("imports tests/test_beta.py", picks.get("test_gamma.py"), whole)
+                self.git("checkout", "-q", "--", "scripts/beta.py")
+
+    def test_a_text_that_only_looks_like_an_import_is_none(self):
+        self.write("tests/test_gamma.py", 'S = """\nimport test_beta\n"""\n# import test_beta\n' + BODY)
+        self.commit()
+        self.change("scripts/beta.py")
+        picks, _, _ = self.listed()
+        self.assertNotIn("test_gamma.py", picks)
 
 
 class Whole(PickCase):

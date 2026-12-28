@@ -14,7 +14,9 @@
            BASE` (commits and uncommitted changes; a rename counts under both names) and the untracked files git does
            not ignore. A test file is picked when it changed itself; when its text names a changed file by its file
            name, or a changed `.py` by its module name, as a whole word; when it names in the same way a
-           `scripts/*.py` that loads a changed `scripts/*.py` (one step, no further); or when it cannot be read. As
+           `scripts/*.py` that loads a changed `scripts/*.py` (one step, no further); or when it cannot be read or
+           parsed. A test file that imports a picked one is picked too, to the end of the chain, also through another
+           `.py` file of tests/ (an import statement, `import_module("x")`, or a path `... / "x.py"`). As
            `dispatch plan` does, `test_crossplatform.py`, `test_docs.py` and `test_baseline.py` are added when code
            under a `scripts` folder changed, and `test_docs.py` when a `.md` file changed (each only when tests/ holds
            it). Code is every file but `.md`, `.txt` and `.rst`. One `pick <name>: <reasons>` line per picked file
@@ -60,6 +62,7 @@ runner; 130 stopped by SIGINT, SIGTERM or SIGHUP (running files are stopped, the
 of the runner cannot be handled; the files it started then run on without a time limit.
 """
 import argparse
+import ast
 import fnmatch
 import importlib.util
 import os
@@ -168,19 +171,42 @@ def loaders(root, script):
     return found
 
 
+def imported_names(text):
+    """The names the Python source `text` may import a module by: those of its import statements and of
+    `import_module("x")`, and `x` of a path `... / "x.py"` (a test file loaded by its path)."""
+    found = []
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            found += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            found += [node.module or "", *(alias.name for alias in node.names)]
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant):
+            value = str(node.right.value)
+            if value.endswith(".py"):
+                found.append(value[:-len(".py")])
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) \
+                and getattr(node.func, "attr", getattr(node.func, "id", "")) in ("import_module", "__import__"):
+            found.append(str(node.args[0].value))
+    return {name.rsplit(".", 1)[-1] for name in found}
+
+
 def pick_tests(root, changed, names):
     """({test file of `names`: why it is picked}, [why every file must run instead]) for the changed paths."""
-    picked, whole, texts = {}, [], {}
+    picked, whole, texts, imports, unread = {}, [], {}, {}, []
 
     def pick(test, why):
         if test in names and why not in picked.setdefault(test, []):
             picked[test].append(why)
 
-    for test in names:
+    for name in sorted(p.name for p in (root / "tests").glob("*.py")):  # a helper can be a link between two tests
         try:
-            texts[test] = (root / "tests" / test).read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            pick(test, "cannot be read")
+            text = (root / "tests" / name).read_text(encoding="utf-8")
+            if name in names:
+                texts[name] = text
+            imports[name] = imported_names(text)
+        except (OSError, UnicodeError, SyntaxError, ValueError):
+            unread.append(name)
+            pick(name, "cannot be read")
     for rel in changed:
         p = PurePosixPath(rel)
         in_tests = p.parts[0] == "tests"
@@ -209,6 +235,13 @@ def pick_tests(root, changed, names):
                 pick(test, "always run with a code change under scripts/")
         if p.suffix == ".md":
             pick("test_docs.py", "always run with a .md change")
+    reached = list(dict.fromkeys([*picked, *unread]))
+    for name in reached:  # the list grows while it is walked: an importer of an importer is reached too
+        for other, found in imports.items():
+            if other != name and name.removesuffix(".py") in found:
+                pick(other, f"imports tests/{name}")
+                if other not in reached:
+                    reached.append(other)
     if not whole and not picked:
         whole.append("no test file is picked for the changed files")
     return picked, whole
