@@ -499,7 +499,7 @@ class Unit:
                                self.lapse_note(key))
             if found:
                 asked = asked or found
-            elif row is None:
+            elif row is None and not asked:  # a lane of an earlier key is still out: it is waited for first
                 note = None
                 if role == "judge" and dc.plan_second(o.top, self.home) == dc.load_sibling(
                         "rules_layer").SECOND_JUDGMENT_OUTSIDE:

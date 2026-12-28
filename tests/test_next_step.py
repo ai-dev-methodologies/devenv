@@ -466,6 +466,27 @@ class GradeFourTests(Case):
         self.assertIn("--abandon", line)
 
 
+class GradeFourReviewRunningTests(Case):
+    """A review round that runs is waited for, though the second judgment is not there yet."""
+
+    def setUp(self):
+        super().setUp()
+        self.order(grade="④", rows=["demo-verdict.md", "demo-judge-verdict.md"])
+        self.seal()
+        self.returned()
+        self.sent("rev", T0 + 60, verdict="demo-verdict.md")
+
+    def test_the_first_round(self):
+        self.session("rev", T0 + 70)
+        self.first("wait: rev, sent ")
+
+    def test_the_next_round_asked_by_message(self):
+        self.verdict("demo-verdict.md", h=1, when=T0 + 100)
+        self.commit(T0 + 200)
+        self.session("rev", T0 + 300)
+        self.first("wait: rev, sent ")
+
+
 class NotOwnStageTests(Case):
     def test_a_plan_stage_and_a_grade_one_order_close_without_a_review(self):
         for grade, stage in (("③", "계획"), ("①", "구현")):
