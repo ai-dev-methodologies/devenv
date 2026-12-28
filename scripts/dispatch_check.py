@@ -254,8 +254,13 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       DEFAULT_TIMEOUT seconds; at the limit the process group gets SIGTERM and, TERM_GRACE seconds later,
       SIGKILL; TERM_GRACE seconds after that the pipes a process of another session still holds are closed). run: `exit <n>`; `OK` (exit 0, the last
       stderr line starts with OK) and `OK · Ran >= <n>`; `<n>` lines of stdout; stdout trimmed equal to `<n>` or
-      to the backticked text, these three with exit 0. grep0 passes on exit 1 only. files0 passes when no path or
-      glob matches. No row runs without a seal or after the order changed without `--order-amended`.
+      to the backticked text, these three with exit 0; the one exception is a command that starts with `grep`, whose
+      stdout `0` with exit 1 (`grep -c` that counts 0) meets an expected `0`. grep0 passes on exit 1 only. files0
+      passes when no path or glob matches. No row runs without a seal or after the order changed without
+      `--order-amended`. A run row (it may run long) does not run either when a check before the rows failed: it is
+      shown as `FAIL · not run: another check failed first; repair it and close again` and is not in the count of
+      `close: FAIL <n>`. grep0 and files0 rows run then, and a verdict, live, registry or judgement row that fails
+      stops no run row.
   X4  the return file has a line that starts (after `- `) with each of the two closing labels or its English pair
       (CLOSING_ENGLISH; a failure names the Korean label), and one that starts
       with `C<n>` for every run, grep0 and files0 row.
@@ -462,7 +467,7 @@ PROGRAMS = ("test", "grep", "python", "git")  # and `uv run` before one of them
 SIBLING_IMPORT = re.compile(r"^\s*(?:import|from)\s+test_\w+", re.M)
 # The Korean line heads and words of the order format (one line each: tests/test_docs.py LEGACY_INPUT_LINES).
 KO_LABELS = {"title": "# 발주:", "header": "영역:", "goal": "목표:", "grade_reason": "등급 사유:", "ambiguity": "등급 애매:", "role": "역할:", "write_list": "쓰기 목록:", "tree": "작업 트리:", "prior": "선행:", "inherits": "이어받음:", "closure": "## 종결 조건", "grade": "등급:", "stage": "단계:", "clause": "조항: C-", "after": "## 발주 뒤 변경", "widen": "쓰기 목록 확대:", "decisions": "주요 결정과 이유", "better": "더 나은 길", "raised": "올린 계기:", "upgrade": "상향 근거:", "rule_line": "규칙 문장:", "keep_type": "지키는 유형:", "act_type": "동작 유형:", "lowered": "등급 내림:"}
-KO_WORDS = {"light": ("멈춤", "문서 어긋남"), "stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}, "whole_c1": "C1은 `--only` 없이 모든 시험 파일을 돌린다. 종결은 `dispatch close`에 `--timeout {timeout}`을 주어 돌린다.", "context_heading": "## 맥락", "decisions_heading": "## 메인 결정", "return_heading": "## 반환 형식", "return_lines": ("첫 줄은 받은 추가 지시 수다.", "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.", "마지막 두 줄은 「{decisions}」와 「{better}」로 시작한다.")}
+KO_WORDS = {"light": ("멈춤", "문서 어긋남"), "stages": ("탐색", "계획", "구현", "검증", "운영"), "implementation": "구현", "judged": "판단", "lines": "줄", "rows": "행", "new": "새로 생김", "commit": "커밋", "merge": "합치기", "count": "개", "branch": "브랜치", "inside": "안", "engine_repo": "엔진 저장소 안", "fixed": "고정", "append_violation": "덧붙이기 위반", "gone": "사라짐", "yes": "예", "yes_more": ("네",), "no": "아니오", "and": ("와", "과"), "added": "더한 것:", "raise_adds": {"T1": "구현 뒤 검수 1", "T2": "둘째 판정 1", "T3": "계획부터 다시"}, "whole_c1": "C1은 `--only` 없이 모든 시험 파일을 돌린다. 종결은 `dispatch close`에 `--timeout {timeout}`을 주어 돌린다.", "context_heading": "## 맥락", "decisions_heading": "## 메인 결정", "return_heading": "## 반환 형식", "return_lines": ("첫 줄은 받은 추가 지시 수다.", "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.", "마지막 두 줄은 「{decisions}」와 「{better}」로 시작한다.", "수정 패스는 커밋을 고쳐 쓰지 않고 새 커밋을 더한다.")}
 # The warning line W4 and the skipped line: grade_warnings prints them, and the Agent gate (hook_agent.py) imports
 # these to hand exactly these lines to the model (gradeplan G3 took W1 to W3 out: the order check fails instead).
 GRADE_WARNINGS = ("WARNING: Upgrade basis ① is a state transition; grade below ④ (C-49)",)
@@ -2476,7 +2481,9 @@ def changed_since(where: Path, start: str, sealed_status, values, at="HEAD") -> 
         return None, None, (f"HEAD no longer holds the sealed commit {start[:12]}: a rebase, amend or reset rewrote "
                             f"the branch after the seal, or another branch is checked out in that tree; to take in "
                             f"the integration branch, merge it, never rebase; once the branch is rewritten, seal "
-                            f"again with `dispatch order <order> --reseal <reason>`"), True
+                            f"again with `dispatch order <order> --reseal <reason>`, or run its closure rows by hand, "
+                            f"merge it by hand once they pass and give the order up with `dispatch close <order> "
+                            f"--abandon --reason <text>`; a fix pass adds commits, it never rewrites them"), True
     log = git_bytes(where, "log", "--no-merges", "--format=", "--name-only", "-z", "--no-renames", at, "--not",
                     start, *values)
     now = status_paths(where)
@@ -3579,11 +3586,12 @@ def live_record(path: Path, result: Path, home) -> tuple:
 
 
 def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=None, tips=None, live=None, triage=None,
-               triaged=None) -> list:
+               triaged=None, early=False) -> list:
     """[(passed, line)] for the closure rows (X3, X5, X6, X7, X9). With the seal `entry`, a registry row also names how
     many matching rows were added after the seal; `used` collects the verdicts X5 confirmed (verdict_check). A live row
     is judged at the tip X2 read (`tips`, the K2 value), and `live` takes what it confirmed. `triage` (triage_of) sorts
-    the H of the second judgment's row, which is CONFIRMED then, and `triaged` takes what the marker keeps of it."""
+    the H of the second judgment's row, which is CONFIRMED then, and `triaged` takes what the marker keeps of it. With
+    `early` (a check before the rows failed, so nothing a row gives can close the order) no run row runs."""
     out = []
     sealed_texts = {}
     if isinstance(entry, dict) and isinstance(entry.get("texts"), dict):
@@ -3596,6 +3604,8 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
         ok, detail, status = False, "", None
         if kind in ("run", "grep0", "files0") and no_run:
             detail = f"not run: {no_run}"
+        elif kind == "run" and early:
+            detail = "not run: another check failed first; repair it and close again"
         elif kind == "files0":
             hits = sorted(h for pat in re.findall(r"`([^`]+)`", body)
                           for h in glob.glob(str(under_top(o, pat))))
@@ -3624,6 +3634,9 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
                             f" · {stdout.splitlines()[0][:80]}" if stdout.strip() else "")
                     else:
                         ok, got = judge_run(expect, code, stdout, stderr)
+                        # `grep -c` that counts 0 prints the 0 the row asks for and ends with 1; an error of grep is 2
+                        ok = ok or (tokens[0] == "grep" and code == 1 and expect.strip("`") == "0"
+                                    and stdout.strip() == "0")
                         detail = got if ok else f"expected {expect}, got {got}"
         elif kind == "verdict":
             pm = re.match(r"`([^`]+)`", body)
@@ -3780,8 +3793,9 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         failures.append(f"close: --triage: no verdict row of this order names {o.name}-judge-verdict.md")
     live = {}  # X9: the live result the close confirmed, kept in the marker
     triaged = {}  # X5: where --triage sorted each H, kept in the marker; nothing else here writes to this name
+    early = bool(failures) and not no_run and not dry  # a run row may run long, and this close fails already
     rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used,
-                      info["branches"] if info else None, live, triage, triaged)
+                      info["branches"] if info else None, live, triage, triaged, early)
     auto_lines, by_auto = [], []
     # A1, F4, G6, Q1 to Q3: read again at the end every tree a confirmation leans on (its own lines, or the target of
     # a lane line) and every confirmed lane: all `git status` first, then HEADs and branches, the branch tips last,
@@ -3839,13 +3853,13 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
                             f"({live['commit'][:12]} to {now[:12] if now else 'none'}); close it again")
         elif not good:
             failures.append(f"close: live: the result recorded during the close is not green: {why}")
-    failed = len(failures) + sum(1 for ok, _ in rows if not ok)
+    kinds = [m.group(2) for m in map(ROW.match, o.rows) if m]  # one per row; a run row `early` left out is no failure
+    failed = len(failures) + sum(1 for (ok, _), kind in zip(rows, kinds) if not ok and not (early and kind == "run"))
     if used:
         extra.append("close: verdicts used: " + ", ".join(f"{p} (round {n}, sha256 {d[:12]})" for p, n, d in used))
     keys = [f"close: sorted key {one_line(k)}: {n} lines" for k, n in covered.items()] if sorted_keys else []
     lines = failures + sort + confirmed + auto_lines + keys + [line for _, line in rows] + extra
     if dry:  # a row it did not run is no failure: f counts the failure lines and the other rows that failed
-        kinds = [m.group(2) for m in map(ROW.match, o.rows) if m]
         skipped = [ok for (ok, _), kind in zip(rows, kinds) if kind in ("run", "grep0", "files0")]
         f = failed - len(skipped) + sum(skipped)
         return (EXIT_FAIL if f else 0), lines + [f"close: DRY-RUN {'FAIL ' + str(f) if f else 'PASS'} "

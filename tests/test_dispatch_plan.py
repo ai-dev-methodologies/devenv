@@ -299,6 +299,7 @@ class TestTemplate(Case):
             "첫 줄은 받은 추가 지시 수다.",
             "종결 조건의 run 행마다 `- C<n>`으로 시작하는 결과 줄을 쓴다.",
             "마지막 두 줄은 「주요 결정과 이유」와 「더 나은 길」로 시작한다.",
+            "수정 패스는 커밋을 고쳐 쓰지 않고 새 커밋을 더한다.",
         ], text.splitlines())
 
     def test_a_raised_grade_says_so_in_the_reason(self):
