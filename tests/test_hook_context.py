@@ -653,7 +653,7 @@ class LaneStopTests(LaneCase):
         proc, out = self.stop()
         self.assertEqual((0, ["systemMessage"]), (proc.returncode, list(out or {})), proc.stderr)
         self.assertEqual(1, len(out["systemMessage"].splitlines()), out)
-        self.assertIn("bg (`lanes return a1111111111111111`)", out["systemMessage"])
+        self.assertIn("bg (`lanes settle a1111111111111111`)", out["systemMessage"])
 
     def test_three_blocks_per_turn_then_a_notice_and_again_next_turn(self):  # AC16
         self.user_input()

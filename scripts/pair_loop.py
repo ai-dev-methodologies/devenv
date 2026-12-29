@@ -20,9 +20,15 @@ not pin what the call names.
 
 Exit: 0 printed, 2 a wrong use or a refusal, 5 something cannot be read or written.
 
-Limits: two lanes that repeat an H of one cause still run to the last round; the ledger is empty while the loop runs
-(the main session records the rounds after the last return); a subagent that runs this file by its path is not
-refused, and writes only the same texts.
+The `Loop text:` line of each call, the time the implementation text was written (the lanes of an earlier run started
+before it), its `return file:` line of the last return and the review text's `First round` line and `- round <n>:
+<file>` list (the text's only list) are read by lane_ledger.py: the stop does not count a lane that rests between two
+rounds as returned, says once when both lanes rest and no last return came, and `lanes settle <lane>` records the
+listed rounds after the last return and marks both lanes.
+
+Limits: two lanes that repeat an H of one cause still run to the last round; the round ledger is empty while the loop
+runs; two orders of one name in different areas share the two texts, so their lanes read as one loop; a subagent that
+runs this file by its path is not refused, and writes only the same texts.
 """
 import sys
 
@@ -241,17 +247,19 @@ def write_texts(u, texts: dict):
                              f"pair start again")
 
 
-def next_line(path: Path, branch: str) -> str:
+def next_line(path: Path, branch: str, lane: str) -> str:
     return (f"next: spawn both calls in one message, each with its `name`: the lanes message each other by it. If the "
             f"Agent tool has no `name` field, spawn neither: dispatch the implementation lane alone with the line "
             f"`Order file: {path}`, and call the review lane yourself after its return. "
-            f"Run `{ns.command('next', path)}` only after the implementation lane's last return,the one with a `return file:` line: on a turn that ends `Waiting for round` or "
+            f"Act only after the implementation lane's last return, the one with a `return file:` line: run "
+            f"`{ns.command('lanes', 'settle', lane)}`, which records every round and marks both lanes, then "
+            f"`{ns.command('next', path)}`. On a turn that ends `Waiting for round` or "
             f"`handed to`, and on the review lane's notice of a verdict, record nothing and run no `next`. If that "
             f"return holds M, decide before the close whether to fix them; to fix, send both lanes a message, not "
             f"`pair start`. With fix commits added, close with `--sorted {branch} --reason <text>`. Both lanes resting "
             f"and no last return: send the lane whose turn it is the last message again. After a session restart, "
             f"message each lane by its id, or run `pair start` again. A verdict sent to you whole: save it as that "
-            f"round's verdict file, and record it after the loop.")
+            f"round's verdict file when it comes; that `lanes settle` records it.")
 
 
 def start(path: Path, home) -> list:
@@ -300,7 +308,8 @@ def start(path: Path, home) -> list:
     write_texts(u, {places["impl"]: impl_text(u, tree, branch, names, first, last, prior),
                     places["review"]: review_text(u, tree, branch, names, first, last, prior, verdicts)})
     return [f"pair: {name} · rounds {first} to {last}",
-            *(f"call: {json.dumps(c, ensure_ascii=False)}" for c in (impl, review)), next_line(path, branch)]
+            *(f"call: {json.dumps(c, ensure_ascii=False)}" for c in (impl, review)),
+            next_line(path, branch, impl["name"])]
 
 
 class Parser(argparse.ArgumentParser):
