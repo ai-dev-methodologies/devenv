@@ -32,10 +32,11 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
   while it is refused, ~/.claude/handoffs/*-session.tmp outside git or without a `cwd`, with
   `**Session:** <session_id>` in its head) was written in the last
   FRESH_SECONDS before the first block, or after the last block while usage is less than RISE_POINTS above the
-  blocked level.
+  blocked level. The stop of a turn after the blocked one that such a handoff lets pass says so once per block, as
+  `{"systemMessage": "context N%: ..."}` with the usage that blocks again; a pass at `max-blocks` says nothing.
 - `off: true`: nothing at all.
 A fill cycle ends when a stop reads usage under the warn level in effect (`warn`, moved below a lowered `block` by
-levels(); a compaction or /clear emptied the context): the cycle's state (blocks, blocked_at, blocked_pct, step) is
+levels(); a compaction or /clear emptied the context): the cycle's state (blocks, blocked_at, blocked_pct, step, told) is
 then cleared, so `max-blocks` and the handoff check count per fill cycle, not per session. A read from the warn level
 up to `block`, a read that cannot be made, and a stop that passes before the context part reads its state (`agent_id`,
 an abort, a context-limit end, `off: true`, `stop_hook_active`) leave the state as it was.
@@ -52,7 +53,8 @@ The turn's last assistant record is written after Stop starts (measured, 2.1.321
 WAIT_MAX, until its last assistant text equals that message; if it never does, it judges on what it read and
 prints one `transcript stale` line on stderr. Without that field it reads once.
 
-State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "blocked_pct", "step"}, one file per
+State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "blocked_pct", "step"} and, once the
+pass of a block was said, "told" (the `blocks` value it was said for), one file per
 session so parallel sessions never write the same file; files older than PRUNE_SECONDS are removed on write. The
 session key is the session id when it is a safe file name, else a digest of the transcript path. When the
 state cannot be written the stop is not blocked (stderr says so), so a broken state folder can never block
@@ -451,10 +453,13 @@ def load_state(folder, key):
     except (OSError, ValueError):
         return {"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}
     blocks = data.get("blocks") if isinstance(data, dict) else None
-    return {"blocks": blocks if isinstance(blocks, int) and blocks >= 0 else 0,
-            "blocked_at": data.get("blocked_at") if isinstance(data.get("blocked_at"), (int, float)) else None,
-            "blocked_pct": data.get("blocked_pct") if isinstance(data.get("blocked_pct"), int) else None,
-            "step": data.get("step") if isinstance(data.get("step"), int) else None}
+    state = {"blocks": blocks if isinstance(blocks, int) and blocks >= 0 else 0,
+             "blocked_at": data.get("blocked_at") if isinstance(data.get("blocked_at"), (int, float)) else None,
+             "blocked_pct": data.get("blocked_pct") if isinstance(data.get("blocked_pct"), int) else None,
+             "step": data.get("step") if isinstance(data.get("step"), int) else None}
+    if isinstance(data.get("told"), int):  # only there once a pass was said, so a new cycle's state has four fields
+        state["told"] = data["told"]
+    return state
 
 
 def save_state(folder, key, state):
@@ -531,6 +536,18 @@ def block_reason(pct, window, block, count, limit, configured, compact):
             f"handoff. This is block {count} of {limit} for this fill cycle.")
 
 
+def passed_notice(pct, blocked_pct, compact):
+    """The line of a stop that a handoff written after a block lets pass: why, and when the next block comes."""
+    again = None if blocked_pct is None else blocked_pct + RISE_POINTS
+    if again is None or again > 100:
+        then = "no further block in this fill cycle"
+    else:
+        then = f"blocks again at {again}%"
+        if again > compact:
+            then += f" (auto-compaction at about {int(compact)}% may come first)"
+    return f"context {pct}%: passed, a handoff was saved after the block; {then}"
+
+
 def context_part(data, root, settings, home=None):
     """(output or None, usage at or over the block level). Usage is read even when `stop_hook_active` is true, so
     the lane check stays out at that level; the context output itself passes such a stop."""
@@ -567,7 +584,11 @@ def context_part(data, root, settings, home=None):
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
             handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home, data.get("cwd"))
         if handed_off:
-            return None, True
+            if state["blocked_at"] is None or state.get("told") == state["blocks"]:
+                return None, True
+            state["told"] = state["blocks"]
+            save_state(folder, key, state)  # a failed write repeats the line next turn; the stop still passes
+            return {"systemMessage": passed_notice(pct, state["blocked_pct"], compact)}, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):
             return None, True

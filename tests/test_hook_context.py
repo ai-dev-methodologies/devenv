@@ -413,7 +413,10 @@ class HandoffSignalTests(ContextCase):
         time.sleep(0.05)
         self.handoff(SESSION)
         self.at(96)
-        self.assert_silent(*self.run_hook())
+        proc, out = self.run_hook()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual({"systemMessage": "context 96%: passed, a handoff was saved after the block; blocks again "
+                                           "at 100% (auto-compaction at about 96% may come first)"}, out)
         self.at(100)
         proc, out = self.run_hook()
         self.assert_blocked(proc, out)
@@ -427,7 +430,10 @@ class HandoffSignalTests(ContextCase):
         path = self.handoff(SESSION)
         os.utime(path, (now - 3600, now - 3600))
         self.at(95)
-        self.assert_silent(*self.run_hook())
+        proc, out = self.run_hook()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual({"systemMessage": "context 95%: passed, a handoff was saved after the block; blocks again "
+                                           "at 100% (auto-compaction at about 96% may come first)"}, out)
 
     def test_session_line_after_the_first_section_is_not_a_signal(self):
         folder = self.home / ".claude" / "handoffs"
@@ -825,6 +831,150 @@ class LaneCountFileTests(LaneCase):
             with self.subTest(state=state):
                 (folder / f"{SESSION}.json").write_text(json.dumps(state), encoding="utf-8")
                 self.assertFalse(hook_context.load_lane_state(folder, SESSION)["damaged"])
+
+
+class HandoffPassLineTests(LaneCase):
+    """After a block, the stop that a handoff lets pass says why and when the next block comes, once per block."""
+
+    SAVED = "passed, a handoff was saved after the block; "
+    NEVER = "no further block in this fill cycle"
+    LOW = "## context-guard\nblock: 80\n"  # the next block comes before auto-compaction, so nothing is added
+
+    def state_file(self):
+        return self.root / "context-guard" / f"{SESSION}.json"
+
+    def read_state(self):
+        return json.loads(self.state_file().read_text(encoding="utf-8"))
+
+    def put_state(self, **fields):
+        """A state file as the engine before this line wrote it: four fields, one block made."""
+        data = dict({"blocks": 1, "blocked_at": time.time() - 60, "blocked_pct": 95, "step": None}, **fields)
+        self.state_file().parent.mkdir(parents=True, exist_ok=True)
+        self.state_file().write_text(json.dumps(data), encoding="utf-8")
+        return data
+
+    def block_then_handoff(self, percent, model=BIG):
+        self.at(percent, model)
+        self.assert_blocked(*self.stop())
+        time.sleep(0.05)
+        self.handoff(SESSION)
+
+    def line(self, percent, then):
+        return {"systemMessage": f"context {percent}%: {self.SAVED}{then}"}
+
+    def assert_line(self, proc, out, percent, then):
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.line(percent, then), out)
+
+    def test_the_pass_says_why_and_when_it_blocks_again(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+
+    def test_one_block_is_told_once(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assertNotIn("told", self.read_state(), "a block alone writes the four fields")
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.assertEqual(1, self.read_state()["told"])
+        self.assert_silent(*self.stop())
+        self.at(88)
+        self.assert_silent(*self.stop())
+
+    def test_a_second_block_is_told_again(self):
+        self.user_rules(self.LOW + "max-blocks: 3\n")
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.block_then_handoff(90)
+        self.assert_line(*self.stop(), 90, "blocks again at 95%")
+
+    def test_a_pass_at_the_block_cap_says_nothing(self):
+        self.user_rules(self.LOW + "max-blocks: 1\n")
+        self.block_then_handoff(85)
+        self.assert_silent(*self.stop())
+
+    def test_the_end_of_the_continued_turn_says_nothing_and_the_next_turn_says_it(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_silent(*self.stop(stop_hook_active=True))
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+
+    def test_a_handoff_before_the_first_block_passes_silently(self):
+        self.at(96)
+        self.handoff(SESSION)
+        self.assert_silent(*self.stop())
+        self.assert_silent(*self.stop())
+        self.assertFalse(self.state_file().exists())
+
+    def test_past_100_no_further_block_is_told_and_nothing_of_compaction(self):
+        self.block_then_handoff(96)
+        self.assert_line(*self.stop(), 96, self.NEVER)
+
+    def test_exactly_100_is_still_a_next_block_past_the_compaction_point(self):
+        self.block_then_handoff(95)
+        self.assert_line(*self.stop(), 95, "blocks again at 100% (auto-compaction at about 96% may come first)")
+
+    def test_a_small_window_says_compaction_may_come_first(self):
+        self.block_then_handoff(81, OLD)
+        self.assert_line(*self.stop(), 81, "blocks again at 86% (auto-compaction at about 83% may come first)")
+
+    def test_a_next_block_at_the_compaction_point_says_nothing_of_it(self):
+        (self.home / ".claude" / "settings.json").write_text(json.dumps({"autoCompactWindow": 933_000}),
+                                                              encoding="utf-8")  # compaction at 90%
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+
+    def test_a_state_file_without_the_new_field_reads(self):
+        self.user_rules(self.LOW)
+        before = self.put_state(blocked_pct=85)
+        self.handoff(SESSION)
+        self.at(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.assertEqual(dict(before, told=1), self.read_state())
+
+    def test_a_blocked_level_that_is_no_number_tells_no_further_block(self):
+        self.handoff(SESSION)
+        self.at(95)
+        for name, fields in (("text", {"blocked_pct": "95"}), ("null", {"blocked_pct": None})):
+            with self.subTest(name):
+                self.put_state(**fields)
+                self.assert_line(*self.stop(), 95, self.NEVER)
+
+    def test_a_state_that_cannot_be_written_repeats_the_line_and_still_passes(self):
+        hook = load("hook_context")
+        self.user_rules(self.LOW)
+        self.put_state(blocked_pct=85)
+        self.handoff(SESSION)
+        self.at(85)
+        env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                stdin = io.StringIO(json.dumps(self.payload(last_assistant_message="")))
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stdin", stdin), \
+                        mock.patch.object(hook.tempfile, "mkstemp", side_effect=OSError("full")), \
+                        redirect_stdout(out), redirect_stderr(err):
+                    code = hook.main(["--root", str(self.root), "--home", str(self.home)])
+                self.assertEqual(0, code, err.getvalue())
+                self.assertEqual(self.line(85, "blocks again at 90%"), json.loads(out.getvalue() or "null"))
+                self.assertIn("state not written", err.getvalue())
+
+    def test_a_waiting_row_does_not_block_this_pass(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.row("wu-3")
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.at(10)
+        self.assertIn("wu-3", self.assert_blocked(*self.stop()))  # the row does block where the lane check runs
+
+    def test_the_new_field_goes_when_the_fill_cycle_ends(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.at(10)
+        self.assert_silent(*self.stop())
+        self.assertEqual({"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}, self.read_state())
 
 
 class SectionReaderTests(unittest.TestCase):
