@@ -201,9 +201,8 @@ class Case(unittest.TestCase):
         return json.loads((self.fake / "calls" / f"{n}.json").read_text(encoding="utf-8"))["argv"]
 
     def files(self, stem="demo-judge"):
-        """{name: bytes} of the snapshot the command keeps."""
-        folder = self.xv / f"{stem}-files"
-        return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        """{name: bytes} of the snapshot the last stage-open line names."""
+        return {e["name"]: Path(e["source"]).read_bytes() for e in self.ledger(stem, "stage-open")[-1]["work_files"]}
 
     def brief(self, stem="demo-judge"):
         return self.files(stem)[f"{stem}-xv-brief.md"].decode("utf-8")
@@ -301,7 +300,7 @@ class RefusalTests(Case):
             with self.subTest(kind=kind, data=data):
                 self.change(data)
                 proc = self.judge()
-                self.assertIn("--leave-out scripts/a.py", self.refused(proc, "scripts/a.py", kind))
+                self.assertIn("--leave-out=scripts/a.py", self.refused(proc, "scripts/a.py", kind))
                 self.assertNotIn(TOKEN, proc.stdout + proc.stderr)
 
     def test_b2_a_token_only_the_patch_holds(self):
@@ -309,7 +308,7 @@ class RefusalTests(Case):
         self.save(self.top, "a token in the base")
         git(self.wt, "merge", "-q", "--ff-only", "main")
         self.change("clean\n", "docs/a.md")
-        self.assertIn("--leave-out docs/a.md", self.refused(self.judge(), "docs/a.md", "GitHub token"))
+        self.assertIn("--leave-out=docs/a.md", self.refused(self.judge(), "docs/a.md", "GitHub token"))
 
     def test_b2_a_secret_at_the_head_of_a_removed_line(self):
         """A patch puts one character before each line, so a form that asks what stands left of it is searched without
@@ -336,7 +335,7 @@ class RefusalTests(Case):
                     else:
                         self.put(self.wt, name, left)
                     self.save(self.wt, "the secret removed")
-                    self.assertIn(f"--leave-out {name}", self.refused(self.judge("--dry-run"), f"{name}: {kind}"))
+                    self.assertIn(f"--leave-out={name}", self.refused(self.judge("--dry-run"), f"{name}: {kind}"))
 
     def test_b2_a_secret_in_a_patch_that_a_document_holds(self):
         """An indented patch, a quoted one and the two marks of a merge commit's: any run of marks before the secret."""
@@ -345,7 +344,7 @@ class RefusalTests(Case):
             for head in ("    -", "> -", "--"):
                 with self.subTest(kind=kind, head=head):
                     self.change("".join(f"{head}{line}\n" for line in lines), "docs/a.md")
-                    self.assertIn("--leave-out docs/a.md",
+                    self.assertIn("--leave-out=docs/a.md",
                                   self.refused(self.judge("--dry-run"), f"docs/a.md: {kind}"))
         self.refused(self.judge())
 
@@ -354,32 +353,51 @@ class RefusalTests(Case):
         self.change(str(self.home).replace("/", "-") + "/x\n", "docs/a.md")
         self.refused(self.judge(), "docs/a.md: home folder path")
 
-    def test_b1_the_home_folder_in_a_tools_folder_name_and_the_name_in_another_case(self):
-        for kind, text in (("home folder path", f"projects/{str(self.home).replace('/', '-')}-proj/x"),
+    def test_b1_the_home_folder_in_a_tools_folder_name_and_the_traces_in_another_case(self):
+        slug = str(self.home).replace("/", "-")
+        for kind, text in (("home folder path", f"projects/{slug}-proj/x"), ("home folder path", slug.swapcase()),
+                           ("home folder path", f"{str(self.home).swapcase()}/work"),
                            ("git user name", f"by {WHO.lower()}."), ("git user name", f"by {WHO.upper()}.")):
             with self.subTest(text=text):
                 self.change(f"print(2)  # {text}\n")
                 self.refused(self.judge("--dry-run"), f"scripts/a.py: {kind}")
 
-    def test_a_file_name_the_runner_cannot_take(self):
-        self.put(self.wt, "docs/a=b.md", "in the patch only\n")
+    def test_what_stands_before_a_secret_in_its_line_does_not_hide_it(self):
+        """The table of the search: form of the secret, mark of the patch, what the line holds before the secret."""
+        whole = ["Ab1/" * 16] * 6
+        forms = {"sk": ["sk" + "-" + "Ab1" * 8], "token": [TOKEN], "body": whole, "body from +": ["+b1/" * 16] * 6,
+                 "body from /": ["/b1+" * 16] * 6, "body with CR": [line + "\r" for line in whole],
+                 "block": ["-----BEGIN " + "PRIVATE KEY-----", *whole, "-----END " + "PRIVATE KEY-----"]}
+        before = ("", "-", "+", " ", "\t", "\t\t", "    ", "\t-", "    -", "--", "+\t+", "> ", "> -", ">> ", "* ", "| ", "# ",
+                  "// ", '"', "`")
+        missed = []
+        for form, lines in forms.items():
+            for mark in ("", "-", "+", " "):
+                for head in before:
+                    text = "@@ -1 +1 @@\n" + "".join(f"{mark}{head}{line}\n" for line in lines)
+                    if not any(CH.key_blocks(t.split("\n")) or any(rx.search(t) for _, rx in CH.SECRET_PATTERNS)
+                               for t in XV.readings(text)):
+                        missed.append((form, mark, head))
+        self.assertEqual([], missed)
+
+    def test_file_names_that_look_like_arguments_are_sent(self):
         self.put(self.wt, "scripts/a=b.py", "print('b')\n")
-        self.put(self.wt, "scripts/a.py", "print(2)\n")
+        self.put(self.wt, "-demo.py", "print('c')\n")
+        self.put(self.wt, "-key.py", f"KEY = '{TOKEN}'\n")
         self.save(self.wt, "work")
-        line = self.refused(self.judge(), "scripts/a=b.py")
-        self.assertIn("--leave-out scripts/a=b.py", line)
-        self.assertNotIn("docs/a=b.md", line)
-        self.assertEqual([], self.ledger())
-        self.refused(self.judge("--leave-out", "scripts/a=b.py", "--also", "docs/a=b.md"), "docs/a=b.md", "--also")
-        self.done(self.judge("--leave-out", "scripts/a=b.py"))
+        self.assertIn("--leave-out=-key.py", self.refused(self.judge("--dry-run"), "-key.py: GitHub token"))
+        self.done(self.judge("--leave-out=-key.py", "--also", "docs/a.md"))
+        self.assertEqual({"demo-judge-xv-brief.md", "demo-judge-diff.patch", "scripts/a=b.py", "-demo.py", "docs/a.md"},
+                         set(self.sent()))
 
     def test_more_than_three_own_questions(self):
         self.change()
         self.ask(own="\n".join(f"- Is part {n} right?" for n in range(4)))
         self.assertIn("demo-judge-ask.md", self.refused(self.judge(), "4 questions", "three"))
         self.ask(own="\n".join(f"- Is part {n} right,\n  and why?" for n in range(3)))
-        self.done(self.judge("--dry-run"), calls=0)
-        self.assertIn("\nQ7. Is part 2 right, and why?\n", self.brief())
+        proc = self.judge("--dry-run")
+        self.done(proc, calls=0)
+        self.assertIn("\nQ7. Is part 2 right, and why?\n", proc.stdout)
 
     def test_a_change_of_the_records_only(self):
         self.put(self.wt, ".gitignore", "/.claude/devenv.local.md\n")
@@ -454,9 +472,32 @@ class RefusalTests(Case):
         for word in ("start", "open", "call", "--name demo-judge", str(self.xv)):
             self.assertIn(word, line)
 
+    def test_b7_a_second_tree_counts_by_what_is_no_record(self):
+        self.put(self.top, ".gitignore", "/.claude/devenv.local.md\n")
+        self.save(self.top, "the records are not ignored")
+        git(self.wt, "merge", "-q", "--ff-only", "main")
+        two = self.tmp / "wt2"
+        git(self.top, "worktree", "add", "-q", "-b", "fix/two", str(two))
+        self.order(write=WRITE + " ; (worktree `../wt2` 안) `scripts/gone.py`")
+        self.change()
+        self.put(two, ".improve/engine/note.md", "a record\n")
+        self.done(self.judge("--dry-run"), calls=0)
+        self.put(two, "scripts/gone.py", "print('changed')\n")
+        self.refused(self.judge("--dry-run"), "two trees")
+
+    def test_b7_a_diff_of_the_repository_itself_that_fails(self):
+        self.change()
+        self.order(write=WRITE.replace("(엔진 저장소 안) ", "(엔진 저장소 안) `docs/a.md` · "))
+        real = shutil.which("git")
+        XT.write(self.bin / "git", f"#!/bin/sh\ncase \"$*\" in *'(literal)docs/a.md'*) exit 128;; esac\nexec '{real}' \"$@\"\n")
+        (self.bin / "git").chmod(0o755)
+        self.refused(self.judge("--dry-run"), "docs/a.md", "cannot be read from git")
+
     def test_b8_no_ask_file_then_an_unfilled_one(self):
         self.change()
         (self.xv / "demo-judge-ask.md").unlink()
+        self.assertIn("without --dry-run", self.refused(self.judge("--dry-run"), "demo-judge-ask.md"))
+        self.assertFalse((self.xv / "demo-judge-ask.md").exists())
         self.assertIn("demo-judge-ask.md", self.refused(self.judge(), "demo-judge-ask.md"))
         text = (self.xv / "demo-judge-ask.md").read_text(encoding="utf-8")
         self.assertIn("the tool answers two where it answered one", text)
@@ -481,18 +522,36 @@ class RefusalTests(Case):
         self.rows(*(("demo", n, 1, sha(bytes([n]))) for n in (1, 2, 3)))
         self.refused(self.judge(), "structure review")
 
-    def test_files_that_changed_between_the_search_and_the_open(self):
+    def test_files_that_changed_between_the_search_and_the_call(self):
         self.change()
-        proc = self.judge(patch="real = m.Call.open_sources\n"
-                                "def late(self, args):\n"
-                                "    for value in args.file:\n"
-                                "        name, _, source = value.partition('=')\n"
-                                "        if name.endswith('a.py'):\n"
-                                "            open(source, 'ab').write(b'# later\\n')\n"
-                                "    return real(self, args)\n"
-                                "m.Call.open_sources = late")
-        self.refused(proc, "searched")
+        proc = self.judge(patch="real = m.Judge.write_files\n"
+                                "def late(self):\n"
+                                "    files = real(self)\n"
+                                "    for entry in files:\n"
+                                "        if entry['name'].endswith('a.py'):\n"
+                                "            open(entry['source'], 'ab').write(b'# later\\n')\n"
+                                "    return files\n"
+                                "m.Judge.write_files = late")
+        self.assertEqual(0, self.called(), proc.stdout + proc.stderr)
         self.assertEqual("source-changed", self.result(proc)["reason"])
+        self.next_line(proc)
+
+    def test_an_open_of_another_process_does_not_change_the_attempt(self):
+        """The attempt runs on the stage-open line judge wrote, whatever is opened under the name before the call."""
+        self.change()
+        other = self.put(self.tmp, "other.md", "another brief\n")
+        entry = {"name": "demo-judge-xv-brief.md", "source": str(other), "sha256": sha(other.read_bytes())}
+        line = {"kind": "stage-open", "stage": "S1", "lane": TOOL, "work_files": [entry],
+                "work_folder": str(Path(tempfile.gettempdir()).resolve() / f"judge-prep-other-{os.getpid()}"),
+                "input_sha256": {"worklist": XV.worklist_hash([(entry["name"], entry["sha256"])])}}
+        proc = self.judge(patch=f"real = m.Call.settle\n"
+                                f"def late(self, *args):\n"
+                                f"    m.ledger_append(self.area, self.stem, {line!r})\n"
+                                f"    return real(self, *args)\n"
+                                f"m.Call.settle = late")
+        self.done(proc)
+        self.assertIn("scripts/a.py", self.sent())
+        self.assertIn("review record", self.next_line(self.judge()))
 
     def test_also_takes_a_file_of_the_tip_commit_only(self):
         self.change()
@@ -548,10 +607,10 @@ class SendTests(Case):
                      "docs/a.md", base[:12], tip[:12], "\nQ4. "):
             self.assertIn(part, brief)
         self.assertNotIn("\nQ5. ", brief)
-        (prep,) = self.ledger(kind="judge-prep")
-        self.assertEqual((base, tip), (prep["base"], prep["tip"]))
+        (opened,) = self.ledger(kind="stage-open")
+        self.assertEqual((base, tip, ["Q1", "Q2", "Q3", "Q4"]), tuple(opened[k] for k in ("base", "tip", "asked")))
         kinds = [r["kind"] for r in self.ledger()]
-        self.assertEqual(["run-start", "judge-prep", "stage-open", "attempt-start", "attempt-end"], kinds)
+        self.assertEqual(["run-start", "stage-open", "attempt-start", "attempt-end"], kinds)
         self.assertIn(f"review record {self.top} {self.area / 'demo-judge-verdict.md'}", line)
         self.assertIn("recorded: demo-judge round 1: H 0", self.record(line))
 
@@ -571,13 +630,45 @@ class SendTests(Case):
         self.assertIn("other-model", self.argv())
         self.assertIn("model_reasoning_effort=max", self.argv())
 
-    def test_dry_run_prepares_and_calls_nothing(self):
+    def on_disk(self):
+        """{path: (time of the last write, bytes)} of every file of the project and its worktree, git's own too. git sets
+        the time of an object it would write and finds there, so an object counts by its bytes."""
+        return {str(p): ("objects" in p.parts or p.stat().st_mtime_ns, p.read_bytes()) for top in (self.top, self.wt) for p in top.rglob("*")
+                if p.is_file()}
+
+    def test_dry_run_shows_what_would_be_sent_and_calls_nothing(self):
         self.change()
         proc = self.judge("--dry-run")
         self.done(proc, calls=0)
         self.assertRegex(proc.stdout, rf"(?m)^sends to {TOOL}: demo-judge: 3 files, [0-9]+ bytes")
-        self.assertIn("scripts/a.py", self.files())
+        self.assertIn("\n- scripts/a.py (9 bytes)\n", proc.stdout)
+        self.assertIn("\n# Second judgment brief demo-judge\n", proc.stdout)
         self.assertEqual([], self.ledger())
+
+    def test_dry_run_writes_nothing(self):
+        """Not even in a round whose fix patch git has to merge for, nor where an attempt of the name failed before."""
+        self.first_round(FINDING)
+        self.put(self.top, "scripts/other.py", "print('other unit')\n")
+        self.save(self.top, "another unit")
+        git(self.wt, "merge", "-q", "--no-edit", "main")
+        self.change("print(3)\n")
+        self.scenario(XT.unauthorized())
+        self.judge()
+        self.change("print(4)\n")
+        before = self.on_disk()
+        self.done(self.judge("--dry-run"), calls=2)
+        self.assertEqual(before, self.on_disk())
+
+    def test_an_earlier_attempt_keeps_its_files(self):
+        self.change()
+        self.scenario(XT.unauthorized(), answer())
+        self.judge()
+        first = self.files()
+        sources = [Path(e["source"]) for e in self.ledger(kind="stage-open")[0]["work_files"]]
+        self.change("print(3)\n")
+        self.done(self.judge(), calls=2)
+        self.assertEqual(sorted(first.values()), sorted(p.read_bytes() for p in sources))
+        self.assertEqual(b"print(3)\n", self.files()["scripts/a.py"])
 
     def test_p2_a_left_out_file_is_in_no_file_and_named(self):
         self.put(self.wt, "scripts/a.py", "print(2)\n")
@@ -651,7 +742,6 @@ class SendTests(Case):
         self.assertIn("same command", self.next_line(first))
         self.done(self.judge(times=slow), calls=2)
         self.assertEqual(1, len(self.ledger(kind="stage-open")))
-        self.assertEqual(1, len(self.ledger(kind="judge-prep")))
         self.assertEqual([], self.ledger(kind="resume"))
 
     def test_p6_a_handed_off_run_whose_files_changed_is_opened_again(self):
@@ -706,6 +796,18 @@ class SendTests(Case):
         line = self.done(self.judge())
         self.assertNotIn("review record", line)
         self.assertIn("show", line)
+
+    def test_b10_an_events_file_that_is_empty_or_broken(self):
+        self.change()
+        self.done(self.judge())
+        events = self.xv / f"demo-judge-xv-S1-{TOOL}-a1-events.jsonl"
+        whole = events.read_text(encoding="utf-8")
+        for text in ("", "\n", whole + '{"type": "item.comp', whole + "[1]\n"):
+            with self.subTest(text=text[-20:]):
+                XT.write(events, text)
+                line = self.done(self.judge())
+                self.assertNotIn("review record", line)
+                self.assertIn("show", line)
 
     def test_two_answers_under_one_name_are_shown_to_the_user(self):
         self.change()
@@ -793,22 +895,45 @@ class ConfirmTests(Case):
         self.change("print(3)\n")
         self.done(self.judge("--round", "2"), calls=2)
 
-    def test_a_round_called_by_hand_left_no_commit(self):
-        self.first_round(FINDING)
-        ledger = XV.ledger_file(self.xv, "demo-judge")
-        kept = [ln for ln in ledger.read_text(encoding="utf-8").splitlines() if '"judge-prep"' not in ln]
-        XT.write(ledger, "\n".join(kept) + "\n")
+    def by_hand(self, brief="read demo-judge\n"):
+        """start, open and call typed by hand for round 1."""
+        script = [sys.executable, str(TREE / "scripts" / "cross_verify_run.py")]
+        at = ["--area", str(self.xv), "--name", "demo-judge"]
+        source = self.put(self.tmp, "hand-brief.md", brief)
+        work = Path(tempfile.gettempdir()).resolve() / f"judge-prep-hand-{os.getpid()}"
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        for more in (["start"], ["open", "--stage", "1", "--work-folder", str(work), "--file",
+                                 f"demo-judge-xv-brief.md={source}"],
+                     ["call", "--stage", "1", "--model", MODEL, "--effort", "high"]):
+            proc = subprocess.run([*script, more[0], *at, *more[1:]], capture_output=True, text=True, encoding="utf-8",
+                                  env=self.env(), cwd=str(self.top), timeout=60)
+            self.assertIn("outcome=completed", proc.stdout, proc.stderr)
+        return proc.stdout
+
+    def test_a_call_by_hand_after_a_failed_one_does_not_take_its_commit(self):
+        """judge failed at A, B was called by hand and recorded, C is the fix: A is not what round 1 judged."""
+        self.change()
+        self.scenario(XT.unauthorized(), answer([FINDING]))
+        self.judge()
         self.change("print(3)\n")
-        line = self.refused(self.judge(), "judge-prep", calls=1)
+        self.by_hand()
+        self.assertIn("round 1: H 1", self.record(
+            f"`<python> x review record {self.top} {self.area / 'demo-judge-verdict.md'}`"))
+        self.change("print(4)\n")
+        line = self.refused(self.judge(), "opened by hand", calls=2)
         for word in ("start", "open", "call", "--name demo-judge-r2"):
             self.assertIn(word, line)
 
-    def test_only_the_preparation_of_the_completed_attempt_counts(self):
-        """The commit is the last judge-prep line before the completed attempt, not a later one."""
+    def test_only_the_stage_open_of_the_completed_attempt_counts(self):
+        """Not one written after it, and not one another process wrote between its open and its start."""
         old = self.first_round(FINDING)
         tip = self.change("print(3)\n")
-        XV.ledger_append(self.xv, "demo-judge", {"kind": "judge-prep", "stage": "S1", "lane": TOOL, "base": tip,
-                                                 "tip": tip})
+        ledger = XV.ledger_file(self.xv, "demo-judge")
+        lines = ledger.read_text(encoding="utf-8").splitlines()
+        other = json.dumps({"kind": "stage-open", "stage": "S1", "lane": TOOL, "base": tip, "tip": tip, "asked": ["Q9"],
+                            "work_folder": "/nowhere", "work_files": [], "input_sha256": {"worklist": "0" * 64}})
+        at = next(i for i, ln in enumerate(lines) if '"attempt-start"' in ln)
+        XT.write(ledger, "\n".join([*lines[:at], other, *lines[at:], other]) + "\n")
         self.done(self.judge(), calls=2)
         self.assertIn(old[:12], self.brief("demo-judge-r2"))
 

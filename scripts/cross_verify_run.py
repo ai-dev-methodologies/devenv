@@ -40,25 +40,28 @@ in each of its runs, and call.
       is not the tool, a round `review record` would not take, a change not committed, an empty change, two trees.
     2 `.xv/<name>-judge-ask.md` beside the order, the one file a person writes (purpose, decided limits, at most three
       questions); every round reads it. When it is not there a template is written and the run ends.
-    3 the files `<stem>-files/` under `.xv`, <stem> being `<name>-judge` or `<name>-judge-r<N>`: the brief, the patch of
-      the unit and the full text at the tip of its changed code and tests; --also adds a file of the tip commit and
+    3 the files, their names starting with <stem>, `<name>-judge` or `<name>-judge-r<N>`: the brief, the patch of the
+      unit and the full text at the tip of its changed code and tests; --also adds a file of the tip commit and
       --leave-out takes a changed file out of the patch too. A round after the first also gets the patch of the fix
       since the tip the round before judged and, as fixed findings, the H of that round's verdict file.
-    4 a search of every byte that would be sent, once more without the mark a patch puts before a line: home folder path
+    4 a search of every byte that would be sent, once more without the marks at the head of a line: home folder path
       (with `-` for `/` too), git user name and mail, the secret forms of check_handoff.py, a NUL, text that is not
-      UTF-8. A hit names the file and the kind; a setting that cannot be read refuses too. It does not know the name of another project, words of the user or a session id.
-    5 the quota, then start, a `judge-prep` line (the full ids of base and tip, which the next round reads), open and
-      call. `call` runs only when the sha256 values `open` wrote are the ones that were searched. After a hand-off
-      (next=call) with the same files it goes on without another open.
+      UTF-8. A hit names the file and the kind; a setting that cannot be read refuses too. It does not know the name
+      of another project, words of the user or a session id.
+    5 the quota, a copy of the searched files under `.xv/<stem>-files/<hash>/`, then start, open and call. The one
+      stage-open line holds the attempt's facts: the files with the sha256 values that were searched, base and tip (the
+      next round reads the tip of the completed call there) and the questions. After a hand-off (next=call) with the
+      same facts it goes on without another open.
     A round whose answer is there is not asked for again. stdout ends with `next: <what to do>` and the result line; a
     completed answer has its place, the questions it left open and what the reviewer read before them, and `next:` is
-    the `review record` command, or, after a read outside the work folder or when a fixed finding is neither closed nor
-    carried on by an H line, a word to show it to the user. --dry-run ends after 4 and writes no ledger line. A
-    refusal exits 2 with its reason on stderr (`judge: <reason>`).
+    the `review record` command, or, after a read outside the work folder, an events file that is empty or broken, or
+    a fixed finding neither closed nor carried on by an H line, a word to show it to the user. --dry-run ends after 4,
+    shows the brief and writes nothing. A refusal exits 2 with its reason on stderr (`judge: <reason>`).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -996,7 +999,7 @@ class Call:
     def __init__(self, stop):
         self.stop = stop
         self.started = time.monotonic()
-        self.area = self.stem = self.k = self.stage = self.label = None
+        self.area = self.stem = self.k = self.stage = self.label = self.pinned = None
         self.exit = "none"
 
     # --- ledger and notices -----------------------------------------------------------------------------
@@ -1095,6 +1098,8 @@ class Call:
         if self.deadline + max(self.delays) + 1 >= CALL_LIFETIME_SECONDS: raise End("user-action", "usage", code=2)
 
     def stage_open(self, lines):
+        """The last stage-open line of this stage; `judge` pins the one it wrote, whatever another process adds."""
+        if self.pinned: return self.pinned
         found = [r for r in lines if self.mine(r, "stage-open")]
         return found[-1] if found else None
 
@@ -1156,7 +1161,10 @@ class Call:
         if args.command == "start":
             self.begin_run()
         if args.command == "open":
-            self.open_stage(args)
+            self.open_stage(args.work_folder, lambda: self.open_sources(args))
+        self.run_stage(args)
+
+    def run_stage(self, args):
         if not ledger_file(self.area, self.stem).is_file():
             raise End("user-action", "no-run-start", code=2)
         lines = self.records()
@@ -1212,16 +1220,17 @@ class Call:
             files.append({"name": name, "source": str(path), "sha256": digest})
         return files
 
-    def open_stage(self, args):
-        """`open`, in this order: (1) the run-start line and the sources; (2) an unfinished attempt of this stage and
+    def open_stage(self, work_folder, sources, **facts):
+        """`open` of what sources() gives, in this order: (1) the run-start line and the sources; (2) an unfinished attempt of this stage and
         lane: refused while its runner lives, otherwise its group is ended (when the leader started with the attempt)
-        and an abandoned line written; (3) a resume line when the stage has ended attempts; (4) the stage-open line."""
+        and an abandoned line written; (3) a resume line when the stage has ended attempts; (4) the stage-open line, with
+        the `facts` of `judge`."""
         if not ledger_file(self.area, self.stem).is_file():
             raise End("user-action", "no-run-start", code=2)
         lines = self.records()
         if not any(r.get("kind") == "run-start" for r in lines):
             self.refuse("user-action", "no-run-start")
-        files = self.open_sources(args)
+        files = sources()
         left_open = self.unfinished(lines)
         if any(runner_alive(r.get("pid")) for r in left_open):
             raise End("engine-unknown", "attempt-unfinished", code=2)
@@ -1230,8 +1239,8 @@ class Call:
             self.append({"kind": "abandoned", "attempt": record.get("attempt")})
         if any(self.mine(r, "attempt-end") for r in lines):
             self.append({"kind": "resume"})
-        self.append({"kind": "stage-open", "work_folder": args.work_folder, "work_files": files,
-                     "input_sha256": {"worklist": worklist_hash([(f["name"], f["sha256"]) for f in files])}})
+        self.pinned = self.append({"kind": "stage-open", "work_folder": work_folder, "work_files": files, **facts,
+                                   "input_sha256": {"worklist": worklist_hash([(f["name"], f["sha256"]) for f in files])}})
         raise End("completed", "ok")
 
     def end_left_group(self, record):
@@ -1545,16 +1554,11 @@ class Call:
 JUDGE_USAGE = ("usage: cross_verify_run.py judge <order file> [--also PATH] [--leave-out PATH] [--round N] [--model M] "
                "[--effort E] [--dry-run]")
 AGAIN = "run the same command again"
-PREP = "judge-prep"  # the ledger line `judge` writes before `open`: the full commit ids it prepared from
-FIXED_QUESTIONS = ("Q1", "Q2", "Q3", "Q4")
-CONFIRM_QUESTIONS = ("Q1", "Q2")
 ASK_SECTIONS = ("Purpose", "Decided limits", "Questions")
 ASK_COMMENT = re.compile(r"<!--.*?-->", re.S)
 UNFILLED = re.compile(r"<<[^<>\n]*>>")
 OWN_QUESTIONS = 3  # the questions of its own a unit may ask beside the fixed ones
-# every mark at the head of a line but a `+` right before the text: it may be the first character of a key body, whose
-# line is known by its length, and no secret form is hidden by a `+` before it
-LINE_MARK = re.compile(r"(?m)^[+\-> ]*[\-> ]")
+LINE_MARK = re.compile(r"(?m)^[^A-Za-z0-9\n]*[^A-Za-z0-9+/\n]")  # up to the last character no key body can hold
 ANSWER_LINE = re.compile(r"^(?:- )?([QF][0-9]+)(?: ·|:)[ \t]*(.*)$")
 SHELL_CALL = re.compile(r"-l?c")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -1655,8 +1659,8 @@ def judge_parser():
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--deadline-seconds", help=argparse.SUPPRESS)
-    parser.add_argument("--retry-delays", help=argparse.SUPPRESS)
+    parser.add_argument("--deadline-seconds", type=positive_seconds, help=argparse.SUPPRESS)
+    parser.add_argument("--retry-delays", type=delay_list, help=argparse.SUPPRESS)
     return parser
 
 
@@ -1684,9 +1688,8 @@ def section_of(text, head):
 
 def readings(text):
     """The two texts the search reads for every file that would be sent, a patch or not: the text as it is, then without
-    the marks at the head of each line (LINE_MARK). A patch puts `+`, `-` or a space there, a patch that is quoted,
-    indented or itself a file of the unit more of them, and a form that looks at what stands left of it, or at a whole
-    line, misses a secret behind them. A hit in either text counts."""
+    whatever stands before the text of each line (LINE_MARK): a patch, a quote or an indent puts marks there, and a form
+    that looks at what stands left of it, or at a whole line, misses a secret behind them. A hit in either counts."""
     return text, LINE_MARK.sub("", text)
 
 
@@ -1798,6 +1801,20 @@ class Judge:
                          "show this line to the user, who changes `## cross-critic` or `## second-judgment`")
         self.model, self.effort = self.args.model or choice["model"], self.args.effort or choice["effort"]
 
+    @contextlib.contextmanager
+    def aside(self):
+        """The preparation writes nothing into the repository: no index is refreshed, and what git merges for
+        read_before goes to a temporary folder that is removed. The call itself gets the environment as it was."""
+        kept, objects = dict(os.environ), str(self.dc.common_dir(self.o.top) / "objects")
+        with tempfile.TemporaryDirectory(prefix="devenv-judge-") as loose:
+            os.environ.update(GIT_OPTIONAL_LOCKS="0", GIT_OBJECT_DIRECTORY=loose,
+                              GIT_ALTERNATE_OBJECT_DIRECTORIES=json.dumps(objects, ensure_ascii=False))
+            try:
+                yield
+            finally:
+                os.environ.clear()
+                os.environ.update(kept)
+
     # --- the commits --------------------------------------------------------------------------------------
     def apart(self):
         """The folders of the project's records, which are no part of the unit: relative paths of the tree."""
@@ -1815,10 +1832,12 @@ class Judge:
         places = [dc.item_places(o, ".", text)[1] for text in named]
         places = self.own_paths([p.rstrip("/") for p in places if p])
         head = self.sealed_head(o.top)
-        if not places or head is None:
+        if not places:
             return []
-        found = dc.git_out(o.top, "diff", "--name-only", head, "--", *(f":(literal){p}" for p in places))
-        return found.splitlines() if found else []
+        found = dc.git_out(o.top, "diff", "--name-only", head, "--", *(f":(literal){p}" for p in places)) if head else None
+        if found is None:
+            raise Refuse(f"whether the unit changed {listed(places)} in {o.top} cannot be read from git", AGAIN)
+        return found.splitlines()
 
     def sealed_head(self, where):
         trees = self.sealed.get("trees")
@@ -1837,12 +1856,19 @@ class Judge:
         base = (dc.git_out(where, "merge-base", other, tip) or "").strip() if other and tip else ""
         return base, tip
 
+    def dirty(self, where):
+        """The paths of `where` that are not committed, the records left out."""
+        found = self.dc.status_paths(where, submodules=True)
+        if found is None:
+            raise Refuse(f"git status failed in {where}", AGAIN)
+        return self.own_paths(sorted(found))
+
     def read_commits(self):
         dc, o = self.dc, self.o
         frags = dc.fragments(o)
         trees = [w for w in dc.named_trees(o, frags) if w != o.top] or [o.top]
         here = dc.common_dir(o.top)
-        found = []
+        found, moved = [], []
         for where in trees:
             if not where.is_dir() or dc.common_dir(where) != here:
                 raise Refuse(f"the tree {where} the order names is not a worktree of {o.top} that is there",
@@ -1850,18 +1876,16 @@ class Judge:
             base, tip = self.start_of(where)
             if not (COMMIT_ID.fullmatch(base) and COMMIT_ID.fullmatch(tip)):
                 raise Refuse(f"the commit the unit in {where} started from cannot be read", self.by_hand())
+            self.where, self.tip = where, tip
             found.append((where, base, tip))
-        moved = [f for f in found if f[1] != f[2] or dc.status_paths(f[0], submodules=True)]
+            moved += found[-1:] if self.names(base, tip) or self.dirty(where) else []
         both = [str(f[0]) for f in moved]
         if trees != [o.top] and self.beside(frags):
             both.append(str(o.top))
         if len(both) > 1:
             raise Refuse(f"the unit changed two trees ({listed(both)}), and one patch cannot hold both", self.by_hand())
         self.where, self.base, self.tip = (moved or found)[0]
-        dirty = dc.status_paths(self.where, submodules=True)
-        if dirty is None:
-            raise Refuse(f"git status failed in {self.where}", AGAIN)
-        dirty = self.own_paths(sorted(dirty))
+        dirty = self.dirty(self.where)
         if dirty:
             raise Refuse(f"{self.where} holds changes that are not committed: {listed(dirty, shown=5)}",
                          f"commit them, then {AGAIN}; where the unit is never committed, {self.by_hand()}")
@@ -1884,12 +1908,12 @@ class Judge:
         out = self.diff(start, end, "--name-only", "-z").decode("utf-8", "surrogateescape")
         return [n for n in out.split("\0") if n]
 
-    def diff(self, start, end, *options, left=()):
-        """`git diff start end` without the records folders and the paths of `left`; no setting of the repository
-        runs a program for it or hides a byte of a name."""
-        aside = [f":(exclude,literal){p}" for p in (*self.apart(), *left)]
+    def diff(self, start, end, *options, left=(), only=None):
+        """`git diff start end`, of the one file `only` or without the records folders and the paths of `left`; no
+        setting of the repository runs a program for it or hides a byte of a name."""
+        paths = [f":(literal){only}"] if only else [".", *(f":(exclude,literal){p}" for p in (*self.apart(), *left))]
         return self.git("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                        "--no-renames", *options, start, end, "--", ".", *aside)
+                        "--no-renames", *options, start, end, "--", *paths)
 
     def read_before(self):
         """Of a confirmation round: the tip the round before judged, its H lines, and where the fix starts."""
@@ -1899,13 +1923,13 @@ class Judge:
             return
         before, stem = self.round - 1, self.stem_of(self.round - 1)
         lines = ledger_read(self.xv, stem)
-        ends = [i for i, r in enumerate(lines) if self.call.mine(r, "attempt-end") and r.get("outcome") == "completed"]
-        preps = [r for r in lines[:ends[-1]] if r.get("kind") == PREP] if ends else []
-        old = preps[-1].get("tip") if preps else None
+        end = self.completed(lines)
+        old = self.opening(lines, end)[1].get("tip") if end else None
         if not isinstance(old, str) or not COMMIT_ID.fullmatch(old) or self.dc.git_out(
                 self.where, "rev-parse", "--verify", "-q", old + "^{commit}") is None:
-            raise Refuse(f"the commit round {before} judged cannot be read: {ledger_file(self.xv, stem)} holds no "
-                         f"{PREP} line of a commit that is there (a round called by hand leaves none)", self.by_hand())
+            raise Refuse(f"the commit round {before} judged cannot be read: in {ledger_file(self.xv, stem)} the "
+                         f"stage-open line of its completed call names no commit that is there (one opened by hand names "
+                         f"none)", self.by_hand())
         verdict = self.verdict_of(before)
         data = read_bytes(verdict)
         if hashlib.sha256(data).hexdigest() != self.mine[-1][5]:
@@ -1915,8 +1939,8 @@ class Judge:
                       if FINDING_RE.match(ln) and FINDING_RE.match(ln).group(1).startswith("H")]
         self.old = self.fix_from = old
         if self.dc.git_quiet(self.where, "merge-base", "--is-ancestor", self.base, old) != 0:
-            # the integration branch came in since: git merges the unit's new base into the old tip on its own (it
-            # writes the merged tree as loose objects, no ref), and what the tip has beyond that is the unit's
+            # the integration branch came in since: git merges the unit's new base into the old tip on its own (the
+            # merged tree lies in the temporary folder of aside()), and what the tip has beyond that is the unit's
             merged = (self.dc.git_out(self.where, "merge-tree", "--write-tree", old, self.base) or "").strip()
             if COMMIT_ID.fullmatch(merged):
                 self.fix_from = merged
@@ -1936,6 +1960,9 @@ class Judge:
         """The one file a person writes; it is made as a template when it is not there."""
         path = self.ask_file = self.xv / f"{self.key}-ask.md"
         if not path.is_file():
+            if self.args.dry_run:
+                raise Refuse(f"{path} is not there, and --dry-run writes nothing", "run the same command without "
+                             "--dry-run: it writes the template and sends nothing")
             purpose = (self.o.value("goal") or "").split(self.dc.KO_LABELS["clause"])[0].strip()
             try:
                 self.xv.mkdir(exist_ok=True)
@@ -1996,27 +2023,16 @@ class Judge:
             if data is not None:
                 full.append(name)
                 files[name] = data
-        split = [n for n in full if "=" in n]  # `open` takes NAME=SOURCE and cuts at the first `=`
-        if split:
-            raise Refuse(f"the runner takes no file with `=` in its name: {listed(split)}", "run the same command with "
-                         + " ".join(f"--leave-out {shlex.quote(n)}" for n in split)
-                         + " (the brief then names what was left out)")
         for name in args.also:
             data = self.blob(name) if valid_name(name) and name not in left and self.own_paths([name]) else None
             if data is None:
                 raise Refuse(f"--also {name} is no file of the commit {self.tip[:12]} (a path from the top of the "
                              f"repository; a file outside a commit, a left-out one or a record is never sent)",
                              "run the same command without it")
-            if "=" in name:
-                raise Refuse(f"the runner takes no file with `=` in its name: --also {name}",
-                             "run the same command without it")
             full += [name] if name not in files else []
             files[name] = data
-        self.asked = [*CONFIRM_QUESTIONS] if self.old else [*FIXED_QUESTIONS]
-        if self.old:
-            self.asked = [f"F{n}" for n in range(1, len(self.fixed) + 1)] + self.asked
-        else:
-            self.asked += [f"Q{n}" for n in range(5, 5 + len(self.own))]
+        self.asked = [f"F{n}" for n in range(1, len(self.fixed) + 1)] + ["Q1", "Q2"] if self.old else [
+            f"Q{n}" for n in range(1, 5 + len(self.own))]
         text = self.brief_text(files, patches, full, [n for n in every if n not in full and n not in left])
         self.files = {brief: text.encode("utf-8", "surrogateescape"), **files}
 
@@ -2052,7 +2068,7 @@ class Judge:
                          "set HOME to the home folder, then " + AGAIN)
         # tools name a folder after a path with `-` for `/`; a home right under the root (`-root`) is an option's name
         homes |= {h.replace("/", "-") for h in homes if len(Path(h).parts) > 2}
-        self.traces = [("home folder path", re.compile(re.escape(h) + r"(?![A-Za-z0-9_])")) for h in sorted(homes)]
+        self.traces = [("home folder path", re.compile(re.escape(h) + r"(?![A-Za-z0-9_])", re.I)) for h in sorted(homes)]
         for key, kind in (("user.name", "git user name"), ("user.email", "git user email")):
             try:
                 proc = subprocess.run(["git", "-C", str(self.where), "config", key], stdin=subprocess.DEVNULL,
@@ -2097,7 +2113,7 @@ class Judge:
                 bad[self.ask_file.name if ask_hit else "the brief (a file name, or a fixed finding)"] = kinds
             elif name.endswith(".patch") and name.startswith(self.stem + "-"):
                 start = self.fix_from if name == f"{self.stem}-fix.patch" else self.base
-                own = {n: self.hits(self.git_one(start, n)) for n in self.names(start, self.tip) if n not in left}
+                own = {n: self.hits(self.diff(start, self.tip, only=n)) for n in self.names(start, self.tip) if n not in left}
                 own = {n: k for n, k in own.items() if k}
                 other = other or not own
                 for n, k in (own or {name: kinds}).items():
@@ -2109,7 +2125,7 @@ class Judge:
         then = [f"correct {self.ask_file}"] if ask_hit else []
         out = [n for n in bad if n in self.changed or (self.old and n in self.names(self.fix_from, self.tip))]
         if out:
-            then.append("run the same command with " + " ".join(f"--leave-out {shlex.quote(n)}" for n in out)
+            then.append("run the same command with " + " ".join(f"--leave-out={shlex.quote(n)}" for n in out)
                         + " (the brief then names what was left out), or commit the file without it")
         if [n for n in bad if n in self.args.also and n not in out]:
             then.append("leave out the --also of that file")
@@ -2118,34 +2134,30 @@ class Judge:
         raise Refuse("; ".join(f"{name}: {listed(kinds)}" for name, kinds in bad.items())
                      + " (found by the search before sending; the value is not shown)", "; ".join(then))
 
-    def git_one(self, start, name):
-        """The part of the patch from `start` that is about the one file `name`."""
-        return self.git("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                        "--no-renames", start, self.tip, "--", f":(literal){name}")
+    def show(self):
+        """What would be sent; --dry-run, which writes no file, shows the brief too."""
+        say(f"sends to {TOOL}: {self.key}: {len(self.files)} files, {sum(map(len, self.files.values()))} bytes "
+            f"(round {self.round}, {self.base[:12]}..{self.tip[:12]} of {self.where}) with {self.model} · {self.effort}")
+        for name, data in self.files.items():
+            say(f"- {name} ({len(data)} bytes)")
+        if self.args.dry_run:
+            say(next(iter(self.files.values())).decode("utf-8"))
 
     def write_files(self):
-        """The searched bytes in `<stem>-files/`, the folder `open` and `call` copy from, and the sent list."""
-        self.folder = self.xv / f"{self.stem}-files"
-        self.shas = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
+        """The searched bytes in `<stem>-files/<hash of the list>/`, which later attempts leave as it is, as the entries
+        of a stage-open line; the sha256 values are those of the bytes that were searched."""
+        shas = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
+        self.digest = worklist_hash(shas.items())
+        folder = self.xv / f"{self.stem}-files" / self.digest[:16]
         try:
-            if self.folder.is_dir() and not self.folder.is_symlink():
-                shutil.rmtree(self.folder)
             for name, data in self.files.items():
-                target = self.folder / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with open(target, "wb") as fh:
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                with open(folder / name, "wb") as fh:
                     fh.write(data)
-            sent = [f"# Sent list {self.stem}", "", f"## S{self.stage} call (work folder files: {len(self.files)})"]
-            sent += [f"- {name} (sha256 {digest[:12]})" for name, digest in self.shas.items()]
-            sent.append(f"- held back: {listed(self.left)}")
-            with open(self.xv / f"{self.stem}-xv-sent.md", "wb") as fh:
-                fh.write(("\n".join(sent) + "\n").encode("utf-8", "surrogateescape"))
         except OSError as exc:
-            raise Refuse(f"the files cannot be written under {self.xv} ({type(exc).__name__})",
-                         f"make room for {self.folder}, then {AGAIN}") from None
-        say(f"sends to {TOOL}: {self.key}: {len(self.files)} files, {sum(map(len, self.files.values()))} bytes "
-            f"(round {self.round}, {self.base[:12]}..{self.tip[:12]} of {self.where}) with {self.model} · "
-            f"{self.effort}: {listed(self.files, shown=12)}")
+            raise Refuse(f"the files cannot be written under {folder} ({type(exc).__name__})",
+                         f"make room there, then {AGAIN}") from None
+        return [{"name": name, "source": str(folder / name), "sha256": sha} for name, sha in shas.items()]
 
     # --- the call -----------------------------------------------------------------------------------------
     def check_quota(self):
@@ -2154,77 +2166,67 @@ class Judge:
             raise Refuse(f"{TOOL} has no quota left; resets at {reset_text(resets_at)}", f"after that {AGAIN}",
                          "quota", "exhausted")
         if reason != "ok":
-            raise Refuse(f"the quota of {TOOL} cannot be read ({reason})", f"check that {TOOL} runs and is logged in, "
-                                                                           f"then {AGAIN}")
+            raise Refuse(f"the quota of {TOOL} cannot be read ({reason})", f"see that {TOOL} is logged in, then {AGAIN}")
 
-    def step(self, command, *argv):
-        """start, open or call in this process: (its Call, how it ended)."""
-        return ended([command, "--area", str(self.xv), "--name", self.stem, *argv], self.stop)
-
-    def opened(self, lines):
-        """True when the last stage-open line of `lines` holds the files that were searched, and no other."""
-        record = self.call.stage_open(lines) or {}
-        files = record.get("work_files") if isinstance(record.get("work_files"), list) else []
-        return len(files) == len(self.shas) and {f.get("name"): f.get("sha256") for f in files} == self.shas
+    def step(self, run, line=None):
+        """(the Call, how it ended) of a start, open or call in this process; `line` is the stage-open line it runs on."""
+        call = Call(self.stop)
+        call.area, call.stem, call.k, call.stage, call.pinned = self.xv, self.stem, self.stage, self.call.stage, line
+        call.model, call.effort = self.model, self.effort
+        return call, ended(call, run)
 
     def send(self):
-        """(the Call, how it ended). A run that handed off with the same files goes on without another `open`, whose
+        """(the Call, how it ended). The stage-open line holds every fact of the attempt (files, commits, questions)
+        and is handed from open to call. A run that handed off with the same facts goes on without another open, whose
         resume line would give it its retries again and drop its wait."""
-        lines = ledger_read(self.xv, self.stem)
-        # the brief names the base and the tip, so the same files are the same commits
-        goes_on = self.call.handoff_wait(lines) is not None and not self.call.unfinished(lines) and self.opened(lines)
-        if not goes_on:
-            work = Path(tempfile.gettempdir()).resolve() / (
-                f"{self.stem}-S{self.stage}-" + hashlib.sha256(str(self.xv).encode("utf-8", "surrogateescape")).hexdigest()[:8])
-            if safe_work_folder(str(work)) is None:
+        files, lines = self.write_files(), ledger_read(self.xv, self.stem)
+        line = self.call.stage_open(lines) or {}
+        if (self.call.handoff_wait(lines) is None or self.call.unfinished(lines) or line.get("work_files") != files
+                or line.get("tip") != self.tip):
+            work = str(Path(tempfile.gettempdir()).resolve() / f"{self.stem}-S{self.stage}-{self.digest[:16]}")
+            if safe_work_folder(work) is None:
                 raise Refuse(f"the work folder {work} is not outside the home folder",
                              f"set TMPDIR to a folder outside it, then {AGAIN}")
-            call, end = self.step("start")
-            if end.reason != "ok":
-                return call, end
-            ledger_append(self.xv, self.stem, {"kind": PREP, "stage": self.call.stage, "lane": TOOL, "base": self.base,
-                                               "tip": self.tip, "asked": self.asked})
-            sources = [part for name in self.files for part in ("--file", f"{name}={self.folder / name}")]
-            call, end = self.step("open", "--stage", str(self.stage), "--work-folder", str(work), *sources)
-            if end.reason != "ok":
-                return call, end
-            if not self.opened(ledger_read(self.xv, self.stem)):
-                raise Refuse(f"the files under {self.folder} are not the ones that were searched any more", AGAIN,
-                             reason="source-changed")
-        more = [part for flag, value in (("--deadline-seconds", self.args.deadline_seconds),
-                                         ("--retry-delays", self.args.retry_delays)) if value for part in (flag, value)]
-        return self.step("call", "--stage", str(self.stage), "--model", self.model, "--effort", self.effort, *more)
+            for run in (Call.begin_run, lambda call: call.open_stage(work, lambda: files, base=self.base, tip=self.tip,
+                                                                     asked=self.asked)):
+                call, end = self.step(run)
+                if end.reason != "ok":
+                    return call, end
+            line = call.pinned
+        return self.step(lambda call: call.run_stage(self.args), line)
 
     # --- the end ------------------------------------------------------------------------------------------
     def completed(self, lines):
-        """The completed attempt-end line of this round's name, or None; two are the user's to see."""
+        """The completed attempt-end line of a round's ledger, or None; two are the user's to see."""
         ends = [r for r in lines if self.call.mine(r, "attempt-end") and r.get("outcome") == "completed"]
         if len(ends) > 1:
-            raise Refuse(f"{ledger_file(self.xv, self.stem)} holds {len(ends)} completed answers of one name, and none "
-                         f"of them is recorded", "show this line to the user")
+            raise Refuse(f"a runner's ledger of {self.key} in {self.xv} holds {len(ends)} completed answers, and none of "
+                         f"them can be recorded", "show this line to the user")
         return ends[0] if ends else None
 
-    def outside_reads(self, lines, end):
-        """(reads outside the work folder, commands that cannot be judged, commands) of the completed attempt's events
-        file, or None when that file cannot be read."""
-        label = end.get("attempt")
-        start = next((r for r in reversed(lines) if self.call.mine(r, "attempt-start") and r.get("attempt") == label), {})
-        name = (start.get("files") or {}).get("events")
-        opened = self.call.stage_open(lines[:lines.index(end)])
+    def opening(self, lines, end):
+        """(attempt-start, stage-open) of the attempt the line `end` ends, {} for one that is not there: the stage-open
+        is the last one before the start with the files the start names, so no later or other open stands in for it."""
+        ran = [r for r in lines[:lines.index(end)] if self.call.mine(r, "attempt-start")
+               and r.get("attempt") == end.get("attempt")]
+        files = (ran[-1].get("input_sha256") or {}).get("worklist") if ran else None
+        opens = [r for r in lines[:lines.index(ran[-1])] if self.call.mine(r, "stage-open")
+                 and (r.get("input_sha256") or {}).get("worklist") == files] if files else []
+        return ran[-1] if ran else {}, opens[-1] if opens else {}
+
+    def outside_reads(self, start, opened):
+        """(reads outside the work folder, commands that cannot be judged, commands) of an attempt's events file, or
+        None when the file cannot be read whole: it is gone or empty, or a line of it is no event."""
         try:
-            data = (self.xv / name).read_bytes()
-            work, home, commands, unread = opened["work_folder"], str(Path.home()), {}, 0
-        except (OSError, TypeError, KeyError, RuntimeError):
+            events = [json.loads(raw) for raw in (self.xv / start["files"]["events"]).read_bytes().split(b"\n") if raw.strip()]
+            items = [event.get("item") or {} for event in events]
+            commands = {item["id"]: item["command"] for item in items if item.get("type") == "command_execution"}
+            work, home = opened["work_folder"], str(Path.home())
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             return None
-        for n, raw in enumerate(data.split(b"\n")):
-            try:
-                event = json.loads(raw) if raw.strip() else {}
-                item = event.get("item") or {}
-                if item.get("type") == "command_execution":
-                    commands[item.get("id") or n] = item["command"]
-            except (ValueError, AttributeError, KeyError):
-                unread += 1
-        judge, outside = sibling("cross_verify").judge_command_text, 0
+        if not events:
+            return None
+        judge, outside, unread = sibling("cross_verify").judge_command_text, 0, 0
         for command in commands.values():
             try:
                 found = judge(command_text(command), work, home, self.stem, str(self.xv), (), self.stage)[2]
@@ -2239,8 +2241,8 @@ class Judge:
         open, what the reviewer read, and the next step."""
         answer = self.xv / f"{self.stem}-xv-{OUTPUT_PARTS[self.stage]}.md"
         say(f"answer: {answer}")
-        preps = [r for r in lines[:lines.index(end)] if r.get("kind") == PREP]
-        asked = preps[-1].get("asked") if preps else None
+        start, opened = self.opening(lines, end)
+        asked = opened.get("asked")
         text = answer_text(answer)  # None: moved or gone since, which `review record` judges
         plain = re.sub(r"[*`]", "", text or "")  # an answer may set its words in bold or as code
         given = dict(m.groups() for m in map(ANSWER_LINE.match, plain.split("\n")) if m)
@@ -2248,12 +2250,12 @@ class Judge:
             if isinstance(asked, list) and text is not None else []
         if missing:
             say(f"notice: not answered: {listed(missing)}")
-        reads = self.outside_reads(lines, end)
+        reads = self.outside_reads(start, opened)
         if reads and reads[1]:
             say(f"notice: {reads[1]} of the reviewer's {reads[2]} commands cannot be judged as reads of the work folder "
                 f"only; they are in the events file of attempt {end.get('attempt')}")
         if reads is None or reads[0]:
-            what = "what the reviewer read cannot be read from its events file" if reads is None else (
+            what = "what the reviewer read cannot be told from its events file" if reads is None else (
                 f"{reads[0]} read(s) outside the work folder, listed in the events file of attempt {end.get('attempt')}")
             say(f"next: show this to the user and record nothing: {what} under {self.xv}")
             return
@@ -2287,13 +2289,10 @@ class Judge:
                          "attempt-unfinished")
         self.check_round()
         self.read_choice()
-        self.read_commits()
-        self.read_before()
-        self.read_ask()
-        self.read_traces()
-        self.make_files()
-        self.search()
-        self.write_files()
+        with self.aside():
+            for part in (self.read_commits, self.read_before, self.read_ask, self.read_traces, self.make_files, self.search):
+                part()
+        self.show()
         if self.args.dry_run:
             say("next: run the same command without --dry-run; nothing was sent")
             self.call.k = None
@@ -2344,11 +2343,10 @@ def judge(argv, stop):
     return Call(stop).finish(end)
 
 
-def ended(argv, stop):
-    """(the Call, how it ended) of one start, open or call."""
-    call = Call(stop)
+def ended(call, step):
+    """How one start, open or call ended."""
     try:
-        call.start(argv)
+        step(call)
         end = End("engine-unknown", "runner-error", code=3)
     except End as found:
         end = found
@@ -2356,12 +2354,12 @@ def ended(argv, stop):
         end = End("engine-unknown", "ledger-write", code=3)
     except Exception:
         end = call.crash()
-    return call, end
+    return end
 
 
 def run(argv, stop):
-    call, end = ended(argv, stop)
-    return call.finish(end)
+    call = Call(stop)
+    return call.finish(ended(call, lambda call: call.start(argv)))
 
 
 def install_handler(sig, handler, previous):
