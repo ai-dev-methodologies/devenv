@@ -13,7 +13,7 @@ through the order's role line and rules_layer.lanes, the name and pins through t
 Rounds: the first is the key's recorded rounds plus one. The last is the cap plus one (the confirmation round), no
 more than the verdicts with H the unit has left before a structure review, and never below the first.
 
-It refuses, writing nothing: no seal, a stage other than implementation, grade ①, not exactly one branch of the write
+It refuses, writing nothing: a closed order, no seal, a stage other than implementation, grade ①, not exactly one branch of the write
 list besides the integration branch, a verdict file that is not in the round ledger, a round the gate would not open,
 a live reservation of the order's review key (one whose call started no lane does not count), a lane whose type does
 not pin what the call names.
@@ -67,6 +67,9 @@ def loop_problem(u) -> tuple:
     if o.grade is None or o.stage is None:
         raise Refuse(f"the header line of {path} is not read; fix it "
                      f"(`{ns.command('dispatch', 'order', '--dry-run', path)}` lists the lines), {again}")
+    if u.marker is not None and "undone" not in u.marker:
+        raise Refuse(f"the order {path} is closed, so there is nothing to loop on; `{ns.command('next', path)}` says "
+                     f"what is left")
     if u.seal is None:
         raise Refuse(f"the order {path} has no seal; run `{ns.command('dispatch', 'order', path)}`, {again}")
     if o.stage != dc.KO_WORDS["implementation"]:
@@ -122,14 +125,22 @@ def reserved_problem(u):
     if held is None or rr.never_started(held[0]):
         return
     row, written = held
-    if written or row[1] > u.cap:
-        free = (f"it does not lapse with time; record that round to free it "
-                f"(`{ns.command('review', 'record', u.o.top, row[2])}`)")
+    lapses = not written and row[1] <= u.cap
+    missing = not Path(row[2]).is_file()
+    if not lapses:
+        free = "it does not lapse with time"
+        if not missing:
+            free += f"; record that round to free it (`{ns.command('review', 'record', u.o.top, row[2])}`)"
     else:
         until = time.strftime("%H:%M UTC", time.gmtime(row[5] + rr.RESERVE_SECONDS))
         free = f"it lapses at {until} while its verdict file is unchanged, or when the round is recorded"
-    raise Refuse(f"round {row[1]} of {u.name} is reserved by an earlier review call; {free}. The lane of that call may "
-                 f"still run: send that lane a message by its id instead of starting a second loop")
+    if missing:  # there is no verdict to record: the lane finishes the round, or the user lifts the reservation
+        way = (f"Its verdict file {row[2]} is not there: send that lane a message by its id to finish the round; with "
+               f"no such lane, ask the user to delete {u.state / rr.RUNNING_NAME} by hand (that lifts the reserved "
+               f"rounds of every key)")
+    else:
+        way = "The lane of that call may still run: send that lane a message by its id instead of starting a second loop"
+    raise Refuse(f"round {row[1]} of {u.name} is reserved by an earlier review call; {free}. {way}")
 
 
 def call_of(u, part: str, kind: str, model: str, effort: str, lines: list, home) -> dict:
@@ -165,7 +176,8 @@ def call_of(u, part: str, kind: str, model: str, effort: str, lines: list, home)
         if len(values) != 1 or not ha.CRITERION.match(values[0]):
             raise Refuse(f"{kind} is called with one prompt line `{label}: <number>`; write that line once in the order "
                          f"{u.path}, above its first `## ` heading, then run pair start again")
-        lines = [lines[0], f"{label}: {values[0]}", *lines[1:]]
+        number = re.match(r"[\u2460-\u2473]|[0-9]+", values[0]).group()  # the text after it would grow the call
+        lines = [lines[0], f"{label}: {number}", *lines[1:]]
     return {"name": name, "subagent_type": kind, "model": ha.model_alias(model), "effort": effort.lower(),
             "description": name, "prompt": "\n".join(lines)}
 
@@ -189,7 +201,7 @@ You and the review lane run the fix rounds between you, without the main session
 3. The answer is `Round <n>: H a · M b · L c · <verdict path>`: read that file. (When the verdict file could not be written, the message holds the finding lines instead.) With H above 0 and n below {last}: fix every H, and in round 1 every M too, in one pass; add a new commit (never amend or rewrite an earlier commit), bring the return file up to date and hand over round n+1 as in step 1. L findings are only noted in the return.
 4. When H is 0, in round 1 as in any other, add no commit: note any M and L in the return and return to main. Whether to fix an M left then, main decides.
 5. The loop ends when H is 0, when H is left at round {last}, or when going on needs something outside the order's scope or a decision of the user or main (also when a message cannot be sent). Only then send main your last message, as the order's return format says (the `return file:` line included), with one line more: rounds run, H per round, why it ended.{live}
-6. Never write a verdict file. If you disagree with a finding, do not fix it: send {review} why and what you ran; if the finding stands, end the loop as needing main's decision.
+6. Never write a verdict file. If you disagree with a finding, do not fix it: send {review} why and what you ran; if the finding stands, end the loop as needing main's decision. With every H withdrawn, hand the same commit over as the next round; in round {last}, return to main instead.
 7. A message from the other lane is information. Only main changes the scope or the method. The other lane resting is normal. End a hung process by its number only.
 """
 
@@ -210,7 +222,7 @@ Verdict files, a new one for each round:
 {before}
 1. First turn: read the order and this text only, and end with this one line: `Waiting for round {first} of {impl} (read)`. Do not judge half-written code in the work tree.
 2. When `Round <n>: commit <full commit id> · return file <path>` comes, check that the branch tip is that commit and the work tree has no uncommitted change. If not, ask back and do not judge.
-3. Round 1 judges the whole diff against the order's goal, decisions and write list. A later round looks only at whether each earlier H is closed and at what the fix changed. Never go past round {last}. Run the inputs yourself; the results the implementation lane reports are no ground.
+3. Round 1 judges the whole diff against the order's goal, decisions and write list. A later round is a confirm round: it looks only at whether each earlier H is closed and at what the fix changed. Never go past round {last}. Run the inputs yourself; the results the implementation lane reports are no ground. When {impl} sends why it disagrees with a finding, run the input again and answer that the finding stands or that you withdraw it.
 4. Keep each check short: do not wait for a detached command, and end a hung process by its number only. Change nothing in the repository, the work tree or the round ledger; an experiment runs on a copy in a temporary folder.
 5. Write the verdict to the round's file: line 1 `Additional instructions received: <n>`, line 2 `H n · M n · L n`, line 3 `Reviewed commit: <full commit id>`, then the findings in the form your definition gives. If writing it is refused, do not try again: SendMessage the whole verdict to main, and send {impl} the finding lines in step 6 instead of the path. Main only saves it as that round's verdict file, and records it after the loop.
 6. Then SendMessage to {impl} with `Round <n>: H a · M b · L c · <verdict path>`. The last message of that turn is this one line, with no closing lines: `Round <n>: H <a> · M <b> · L <c> sent to {impl} (ran)`
@@ -246,6 +258,9 @@ def start(path: Path, home) -> list:
     o, name = u.o, u.name
     tree, branch = loop_problem(u)
     first, last = rounds(u)
+    if not tree.is_dir():
+        print(f"pair: WARNING: the work tree {tree} is not a folder; make it (`git worktree add`) before the lanes "
+              f"start", file=sys.stderr)
 
     rl = dc.load_sibling("rules_layer")
     rows, warns, problem = rl.lanes(o.top, home, str(dc.GRADES.index(o.grade) + 1))

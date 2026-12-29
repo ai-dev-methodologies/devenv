@@ -498,6 +498,78 @@ class RefusalTests(Case):
                 self.assertIn("pair start <order file>", proc.stderr)
 
 
+class ReviewFixTests(Case):
+    def test_a_withdrawn_finding_has_a_way_on(self):
+        _, impl, review, _ = self.started(self.order())
+        self.assertIn("With every H withdrawn, hand the same commit over as the next round; in round 2, return to main "
+                      "instead.", impl)
+        self.assertIn("run the input again and answer that the finding stands or that you withdraw it", review)
+
+    def test_a_reserved_round_with_no_verdict_file_names_no_record_command(self):
+        path = self.order()
+        running = str(self.state / "review-running.tsv")
+        for label, rounds, rnd, at, lapse in (("past the cap", 1, 2, time.time() - 7200, "does not lapse with time"),
+                                              ("within the cap", 0, 1, time.time(), "it lapses at")):
+            with self.subTest(label):
+                if rounds:
+                    self.verdict("demo-verdict.md", h=1)
+                else:
+                    (self.state / "review-rounds.tsv").unlink(missing_ok=True)
+                    (self.area / "demo-verdict.md").unlink(missing_ok=True)
+                self.reserve(rnd=rnd, at=at, file=self.area / ("demo-verdict.r2.md" if rounds else "demo-verdict.md"))
+                proc = self.start(path)
+                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+                for needle in (lapse, "send that lane a message by its id", "ask the user to delete", running):
+                    self.assertIn(needle, proc.stderr)
+                self.assertNotIn("review record", proc.stderr)
+
+    def test_a_closed_order_is_refused_until_the_close_is_undone(self):
+        path = self.order()
+        marker = self.state / "dispatch-seal" / "demo.closed"
+        data = {"order": "demo", "closed": utc(time.time()), "first_closed": time.time_ns()}
+        marker.write_text(json.dumps(data), encoding="utf-8")
+        self.refused(path, "is closed", f"{ENTRY} next {path}")
+        marker.write_text(json.dumps({**data, "undone": utc(time.time())}), encoding="utf-8")
+        self.started(path)
+
+    def test_a_later_round_is_named_a_confirm_round(self):
+        _, _, review, _ = self.started(self.order())
+        self.assertIn("A later round is a confirm round: it looks only", review)
+
+    def test_the_upgrade_line_is_cut_to_its_number(self):
+        for written, number in (("① (" + "가" * 400 + ")", "①"), ("12, " + "x" * 400, "12")):
+            with self.subTest(number=number):
+                path = self.order(grade="④", role=role_line(UPGRADE), head=(f"- Upgrade basis: {written}",))
+                calls, _, _, _ = self.started(path)
+                self.assertIn(f"Upgrade basis: {number}", calls[0]["prompt"].splitlines())
+                self.assertLess(len(json.dumps(calls[0], ensure_ascii=False)), 800)
+
+    def test_a_missing_work_tree_is_warned_about(self):
+        path = self.order()
+        proc = self.start(path)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertNotIn("WARNING", proc.stderr)
+        git(self.top, "worktree", "remove", str(self.wt))
+        proc = self.start(path)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        warned = [ln for ln in proc.stderr.splitlines() if "WARNING" in ln]
+        self.assertEqual(1, len(warned), proc.stderr)
+        self.assertIn(str(self.wt), warned[0])
+
+    def test_pair_runs_through_the_entry_script(self):
+        plugins = self.home / ".claude" / "plugins"
+        plugins.mkdir()
+        (plugins / "installed_plugins.json").write_text(json.dumps(
+            {"version": 2, "plugins": {"devenv@devenv": [{"scope": "user", "installPath": str(ROOT),
+                                                          "version": "x"}]}}), encoding="utf-8")
+        path = self.order()
+        proc = subprocess.run([sys.executable, str(ROOT / "baseline" / "files" / "scripts" / "devenv_engine.py"),
+                               "pair", "start", str(path)], capture_output=True, text=True, encoding="utf-8",
+                              cwd=str(self.top), env=self.env(), timeout=120)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.parse(proc.stdout)
+
+
 class EntryTests(unittest.TestCase):
     def test_the_entry_and_usage_tables_hold_pair(self):
         entry = (ROOT / "baseline" / "files" / "scripts" / "devenv_engine.py").read_text(encoding="utf-8")
