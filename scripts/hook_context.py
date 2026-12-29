@@ -32,7 +32,9 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
   while it is refused, ~/.claude/handoffs/*-session.tmp outside git or without a `cwd`, with
   `**Session:** <session_id>` in its head) was written in the last
   FRESH_SECONDS before the first block, or after the last block while usage is less than RISE_POINTS above the
-  blocked level.
+  blocked level. Every stop that such a handoff lets pass after a block says so, as
+  `{"systemMessage": "context N%: ..."}` with the usage that blocks again; the end of the turn the block continued
+  (`stop_hook_active`) and a pass at `max-blocks` say nothing.
 - `off: true`: nothing at all.
 A fill cycle ends when a stop reads usage under the warn level in effect (`warn`, moved below a lowered `block` by
 levels(); a compaction or /clear emptied the context): the cycle's state (blocks, blocked_at, blocked_pct, step) is
@@ -531,6 +533,18 @@ def block_reason(pct, window, block, count, limit, configured, compact):
             f"handoff. This is block {count} of {limit} for this fill cycle.")
 
 
+def passed_notice(pct, blocked_pct, compact):
+    """The line of a stop that a handoff written after a block lets pass: why, and when the next block comes."""
+    again = None if blocked_pct is None else blocked_pct + RISE_POINTS
+    if again is None or again > 100:
+        then = "no further block in this fill cycle"
+    else:
+        then = f"blocks again at {again}%"
+        if again > compact:
+            then += f" (auto-compaction at about {int(compact)}% may come first)"
+    return f"context {pct}%: passed, a handoff was saved after the block; {then}"
+
+
 def context_part(data, root, settings, home=None):
     """(output or None, usage at or over the block level). Usage is read even when `stop_hook_active` is true, so
     the lane check stays out at that level; the context output itself passes such a stop."""
@@ -567,7 +581,9 @@ def context_part(data, root, settings, home=None):
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
             handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home, data.get("cwd"))
         if handed_off:
-            return None, True
+            if state["blocked_at"] is None or state["blocks"] < 1:
+                return None, True
+            return {"systemMessage": passed_notice(pct, state["blocked_pct"], compact)}, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):
             return None, True

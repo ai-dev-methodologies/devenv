@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -413,7 +414,10 @@ class HandoffSignalTests(ContextCase):
         time.sleep(0.05)
         self.handoff(SESSION)
         self.at(96)
-        self.assert_silent(*self.run_hook())
+        proc, out = self.run_hook()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual({"systemMessage": "context 96%: passed, a handoff was saved after the block; blocks again "
+                                           "at 100% (auto-compaction at about 96% may come first)"}, out)
         self.at(100)
         proc, out = self.run_hook()
         self.assert_blocked(proc, out)
@@ -427,7 +431,10 @@ class HandoffSignalTests(ContextCase):
         path = self.handoff(SESSION)
         os.utime(path, (now - 3600, now - 3600))
         self.at(95)
-        self.assert_silent(*self.run_hook())
+        proc, out = self.run_hook()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual({"systemMessage": "context 95%: passed, a handoff was saved after the block; blocks again "
+                                           "at 100% (auto-compaction at about 96% may come first)"}, out)
 
     def test_session_line_after_the_first_section_is_not_a_signal(self):
         folder = self.home / ".claude" / "handoffs"
@@ -825,6 +832,243 @@ class LaneCountFileTests(LaneCase):
             with self.subTest(state=state):
                 (folder / f"{SESSION}.json").write_text(json.dumps(state), encoding="utf-8")
                 self.assertFalse(hook_context.load_lane_state(folder, SESSION)["damaged"])
+
+
+class HandoffPassLineTests(LaneCase):
+    """After a block, every stop that a handoff lets pass says why and when the next block comes."""
+
+    SAVED = "passed, a handoff was saved after the block; "
+    NEVER = "no further block in this fill cycle"
+    LOW = "## context-guard\nblock: 80\n"  # the next block comes before auto-compaction, so nothing is added
+
+    def state_file(self):
+        return self.root / "context-guard" / f"{SESSION}.json"
+
+    def folder_as_found(self, root=None):
+        """Every file of the state folder with its bytes and modification time."""
+        folder = (root or self.root) / "context-guard"
+        return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.glob("*")}
+
+    def put_state(self, **fields):
+        """A state file of four fields, one block made."""
+        data = dict({"blocks": 1, "blocked_at": time.time() - 60, "blocked_pct": 95, "step": None}, **fields)
+        self.state_file().parent.mkdir(parents=True, exist_ok=True)
+        self.state_file().write_text(json.dumps(data), encoding="utf-8")
+
+    def block_then_handoff(self, percent, model=BIG):
+        self.at(percent, model)
+        self.assert_blocked(*self.stop())
+        time.sleep(0.05)
+        self.handoff(SESSION)
+
+    def line(self, percent, then):
+        return {"systemMessage": f"context {percent}%: {self.SAVED}{then}"}
+
+    def assert_line(self, proc, out, percent, then):
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.line(percent, then), out)
+
+    def test_the_pass_says_why_and_when_it_blocks_again(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+
+    def test_every_pass_says_the_line(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.at(88)
+        self.assert_line(*self.stop(), 88, "blocks again at 90%")
+
+    def test_the_stop_that_blocks_again_says_no_line(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.at(90)
+        proc, out = self.stop()
+        self.assertIn("block 2 of 2", self.assert_blocked(proc, out))
+        self.assertNotIn("systemMessage", out)
+
+    def test_the_line_of_a_second_block_names_its_own_next_level(self):
+        self.user_rules(self.LOW + "max-blocks: 3\n")
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.block_then_handoff(90)
+        self.assert_line(*self.stop(), 90, "blocks again at 95%")
+
+    def test_a_pass_at_the_block_cap_says_nothing(self):
+        self.user_rules(self.LOW + "max-blocks: 1\n")
+        self.block_then_handoff(85)
+        self.assert_silent(*self.stop())
+
+    def test_the_end_of_the_continued_turn_says_nothing_and_the_next_turn_says_it(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_silent(*self.stop(stop_hook_active=True))
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+
+    def test_a_handoff_before_the_first_block_passes_silently(self):
+        self.at(96)
+        self.handoff(SESSION)
+        self.assert_silent(*self.stop())
+        self.assert_silent(*self.stop())
+        self.assertFalse(self.state_file().exists())
+
+    def test_past_100_no_further_block_is_told_and_nothing_of_compaction(self):
+        self.block_then_handoff(96)
+        self.assert_line(*self.stop(), 96, self.NEVER)
+
+    def test_exactly_100_is_still_a_next_block_past_the_compaction_point(self):
+        self.block_then_handoff(95)
+        self.assert_line(*self.stop(), 95, "blocks again at 100% (auto-compaction at about 96% may come first)")
+
+    def test_a_small_window_says_compaction_may_come_first(self):
+        self.block_then_handoff(81, OLD)
+        self.assert_line(*self.stop(), 81, "blocks again at 86% (auto-compaction at about 83% may come first)")
+
+    def test_a_next_block_at_the_compaction_point_says_nothing_of_it(self):
+        (self.home / ".claude" / "settings.json").write_text(json.dumps({"autoCompactWindow": 933_000}),
+                                                              encoding="utf-8")  # compaction at 90%
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+
+    def test_the_pass_writes_nothing_in_the_state_folder(self):
+        self.user_rules(self.LOW)
+        self.put_state(blocked_pct=85)
+        then = time.time() - 30
+        os.utime(self.state_file(), (then, then))  # a write at the pass would show as a later time
+        self.handoff(SESSION)
+        self.at(85)
+        before = self.folder_as_found()
+        for _ in range(2):
+            self.assert_line(*self.stop(), 85, "blocks again at 90%")
+            self.assertEqual(before, self.folder_as_found())
+
+    def test_a_blocked_level_that_is_no_number_tells_no_further_block(self):
+        self.handoff(SESSION)
+        self.at(95)
+        for name, fields in (("text", {"blocked_pct": "95"}), ("null", {"blocked_pct": None})):
+            with self.subTest(name):
+                self.put_state(**fields)
+                self.assert_line(*self.stop(), 95, self.NEVER)
+
+    def test_a_waiting_row_does_not_block_this_pass(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.row("wu-3")
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.at(10)
+        self.assertIn("wu-3", self.assert_blocked(*self.stop()))  # the row does block where the lane check runs
+
+    def test_random_stops_block_and_pass_as_with_the_state_functions_before_the_line(self):
+        """The same random stops of two sessions, one hook as it is and one with load_state and save_state as they
+        were before the line: every stop answers alike and leaves the same block counts, and a stop that passes at the
+        block level changes no file of the state folder."""
+        def load_before(folder, key):
+            try:
+                data = json.loads(devenv_state.regular_text(folder / f"{key}.json"))
+            except (OSError, ValueError):
+                return {"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}
+            blocks = data.get("blocks") if isinstance(data, dict) else None
+            return {"blocks": blocks if isinstance(blocks, int) and blocks >= 0 else 0,
+                    "blocked_at": data.get("blocked_at") if isinstance(data.get("blocked_at"), (int, float)) else None,
+                    "blocked_pct": data.get("blocked_pct") if isinstance(data.get("blocked_pct"), int) else None,
+                    "step": data.get("step") if isinstance(data.get("step"), int) else None}
+
+        def save_before(folder, key, state):
+            folder.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(folder))
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            os.replace(tmp, folder / f"{key}.json")
+            for old in folder.glob("*.json"):
+                if old.stat().st_mtime < time.time() - hook_context.PRUNE_SECONDS:
+                    old.unlink()
+            return True
+
+        now, before = load("hook_context"), load("hook_context")
+        before.load_state, before.save_state = load_before, save_before
+        worlds = ((now, self.tmp / "now"), (before, self.tmp / "before"))
+        settings = {"off": False, "warn": 70, "block": 80, "max-blocks": 5, "window": None}  # room for many blocks
+        sessions = (SESSION, OTHER_SESSION)
+
+        def answer(hook, root, data):
+            out, high = hook.context_part(data, root, settings, home=str(self.home))
+            said = bool(out) and "a handoff was saved after the block" in out.get("systemMessage", "")
+            return None if said else out, high, said
+
+        def counts(root):
+            found = {}
+            for path in sorted((root / "context-guard").glob("*.json")):
+                state = json.loads(path.read_text(encoding="utf-8"))
+                found[path.name] = dict(state, blocked_at=state["blocked_at"] is None)
+            return found
+
+        def days_pass(seconds):
+            for _, root in worlds:
+                for path in (root / "context-guard").glob("*"):
+                    then = path.stat().st_mtime - seconds
+                    state = json.loads(path.read_text(encoding="utf-8"))
+                    if state["blocked_at"] is not None:
+                        state["blocked_at"] -= seconds
+                    path.write_text(json.dumps(state), encoding="utf-8")
+                    os.utime(path, (then, then))
+            for path in (self.home / ".claude" / "handoffs").glob("*"):
+                then = path.stat().st_mtime - seconds
+                os.utime(path, (then, then))
+
+        rng = random.Random(20261229)
+        blocked = said_lines = 0
+        for step in range(2000):
+            what, session = rng.random(), rng.choice(sessions)
+            if what < 0.12:
+                days_pass(rng.choice((0.02, 3, 8)) * 86400)
+            elif what < 0.40:
+                time.sleep(0.002)  # later than the block it follows
+                written = time.time()
+                os.utime(self.handoff(session, f"2026-11-10-{sessions.index(session)}-session.tmp"),
+                         (written, written))
+            else:
+                self.at(rng.choice((10, 75, 81, 85, 86, 90, 96)))
+                data = {"session_id": session, "transcript_path": str(self.transcript),
+                        "stop_hook_active": rng.random() < 0.1}
+                found = self.folder_as_found(worlds[0][1])
+                (out, high, said), (was, was_high, _) = [answer(hook, root, data) for hook, root in worlds]
+                self.assertEqual((was, was_high), (out, high), f"step {step}")
+                self.assertEqual(counts(worlds[1][1]), counts(worlds[0][1]), f"step {step}")
+                if high and not (out and out.get("decision") == "block"):
+                    self.assertEqual(found, self.folder_as_found(worlds[0][1]), f"step {step}: a pass wrote")
+                blocked += bool(out) and out.get("decision") == "block"
+                said_lines += said
+        self.assertGreater(blocked, 100)  # the run reaches both the block and the pass it compares
+        self.assertGreater(said_lines, 30)
+
+    def test_a_state_with_no_block_counted_says_nothing(self):
+        self.user_rules(self.LOW)
+        self.put_state(blocks=0, blocked_pct=85)
+        self.handoff(SESSION)
+        self.at(85)
+        self.assert_silent(*self.stop())
+
+    def test_the_guard_turned_off_after_a_block_says_nothing(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.user_rules(self.LOW + "off: true\n")
+        self.assert_silent(*self.stop())
+
+    def test_a_handoff_in_a_refused_folder_blocks_again_and_says_nothing(self):
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)  # .devenv-handoff/ is not ignored: refused
+        self.user_rules(self.LOW)
+        self.at(85)
+        self.assert_blocked(*self.stop())
+        time.sleep(0.05)
+        sessions = self.proj / ".devenv-handoff" / "sessions"
+        sessions.mkdir(parents=True)
+        shutil.copy(self.handoff(SESSION), sessions / "2026-11-10-demo-session.tmp")
+        proc, out = self.stop()
+        self.assertIn("block 2 of 2", self.assert_blocked(proc, out))
+        self.assertNotIn("systemMessage", out)
 
 
 class SectionReaderTests(unittest.TestCase):
