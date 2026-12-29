@@ -2482,10 +2482,13 @@ def idle_problem(ctx):
     if lanes:
         return None, notices
     cmd = lanes_command(ctx.home)
+    # `pending` writes nothing for a lane that rests in a loop, so it is no way out beside one
+    wait = "" if any(l.get("held") for l in ctx.lanes) else \
+        f"; a lane that waits for it: `{cmd} pending <agent id> --note \"<why>\"`"
     line = (f"main idle: {idle_runs(runs)} running, no lane is running, and the ledger has no waiting row; dispatch a "
             f"lane for work that does not need its result, or record what waits for it: `{cmd} add <name> --blocker "
             f"<kind> --evidence <...>` (a row that waits for the run: `{cmd} add <name> --blocker run --evidence <run "
-            f"id>`; a lane that waits for it: `{cmd} pending <agent id> --note \"<why>\"`); where "
+            f"id>`{wait}); where "
             f"the command cannot run, write `lane-close: ` and the same arguments on a line of its own")
     line += IDLE_STOPPED
     mates = shared_mates(ctx)

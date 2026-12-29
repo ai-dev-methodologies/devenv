@@ -813,8 +813,15 @@ class SameAnswerTests(LoopCase):
             return
         old, new = ([ln for ln in out.get("reason", "").replace(self.engine, str(ROOT / "scripts")).splitlines()
                      if ln.startswith("- main idle")] for out in self.both(more=[SHELL]))
-        self.assertEqual(1, len(old))
-        self.assertEqual(old, new)
+        self.assertEqual((1, 1), (len(old), len(new)))
+        told = re.sub(r"; a lane that waits for it: `[^`]* pending <agent id> [^`]*`", "", old[0])
+        self.assertNotEqual(old[0], told)
+        self.assertEqual(told, new[0], "`lanes pending` writes nothing for a resting lane, so it is no way out")
+
+    def test_the_run_row_lets_an_idle_main_beside_a_rest_pass(self):
+        self.impl_rests(record=False)
+        self.row("the-run", "run", SHELL["id"])
+        self.assertNotIn("main idle", self.stop(more=[SHELL]).get("reason", ""))
 
     def test_a_row_on_a_rest_does_not_hide_an_idle_main_when_the_other_lane_is_not_listed(self):
         """The row passes as a row, but it is no waiting record: its lane rests only while the other one runs."""
