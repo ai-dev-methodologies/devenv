@@ -74,8 +74,14 @@ class LoopCase(pair.Case):
         self.folder = self.transcript.with_suffix("") / "subagents"
         self.folder.mkdir(parents=True)
         self.now, self.n = time.time(), 0
+        self.launched("demo", 9000)
         self.main({"type": "user", "uuid": "u-1", "origin": {"kind": "human"}, "turnOrigin": "human",
                    "timestamp": stamp(self.now - 900), "cwd": str(self.top), "message": {"content": "go on"}})
+
+    def launched(self, name, ago):
+        """`pair start` wrote the two texts of the loop `name` that many seconds before now."""
+        for part in ("impl", "review"):
+            os.utime(self.state / "pair" / f"{name}-{part}.md", (self.now - ago, self.now - ago))
 
     # --- the session ----------------------------------------------------------------------------------------
     def main(self, *records):
@@ -340,6 +346,16 @@ class RestTests(LoopCase):
 class StoppedTests(LoopCase):
     """Both lanes rest and no last return came."""
 
+    def test_a_loop_that_cannot_be_judged_shows_the_returns_a_loop_left_out(self):
+        self.put("review", (300, WAIT), (100, "the tree is dirty (ran)"))
+        self.put("impl", (300, HAND1), (90, HAND2))
+        self.row("wu-3")
+        with self.here(), mock.patch.object(ll, "loop_open", side_effect=KeyError("x")):
+            out = ll.stop_verdict(self.payload(), root=self.root, home=self.home)
+        for part in self.ids:
+            item = next(text for text in out["block"] if f"({self.ids[part]})" in text)
+            self.assertIn("2 return(s) not shown yet", item)
+
     def test_block_1_once_with_both_ids_and_the_ways(self):
         self.put("review", (300, WAIT), (2, "the tree is dirty (ran)"))
         self.put("impl", (3, HAND1))
@@ -569,6 +585,38 @@ class SettleTests(LoopCase):
                 self.assertIn("review record", proc.stderr)
                 self.assertNothingWritten()
 
+    def review_text(self, *changes):
+        path = self.state / "pair" / "demo-review.md"
+        text = path.read_text(encoding="utf-8")
+        for old, new in changes:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8")
+
+    def test_a_round_of_the_list_that_cannot_be_read_stops_it(self):
+        whole = (self.state / "pair" / "demo-review.md").read_text(encoding="utf-8")
+        last = f"- round 2: {self.area / 'demo-verdict.r2.md'}"
+        for label, line, said in (("no file", "- round 2:", "- round 2:"), ("no number", last.replace("2:", "two:"), "- round two:"),
+                                  ("a relative file", "- round 2: demo-verdict.r2.md", "- round 2: demo-verdict.r2.md"),
+                                  ("no line", "", "round 2")):
+            with self.subTest(label):
+                (self.state / "pair" / "demo-review.md").write_text(whole, encoding="utf-8")
+                self.review_text((last, line))
+                self.ended(), self.file(1, 0)
+                proc = self.lanes("settle", self.names["impl"], code=NOT_FOUND)
+                self.assertIn(said, proc.stderr)
+                self.assertNothingWritten()
+
+    def test_a_list_that_starts_past_the_ledger_is_refused(self):
+        """No verdict file is there, the list starts at round 3 and the ledger holds no round."""
+        self.review_text(("First round of this run: 1. Last round: 2.", "First round of this run: 3. Last round: 3."),
+                         (f"- round 1: {self.area / 'demo-verdict.md'}\n", ""),
+                         (f"- round 2: {self.area / 'demo-verdict.r2.md'}", f"- round 3: {self.area / 'demo-verdict.r3.md'}"))
+        self.ended()
+        proc = self.lanes("settle", self.names["impl"], code=USAGE)
+        self.assertIn("holds 0 round(s) of demo", proc.stderr)
+        self.assertNothingWritten()
+
     def test_pass_9_the_last_rounds_file_is_not_there(self):
         self.ended(), self.file(1, 1)
         proc = self.lanes("settle", self.names["impl"])
@@ -724,6 +772,38 @@ class FilledCommandTests(LoopCase):
         self.assertEqual([("1", "1")], self.rows_of(self.KEY))
         self.assertIn(other, "\n".join(proc.lines[1:]))
 
+    def test_a_path_with_dots_names_the_same_file(self):
+        self.record(self.file(1, 1, key=self.KEY))
+        self.file(2, 0, key=self.KEY)
+        other = "a00000000000000d1"
+        self.lone(self.line())
+        self.lone(f"Verdict file: {self.area}/../{self.area.name}/{self.KEY}-verdict.r2.md", agent=other,
+                  name="x-goal-2-opus-high", turns=((40, None),), mate=False)
+        self.assertIn(other, "\n".join(self.lanes("settle", LONE).lines[1:]))
+        self.assertEqual([("1", "1")], self.rows_of(self.KEY))
+
+    def test_the_file_of_another_returned_lane_is_left_to_it(self):
+        """The first lane's round is recorded and the second lane's is not; settling the first one again must not take
+        the second one's file, nor a later file of that key."""
+        other = "a00000000000000d1"
+        self.record(self.file(1, 1, key=self.KEY))
+        self.lone(self.line())
+        self.lone(self.line(2), agent=other, name="x-goal-2-opus-high", turns=((40, "r2 (ran)"),))
+        path = self.file(2, 0, key=self.KEY)
+        said = self.noticed()
+        self.assertIn(f"(`lanes settle {LONE}`)", said)
+        self.assertIn(f"(`lanes settle {other} --verdict {shlex.quote(str(path))}`)", said)
+        for _ in range(2):
+            proc = self.lanes("settle", LONE)
+            self.assertEqual([("1", "1")], self.rows_of(self.KEY))
+            self.assertIn(other, "\n".join(proc.lines[1:]))
+        self.assertEqual({LONE}, {ev["agent_id"] for ev in self.events("done")})
+        self.lanes("settle", other)
+        self.assertEqual([("1", "1"), ("2", "0")], self.rows_of(self.KEY))
+        self.file(3, 0, key=self.KEY, body="later")
+        self.lanes("settle", LONE)
+        self.assertEqual(2, len(self.rows_of(self.KEY)))
+
     def test_an_earlier_review_lane_of_a_loop_started_again_finds_nothing(self):
         """The first run's review lane is in no pair any more; the new loop runs and wrote its round 1."""
         self.lane(LONE, "x-goal-opus-high", self.prompts["review"], (800, "Waiting for round 1 (read)"))
@@ -766,6 +846,9 @@ class UnpairedTests(LoopCase):
         for part in self.ids:
             place = f"C:\\proj\\.improve\\state\\pair\\demo-{part}.md"
             self.prompts[part] = f"Order: C:\\proj\\demo-order.md\nLoop text: {place}\nYou are a lane."
+            if os.sep == "/":  # the name is one file of the current folder there; the loop's launch is read from it
+                (self.top / place).write_text("", encoding="utf-8")
+                os.utime(self.top / place, (self.now - 9000, self.now - 9000))
         self.impl_rests()
         self.assertEqual("", self.noticed("review"))
         self.both_rest()
@@ -822,6 +905,53 @@ class SameAnswerTests(LoopCase):
         self.impl_rests(record=False)
         self.row("the-run", "run", SHELL["id"])
         self.assertNotIn("main idle", self.stop(more=[SHELL]).get("reason", ""))
+
+    def started_again(self):
+        """`pair start` ran once more 100 s ago, and only its implementation lane is there yet."""
+        self.assertEqual(0, self.start(self.path).returncode)
+        self.launched("demo", 100)
+        self.ids["impl"] = f"a{self.names['impl']}-fedcba9876543210" if self.MATE else "a00000000000000a2"
+        self.put("impl", (50, None))
+
+    def test_a_loop_started_again_is_no_pair_with_an_earlier_lane(self):
+        for label in ("one session", "the earlier lane in another session"):
+            with self.subTest(label):
+                self.setUp()
+                self.both_rest()
+                if label != "one session":
+                    folder = self.transcript.with_name("22222222-2222-3333-4444-555555555555") / "subagents"
+                    folder.mkdir(parents=True)
+                    for path in list(self.folder.iterdir()):
+                        path.rename(folder / path.name)
+                self.started_again()
+                self.row("next-unit", "lane", self.ids["review"])
+                for out in self.both("impl"):
+                    self.assertIn(f"{self.ids['review']} is returned", out.get("reason", ""))
+                self.lanes("settle", self.ids["review"])
+                self.assertEqual([self.ids["review"]], [ev["agent_id"] for ev in self.events("done")])
+
+    def test_two_loops_that_stop_together_block_once(self):
+        """Four returns not shown yet, and a block shows three heads."""
+        self.both_rest()
+        calls = self.started(self.order("other"))[0]
+        self.launched("other", 9000)
+        for part, call, end in zip(("impl", "review"), calls, ("c", "d")):
+            self.names[part], self.prompts[part] = call["name"], call["prompt"]
+            self.ids[part] = f"a{call['name']}-0123456789abcdef" if self.MATE else f"a00000000000000{end}9"
+        self.both_rest()
+        old, new = self.both()
+        self.assertNotIn("decision", old)
+        self.assertEqual("block", new.get("decision"), new)
+        for name in ("demo", "other"):
+            self.assertIn(f"pair loop {name}: stopped", new["reason"])
+        for by in (self.before, None):
+            out = self.stop(by=by)
+            self.assertNotIn("decision", out, out)
+        self.assertIn("1 finished lane(s)", out["systemMessage"])  # the return whose head was not shown stays named
+        self.put("impl", (300, HAND1), (1, HAND2))  # new activity: that loop stops once more, and it alone
+        reason = self.blocked()
+        self.assertIn("pair loop other: stopped", reason)
+        self.assertNotIn("pair loop demo", reason)
 
     def test_a_row_on_a_rest_does_not_hide_an_idle_main_when_the_other_lane_is_not_listed(self):
         """The row passes as a row, but it is no waiting record: its lane rests only while the other one runs."""

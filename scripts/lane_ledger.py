@@ -84,7 +84,7 @@ transcript. A meta with parentAgentId is a nested lane and is left out.
   has no such key: it is returned when an assistant record with stop_reason end_turn follows the last prompt
   record (a user record with string content, or with origin.kind coordinator) in the transcript tail.
 - a loop (the two lanes of `pair start`): known by the `Loop text:` line of the lanes' first prompts, the newest lane
-  of each part (loop_mates). While one lane runs and the implementation lane gave no last return (a `return file:`
+  of each part since the last `pair start` of that order (loop_mates). While one lane runs and the implementation lane gave no last return (a `return file:`
   line, loop_open), the other one's return is a rest between two rounds: it is read as pending, without a mark. Both
   returned and no last return: the loop stopped (stopped_loops), and the stop blocks once as `pair loop <order>`.
 - stale: at a stop that has a `background_tasks` list, a running background lane that is not a teammate is
@@ -144,7 +144,9 @@ each reply it takes (record_return: an id the engine makes, the agent id, the he
 masking changed and the mask-failed note). A stop that blocks shows the heads of the HEAD_RETURNS oldest records not
 handled yet (return_items), each with one fixed line when lines were masked and one when masking failed, and writes a
 shown record for each right before the block goes out (hook_context.py); a shown record handles its return from the next
-stop on (one written after a stop's lane check started does not count in it). A lane whose return now has no record
+stop on (one written after a stop's lane check started does not count in it). A return of a stopped loop whose head did
+not fit in the block gets a shown record under STOP_TOLD and its id: the loop was told of, the return is still not
+shown. A lane whose return now has no record
 written after its last prompt is handled by a hand mark only, as before; a record whose head is missing or not a text
 (shown_head) never blocks and gets one notice line, at the stop and in `check` alike, and the table leaves a lane with
 only such records out; a text head is shown whatever it holds (an empty reply gives an empty quote). The records are left out of the hash, the activity signal and the rows; with the
@@ -976,6 +978,7 @@ def sent_to(rec):
 LOOP_LINE = re.compile(r"^Loop text: ((?:/|[A-Za-z]:[\\/]).*[\\/]state[\\/]pair[\\/][^\\/\n]+)-(impl|review)\.md$", re.M)
 LAST_RETURN = re.compile(r"^[ \t>*`-]*return file[*`]*\s*:", re.M | re.I)  # a loop's last return (pair_loop.impl_text, 5)
 LOOP_RUNS = "its loop runs, so it needs no mark"
+STOP_TOLD = "loop-stop."  # before a return record's id in a shown record: the stop told of its loop, not of its head
 
 
 def loop_name(lane) -> str:
@@ -985,10 +988,16 @@ def loop_name(lane) -> str:
 
 def loop_mates(lanes) -> dict:
     """{agent id: the other lane of its loop}, both ways: the newest implementation lane and the newest review lane
-    whose first prompts name one loop's texts. A lane without the other one is in no loop."""
-    newest = {}
+    whose first prompts name one loop's texts, of those that started after the last `pair start` wrote these texts (the
+    time of the implementation text, which every run writes): an earlier lane belongs to an earlier loop and is no
+    pair with a new one. A lane without the other one, or whose text is not there, is in no loop."""
+    newest, launched = {}, {}
     for lane in sorted((l for l in lanes if l.get("loop")), key=lambda l: l["started"] or 0.0):
         place, part = lane["loop"]
+        if place not in launched:
+            launched[place] = mtime(f"{place}-impl.md")
+        if launched[place] is None or (lane["started"] or 0.0) < launched[place]:
+            continue
         newest.setdefault(place, {})[part] = lane
     return {pair[one]["agent_id"]: pair[other] for pair in newest.values() if len(pair) == 2
             for one, other in (("impl", "review"), ("review", "impl"))}
@@ -1015,16 +1024,20 @@ def loop_open(ctx, impl) -> bool:
 
 def unjudged_loop(ctx, lane, exc) -> str:
     """Takes the loop of `lane`, whose judgment raised `exc`, out of ctx.mates, so both lanes are judged as lanes of no
-    loop, and gives the notice."""
-    ctx.mates.pop(ctx.mates.pop(lane["agent_id"])["agent_id"], None)
+    loop, and gives the notice. Their return records are read again: as a loop's they leave the earlier rests out."""
+    mate = ctx.mates.pop(lane["agent_id"])
+    ctx.mates.pop(mate["agent_id"], None)
+    for one in (lane, mate):
+        ctx._records.pop(one["agent_id"], None)
     return (f"lane check could not judge: the loop of {one_line(loop_name(lane))} ({type(exc).__name__}); its lanes are "
             f"judged as lanes of no loop")
 
 
 def stopped_loops(ctx, notices) -> list:
     """[(implementation lane, review lane)] of each loop that stopped: both lanes returned with no hand mark, no last
-    return came (loop_open), no message to either is on its way (woken_at), and one of them has a return record not
-    shown yet, so a stop says it once. A loop whose judgment raises gives a line in `notices`."""
+    return came (loop_open), no message to either is on its way (woken_at), and one of them has a return record that
+    was neither shown nor told of (STOP_TOLD), so a stop says it once. A loop whose judgment raises gives a line in
+    `notices`."""
     back, out = {lane["agent_id"] for lane in returns_open(ctx)}, []
     for lane in ctx.lanes:
         mate = ctx.mates.get(lane["agent_id"])
@@ -1032,7 +1045,8 @@ def stopped_loops(ctx, notices) -> list:
             continue
         pair = (lane, mate)
         try:
-            if any(return_records(ctx, one)[0] for one in pair) and loop_open(ctx, lane) and not any(
+            untold = [ev for one in pair for ev in return_records(ctx, one)[0] if STOP_TOLD + ev["id"] not in ctx.shown]
+            if untold and loop_open(ctx, lane) and not any(
                     woken_at(ctx, one, transcript_state(one["transcript"])[1] or one["returned_at"]) for one in pair):
                 out.append(pair)
         except Exception as exc:  # one loop never ends the check of the others
@@ -2752,6 +2766,9 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
     cmd = lanes_command(home)
     block = close_block + [f"waiting row {name}: {why}" for name, why in found["invalid"]]
     items, shown, unread, unread_lines = return_items(after, found["unhandled"], cmd)
+    # a stopped loop whose head did not fit in this block is told of all the same; that return itself stays not shown
+    told = [STOP_TOLD + ev["id"] for lane in found["unhandled"] if lane["agent_id"] in after.stopped
+            for ev in return_records(after, lane)[0] if ev["id"] not in shown + unread]
     block += [text for _, text in items]
     unresolved = (["close line"] if close_block else []) + [name for name, _ in found["invalid"]] + \
         [label for label, _ in items]
@@ -2798,7 +2815,7 @@ def stop_verdict(data: dict, *, root, home, settings=None, now=None, since=None)
         notices += unread_lines
     notices += cite_notes  # the cite notice comes last
     out.update(active=True, block=block, notices=notices, hash=ledger_hash(grown, sid), unresolved=unresolved,
-               turn=ctx.turn["key"], shown=shown, unread=unread, ledger=str(ctx.ledger), codes=codes)
+               turn=ctx.turn["key"], shown=shown + told, unread=unread, ledger=str(ctx.ledger), codes=codes)
     if block:
         out["reason"] = (f"[devenv] lane check: {len(block)} problem(s) before this turn can end:\n"
                          + "\n".join(f"- {line}" for line in block) + "\n"
@@ -3354,8 +3371,9 @@ def next_verdict(ctx, lane) -> tuple:
     is there is not taken, or None; whether that reason stops settle). The file is the one the lane's prompt names
     (verdict_named) or, when the round ledger has that one, the next file of its key the ledger has not. None is looked
     for when the lane is not returned (a stale one too), is a loop's lane, or names a structure verdict. A file is not
-    taken while another lane that names its key has not returned, since that lane may be writing it, nor when the ledger
-    cannot be read; and with an earlier round's file that is not in the ledger settle stops: the later one would be
+    taken while another lane that names its key has not returned, since that lane may be writing it, nor when it is the
+    file of another returned lane (one whose prompt names a later round of the key than this lane's, up to that file),
+    nor when the ledger cannot be read; and with an earlier round's file that is not in the ledger settle stops: the later one would be
     recorded in its place, and the earlier round would be gone unseen."""
     named = verdict_named(ctx, lane) if lane["state"] == RETURNED and lane["loop"] is None else None
     if named is None:
@@ -3374,11 +3392,19 @@ def next_verdict(ctx, lane) -> tuple:
     mine = next((n for n in new if n >= int(at or 1)), None)
     if mine is None:
         return None, None, False
+    folder, theirs = os.path.realpath(named.parent), None
     for other in ctx.lanes:
-        path = verdict_named(ctx, other) if other is not lane and other["state"] != RETURNED else None
-        if path is not None and path.parent == named.parent and rr.key_of(path) == key:
+        path = verdict_named(ctx, other) if other is not lane else None
+        if path is None or os.path.realpath(path.parent) != folder or rr.key_of(path) != key:  # `..` and links resolved
+            continue
+        if other["state"] != RETURNED:
             return None, (f"{there[mine]} is not recorded: {lane_label(other)} ({other['agent_id']}), which names {key} "
                           f"too, is {other['state']}"), False
+        if int(at or 1) < int(VERDICT_NAME.fullmatch(path.name)[2] or 1) <= mine:
+            theirs = other
+    if theirs is not None:  # a lane sent for a later round of the key: this file, or one before it, is its own
+        return None, (f"{there[mine]} is not recorded: it is the file of {lane_label(theirs)}; `lanes settle "
+                      f"{theirs['agent_id']}` handles that lane"), False
     # an earlier file that is not there counts as recorded while the ledger holds that many rounds
     lost = next((n for n in range(1, mine) if n in new or (n not in there and n > len(rows))), None)
     if lost is None:
@@ -3421,15 +3447,26 @@ def settled_lines(marks, out, names, unclear) -> tuple[int, list[str], list[str]
 
 def loop_rounds(rr, place: str, name: str):
     """[(round, verdict file)] of the list in the review lane's text of the loop at `place`, or a text saying why it
-    cannot be used."""
+    cannot be used: every line of the list is read, and the list holds the rounds the text's `First round` line names,
+    so a round that cannot be read is never left out unseen."""
     text = f"{place}-review.md"
     try:
-        found = re.findall(r"^- round ([1-9][0-9]{0,5}): (.+)$", sibling("devenv_state").regular_text(Path(text)), re.M)
+        whole = sibling("devenv_state").regular_text(Path(text))
     except (OSError, UnicodeDecodeError) as exc:
         return f"{text} cannot be read ({type(exc).__name__})"
-    files = [(int(n), Path(file)) for n, file in found]
-    if not files or any(not file.is_absolute() or rr.key_of(file) != name for _, file in files):
-        return f"{text} names no list of verdict files of {name} alone"
+    files = []
+    for line in re.findall(r"^-.*$", whole, re.M):  # the text's only list (pair_loop.review_text)
+        m = re.fullmatch(r"- round ([1-9][0-9]{0,5}): (.+)", line)
+        if m is None or not Path(m[2]).is_absolute() or rr.key_of(Path(m[2])) != name:
+            return f"{text}: the line `{one_line(line)}` names no verdict file of {name}"
+        files.append((int(m[1]), Path(m[2])))
+    span = re.search(r"^First round of this run: ([0-9]{1,6})\. Last round: ([0-9]{1,6})\.$", whole, re.M)
+    if not files or span is None:
+        return f"{text} holds no list of verdict files of {name}"
+    wanted = list(range(int(span[1]), int(span[2]) + 1))
+    if [n for n, _ in files] != wanted:
+        lost = next((n for n in wanted if n not in dict(files)), None)
+        return f"{text}: its list is not the rounds {span[1]} to {span[2]}" + (f": round {lost} has no line" if lost else "")
     return files
 
 
@@ -3465,7 +3502,12 @@ def settle_loop(ctx, pair) -> tuple[int, list[str], list[str]]:
         folder = files[0][1].parent
         top, state = rr.state_location(folder)
         held = {r[5]: r[1] for r in rr.read_rows(state / rr.LEDGER_NAME, top) if r[0] == name}
-        rounds = len(held)
+        rounds, first = len(held), files[0][0]
+        if rounds < first - 1:  # also with no verdict file there: the rounds before the loop are in no ledger
+            return EXIT_USAGE, [], [f"lanes: settle: the round ledger holds {rounds} round(s) of {name}, and the loop "
+                                    f"starts at round {first}; nothing written. Look at the ledger with `review status "
+                                    f"{folder} --key {name}`, record the rounds before it, then run the same command "
+                                    f"again; or mark the lanes: {apart}"]
         for n, file in files:
             if n not in there:
                 continue

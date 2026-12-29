@@ -20,8 +20,9 @@ not pin what the call names.
 
 Exit: 0 printed, 2 a wrong use or a refusal, 5 something cannot be read or written.
 
-The `Loop text:` line of each call, the implementation text's `return file:` line of the last return and the review
-text's `- round <n>: <file>` list are read by lane_ledger.py: the stop does not count a lane that rests between two
+The `Loop text:` line of each call, the time the implementation text was written (the lanes of an earlier run started
+before it), its `return file:` line of the last return and the review text's `First round` line and `- round <n>:
+<file>` list (the text's only list) are read by lane_ledger.py: the stop does not count a lane that rests between two
 rounds as returned, says once when both lanes rest and no last return came, and `lanes settle <lane>` records the
 listed rounds after the last return and marks both lanes.
 
