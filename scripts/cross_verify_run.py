@@ -1415,6 +1415,7 @@ class Call:
                                   "worklist": (stage_open.get("input_sha256") or {}).get("worklist")},
                  "deadline_seconds": self.deadline, "kill_grace_seconds": KILL_GRACE_SECONDS,
                  "retry_delays": self.delays, "network_cutoff_seconds": self.cutoff}
+        if self.pinned: start["opened"] = self.pinned["seq"]  # an attempt of `judge` names its stage-open line
         written = self.append(start)
         state["started"] = True
         if self.not_alone(written["seq"], label): return self.give_way(proc, state, watch)
@@ -2144,16 +2145,16 @@ class Judge:
             say(next(iter(self.files.values())).decode("utf-8"))
 
     def write_files(self):
-        """The searched bytes in `<stem>-files/<hash of the list>/`, which later attempts leave as it is, as the entries
-        of a stage-open line; the sha256 values are those of the bytes that were searched."""
+        """The searched bytes in `<stem>-files/<hash of the list>/`, as the entries of a stage-open line. A copy that is
+        there and whole is not written again; the sha256 values are those of the bytes that were searched."""
         shas = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
         self.digest = worklist_hash(shas.items())
-        folder = self.xv / f"{self.stem}-files" / self.digest[:16]
+        folder, replace_file = self.xv / f"{self.stem}-files" / self.digest[:16], sibling("baseline_sync").replace_file
         try:
             for name, data in self.files.items():
-                (folder / name).parent.mkdir(parents=True, exist_ok=True)
-                with open(folder / name, "wb") as fh:
-                    fh.write(data)
+                copy = folder / name
+                if copy.is_symlink() or not copy.is_file() or read_bytes(copy) != data:
+                    replace_file(copy, data, None)  # through a temporary file beside it
         except OSError as exc:
             raise Refuse(f"the files cannot be written under {folder} ({type(exc).__name__})",
                          f"make room there, then {AGAIN}") from None
@@ -2206,13 +2207,11 @@ class Judge:
 
     def opening(self, lines, end):
         """(attempt-start, stage-open) of the attempt the line `end` ends, {} for one that is not there: the stage-open
-        is the last one before the start with the files the start names, so no later or other open stands in for it."""
-        ran = [r for r in lines[:lines.index(end)] if self.call.mine(r, "attempt-start")
-               and r.get("attempt") == end.get("attempt")]
-        files = (ran[-1].get("input_sha256") or {}).get("worklist") if ran else None
-        opens = [r for r in lines[:lines.index(ran[-1])] if self.call.mine(r, "stage-open")
-                 and (r.get("input_sha256") or {}).get("worklist") == files] if files else []
-        return ran[-1] if ran else {}, opens[-1] if opens else {}
+        is the one whose seq the start names, which only an attempt of `judge` does."""
+        start = next((r for r in reversed(lines[:lines.index(end)]) if self.call.mine(r, "attempt-start")
+                      and r.get("attempt") == end.get("attempt")), {})
+        return start, next((r for r in lines if "opened" in start and self.call.mine(r, "stage-open")
+                            and r.get("seq") == start["opened"]), {})
 
     def outside_reads(self, start, opened):
         """(reads outside the work folder, commands that cannot be judged, commands) of an attempt's events file, or
@@ -2255,7 +2254,7 @@ class Judge:
             say(f"notice: {reads[1]} of the reviewer's {reads[2]} commands cannot be judged as reads of the work folder "
                 f"only; they are in the events file of attempt {end.get('attempt')}")
         if reads is None or reads[0]:
-            what = "what the reviewer read cannot be told from its events file" if reads is None else (
+            what = "what the reviewer read cannot be told (a call by hand, or an events file that is not whole)" if reads is None else (
                 f"{reads[0]} read(s) outside the work folder, listed in the events file of attempt {end.get('attempt')}")
             say(f"next: show this to the user and record nothing: {what} under {self.xv}")
             return

@@ -670,6 +670,19 @@ class SendTests(Case):
         self.assertEqual(sorted(first.values()), sorted(p.read_bytes() for p in sources))
         self.assertEqual(b"print(3)\n", self.files()["scripts/a.py"])
 
+    def test_the_same_attempt_again_leaves_its_files_alone(self):
+        """A copy that is there and whole is used as it is; one that is not is replaced."""
+        self.change()
+        self.scenario(XT.unauthorized(), XT.unauthorized(), answer())
+        self.judge()
+        sources = [Path(e["source"]) for e in self.ledger(kind="stage-open")[0]["work_files"]]
+        before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in sources]
+        self.judge()
+        self.assertEqual(before, [(p.stat().st_ino, p.stat().st_mtime_ns) for p in sources])
+        XT.write(next(p for p in sources if p.name == "a.py"), "pri")
+        self.done(self.judge(), calls=3)
+        self.assertEqual(sha(b"print(2)\n"), self.sent(3)["scripts/a.py"])
+
     def test_p2_a_left_out_file_is_in_no_file_and_named(self):
         self.put(self.wt, "scripts/a.py", "print(2)\n")
         self.put(self.wt, "scripts/key.py", f"KEY = '{TOKEN}'\n")
@@ -917,12 +930,30 @@ class ConfirmTests(Case):
         self.judge()
         self.change("print(3)\n")
         self.by_hand()
+        self.assertEqual([True, False], ["opened" in r for r in self.ledger(kind="attempt-start")])
         self.assertIn("round 1: H 1", self.record(
             f"`<python> x review record {self.top} {self.area / 'demo-judge-verdict.md'}`"))
         self.change("print(4)\n")
         line = self.refused(self.judge(), "opened by hand", calls=2)
         for word in ("start", "open", "call", "--name demo-judge-r2"):
             self.assertIn(word, line)
+
+    def test_the_same_files_opened_by_hand_during_a_retry_wait_are_not_the_attempts(self):
+        """The start line of an attempt judge made names its stage-open line, which no other line of the same files is."""
+        old = self.change()
+        self.scenario({"events": [], "exit": 0, "answer": "no end line"}, answer([FINDING]), answer())
+        proc = self.judge(patch="real = m.Call.pause\n"
+                                "def late(self, seconds):\n"
+                                "    line = [r for r in self.records() if r['kind'] == 'stage-open'][-1]\n"
+                                "    kept = {k: line[k] for k in ('kind', 'stage', 'lane', 'work_files', 'input_sha256')}\n"
+                                "    m.ledger_append(self.area, self.stem, {**kept, 'work_folder': '/nowhere'})\n"
+                                "    return real(self, seconds)\n"
+                                "m.Call.pause = late")
+        self.record(self.done(proc, calls=2))
+        self.assertEqual(2, len(self.ledger(kind="stage-open")))
+        self.change("print(3)\n")
+        self.done(self.judge(), calls=3)
+        self.assertIn(old[:12], self.brief("demo-judge-r2"))
 
     def test_only_the_stage_open_of_the_completed_attempt_counts(self):
         """Not one written after it, and not one another process wrote between its open and its start."""
