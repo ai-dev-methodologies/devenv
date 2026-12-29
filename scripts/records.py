@@ -507,7 +507,7 @@ def debt_line(place: Place, report: str) -> list:
         named = {int(n) for n in TD_ARG.findall(order.read_text(encoding="utf-8"))} & rows.keys()
     except Stop as exc:
         return [f"next: the open debt cannot be read ({exc.reason})"]
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # not UTF-8, or a number too long for int()
         return [f"next: the open debt cannot be read ({type(exc).__name__})"]
     high = {n for n, is_high in rows.items() if is_high} - named
     parts = ([f"named by the order {numbers(named)}"] if named else []) + ([f"high {numbers(high)}"] if high else [])
@@ -615,10 +615,10 @@ def units(place: Place, last: int, rl) -> list:
     for marker in seals.glob("*.closed"):
         name = marker.name[:-len(".closed")]
         seal = dc.read_seal(seals / f"{name}.json")
-        if not isinstance(seal, dict):
+        if not isinstance(seal, dict) or not isinstance(seal.get("area"), str):
             unread += 1
             continue
-        if Path(str(seal.get("area"))).resolve() != area:
+        if Path(seal["area"]).resolve() != area:
             continue
         data, end = dc.first_close(marker)
         first, latest = seal["entries"][0], seal["entries"][-1]
@@ -628,9 +628,9 @@ def units(place: Place, last: int, rl) -> list:
         lines = text.splitlines()
         head = next((ln for _, ln in dc.visible(lines) if ln.startswith(dc.KO_LABELS["header"])), "")
         grade = next((g for g in dc.GRADES if f"{dc.KO_LABELS['grade']} {g}" in head), None)
-        if not data or grade is None:
+        if not data or data.get("order") != name or grade is None:
             unread += 1
-        elif head.split(dc.KO_LABELS["stage"])[-1].strip() != dc.KO_WORDS["implementation"]:
+        elif head.split(dc.KO_LABELS["stage"])[-1].split(" \u00b7 ")[0].strip() != dc.KO_WORDS["implementation"]:
             continue
         elif data.get("abandoned"):
             dropped += 1

@@ -698,6 +698,13 @@ class DebtLineTests(DebtLineCase):
         self.assertEqual(WROTE + "next: the open debt cannot be read (UnicodeDecodeError)\n", out)
         self.assertIn("| plan-a | Completed", self.read(f"{AREA}/_registry.md"))
 
+    @unittest.skipUnless(hasattr(sys, "get_int_max_str_digits"), "int() of this Python takes any number of digits")
+    def test_a_number_too_long_to_read_is_one_line_and_exit_0(self):
+        self.order("plan-a", "TD-" + "9" * 5000 + "\n")
+        proc = self.cli("add", str(self.repo), "engine", "plan-a", "Completed", "done")
+        self.assertEqual((0, ""), (proc.returncode, proc.stderr), proc.stdout)
+        self.assertEqual(WROTE + "next: the open debt cannot be read (ValueError)\n", proc.stdout)
+
     def test_P1_a_report_that_is_no_order_gets_no_line(self):
         self.debts(item(1, "high"))
         self.order("plan-a", "Fix TD-001 here.\n")
@@ -851,6 +858,23 @@ class UnitsTests(Case):
     def test_an_undone_marker_is_only_counted(self):
         self.unit("u-undone", marker={"order": "u-undone", "first_closed": 1, "undone": "2026-11-12T00:00:00Z"})
         self.assertEqual(["not listed: 0 abandoned, 1 undone, 0 not read"], self.units())
+
+    def test_a_field_after_the_stage_does_not_drop_the_unit(self):
+        self.unit("u-field", texts=[self.text("③", stage="구현 · 역할: executor")])
+        lines = self.units()
+        self.assertTrue(lines[0].startswith("u-field ③ changed - unknown "), lines)
+
+    def test_a_marker_that_names_another_order_is_not_read(self):
+        self.unit("u-named", marker={"order": "zz", "first_closed": 5})
+        self.assertEqual(["not listed: 0 abandoned, 0 undone, 1 not read"], self.units())
+
+    def test_a_seal_whose_area_is_no_text_is_not_read(self):
+        self.unit("u-noarea")
+        seal = self.seals / "u-noarea.json"
+        data = json.loads(seal.read_text(encoding="utf-8"))
+        data["area"] = None
+        self.put(seal, json.dumps(data))
+        self.assertEqual(["not listed: 0 abandoned, 0 undone, 1 not read"], self.units())
 
     def test_a_linked_worktree_compares_with_the_main_tree_and_needs_the_area_folder(self):
         self.unit("u-same")
