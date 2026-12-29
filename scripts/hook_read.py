@@ -168,9 +168,9 @@ recorded `on: false`); the guards below act in every project.
     definition (an empty agent_type included) the customAgentType of its meta file (agent_def.meta_type) names the
     type that guards 14 and 16 and the verdict heredoc exemption look at. No meta file, or one that cannot be read,
     leaves the call untyped.
-  - A subagent call is judged within TIME_LIMIT seconds (SIGALRM, POSIX); a judgement that raises or runs out of
-    time, and input it cannot read, deny the call (judged). Counter `guard` 17. A main session call is judged as
-    before.
+  - A subagent call is judged within TIME_LIMIT seconds of processor time (SIGPROF, POSIX) and WALL_LIMIT seconds on
+    the clock (SIGALRM, POSIX); a judgement that raises or runs out of either, and input it cannot read, deny the call
+    (judged). Counter `guard` 17. A main session call is judged as before.
   Data is not judged (C-79): in a command this reader fully follows (simple_form), comments (a `#` where bash starts
   a word) are taken out first, and so are quoted strings that hold whitespace but no separator when a quote reader
   takes them (`echo`, `printf`, `grep`, `egrep`, `fgrep`, `rg` without `--pre`, or a data reader; a quoted string
@@ -5071,7 +5071,8 @@ SUBAGENT_BACKGROUND_REASON = ("[devenv] Denied: a subagent may not start a Bash 
                               "the tool's timeout; a call that outruns its timeout is moved to the background and "
                               "stalls the same way. A process that must stay up while you work is started by the shell "
                               "inside a foreground command and ended before you return.")
-TIME_LIMIT = 5.0  # seconds for the judgement of one subagent call (main decision 6); POSIX only (SIGALRM)
+TIME_LIMIT = 5.0  # seconds of processor time for the judgement of one subagent call; POSIX only (SIGPROF)
+WALL_LIMIT = 30.0  # seconds on the clock for the same, for a judgement that waits (a git that hangs); SIGALRM
 # The names that close a subagent command (main decision 16): the engine scripts, the seal folder, a verdict file.
 ENGINE_SCRIPTS = ("devenv_engine.py", "dispatch_check.py", "review_rounds.py", "lane_ledger.py", "records.py",
                   "evidence_seal.py", "publish_check.py", "test_runner.py")
@@ -5098,8 +5099,8 @@ ENGINE_READS = {"dispatch": None, "review": {"status"}, "lanes": {"table", "chec
 
 
 class OutOfTime(BaseException):
-    """SIGALRM past TIME_LIMIT. A BaseException, so no `except Exception` inside a judgement takes it for a failed
-    judgement and goes on."""
+    """SIGPROF past TIME_LIMIT (no words) or SIGALRM past WALL_LIMIT (its words name that limit). A BaseException, so no
+    `except Exception` inside a judgement takes it for a failed judgement and goes on."""
 
 
 def state_rel(cwd, root):
@@ -6723,9 +6724,11 @@ def install_verdict(head, clone, repository, word, root, fetch, call):
 
 
 def judged(data, root):
-    """decide() with a time limit and fail-closed for a subagent call (`agent_id`): a judgement that raises, or that
-    does not end within TIME_LIMIT seconds (SIGALRM on the main thread; none on Windows), refuses the call (counter
-    `guard` 17). A main session call is decided as before, its errors raised to main()."""
+    """decide() with two time limits and fail-closed for a subagent call (`agent_id`): a judgement that raises, or that
+    does not end within TIME_LIMIT seconds of processor time and WALL_LIMIT seconds on the clock, whichever comes first,
+    refuses the call (counter `guard` 17). The limits hold on the main thread and not on Windows; where the system has
+    no ITIMER_PROF the clock holds alone. OutOfTime is raised once and does not leave this function, and both timers and
+    both handlers are put back. A main session call is decided as before, its errors raised to main()."""
     agent = data.get("agent_id")
     SHARED["judging"] = None
     if not (isinstance(agent, str) and agent):
@@ -6733,29 +6736,43 @@ def judged(data, root):
             return decide(data, root)
         finally:
             SHARED.clear()
-    timer =hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
-    judging = [True]
+    timer = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+    judging, clocks, old = [True], [], {}
 
     def expired(signum, frame):
         if judging[0]:
-            raise OutOfTime()
-    old = signal.signal(signal.SIGALRM, expired) if timer else None
+            judging[0] = False  # first: the other signal may come at the same moment, and nobody would catch a second
+            for clock in clocks:
+                signal.setitimer(clock, 0)
+            raise OutOfTime(f"{WALL_LIMIT:g} s" if signum == signal.SIGALRM else "")
+
+    def start(clock, num, limit):
+        old[num] = signal.signal(num, expired)
+        signal.setitimer(clock, limit)
+        clocks.append(clock)
     try:
         if timer:
-            signal.setitimer(signal.ITIMER_REAL, TIME_LIMIT)
+            start(signal.ITIMER_REAL, signal.SIGALRM, WALL_LIMIT)
+            if hasattr(signal, "ITIMER_PROF"):
+                try:
+                    start(signal.ITIMER_PROF, signal.SIGPROF, TIME_LIMIT)
+                except OSError:  # a system that names this timer and refuses it: the clock alone
+                    pass
         result = decide(data, root)
         judging[0] = False
         return result
-    except OutOfTime:
-        why = f"no decision within {TIME_LIMIT:g} s"
+    except OutOfTime as exc:
+        why = "no decision within " + (str(exc) or f"{TIME_LIMIT:g} s of processor time")
     except Exception as exc:  # a defect here must not let a subagent call through unjudged
+        judging[0] = False  # first: a signal from here on would raise past this function
         why = type(exc).__name__
     finally:
         judging[0] = False
         SHARED.clear()
-        if timer:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, old)
+        for clock in clocks:  # both off before a handler goes back: SIGPROF and SIGALRM end a process by default
+            signal.setitimer(clock, 0)
+        for num, handler in old.items():
+            signal.signal(num, handler)
     return deny(SUBAGENT_UNJUDGED_REASON.format(why)), {"guard": 17, "unknown": 0}, None
 
 
