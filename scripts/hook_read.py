@@ -157,6 +157,8 @@ recorded `on: false`); the guards below act in every project.
     guards, for its write redirections and the commands of a closed table (PLAIN_FORMS) that stand in a folder that is
     certain, a `cp` of a tree by where its content lands (standing_acts, standing_hit). What is not read for certain is
     not asked.
+  - Detached runs (order wrapguard): a Bash call that names run_detached.py is asked first as the plain call it stands
+    for, `>LOG && cd DIR && COMMAND` (without_detached), by every rule here, then as it is written.
   - Installed clone (order liveinstall): while the user layer holds `## live-install` (rules_layer.live_install), a Bash
     call every other rule passed that moves the clone it names, or installs a plugin from it, goes on only as a
     `checkout --detach <commit>` alone, to a commit with a green live record (install_refusal). Reads, `fetch` and any
@@ -251,10 +253,29 @@ class Parser(argparse.ArgumentParser):
         raise ArgumentError(message)
 
 
+SHARED = {}  # while judged() judges a call: its rules_layer, and what git said of each folder, which nothing changes
+
+
+def git_once(ask):
+    """`ask` (rules_layer.git_layers), asked once for a folder in one judged() and each time outside it."""
+    def answer(folder, timeout=None):
+        if not SHARED:
+            return ask(folder, timeout)
+        if (folder, timeout) not in SHARED:
+            SHARED[folder, timeout] = ask(folder, timeout)
+        return SHARED[folder, timeout]
+    return answer
+
+
 def load_sibling(name):
+    if name in SHARED:
+        return SHARED[name]
     spec = importlib.util.spec_from_file_location(f"devenv_{name}", Path(__file__).with_name(name + ".py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if SHARED and name == "rules_layer":
+        module.git_layers = git_once(module.git_layers)
+        SHARED[name] = module
     return module
 
 
@@ -4941,8 +4962,12 @@ def plain_writes(c):
 def standing_acts(reading, cwd, root):
     """What the commands of a call write that are read for certain, as paths in lower case, each as written and as its
     links lead, for standing_hit: `to`, those of them a folder over a guarded one counts for (`over`), and where a
-    copied tree that is on the disk lands with its source (`lands`), at, in or over the claude folder alone."""
+    copied tree that is on the disk lands with its source (`lands`), at, in or over the claude folder or the state
+    folder of the records alone."""
     acts, claude = [], os.path.realpath(claude_dir(root)).lower()
+    # each asks git, so a copy alone makes them, once for the call
+    state = functools.lru_cache(None)(lambda: ledger_folder(cwd, root))
+    records = functools.lru_cache(None)(lambda: ledger_ancestors(cwd, root))
     for c, folder in zip(reading["commands"], certain_folders(reading["commands"], cwd)):
         if folder is None:
             continue
@@ -4952,9 +4977,11 @@ def standing_acts(reading, cwd, root):
         act = {"to": set(), "over": set(), "lands": []}
         sources, target, kind = copied or ((), "", "")
         there = os.path.isdir(os.path.join(folder, target))
-        # a file lands in a folder that is there by its own name; that is asked in the claude folder alone, for a guard
-        # that looks at the name only would refuse a copy kept anywhere else. Elsewhere the folder itself is asked
-        named = there and under(os.path.realpath(os.path.join(folder, target)).lower(), claude)
+        # a file lands in a folder that is there by its own name; that is asked in the claude folder and the state folder
+        # alone, for a guard that looks at the name only would refuse a copy kept anywhere else. Elsewhere the folder
+        # itself is asked
+        real = os.path.realpath(os.path.join(folder, target)).lower()
+        named = there and (under(real, claude) or bool(copied) and kind != "tree" and state()(real))
         for word in sources if kind != "tree" else ():
             if not os.path.isdir(os.path.join(folder, word)) and (there or len(sources) == 1):
                 found.append((os.path.join(target, os.path.basename(word)), kind) if named else
@@ -4966,11 +4993,14 @@ def standing_acts(reading, cwd, root):
             act["over" if how == "tree" else "to"] |= {os.path.normpath(full).lower(), led.lower()}
         for word in sources if kind == "tree" and there else ():
             source, last = os.path.join(folder, word), os.path.basename(word)
+            if last and not os.path.isdir(source) and state()(real):  # a file: by its name, as above
+                act["to"].add(os.path.join(real, last.lower()))
             # `last` is empty behind a closing `/`, which BSD and GNU cp read two ways
             if last in ("", "..") or os.path.islink(source) or not os.path.isdir(source):
                 continue
             land = os.path.realpath(os.path.join(folder, target, "" if last == "." else last)).lower()
-            act["lands"] += [(land, source)] if under(land, claude) or under(claude, land) else []
+            act["lands"] += [(land, source)] if under(land, claude) or under(claude, land) or \
+                land in records() else []
         if any(act.values()):
             acts.append(act)
     return acts
@@ -6697,9 +6727,13 @@ def judged(data, root):
     does not end within TIME_LIMIT seconds (SIGALRM on the main thread; none on Windows), refuses the call (counter
     `guard` 17). A main session call is decided as before, its errors raised to main()."""
     agent = data.get("agent_id")
+    SHARED["judging"] = None
     if not (isinstance(agent, str) and agent):
-        return decide(data, root)
-    timer = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+        try:
+            return decide(data, root)
+        finally:
+            SHARED.clear()
+    timer =hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
     judging = [True]
 
     def expired(signum, frame):
@@ -6718,6 +6752,7 @@ def judged(data, root):
         why = type(exc).__name__
     finally:
         judging[0] = False
+        SHARED.clear()
         if timer:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, old)
@@ -7017,6 +7052,42 @@ def evidence_refusal(hit, tool):
     return None
 
 
+DETACHED = "run_detached"  # scripts/run_detached.py
+
+
+def without_detached(command):
+    """`command` with each `run_detached.py start --log LOG [--cwd DIR] [--name NAME] -- COMMAND` in it spelled as what
+    it does, `<the words before it> >LOG && cd DIR && COMMAND`, so every guard reads the command, the log and the folder
+    as in a plain call (`&&`, for behind `;` a folder that a command before it may keep from being reached is not
+    certain). Any command of the call with the words `start` and, after it, `--` is one, whatever runs
+    the script (python, `uv run`, a variable), once the call names the script. The last one alone when one before it
+    has a DIR, for what follows would be read from there: decide asks the text again. None when the call has none."""
+    edits = set()
+    for c in shell_commands(command)["commands"] if DETACHED in command else ():
+        words = [w for w in [c["command"], *c["args"]] if w]
+        said = [w["value"] for w in words]
+        first = said.index("start") if "start" in said else len(said)
+        if "--" not in said[first:-1]:
+            continue
+        last, given = said.index("--", first), {}
+        for w, after in zip(words[first + 1:last], words[first + 2:last + 1]):
+            head, eq, rest = w["raw"].partition("=")
+            quote = next((q for q in "'\"" if head.count(q) % 2), "")  # still open at the `=`
+            name = re.sub("['\"]", "", head) if w["value"] is None else w["value"].partition("=")[0]
+            for option in ("--log", "--cwd"):
+                if len(name) > 2 and option.startswith(name):  # argparse takes a prefix
+                    given[option] = quote + rest if eq else after["raw"]
+        at = command.find(c["text"], *c["span"]) if "text" in c else 0  # a text a shell is given, as the call spells it
+        start, stop = (at + n for n in words[last]["span"])
+        if at >= 0 and command[start:stop] == words[last]["raw"]:
+            log, cwd = given.get("--log"), given.get("--cwd")
+            edits.add((start, stop, f">{log} && " if log else " && ", f"cd {cwd} &&" if cwd else ""))
+    edits = sorted(edits)
+    for start, stop, log, cwd in reversed(edits[-1:] if any(e[3] for e in edits[:-1]) else edits):
+        command = command[:start] + log + cwd + command[stop:]
+    return command if edits else None
+
+
 def decide(data, root, free=True):
     """(output dict or None, event counters or None, lean_on) for one PreToolUse input. With `free` a Bash call that the
     evidence, settings or lean-off guard refuses passes that guard when freed_form gives a text for it."""
@@ -7031,6 +7102,18 @@ def decide(data, root, free=True):
         raise ValueError("tool_input is not an object")
     if tool == "Bash" and isinstance(agent, str) and agent and not isinstance(tool_input.get("command"), str):
         raise ValueError("Bash input has no command string")  # judged() refuses it
+    if tool == "Bash" and isinstance(tool_input.get("command"), str):
+        try:  # what a detached run does is asked as a plain call first, then the call as it is written
+            bare = without_detached(tool_input["command"])
+            if bare is not None:
+                refused = decide(dict(data, tool_input=dict(tool_input, command=bare)), root, free)
+                if refused[0] is not None:
+                    return refused
+        except Exception as exc:
+            if isinstance(agent, str) and agent:
+                raise  # judged() refuses it
+            # let out, it would end the hook and every guard with it: the call is judged as it is written
+            print(f"hook_read: the reading of a detached run failed ({type(exc).__name__}: {exc})", file=sys.stderr)
     # transcripts and the exemption file are guarded whether lean mode is on or off, in subagents too
     try:
         hit = evidence_hit(tool, tool_input, root, data.get("cwd")) if tool != "Read" else 0
