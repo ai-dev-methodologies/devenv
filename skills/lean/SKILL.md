@@ -111,6 +111,8 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
    verdict (with the same `--from-file` and `--line2` as above for a saved return): it records the verdict as
    `review record` does, marks the lane done and names the waiting rows that waited on it, in at most six lines. Run
    the same command again after a failure; it writes nothing twice. Then dispatch, defer or drop the rows it names.
+   Without `--verdict` it records the verdict file the lane's prompt names when that file is there, and for either lane
+   of a loop (`pair start`) every round of the loop, in order, with both lanes marked.
    When the call names an order file, keep its prompt within 800 characters: the file lines, the lines the agent
    type asks for, and what the order does not say.
    An agent whose definition has the pointer rule (the implementers) writes the whole return to the file the

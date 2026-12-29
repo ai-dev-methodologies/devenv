@@ -52,7 +52,7 @@ def stamp(at):
 
 def notice(lanes, scripts=SCRIPTS):
     """The one line, whole, for `lanes` [(name as shown, agent id)]."""
-    named = ", ".join(f"{name} (`lanes return {agent}`)" for name, agent in lanes)
+    named = ", ".join(f"{name} (`lanes settle {agent}`)" for name, agent in lanes)
     return (f"[devenv] lane check: {len(lanes)} finished lane(s) whose return was neither shown nor marked handled "
             f"(no block): {named}; `lanes` is `{sys.executable} {scripts / 'lane_ledger.py'}`")
 
