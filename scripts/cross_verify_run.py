@@ -31,6 +31,29 @@ with os.killpg; Windows is not supported.
 Exit: 0 the end is written in the ledger · 2 usage, a refusal that writes nothing, or no ledger to write to · 3 the
 ledger could not be read or written. The skill /devenv:cross-verify runs start once for a stem, open once for a stage
 in each of its runs, and call.
+
+  cross_verify_run.py judge ORDER [--also PATH] [--leave-out PATH] [--round N] [--model M] [--effort E] [--dry-run]
+    The second judgment of a unit whose project runs it on the outside review tool (lane `cross-critic`), prepared from
+    its sealed order file and called in this one process; the main session runs it in the background. In this order:
+    1 the unit's name, round (the recorded rounds of `<name>-judge` plus one; another --round is refused), tree, base
+      (where the tree left the repository's HEAD) and tip (the tree's HEAD). Refused: another lane, a user choice that
+      is not the tool, a round `review record` would not take, a change not committed, an empty change, two trees.
+    2 `.xv/<name>-judge-ask.md` beside the order, the one file a person writes (purpose, decided limits, questions);
+      every round reads it. When it is not there a template is written and the run ends.
+    3 the files `<stem>-files/` under `.xv`, <stem> being `<name>-judge` or `<name>-judge-r<N>`: the brief, the patch of
+      the unit and the full text at the tip of its changed code and tests; --also adds a file of the tip commit and
+      --leave-out takes a changed file out of the patch too. A round after the first also gets the patch of the fix
+      since the tip the round before judged and, as fixed findings, the H of that round's verdict file.
+    4 a search of every byte that would be sent: home folder path, git user name and mail, the secret forms of
+      check_handoff.py, a NUL, text that is not UTF-8. A hit names the file and the kind; a setting that cannot be read
+      refuses too. It does not know the name of another project, words of the user or a session id.
+    5 the quota, then start, a `judge-prep` line (the full ids of base and tip, which the next round reads), open and
+      call. `call` runs only when the sha256 values `open` wrote are the ones that were searched. After a hand-off
+      (next=call) with the same files it goes on without another open.
+    A round whose answer is there is not asked for again. stdout ends with `next: <what to do>` and the result line; a
+    completed answer has its place, the questions it left open and what the reviewer read before them, and `next:` is
+    the `review record` command, or, after a read outside the work folder, a word to show it to the user. --dry-run
+    ends after 4 and writes no ledger line. A refusal exits 2 with its reason on stderr (`judge: <reason>`).
 """
 from __future__ import annotations
 
@@ -40,7 +63,9 @@ import importlib.util
 import json
 import math
 import os
+import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1513,7 +1538,767 @@ class Call:
         return leftover, kill_descendants(descendants)
 
 
-def run(argv, stop):
+# --- judge -----------------------------------------------------------------------------------------------
+# `judge <order file>`: the second judgment of a unit prepared from its order and called in this process. Every other
+# script it needs is loaded inside Judge, so start, open and call need only this file and cross_critic.py.
+JUDGE_USAGE = ("usage: cross_verify_run.py judge <order file> [--also PATH] [--leave-out PATH] [--round N] [--model M] "
+               "[--effort E] [--dry-run]")
+AGAIN = "run the same command again"
+PREP = "judge-prep"  # the ledger line `judge` writes before `open`: the full commit ids it prepared from
+FIXED_QUESTIONS = ("Q1", "Q2", "Q3", "Q4")
+CONFIRM_QUESTIONS = ("Q1", "Q2")
+ASK_SECTIONS = ("Purpose", "Decided limits", "Questions")
+ASK_COMMENT = re.compile(r"<!--.*?-->", re.S)
+UNFILLED = re.compile(r"<<[^<>\n]*>>")
+ANSWER_LINE = re.compile(r"^(?:- )?([QF][0-9]+)(?: ·|:)[ \t]*(.*)$")
+SHELL_CALL = re.compile(r"-l?c")
+COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+ASK_TEMPLATE = """# Ask {key}
+
+<!-- The part of the brief only a person can give, in English. Every round of {key} reads this one file. Fill in each
+<<...>>, then run the same command again. Name no other project, quote no person, write no path of this machine. -->
+
+## Purpose
+{purpose}
+<<check the lines above against the order and correct them, then remove this line>>
+
+## Decided limits
+<<one line per decided limit: a behavior that is meant, so no finding; or `- none`>>
+
+## Questions
+<!-- At most three questions of this unit beside the fixed ones. For a guard ask what it refuses wrongly, never for a
+way past it. -->
+<<one line `- <question>` each, or `- none`>>
+"""
+BRIEF_HEAD = """# Second judgment brief {stem}
+
+## 0. Nature
+- Read only. You read the files of your working folder and change nothing. Your last message is the whole text of your verdict.
+- The aim is to break the change, not to pass it. Judge only what breaks when this change is merged.
+- Do not look for another verdict of this unit. Do not run tests or scripts of the target: read both versions of the code and follow the input through them.
+- Commands the unit talks about run in {shell} on {system}. A finding that needs another shell or a tool option this system lacks says so and is M.
+
+## 1. What the unit is for (from its order)
+{purpose}
+
+## 2. What to read, and the fixed values
+- base {base}, tip {tip}, tip-tree {tree}, {commits} commit(s), {changed} changed files
+- Sent: {count} files beside this brief: {patches}, and the full text at the tip of {full}
+- Not sent in full: {rest}. A finding that rests on code you could not read is marked (inferred).
+- Left out on purpose, of the patches too: {left}
+- The base version of a changed line is in the patch: a line that starts with `-` or with a space.
+"""
+ASK_FIRST = """
+## 3. What to break
+Decided limits, not findings:
+{limits}
+
+Questions. An ordinary input is a call, a file or a state that daily work with this tool makes.
+Q1. Both versions: an ordinary input that the base and the tip answer differently although section 1 does not ask for it. Look in both directions: what the base took and the tip refuses, and what the base refused and the tip takes.
+Q2. Loss: an ordinary input after which data, a record or a setting is gone, overwritten or written twice.
+Q3. Dead end: a state daily work reaches that the tool neither finishes nor leaves by the next step it names.
+Q4. Purpose: a sentence of section 1 that the tip does not keep for an ordinary input.
+{own}"""
+ASK_CONFIRM = """
+## 3. What to check
+This is confirmation round {round}. Round {before} judged the tip {old}, and a fix followed. Do not search the unit anew. Answer two closed questions only.
+Q1. Is each fixed H finding below closed at the tip: does its input now give the right answer? Follow the code to its end.
+Q2. Does a place the fix patch changes or adds make a new H in the sense of section 4?
+
+Fixed H findings, as round {before} wrote them. Expected for each: at its input the tip no longer gives the answer the finding calls wrong, and gives what its fix part asks for.
+{fixed}
+
+The fix patch: {fix}
+
+Decided limits, not findings:
+{limits}
+
+Write one line per fixed finding: F1 · closed (<path:line>), F1 · not closed (H1) or F1 · not answered: <why>. Tag every H that remains, right after its location field, with one of
+- [H not closed]: a fixed finding that is still open at its own input
+- [H same cause]: another input of the cause of a fixed finding
+- [H new]: made by the fix; it is H only when its line holds `regress:`, or `class:` with `origin:`
+"""
+BRIEF_GRADES = """
+## 4. H, M and L
+- H: an answer to one of the questions that you followed to its end in both versions, with all of this in its line: the input as it is typed or written, what the base answers, what the tip answers, and either `regress:` or `class:` (one of data loss, secret, gate opens wrongly, stall) with `origin:` (the place the input comes from: a call site, a line of a record, or the common retry a refused model makes next; the code line that mishandles the input is where to fix it and is not an origin).
+- M: every other real defect: one you did not follow to its end in both versions, an input someone has to build on purpose, a record edited by hand, two sessions writing at the same time, a gap in the tests, a difference in the wording of documents.
+- L: wording, naming, a preference. Write no L.
+
+## 5. The shape of your verdict (at most 60 lines and 6,000 characters, or it is not read at all)
+- Line 1: pass or needs changes.
+- Line 2: H n · M n · L 0. The numbers count the numbered finding lines.
+- From line 3, one line per cause, not per input: H1 · <path:line> · {tag}class: <value> · origin: <place> · <input> -> base: <answer>, tip: <answer> · <how to fix it> (read). When other inputs have the same cause, add their number. At most 300 characters for an H, 160 for an M, and at most eight M. End each line with (read) or (inferred).
+- Then one line per question of section 3{fixed}: Q1 · H1, M2 or Q1 · none or Q1 · not answered: <why>. These lines are not counted.
+- No other line: no preface, no summary, no closing. The runner's end line is the last line.
+"""
+
+
+class Refuse(Exception):
+    """`judge` sends nothing: why, the next step, and the words of its result line."""
+
+    def __init__(self, why, then, outcome="user-action", reason="usage"):
+        super().__init__(why)
+        self.why, self.then, self.outcome, self.reason = why, then, outcome, reason
+
+
+def judge_parser():
+    parser = Parser(prog="cross_verify_run.py judge", add_help=False, allow_abbrev=False)
+    parser.add_argument("order")
+    parser.add_argument("--also", action="append", default=[])
+    parser.add_argument("--leave-out", action="append", default=[])
+    parser.add_argument("--round", type=int)
+    parser.add_argument("--model")
+    parser.add_argument("--effort")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--deadline-seconds", help=argparse.SUPPRESS)
+    parser.add_argument("--retry-delays", help=argparse.SUPPRESS)
+    return parser
+
+
+def sibling(name):
+    spec = importlib.util.spec_from_file_location(f"devenv_cross_verify_run_{name}", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def say(line):
+    quietly(lambda: print(line, flush=True))
+
+
+def listed(names, none="none", shown=None):
+    names = list(names)
+    more = f" and {len(names) - shown} more" if shown and len(names) > shown else ""
+    return (", ".join(names[:shown]) + more) or none
+
+
+def section_of(text, head):
+    found = re.search(rf"(?ms)^## {re.escape(head)}[ \t]*\n(.*?)(?=^## |\Z)", text)
+    return found.group(1).strip() if found else ""
+
+
+def command_text(command):
+    """The text of a shell call as the events file spells it (`<shell> -lc '<text>'`), else the command as it is."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return command
+    return words[2] if len(words) == 3 and SHELL_CALL.fullmatch(words[1]) else command
+
+
+class Judge:
+    """One `judge`: the order and the ledgers read, the files made and searched, then start, open and call in this
+    process. Nothing is written to the runner's ledger before every byte was searched and the quota was asked."""
+
+    def __init__(self, args, stop):
+        self.args, self.stop = args, stop
+        self.call = Call(stop)  # it names the stage and the attempt of the result line
+        self.dc, self.rr, self.rl = sibling("dispatch_check"), sibling("review_rounds"), sibling("rules_layer")
+        self.stage = self.rr.XV_STAGE
+        self.call.k, self.call.stage = self.stage, f"S{self.stage}"
+
+    def ask(self, what, then, function, *args):
+        """What another script's function returns; an error of it is a refusal that says what could not be read."""
+        try:
+            return function(*args)
+        except Exception as exc:
+            why = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
+            raise Refuse(f"{what} cannot be read ({why})", then) from None
+
+    def git(self, *args):
+        """The output bytes of a git command in the unit's tree; a refusal when git gives none."""
+        out = self.dc.git_bytes(self.where, *args)
+        if out is None:
+            raise Refuse(f"git {args[0] if args[0] != '-c' else args[2]} failed in {self.where}", AGAIN)
+        return out
+
+    def by_hand(self):
+        """The three commands `judge` stands for, for a unit it does not prepare."""
+        at = f"--area {self.xv} --name {self.stem}"
+        return (f"prepare this round by hand and search every file for traces before it is sent: cross_verify_run.py "
+                f"start {at}; cross_verify_run.py open {at} --stage {self.stage} --work-folder <a new folder under the "
+                f"temp folder> --file {self.stem}-xv-brief.md=<brief> --file <name>=<file>; cross_verify_run.py call "
+                f"{at} --stage {self.stage} --model <model> --effort <effort>")
+
+    # --- the order, the lane and the round --------------------------------------------------------------
+    def read_order(self):
+        dc, path = self.dc, Path(self.args.order).expanduser().absolute()
+        o = self.o = self.ask(f"the order {path}", "give the path of the unit's order file", dc.Order, path, None)
+        faults = []
+        dc.check_header(o, faults)
+        if o.name is None:
+            faults.append(f"order: file name must end with {dc.ORDER_SUFFIX}")
+        if faults:
+            raise Refuse(faults[0], f"fix the order, then {AGAIN}")
+        seal = dc.read_seal(dc.seal_dir(o) / f"{o.name}.json")
+        if not isinstance(seal, dict):
+            raise Refuse(f"the order {o.name} has no seal that can be read",
+                         f"`{dc.ENTRY} dispatch order {shlex.quote(str(o.path))}`, then {AGAIN}")
+        self.sealed = seal["entries"][0]
+        lane, _, _, problem = self.rl.second_judgment_here(o.top)
+        if problem:
+            raise Refuse(f"the second-judgment lane of {o.top} cannot be read: {problem}",
+                         "show this line to the user, who sets `## second-judgment`")
+        if lane != self.rl.SECOND_JUDGMENT_OUTSIDE:
+            raise Refuse(f"the second judgment of this project runs on the lane {lane}, not on the outside review tool",
+                         f"`{dc.ENTRY} dispatch plan {shlex.quote(str(o.area))} {o.name} --role judge`")
+
+    def read_round(self):
+        rr, o = self.rr, self.o
+        self.key = o.name + rr.JUDGE_SUFFIX
+        then = "show this line to the user"
+        self.top, self.state = self.ask("the folder of the round ledger", then, rr.state_location, o.top)
+        self.rows = self.ask("the round ledger", then, rr.read_rows, self.state / rr.LEDGER_NAME, self.top)
+        self.mine = [r for r in self.rows if r[0] == self.key]
+        self.round = len(self.mine) + 1
+        if self.args.round is not None and self.args.round != self.round:
+            raise Refuse(f"{self.key} has {len(self.mine)} recorded round(s), so the next one is round {self.round}, "
+                         f"not {self.args.round}", f"run the same command with --round {self.round}, or without it")
+        self.xv = o.area / rr.XV_AREA
+        self.stem = self.stem_of(self.round)
+        if not NAME_RE.fullmatch(self.stem):
+            raise Refuse(f"the runner takes only names of the form {NAME_RE.pattern}, and this round maps to "
+                         f"{self.stem}", "name the unit in that form")
+
+    def stem_of(self, rnd):
+        return self.key if rnd == 1 else f"{self.key}-r{rnd}"
+
+    def verdict_of(self, rnd):
+        return self.o.area / f"{self.key}{self.rr.VERDICT_SUFFIX}{'' if rnd == 1 else f'.r{rnd}'}.md"
+
+    def check_round(self):
+        """What `review record` asks before it takes the round (review_rounds.outside_judge_problem), asked first."""
+        rr, ha, o = self.rr, sibling("hook_agent"), self.o
+        why = self.ask("the state of the round", "show this line to the user", lambda: rr.gate_problem(
+            self.rows, self.state, self.top, self.key, o.area, lambda k, r: ha.exempt_problem(self.top, k, r), True)
+            or ha.cap_problem(self.mine, rr.rounds_cap(*rr.layer_files(o.top, None), o.top)[0], self.top, self.key, "-"))
+        if why:
+            raise Refuse(f"round {self.round} would not be recorded: {why}", f"do what the reason above says, then {AGAIN}")
+
+    def read_choice(self):
+        code, line, warns = CRITIC.get(None)
+        for warn in warns:
+            say(f"notice: {warn}")
+        choice = dict(part.split("=", 1) for part in line.split(" ") if "=" in part)
+        if code or choice.get("provider") != TOOL:
+            raise Refuse(f"the user's choice of the outside review tool is not {TOOL}: {line}",
+                         "show this line to the user, who changes `## cross-critic` or `## second-judgment`")
+        self.model, self.effort = self.args.model or choice["model"], self.args.effort or choice["effort"]
+
+    # --- the commits --------------------------------------------------------------------------------------
+    def apart(self):
+        """The folders of the project's records, which are no part of the unit: relative paths of the tree."""
+        return [rel.strip("/") for rel in dict.fromkeys((self.o.records_rel, self.o.improve_rel))
+                if valid_name(rel.strip("/")) and PurePosixPath(rel).parts]
+
+    def own_paths(self, paths):
+        return [p for p in paths if not any(p == a or p.startswith(a + "/") for a in self.apart())]
+
+    def beside(self, frags):
+        """The paths outside the records that the write list names in the repository itself and that changed there
+        since the first seal."""
+        dc, o = self.dc, self.o
+        named = [t for tree, items in frags if dc.tree_path(o, tree) == o.top for t in map(dc.item_text, items) if t]
+        places = [dc.item_places(o, ".", text)[1] for text in named]
+        places = self.own_paths([p.rstrip("/") for p in places if p])
+        head = self.sealed_head(o.top)
+        if not places or head is None:
+            return []
+        found = dc.git_out(o.top, "diff", "--name-only", head, "--", *(f":(literal){p}" for p in places))
+        return found.splitlines() if found else []
+
+    def sealed_head(self, where):
+        trees = self.sealed.get("trees")
+        for tree in trees.values() if isinstance(trees, dict) else ():
+            if isinstance(tree, dict) and tree.get("path") == str(where) and isinstance(tree.get("head"), str):
+                return tree["head"]
+        return None
+
+    def start_of(self, where):
+        """(base, tip) of the unit in `where`: the tip is its HEAD; the base is where it left the repository's own
+        HEAD, so a merged-in integration branch adds nothing, or in the repository itself the first seal's HEAD."""
+        dc, top = self.dc, self.o.top
+        tip = (dc.git_out(where, "rev-parse", "--verify", "-q", "HEAD") or "").strip()
+        other = self.sealed_head(where) if where == top else (
+            dc.git_out(top, "rev-parse", "--verify", "-q", "HEAD") or "").strip()
+        base = (dc.git_out(where, "merge-base", other, tip) or "").strip() if other and tip else ""
+        return base, tip
+
+    def read_commits(self):
+        dc, o = self.dc, self.o
+        frags = dc.fragments(o)
+        trees = [w for w in dc.named_trees(o, frags) if w != o.top] or [o.top]
+        here = dc.common_dir(o.top)
+        found = []
+        for where in trees:
+            if not where.is_dir() or dc.common_dir(where) != here:
+                raise Refuse(f"the tree {where} the order names is not a worktree of {o.top} that is there",
+                             self.by_hand())
+            base, tip = self.start_of(where)
+            if not (COMMIT_ID.fullmatch(base) and COMMIT_ID.fullmatch(tip)):
+                raise Refuse(f"the commit the unit in {where} started from cannot be read", self.by_hand())
+            found.append((where, base, tip))
+        moved = [f for f in found if f[1] != f[2] or dc.status_paths(f[0], submodules=True)]
+        both = [str(f[0]) for f in moved]
+        if trees != [o.top] and self.beside(frags):
+            both.append(str(o.top))
+        if len(both) > 1:
+            raise Refuse(f"the unit changed two trees ({listed(both)}), and one patch cannot hold both", self.by_hand())
+        self.where, self.base, self.tip = (moved or found)[0]
+        dirty = dc.status_paths(self.where, submodules=True)
+        if dirty is None:
+            raise Refuse(f"git status failed in {self.where}", AGAIN)
+        dirty = self.own_paths(sorted(dirty))
+        if dirty:
+            raise Refuse(f"{self.where} holds changes that are not committed: {listed(dirty, shown=5)}",
+                         f"commit them, then {AGAIN}; where the unit is never committed, {self.by_hand()}")
+        self.changed = self.names(self.base, self.tip)
+        if not self.changed:
+            raise Refuse(f"the unit changed nothing: {self.base[:12]}..{self.tip[:12]} in {self.where} is empty (a unit "
+                         f"that is merged already is empty too)", f"commit the unit's work, then {AGAIN}")
+
+    def names(self, start, end):
+        out = self.diff(start, end, "--name-only", "-z").decode("utf-8", "surrogateescape")
+        return [n for n in out.split("\0") if n]
+
+    def diff(self, start, end, *options, left=()):
+        """`git diff start end` without the records folders and the paths of `left`; no setting of the repository
+        runs a program for it or hides a byte of a name."""
+        aside = [f":(exclude,literal){p}" for p in (*self.apart(), *left)]
+        return self.git("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                        "--no-renames", *options, start, end, "--", ".", *aside)
+
+    def read_before(self):
+        """Of a confirmation round: the tip the round before judged, its H lines, and where the fix starts."""
+        self.old = self.fixed = self.fix_from = None
+        self.fix_note = ""
+        if self.round == 1:
+            return
+        before, stem = self.round - 1, self.stem_of(self.round - 1)
+        lines = ledger_read(self.xv, stem)
+        ends = [i for i, r in enumerate(lines) if self.call.mine(r, "attempt-end") and r.get("outcome") == "completed"]
+        preps = [r for r in lines[:ends[-1]] if r.get("kind") == PREP] if ends else []
+        old = preps[-1].get("tip") if preps else None
+        if not isinstance(old, str) or not COMMIT_ID.fullmatch(old) or self.dc.git_out(
+                self.where, "rev-parse", "--verify", "-q", old + "^{commit}") is None:
+            raise Refuse(f"the commit round {before} judged cannot be read: {ledger_file(self.xv, stem)} holds no "
+                         f"{PREP} line of a commit that is there (a round called by hand leaves none)", self.by_hand())
+        verdict = self.verdict_of(before)
+        data = read_bytes(verdict)
+        if hashlib.sha256(data).hexdigest() != self.mine[-1][5]:
+            raise Refuse(f"{verdict} is not the verdict round {before} recorded, so its H cannot be read from it",
+                         f"put back the recorded text, then {AGAIN}; or {self.by_hand()}")
+        self.fixed = [ln for ln in data.decode("utf-8", "replace").split("\n")
+                      if FINDING_RE.match(ln) and FINDING_RE.match(ln).group(1).startswith("H")]
+        self.old = self.fix_from = old
+        if self.dc.git_quiet(self.where, "merge-base", "--is-ancestor", self.base, old) != 0:
+            # the integration branch came in since: git merges the unit's new base into the old tip on its own (it
+            # writes the merged tree as loose objects, no ref), and what the tip has beyond that is the unit's
+            merged = (self.dc.git_out(self.where, "merge-tree", "--write-tree", old, self.base) or "").strip()
+            if COMMIT_ID.fullmatch(merged):
+                self.fix_from = merged
+                self.fix_note = (" The integration branch was merged in between; what it brought was taken out of this "
+                                 "patch.")
+            else:
+                self.fix_note = (f" It also holds what a merge of the integration branch brought in, and the two could "
+                                 f"not be told apart: a changed place that is not in {self.stem}-diff.patch came with "
+                                 f"the merge and is no finding.")
+        if not self.names(self.fix_from, self.tip):
+            raise Refuse(f"the unit changed nothing since round {before} judged {old[:12]}",
+                         f"commit the fix, then {AGAIN}")
+
+    # --- the files ----------------------------------------------------------------------------------------
+    def read_ask(self):
+        """The one file a person writes; it is made as a template when it is not there."""
+        path = self.ask_file = self.xv / f"{self.key}-ask.md"
+        if not path.is_file():
+            purpose = (self.o.value("goal") or "").split(self.dc.KO_LABELS["clause"])[0].strip()
+            try:
+                self.xv.mkdir(exist_ok=True)
+                with open(path, "x", encoding="utf-8", newline="\n") as fh:
+                    fh.write(ASK_TEMPLATE.format(key=self.key, purpose=purpose))
+            except OSError as exc:
+                raise Refuse(f"{path} cannot be written ({type(exc).__name__})", AGAIN) from None
+            raise Refuse(f"{path.name} was not there; a template was written", f"fill in {path}, then {AGAIN}")
+        self.asked_text = self.ask(f"{path}", AGAIN, lambda: path.read_bytes().decode("utf-8")).replace("\r\n", "\n")
+        text = ASK_COMMENT.sub("", self.asked_text)
+        left = UNFILLED.findall(re.sub(r"`[^`\n]*`", "", text))  # `<<x>>` in backticks is quoted, not left open
+        if left:
+            raise Refuse(f"{path.name} is not filled in: {listed(left, shown=3)}", f"fill in {path}, then {AGAIN}")
+        parts = [section_of(text, head) for head in ASK_SECTIONS]
+        empty = [head for head, part in zip(ASK_SECTIONS, parts) if not part]
+        if empty:
+            raise Refuse(f"{path.name} has nothing under {listed('`## ' + head + '`' for head in empty)} (`- none` when "
+                         f"there is none)", f"fill in {path}, then {AGAIN}")
+        self.purpose, self.limits = parts[:2]
+        own = [" ".join(q.split()) for q in re.split(r"(?m)^[-*] ", parts[2])]  # a question may go on over lines
+        self.own = [q for q in own if q and q.lower().rstrip(".") != "none"]
+
+    def blob(self, rel):
+        """The bytes of the regular file `rel` of the tip commit, or None when the commit holds no such file."""
+        entries = [e for e in self.git("ls-tree", "-z", self.tip, "--", rel).split(b"\0") if e]
+        meta, _, name = entries[0].partition(b"\t") if len(entries) == 1 else (b"", b"", b"")
+        if not meta.startswith(b"100") or name != os.fsencode(rel):
+            return None
+        return self.git("cat-file", "blob", meta.split()[2].decode("ascii"))
+
+    def make_files(self):
+        """{name: bytes} of everything that would be sent, in self.files; the brief is first."""
+        args, left = self.args, self.args.leave_out
+        fixed = self.names(self.fix_from, self.tip) if self.old else []
+        every = list(dict.fromkeys(self.changed + fixed))
+        for name in left:
+            if name not in every:
+                raise Refuse(f"--leave-out {name} is no changed file of the unit (a path from the top of the "
+                             f"repository, as git diff --name-only prints it)", "run the same command with a changed file")
+        records = [a for a in self.apart() if self.git("diff", "--name-only", self.base, self.tip, "--", f":(literal){a}")]
+        self.left = [*left, *(f"{a}/ (the project's records)" for a in records)]
+        patches = {f"{self.stem}-diff.patch": (self.base, "the whole unit, git diff base..tip")}
+        if self.old:
+            patches = {f"{self.stem}-fix.patch": (self.fix_from, f"the fix since {self.old[:12]}"), **patches}
+        brief = f"{self.stem}-xv-brief.md"
+        taken = {brief, *patches} & {*every, *args.also}
+        if taken:
+            raise Refuse(f"a file of the unit has a name the runner uses: {listed(sorted(taken))}", self.by_hand())
+        files = {name: self.diff(start, self.tip, left=left) for name, (start, _) in patches.items()}
+        if not all(files.values()):
+            raise Refuse(f"nothing is left of a patch without {listed(left)}", self.by_hand())
+        full = []
+        for name in self.changed:  # not `every`: a fix patch a merge is mixed into names files of other units
+            kind = self.dc.path_class(name, False)
+            data = self.blob(name) if name not in left and (kind["code"] or kind["test"]) else None
+            if data is not None:
+                full.append(name)
+                files[name] = data
+        for name in args.also:
+            data = self.blob(name) if valid_name(name) and name not in left and self.own_paths([name]) else None
+            if data is None:
+                raise Refuse(f"--also {name} is no file of the commit {self.tip[:12]} (a path from the top of the "
+                             f"repository; a file outside a commit, a left-out one or a record is never sent)",
+                             "run the same command without it")
+            full += [name] if name not in files else []
+            files[name] = data
+        self.asked = [*CONFIRM_QUESTIONS] if self.old else [*FIXED_QUESTIONS]
+        if self.old:
+            self.asked = [f"F{n}" for n in range(1, len(self.fixed) + 1)] + self.asked
+        else:
+            self.asked += [f"Q{n}" for n in range(5, 5 + len(self.own))]
+        text = self.brief_text(files, patches, full, [n for n in every if n not in full and n not in left])
+        self.files = {brief: text.encode("utf-8", "surrogateescape"), **files}
+
+    def brief_text(self, files, patches, full, rest):
+        about = [f"{name} ({what}, {files[name].count(chr(10).encode())} lines, sha256 "
+                 f"{hashlib.sha256(files[name]).hexdigest()[:12]})" for name, (_, what) in patches.items()]
+        shell = os.environ.get("SHELL")
+        head = BRIEF_HEAD.format(
+            stem=self.stem, shell=shell_version(shell), system=f"{platform.system()} {platform.release()}",
+            purpose=self.purpose, base=self.base[:12], tip=self.tip[:12],
+            tree=self.git("rev-parse", self.tip + "^{tree}").decode("ascii").strip()[:12],
+            commits=self.git("rev-list", "--count", f"{self.base}..{self.tip}").decode("ascii").strip(),
+            changed=len(self.changed), count=len(files), patches=listed(about), full=listed(full, "no file"),
+            rest=listed(rest, "nothing"), left=listed(self.left, "nothing"))
+        if not self.old:
+            own = "".join(f"Q{n}. {q}\n" for n, q in enumerate(self.own, 5))
+            return head + ASK_FIRST.format(limits=self.limits, own=own) + BRIEF_GRADES.format(tag="", fixed="")
+        fixed = "\n".join(f"F{n}. {line}" for n, line in enumerate(self.fixed, 1)) or "- none"
+        return head + ASK_CONFIRM.format(
+            round=self.round, before=self.round - 1, old=self.old[:12], fixed=fixed, limits=self.limits,
+            fix=f"{self.stem}-fix.patch.{self.fix_note}") + BRIEF_GRADES.format(
+                tag="[H new] ", fixed=" and per fixed finding")
+
+    # --- the search ---------------------------------------------------------------------------------------
+    def read_traces(self):
+        """What is searched for: the home folder, the git name and mail of the unit's tree, and the secret forms. A
+        value git says is not set is nothing to search for; a value that cannot be read refuses."""
+        self.handoff = sibling("check_handoff")
+        home = self.ask("the home folder", AGAIN, Path.home)
+        homes = {str(home), str(home.resolve())}
+        if any(len(Path(h).parts) < 2 for h in homes):
+            raise Refuse("the home folder is the root folder, so its path cannot be searched for",
+                         "set HOME to the home folder, then " + AGAIN)
+        self.traces = [("home folder path", re.compile(re.escape(h) + r"(?![A-Za-z0-9_])")) for h in sorted(homes)]
+        for key, kind in (("user.name", "git user name"), ("user.email", "git user email")):
+            try:
+                proc = subprocess.run(["git", "-C", str(self.where), "config", key], stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=60)
+                value = proc.stdout.decode("utf-8").strip()
+                code = proc.returncode
+            except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+                value, code = "", None
+            if code not in (0, 1):
+                raise Refuse(f"the git setting {key} cannot be read, so the files cannot be searched for it",
+                             f"repair `git config {key}`, then {AGAIN}")
+            if not value:
+                say(f"notice: git {key} is not set, so there is no {kind} to search for")
+                continue
+            word = re.escape(value) if key == "user.email" else rf"(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])"
+            self.traces.append((kind, re.compile(word, re.I if key == "user.email" else 0)))
+
+    def hits(self, data):
+        """The kinds of trace in `data`, never a value."""
+        if b"\0" in data:
+            return ["not text (a NUL byte)"]
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return ["not text (not UTF-8), so it cannot be searched"]
+        found = [kind for kind, rx in (*self.traces, *self.handoff.SECRET_PATTERNS) if rx.search(text)]
+        found += [self.handoff.KEY_KIND] if self.handoff.key_blocks(text.split("\n")) else []
+        return list(dict.fromkeys(found))
+
+    def search(self):
+        """Every byte that would be sent; a hit names the file it came from and the kind."""
+        left, bad, ask_hit, other = self.args.leave_out, {}, False, False
+        for name, data in self.files.items():
+            kinds = self.hits(data)
+            if not kinds:
+                continue
+            if name == f"{self.stem}-xv-brief.md":
+                ask_hit = bool(self.hits(self.asked_text.encode("utf-8")))
+                other = other or not ask_hit
+                bad[self.ask_file.name if ask_hit else "the brief (a file name, or a fixed finding)"] = kinds
+            elif name.endswith(".patch") and name.startswith(self.stem + "-"):
+                start = self.fix_from if name == f"{self.stem}-fix.patch" else self.base
+                own = {n: self.hits(self.git_one(start, n)) for n in self.names(start, self.tip) if n not in left}
+                own = {n: k for n, k in own.items() if k}
+                other = other or not own
+                for n, k in (own or {name: kinds}).items():
+                    bad[n] = list(dict.fromkeys(bad.get(n, []) + k))
+            else:
+                bad[name] = list(dict.fromkeys(bad.get(name, []) + kinds))
+        if not bad:
+            return
+        then = [f"correct {self.ask_file}"] if ask_hit else []
+        out = [n for n in bad if n in self.changed or (self.old and n in self.names(self.fix_from, self.tip))]
+        if out:
+            then.append("run the same command with " + " ".join(f"--leave-out {shlex.quote(n)}" for n in out)
+                        + " (the brief then names what was left out), or commit the file without it")
+        if [n for n in bad if n in self.args.also and n not in out]:
+            then.append("leave out the --also of that file")
+        if other or not then:
+            then.append(self.by_hand())
+        raise Refuse("; ".join(f"{name}: {listed(kinds)}" for name, kinds in bad.items())
+                     + " (found by the search before sending; the value is not shown)", "; ".join(then))
+
+    def git_one(self, start, name):
+        """The part of the patch from `start` that is about the one file `name`."""
+        return self.git("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                        "--no-renames", start, self.tip, "--", f":(literal){name}")
+
+    def write_files(self):
+        """The searched bytes in `<stem>-files/`, the folder `open` and `call` copy from, and the sent list."""
+        self.folder = self.xv / f"{self.stem}-files"
+        self.shas = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
+        try:
+            if self.folder.is_dir() and not self.folder.is_symlink():
+                shutil.rmtree(self.folder)
+            for name, data in self.files.items():
+                target = self.folder / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with open(target, "wb") as fh:
+                    fh.write(data)
+            sent = [f"# Sent list {self.stem}", "", f"## S{self.stage} call (work folder files: {len(self.files)})"]
+            sent += [f"- {name} (sha256 {digest[:12]})" for name, digest in self.shas.items()]
+            sent.append(f"- held back: {listed(self.left)}")
+            with open(self.xv / f"{self.stem}-xv-sent.md", "wb") as fh:
+                fh.write(("\n".join(sent) + "\n").encode("utf-8", "surrogateescape"))
+        except OSError as exc:
+            raise Refuse(f"the files cannot be written under {self.xv} ({type(exc).__name__})",
+                         f"make room for {self.folder}, then {AGAIN}") from None
+        say(f"sends to {TOOL}: {self.key}: {len(self.files)} files, {sum(map(len, self.files.values()))} bytes "
+            f"(round {self.round}, {self.base[:12]}..{self.tip[:12]} of {self.where}) with {self.model} · "
+            f"{self.effort}: {listed(self.files, shown=12)}")
+
+    # --- the call -----------------------------------------------------------------------------------------
+    def check_quota(self):
+        reason, resets_at = check_quota()
+        if reason == "exhausted":
+            raise Refuse(f"{TOOL} has no quota left; resets at {reset_text(resets_at)}", f"after that {AGAIN}",
+                         "quota", "exhausted")
+        if reason != "ok":
+            raise Refuse(f"the quota of {TOOL} cannot be read ({reason})", f"check that {TOOL} runs and is logged in, "
+                                                                           f"then {AGAIN}")
+
+    def step(self, command, *argv):
+        """start, open or call in this process: (its Call, how it ended)."""
+        return ended([command, "--area", str(self.xv), "--name", self.stem, *argv], self.stop)
+
+    def opened(self, lines):
+        """True when the last stage-open line of `lines` holds the files that were searched, and no other."""
+        record = self.call.stage_open(lines) or {}
+        files = record.get("work_files") if isinstance(record.get("work_files"), list) else []
+        return len(files) == len(self.shas) and {f.get("name"): f.get("sha256") for f in files} == self.shas
+
+    def send(self):
+        """(the Call, how it ended). A run that handed off with the same files goes on without another `open`, whose
+        resume line would give it its retries again and drop its wait."""
+        lines = ledger_read(self.xv, self.stem)
+        # the brief names the base and the tip, so the same files are the same commits
+        goes_on = self.call.handoff_wait(lines) is not None and not self.call.unfinished(lines) and self.opened(lines)
+        if not goes_on:
+            work = Path(tempfile.gettempdir()).resolve() / (
+                f"{self.stem}-S{self.stage}-" + hashlib.sha256(str(self.xv).encode("utf-8", "surrogateescape")).hexdigest()[:8])
+            if safe_work_folder(str(work)) is None:
+                raise Refuse(f"the work folder {work} is not outside the home folder",
+                             f"set TMPDIR to a folder outside it, then {AGAIN}")
+            call, end = self.step("start")
+            if end.reason != "ok":
+                return call, end
+            ledger_append(self.xv, self.stem, {"kind": PREP, "stage": self.call.stage, "lane": TOOL, "base": self.base,
+                                               "tip": self.tip, "asked": self.asked})
+            sources = [part for name in self.files for part in ("--file", f"{name}={self.folder / name}")]
+            call, end = self.step("open", "--stage", str(self.stage), "--work-folder", str(work), *sources)
+            if end.reason != "ok":
+                return call, end
+            if not self.opened(ledger_read(self.xv, self.stem)):
+                raise Refuse(f"the files under {self.folder} are not the ones that were searched any more", AGAIN,
+                             reason="source-changed")
+        more = [part for flag, value in (("--deadline-seconds", self.args.deadline_seconds),
+                                         ("--retry-delays", self.args.retry_delays)) if value for part in (flag, value)]
+        return self.step("call", "--stage", str(self.stage), "--model", self.model, "--effort", self.effort, *more)
+
+    # --- the end ------------------------------------------------------------------------------------------
+    def completed(self, lines):
+        """The completed attempt-end line of this round's name, or None; two are the user's to see."""
+        ends = [r for r in lines if self.call.mine(r, "attempt-end") and r.get("outcome") == "completed"]
+        if len(ends) > 1:
+            raise Refuse(f"{ledger_file(self.xv, self.stem)} holds {len(ends)} completed answers of one name, and none "
+                         f"of them is recorded", "show this line to the user")
+        return ends[0] if ends else None
+
+    def outside_reads(self, lines, end):
+        """(reads outside the work folder, commands that cannot be judged, commands) of the completed attempt's events
+        file, or None when that file cannot be read."""
+        label = end.get("attempt")
+        start = next((r for r in reversed(lines) if self.call.mine(r, "attempt-start") and r.get("attempt") == label), {})
+        name = (start.get("files") or {}).get("events")
+        opened = self.call.stage_open(lines[:lines.index(end)])
+        try:
+            data = (self.xv / name).read_bytes()
+            work, home, commands, unread = opened["work_folder"], str(Path.home()), {}, 0
+        except (OSError, TypeError, KeyError, RuntimeError):
+            return None
+        for n, raw in enumerate(data.split(b"\n")):
+            try:
+                event = json.loads(raw) if raw.strip() else {}
+                item = event.get("item") or {}
+                if item.get("type") == "command_execution":
+                    commands[item.get("id") or n] = item["command"]
+            except (ValueError, AttributeError, KeyError):
+                unread += 1
+        judge, outside = sibling("cross_verify").judge_command_text, 0
+        for command in commands.values():
+            try:
+                found = judge(command_text(command), work, home, self.stem, str(self.xv), (), self.stage)[2]
+            except ValueError:
+                found = [("hidden", "command")]
+            outside += sum(f[0] == "outside" for f in found)
+            unread += any(f[0] in ("hidden", "unknown") for f in found)
+        return outside, unread, len(commands)
+
+    def report(self, lines, end):
+        """What the main session needs of a completed answer, never its text: where it is, the questions it left
+        open, what the reviewer read, and the next step."""
+        answer = self.xv / f"{self.stem}-xv-{OUTPUT_PARTS[self.stage]}.md"
+        say(f"answer: {answer}")
+        preps = [r for r in lines[:lines.index(end)] if r.get("kind") == PREP]
+        asked = preps[-1].get("asked") if preps else None
+        text = answer_text(answer)  # None: moved or gone since, which `review record` judges
+        given = dict(m.groups() for m in map(ANSWER_LINE.match, (text or "").split("\n")) if m)
+        missing = [q for q in asked if given.get(q, "not answered").lower().startswith("not answered")] \
+            if isinstance(asked, list) and text is not None else []
+        if missing:
+            say(f"notice: not answered: {listed(missing)}")
+        reads = self.outside_reads(lines, end)
+        if reads and reads[1]:
+            say(f"notice: {reads[1]} of the reviewer's {reads[2]} commands cannot be judged as reads of the work folder "
+                f"only; they are in the events file of attempt {end.get('attempt')}")
+        if reads is None or reads[0]:
+            what = "what the reviewer read cannot be read from its events file" if reads is None else (
+                f"{reads[0]} read(s) outside the work folder, listed in the events file of attempt {end.get('attempt')}")
+            say(f"next: show this to the user and record nothing: {what} under {self.xv}")
+            return
+        say(f"next: `{self.dc.ENTRY} review record {shlex.quote(str(self.o.top))} "
+            f"{shlex.quote(str(self.verdict_of(self.round)))}`")
+
+    def finish(self, lines, end):
+        self.report(lines, end)
+        self.call.label = end.get("attempt")
+        self.call.exit = str(end.get("exit"))
+        return self.call.finish(End("completed", "ok"))
+
+    def go(self):
+        self.read_order()
+        self.read_round()
+        lines = ledger_read(self.xv, self.stem)
+        end = self.completed(lines)
+        if end:
+            say(f"notice: {self.key} round {self.round} has its answer already; nothing was sent")
+            return self.finish(lines, end)
+        if any(runner_alive(r.get("pid")) for r in self.call.unfinished(lines)):
+            raise Refuse(f"a call of {self.stem} still runs", f"wait for it, then {AGAIN}", "engine-unknown",
+                         "attempt-unfinished")
+        self.check_round()
+        self.read_choice()
+        self.read_commits()
+        self.read_before()
+        self.read_ask()
+        self.read_traces()
+        self.make_files()
+        self.search()
+        self.write_files()
+        if self.args.dry_run:
+            say("next: run the same command without --dry-run; nothing was sent")
+            self.call.k = None
+            return self.call.finish(End("completed", "ok"))
+        self.check_quota()
+        call, end = self.send()
+        if end.outcome == "completed":
+            lines = ledger_read(self.xv, self.stem)
+            return self.finish(lines, self.completed(lines))
+        if end.reason == "attempts-cap":
+            say(f"next: show this to the user: {self.stem} has used all its calls without an answer, and this round has "
+                f"no other name")
+        else:
+            say(f"next: {AGAIN}" + ("" if end.handoff else ", once what the notice says is done"))
+        return call.finish(end)
+
+
+def shell_version(shell):
+    """The first line of `<shell> --version`, for the brief; without one, the name of the shell."""
+    if not shell:
+        return "an unknown shell"
+    found = cli_version(shell)
+    return found if found != "unknown" else PurePosixPath(shell).name
+
+
+def judge(argv, stop):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        args = judge_parser().parse_args(argv)
+        if (args.model is not None and not MODEL_RE.fullmatch(args.model)) or (
+                args.effort is not None and not TOOL_EFFORT_RE.fullmatch(args.effort)):
+            raise UsageError("--model and --effort take one name each")
+        return Judge(args, stop).go()
+    except UsageError as exc:
+        why, then, end = f"{exc}", JUDGE_USAGE, End("user-action", "usage", code=2)
+    except Refuse as exc:
+        why, then, end = f"nothing is sent: {exc.why}", exc.then, End(exc.outcome, exc.reason, code=2)
+    except LedgerError as exc:
+        why, then, end = f"the runner's ledger cannot be used ({exc})", "show this line to the user", End(
+            "engine-unknown", "ledger-write", code=3)
+    except Exception as exc:
+        why, then, end = f"{type(exc).__name__}: {exc}", "show this line to the user", End(
+            "engine-unknown", "runner-error", code=3)
+    quietly(lambda: print(f"judge: {why}", file=sys.stderr, flush=True))
+    say(f"next: {then}")
+    return Call(stop).finish(end)
+
+
+def ended(argv, stop):
+    """(the Call, how it ended) of one start, open or call."""
     call = Call(stop)
     try:
         call.start(argv)
@@ -1524,6 +2309,11 @@ def run(argv, stop):
         end = End("engine-unknown", "ledger-write", code=3)
     except Exception:
         end = call.crash()
+    return call, end
+
+
+def run(argv, stop):
+    call, end = ended(argv, stop)
     return call.finish(end)
 
 
@@ -1541,7 +2331,8 @@ def main(argv=None):
     previous = {}
     try:
         for sig in HANDLED_SIGNALS: install_handler(sig, stop, previous)
-        return run(argv, stop)
+        given = sys.argv[1:] if argv is None else list(argv)
+        return judge(given[1:], stop) if given[:1] == ["judge"] else run(argv, stop)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

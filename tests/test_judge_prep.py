@@ -1,0 +1,754 @@
+"""Tests for `cross_verify_run.py judge <order file>`: it prepares the second judgment of a unit from its order, searches
+every byte it would send, and calls the outside review tool only when nothing was found.
+
+Every case builds a git repository (integration branch `main`, an ignored `.improve` with an `engine` area, a worktree
+on `fix/demo`) whose second-judgment lane is the outside review tool, and runs a copy of scripts/ whose quota script is
+the fake of test_cross_verify_run.py; the tool is that file's fake too, so nothing is ever called for real. HOME is a
+temporary folder, and the git name and mail of the repository are made up."""
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+XT = load(ROOT / "tests" / "test_cross_verify_run.py", "judge_prep_runner_fakes")  # the fake tool and quota script
+RR = load(ROOT / "scripts" / "review_rounds.py", "judge_prep_review_rounds")  # the key and verdict names it takes
+XV = load(ROOT / "scripts" / "cross_verify_run.py", "judge_prep_runner")  # the ledger reader and writer
+TOOL = XT.TOOL
+MODEL = "test-model-1"
+WHO, MAIL = "Zephyr Quill", "zephyr@example.invalid"
+TOKEN = "gh" + "p_" + "A1b2" * 10
+RESULT = XT.RESULT_RE
+TREE = None  # the copy of scripts/ and baseline/ every case runs, made once
+
+
+def setUpModule():
+    global TREE
+    TREE = Path(tempfile.mkdtemp(prefix="judge-prep-tree-")).resolve()
+    for name in ("scripts", "baseline"):
+        shutil.copytree(ROOT / name, TREE / name, ignore=shutil.ignore_patterns("__pycache__"))
+    (TREE / "baseline" / "files" / "scripts" / (TOOL + "_quota.py")).write_text(XT.FAKE_QUOTA, encoding="utf-8")
+
+
+def tearDownModule():
+    shutil.rmtree(TREE, ignore_errors=True)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
+                          check=True).stdout.strip()
+
+
+ORDER = """# 발주: {name}
+
+영역: engine · 등급: ④ · 단계: 구현
+목표: the tool answers two where it answered one. 조항: C-1
+등급 사유: a gate
+역할: worker-a · opus · high
+쓰기 목록: {write}
+작업 트리: {tree}
+선행: 없음
+
+## 종결 조건
+
+- C1 · run: `git -C ../wt status --porcelain` → 0줄
+"""
+WRITE = "(worktree `../wt` 안) `scripts/a.py` · 브랜치 `fix/demo`(커밋 1개) ; (엔진 저장소 안) `.improve/engine/{name}-return.md`"
+ASK = """# Ask
+
+## Purpose
+The tool answers two where it answered one.
+
+## Decided limits
+- The help text is not part of this unit.
+
+## Questions
+{own}
+"""
+
+
+def answer(h=(), questions=("Q1 · none", "Q2 · none", "Q3 · none", "Q4 · none")):
+    """A stage 1 answer: a finding line per item of `h`, then the question lines, then the end line the tool asks for."""
+    lines = ["needs changes" if h else "pass", f"H {len(h)} · M 0 · L 0"]
+    lines += [f"H{n} · {text}" for n, text in enumerate(h, 1)]
+    return "\n".join([*lines, *questions]) + "\n{END}\n"
+
+
+FINDING = "scripts/a.py:1 · class: stall · origin: README.md:1 · `a` -> base: 1, tip: hangs · end the loop (read)"
+
+
+class Case(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="judge-prep-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        self.user("provider: " + TOOL)
+        self.top = self.tmp / "proj"
+        self.top.mkdir()
+        git(self.top, "init", "-q", "-b", "main")
+        git(self.top, "config", "user.name", WHO)
+        git(self.top, "config", "user.email", MAIL)
+        self.put(self.top, ".gitignore", "/.improve/\n/.claude/devenv.local.md\n")
+        self.lane("cross-" + "critic")
+        self.put(self.top, "scripts/a.py", "print(1)\n")
+        self.put(self.top, "scripts/gone.py", "print('gone')\n")
+        self.put(self.top, "tests/test_a.py", "import unittest\n")
+        self.put(self.top, "docs/a.md", "It answers one.\n")
+        self.save(self.top, "base")
+        self.area = self.top / ".improve" / "engine"
+        self.area.mkdir(parents=True)
+        self.xv = self.area / ".xv"
+        self.state = self.top / ".improve" / "state"
+        (self.state / "dispatch-seal").mkdir(parents=True)
+        self.wt = self.tmp / "wt"
+        git(self.top, "worktree", "add", "-q", "-b", "fix/demo", str(self.wt))
+        self.order()
+        self.ask()
+        self.bin, self.fake = self.tmp / "bin", self.tmp / "fake"
+        self.bin.mkdir()
+        XT.write(self.bin / TOOL, f"#!{sys.executable}\nTOOL = {TOOL!r}\n" + XT.FAKE_TOOL)
+        (self.bin / TOOL).chmod(0o755)
+        (self.fake / "calls").mkdir(parents=True)
+        (self.fake / "pids").mkdir()
+        self.scenario(answer())
+
+    # --- the project --------------------------------------------------------------------------------------
+    def put(self, tree, rel, text):
+        path = Path(tree) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        return path
+
+    def save(self, tree, message):
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "--no-verify", "-m", message)
+        return git(tree, "rev-parse", "HEAD")
+
+    def user(self, *choice, rounds=3):
+        """The user layer: the choice of the outside tool and the cap of the rounds."""
+        lines = ["## cross-critic", *choice]
+        if choice and choice[0] != "provider: none":
+            lines += [f"model: {MODEL}", "effort: high"]
+        if choice and choice[0].endswith(TOOL):
+            lines.append("fallback-model: none")
+        self.put(self.home, ".claude/devenv.local.md", "\n".join([*lines, "", "## review-rounds", f"rounds: {rounds}", ""]))
+
+    def lane(self, name):
+        self.put(self.top, ".claude/devenv.local.md",
+                 f"## paths\nrecords_root: .improve\n\n## second-judgment\nlane: {name}\n")
+
+    def order(self, name="demo", write=WRITE, tree="`../wt`"):
+        path = self.put(self.area, f"{name}-order.md", ORDER.format(name=name, write=write.format(name=name), tree=tree))
+        head = git(self.top, "rev-parse", "HEAD")
+        self.put(self.state, f"dispatch-seal/{name}.json", json.dumps(
+            {"area": str(self.area), "entries": [{"made": "2026-01-01T00:00:00Z", "made_ns": 1, "reason": None,
+                                                  "trees": {".": {"path": str(self.top), "head": head}}}]}))
+        return path
+
+    def ask(self, text=ASK, own="- none", name="demo"):
+        return self.put(self.xv, f"{name}-judge-ask.md", text.replace("{own}", own))
+
+    def change(self, text="print(2)\n", rel="scripts/a.py", message="work"):
+        """One commit of the unit in its worktree."""
+        self.put(self.wt, rel, text)
+        return self.save(self.wt, message)
+
+    def rows(self, *rows):
+        """The round ledger's rows, each (key, round, h, sha256)."""
+        text = "".join("\t".join((key, str(rnd), str(h), "0", "0", digest, "2026-01-01T00:00:00Z",
+                                  f"review-archive/{key}-r{rnd}.md")) + "\n" for key, rnd, h, digest in rows)
+        self.put(self.state, "review-rounds.tsv", text)
+
+    # --- the fake tool ------------------------------------------------------------------------------------
+    def scenario(self, *texts):
+        """The answers of the next calls; an item that is no text is a whole scenario of the fake."""
+        XT.write(self.fake / "scenarios.json", json.dumps(
+            [XT.completed(answer=t) if isinstance(t, str) else t for t in texts]))
+
+    def called(self):
+        return XT.read_number(self.fake / "count") or 0
+
+    def sent(self, n=1):
+        """{name: sha256} of the work folder the fake saw at its call n."""
+        return dict(json.loads((self.fake / "calls" / f"{n}.json").read_text(encoding="utf-8"))["files"])
+
+    def argv(self, n=1):
+        return json.loads((self.fake / "calls" / f"{n}.json").read_text(encoding="utf-8"))["argv"]
+
+    def files(self, stem="demo-judge"):
+        """{name: bytes} of the snapshot the command keeps."""
+        folder = self.xv / f"{stem}-files"
+        return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    def brief(self, stem="demo-judge"):
+        return self.files(stem)[f"{stem}-xv-brief.md"].decode("utf-8")
+
+    def ledger(self, stem="demo-judge", kind=None):
+        return [r for r in XV.ledger_read(self.xv, stem) if kind in (None, r["kind"])]
+
+    # --- running ------------------------------------------------------------------------------------------
+    def env(self, **extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CLAUDE"))}
+        env.update(HOME=str(self.home), XVRUN_FAKE_DIR=str(self.fake), DEVENV_USAGE_LOG="off", SHELL="/bin/sh",
+                   PATH=str(self.bin) + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1",
+                   GIT_CONFIG_NOSYSTEM="1", **extra)
+        return env
+
+    def judge(self, *args, order=None, patch=None, times=("--deadline-seconds", "20", "--retry-delays", "0,0")):
+        """`judge` as a process; `patch` is code that changes the runner's module `m` before it runs."""
+        script = TREE / "scripts" / "cross_verify_run.py"
+        argv = ["judge", str(order or self.area / "demo-order.md"), *args, *times]
+        start = [sys.executable, str(script)] if patch is None else [sys.executable, "-c", (
+            "import importlib.util, sys\n"
+            f"spec = importlib.util.spec_from_file_location('m', {str(script)!r})\n"
+            "m = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n" + patch
+            + "\nsys.exit(m.main(sys.argv[1:]))\n")]
+        return subprocess.run([*start, *argv], capture_output=True, text=True, encoding="utf-8", env=self.env(),
+                              cwd=str(self.top), timeout=120)
+
+    def result(self, proc):
+        """The fields of the result line, which is the last line."""
+        lines = proc.stdout.splitlines()
+        self.assertTrue(lines, proc.stderr)
+        self.assertRegex(lines[-1], RESULT, proc.stdout + proc.stderr)
+        self.assertEqual(1, sum(bool(RESULT.match(ln)) for ln in lines), proc.stdout)
+        return dict(part.split("=", 1) for part in lines[-1].split(" "))
+
+    def next_line(self, proc):
+        """The one `next:` line, which stands right before the result line."""
+        lines = proc.stdout.splitlines()
+        self.assertEqual(1, sum(ln.startswith("next: ") for ln in lines), proc.stdout + proc.stderr)
+        self.assertTrue(lines[-2].startswith("next: "), proc.stdout)
+        return lines[-2]
+
+    def done(self, proc, calls=1):
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual("completed", self.result(proc)["outcome"], proc.stdout + proc.stderr)
+        self.assertEqual(calls, self.called())
+        return self.next_line(proc)
+
+    def refused(self, proc, *needles, calls=0):
+        """Exit 2, no call, the reason on stderr and the next step on stdout; returns both."""
+        text = proc.stdout + proc.stderr
+        self.assertEqual(2, proc.returncode, text)
+        self.assertEqual(calls, self.called(), text)
+        self.assertNotEqual("completed", self.result(proc)["outcome"])
+        self.assertIn("judge: ", proc.stderr)
+        for needle in needles:
+            self.assertIn(needle, text)
+        return self.next_line(proc)
+
+    def record(self, line):
+        """Run the `review record` command of a `next:` line with the scripts of the copy."""
+        words = re.search(r"`<python> \S+ (review record .+)`", line).group(1).split(" ")
+        proc = subprocess.run([sys.executable, str(TREE / "scripts" / "review_rounds.py"), *words[1:]],
+                              capture_output=True, text=True, encoding="utf-8", env=self.env(), cwd=str(self.top),
+                              timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def first_round(self, *h):
+        """The unit's first commit judged and recorded; the commit."""
+        tip = self.change()
+        self.scenario(answer(h))
+        self.record(self.done(self.judge()))
+        return tip
+
+
+class RefusalTests(Case):
+    """B1 to B8: nothing is sent, and the reason and the next step are said."""
+
+    def test_b1_a_trace_in_the_ask_file(self):
+        self.change()
+        for kind, text in (("home folder path", f"see {self.home}/notes"), ("git user name", f"by {WHO}."),
+                           ("git user email", f"mail {MAIL}")):
+            with self.subTest(kind=kind):
+                self.ask(ASK.replace("The help text", text + " the help text"))
+                proc = self.judge()
+                self.assertIn("demo-judge-ask.md", self.refused(proc, kind))
+                self.assertNotIn(text, proc.stdout + proc.stderr)
+                self.assertFalse((self.xv / "demo-judge-files").exists())
+                self.assertEqual([], self.ledger())
+
+    def test_b2_a_token_or_a_nul_in_a_changed_file(self):
+        for kind, data in (("GitHub token", f"KEY = '{TOKEN}'\n"), ("not text", b"a = 1\0\n"),
+                           ("not text", b"a = '\xff\xfe'\n")):
+            with self.subTest(kind=kind, data=data):
+                self.change(data)
+                proc = self.judge()
+                self.assertIn("--leave-out scripts/a.py", self.refused(proc, "scripts/a.py", kind))
+                self.assertNotIn(TOKEN, proc.stdout + proc.stderr)
+
+    def test_b2_a_token_only_the_patch_holds(self):
+        self.put(self.top, "docs/a.md", f"old {TOKEN}\n")
+        self.save(self.top, "a token in the base")
+        git(self.wt, "merge", "-q", "--ff-only", "main")
+        self.change("clean\n", "docs/a.md")
+        self.assertIn("--leave-out docs/a.md", self.refused(self.judge(), "docs/a.md", "GitHub token"))
+
+    def test_b3_a_git_setting_that_cannot_be_read(self):
+        self.change()
+        real = shutil.which("git")
+        XT.write(self.bin / "git", f"#!/bin/sh\ncase \"$*\" in *user.name*) exit 128;; esac\nexec '{real}' \"$@\"\n")
+        (self.bin / "git").chmod(0o755)
+        self.refused(self.judge(), "user.name", "cannot be read")
+
+    def test_b4_no_quota_left_or_a_quota_that_cannot_be_read(self):
+        self.change()
+        XT.write(self.fake / "quota.json", json.dumps({"reason": "exhausted", "resets_at": 1893456000}))
+        proc = self.judge()
+        self.refused(proc, "quota", XV.reset_text(1893456000))
+        self.assertEqual(("quota", "exhausted"), tuple(self.result(proc)[k] for k in ("outcome", "reason")))
+        XT.write(self.fake / "quota.json", json.dumps({"reason": "no-response", "resets_at": None}))
+        self.refused(self.judge(), "quota", "no-response")
+        self.assertEqual([], self.ledger())
+
+    def test_b6_a_round_that_is_not_the_next_one(self):
+        self.change()
+        self.assertIn("--round 1", self.refused(self.judge("--round", "2"), "round 1"))
+        self.assertEqual([], self.ledger())
+
+    def test_b6_a_first_round_asked_for_again(self):
+        self.first_round(FINDING)
+        self.change("print(3)\n")
+        self.assertIn("--round 2", self.refused(self.judge("--round", "1"), "round 2", calls=1))
+
+    def test_b7_uncommitted_empty_or_another_lane(self):
+        self.refused(self.judge(), "changed nothing")
+        self.change()
+        self.put(self.wt, "scripts/a.py", "print(3)\n")
+        self.refused(self.judge(), "not committed", "scripts/a.py")
+        git(self.wt, "checkout", "-q", "--", ".")
+        self.put(self.wt, "scripts/new.py", "print(3)\n")
+        self.refused(self.judge(), "not committed", "scripts/new.py")
+        (self.wt / "scripts" / "new.py").unlink()
+        self.lane("judge-med")
+        self.assertIn("--role judge", self.refused(self.judge(), "judge-med"))
+        self.lane("cross-" + "critic")
+        self.done(self.judge())
+
+    def test_b7_the_users_choice_is_not_the_outside_tool(self):
+        self.change()
+        self.user("provider: none")
+        self.refused(self.judge(), "provider=none")
+        self.user("provider: claude")
+        self.refused(self.judge(), "provider=claude")
+        self.user()
+        self.refused(self.judge("--model", "m", "--effort", "high"), "ask the user")
+
+    def test_b7_an_order_without_a_seal(self):
+        self.change()
+        (self.state / "dispatch-seal" / "demo.json").unlink()
+        self.assertIn("dispatch order", self.refused(self.judge(), "seal"))
+
+    def test_b7_two_trees_of_one_unit(self):
+        self.change()
+        self.order(write=WRITE.replace("(엔진 저장소 안) ", "(엔진 저장소 안) `docs/a.md` · "))
+        self.done(self.judge("--dry-run"), calls=0)
+        self.put(self.top, "docs/a.md", "changed beside\n")
+        self.save(self.top, "beside")
+        line = self.refused(self.judge(), "two trees")
+        for word in ("start", "open", "call", "--name demo-judge", str(self.xv)):
+            self.assertIn(word, line)
+
+    def test_b8_no_ask_file_then_an_unfilled_one(self):
+        self.change()
+        (self.xv / "demo-judge-ask.md").unlink()
+        self.assertIn("demo-judge-ask.md", self.refused(self.judge(), "demo-judge-ask.md"))
+        text = (self.xv / "demo-judge-ask.md").read_text(encoding="utf-8")
+        self.assertIn("the tool answers two where it answered one", text)
+        self.assertNotIn("C-1", text)
+        self.refused(self.judge(), "not filled in")
+        self.assertEqual(text, (self.xv / "demo-judge-ask.md").read_text(encoding="utf-8"))
+        self.ask(ASK.replace("- The help text is not part of this unit.", "<<limits>>"))
+        self.refused(self.judge(), "<<limits>>")
+        self.ask(ASK.replace("- The help text is not part of this unit.", ""))
+        self.refused(self.judge(), "Decided limits")
+        self.ask(ASK.replace("The help text", "A line `<<title>>` in backticks and the help text"))
+        self.done(self.judge())
+
+    def test_a_round_the_ledger_would_not_take(self):
+        self.user("provider: " + TOOL, rounds=1)
+        self.first_round()  # H 0 at the cap
+        self.change("print(3)\n")
+        self.refused(self.judge(), "used its 1 review round", calls=1)
+
+    def test_a_unit_that_needs_a_structure_review(self):
+        self.change()
+        self.rows(*(("demo", n, 1, sha(bytes([n]))) for n in (1, 2, 3)))
+        self.refused(self.judge(), "structure review")
+
+    def test_files_that_changed_between_the_search_and_the_open(self):
+        self.change()
+        proc = self.judge(patch="real = m.Call.open_sources\n"
+                                "def late(self, args):\n"
+                                "    for value in args.file:\n"
+                                "        name, _, source = value.partition('=')\n"
+                                "        if name.endswith('a.py'):\n"
+                                "            open(source, 'ab').write(b'# later\\n')\n"
+                                "    return real(self, args)\n"
+                                "m.Call.open_sources = late")
+        self.refused(proc, "searched")
+        self.assertEqual("source-changed", self.result(proc)["reason"])
+
+    def test_also_takes_a_file_of_the_tip_commit_only(self):
+        self.change()
+        self.put(self.top, ".improve/engine/secret.txt", "x")
+        self.put(self.wt, ".improve/note.txt", "x")  # there, ignored, and in no commit
+        for value in (".improve/note.txt", "../proj/.improve/engine/secret.txt", str(self.wt / "docs/a.md"), "docs",
+                      "docs/none.md"):
+            with self.subTest(value=value):
+                self.refused(self.judge("--also", value), "--also", value)
+        self.put(self.top, "docs/b.md", f"{MAIL}\n")
+        self.save(self.top, "a mail in a file of the base")
+        git(self.wt, "merge", "-q", "--no-edit", "main")
+        self.refused(self.judge("--also", "docs/b.md"), "docs/b.md", "git user email")
+        self.done(self.judge("--also", "docs/a.md"))
+        self.assertEqual(sha((self.wt / "docs/a.md").read_bytes()), self.sent()["docs/a.md"])
+
+    def test_leave_out_takes_a_changed_file_only(self):
+        self.change()
+        self.refused(self.judge("--leave-out", "scripts/b.py"), "--leave-out", "scripts/b.py")
+        self.refused(self.judge("--leave-out", "scripts/a.py"), "nothing is left")
+
+    def test_a_wrong_command_line(self):
+        for args in (("another.md",), ("--stage", "1"), ("--round", "x"), ("--model", "a b")):
+            with self.subTest(args=args):
+                proc = self.judge(*args, times=())
+                self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+                self.assertEqual("user-action", self.result(proc)["outcome"])
+                self.assertEqual(0, self.called())
+
+
+class SendTests(Case):
+    """P1 to P6, and what is said when an answer is there."""
+
+    def test_p1_what_was_searched_is_what_is_sent(self):
+        self.put(self.wt, "scripts/a.py", "print(2)\n")
+        self.put(self.wt, "scripts/b.py", "print('b')\n")
+        self.put(self.wt, "tests/test_a.py", "import unittest  # more\n")
+        self.put(self.wt, "docs/a.md", "It answers two.\n")
+        tip = self.save(self.wt, "work")
+        base = git(self.top, "rev-parse", "HEAD")
+        line = self.done(self.judge())
+        names = {"demo-judge-xv-brief.md", "demo-judge-diff.patch", "scripts/a.py", "scripts/b.py", "tests/test_a.py"}
+        files = self.files()
+        self.assertEqual(names, set(files))
+        self.assertEqual({n: sha(d) for n, d in files.items()}, self.sent())
+        self.assertEqual(subprocess.run(["git", "-C", str(self.wt), "diff", base, tip], capture_output=True,
+                                        check=True).stdout, files["demo-judge-diff.patch"])
+        self.assertEqual(b"print(2)\n", files["scripts/a.py"])
+        self.assertIn(MODEL, self.argv())
+        self.assertIn("model_reasoning_effort=high", self.argv())
+        brief = self.brief()
+        for part in ("The tool answers two where it answered one.", "The help text is not part of this unit.",
+                     "docs/a.md", base[:12], tip[:12], "\nQ4. "):
+            self.assertIn(part, brief)
+        self.assertNotIn("\nQ5. ", brief)
+        (prep,) = self.ledger(kind="judge-prep")
+        self.assertEqual((base, tip), (prep["base"], prep["tip"]))
+        kinds = [r["kind"] for r in self.ledger()]
+        self.assertEqual(["run-start", "judge-prep", "stage-open", "attempt-start", "attempt-end"], kinds)
+        self.assertIn(f"review record {self.top} {self.area / 'demo-judge-verdict.md'}", line)
+        self.assertIn("recorded: demo-judge round 1: H 0", self.record(line))
+
+    def test_the_answer_place_and_the_order_of_the_last_lines(self):
+        self.change()
+        proc = self.judge()
+        self.done(proc)
+        self.assertIn(f"answer: {self.xv / ('demo-judge-xv-' + TOOL + '-1.md')}", proc.stdout.splitlines())
+        self.assertFalse((self.area / "demo-judge-verdict.md").exists())
+        found = self.result(proc)
+        self.assertEqual(("completed", "ok", "1", "a1", "none"),
+                         tuple(found[k] for k in ("outcome", "reason", "stage", "attempt", "next")))
+
+    def test_the_arguments_win_over_the_users_choice(self):
+        self.change()
+        self.done(self.judge("--model", "other-model", "--effort", "max"))
+        self.assertIn("other-model", self.argv())
+        self.assertIn("model_reasoning_effort=max", self.argv())
+
+    def test_dry_run_prepares_and_calls_nothing(self):
+        self.change()
+        proc = self.judge("--dry-run")
+        self.done(proc, calls=0)
+        self.assertRegex(proc.stdout, rf"(?m)^sends to {TOOL}: demo-judge: 3 files, [0-9]+ bytes")
+        self.assertIn("scripts/a.py", self.files())
+        self.assertEqual([], self.ledger())
+
+    def test_p2_a_left_out_file_is_in_no_file_and_named(self):
+        self.put(self.wt, "scripts/a.py", "print(2)\n")
+        self.put(self.wt, "scripts/key.py", f"KEY = '{TOKEN}'\n")
+        self.save(self.wt, "work")
+        self.refused(self.judge(), "scripts/key.py")
+        self.done(self.judge("--leave-out", "scripts/key.py"))
+        files = self.files()
+        self.assertNotIn("scripts/key.py", files)
+        self.assertNotIn(b"key.py", files["demo-judge-diff.patch"])
+        self.assertFalse([n for n, d in files.items() if TOKEN.encode() in d])
+        self.assertRegex(self.brief(), r"(?i)left out[^\n]*scripts/key\.py")
+
+    def test_the_projects_records_are_never_part_of_the_patch(self):
+        self.put(self.wt, ".gitignore", "/.claude/devenv.local.md\n")
+        self.put(self.wt, ".improve/engine/demo-note.md", "a record in a commit\n")
+        self.put(self.wt, "scripts/a.py", "print(2)\n")
+        self.save(self.wt, "work and a record")
+        self.refused(self.judge("--also", ".improve/engine/demo-note.md"), "--also")
+        self.done(self.judge())
+        self.assertFalse([n for n, d in self.files().items() if b"a record in a commit" in d or b"demo-note" in d])
+        self.assertRegex(self.brief(), r"Left out[^\n]*\.improve/ ")
+
+    def test_p3_no_name_and_no_mail_set(self):
+        self.change()
+        git(self.top, "config", "--unset", "user.name")
+        git(self.top, "config", "--unset", "user.email")
+        proc = self.judge()
+        self.done(proc)
+        for key in ("user.name", "user.email"):
+            self.assertRegex(proc.stdout + proc.stderr, rf"notice: [^\n]*{re.escape(key)}")
+
+    def test_p3_the_name_inside_another_word(self):
+        git(self.top, "config", "user.name", "rint")
+        self.change("print(2)  # printed\n")
+        self.done(self.judge("--dry-run"), calls=0)
+        git(self.top, "config", "user.name", "Quill")
+        self.change("print(3)  # by Quill\n")
+        self.refused(self.judge(), "git user name")
+
+    def test_p4_documents_only_and_a_removed_file(self):
+        self.change("It answers two.\n", "docs/a.md")
+        git(self.wt, "rm", "-q", "scripts/gone.py")
+        self.save(self.wt, "gone")
+        self.done(self.judge())
+        self.assertEqual({"demo-judge-xv-brief.md", "demo-judge-diff.patch"}, set(self.files()))
+
+    def test_p5_the_integration_branch_merged_in(self):
+        self.change()
+        self.put(self.top, "scripts/other.py", "print('other unit')\n")
+        self.save(self.top, "another unit")
+        git(self.wt, "merge", "-q", "--no-edit", "main")
+        self.done(self.judge())
+        self.assertNotIn(b"other.py", self.files()["demo-judge-diff.patch"])
+        self.assertNotIn("scripts/other.py", self.files())
+
+    def test_p5_the_unit_is_in_the_repository_itself(self):
+        self.order(write="`scripts/a.py` · 브랜치 `main`(커밋 1개)", tree="`.`")
+        self.put(self.top, "scripts/a.py", "print(2)\n")
+        self.save(self.top, "work")
+        self.done(self.judge())
+        self.assertEqual(b"print(2)\n", self.files()["scripts/a.py"])
+
+    def test_p6_a_handed_off_run_goes_on_without_another_open(self):
+        self.change()
+        self.scenario({"events": [], "exit": 0, "answer": "no end line"}, answer())
+        slow = ("--deadline-seconds", "2", "--retry-delays", "1.5,1.5")
+        first = self.judge(times=slow, patch="m.CALL_LIFETIME_SECONDS = 3.5 + 1.01\nm.delay_at = lambda delays, i: 2.6")
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        self.assertEqual("call", self.result(first)["next"], first.stdout + first.stderr)
+        self.assertIn("same command", self.next_line(first))
+        self.done(self.judge(times=slow), calls=2)
+        self.assertEqual(1, len(self.ledger(kind="stage-open")))
+        self.assertEqual(1, len(self.ledger(kind="judge-prep")))
+        self.assertEqual([], self.ledger(kind="resume"))
+
+    def test_p6_a_handed_off_run_whose_files_changed_is_opened_again(self):
+        self.change()
+        self.scenario({"events": [], "exit": 0, "answer": "no end line"}, answer())
+        slow = ("--deadline-seconds", "2", "--retry-delays", "1.5,1.5")
+        self.judge(times=slow, patch="m.CALL_LIFETIME_SECONDS = 3.5 + 1.01\nm.delay_at = lambda delays, i: 2.6")
+        self.change("print(4)\n")
+        self.done(self.judge(times=slow), calls=2)
+        self.assertEqual(2, len(self.ledger(kind="stage-open")))
+        self.assertEqual(sha(b"print(4)\n"), self.sent(2)["scripts/a.py"])
+
+    def test_b5_an_answer_that_is_there_is_not_asked_for_again(self):
+        self.change()
+        line = self.done(self.judge())
+        again = self.judge()
+        self.assertEqual(line, self.done(again))
+        self.assertIn("demo-judge round 1", again.stdout)
+        self.assertEqual(1, len(self.ledger(kind="attempt-end")))
+
+    def test_b9_a_question_without_an_answer_is_said(self):
+        self.change()
+        self.ask(own="- Is the count right?")
+        self.scenario(answer(questions=("Q1 · none", "Q3 · not answered: policy", "Q4 · none", "Q5: none")))
+        proc = self.judge()
+        self.done(proc)
+        self.assertIn("\nQ5. Is the count right?", self.brief())
+        said = [ln for ln in proc.stdout.splitlines() if "not answered" in ln]
+        self.assertEqual([["Q2", "Q3"]], [re.findall(r"[QF][0-9]+", ln) for ln in said])
+
+    def test_b9_every_question_answered_says_nothing(self):
+        self.change()
+        proc = self.judge()
+        self.done(proc)
+        self.assertNotIn("not answered", proc.stdout)
+
+    def test_b10_a_read_outside_the_work_folder(self):
+        self.change()
+        outside = XT.command_item("x")
+        outside["item"]["command"] = "/bin/zsh -lc 'cat scripts/a.py; cat /etc/hosts'"
+        self.scenario(XT.completed(answer=answer(), events=[outside, {"type": "turn.completed"}]))
+        for _ in range(2):  # the second run (B5) makes the same check and calls nothing
+            line = self.done(self.judge())
+            self.assertIn("show", line)
+            self.assertIn("1 read", line)
+            self.assertNotIn("review record", line)
+
+    def test_b10_an_events_file_that_cannot_be_read(self):
+        self.change()
+        self.done(self.judge())
+        (self.xv / f"demo-judge-xv-S1-{TOOL}-a1-events.jsonl").unlink()
+        line = self.done(self.judge())
+        self.assertNotIn("review record", line)
+        self.assertIn("show", line)
+
+    def test_two_answers_under_one_name_are_shown_to_the_user(self):
+        self.change()
+        self.done(self.judge())
+        XV.ledger_append(self.xv, "demo-judge", {"kind": "attempt-end", "stage": "S1", "lane": TOOL, "attempt": "a2",
+                                                 "outcome": "completed", "reason": "ok", "answer_sha256": "0" * 64})
+        self.assertIn("show", self.refused(self.judge(), "2 completed", calls=1))
+
+    def test_a_call_that_fails_says_the_next_step(self):
+        self.change()
+        self.scenario(XT.unauthorized())
+        proc = self.judge()
+        self.assertEqual(("user-action", "unauthorized"), tuple(self.result(proc)[k] for k in ("outcome", "reason")))
+        self.assertIn("same command", self.next_line(proc))
+        self.assertIn("not logged in", proc.stderr)
+        self.scenario(answer())
+        self.done(self.judge(), calls=2)
+
+
+class ConfirmTests(Case):
+    """The confirmation round: its name, the fixed findings, the two patches, and the commit the round before saw."""
+
+    def test_the_second_round_holds_the_fixed_findings_and_both_patches(self):
+        base = git(self.top, "rev-parse", "HEAD")
+        old = self.first_round(FINDING, "scripts/a.py:2 · regress: the other thing (read)")
+        self.put(self.wt, "tests/test_a.py", "import unittest  # fixed\n")
+        self.put(self.wt, "scripts/a.py", "print(3)\n")
+        tip = self.save(self.wt, "fix")
+        self.scenario(answer(), answer(questions=("F1 · closed (a.py:1)", "Q1 · none", "Q2 · none")))
+        proc = self.judge()
+        line = self.done(proc, calls=2)
+        stem = "demo-judge-r2"
+        files = self.files(stem)
+        self.assertEqual({f"{stem}-xv-brief.md", f"{stem}-fix.patch", f"{stem}-diff.patch", "scripts/a.py",
+                          "tests/test_a.py"}, set(files))
+        self.assertEqual({n: sha(d) for n, d in files.items()}, self.sent(2))
+        for name, start in ((f"{stem}-fix.patch", old), (f"{stem}-diff.patch", base)):
+            self.assertEqual(subprocess.run(["git", "-C", str(self.wt), "diff", start, tip], capture_output=True,
+                                            check=True).stdout, files[name])
+        brief = self.brief(stem)
+        self.assertIn(f"\nF1. H1 · {FINDING}\n", brief)
+        self.assertIn("\nF2. H2 · scripts/a.py:2 · regress: the other thing (read)\n", brief)
+        for tag in ("[H not closed]", "[H same cause]", "[H new]"):
+            self.assertIn(tag, brief)
+        self.assertEqual(["Q1", "Q2"], re.findall(r"(?m)^(Q[0-9]+)\. ", brief))
+        self.assertIn(old[:12], brief)
+        self.assertRegex(proc.stdout, r"not answered: F2\b")
+        self.assertIn("demo-judge-verdict.r2.md", line)
+        self.assertIn("recorded: demo-judge round 2: H 0", self.record(line))
+        self.assertEqual("demo-judge", RR.key_of(Path("demo-judge-verdict.r2.md")))
+
+    def test_the_named_round_is_the_same_as_the_one_worked_out(self):
+        self.first_round(FINDING)
+        self.change("print(3)\n")
+        self.done(self.judge("--round", "2"), calls=2)
+
+    def test_a_round_called_by_hand_left_no_commit(self):
+        self.first_round(FINDING)
+        ledger = XV.ledger_file(self.xv, "demo-judge")
+        kept = [ln for ln in ledger.read_text(encoding="utf-8").splitlines() if '"judge-prep"' not in ln]
+        XT.write(ledger, "\n".join(kept) + "\n")
+        self.change("print(3)\n")
+        line = self.refused(self.judge(), "judge-prep", calls=1)
+        for word in ("start", "open", "call", "--name demo-judge-r2"):
+            self.assertIn(word, line)
+
+    def test_only_the_preparation_of_the_completed_attempt_counts(self):
+        """The commit is the last judge-prep line before the completed attempt, not a later one."""
+        old = self.first_round(FINDING)
+        tip = self.change("print(3)\n")
+        XV.ledger_append(self.xv, "demo-judge", {"kind": "judge-prep", "stage": "S1", "lane": TOOL, "base": tip,
+                                                 "tip": tip})
+        self.done(self.judge(), calls=2)
+        self.assertIn(old[:12], self.brief("demo-judge-r2"))
+
+    def test_no_commit_since_the_round_before(self):
+        self.first_round(FINDING)
+        self.refused(self.judge(), "since round 1", calls=1)
+
+    def test_a_verdict_file_that_is_not_the_recorded_one(self):
+        self.first_round(FINDING)
+        self.change("print(3)\n")
+        self.put(self.area, "demo-judge-verdict.md", "pass\nH 0 · M 0 · L 0\n")
+        self.refused(self.judge(), "demo-judge-verdict.md", calls=1)
+
+    def merged(self, theirs):
+        """The round before, then the integration branch with `theirs` merged in, then the fix."""
+        self.first_round(FINDING)
+        self.put(self.top, theirs, "print('other unit')\n")
+        self.put(self.top, "scripts/far.py", "print('other unit')\n")
+        self.save(self.top, "another unit")
+        merge = subprocess.run(["git", "-C", str(self.wt), "merge", "-q", "--no-edit", "main"], capture_output=True)
+        if merge.returncode:
+            self.put(self.wt, theirs, "print('both')\n")
+            self.save(self.wt, "merged by hand")
+        self.change("print(3)\n", "scripts/fix.py")
+        self.done(self.judge(), calls=2)
+        files = self.files("demo-judge-r2")
+        self.assertNotIn("scripts/far.py", files)
+        self.assertNotIn(b"far.py", files["demo-judge-r2-diff.patch"])
+        return files["demo-judge-r2-fix.patch"], self.brief("demo-judge-r2")
+
+    def test_a_merge_between_the_rounds_is_taken_out_of_the_fix(self):
+        patch, brief = self.merged("scripts/other.py")
+        self.assertIn(b"fix.py", patch)
+        self.assertNotIn(b"other.py", patch)
+        self.assertIn("taken out", brief)
+        self.assertNotIn("could not be told apart", brief)
+
+    def test_a_merge_that_cannot_be_taken_out_is_said(self):
+        patch, brief = self.merged("scripts/a.py")
+        self.assertIn(b"fix.py", patch)
+        self.assertIn("could not be told apart", brief)
+
+    def test_no_merge_says_neither(self):
+        self.first_round(FINDING)
+        self.change("print(3)\n")
+        self.done(self.judge(), calls=2)
+        brief = self.brief("demo-judge-r2")
+        self.assertNotIn("taken out", brief)
+        self.assertNotIn("could not be told apart", brief)
+
+
+if __name__ == "__main__":
+    unittest.main()
