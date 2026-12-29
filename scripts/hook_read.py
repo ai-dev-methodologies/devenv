@@ -253,7 +253,18 @@ class Parser(argparse.ArgumentParser):
         raise ArgumentError(message)
 
 
-SHARED = {}  # while main() judges its one call: the rules_layer that asks git once for a folder, which nothing changes
+SHARED = {}  # while judged() judges a call: its rules_layer, and what git said of each folder, which nothing changes
+
+
+def git_once(ask):
+    """`ask` (rules_layer.git_layers), asked once for a folder in one judged() and each time outside it."""
+    def answer(folder, timeout=None):
+        if not SHARED:
+            return ask(folder, timeout)
+        if (folder, timeout) not in SHARED:
+            SHARED[folder, timeout] = ask(folder, timeout)
+        return SHARED[folder, timeout]
+    return answer
 
 
 def load_sibling(name):
@@ -263,7 +274,7 @@ def load_sibling(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if SHARED and name == "rules_layer":
-        module.git_layers = functools.lru_cache(None)(module.git_layers)
+        module.git_layers = git_once(module.git_layers)
         SHARED[name] = module
     return module
 
@@ -6716,9 +6727,13 @@ def judged(data, root):
     does not end within TIME_LIMIT seconds (SIGALRM on the main thread; none on Windows), refuses the call (counter
     `guard` 17). A main session call is decided as before, its errors raised to main()."""
     agent = data.get("agent_id")
+    SHARED["judging"] = None
     if not (isinstance(agent, str) and agent):
-        return decide(data, root)
-    timer = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+        try:
+            return decide(data, root)
+        finally:
+            SHARED.clear()
+    timer =hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
     judging = [True]
 
     def expired(signum, frame):
@@ -6737,6 +6752,7 @@ def judged(data, root):
         why = type(exc).__name__
     finally:
         judging[0] = False
+        SHARED.clear()
         if timer:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, old)
@@ -7212,14 +7228,11 @@ def main(argv=None):
     if not isinstance(data, dict):
         print("hook_read: stdin is not a JSON object; call passed unchecked", file=sys.stderr)
         return 1
-    SHARED["judging"] = None
     try:
         out, counters, lean_on = judged(data, args.root)
     except ValueError as exc:
         print(f"hook_read: unexpected input ({exc}); call passed unchecked", file=sys.stderr)
         return 1
-    finally:
-        SHARED.clear()
     if out is None:
         note_lane_file(data, args.root)
     if counters is not None:

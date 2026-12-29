@@ -200,15 +200,12 @@ class TestCost(WrapGuardCase):
             self.assertIsNone(hook_read.without_detached(f"npm start -- rm {ROUNDS}"))
 
     def test_git_does_not_run_once_more_for_each_line(self):
-        def runs(command):
-            count = []
-
-            def counted(args, *rest, **kw):
-                count.append(args[:1] == ["git"])
-                return self.run_git(args, *rest, **kw)
-            with mock.patch.object(subprocess, "run", counted):
+        def runs(command):  # what asks git is counted: git itself answers once for a folder in one call
+            names = ("ledger_folder", "ledger_ancestors")
+            with contextlib.ExitStack() as stack:
+                asked = [stack.enter_context(mock.patch.object(hook_read, n, wraps=getattr(hook_read, n))) for n in names]
                 self.assertIsNone(self.answer(command)[0])
-            return sum(count)
+                return [m.call_count for m in asked]
         for line in ("echo x", "echo x > scratch/o", "cp docs/note.md scratch/", "cp -R docs/. scratch/"):
             with self.subTest(line):
                 self.assertEqual(runs(line), runs("\n".join([line] * 40)))
@@ -231,6 +228,36 @@ class TestCost(WrapGuardCase):
             with self.subTest(kind=kind):
                 self.assertEqual(1, len(count))
                 self.assertEqual({}, hook.SHARED)  # only while the call is judged
+
+    def test_the_git_runs_do_not_grow_with_the_wrapped_calls(self):
+        def runs(folders, n, kind):
+            count, hook = [], importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            hook.TIME_LIMIT = 600  # what is counted is git, whatever the load of the computer
+
+            def counted(args, *rest, **kw):
+                count.append(args[:1] == ["git"])
+                return self.run_git(args, *rest, **kw)
+            command = "; ".join(f"{RD} --log /tmp/x{k}.log --cwd {folders[k % len(folders)]} -- sleep 1" for k in range(n))
+            with mock.patch.object(subprocess, "run", counted), mock.patch(f"{__name__}.hook_read", hook):
+                self.assertEqual((None, None), self.answer(command, "seal", kind))
+            return sum(count)
+        for folders in (("scratch",), ("scratch", "docs")):
+            for kind in (MAIN, SUB):
+                with self.subTest(folders=folders, kind=kind):
+                    self.assertEqual(runs(folders, 2, kind), runs(folders, 12, kind))
+
+    def test_an_answer_of_git_is_kept_for_one_call_only(self):
+        folder = self.top / "later"
+        folder.mkdir()
+        (folder / "docs").mkdir()
+        (folder / "docs/review-rounds.tsv").touch()
+        (folder / ".improve/state").mkdir(parents=True)
+        command = "cd .improve/state && cp ../../docs/review-rounds.tsv ."
+        with mock.patch.object(subprocess, "run", self.run_git):  # load_sibling gives one module for all calls here
+            self.assertIsNone(self.answer(command, "later")[0])
+            subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+            self.assertEqual(10, (self.answer(command, "later")[1] or {}).get("guard"))
 
 
 class TestFailure(WrapGuardCase):

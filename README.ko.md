@@ -1146,7 +1146,7 @@ install: <clone> <repository>
   - `-i`로 읽히는 `ruby -I`
   - 판독 명령이 아닌 프로그램이 받는 heredoc 본문이나 따옴표 문자열에 보호 경로 쓰기가 글로만 든 명령(`git commit -F -` 메시지 포함)
   - 서브에이전트가 장부 명령을 따옴표 안에 적어 검색하는 명령(`rg 'devenv_engine.py lanes add' README.md`)
-  - `run_detached.py start`로 돌린 명령. 맨 명령이 거부되는 것은 모두 그렇다. 예: 봉인 폴더가 있는 저장소에서 `--cwd <improve_root>/state`로 하는 읽기, 서브에이전트가 글로 넘기거나(`-- bash -c 'python3 scripts/test_runner.py …'`) `env A=1` 뒤에 적은 시험 실행. 다음 둘은 감쌌을 때만 거부된다.
+  - `run_detached.py start`로 돌린 명령. 맨 명령이 거부되는 것은 모두 그렇다. 예: 봉인 폴더가 있는 저장소에서 `--cwd`로 기록 폴더를 주고 그 안의 파일을 읽기만 하는 호출(`--cwd <improve_root>/state -- wc -l review-rounds.tsv`), 서브에이전트가 글로 넘기거나(`-- bash -c 'python3 scripts/test_runner.py …'`) `env A=1` 뒤에 적은 시험 실행. 다음 둘은 감쌌을 때만 거부된다.
     - `--cwd`를 준 호출 뒤에 `&&`로 이은 맨 명령. 그 상대 이름을 그 폴더에서도 읽는다(`… --cwd <보호 폴더> -- ls && echo a > n.jsonl`).
     - `--cwd`를 준 명령을 한 호출에 너무 많이 띄우는 서브에이전트의 호출. 판정할 시간이 다한다(서른 개 남짓부터이고, 컴퓨터가 바쁘면 더 적다). 여러 개는 호출을 나누어 띄운다.
 - 설정 절 보호와 lean-off 보호는 명령 어디에 있든 낱말을 본다. 그래서 그 낱말이 함께 나오기만 한 명령도 거부한다.
