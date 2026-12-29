@@ -48,7 +48,7 @@ Not built yet (section 1 holds the goal-to-device table, section 8 the list):
 - Checking that a call's type matches the role line of its order. `lanes-for` gives each role's lane from the bundle's default table and `## lanes`, and `dispatch plan` fills the role line with it; the Agent gate does not compare them.
 - Handling a return by the engine, and a record of work sent to a lane by message. The main session types `review record`, and `lanes done` for a return the return length hook did not record; `next` sees a fix sent by message only while its lane runs in this session.
 - A project setup that asks for a value and writes it. `points` shows every override point with the answer its reader gives, whether each layer holds a section for it, and what happens when it is left alone; it only shows, and does not say which layer a value came from.
-- A command that starts a loop between an implementation lane and a review lane, a wait for a long run, and a record of a decision that several units rest on.
+- A wait for a long run, and a record of a decision that several units rest on.
 - Adding items at further places, replacing a device with a project's own tool, and a repository where a person commits by hand.
 - The other devices of section 8, among them listing the findings left over as deferred work, an engine step that runs the tests picked on the merged tree, a check that asks for the basis of a raised grade, counting a refused call that soon passed in another shape, and a field for the unit and grade that caused a defect found later.
 
