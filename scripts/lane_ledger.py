@@ -974,7 +974,7 @@ def sent_to(rec):
 # --- pair loops (the two lanes `pair start` prints) ---------------------------------------------------------
 # The line pair_loop.py puts in each lane's call: (the loop's text place, the lane's part). A drive path is read too.
 LOOP_LINE = re.compile(r"^Loop text: ((?:/|[A-Za-z]:[\\/]).*[\\/]state[\\/]pair[\\/][^\\/\n]+)-(impl|review)\.md$", re.M)
-LAST_RETURN = re.compile(r"^[ \t>*`-]*return file\s*:", re.M | re.I)  # a loop's last return (pair_loop.impl_text, 5)
+LAST_RETURN = re.compile(r"^[ \t>*`-]*return file[*`]*\s*:", re.M | re.I)  # a loop's last return (pair_loop.impl_text, 5)
 LOOP_RUNS = "its loop runs, so it needs no mark"
 
 
@@ -1519,7 +1519,9 @@ def evaluate(ctx) -> dict:
         invalid.append((f"pair loop {one_line(loop_name(pair[0]))}",
                         f"stopped: both lanes rest and no last return (a `return file:` line) came; send the lane whose "
                         f"turn it is a message by its id: {ids}; or end the loop here: `{cmd} settle "
-                        f"{one_line(pair[0]['agent_id'])}` records its rounds and marks both lanes"))
+                        f"{one_line(pair[0]['agent_id'])}` records its rounds and marks both lanes; or, for a lane that "
+                        f"will wake by itself (its own background run goes on), `{cmd} pending <agent id> --note "
+                        f"\"<why>\"`"))
     return {"invalid": invalid, "unhandled": unhandled(ctx), "notices": notices, "run_unjudged": waits}
 
 
@@ -2403,10 +2405,19 @@ def waiting_records(ctx) -> list:
     that could not be judged for a reason that ends (the start markers cannot be read, or a lane is inside its start
     grace with no meta yet), and a lane marked pending that is not stale. A row unjudged for a reason with no end (a
     marker past its grace, a meta that cannot be read) is no record, and neither is a lane that rests in a running loop
-    (`held`): the loop's other lane counts in running_lanes, or nothing does."""
+    (`held`): the loop's other lane counts in running_lanes, or nothing does. So a row that holds only through such a
+    lane counts only while that other lane is in running_lanes: here the lane is judged as returned without it."""
     ending = ctx.markers_unreadable or any(l["state"] == UNJUDGED and l["reason"] == "starting" for l in ctx.lanes)
     counted = (OK, UNJUDGED) if ending else (OK,)  # an unjudged row counts only while its reason can end
-    rows = [name for name, row in ctx.waiting.items() if judge_row(ctx, row)[0] in counted]
+    running = {l["agent_id"] for l in running_lanes(ctx)}
+    alone = [l for l in ctx.lanes if l.get("held") and ctx.mates[l["agent_id"]]["agent_id"] not in running]
+    try:
+        for lane in alone:
+            lane["state"] = RETURNED
+        rows = [name for name, row in ctx.waiting.items() if judge_row(ctx, row)[0] in counted]
+    finally:
+        for lane in alone:
+            lane["state"] = PENDING
     pending = [lane_label(l) for l in ctx.lanes if l["state"] == PENDING and not l.get("held")]
     return rows + pending
 
@@ -3479,6 +3490,8 @@ def settle_loop(ctx, pair) -> tuple[int, list[str], list[str]]:
                 f"marked done. Put {file} right, then run the same command again"]
         said.append(line.removeprefix(f"{name} "))
         left = " H 0 " not in line
+    if left and len(there) < len(files):  # the next step after an H is a round this loop may have run already
+        step = []
     marks, names, unclear, out = [], [], [], [f"{name} {', '.join(said)}", *step]
     for lane, label in zip(pair, labels):
         marked = mark_done(ctx, lane, done_check(lane, lane["agent_id"])[0])

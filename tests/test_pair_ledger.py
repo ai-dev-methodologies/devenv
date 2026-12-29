@@ -398,6 +398,13 @@ class StoppedTests(LoopCase):
         self.assertIn("main idle", self.blocked(more=[SHELL]))
         self.assertIn("main idle", self.blocked(more=[SHELL]))
 
+    def test_block_1_names_the_mark_for_a_lane_that_wakes_by_itself(self):
+        self.both_rest()
+        line = next(ln for ln in self.blocked().splitlines() if "pair loop demo" in ln)
+        self.assertIn(" pending <agent id> --note \"<why>\"`", line)
+        self.lanes("pending", self.ids["impl"], "--note", "its own run goes on")
+        self.assertEqual([self.ids["impl"]], [ev["agent_id"] for ev in self.events("pending")])
+
     def test_block_9_a_row_on_an_ended_lane(self):
         self.ended()
         self.row("next-unit", "lane", self.names["impl"])
@@ -435,6 +442,15 @@ class LastTextTests(LoopCase):
     def test_a_whole_head_without_the_line_is_an_open_loop(self):
         self.handback_state()
         self.assertIn("pair loop demo", self.answer(HAND2).get("reason", ""))
+
+    def test_the_line_in_bold_is_the_last_return_too(self):
+        for line in ("**return file**: /x/demo-return.md", "**return file:** /x/demo-return.md",
+                     "`return file`: /x/demo-return.md"):
+            with self.subTest(line=line):
+                self.ledger().unlink(missing_ok=True)
+                self.both_rest()
+                self.put("impl", (300, HAND1), (50, f"rounds: 1 (ran)\n{line}"))
+                self.assertIn("2 finished lane(s)", self.noticed())
 
     def test_what_cannot_be_known_is_read_as_the_end(self):
         self.handback_state()
@@ -583,9 +599,16 @@ class SettleTests(LoopCase):
                          proc.lines[:2])
         self.assertEqual([self.ids["impl"]], [ev["agent_id"] for ev in self.events("done")])
 
+    def test_no_next_step_while_a_later_rounds_verdict_may_be_missing(self):
+        """r1 left H, so `next:` would send the loop into a round 2 that may have run."""
+        self.ended(), self.file(1, 1)
+        self.assertNotIn("next:", self.lanes("settle", self.names["impl"]).stdout)
+        self.file(2, 0)
+        self.assertIn("next: proceed", self.lanes("settle", self.names["impl"]).lines)
+
     def test_a_failed_mark_says_so_and_the_rerun_finishes(self):
         self.ended(), self.file(1, 0)
-        with mock.patch.object(ll, "append_event", side_effect=OSError("disk full")):
+        with mock.patch.object(ll,"append_event", side_effect=OSError("disk full")):
             self.assertIn("not written", self.lanes("settle", self.names["impl"], code=WRITE).stderr)
         self.assertSettled(self.lanes("settle", self.names["impl"]), "r1: H 0 · M 0 · L 0 (already recorded)",
                            "r2: no file")
@@ -792,6 +815,23 @@ class SameAnswerTests(LoopCase):
                      if ln.startswith("- main idle")] for out in self.both(more=[SHELL]))
         self.assertEqual(1, len(old))
         self.assertEqual(old, new)
+
+    def test_a_row_on_a_rest_does_not_hide_an_idle_main_when_the_other_lane_is_not_listed(self):
+        """The row passes as a row, but it is no waiting record: its lane rests only while the other one runs."""
+        for label, rows in (("the lane", (("next-unit", self.names["impl"]),)),
+                            ("a row that follows it", (("one", self.names["impl"]), ("two", "one")))):
+            with self.subTest(label):
+                self.ledger().unlink(missing_ok=True)
+                self.impl_rests(record=False)
+                for name, evidence in rows:
+                    self.row(name, "lane", evidence)
+                idle = ["main idle" in out.get("reason", "") for out in self.both(more=[SHELL])]
+                self.assertEqual([self.MATE] * 2, idle)
+
+    def test_a_row_on_a_rest_holds_while_the_other_lane_is_listed(self):
+        self.impl_rests()
+        self.row("next-unit", "lane", self.names["impl"])
+        self.assertEqual("", self.noticed("review", more=[SHELL]))
 
     def test_an_idle_check_passes_while_the_other_lane_runs(self):
         self.impl_rests()
