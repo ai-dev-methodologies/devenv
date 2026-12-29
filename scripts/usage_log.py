@@ -129,6 +129,7 @@ MODES = {
     "review_exempt.py": ("record", "check"),
     "review_rounds.py": ("record", "status"),
     "rules_layer.py": ("paths", "priority", "second-judgment", "lanes-for", "points", "init-project"),
+    "run_detached.py": ("start", "status", "wait"),
     "run_report.py": (),
     "test_runner.py": (),
 }
