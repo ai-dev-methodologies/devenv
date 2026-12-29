@@ -877,9 +877,9 @@ class TestUnclassified(InProject):
                          out["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_the_time_limit_while_explaining_keeps_guard_14(self):
-        # fix pass 2 (judge M4): a time limit far off, so the judgement itself never meets it however loaded
+        # fix pass 2 (judge M4): both time limits far off, so the judgement itself never meets one however loaded
         with mock.patch.object(hook_read, "closed_kinds", side_effect=hook_read.OutOfTime()), \
-                mock.patch.object(hook_read, "TIME_LIMIT", 600.0):
+                mock.patch.object(hook_read, "TIME_LIMIT", 600.0), mock.patch.object(hook_read, "WALL_LIMIT", 600.0):
             self.assertEqual(FIXED + " Refused here: not explained: time limit.", self.text(self.COMMAND))
             out, counters, _ = hook_read.judged(self.data(self.COMMAND), str(self.root))
         self.assertEqual({"guard": 14, "unknown": 0}, counters)
@@ -890,9 +890,9 @@ class TestUnclassified(InProject):
         with mock.patch.object(hook_read, "closed_out", side_effect=hook_read.OutOfTime()):
             out, counters, _ = hook_read.judged(self.data(self.COMMAND), str(self.root))
         self.assertEqual({"guard": 17, "unknown": 0}, counters)
-        self.assertEqual("[devenv] Denied: this subagent call could not be judged (no decision within 5 s), so it does "
-                         "not go ahead. Report the command in your return; a defect of the guard is not a reason to "
-                         "work around it.", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertEqual("[devenv] Denied: this subagent call could not be judged (no decision within 5 s of processor "
+                         "time), so it does not go ahead. Report the command in your return; a defect of the guard is "
+                         "not a reason to work around it.", out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
 class TestExplanationCost(InProject):

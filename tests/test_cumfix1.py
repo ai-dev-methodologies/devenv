@@ -211,7 +211,7 @@ class TimeLimitTests(HookCase):
 
     def test_a_judgement_past_the_limit_denies_a_subagent_and_not_the_main_session(self):
         hook = load("hook_read")
-        hook.TIME_LIMIT = 0.2
+        hook.WALL_LIMIT = 0.2
 
         def slow(command):
             time.sleep(2)
