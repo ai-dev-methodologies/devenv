@@ -9,7 +9,11 @@ time limit is not cut off and nobody has to wait on a background run.
 start   returns as soon as the command runs and prints `run: <id>`, `log: <path>` and `marker: <path>`. A supervisor
         process in a session of its own starts COMMAND (an argument list, never a shell line) in another new session,
         with the caller's environment, no standard input, and standard output and standard error into FILE. Both go on
-        when the tool call or the session that called start ends. FILE and its marker must not exist yet.
+        when the tool call or the session that called start ends. FILE and its marker must not exist yet. While the
+        run of FILE still goes, a start of the same command in the same folder starts nothing: it prints
+        `already running`, the run id, the log, the marker, when the run started and the `wait` command, and exits 0.
+        Another command or folder is refused with that `wait` command. For a run that ended, was cut or cannot be
+        told, the refusal gives the `status` command.
 --cwd   the folder the command runs in (default: the caller's).
 --name  a label kept in the marker and shown with each answer.
 status  answers once, without waiting.
@@ -42,6 +46,7 @@ import importlib.util
 import json
 import math
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -274,9 +279,20 @@ def start(log_text, command, cwd_text, name):
         raise Refused(f"process start times cannot be read here ({exc})")
     marker = marker_of(log)
     if marker.exists() or marker.is_symlink():
-        if judge(marker)[0] == "running":
-            raise Refused(f"a run with this log is still running: {marker}")
-        raise Refused(f"the marker exists: {marker}; give a new --log")
+        state, record, _ = judge(marker)
+        running = state == "running"
+        follow = shlex.join([sys.executable, str(Path(__file__).resolve()), "wait" if running else "status",
+                             str(marker)])
+        if not running:
+            raise Refused(f"the marker exists: {marker}; give a new --log; see that run: {follow}")
+        if (record["command"], record["cwd"]) != (command, str(cwd)):
+            raise Refused(f"a run with this log is still running: {marker}, of another command or folder; give a new "
+                          f"--log, or wait for it: {follow}")
+        print("already running: the same command in the same folder runs with this log; nothing was started")
+        print(f"run: {record['id']}\nlog: {record['log']}\nmarker: {marker}\nstart: {record['start']}")
+        print("for a run after a change, give a new --log")
+        print(f"wait: {follow}")
+        return 0
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
