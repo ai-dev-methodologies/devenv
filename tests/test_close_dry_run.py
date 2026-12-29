@@ -336,8 +336,9 @@ class DryMergeRecordTests(DryCase, merge.MergeCase):
         self.assertFalse(self.marker().exists())
         real = self.close(path, "--judged", "C8")
         self.assertEqual(0, real.returncode, real.stdout + real.stderr)
-        self.assertEqual(failure_lines(dry.stdout),
-                         [ln for ln in failure_lines(real.stdout) if not ln.startswith("close: next:")])
+        # a dry run runs no row, so it cannot tell which python rows a close keeps for the next one, or why not
+        told = re.compile(r"close: next:|close: kept:|close: main to sort: C\d+ is not kept for the next close \(")
+        self.assertEqual(failure_lines(dry.stdout), [ln for ln in failure_lines(real.stdout) if not told.match(ln)])
 
 
 if __name__ == "__main__":

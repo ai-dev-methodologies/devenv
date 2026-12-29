@@ -419,7 +419,7 @@ flowchart TD
 | `~/.claude/state/lane-files/` | 서브에이전트가 쓴 `.md`·`.txt` 파일의 경로. 하루에 파일 하나이고 14일 동안 둔다 | `hook_read.py` |
 | `~/.claude/state/report-turn/` · `read-plan/` | 보고 턴과 전문 턴의 표지, 재개 읽기 계획 | `hook_prompt.py` · `handoff_state.py` |
 | `~/.claude/state/agent-naming-off/` | 이름 규칙이 걸리는 호출이 없다는 알림을 본 세션마다 표지 하나 | `hook_agent.py` |
-| `<improve_root>/state/dispatch-seal/` | 발주 봉인, 종결 표지, 실패한 종결 기록, 병합 기록, 실물 결과와 결과 파일마다의 사본 | `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch live record` |
+| `<improve_root>/state/dispatch-seal/` | 발주 봉인, 종결 표지, 실패한 종결 기록, 종결이 기록한 run 행, 병합 기록, 실물 결과와 결과 파일마다의 사본 | `dispatch order`·`dispatch close`·`dispatch merge`·`dispatch live record` |
 | `<improve_root>/state/review-running.tsv` · `lane-units.tsv` | 잡아 둔 검토 회차, 이름 붙은 레인마다의 단위 | Agent 게이트 |
 | `~/.claude/state/devenv-baseline.json` | 적용한 버전, 동의, 고른 묶음과 항목, 파일 해시. `CLAUDE_CONFIG_DIR`로 설정 폴더를 옮긴 환경에서는 복사본 폴더와 복사본의 해시(`copies`, 폴더가 바뀐 뒤에는 `old_copies`) | `baseline_sync.py` |
 | `~/.claude/backups/devenv-baseline/` | 묶음 적용이 덮어쓴 파일의 사본 | `baseline_sync.py` |

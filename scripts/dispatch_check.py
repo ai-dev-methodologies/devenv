@@ -243,7 +243,14 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       exact refs (G6, Q3, Q5), and then only the marker is written: when one of them is not what X2 read or cannot
       be read, the lines leaning on it fail, and a confirmed path that `git status` names now fails. There too every
       tree whose HEAD K0 read is read again, records or not: a HEAD that moved or cannot be read is a failure no key
-      confirms, `close: <tree>: HEAD moved during the close (...)` (U2). A path whose submodule lookup fails is not
+      confirms, `close: <tree>: HEAD moved during the close (...)` (U2). Such a close reads everything once more by
+      itself, from the order file on, when nothing but that move stands against it (why_not_again): every row passed,
+      each python run row is kept (X3), no `--sorted` was given, the tree that moved is not the one of the order's
+      tree line, and the order's text and its last seal entry are the ones it read first. The rules are the same in
+      that second read, and a tree that moved between the two by anything but engine merges, or is back where it was,
+      fails (merged_way from the HEAD the first read saw, over the one it saw at its end), as does an order or a seal
+      that changed between the two. It shows `close: main to sort: <tree> moved during the close (...); everything was
+      read again`, or `close: main to sort: not read again: <why>`. A path whose submodule lookup fails is not
       confirmed and is named in a `close: main to sort: auto:` line (U8). Every git call
       of the engine runs without replacement objects (`GIT_NO_REPLACE_OBJECTS`, Q4). A tree that does not stand
       while there are usable records and still has
@@ -274,6 +281,18 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       shown as `FAIL · not run: another check failed first; repair it and close again` and is not in the count of
       `close: FAIL <n>`. grep0 and files0 rows run then, and a verdict, live, registry or judgement row that fails
       stops no run row.
+      A run row `uv run ... --directory <tree> ... python ...` in the linked worktree of the tree line that passed is
+      kept in `run-rows.jsonl` beside the seals, one JSON line with its done line as a merge record has. A later close
+      whose basis is the same (row_basis: order, area, repository, seal entry, the row's whole text, tree, HEAD and
+      the versions of python, uv and git) does not run it again for KEPT_HOURS hours and shows `<detail> · passed at
+      <12 hex> on <time>, not run again`; HEAD and last `git status` are read once more, and the answer is taken at
+      that last look (tree_stands). The basis is read before and after the run and must be the same; a tree
+      with a change not committed or a file not tracked, a command that names a place outside the tree (OUTSIDE), a
+      run that failed or timed out and a tool whose version cannot be read keep nothing. Rows that run `git`, `grep` or
+      `test`, or python in another form, always run.
+      A line `unstable <file>: ...` a python run row prints (test_runner.py: it failed beside other files and passed
+      alone) is added to that row's line and the file named in `close: main to sort: unstable: <file>`, also when the
+      row is a kept one; the marker of a close that passes then keeps `unstable`.
   X4  the return file has a line that starts (after `- `) with each of the two closing labels or its English pair
       (CLOSING_ENGLISH; a failure names the Korean label), and one that starts
       with `C<n>` for every run, grep0 and files0 row.
@@ -318,11 +337,12 @@ a resealed order with a question file
 `close: main to sort: resealed: rules line <cite> ...` lines for the cited rules lines that read differently now or
 cannot be read now (premise_changes), with `--order-amended` `close: main to
 sort: amended: <line>` for every line appended to the sealed order and `close: main to sort: amended: widened:
-<tree>: <item>` for every widened item (amended_lines), `close: main to sort: auto: ...` lines (X2),
+<tree>: <item>` for every widened item (amended_lines), `close: main to sort: auto: ...` lines (X2), the lines of X2
+and X3 about a second read, unstable files and `close: main to sort: C<n> is not kept for the next close (<why>)`,
 `close: CONFIRMED (--sorted): ...`, `close: CONFIRMED (auto: engine merge ...): ...` and `close: sorted key ...`
 lines, one line per row `C<n> · <kind> · PASS|FAIL|CONFIRMED · <detail>`, `close: resealed: <reason> (entry
 <n>, <time>)` per reseal entry (the main session matches them with its own reseals), one `close: verdicts used: <path> (round <n>, sha256 <12 hex>), ...` line when X5 or X7 confirmed a
-verdict, then `close: PASS` (after it wrote `<name>.closed` beside the seal, and after `close: next:`, the registry
+verdict, one `close: kept: C<n>, ...` line for the run rows it kept (X3), then `close: PASS` (after it wrote `<name>.closed` beside the seal, and after `close: next:`, the registry
 command) or `close: FAIL <n>`. A failed close of an order with its seal appends one line `<ns> <time> failed <n>`
 to `<name>.close-fail` beside the seal (record_close_fail; a file of its own, not a seal field: the seal's entries
 are the baseline and the Stop compare reads a changed seal header as a rewrite; the Stop compare watches the file
@@ -451,6 +471,13 @@ DEFAULT_TIMEOUT = 900  # seconds per closing row
 TERM_GRACE = 5  # seconds between SIGTERM and SIGKILL to the process group of a closing row that timed out
 CLOSE_FAIL = ".close-fail"  # `<name>.close-fail` beside the seal: the times a close of the order failed
 MERGES = "merges.jsonl"  # beside the seals: one JSON line per merge `dispatch merge` made (merge_order)
+RUN_ROWS = "run-rows.jsonl"  # beside the seals: one JSON line per python run row that passed (keep_row)
+KEPT_HOURS = 24  # how long a kept run row stands
+LOCK_WAIT = 10  # seconds a run row to keep waits for the lock on the seal folder (keep_row)
+UNSTABLE = re.compile(r"unstable (.+?): .*")  # test_runner.py: a file that failed beside others and passed alone
+# a word of a command that may name a place outside the folder it runs in: `..`, `~`, a backslash, an absolute path (a
+# `/` no path character stands before, or one glued to a one-dash option as in `-I/x`)
+OUTSIDE = re.compile(r"\.\.|~|\\|(?:^|[^\w.\-/@+%])/|^-[^-/]*/")
 FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # a full commit id (SHA-1 or SHA-256)
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
                "sequencer")  # git paths (M3); `sequencer`: a cherry-pick or revert of several commits (T6)
@@ -1773,6 +1800,10 @@ def check_order(path: Path, home, closing=False, amended=False, raw: bytes | Non
     return list(dict.fromkeys(out)), o
 
 
+def short(commit) -> str:
+    return commit[:12] if commit else "no commit"
+
+
 def common_dir(folder: Path):
     """The git common folder (shared by a main worktree and its linked worktrees) of `folder`, or None. The path is
     read whole (G5): bytes, only git's line feed removed, None when it is not UTF-8."""
@@ -2775,8 +2806,8 @@ def done_line(line: bytes) -> bytes:
     return json.dumps({"done": hashlib.sha256(line).hexdigest()}).encode("ascii")
 
 
-def written_records(path: Path) -> tuple:
-    """([record], lines not read) of the merge records file `path`: a record counts only as a line record_ok takes
+def written_records(path: Path, ok=record_ok) -> tuple:
+    """([record], lines not read) of the merge records file `path`: a record counts only as a line `ok` takes
     followed by its done line (F5); a last piece without a line feed (G2) and any other line that is no done line is
     one line not read. Raises OSError."""
     lines, out, broken = path.read_bytes().split(b"\n"), [], 0
@@ -2791,7 +2822,7 @@ def written_records(path: Path) -> tuple:
             rec = None
         if isinstance(rec, dict) and set(rec) == {"done"}:
             continue  # the done line of the record above it
-        if not record_ok(rec) or (lines[n + 1] if n + 1 < len(lines) else b"") != done_line(line):
+        if not ok(rec) or (lines[n + 1] if n + 1 < len(lines) else b"") != done_line(line):
             broken += 1
             continue
         out.append(rec)
@@ -3864,14 +3895,109 @@ def live_record(path: Path, result: Path, home) -> tuple:
                "live: next: dispatch close takes this result" if good else f"live: dispatch close refuses it: {detail}"]
 
 
+def program_at(tokens) -> int:
+    """The place of the program in a row's command: past `uv run` and its options (read as program_problem does)."""
+    i = 2 if tokens[:2] == ["uv", "run"] else 0
+    while i and i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in UV_VALUE_OPTIONS else 1
+    return i
+
+
+def row_basis(o: Order, row: str, tokens, entry) -> tuple:
+    """(basis, None): what the answer of the python run row `row` rests on, so that a later close with the same basis
+    may take it; (None, why) for a row no later close may take. Kept is one form only, `uv run ... --directory <the
+    tree line's tree> ... python ...`, the tree a linked one, at a commit and clean (files not tracked count), and no
+    other word of the command naming a place outside it (OUTSIDE). What the basis cannot tell: a file git ignores, the
+    environment, anything outside the tree the program finds by itself."""
+    tree, at = tree_of(o), program_at(tokens)
+    form = "only `uv run ... --directory <the linked worktree of the tree line> ... python ...` is"
+    if not tree or tokens[:at].count("--directory") != 1:
+        return None, form
+    named = tokens.index("--directory") + 1
+    try:
+        where = tree_path(o, tree)
+        if under_top(o, tokens[named]).resolve() != where:
+            return None, form
+    except RESOLVE_ERRORS:
+        return None, form
+    if any(OUTSIDE.search(t) for t in tokens[:named] + tokens[named + 1:]):
+        return None, "the command names a place outside the tree"
+    top, head = git_path(where, "rev-parse", "--show-toplevel"), git_out(where, "rev-parse", "--verify", "-q", "HEAD")
+    if not top or not head:
+        return None, f"git cannot read {tree}"
+    if Path(top).resolve() == o.top:
+        return None, form
+    if status_paths(where, submodules=True) != set():
+        return None, f"{tree} has changes not committed or files not tracked"
+    tools = []
+    for call in (tokens[:at + 1] + ["-VV"], ["uv", "--version"], ["git", "--version"]):
+        try:
+            got = run_command(call, o.top, 60)
+        except OSError:
+            got = None
+        if got is None or got[0] != 0:
+            return None, "the version of a tool cannot be read"
+        tools.append(got[1].strip())
+    return {"order": o.name, "area": str(o.area), "common": str(common_dir(where)), "entry": entry.get("made_ns"),
+            "row": row, "tree": str(where), "commit": head.strip(), "tools": tools}, None
+
+
+def kept_row_ok(rec) -> bool:
+    """True when a line of RUN_ROWS holds every key keep_row writes, each of its type."""
+    return (isinstance(rec, dict) and isinstance(rec.get("basis"), dict) and type(rec.get("made_ns")) is int
+            and all(isinstance(rec.get(k), str) for k in ("detail", "made"))
+            and isinstance(rec.get("unstable"), list) and all(isinstance(n, str) for n in rec["unstable"]))
+
+
+def kept_row(o: Order, basis: dict):
+    """The last kept run row with exactly this basis, made in the last KEPT_HOURS; None without one, and when the
+    file cannot be read: the row runs then."""
+    path, now = seal_dir(o) / RUN_ROWS, time.time_ns()
+    try:
+        rows = written_records(path, kept_row_ok)[0] if path.is_file() and not path.is_symlink() else []
+    except OSError:
+        return None
+    hits = [r for r in rows if r["basis"] == basis and 0 <= now - r["made_ns"] <= KEPT_HOURS * 3600 * 10**9]
+    return hits[-1] if hits else None
+
+
+def tree_stands(basis: dict) -> bool:
+    """True while the tree of `basis` is at its commit and clean, read right before a kept answer is taken: asking
+    for the tool versions takes time after row_basis read them. The answer is taken at the moment `git status` reads
+    the tree, so it comes last: a later change is like one made after a row that ran read its files. A commit made
+    after HEAD is read here is found by the look at HEAD at the end of the close."""
+    where = Path(basis["tree"])
+    return ((git_out(where, "rev-parse", "--verify", "-q", "HEAD") or "").strip() == basis["commit"]
+            and status_paths(where, submodules=True) == set())
+
+
+def keep_row(o: Order, basis: dict, detail: str, unstable: list) -> str | None:
+    """Adds a run row that passed to RUN_ROWS, written as a merge record is (append_line), but without waiting for the
+    lock longer than LOCK_WAIT: the answer of the close does not need the record. None, or why not."""
+    row = {"basis": basis, "detail": detail, "unstable": unstable, "made_ns": time.time_ns(),
+           "made": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    try:
+        why = append_line(seal_dir(o) / RUN_ROWS,
+                          (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8", "replace"),
+                          LOCK_WAIT)
+    except ImportError:  # no fcntl: append_line's lock is POSIX
+        why = "no file lock on this system"
+    return f"its record: {why}" if why else None
+
+
 def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=None, tips=None, live=None, triage=None,
-               triaged=None, early=False) -> list:
+               triaged=None, early=False, seen=None) -> list:
     """[(passed, line)] for the closure rows (X3, X5, X6, X7, X9). With the seal `entry`, a registry row also names how
     many matching rows were added after the seal; `used` collects the verdicts X5 confirmed (verdict_check). A live row
     is judged at the tip X2 read (`tips`, the K2 value), and `live` takes what it confirmed. `triage` (triage_of) sorts
     the H of the second judgment's row, which is CONFIRMED then, and `triaged` takes what the marker keeps of it. With
-    `early` (a check before the rows failed, so nothing a row gives can close the order) no run row runs."""
+    `early` (a check before the rows failed, so nothing a row gives can close the order) no run row runs. A python run
+    row that a close of this seal entry kept with the same basis (row_basis) does not run again; one that passes now is
+    kept. `seen` takes "kept" [C<n> kept now], "loose" {C<n> that passed and is not kept: why} and "unstable" [file
+    names the test runner printed, now or when the kept row ran]."""
     out = []
+    seen = {} if seen is None else seen
+    seen.update(kept=[], loose={}, unstable=[])
     sealed_texts = {}
     if isinstance(entry, dict) and isinstance(entry.get("texts"), dict):
         sealed_texts = {str(Path(k).resolve()): v for k, v in entry["texts"].items()}
@@ -3894,10 +4020,20 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
         elif kind in ("run", "grep0"):
             tokens = row_command(body)
             module = missing_module(o, tokens) if kind == "run" else None
+            at = program_at(tokens) if kind == "run" and tokens and not module and isinstance(entry, dict) else None
+            python = at is not None and tokens[at:at + 1] == ["python"]
+            basis, why = row_basis(o, row, tokens, entry) if python else (None, None)
+            kept = kept_row(o, basis) if basis else None
+            if kept and not tree_stands(basis):
+                kept, basis, why = None, None, "the tree changed before its kept answer was taken"
             if tokens is None:
                 detail = "the command does not split"
             elif module:
                 detail = f"test module {module} does not exist"
+            elif kept:
+                ok, detail = True, (f"{kept['detail']} · passed at {basis['commit'][:12]} on {kept['made']}, "
+                                    f"not run again")
+                seen["unstable"] += kept["unstable"]
             else:
                 try:
                     result = run_command(tokens, o.top, timeout)
@@ -3917,6 +4053,22 @@ def close_rows(o: Order, judged: set, timeout: int, no_run, entry=None, used=Non
                         ok = ok or (tokens[0] == "grep" and code == 1 and expect.strip("`") == "0"
                                     and stdout.strip() == "0")
                         detail = got if ok else f"expected {expect}, got {got}"
+                    if python:
+                        told = {m.group(1): m.group(0) for m in map(UNSTABLE.fullmatch, stdout.splitlines()) if m}
+                        detail += "".join(f" · {one_line(ln)[:200]}" for ln in told.values())
+                        seen["unstable"] += told
+                    if python and ok:
+                        after = None
+                        if basis:  # read again after the run: what it left, or what moved beside it, is not kept
+                            after, why = row_basis(o, row, tokens, entry)
+                        if after and after != basis:
+                            why = "the tree or a tool changed while it ran"
+                        elif after:
+                            why = keep_row(o, basis, detail, list(told))
+                        if why:
+                            seen["loose"][f"C{n}"] = why
+                        else:
+                            seen["kept"].append(f"C{n}")
         elif kind == "verdict":
             pm = re.match(r"`([^`]+)`", body)
             sort = triage if triage is not None and judge_row(o, body) else None
@@ -3985,13 +4137,45 @@ def undo_close(path: Path, home) -> None:
             raise Stop(f"close: cannot undo the closed marker {marker} ({type(exc).__name__}); nothing was checked")
 
 
+def why_not_again(o: Order, seal: dict, went, again, sorted_keys, rows: list, seen: dict, other) -> str | None:
+    """Why a close whose trees `went` (their paths) moved while its rows ran does not read everything once more by
+    itself, or None when it may: it was given no `--sorted` key, `rows` ([(C<n>, passed)]) all passed and its python
+    rows are kept, so the second read costs seconds, the tree of the order stood still, and the seal and the order's
+    text are still the ones it read. `again`: this was the second read. `other`: it has a failure no move brought."""
+    tree = tree_of(o)
+    failed = [n for n, ok in rows if not ok]
+    if again is not None:
+        return "this was the second read"
+    if sorted_keys:
+        return "--sorted was given, and its keys would confirm what moved unseen"
+    if not tree or tree_path(o, tree) in went:
+        return "the tree of the order moved"
+    if other:
+        return "the close fails on another line too"
+    if failed:
+        return f"{failed[0]} did not pass"
+    if seen["loose"]:
+        return next(f"{n} is not kept ({why})" for n, why in seen["loose"].items())
+    now = read_seal(seal_dir(o) / f"{o.name}.json")
+    try:
+        same = o.path.read_bytes() == o.raw
+    except OSError:
+        same = False
+    if not same or not isinstance(now, dict) or now["entries"][-1].get("made_ns") != seal["entries"][-1].get("made_ns"):
+        return "the order or its seal changed"
+    return None
+
+
 def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_keys=(), reason=None,
-          dry=False, triage=None) -> tuple:
+          dry=False, triage=None, again=None) -> tuple:
     """(exit code, lines) of `close`. `sorted_keys` (`--sorted`, with `--reason`) are X2 failures the main session
     sorted: each matching line is shown as CONFIRMED and does not fail; the closed marker keeps them. With `dry`
     (`--dry-run`) no run, grep0 or files0 row runs, the closed marker and the close-fail record are not written, and
     the last line is `close: DRY-RUN PASS|FAIL`. `triage` (`--triage`, triage_of) sorts the H of the second judgment;
-    where that is not open (triage_shut), nothing is checked and a closed order stays closed."""
+    where that is not open (triage_shut), nothing is checked and a closed order stays closed. A close whose trees moved
+    while its rows ran calls itself once more when why_not_again finds nothing against it, with `again` ({tree: (the
+    HEAD the first read saw, the one it saw at its end)}, the seal's last time, the order's bytes): every check reads
+    anew, only engine merges may have moved those trees, on both ways, and the seal and the order are still those."""
     shut = triage_shut(path.parent, home) if triage is not None else None
     if shut:
         return EXIT_FAIL, [f"close: --triage: {shut}; nothing was checked",
@@ -4033,6 +4217,19 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         fails, notes, info = tree_changes(o, entry, amended, open_alongside(o, entry, unread), records,
                                           seal["entries"])
         notes = unread + notes
+        moved, *read = again or ({}, None, None)
+        if again and read != [seal["entries"][-1].get("made_ns"), o.raw]:
+            failures.append("close: the order or its seal changed between the two reads of this close; close it again")
+        for tree, (old, end) in moved.items():  # a move the rules below may take (another open order names it) too
+            where, now, ref = info["k0"].get(tree, (None, None, None))
+            why = "HEAD cannot be read" if now is None else "it moved and came back" if now == old else \
+                "the tree is on no branch" if ref is None else None
+            for a, b in ((old, end), (end, now)):
+                if not why and a != b:
+                    why = merged_way(where, b, {"on": ref, "head": a}, ref, (), records, {ref: a})[1]
+            if why:
+                failures.append(f"close: {tree}: HEAD moved during the close ({short(old)} to {short(end)}), and "
+                                f"not by engine merges alone ({why}); look at what moved it, then close it again")
         left = []
         for i, (key, line) in enumerate(fails):
             tree_key = key.split(":", 1)[0] if key and ":" in key else None
@@ -4074,8 +4271,9 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
     live = {}  # X9: the live result the close confirmed, kept in the marker
     triaged = {}  # X5: where --triage sorted each H, kept in the marker; nothing else here writes to this name
     early = bool(failures) and not no_run and not dry  # a run row may run long, and this close fails already
+    other, seen = bool(failures), {}  # `other`: a failure no moved tree brought
     rows = close_rows(o, judged, timeout, no_run or ("dry run" if dry else None), entry, used,
-                      info["branches"] if info else None, live, triage, triaged, early)
+                      info["branches"] if info else None, live, triage, triaged, early, seen)
     auto_lines, by_auto = [], []
     # A1, F4, G6, Q1 to Q3: read again at the end every tree a confirmation leans on (its own lines, or the target of
     # a lane line) and every confirmed lane: all `git status` first, then HEADs and branches, the branch tips last,
@@ -4097,8 +4295,10 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
              for t in needed}
     for tree, (_, now, _) in k0.items():  # U2: what git log read at the HEAD K0 read misses a later commit
         if ends[tree] != now:  # a repository without commits reads None at both ends
-            failures.append(f"close: {tree}: HEAD moved during the close ({now[:12] if now else 'no commit'} to "
-                            f"{ends[tree][:12] if ends[tree] else 'a HEAD that cannot be read'}); close it again")
+            look, same = ("look at what moved it, then ", " with the same command") if sorted_keys else ("", "")
+            failures.append(f"close: {tree}: HEAD moved during the close ({short(now)} to "
+                            f"{ends[tree][:12] if ends[tree] else 'a HEAD that cannot be read'}); {look}close it "
+                            f"again{same}")
 
     def confirm(key, line, rec):
         auto_lines.append(f"close: CONFIRMED (auto: engine merge {rec['merge'][:12]} of {one_line(rec['order'])})"
@@ -4106,12 +4306,14 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
         by_auto.append({"key": key, "line": line, "merge": rec["merge"]})  # K4
     for tree, hits in auto_hits.items():
         if tree is None:  # G1: a new worktree of a merged order: clean, at the merged tip, its target still in place
-            for key, line, rec, path, target in hits:
-                head, own_checkout = at[path]
-                if clean[path] and head and head.strip() == rec["tip"] and own_checkout and still.get(target):
+            for key, line, rec, lane, target in hits:
+                head, own_checkout = at[lane]
+                stands = clean[lane] and head and head.strip() == rec["tip"] and own_checkout
+                if stands and still.get(target):
                     confirm(key, line, rec)
                 else:
                     failures.append(line)
+                    other = other or not stands  # else its target moved, which a second read may take
             continue
         if not still[tree]:
             failures += [line for _, line, _, _, _ in hits]
@@ -4133,6 +4335,25 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
                             f"({live['commit'][:12]} to {now[:12] if now else 'none'}); close it again")
         elif not good:
             failures.append(f"close: live: the result recorded during the close is not green: {why}")
+        other = other or now != live["commit"] or not good
+    went = {t: (now, ends[t]) for t, (_, now, _) in k0.items() if ends[t] != now}
+    if went and not dry:
+        names = [f"C{m.group(1)}" for m in map(ROW.match, o.rows) if m]
+        why = why_not_again(o, seal, [k0[t][0] for t in went], again, sorted_keys,
+                            list(zip(names, (ok for ok, _ in rows))), seen, other or any(not ends[t] for t in went))
+        if why is None:
+            code, lines = close(path, home, judged, amended, timeout, sorted_keys, reason, dry, triage,
+                                (went, seal["entries"][-1].get("made_ns"), o.raw))
+            return code, [f"close: main to sort: {t} moved during the close ({short(old)} to {short(end)}); "
+                          f"everything was read again" for t, (old, end) in went.items()] + lines
+        sort.append(f"close: main to sort: not read again: {why}")
+    unstable = list(dict.fromkeys(seen["unstable"]))
+    sort += [f"close: main to sort: unstable: {one_line(name)}" for name in unstable]
+    sort += [f"close: main to sort: {n} is not kept for the next close ({one_line(why)})"
+             for n, why in seen["loose"].items()]
+    if seen["kept"]:
+        extra.append(f"close: kept: {', '.join(seen['kept'])}: for {KEPT_HOURS} hours a close of this seal entry at "
+                     f"the same commit takes the answer and does not run the row again")
     kinds = [m.group(2) for m in map(ROW.match, o.rows) if m]  # one per row; a run row `early` left out is no failure
     failed = len(failures) + sum(1 for (ok, _), kind in zip(rows, kinds) if not ok and not (early and kind == "run"))
     if used:
@@ -4162,7 +4383,8 @@ def close(path: Path, home, judged: set, amended: bool, timeout: int, sorted_key
                             "judged": sorted(judged), "sorted": sorted(sorted_keys), "reason": reason,
                             "confirmed": confirmed, "auto": by_auto, "common": str(here) if here else None,
                             "branches": basis, "list": listed, "first_closed": first,
-                            **({"live": live} if live else {}), **({"triage": triaged} if triaged else {})})
+                            **({"live": live} if live else {}), **({"triage": triaged} if triaged else {}),
+                            **({"unstable": unstable} if unstable else {})})
     except OSError as exc:
         raise Stop(f"close: cannot write closed marker {marker} ({type(exc).__name__})")
     lines.append(f"close: next: write the registry row: {ENTRY} records add {shlex.quote(str(o.top))} "
@@ -4273,7 +4495,7 @@ def write_all(fd: int, data: bytes) -> None:
         view = view[os.write(fd, view):]
 
 
-def append_line(path: Path, data: bytes):
+def append_line(path: Path, data: bytes, wait=None):
     """M6 (G2): puts `path` in place again with the record line `data` (ending with a line feed) and its done line
     (done_line; F5) added. Under an exclusive lock on the seal folder: the file now (a regular file, never through a
     link; none yet reads as empty) with an incomplete last piece set aside on a line of its own as `{"incomplete":
@@ -4282,15 +4504,23 @@ def append_line(path: Path, data: bytes):
     written to a temporary file in the same folder, synced and read back, and only then put in place with
     os.replace, so a reader sees the old file or the whole new one, never a line whose write can still fail. The
     folder is synced after the replace; a failure there is not reported, the new file being whole and in place.
+    `wait`: the seconds to try for the lock; None waits as long as another process holds it.
     None, or why not (nothing is put in place then)."""
     import fcntl  # the engine's locks are POSIX (review_rounds.locked_ledger)
     try:
         lock = os.open(path.parent, os.O_RDONLY)
     except OSError as exc:
         return type(exc).__name__
-    tmp = None
+    tmp, end = None, time.monotonic() + (wait or 0)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX if wait is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(max(0, min(0.1, end - time.monotonic())))
+                if time.monotonic() >= end:  # read after the sleep: no try past the limit
+                    return "another process holds the lock"
         if path.is_symlink() or (path.exists() and not path.is_file()):
             return "not a regular file"
         old = path.read_bytes() if path.exists() else b""
@@ -4635,10 +4865,10 @@ def plan_tests(where: Path, paths) -> list:
 
 # plantests: the tests that read the whole scripts folder (one names a script only in pieces, as "co" + "dex_quota.py")
 PLAN_SCRIPTS_TESTS = ("test_crossplatform.py", "test_docs.py", "test_baseline.py")
-# The close `--timeout` a C1 of every test file needs: full runs of this repository's 80 files took 27 to 37 minutes
-# (2026-12-18/19, 2 jobs), past DEFAULT_TIMEOUT. A fixed value, not one measured per tree: raise it when a full run
-# comes near 45 minutes.
-PLAN_WHOLE_TIMEOUT = 2700
+# The close `--timeout` a C1 of every test file needs: full runs of this repository's 102 to 104 files took 40 to 54
+# minutes (2026-12-28, 2 jobs), past DEFAULT_TIMEOUT. A fixed value, not one measured per tree: raise it when a full
+# run comes near 90 minutes.
+PLAN_WHOLE_TIMEOUT = 5400
 NOT_THERE = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)  # no file here: pathlib's is_file says False too
 
 
