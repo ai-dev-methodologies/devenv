@@ -1906,15 +1906,17 @@ doctor 줄 두 개가 결과를 검사한다.
 | 명령 | 하는 일 |
 |---|---|
 | `init <dir> <area> [--append-gitattributes]` | 영역 폴더와 빈 한 쌍을 만든다. 있는 파일은 덮어쓰지 않는다. 아래 `merge=union` 줄을 보여 주고, 플래그가 있으면 빠진 줄을 덧붙인다 |
-| `add <dir> <area> <report> <status> <summary>` | 지역 시각을 넣은 등록부 행 하나를 덧붙인다. `<status>`는 `Active`·`Completed`·`Superseded` 가운데 하나다. 이 영역에 봉인된 발주의 `Completed` 행은 `dispatch close`가 종결 표지를 쓰기 전까지 거부한다(exit 6). 그 뒤에 다시 종결해 통과하지 못한 동안에도 거부한다. 버린 발주면 계속 거부한다(그 행은 `Superseded`) |
+| `add <dir> <area> <report> <status> <summary>` | 지역 시각을 넣은 등록부 행 하나를 덧붙인다. `<status>`는 `Active`·`Completed`·`Superseded` 가운데 하나다. 이 영역에 봉인된 발주의 `Completed` 행은 `dispatch close`가 종결 표지를 쓰기 전까지 거부한다(exit 6). 그 뒤에 다시 종결해 통과하지 못한 동안에도 거부한다. 버린 발주면 계속 거부한다(그 행은 `Superseded`). 이 영역 발주의 `Completed`·`Superseded` 행 뒤에는, 해당하는 부채가 있으면 `next:` 줄 하나가 따른다. 발주문이 이름한 열린 부채와 영향이 high인 열린 부채의 번호를 대고, 닫는 `resolve` 명령을 붙인다. 행과 종료 코드는 같고, 부채 파일을 못 읽어도 그렇다(그 줄이 그렇게 말한다) |
 | `debt <dir> <area> <text> --impact <text> --source <text>` | 다음 번호의 열린 기술 부채 줄을 `## Resolved` 위에 넣는다 |
 | `resolve <dir> <area> <TD-NNN> <note>` | 열린 번호의 닫힌 줄을 Resolved 절 끝에 넣는다 |
 | `check <dir> <area> [--row <report>]` | 아무것도 쓰지 않는다. 영역 폴더와 두 파일이 있으면 exit 0, 없으면 5다. `--row`면 그 보고서 행이 없을 때 6이다 |
+| `units <dir> <area> [--last <n>]` | 아무것도 쓰지 않는다. 영역의 닫힌 구현 발주마다 한 줄을 낸다(기본은 마지막 20개, 오래된 것부터). 봉인된 등급, 병합 기록에 든 파일의 등급(`same`·`over`·`under`·`lowered`, 병합 기록이 없거나 `## grade-gates` 줄이 틀렸으면 `unknown`), 첫 봉인부터 첫 종결까지의 시간(기다린 시간 포함), 검토 회차마다의 H, 검수와 둘째 판정의 마지막 회차에 남은 M과 L을 보인다. 이어서 모든 단위를 센 등급별 한 줄(H가 나온 단위 수 포함)과 싣지 않은 발주의 수(버림·종결 되돌림·못 읽음)를 낸다. 장부를 못 읽거나 영역 폴더가 없는 트리에서는 exit 5다 |
 
 - 등록부 행은 `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |`이다. 보고서의 가장 늦은 행이 그 상태다. 그래서 지금 시각이 같은 보고서 행의 시각보다 이르거나 같으면 `add`가 거부한다(exit 6). 같은 분의 둘째 상태는 다음 분에 쓴다.
 - 발주 자신의 등록부 행은 `dispatch close` 뒤에 쓴다. 종결 행에 발주 자신의 이름으로 등록부 행을 세는 행을 두지 않는다.
 - `add`의 Completed 검사는 main worktree의 봉인을 읽는다. 등록부 파일을 직접 고쳐 쓴 행은 거부하지 못하고, `dispatch audit`이 나열한다. 한계: 이미 적힌 Completed 행은 그 발주의 종결이 뒤에 통과하지 못해도 그대로 남고, `dispatch audit`에도 나오지 않는다.
 - 기술 부채 줄은 `- [ ] **TD-NNN**: <text>`, em dash (U+2014), `Impact: <text> · Source: <text> · Created: <date>` 순서다. 번호는 파일 안 가장 큰 `TD-` 번호에 1을 더한 값이다. 연결된 worktree에서는 번호 대신 `TD-NEW`를 쓴다. 두 브랜치가 같은 번호를 가져가지 않게 하려는 것이다.
+- 남은 지적은 실제로 돌다가 본 것이거나 데이터 유실·보안·게이트가 잘못 열리는 것인데 이 단위에서 고치지 않으면 부채 파일로 옮기고(판정문 하나에 한 줄), 고친 것·앞 회차의 되풀이·글과 시험의 다듬기·한 번도 일어나지 않은 지어낸 입력은 판정문에만 둔다.
 - 빈칸이나 줄바꿈이 든 칸은 exit 2다. 등록부 칸의 `|`도 exit 2다.
 - 영역 이름은 소문자로 시작하고 소문자·숫자·`_`·`-`로 이뤄진다. 영역 폴더가 `<improve_root>/state`와 겹치면 exit 2다. 그 폴더에 검토 회차 장부가 있다.
 - 도구는 쓰기 전에 링크를 따라가 본다. 영역 폴더와 각 파일은 프로젝트 toplevel 안, `.git` 밖이어야 한다(exit 3). 연결된 worktree의 기록은 그 worktree의 toplevel에 쌓인다.
