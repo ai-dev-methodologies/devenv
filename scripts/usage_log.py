@@ -112,7 +112,7 @@ MODES = {
     "context_budget_check.py": (),
     "cross_critic.py": ("get", "detect", "recommend", "check", "set"),
     "cross_verify.py": ("resolve",),
-    "cross_verify_run.py": ("call", "start", "open"),
+    "cross_verify_run.py": ("call", "start", "open", "judge"),
     "devenv_state.py": ("lean on", "lean off", "lean status", "dev on", "dev off", "dev status"),
     "dispatch_check.py": ("order --dry-run", "order", "close --abandon", "close --dry-run", "close",
                           "merge --dry-run", "merge", "live record", "plan --role", "plan --dry-run", "plan",
