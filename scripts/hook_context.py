@@ -36,7 +36,7 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
   `{"systemMessage": "context N%: ..."}` with the usage that blocks again; a pass at `max-blocks` says nothing.
 - `off: true`: nothing at all.
 A fill cycle ends when a stop reads usage under the warn level in effect (`warn`, moved below a lowered `block` by
-levels(); a compaction or /clear emptied the context): the cycle's state (blocks, blocked_at, blocked_pct, step, told) is
+levels(); a compaction or /clear emptied the context): the cycle's state (blocks, blocked_at, blocked_pct, step) is
 then cleared, so `max-blocks` and the handoff check count per fill cycle, not per session. A read from the warn level
 up to `block`, a read that cannot be made, and a stop that passes before the context part reads its state (`agent_id`,
 an abort, a context-limit end, `off: true`, `stop_hook_active`) leave the state as it was.
@@ -53,13 +53,13 @@ The turn's last assistant record is written after Stop starts (measured, 2.1.321
 WAIT_MAX, until its last assistant text equals that message; if it never does, it judges on what it read and
 prints one `transcript stale` line on stderr. Without that field it reads once.
 
-State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "blocked_pct", "step"} and, once the
-pass of a block was said, "told" (the `blocks` value it was said for), one file per
+State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "blocked_pct", "step"}, one file per
 session so parallel sessions never write the same file; files older than PRUNE_SECONDS are removed on write. The
-write of `told` changes no state file's life: it removes none, keeps the file's modification time, and writes nothing
-when that time cannot be kept. The session key is the session id when it is a safe file name, else a digest of the transcript path. When the
+session key is the session id when it is a safe file name, else a digest of the transcript path. When the
 state cannot be written the stop is not blocked (stderr says so), so a broken state folder can never block
-every turn.
+every turn. The line of a pass after a block is recorded apart, in <session key>.told beside it (the `blocked_at` of
+the block it was said for), so such a pass writes no state file; that write removes only `.told` files older than
+PRUNE_SECONDS, and a record that cannot be read or written changes no answer: the line may repeat.
 
 Lane check (lane_ledger.stop_verdict), after the context part and only when usage is under the block level: the
 waiting rows of this session without a holding blocker, the background lanes that returned and were not marked
@@ -454,38 +454,23 @@ def load_state(folder, key):
     except (OSError, ValueError):
         return {"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}
     blocks = data.get("blocks") if isinstance(data, dict) else None
-    state = {"blocks": blocks if isinstance(blocks, int) and blocks >= 0 else 0,
-             "blocked_at": data.get("blocked_at") if isinstance(data.get("blocked_at"), (int, float)) else None,
-             "blocked_pct": data.get("blocked_pct") if isinstance(data.get("blocked_pct"), int) else None,
-             "step": data.get("step") if isinstance(data.get("step"), int) else None}
-    told = data.get("told")  # only there once a pass was said, so a new cycle's state has four fields
-    if isinstance(told, int) and not isinstance(told, bool) and 1 <= told <= state["blocks"]:
-        state["told"] = told
-    return state
+    return {"blocks": blocks if isinstance(blocks, int) and blocks >= 0 else 0,
+            "blocked_at": data.get("blocked_at") if isinstance(data.get("blocked_at"), (int, float)) else None,
+            "blocked_pct": data.get("blocked_pct") if isinstance(data.get("blocked_pct"), int) else None,
+            "step": data.get("step") if isinstance(data.get("step"), int) else None}
 
 
-def save_state(folder, key, state, keep_age=False):
-    """True when written. Old files of other sessions are pruned on the way. `keep_age` is for a write that records
-    something beside the block record, so no file's life changes: nothing is pruned and the new file takes the old
-    one's modification time; when it cannot, nothing is written."""
+def save_state(folder, key, state):
+    """True when written. Old files of other sessions are pruned on the way."""
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        before = os.stat(folder / f"{key}.json") if keep_age else None
         fd, tmp = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(folder))
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(state, fh)
-        if keep_age:
-            try:
-                os.utime(tmp, ns=(before.st_atime_ns, before.st_mtime_ns))
-            except OSError:
-                os.unlink(tmp)
-                raise
         os.replace(tmp, folder / f"{key}.json")
     except OSError as exc:
         warn(f"state not written ({type(exc).__name__}: {exc}); stop not blocked")
         return False
-    if keep_age:
-        return True
     cutoff = time.time() - PRUNE_SECONDS
     for old in folder.glob("*.json"):
         try:
@@ -561,6 +546,38 @@ def passed_notice(pct, blocked_pct, compact):
     return f"context {pct}%: passed, a handoff was saved after the block; {then}"
 
 
+def told_before(folder, key, blocked_at):
+    """True when the line of the block made at `blocked_at` is on record. The record only says whether to print the
+    line; no stop passes or blocks on it."""
+    try:
+        return float(load_sibling("devenv_state").regular_text(folder / f"{key}.told")) == blocked_at
+    except Exception:  # none, or one that cannot be read: the line is printed
+        return False
+
+
+def record_told(folder, key, blocked_at):
+    """Records `blocked_at` in <key>.told and removes the records past PRUNE_SECONDS; a failure only repeats the
+    line."""
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(folder))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(repr(blocked_at))
+            os.replace(tmp, folder / f"{key}.told")  # a link is replaced, never written through
+        except OSError:
+            os.unlink(tmp)
+            raise
+        cutoff = time.time() - PRUNE_SECONDS
+        for old in folder.glob("*.told"):
+            try:
+                if old.lstat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                pass
+    except Exception as exc:  # the stop's answer and exit code stay as decided
+        warn(f"pass line not recorded ({type(exc).__name__}: {exc}); it may repeat")
+
+
 def context_part(data, root, settings, home=None):
     """(output or None, usage at or over the block level). Usage is read even when `stop_hook_active` is true, so
     the lane check stays out at that level; the context output itself passes such a stop."""
@@ -597,10 +614,9 @@ def context_part(data, root, settings, home=None):
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
             handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home, data.get("cwd"))
         if handed_off:
-            if state["blocked_at"] is None or state["blocks"] < 1 or state.get("told") == state["blocks"]:
+            if state["blocked_at"] is None or state["blocks"] < 1 or told_before(folder, key, state["blocked_at"]):
                 return None, True
-            state["told"] = state["blocks"]
-            save_state(folder, key, state, keep_age=True)  # a failed write repeats the line; the stop still passes
+            record_told(folder, key, state["blocked_at"])
             return {"systemMessage": passed_notice(pct, state["blocked_pct"], compact)}, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):
