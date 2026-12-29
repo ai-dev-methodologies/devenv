@@ -56,7 +56,8 @@ prints one `transcript stale` line on stderr. Without that field it reads once.
 State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", "blocked_pct", "step"} and, once the
 pass of a block was said, "told" (the `blocks` value it was said for), one file per
 session so parallel sessions never write the same file; files older than PRUNE_SECONDS are removed on write. The
-session key is the session id when it is a safe file name, else a digest of the transcript path. When the
+write of `told` changes no state file's life: it removes none, keeps the file's modification time, and writes nothing
+when that time cannot be kept. The session key is the session id when it is a safe file name, else a digest of the transcript path. When the
 state cannot be written the stop is not blocked (stderr says so), so a broken state folder can never block
 every turn.
 
@@ -457,22 +458,34 @@ def load_state(folder, key):
              "blocked_at": data.get("blocked_at") if isinstance(data.get("blocked_at"), (int, float)) else None,
              "blocked_pct": data.get("blocked_pct") if isinstance(data.get("blocked_pct"), int) else None,
              "step": data.get("step") if isinstance(data.get("step"), int) else None}
-    if isinstance(data.get("told"), int):  # only there once a pass was said, so a new cycle's state has four fields
-        state["told"] = data["told"]
+    told = data.get("told")  # only there once a pass was said, so a new cycle's state has four fields
+    if isinstance(told, int) and not isinstance(told, bool) and 1 <= told <= state["blocks"]:
+        state["told"] = told
     return state
 
 
-def save_state(folder, key, state):
-    """True when written. Old files of other sessions are pruned on the way."""
+def save_state(folder, key, state, keep_age=False):
+    """True when written. Old files of other sessions are pruned on the way. `keep_age` is for a write that records
+    something beside the block record, so no file's life changes: nothing is pruned and the new file takes the old
+    one's modification time; when it cannot, nothing is written."""
     try:
         folder.mkdir(parents=True, exist_ok=True)
+        before = os.stat(folder / f"{key}.json") if keep_age else None
         fd, tmp = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(folder))
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(state, fh)
+        if keep_age:
+            try:
+                os.utime(tmp, ns=(before.st_atime_ns, before.st_mtime_ns))
+            except OSError:
+                os.unlink(tmp)
+                raise
         os.replace(tmp, folder / f"{key}.json")
     except OSError as exc:
         warn(f"state not written ({type(exc).__name__}: {exc}); stop not blocked")
         return False
+    if keep_age:
+        return True
     cutoff = time.time() - PRUNE_SECONDS
     for old in folder.glob("*.json"):
         try:
@@ -584,10 +597,10 @@ def context_part(data, root, settings, home=None):
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
             handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home, data.get("cwd"))
         if handed_off:
-            if state["blocked_at"] is None or state.get("told") == state["blocks"]:
+            if state["blocked_at"] is None or state["blocks"] < 1 or state.get("told") == state["blocks"]:
                 return None, True
             state["told"] = state["blocks"]
-            save_state(folder, key, state)  # a failed write repeats the line next turn; the stop still passes
+            save_state(folder, key, state, keep_age=True)  # a failed write repeats the line; the stop still passes
             return {"systemMessage": passed_notice(pct, state["blocked_pct"], compact)}, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):

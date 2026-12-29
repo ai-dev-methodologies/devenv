@@ -840,11 +840,27 @@ class HandoffPassLineTests(LaneCase):
     NEVER = "no further block in this fill cycle"
     LOW = "## context-guard\nblock: 80\n"  # the next block comes before auto-compaction, so nothing is added
 
-    def state_file(self):
-        return self.root / "context-guard" / f"{SESSION}.json"
+    def state_file(self, session=SESSION):
+        return self.root / "context-guard" / f"{session}.json"
 
     def read_state(self):
         return json.loads(self.state_file().read_text(encoding="utf-8"))
+
+    def age(self, path, seconds):
+        then = time.time() - seconds
+        os.utime(path, (then, then))
+
+    def stop_in_process(self, module, name):
+        """One stop run in this process with `module.name` raising: (exit code, output or None, stderr)."""
+        hook = load("hook_context")
+        stdin = io.StringIO(json.dumps(self.payload(last_assistant_message="")))
+        out, err = io.StringIO(), io.StringIO()
+        env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stdin", stdin), \
+                mock.patch.object(module, name, side_effect=OSError("full")), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = hook.main(["--root", str(self.root), "--home", str(self.home)])
+        return code, json.loads(out.getvalue() or "null"), err.getvalue()
 
     def put_state(self, **fields):
         """A state file as the engine before this line wrote it: four fields, one block made."""
@@ -942,23 +958,16 @@ class HandoffPassLineTests(LaneCase):
                 self.assert_line(*self.stop(), 95, self.NEVER)
 
     def test_a_state_that_cannot_be_written_repeats_the_line_and_still_passes(self):
-        hook = load("hook_context")
         self.user_rules(self.LOW)
         self.put_state(blocked_pct=85)
         self.handoff(SESSION)
         self.at(85)
-        env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
         for attempt in (1, 2):
             with self.subTest(attempt=attempt):
-                stdin = io.StringIO(json.dumps(self.payload(last_assistant_message="")))
-                out, err = io.StringIO(), io.StringIO()
-                with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stdin", stdin), \
-                        mock.patch.object(hook.tempfile, "mkstemp", side_effect=OSError("full")), \
-                        redirect_stdout(out), redirect_stderr(err):
-                    code = hook.main(["--root", str(self.root), "--home", str(self.home)])
-                self.assertEqual(0, code, err.getvalue())
-                self.assertEqual(self.line(85, "blocks again at 90%"), json.loads(out.getvalue() or "null"))
-                self.assertIn("state not written", err.getvalue())
+                code, out, err = self.stop_in_process(tempfile, "mkstemp")
+                self.assertEqual(0, code, err)
+                self.assertEqual(self.line(85, "blocks again at 90%"), out)
+                self.assertIn("state not written", err)
 
     def test_a_waiting_row_does_not_block_this_pass(self):
         self.user_rules(self.LOW)
@@ -975,6 +984,80 @@ class HandoffPassLineTests(LaneCase):
         self.at(10)
         self.assert_silent(*self.stop())
         self.assertEqual({"blocks": 0, "blocked_at": None, "blocked_pct": None, "step": None}, self.read_state())
+
+    def test_the_line_is_recorded_without_pruning_another_session(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        other = self.state_file(OTHER_SESSION)  # at the cap, its file past the prune age
+        other.write_text(json.dumps({"blocks": 2, "blocked_at": time.time() - 9 * 86400, "blocked_pct": 85,
+                                     "step": None}), encoding="utf-8")
+        self.age(other, hook_context.PRUNE_SECONDS + 86400)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.assert_silent(*self.stop(session_id=OTHER_SESSION))  # still at the cap, as without the line
+
+    def test_recording_the_line_does_not_make_the_state_younger(self):
+        self.user_rules(self.LOW)
+        old = hook_context.PRUNE_SECONDS + 86400
+        self.put_state(blocked_at=time.time() - old, blocked_pct=85)
+        self.age(self.state_file(), old)
+        self.age(self.handoff(SESSION), 2 * 86400)  # after the block, too old to count before a first one
+        self.at(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.assert_blocked(*self.stop(session_id=OTHER_SESSION))  # its write prunes the states past the age
+        self.assertIn("block 1 of 2", self.assert_blocked(*self.stop()))  # as without the line
+
+    def test_a_line_whose_state_age_cannot_be_kept_is_not_recorded(self):
+        self.user_rules(self.LOW)
+        self.put_state(blocked_pct=85)
+        self.age(self.state_file(), 30)
+        self.handoff(SESSION)
+        self.at(85)
+        before = self.state_file().read_bytes(), self.state_file().stat().st_mtime_ns
+        code, out, err = self.stop_in_process(os, "utime")
+        self.assertEqual(0, code, err)
+        self.assertEqual(self.line(85, "blocks again at 90%"), out)
+        self.assertIn("state not written", err)
+        self.assertEqual(before, (self.state_file().read_bytes(), self.state_file().stat().st_mtime_ns))
+        self.assertEqual([self.state_file().name], os.listdir(self.state_file().parent), "no temporary file left")
+
+    def test_a_told_of_true_is_not_read_as_the_first_block(self):
+        self.user_rules(self.LOW)
+        self.put_state(blocked_pct=85, told=True)
+        self.handoff(SESSION)
+        self.at(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+
+    def test_a_told_above_the_block_count_silences_no_later_block(self):
+        self.user_rules(self.LOW + "max-blocks: 3\n")
+        self.put_state(blocked_pct=85, told=2)
+        self.block_then_handoff(90)  # the second block
+        self.assert_line(*self.stop(), 90, "blocks again at 95%")
+
+    def test_a_state_with_no_block_counted_says_nothing(self):
+        self.user_rules(self.LOW)
+        self.put_state(blocks=0, blocked_pct=85)
+        self.handoff(SESSION)
+        self.at(85)
+        self.assert_silent(*self.stop())
+
+    def test_the_guard_turned_off_after_a_block_says_nothing(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.user_rules(self.LOW + "off: true\n")
+        self.assert_silent(*self.stop())
+
+    def test_a_handoff_in_a_refused_folder_blocks_again_and_says_nothing(self):
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)  # .devenv-handoff/ is not ignored: refused
+        self.user_rules(self.LOW)
+        self.at(85)
+        self.assert_blocked(*self.stop())
+        time.sleep(0.05)
+        sessions = self.proj / ".devenv-handoff" / "sessions"
+        sessions.mkdir(parents=True)
+        shutil.copy(self.handoff(SESSION), sessions / "2026-11-10-demo-session.tmp")
+        proc, out = self.stop()
+        self.assertIn("block 2 of 2", self.assert_blocked(proc, out))
+        self.assertNotIn("systemMessage", out)
 
 
 class SectionReaderTests(unittest.TestCase):
