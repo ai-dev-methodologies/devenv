@@ -235,7 +235,9 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 STATE_STEM = "devenv_stat"  # the state tool's name without its last letter, so `devenv_stat?.py` matches too
-BRACE_LIST = re.compile(r"\{([^{}\s]*,[^{}\s]*)\}")  # an innermost `{a,b}` list (its word: expand_braces)
+# an innermost `{a,b}` list (its word: expand_braces); the part before its first comma holds none, for an open `{` with
+# many commas behind it was read again from each of them
+BRACE_LIST = re.compile(r"\{([^{},\s]*,[^{}\s]*)\}")
 BRACE_ROUNDS = 64  # expansions per command; a command with more lists keeps the rest unexpanded
 DROPPED = re.compile(r"[\"'$\\`{},]")
 WORD_BREAK = re.compile(r"[\s;&|()<>]+")
@@ -996,13 +998,19 @@ def copy_pairs(cmd, args, cased, pieces=frozenset()):
 
 
 # a quoted word with a blank in it (or a blank after a backslash): the text reading splits it into pieces
-QUOTED_BLANK = re.compile(r"'[^']*\s[^']*'|\"[^\"]*\s[^\"]*\"|\S*\\\s\S*")
+# the part before the first blank holds none and the third form starts only at a word start or behind a quote: an open
+# quote before many blanks and a long word were read again from each of their characters
+QUOTED_BLANK = re.compile(r"'[^'\s]*\s[^']*'|\"[^\"\s]*\s[^\"]*\"|(?<![^\s'\"])\S*\\\s\S*")
+QUOTED_ONLY = re.compile(QUOTED_BLANK.pattern.rsplit("|", 1)[0])  # the same where no blank follows a backslash
 
 
 def quoted_pieces(command, spell):
     """The words (spelled by `spell`, then collapse) that the text reading splits out of one quoted shell word with
     a blank in it: they are no whole name, so copy_pairs joins no `<folder>/<name>` with them."""
-    return frozenset(collapse(w) for q in QUOTED_BLANK.findall(command) for w in spell(q).split())
+    # ceiling: with such a blank anywhere (a line continuation is one), a word with many quotes is still read to its end
+    # from behind each of them (12,000 in one word: past 5 s for the call); read the blanks by hand when that is seen
+    words = QUOTED_BLANK if re.search(r"\\\s", command) else QUOTED_ONLY
+    return frozenset(collapse(w) for q in words.findall(command) for w in spell(q).split())
 
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "oksh", "pdksh", "yash", "ash", "hush", "rbash", "posh", "csh",
@@ -3152,8 +3160,9 @@ BASH_GUARD_REASON = (GUARD_REASON + " This command was judged to end lean mode: 
 
 def expand_braces(text):
     """`pre{a,b}post` -> `preapost prebpost`, innermost lists first, at most BRACE_ROUNDS lists."""
+    at = 0  # no list before it: the text before the word just expanded was searched and has not changed
     for _ in range(BRACE_ROUNDS):
-        m = BRACE_LIST.search(text)
+        m = BRACE_LIST.search(text, at)
         if m is None:
             break
         # the word around the list, found by hand: a lazy `\S*?` before the list made each search scan the rest of
@@ -3165,6 +3174,7 @@ def expand_braces(text):
             end += 1
         pre, post = text[start:m.start()], text[m.end():end]
         text = text[:start] + " ".join(pre + alt + post for alt in m.group(1).split(",")) + text[end:]
+        at = start
     return text
 
 
