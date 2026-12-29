@@ -338,6 +338,22 @@ class RefusalTests(Case):
                     self.save(self.wt, "the secret removed")
                     self.assertIn(f"--leave-out {name}", self.refused(self.judge("--dry-run"), f"{name}: {kind}"))
 
+    def test_b2_a_secret_in_a_patch_that_a_document_holds(self):
+        """An indented patch, a quoted one and the two marks of a merge commit's: any run of marks before the secret."""
+        key, body = "sk" + "-" + "Ab1" * 8, ["+b1/" * 16] * 3  # a body whose own first character is a mark
+        for kind, lines in (("sk- API key", [key]), (CH.KEY_KIND, body)):
+            for head in ("    -", "> -", "--"):
+                with self.subTest(kind=kind, head=head):
+                    self.change("".join(f"{head}{line}\n" for line in lines), "docs/a.md")
+                    self.assertIn("--leave-out docs/a.md",
+                                  self.refused(self.judge("--dry-run"), f"docs/a.md: {kind}"))
+        self.refused(self.judge())
+
+    def test_b1_a_folder_name_made_of_the_home_path_at_the_head_of_a_line(self):
+        """Its own first character is a mark, so only the text as it is holds it."""
+        self.change(str(self.home).replace("/", "-") + "/x\n", "docs/a.md")
+        self.refused(self.judge(), "docs/a.md: home folder path")
+
     def test_b1_the_home_folder_in_a_tools_folder_name_and_the_name_in_another_case(self):
         for kind, text in (("home folder path", f"projects/{str(self.home).replace('/', '-')}-proj/x"),
                            ("git user name", f"by {WHO.lower()}."), ("git user name", f"by {WHO.upper()}.")):
@@ -763,6 +779,9 @@ class ConfirmTests(Case):
 
     def test_a_fixed_finding_not_closed_without_its_h_line_goes_to_the_user(self):
         self.shown(self.confirmed("F1 · closed (a.py:1)", "F2 · not closed (H1)"), "F2")
+
+    def test_a_fixed_finding_closed_in_bold_or_code_is_recorded(self):
+        self.assertIn("review record", self.confirmed("**F1** · closed (a.py:1)", "F2 · **`closed`** (a.py:2)"))
 
     def test_a_fixed_finding_not_closed_with_its_h_line_is_recorded(self):
         line = self.confirmed("F1 · closed (a.py:1)", "F2 · not closed (H1)",

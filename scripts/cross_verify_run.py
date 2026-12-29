@@ -1552,7 +1552,9 @@ ASK_SECTIONS = ("Purpose", "Decided limits", "Questions")
 ASK_COMMENT = re.compile(r"<!--.*?-->", re.S)
 UNFILLED = re.compile(r"<<[^<>\n]*>>")
 OWN_QUESTIONS = 3  # the questions of its own a unit may ask beside the fixed ones
-LINE_MARK = re.compile(r"(?m)^[+\- ]")
+# every mark at the head of a line but a `+` right before the text: it may be the first character of a key body, whose
+# line is known by its length, and no secret form is hidden by a `+` before it
+LINE_MARK = re.compile(r"(?m)^[+\-> ]*[\-> ]")
 ANSWER_LINE = re.compile(r"^(?:- )?([QF][0-9]+)(?: ·|:)[ \t]*(.*)$")
 SHELL_CALL = re.compile(r"-l?c")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -1681,12 +1683,11 @@ def section_of(text, head):
 
 
 def readings(text):
-    """The texts the search reads for every file that would be sent, a patch or not: the text as it is, then without the
-    first `+`, `-` or space of each line, then without the next one too. A patch puts such a mark before each line, and
-    a form that looks at what stands left of it, or at a whole line, misses a secret at the head of a line behind it;
-    the second time is for a patch that is itself a file of the unit."""
-    once = LINE_MARK.sub("", text)
-    return text, once, LINE_MARK.sub("", once)
+    """The two texts the search reads for every file that would be sent, a patch or not: the text as it is, then without
+    the marks at the head of each line (LINE_MARK). A patch puts `+`, `-` or a space there, a patch that is quoted,
+    indented or itself a file of the unit more of them, and a form that looks at what stands left of it, or at a whole
+    line, misses a secret behind them. A hit in either text counts."""
+    return text, LINE_MARK.sub("", text)
 
 
 def command_text(command):
@@ -2241,7 +2242,8 @@ class Judge:
         preps = [r for r in lines[:lines.index(end)] if r.get("kind") == PREP]
         asked = preps[-1].get("asked") if preps else None
         text = answer_text(answer)  # None: moved or gone since, which `review record` judges
-        given = dict(m.groups() for m in map(ANSWER_LINE.match, (text or "").split("\n")) if m)
+        plain = re.sub(r"[*`]", "", text or "")  # an answer may set its words in bold or as code
+        given = dict(m.groups() for m in map(ANSWER_LINE.match, plain.split("\n")) if m)
         missing = [q for q in asked if given.get(q, "not answered").lower().startswith("not answered")] \
             if isinstance(asked, list) and text is not None else []
         if missing:
