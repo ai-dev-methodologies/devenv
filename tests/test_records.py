@@ -4,10 +4,12 @@ Every test uses a temporary HOME and a temporary repository, so no real rules fi
 In-process calls pass a clock to records.main; the command line has no time argument.
 """
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -618,6 +620,246 @@ class ConcurrencyTests(Case):
         self.assertEqual(6, proc.returncode, out + err)
         rows = [ln for ln in self.read(f"{AREA}/_registry.md").splitlines() if ln.startswith("| x |")]
         self.assertEqual(["| x | Completed 2099-01-01 00:00 | later |"], rows)
+
+
+WROTE = f"wrote: {AREA}/_registry.md (tracked)\n"
+
+
+def item(number: int, impact: str, mark: str = " ") -> str:
+    return (f"- [{mark}] **TD-{number:03d}**: item {DASH} Impact: {impact} · Source: s · "
+            f"Created: 2026-11-01\n")
+
+
+class DebtLineCase(Case):
+    def setUp(self):
+        super().setUp()
+        self.init()
+
+    def debts(self, *lines, repo=None):
+        self.put((repo or self.repo) / AREA / "_tech-debt.md",
+                 "# Tech debt (engine)\n\n## Priority\n\n" + "".join(lines) + "\n## Resolved\n")
+
+    def order(self, name: str, body: str = "nothing named\n", repo=None):
+        self.put((repo or self.repo) / AREA / f"{name}-order.md", f"# order {name}\n\n{body}")
+
+    def row(self, report: str, status: str = "Completed", repo=None):
+        code, out, err = self.call("add", repo or self.repo, "engine", report, status, "done")
+        self.assertEqual((0, ""), (code, err), out)
+        return out
+
+    def command(self, repo=None) -> str:
+        return (f"{shlex.quote(sys.executable)} ~/.claude/scripts/devenv_engine.py records resolve "
+                f"{shlex.quote(str(repo or self.repo))} engine TD-NNN '<commit>'")
+
+    def line(self, what: str, repo=None) -> str:
+        return f"next: open debt: {what}; for each one this unit fixed, run {self.command(repo)}\n"
+
+
+class DebtLineTests(DebtLineCase):
+    def test_S2_a_completed_row_names_the_open_debt_of_its_order(self):
+        self.debts(item(1, "medium"))
+        self.order("plan-a", "Fix TD-001 here.\n")
+        out = self.row("plan-a")
+        self.assertEqual(WROTE + self.line("named by the order TD-001"), out)
+        parts = shlex.split(out.split("; for each one this unit fixed, run ")[1])
+        self.assertEqual(["~/.claude/scripts/devenv_engine.py", "records"], parts[1:3])
+        argv = [{"TD-NNN": "TD-001", "<commit>": "abc123"}.get(p, p) for p in parts[3:]]
+        proc = subprocess.run([parts[0], str(SCRIPT), *argv], capture_output=True, text=True, encoding="utf-8",
+                              env=self.env(), cwd=str(self.tmp), timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("- [x] **TD-001**: abc123", self.read(f"{AREA}/_tech-debt.md"))
+
+    def test_S2b_a_number_followed_by_a_particle_is_read(self):
+        self.debts(item(1, "medium"))
+        self.order("plan-a", "TD-001은 닫고 간다.\n")
+        self.assertEqual(WROTE + self.line("named by the order TD-001"), self.row("plan-a"))
+
+    def test_S4_a_superseded_row_names_it_too(self):
+        self.debts(item(1, "medium"))
+        self.order("plan-a", "Fix TD-001 here.\n")
+        self.assertEqual(WROTE + self.line("named by the order TD-001"), self.row("plan-a-order.md", "Superseded"))
+
+    def test_S6_an_open_high_item_the_order_does_not_name(self):
+        self.debts(item(3, "high (guard)"), item(4, "medium"), item(5, "low"))
+        self.order("plan-a")
+        self.assertEqual(WROTE + self.line("high TD-003"), self.row("plan-a"))
+
+    def test_S11_eight_numbers_are_named_and_the_rest_counted(self):
+        self.debts(*(item(n, "high") for n in range(1, 12)))
+        self.order("plan-a")
+        shown = ", ".join(f"TD-{n:03d}" for n in range(1, 9))
+        self.assertEqual(WROTE + self.line(f"high {shown} and 3 more"), self.row("plan-a"))
+
+    def test_S12_a_debt_file_that_cannot_be_read_is_one_line_and_exit_0(self):
+        self.order("plan-a", "Fix TD-001 here.\n")
+        (self.repo / AREA / "_tech-debt.md").write_bytes(b"\xff\n")
+        code, out, err = self.call("add", self.repo, "engine", "plan-a", "Completed", "done")
+        self.assertEqual((0, ""), (code, err), out)
+        self.assertEqual(WROTE + "next: the open debt cannot be read (UnicodeDecodeError)\n", out)
+        self.assertIn("| plan-a | Completed", self.read(f"{AREA}/_registry.md"))
+
+    def test_P1_a_report_that_is_no_order_gets_no_line(self):
+        self.debts(item(1, "high"))
+        self.order("plan-a", "Fix TD-001 here.\n")
+        self.assertEqual(WROTE, self.row("report-a"))
+
+    def test_P3_an_active_row_gets_no_line(self):
+        self.debts(item(1, "high"))
+        self.order("plan-a", "Fix TD-001 here.\n")
+        self.assertEqual(WROTE, self.row("plan-a", "Active"))
+
+    def test_P5_a_resolved_number_and_an_unnamed_low_item_get_no_line(self):
+        self.debts(item(1, "high"), item(2, "low"), item(3, "medium"))
+        self.order("plan-a", "Fix TD-001 here.\n")
+        self.assertEqual(0, self.call("resolve", self.repo, "engine", "TD-001", "abc")[0])
+        self.assertIn("- [ ] **TD-001**", self.read(f"{AREA}/_tech-debt.md"), "resolve leaves the open line")
+        self.assertEqual(WROTE, self.row("plan-a"))
+
+    def test_P7_findings_left_in_the_last_round_are_not_announced(self):
+        self.debts()
+        self.order("plan-a")
+        self.put(self.repo / ".improve" / "state" / "review-rounds.tsv",
+                 f"plan-a\t1\t0\t3\t4\t{'0' * 64}\t2026-11-12T00:00:00Z\treview-archive/plan-a.md\n")
+        self.assertEqual(WROTE, self.row("plan-a"))
+
+    def test_P13_a_sealed_order_without_a_marker_is_refused_as_before(self):
+        self.debts(item(1, "high"))
+        self.order("plan-a", "Fix TD-001 here.\n")
+        self.put(self.repo / ".improve" / "state" / "dispatch-seal" / "plan-a.json",
+                 json.dumps({"order": "plan-a", "area": str(self.repo / AREA), "entries": [{}]}))
+        code, out, err = self.call("add", self.repo, "engine", "plan-a", "Completed", "done")
+        self.assertEqual((6, ""), (code, out), err)
+        self.assertEqual("records: plan-a: the order plan-a is sealed and has no closed marker; run dispatch close "
+                         "on it first (Active and Superseded rows are taken)\n", err)
+
+    def test_P16_a_linked_worktree_reads_only_its_own_orders_and_debt(self):
+        self.debts(item(900, "high"))
+        self.order("plan-a", "Fix TD-900 here.\n")
+        linked = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(linked))
+        self.init(repo=linked)
+        self.order("plan-a", repo=linked)
+        self.assertEqual(WROTE, self.row("plan-a", repo=linked))
+
+
+class UnitsTests(Case):
+    """Seals, closed markers, merge records and ledger rows are written as dispatch_check and review_rounds write
+    them; only the keys `records units` reads are filled."""
+
+    HOUR = 3_600_000_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.seals = self.repo / ".improve" / "state" / "dispatch-seal"
+        self.seals.mkdir(parents=True)
+
+    @staticmethod
+    def text(grade: str, stage: str = "구현", above: str = "", below: str = "") -> str:
+        return f"# 발주: x\n\n영역: engine · 등급: {grade} · 단계: {stage}\n{above}\n## 맥락\n{below}\n"
+
+    def unit(self, name: str, grade: str = "③", order: int = 1, paths=None, texts=None, marker=None,
+             hours: float = 1.0, area=None):
+        """A closed order: one seal entry per text of `texts`, its marker `order` hours after its first entry's day."""
+        made = order * 1000 * self.HOUR
+        folder = area or self.repo / AREA
+        entries = [{"made_ns": made + i * self.HOUR // 10, "texts": {str(folder / f"{name}-order.md"): text}}
+                   for i, text in enumerate(texts or [self.text(grade)])]
+        self.put(self.seals / f"{name}.json", json.dumps({"order": name, "area": str(folder), "entries": entries}))
+        data = marker if marker is not None else {"order": name, "first_closed": made + int(hours * self.HOUR)}
+        self.put(self.seals / f"{name}.closed", json.dumps(data))
+        if paths:
+            record = json.dumps({"order": name, "area": str(folder), "branch": "fix/x", "into": "main",
+                                 "tree": str(self.repo), "common": str(self.repo / ".git"), "tip": "a" * 40,
+                                 "base": "b" * 40, "merge": "c" * 40, "paths": paths, "made_ns": made}).encode("utf-8")
+            done = json.dumps({"done": hashlib.sha256(record).hexdigest()}).encode("ascii")
+            with (self.seals / "merges.jsonl").open("ab") as fh:
+                fh.write(record + b"\n" + done + b"\n")
+
+    def rounds(self, key: str, *found):
+        with (self.seals.parent / "review-rounds.tsv").open("a", encoding="utf-8", newline="\n") as fh:
+            for n, (h, m, low) in enumerate(found, 1):
+                fh.write(f"{key}\t{n}\t{h}\t{m}\t{low}\t{'0' * 64}\t2026-11-12T00:00:00Z\treview-archive/x.md\n")
+
+    def units(self, *more, repo=None):
+        code, out, err = self.call("units", repo or self.repo, "engine", *more)
+        self.assertEqual((0, ""), (code, err), out)
+        return out.splitlines()
+
+    def test_S14_one_line_per_unit_and_grade_and_one_of_what_is_not_listed(self):
+        two = ["scripts/a.py", "scripts/b.py"]
+        self.unit("u-same", "③", 1, two, hours=2.1)
+        self.rounds("u-same-goal", (1, 2, 0), (0, 1, 1))
+        self.rounds("u-same", (0, 3, 4))
+        self.rounds("u-same-judge", (2, 1, 1), (0, 0, 0))
+        self.unit("u-over", "④", 2, two)
+        self.unit("u-under", "②", 3, two)
+        self.unit("u-lowered", "②", 4, two, texts=[self.text("②"), self.text("②", above="등급 내림: a reason\n")])
+        self.unit("u-nomerge", "①", 5)
+        self.unit("u-dropped", "③", 6, marker={"order": "u-dropped", "abandoned": True})
+        self.unit("u-look", "③", 7, texts=[self.text("③", stage="탐색")])
+        self.unit("u-other", "③", 8, two, area=self.repo / ".claude" / "reports" / "other")
+        self.put(self.seals / "u-broken.closed", "{")
+        grades = [
+            "① 1 unit: same 0 over 0 under 0 lowered 0 unknown 1; units with H: goal 0 of 0, review 0 of 0, "
+            "judge 0 of 0",
+            "② 2 units: same 0 over 0 under 1 lowered 1 unknown 0; units with H: goal 0 of 0, review 0 of 0, "
+            "judge 0 of 0",
+            "③ 1 unit: same 1 over 0 under 0 lowered 0 unknown 0; units with H: goal 1 of 1, review 0 of 1, "
+            "judge 1 of 1",
+            "④ 1 unit: same 0 over 1 under 0 lowered 0 unknown 0; units with H: goal 0 of 0, review 0 of 0, "
+            "judge 0 of 0",
+            "not listed: 1 abandoned, 0 undone, 1 not read",
+        ]
+        none = " goal H - review H - judge H -"
+        lines = [
+            "u-same ③ changed ③ same 2.1h goal H 1>0 review H 0 judge H 2>0 review left M 3 L 4",
+            "u-over ④ changed ③ over 1.0h" + none,
+            "u-under ② changed ③ under 1.0h" + none,
+            "u-lowered ② changed ③ lowered 1.0h" + none,
+            "u-nomerge ① changed - unknown 1.0h" + none,
+        ]
+        self.assertEqual(lines + grades, self.units())
+        self.assertEqual(lines[-1:] + grades, self.units("--last", "1"), "--last cuts the unit lines only")
+        code, out, err = self.call("units", self.repo, "engine", "--last", "0")
+        self.assertEqual((2, ""), (code, out), err)
+
+    def test_S15_a_broken_ledger_line_exits_5_with_one_line(self):
+        self.unit("u-same")
+        self.put(self.seals.parent / "review-rounds.tsv", "broken\n")
+        code, out, err = self.call("units", self.repo, "engine")
+        self.assertEqual((5, ""), (code, out), err)
+        self.assertTrue(err.startswith("records: ledger line 1 does not parse"), err)
+        self.assertEqual(1, len(err.splitlines()), err)
+
+    def test_grade_gates_count_and_a_broken_section_leaves_the_changed_grade_unknown(self):
+        self.unit("u-gate", "④", paths=["hooks/x.py"])
+        layer = self.repo / ".claude" / "devenv.local.md"
+        self.put(layer, "## grade-gates\ngate: hooks/**\n")
+        self.assertTrue(self.units()[0].startswith("u-gate ④ changed ④ same "), self.units())
+        self.put(layer, "## grade-gates\n- gate: hooks/**\n")
+        lines = self.units()
+        self.assertTrue(lines[0].startswith("u-gate ④ changed - unknown "), lines)
+        said = [ln for ln in lines if ln.startswith("grade-gates not read: ")]
+        self.assertEqual(1, len(said), lines)
+
+    def test_a_lowered_line_counts_only_above_the_first_section(self):
+        self.unit("u-quoted", "②", paths=["a.py", "b.py"],
+                  texts=[self.text("②", below="등급 내림: quoted in the body\n")])
+        self.assertTrue(self.units()[0].startswith("u-quoted ② changed ③ under "), self.units())
+
+    def test_an_undone_marker_is_only_counted(self):
+        self.unit("u-undone", marker={"order": "u-undone", "first_closed": 1, "undone": "2026-11-12T00:00:00Z"})
+        self.assertEqual(["not listed: 0 abandoned, 1 undone, 0 not read"], self.units())
+
+    def test_a_linked_worktree_compares_with_the_main_tree_and_needs_the_area_folder(self):
+        self.unit("u-same")
+        linked = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(linked))
+        code, out, err = self.call("units", linked, "engine")
+        self.assertEqual((5, "", f"records: no area folder: {AREA}\n"), (code, out, err))
+        self.init(repo=linked)
+        self.assertTrue(self.units(repo=linked)[0].startswith("u-same ③ "), self.units(repo=linked))
 
 
 if __name__ == "__main__":

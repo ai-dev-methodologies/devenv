@@ -6,6 +6,7 @@
   records.py debt <dir> <area> <text> --impact <text> --source <text>
   records.py resolve <dir> <area> <TD-NNN> <note>
   records.py check <dir> <area> [--row <report>]
+  records.py units <dir> <area> [--last <n>]
 
 The area folder is `<records_root>/<area>/`, with records_root from `rules_layer.py paths` of the project holding <dir>
 (`--strict` for records_root: a problem is exit 3). The base is the toplevel of <dir>: a linked worktree keeps its own
@@ -35,7 +36,11 @@ add      Appends `| <report> | <status> <YYYY-MM-DD HH:MM> | <summary> |` with t
          `undone`: a later close of the order began and did not pass (dispatch_check.undo_close). A Completed row
          written before that stays as it is, and `dispatch audit` does not list it. Active and Superseded rows are
          taken without a marker. A row written into the registry file directly is not judged here (`dispatch audit`
-         lists it).
+         lists it). After a Completed or Superseded row of an order of this area (`<name>-order.md` in the area
+         folder) one more line, `next: open debt: ...`, names the open debt numbers the order's text names and the
+         open ones of impact high, eight of each at most, with the `resolve` command that closes one (number and
+         note to fill in). No line when there is none. Open: a `- [ ]` line whose number has no `- [x]` line. When
+         the debt file or the order cannot be read, the line says so and the exit stays 0: the row is written.
 debt     Puts `- [ ] **TD-NNN**: <text> <em dash> Impact: <t> · Source: <t> · Created: <YYYY-MM-DD>` after the last
          line above `## Resolved`. NNN is one more than the highest TD-<number> in the file (three digits at least);
          a linked worktree writes TD-NEW instead, so two branches never take one number. No `## Resolved` heading
@@ -45,6 +50,14 @@ resolve  Puts `- [x] **TD-NNN**: <note> <em dash> Resolved: <YYYY-MM-DD HH:MM>` 
          for it. TD-NEW is exit 2.
 check    Exit 0 when the area folder and both files are there, 5 when not; with `--row`, 6 when no registry row has
          <report> as its first cell. Nothing is written; stdout stays empty.
+units    One line per closed implementation order of the area, the last <n> (20) by the time of the first close:
+         the grade of the sealed header, the grade of the files its merge records hold (`same`, `over`, `under`,
+         `lowered` when the order has a lowered-grade line above its first `## `, `unknown` without a merge record or
+         with a wrong `## grade-gates` line), the time from the first seal to the first close (waiting included),
+         the H of each round of the goal, review and judge lanes, and the M and L left in the last review and judge
+         round. Then one line per grade over all the units, and one with the count of what is not listed (abandoned,
+         undone, not read). The seals, markers, merge records and round ledger are the main worktree's; a tree
+         without the area folder is exit 5. Nothing is written.
 
 Writing: every writer opens the file, takes an exclusive lock (fcntl.flock, as review_rounds.py does), and checks
 that the locked file is still the one at the path (same device and inode, the path itself not followed); when
@@ -73,11 +86,14 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 REGISTRY, DEBT = "_registry.md", "_tech-debt.md"
@@ -95,6 +111,10 @@ DASH = "\u2014"  # the separator of the older lines; README files may not hold t
 PATTERN_CHARS = "#!\\*?["  # with whitespace, these change what a .gitattributes pattern matches
 REGISTRY_TEMPLATE = "# Report registry ({area})\n\n| Report | Status | Summary |\n|---|---|---|\n"
 DEBT_TEMPLATE = "# Tech debt ({area})\n\n## Priority\n\n## Resolved\n"
+HIGH = re.compile(rf"{DASH} Impact: *high(?![A-Za-z])", re.IGNORECASE)  # the impact as `debt` writes its field
+ENTRY = "~/.claude/scripts/devenv_engine.py"  # unquoted in a printed command, so the shell reads the `~`
+SHOWN = 8  # debt numbers named in one group of the line after a row
+LAST = 20  # unit lines `units` shows without --last
 LOCK_TRIES = 50  # a file replaced this many times while we wait for its lock is reported, not chased forever
 OK, FAIL, USAGE, CONFIG, FILE_ERROR, REFUSED = 0, 1, 2, 3, 5, 6
 
@@ -373,11 +393,24 @@ def unclosed(place: Place, report: str, rl) -> str | None:
     """Why a Completed row of `report` is refused, or None. The report names an order as the registry reads its
     first cell (backticks, a `.md` and an `-order` ending dropped, as dispatch_check.report_name), and as it is
     written (an order whose own name ends in `-order`); each of the two that is sealed is judged (unclosed_order)."""
+    found = (unclosed_order(place, report, n, rl) for n in order_names(report))
+    return next((why for why in found if why), None)
+
+
+def order_names(report: str) -> list:
+    """The order names `report` may stand for (unclosed)."""
     written = report.strip().strip("`").strip()
     name = written[:-len(".md")] if written.endswith(".md") else written
     name = name[:-len("-order")] if name.endswith("-order") else name
-    found = (unclosed_order(place, report, n, rl) for n in dict.fromkeys((name, written)))
-    return next((why for why in found if why), None)
+    return list(dict.fromkeys((name, written)))
+
+
+def main_places(place: Place, rl) -> tuple:
+    """(the main worktree's order seal folder, this area as a seal made there names it)."""
+    main = rl.describe_paths(place.top, main_worktree=True)
+    main_top = Path(main["toplevel"])
+    return (main_top / main["values"]["improve_root"][0] / Path(*SEAL_PARTS),
+            (main_top / main["values"]["records_root"][0] / place.area).resolve())
 
 
 def unclosed_order(place: Place, report: str, name: str, rl) -> str | None:
@@ -388,10 +421,7 @@ def unclosed_order(place: Place, report: str, name: str, rl) -> str | None:
     abandoned one, or one a later close undid (dispatch_check.undo_close)."""
     if not name or "/" in name or "\\" in name:
         return None
-    main = rl.describe_paths(place.top, main_worktree=True)
-    main_top = Path(main["toplevel"])
-    folder = main_top / main["values"]["improve_root"][0] / Path(*SEAL_PARTS)
-    area = (main_top / main["values"]["records_root"][0] / place.area).resolve()
+    folder, area = main_places(place, rl)
     seal = folder / f"{name}.json"
     if not (seal.exists() or seal.is_symlink()):
         return None
@@ -441,6 +471,51 @@ def add(place: Place, report: str, status: str, summary: str, now: datetime, rl)
         fh.flush()
         os.fsync(fh.fileno())
     return [f"wrote: {place.show(path)} ({git_state(place, path, rl)})"]
+
+
+def open_debt(text: str) -> dict:
+    """{number: its impact is high} of the open debt: a `[ ]` line whose number has no `[x]` line (`resolve` leaves
+    the open line where it was)."""
+    rows, closed = {}, set()
+    for line in text.splitlines():
+        m = TD_LINE.match(line)
+        if m and m.group(1) == " ":
+            rows[int(m.group(2))] = bool(HIGH.search(line))
+        elif m:
+            closed.add(int(m.group(2)))
+    return {n: high for n, high in rows.items() if n not in closed}
+
+
+def numbers(found) -> str:
+    found = sorted(found)
+    more = f" and {len(found) - SHOWN} more" if len(found) > SHOWN else ""
+    return ", ".join(f"TD-{n:03d}" for n in found[:SHOWN]) + more
+
+
+def debt_line(place: Place, report: str) -> list:
+    """The `next:` line after the Completed or Superseded row of an order of this area: the open debt the order's
+    text names and the open debt of impact high. [] when the report is no order here or there is none. The row is
+    written already, so what cannot be read is said in the line and nothing is raised."""
+    try:
+        orders = (place.folder / f"{n}-order.md" for n in order_names(report) if n and "/" not in n and "\\" not in n)
+        order = next((p for p in orders if p.is_file()), None)
+        if order is None:
+            return []
+        for path in (order, place.file(DEBT)):
+            inside(place.top, path, place.rule)
+        rows = open_debt(place.file(DEBT).read_text(encoding="utf-8"))
+        named = {int(n) for n in TD_ARG.findall(order.read_text(encoding="utf-8"))} & rows.keys()
+    except Stop as exc:
+        return [f"next: the open debt cannot be read ({exc.reason})"]
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"next: the open debt cannot be read ({type(exc).__name__})"]
+    high = {n for n, is_high in rows.items() if is_high} - named
+    parts = ([f"named by the order {numbers(named)}"] if named else []) + ([f"high {numbers(high)}"] if high else [])
+    if not parts:
+        return []
+    command = (f"{shlex.quote(sys.executable)} {ENTRY} records resolve {shlex.quote(str(place.top))} {place.area} "
+               f"TD-NNN '<commit>'")
+    return [f"next: open debt: {'; '.join(parts)}; for each one this unit fixed, run {command}"]
 
 
 def debt(place: Place, text: str, impact: str, source: str, now: datetime, rl) -> list:
@@ -504,6 +579,105 @@ def check(place: Place, row: str | None) -> list:
     return []
 
 
+def changed_counts(dc, paths, globs) -> dict:
+    """dispatch_check.propose's input for the files a merge changed (paths relative to the repository)."""
+    found = {"code": 0, "test": 0, "doc": 0, "gate": 0, "unresolved": []}
+    for rel in paths:
+        facts = dc.path_class(rel, False)
+        kind = "test" if facts["test"] or dc.TEST_NAME.fullmatch(facts["name"]) else \
+            "doc" if facts["doc"] and not facts["code"] else "code"
+        found[kind] += 1
+        found["gate"] += dc.is_gate(rel, False, globs)
+    return found
+
+
+def units(place: Place, last: int, rl) -> list:
+    """The lines of `units` (module docstring)."""
+    inside(place.top, place.folder, place.rule)
+    if not place.folder.is_dir():
+        raise Stop(FILE_ERROR, f"no area folder: {place.rel}")
+    dc, rr = load_sibling("dispatch_check"), load_sibling("review_rounds")
+    seals, area = main_places(place, rl)
+    rounds, paths = {}, {}
+    try:
+        top, state = rr.state_location(place.folder)
+        for row in rr.read_rows(state / rr.LEDGER_NAME, top):
+            rounds.setdefault(row[0], []).append(row[2:5])  # (H, M, L)
+    except rr.Stop as exc:
+        raise Stop(FILE_ERROR, exc.reason)
+    globs, _, problems = rl.grade_gates(None, rl.project_file(top)[0], rl.tracked_file(top))
+    merges = seals / dc.MERGES
+    records, broken = dc.written_records(merges) if merges.is_file() else ([], 0)
+    for record in records:
+        paths.setdefault(record["order"], set()).update(record["paths"])
+
+    found, dropped, undone, unread = [], 0, 0, 0
+    for marker in seals.glob("*.closed"):
+        name = marker.name[:-len(".closed")]
+        seal = dc.read_seal(seals / f"{name}.json")
+        if not isinstance(seal, dict):
+            unread += 1
+            continue
+        if Path(str(seal.get("area"))).resolve() != area:
+            continue
+        data, end = dc.first_close(marker)
+        first, latest = seal["entries"][0], seal["entries"][-1]
+        texts = latest.get("texts") if isinstance(latest.get("texts"), dict) else {}
+        text = next((t for k, t in texts.items()
+                     if Path(k).name == f"{name}{dc.ORDER_SUFFIX}" and isinstance(t, str)), "")
+        lines = text.splitlines()
+        head = next((ln for _, ln in dc.visible(lines) if ln.startswith(dc.KO_LABELS["header"])), "")
+        grade = next((g for g in dc.GRADES if f"{dc.KO_LABELS['grade']} {g}" in head), None)
+        if not data or grade is None:
+            unread += 1
+        elif head.split(dc.KO_LABELS["stage"])[-1].strip() != dc.KO_WORDS["implementation"]:
+            continue
+        elif data.get("abandoned"):
+            dropped += 1
+        elif "undone" in data:
+            undone += 1
+        else:
+            lowered = any(dc.line_after(ln, dc.KO_LABELS["lowered"])
+                          for ln in dc.header_lines(SimpleNamespace(lines=lines)))
+            found.append((end, name, grade, first.get("made_ns"), lowered))
+
+    out, totals = [], {}
+    for end, name, grade, made, lowered in sorted(found, key=lambda unit: unit[:2]):
+        real = dc.propose(changed_counts(dc, paths[name], globs))[0] if name in paths and not problems else None
+        if real is None:
+            word = "unknown"
+        elif real == grade:
+            word = "same"
+        elif dc.GRADES.index(grade) > dc.GRADES.index(real):
+            word = "over"
+        else:
+            word = "lowered" if lowered else "under"
+        hours = f"{(end - made) / 3.6e12:.1f}h" if end and type(made) is int else "?h"
+        lanes = {lane: rounds.get(name + ending, [])
+                 for lane, ending in (("goal", "-goal"), ("review", ""), ("judge", "-judge"))}
+        out.append(f"{name} {grade} changed {real or '-'} {word} {hours} "
+                   + " ".join(f"{lane} H {'>'.join(str(r[0]) for r in rs) or '-'}" for lane, rs in lanes.items())
+                   + "".join(f" {lane} left M {rs[-1][1]} L {rs[-1][2]}" for lane, rs in lanes.items()
+                             if lane != "goal" and rs and (rs[-1][1] or rs[-1][2])))
+        total = totals.setdefault(grade, Counter())
+        total.update(["units", word])
+        for lane, rs in lanes.items():
+            total[lane] += bool(rs)
+            total[f"{lane} H"] += any(r[0] for r in rs)
+
+    out = out[-last:]
+    for grade, total in sorted(totals.items()):
+        out.append(f"{grade} {dc.plural(total['units'], 'unit')}: "
+                   + " ".join(f"{w} {total[w]}" for w in ("same", "over", "under", "lowered", "unknown"))
+                   + "; units with H: "
+                   + ", ".join(f"{lane} {total[f'{lane} H']} of {total[lane]}" for lane in ("goal", "review", "judge")))
+    if problems:
+        out.append(f"grade-gates not read: {dc.one_line('; '.join(problems))}; every changed grade is unknown")
+    if broken:
+        out.append(f"{dc.plural(broken, 'merge record line')} not read")
+    return out + [f"not listed: {dropped} abandoned, {undone} undone, {unread} not read"]
+
+
 # --- command line --------------------------------------------------------------------------------------
 class Parser(argparse.ArgumentParser):
     def error(self, message):
@@ -514,7 +688,7 @@ def parse(argv: list) -> argparse.Namespace:
     parser = Parser(prog="records.py")
     sub = parser.add_subparsers(dest="command")
     specs = {"init": [], "add": ["report", "status", "summary"], "debt": ["text"], "resolve": ["td", "note"],
-             "check": []}
+             "check": [], "units": []}
     for name, extra in specs.items():
         p = sub.add_parser(name)
         p.error = parser.error
@@ -529,9 +703,13 @@ def parse(argv: list) -> argparse.Namespace:
             p.add_argument("--source", required=True)
         if name == "check":
             p.add_argument("--row", default=None)
+        if name == "units":
+            p.add_argument("--last", type=int, default=LAST)
     args = parser.parse_args(argv)
     if args.command is None:
-        raise Stop(USAGE, "usage: records.py <init|add|debt|resolve|check> <dir> <area> ...")
+        raise Stop(USAGE, "usage: records.py <init|add|debt|resolve|check|units> <dir> <area> ...")
+    if args.command == "units" and args.last < 1:
+        raise Stop(USAGE, "--last must be 1 or more")
     if not Path(args.dir).expanduser().is_dir():
         raise Stop(USAGE, f"not a folder: {args.dir}")
     return args
@@ -551,10 +729,14 @@ def main(argv: list | None = None, clock=None) -> int:
             code, out = init(place, args.append_gitattributes, rl)
         elif args.command == "add":
             out = add(place, args.report, args.status, args.summary, now, rl)
+            if args.status != "Active":
+                out += debt_line(place, args.report)
         elif args.command == "debt":
             out = debt(place, args.text, args.impact, args.source, now, rl)
         elif args.command == "resolve":
             out = resolve(place, args.td, args.note, now, rl)
+        elif args.command == "units":
+            out = units(place, args.last, rl)
         else:
             out = check(place, args.row)
         if out:
