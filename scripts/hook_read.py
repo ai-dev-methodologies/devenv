@@ -1000,6 +1000,7 @@ def copy_pairs(cmd, args, cased, pieces=frozenset()):
 # a quoted word with a blank in it (or a blank after a backslash): the text reading splits it into pieces
 # the part before the first blank holds none and the third form starts only at a word start or behind a quote: an open
 # quote before many blanks and a long word were read again from each of their characters
+# use the two on a whole text only: given a start position (`search(text, 1)`), the look behind reads what is before it
 QUOTED_BLANK = re.compile(r"'[^'\s]*\s[^']*'|\"[^\"\s]*\s[^\"]*\"|(?<![^\s'\"])\S*\\\s\S*")
 QUOTED_ONLY = re.compile(QUOTED_BLANK.pattern.rsplit("|", 1)[0])  # the same where no blank follows a backslash
 
@@ -1008,7 +1009,8 @@ def quoted_pieces(command, spell):
     """The words (spelled by `spell`, then collapse) that the text reading splits out of one quoted shell word with
     a blank in it: they are no whole name, so copy_pairs joins no `<folder>/<name>` with them."""
     # ceiling: with such a blank anywhere (a line continuation is one), a word with many quotes is still read to its end
-    # from behind each of them (12,000 in one word: past 5 s for the call); read the blanks by hand when that is seen
+    # from behind each of them (about 6,000, a one-line JSON of about 20 KB: past 5 s for the call); read the blanks by
+    # hand when that is seen
     words = QUOTED_BLANK if re.search(r"\\\s", command) else QUOTED_ONLY
     return frozenset(collapse(w) for q in words.findall(command) for w in spell(q).split())
 

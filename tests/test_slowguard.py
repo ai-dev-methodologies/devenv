@@ -6,6 +6,7 @@ The answers are the ones of the version before, also checked against a copy of i
 random texts. The time tests count processor time; the end-to-end rows run judged() in temporary git repositories, one
 with a seal folder and one without, with HOME a temporary folder.
 """
+import ast
 import contextlib
 import importlib.util
 import io
@@ -57,6 +58,21 @@ class ValueTests(unittest.TestCase):
             self.assertEqual("x a b", hook_read.expand_braces("x {a,b}"))
         self.assertEqual([0, 2], starts)
 
+    def test_the_patterns_for_quoted_words_read_a_whole_text_only(self):
+        """Given a start position, the look behind of QUOTED_BLANK reads before it and the answer is not the one of
+        before: the two patterns are used by their definitions and by the findall of quoted_pieces alone."""
+        names, used, calls = {"QUOTED_BLANK", "QUOTED_ONLY"}, set(), []
+        for path in sorted((ROOT / "scripts").glob("*.py")):
+            for top in ast.parse(path.read_text(encoding="utf-8")).body:
+                where = getattr(top, "name", None) or ast.unparse(getattr(top, "targets", [top])[0])
+                if any(getattr(n, "id", getattr(n, "attr", getattr(n, "name", None))) in names for n in ast.walk(top)):
+                    used.add((path.name, where))
+                if where == "quoted_pieces":
+                    calls += [ast.unparse(n) for n in ast.walk(top)
+                              if isinstance(n, ast.Call) and ast.unparse(n.func).startswith("words.")]
+        self.assertEqual({("hook_read.py", w) for w in names | {"quoted_pieces"}}, used)
+        self.assertEqual(["words.findall(command)"], calls)
+
 
 class TimeTests(unittest.TestCase):
     """Each input is read in under one second of processor time (hundredths of it here; seconds before)."""
@@ -70,7 +86,7 @@ class TimeTests(unittest.TestCase):
         self.quick(lambda: hook_read.quoted_pieces(text, str))
 
     def test_an_open_brace_before_many_commas(self):
-        self.quick(lambda: hook_read.expand_braces("{" + "," * 16000))
+        self.quick(lambda: hook_read.expand_braces("{" + "," * 32000))
 
     def test_a_long_word(self):
         self.pieces("a" * 64000)
