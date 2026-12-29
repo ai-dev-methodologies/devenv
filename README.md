@@ -1273,6 +1273,7 @@ A project with its own lane tool and its own Stop hook moves like this:
 ```
 
 - `start` returns at once and prints the run id, the log and the marker (`<log>.run.json`). The command is an argument list, not a shell line, and its standard output and standard error go to the log. An existing log or marker is not overwritten, so each run takes a new log path.
+- Give the command as words after `--`, and its folder with `--cwd`. The guard cannot read everything in a command wrapped as `bash -c "cd … && …"`.
 - `status` answers once. `wait` returns when the run is no longer running, or after `--timeout` seconds (default 540); give the tool call that runs it a longer time limit than that.
 - `<python>` and `<plugin root>` are as in "Counting Where Hooks Stopped Sessions".
 
