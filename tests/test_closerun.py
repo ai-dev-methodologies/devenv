@@ -553,6 +553,48 @@ class KeptRowTests(KeepCase):
         self.assertEqual(1, len(done))
         self.says(out, "C2 is not kept for the next close (the tree changed before its kept answer was taken)")
 
+    def after_head(self, dc, step):
+        """`step()` runs once, when HEAD was read right before the kept row is taken and not yet given back."""
+        real, asked, done = dc.git_out, self.probing(dc, lambda: 1), []
+
+        def then(where, *args):
+            got = real(where, *args)
+            if asked and not done and Path(where) == self.wt and args[-1] == "HEAD":
+                done.append(step())
+            return got
+        patch = mock.patch.object(dc, "git_out", then)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return done
+
+    def failing(self):
+        script = self.wt / "tests" / "move.py"
+        text = script.read_text(encoding="utf-8")
+        script.write_text(text.replace("sys.exit(int(", "sys.exit(1 + int("), encoding="utf-8")
+
+    def test_a_file_changed_while_head_is_read_runs_it_again(self):
+        """The kept answer is taken at the moment `git status` reads the tree, the last thing read before it."""
+        path, dc = self.built(), self.engine()
+        self.turn(path, 6, 1, *FIRST)
+        done = self.after_head(dc, self.failing)
+        out = self.inside(path, dc, 6, 2)
+        self.assertEqual(1, len(done))
+        self.assertIn("C2 · run · FAIL · expected exit 0, got exit 1", out)
+
+    def test_a_change_committed_after_head_is_read_does_not_pass(self):
+        """`git status` is clean then; the look at HEAD at the end of the close sees the commit."""
+        path, dc = self.built(), self.engine()
+        self.turn(path, 6, 1, *FIRST)
+
+        def committed():
+            self.failing()
+            self.commit(self.wt, "after HEAD was read")
+        done = self.after_head(dc, committed)
+        out = self.inside(path, dc, 6, 1)
+        self.assertEqual(1, len(done))
+        self.assertIn("close: ../wt: HEAD moved during the close (", out)
+        self.assertNotIn(AGAIN, out)
+
     def held(self, seconds):
         """Another process's lock on the folder of the seals, let go after `seconds`."""
         import fcntl

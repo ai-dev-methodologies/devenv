@@ -285,8 +285,8 @@ Close (`close`, X0 to X9): the main session runs it after the return, before it 
       kept in `run-rows.jsonl` beside the seals, one JSON line with its done line as a merge record has. A later close
       whose basis is the same (row_basis: order, area, repository, seal entry, the row's whole text, tree, HEAD and
       the versions of python, uv and git) does not run it again for KEPT_HOURS hours and shows `<detail> · passed at
-      <12 hex> on <time>, not run again`; `git status` and HEAD are read once more right before the answer is taken
-      (tree_stands). The basis is read before and after the run and must be the same; a tree
+      <12 hex> on <time>, not run again`; HEAD and last `git status` are read once more, and the answer is taken at
+      that last look (tree_stands). The basis is read before and after the run and must be the same; a tree
       with a change not committed or a file not tracked, a command that names a place outside the tree (OUTSIDE), a
       run that failed or timed out and a tool whose version cannot be read keep nothing. Rows that run `git`, `grep` or
       `test`, or python in another form, always run.
@@ -3962,11 +3962,13 @@ def kept_row(o: Order, basis: dict):
 
 
 def tree_stands(basis: dict) -> bool:
-    """True while the tree of `basis` is clean and at its commit, read right before a kept answer is taken: asking
-    for the tool versions takes time after row_basis read them. HEAD last, so a commit after `git status` shows."""
+    """True while the tree of `basis` is at its commit and clean, read right before a kept answer is taken: asking
+    for the tool versions takes time after row_basis read them. The answer is taken at the moment `git status` reads
+    the tree, so it comes last: a later change is like one made after a row that ran read its files. A commit made
+    after HEAD is read here is found by the look at HEAD at the end of the close."""
     where = Path(basis["tree"])
-    return (status_paths(where, submodules=True) == set()
-            and (git_out(where, "rev-parse", "--verify", "-q", "HEAD") or "").strip() == basis["commit"])
+    return ((git_out(where, "rev-parse", "--verify", "-q", "HEAD") or "").strip() == basis["commit"]
+            and status_paths(where, submodules=True) == set())
 
 
 def keep_row(o: Order, basis: dict, detail: str, unstable: list) -> str | None:
@@ -4516,9 +4518,9 @@ def append_line(path: Path, data: bytes, wait=None):
                 fcntl.flock(lock, fcntl.LOCK_EX if wait is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if time.monotonic() >= end:
+                time.sleep(max(0, min(0.1, end - time.monotonic())))
+                if time.monotonic() >= end:  # read after the sleep: no try past the limit
                     return "another process holds the lock"
-                time.sleep(0.1)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             return "not a regular file"
         old = path.read_bytes() if path.exists() else b""
