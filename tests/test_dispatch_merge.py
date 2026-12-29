@@ -30,7 +30,7 @@ HOME_DIR = Path(__file__).resolve().parent.parent  # where an in-process engine 
 class MergeCase(CloseCase):
     """mergerec: the lane ../wt-other (branch feat/other) is made, `demo` is sealed, the order `other` on that lane is
     sealed after it, commits scripts/y.py and closes, and `dispatch merge` merges feat/other into the branch of the
-    main worktree before `demo` closes. Helpers only, no test here: tests/test_close_dry_run.py builds on it too.
+    main worktree before `demo` closes. Helpers only, no test here: another test file builds on it too.
 
     The seal, the closed markers, the merge records and git hold absolute paths, so every test of a class builds in
     the same folder (sandbox), and a state several tests start from (stage) is built once per class and copied in

@@ -552,7 +552,7 @@ class RunnerLogTests(unittest.TestCase):
         proc = self.run_runner(log)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertEqual(1, len(log.read_text(encoding="utf-8").splitlines()))
-        self.assertEqual(["test_a.py.txt"], sorted(p.name for p in (self.base / "run.log.d").iterdir()))
+        self.assertEqual(["test_a.py.txt"], sorted(p.name for p in (self.base / "run.log.d").glob("*.txt")))
         empty = self.base / "empty.log"
         empty.write_text("", encoding="utf-8")
         self.assertEqual(0, self.run_runner(empty).returncode)

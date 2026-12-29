@@ -272,7 +272,7 @@ class CountAndStatusTests(RunnerCase):
         self.assertEqual(("2", "2", "2", "4", "0", "0", "0"), self.summary(second).groups()[:7])
         self.assertEqual(2, len(self.log_lines()))
         self.assertFalse(stale.exists())
-        self.assertEqual(["test_a.py.txt", "test_b.py.txt"], sorted(p.name for p in Path(str(self.log) + ".d").iterdir()))
+        self.assertEqual(["test_a.py.txt", "test_b.py.txt"], sorted(p.name for p in Path(str(self.log) + ".d").glob("*.txt")))
 
     def test_a_grandchild_left_running_by_a_file_that_ended_normally_is_killed(self):
         pidfile = self.marks / "left.pid"

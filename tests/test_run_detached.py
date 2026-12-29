@@ -6,6 +6,7 @@ snippets; one that waits ends by itself after LIMIT seconds, so a failed test le
 import io
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -315,6 +316,79 @@ class StartTests(Base):
         self.assertIn("still running", again.stderr)
         self.release()
         self.finish()
+
+    def command_of(self, text, head):
+        """The command a `<head>...` line or message end of `text` gives, as words."""
+        line = next(line for line in text.splitlines() if head in line)
+        return shlex.split(line.split(head, 1)[1])
+
+    def test_the_same_start_of_a_running_run_answers_with_the_wait_command(self):
+        self.waiting()
+        before = self.marker.read_bytes()
+        again = self.start(sys.executable, "-c", WAIT_FOR, str(self.gate))
+        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
+        lines = again.stdout.splitlines()
+        self.assertTrue(lines[0].startswith("already running"), lines[0])
+        for line in (f"log: {self.log}", f"marker: {self.marker}", f"start: {self.record()['start']}",
+                     "for a run after a change, give a new --log"):
+            self.assertIn(line, lines)
+        self.assertEqual(before, self.marker.read_bytes())
+        wait = self.command_of(again.stdout, "wait: ")
+        self.assertEqual([sys.executable, str(SCRIPT), "wait", str(self.marker)], wait)
+        self.release()
+        done = subprocess.run(wait, capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=LIMIT)
+        self.assertEqual(FINISHED, done.returncode, done.stdout + done.stderr)
+
+    def test_the_wait_command_runs_as_it_is_from_a_folder_with_a_space(self):
+        log = self.tmp / "with space" / "run.log"
+        self.python(WAIT_FOR, str(self.gate), log=log)
+        again = self.start(sys.executable, "-c", WAIT_FOR, str(self.gate), log=log)
+        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
+        self.release()
+        done = subprocess.run(self.command_of(again.stdout, "wait: "), capture_output=True, text=True,
+                              encoding="utf-8", env=self.env, timeout=LIMIT)
+        self.assertEqual(FINISHED, done.returncode, done.stdout + done.stderr)
+
+    def test_already_running_says_why_when_the_supervisor_is_gone(self):
+        self.waiting()
+        self.kill_and_reap("supervisor")
+        again = self.start(sys.executable, "-c", WAIT_FOR, str(self.gate))
+        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
+        self.assertIn("why: the supervisor is gone, so no exit code will be written", again.stdout.splitlines())
+        self.release()
+        self.answer(CUT, "wait", str(self.log), "--timeout", str(LIMIT))
+
+    def test_another_start_of_a_running_run_is_refused_with_the_wait_command(self):
+        self.waiting()
+        work = self.tmp / "work"
+        work.mkdir()
+        for options, code in (((), "pass"), (("--cwd", str(work)), WAIT_FOR)):
+            with self.subTest(options=options):
+                again = self.start(sys.executable, "-c", code, str(self.gate), options=options)
+                self.assertEqual(REFUSED, again.returncode, again.stdout + again.stderr)
+                self.assertIn("still running", again.stderr)
+                self.assertEqual([sys.executable, str(SCRIPT), "wait", str(self.marker)],
+                                 self.command_of(again.stderr, "wait for it: "))
+        self.release()
+        self.finish()
+
+    def test_a_start_of_a_run_that_ended_or_was_cut_names_the_status_command(self):
+        status = [sys.executable, str(SCRIPT), "status", str(self.marker)]
+        self.python("pass")
+        self.finish()
+        again = self.start(sys.executable, "-c", "pass")
+        self.assertEqual(REFUSED, again.returncode, again.stdout + again.stderr)
+        self.assertEqual(status, self.command_of(again.stderr, "see that run: "))
+        done = self.record()
+        gone = {"pid": done["supervisor"]["pid"], "started": "another time"}
+        self.write_record({**done, "end": None, "exit": None, "supervisor": gone, "child": gone})
+        for text in (None, "{"):  # a cut run, a marker that cannot be read
+            with self.subTest(text=text):
+                if text:
+                    self.marker.write_text(text, encoding="utf-8")
+                again = self.start(sys.executable, "-c", "pass")
+                self.assertEqual(REFUSED, again.returncode, again.stdout + again.stderr)
+                self.assertEqual(status, self.command_of(again.stderr, "see that run: "))
 
     def test_a_start_that_cannot_run_leaves_nothing_behind(self):
         plain = self.tmp / "plain"
