@@ -124,7 +124,7 @@ MODES = {
     "next_step.py": (),
     "pair_loop.py": ("start",),
     "publish_check.py": (),
-    "records.py": ("init", "add", "debt", "resolve", "check"),
+    "records.py": ("init", "add", "debt", "resolve", "check", "units"),
     "records_move.py": ("check", "apply"),
     "review_exempt.py": ("record", "check"),
     "review_rounds.py": ("record", "status"),
