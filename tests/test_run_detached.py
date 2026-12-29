@@ -339,6 +339,25 @@ class StartTests(Base):
         done = subprocess.run(wait, capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=LIMIT)
         self.assertEqual(FINISHED, done.returncode, done.stdout + done.stderr)
 
+    def test_the_wait_command_runs_as_it_is_from_a_folder_with_a_space(self):
+        log = self.tmp / "with space" / "run.log"
+        self.python(WAIT_FOR, str(self.gate), log=log)
+        again = self.start(sys.executable, "-c", WAIT_FOR, str(self.gate), log=log)
+        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
+        self.release()
+        done = subprocess.run(self.command_of(again.stdout, "wait: "), capture_output=True, text=True,
+                              encoding="utf-8", env=self.env, timeout=LIMIT)
+        self.assertEqual(FINISHED, done.returncode, done.stdout + done.stderr)
+
+    def test_already_running_says_why_when_the_supervisor_is_gone(self):
+        self.waiting()
+        self.kill_and_reap("supervisor")
+        again = self.start(sys.executable, "-c", WAIT_FOR, str(self.gate))
+        self.assertEqual(0, again.returncode, again.stdout + again.stderr)
+        self.assertIn("why: the supervisor is gone, so no exit code will be written", again.stdout.splitlines())
+        self.release()
+        self.answer(CUT, "wait", str(self.log), "--timeout", str(LIMIT))
+
     def test_another_start_of_a_running_run_is_refused_with_the_wait_command(self):
         self.waiting()
         work = self.tmp / "work"

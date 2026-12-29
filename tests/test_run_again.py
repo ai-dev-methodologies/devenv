@@ -6,6 +6,7 @@ here depends on the real test suite or on this repository's history.
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -338,7 +339,108 @@ class AgainTests(AgainCase):
         self.assertFalse(second.exists())
 
 
+    def test_a_run_limited_to_a_list_says_so_before_the_summary(self):
+        log = self.first("--only", "test_alpha.py", "test_beta.py", "test_uses_beta.py")
+        head = self.record(log)["start"]["commit"]
+        self.fix_beta()
+        proc, _ = self.again(log)
+        lines = proc.stdout.splitlines()
+        self.assertEqual([f"again {log}: kept 1 of 2 files that passed at {head[:12]}", "only 3 of 4 files"],
+                         lines[:-1], proc.stdout)
+        self.assertTrue(lines[-1].startswith("files 2/2 "), proc.stdout)
+
+    def test_a_list_picked_by_changed_bounds_the_next_run(self):
+        base = self.git("rev-parse", "HEAD").strip()
+        self.change("scripts/beta.py")
+        self.commit()
+        log = self.first("--changed", base)
+        self.change("scripts/gamma.py")
+        self.fix_beta()
+        proc, second = self.again(log)
+        self.assertEqual(["test_beta.py", "test_uses_beta.py"], self.ran(second))
+        self.assertIn("not run: test_gamma.py\n", proc.stdout)
+        self.assertIn("\nonly 2 of 4 files\n", proc.stdout)
+        self.assertEqual(["test_beta.py", "test_uses_beta.py"], self.record(second)["only"])
+
+    def test_more_signals_while_it_stops_leave_the_record_whole(self):
+        mark = self.marks / "once"
+        self.write("tests/test_beta.py", does(f"""
+            if not Path({str(mark)!r}).exists():
+                Path({str(mark)!r}).write_text("")
+                runner = os.getppid()
+                signal.signal(signal.SIGTERM, lambda *_: os.kill(runner, signal.SIGTERM))  # a second one, mid-stop
+                os.kill(runner, signal.SIGINT)
+                time.sleep(60)
+        """))
+        self.commit()
+        log = self.first(code=130)
+        self.assertIsNotNone(self.record(log)["end"])
+        _, second = self.again(log)
+        self.assertEqual(["test_beta.py", "test_gamma.py", "test_uses_beta.py"], self.ran(second))
+
+
 class RefusalTests(AgainCase):
+    def next_command(self, proc, head):
+        """The command a refusal gives after `head`, as words."""
+        return shlex.split(proc.stderr.rstrip("\n").split(head, 1)[1])
+
+    def run_words(self, words):
+        return subprocess.run(words, env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    def test_a_line_another_writer_adds_during_the_run_refuses_it(self):
+        log = self.tmp / "shared.log"
+        forged = "test_beta.py rc=0 ran=1 ok secs=0.1\n"
+        over = "test_zz_writes.py rc=0 ran=1 ok secs=0.1\n"  # as long as the line the runner then writes over it
+        self.write("tests/test_zz_writes.py", does(f"""
+            with open({str(log)!r}, "a", encoding="utf-8") as f:
+                f.write({over + forged!r})
+        """))
+        self.commit()
+        proc, _ = self.run_runner(log=log)
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(forged, log.read_text(encoding="utf-8"))
+        self.refused(log, "is not the log its run.json was written for")
+
+    def test_the_command_given_runs_as_it_is_from_a_folder_with_a_space(self):
+        log = self.first()
+        copy = self.tmp / "with space" / "a repo"
+        shutil.copytree(self.repo, copy)
+        proc, new = self.run_runner("--again", str(log), "--timeout", "90", root=copy)
+        words = self.next_command(proc, "run every file instead: ")
+        self.assertEqual([sys.executable, str(SCRIPT), "--root", str(copy), "--serial", "--timeout", "90.0",
+                          "--log", str(new)], words)
+        done = self.run_words(words)
+        self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+        self.assertIn("files 4/4 ", done.stdout)
+
+    def test_the_command_of_a_refusal_keeps_the_jobs_and_the_list(self):
+        log = self.first("--only", "test_alpha.py", code=0)
+        self.edit_record(log, python="3.0.0")
+        proc = self.run_words([sys.executable, str(SCRIPT), "--root", str(self.repo), "--jobs", "3",
+                               "--again", str(log)])
+        self.assertEqual(2, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual([sys.executable, str(SCRIPT), "--root", str(self.repo), "--only", "test_alpha.py",
+                          "--jobs", "3"], self.next_command(proc, "run every file instead: "))
+
+    def test_the_same_log_is_answered_with_a_new_one(self):
+        self.env["TMPDIR"] = str(self.tmp)  # the new log the command names lies here
+        log = self.first()
+        proc, _ = self.run_runner("--again", str(log), log=log)
+        words = self.next_command(proc, "To go on: ")
+        self.assertEqual([sys.executable, str(SCRIPT), "--root", str(self.repo), "--again", str(log), "--serial",
+                          "--log"], words[:-1])
+        self.assertNotEqual(str(log), words[-1])
+        self.assertFalse(Path(words[-1]).exists())
+        done = self.run_words(words)
+        self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+        self.assertEqual(["test_beta.py"], self.ran(Path(words[-1])))
+
+    def test_a_log_line_that_is_not_in_the_form_refuses(self):
+        self.write("tests/test_a b.py", checks("scripts/alpha.py", "A"))
+        self.commit()
+        log = self.first()
+        self.refused(log, "a line of its log is not")
+
     def test_no_record_and_a_record_that_cannot_be_read(self):
         log = self.first()
         record = Path(f"{log}.d") / "run.json"

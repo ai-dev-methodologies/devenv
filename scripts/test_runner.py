@@ -29,31 +29,36 @@
 --again    the log of an earlier run: run only the files that run did not pass (`ok`, `alone-ok` or `skipped`; a file
            with no log line did not pass) and those that the changes since it reach, picked as `--changed` picks them
            (uncommitted changes too), and keep the other passes. When that pick is `whole`, every file runs. A file
-           kept before is judged by the changes since the commit it passed at, also along a chain of `--again` runs.
+           kept before is judged by the changes since the commit it last ran and passed at, also along a chain of
+           `--again` runs.
            The list the first run was limited to (`--only` or `--changed`; none means all of tests/) bounds every
            later one; a file picked outside it is named in one `again:` line and not run. Before the run one line
            `again <log>: kept <k> of <n> files that passed at <12 hex>` is printed (the commit of the run of <log>);
-           a kept `alone-ok` file keeps its `unstable` line. The summary counts what ran this time. The exit code is 0
-           only when what ran passed and what ran and what was kept together are the files of tests/, or that list
-           (a listed file that is gone makes it 1). With nothing to run it is 3 and no log is made. Refused with
-           exit 2, the reason and the command that runs everything, and nothing is run, when: `<log>.d/run.json` is
-           not there or cannot be read; the run did not end; the file is not the log it was written for; git did not
-           answer for that run; it ran in a tree with uncommitted changes or its commit moved while it ran; the root
-           is another; the runner (this file) or Python is another version; its commit is no ancestor of HEAD; or
-           `--log` is that same file. The earlier log is only read. Limits: the pick sees what names lead to, one
-           script step deep; a change to a file git ignores, a file changed and put back while a run went, and a
-           script called through two others do not end a kept pass, so run every file once after a large change.
+           a kept `alone-ok` file keeps its `unstable` line. The summary counts what ran this time; with a list the
+           line `only <k> of <n> files` comes before it. The exit code is 0 only when what ran passed and what ran and
+           what was kept together are the files of tests/, or that list (a listed file that is gone makes it 1). With
+           nothing to run it is 3 and no log is made. Refused with exit 2, the reason and the command that runs
+           everything (with the options this call was given), and nothing is run, when: `<log>.d/run.json` is not
+           there or cannot be read; the run did not end; the file is not the log it was written for, or a line of it
+           is not a log line; git did not answer for that run; it ran in a tree with uncommitted changes (a log inside
+           the root makes one unless git ignores it) or its commit moved while it ran; the root is another; the runner
+           (this file) or Python is another version; its commit is no ancestor of HEAD; or `--log` is that same file
+           (the command given then has a new `--log`). The earlier log is only read. Limits: the pick sees what names
+           lead to, one script step deep; a change to a file git ignores, a file changed and put back while a run went,
+           and a script called through two others do not end a kept pass, so run every file once after a large change.
            Not with `--only` or `--changed`.
 --jobs     files run at the same time (default 2, so other work on the machine keeps its CPU; never above the number
            of files, whatever the value).
 --serial   one file at a time (same as --jobs 1).
 --timeout  seconds one file may run (default 1800). A file past it is stopped with everything it started and logged as
            `timeout`.
---log      the log file (default: a new `devenv-test-<date>-<pid>.log` in the system temp folder, outside the root).
+--log      the log file (default: a new `devenv-test-<date>-<time>-<pid>.log` in the system temp folder, outside
+           the root).
            Every run writes the log anew and empties `<log>.d/` of `*.txt` first, so a path can be used again. A path
            that already exists is used only when it is a regular file whose every line is a log line of this runner
            (an empty file too); anything else (another file, a folder, a pipe) is left as it is and the run stops with
-           exit 2. `<log>.d/` is emptied only beside such a log; beside a new log its files are kept.
+           exit 2. `<log>.d/` is emptied only beside such a log; beside a new log its files are kept, but for
+           `run.json`, which every run writes anew.
 
 Every run also writes `<log>.d/run.json` anew (what `--again` reads): the root; the SHA-256 of this file and the
 Python version; the commit and whether the tree had no uncommitted change, at the start and at the end (null when git
@@ -390,8 +395,10 @@ def earlier_statuses(root, log, record):
         ancestor = None
     if ancestor is None:
         return None, f"the commit of that run, {start['commit'][:12]}, is not an ancestor of HEAD (or git is silent)"
-    statuses = {}
-    for name, _, _, status, _ in (line.split() for line in data.decode("utf-8").splitlines()):
+    statuses, lines = {}, data.decode("utf-8", errors="replace").splitlines()
+    if not all(LOG_LINE.fullmatch(line) for line in lines):
+        return None, "a line of its log is not `<file> rc=N ran=N <status> secs=N` (a file name with a space in it?)"
+    for name, _, _, status, _ in (line.split() for line in lines):
         statuses[name] = "failed" if status == "alone-failed" else status  # an `alone-` line comes after its `failed`
     return statuses, None
 
@@ -471,6 +478,11 @@ def log_problem(log_path):
     except (OSError, UnicodeDecodeError) as exc:
         return f"not a runner log ({type(exc).__name__})"
     return None
+
+
+def new_log():
+    """The log of a run that names none."""
+    return Path(tempfile.gettempdir()) / f"devenv-test-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.log"
 
 
 class Runner:
@@ -610,19 +622,31 @@ def main(argv=None):
             total, names = len(names), chosen
             only = chosen
     elif args.again is not None:
+        total = len(names)
         earlier, record = args.again.resolve(), None
-        if args.log is not None and args.log.exists() and earlier.exists() and os.path.samefile(args.log, earlier):
+        same_log = (args.log is not None and args.log.exists() and earlier.exists()
+                    and os.path.samefile(args.log, earlier))
+        if same_log:
             problem = f"--log {args.log} is the log of --again, which is only read; give another path"
         else:
             record, problem = read_record(earlier)
         if problem is None:
             statuses, problem = earlier_statuses(root, earlier, record)
-        if problem is not None:
+        if problem is not None:  # the command to go on with takes the options this call was given
             command = [sys.executable, str(Path(__file__).resolve()), "--root", str(root)]
-            listed = [n for n in (record and record["only"]) or [] if n in names]
-            command += ["--only", *listed] if listed else []
-            print(f"test_runner: --again {earlier}: {problem}; nothing was run. To go on, run every file instead: "
-                  f"{shlex.join(command)}", file=sys.stderr)
+            given = ["--serial"] if args.serial else []
+            given += ["--jobs", str(args.jobs)] if args.jobs is not None else []
+            given += ["--timeout", str(args.timeout)] if args.timeout != DEFAULT_TIMEOUT else []
+            if same_log:
+                head = "To go on"
+                command += ["--again", str(earlier), *given, "--log", str(new_log())]
+            else:
+                head = "To go on, run every file instead"
+                listed = [n for n in (record and record["only"]) or [] if n in names]
+                command += ["--only", *listed] if listed else []
+                command += given + (["--log", str(args.log.absolute())] if args.log else [])
+            print(f"test_runner: --again {earlier}: {problem}; nothing was run. {head}: {shlex.join(command)}",
+                  file=sys.stderr)
             return 2
         only = record["only"]
         gone = sorted(set(only or []) - set(names))
@@ -639,8 +663,7 @@ def main(argv=None):
             print("test_runner: no file to run; nothing was run.", file=sys.stderr)
             return NOTHING_CHANGED
         sys.stdout.flush()
-    log_path = args.log or Path(tempfile.gettempdir()) / f"devenv-test-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.log"
-    log_path = log_path.resolve()
+    log_path = (args.log or new_log()).resolve()
     problem = log_problem(log_path)
     if problem is not None:
         print(f"test_runner: --log {log_path}: {problem}; it is left as it is. Give a new path or a log of this "
@@ -664,7 +687,8 @@ def main(argv=None):
 
     # A kill of the runner stops the files too. The signals are set explicitly: a runner started in the background
     # by a shell inherits SIGINT (and with nohup SIGHUP) as ignored, and would then not stop on it.
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    stop_signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    for sig in stop_signals:
         signal.signal(sig, signal.default_int_handler)
     pool = ThreadPoolExecutor(max_workers=jobs)
     try:
@@ -675,6 +699,8 @@ def main(argv=None):
                 pool.submit(runner.run_file, name, beside).result()
         pool.shutdown()
     except KeyboardInterrupt:
+        for sig in stop_signals:
+            signal.signal(sig, signal.SIG_IGN)  # one more must not cut the stop or the record short
         runner.stop()
         pool.shutdown(wait=True, cancel_futures=True)
         end_record()
@@ -697,6 +723,7 @@ def main(argv=None):
         print(f"only {len(names)} of {total} files")
     if args.again is not None and only is not None:
         found = [n for n in found if n in only]
+        print(f"only {len(only)} of {total} files")  # an exit 0 here is that of the list, not of tests/
     accounted = sorted([*logged, *kept])  # without --again nothing is kept
     for name in sorted([*unstable, *(n for n, (_, status) in kept.items() if status == "alone-ok")]):
         print(f"unstable {name}: failed beside other files, passed alone")

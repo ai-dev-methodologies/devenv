@@ -11,7 +11,8 @@ start   returns as soon as the command runs and prints `run: <id>`, `log: <path>
         with the caller's environment, no standard input, and standard output and standard error into FILE. Both go on
         when the tool call or the session that called start ends. FILE and its marker must not exist yet. While the
         run of FILE still goes, a start of the same command in the same folder starts nothing: it prints
-        `already running`, the run id, the log, the marker, when the run started and the `wait` command, and exits 0.
+        `already running`, the run id, the log, the marker, when the run started, `why:` when the answer has one, and
+        the `wait` command, and exits 0.
         Another command or folder is refused with that `wait` command. For a run that ended, was cut or cannot be
         told, the refusal gives the `status` command.
 --cwd   the folder the command runs in (default: the caller's).
@@ -279,7 +280,7 @@ def start(log_text, command, cwd_text, name):
         raise Refused(f"process start times cannot be read here ({exc})")
     marker = marker_of(log)
     if marker.exists() or marker.is_symlink():
-        state, record, _ = judge(marker)
+        state, record, why = judge(marker)
         running = state == "running"
         follow = shlex.join([sys.executable, str(Path(__file__).resolve()), "wait" if running else "status",
                              str(marker)])
@@ -290,6 +291,8 @@ def start(log_text, command, cwd_text, name):
                           f"--log, or wait for it: {follow}")
         print("already running: the same command in the same folder runs with this log; nothing was started")
         print(f"run: {record['id']}\nlog: {record['log']}\nmarker: {marker}\nstart: {record['start']}")
+        if why:
+            print(f"why: {why}")
         print("for a run after a change, give a new --log")
         print(f"wait: {follow}")
         return 0
