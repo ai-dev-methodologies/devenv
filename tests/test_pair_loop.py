@@ -570,6 +570,16 @@ class ReviewFixTests(Case):
         self.parse(proc.stdout)
 
 
+class NameFieldTests(Case):
+    def test_the_next_line_asks_for_names_and_says_what_to_do_without_the_field(self):
+        path = self.order()
+        _, _, _, last = self.started(path)
+        for needle in ("each with its `name`", "If the Agent tool has no `name` field, spawn neither",
+                       f"dispatch the implementation lane alone with the line `Order file: {path}`",
+                       "call the review lane yourself after its return"):
+            self.assertIn(needle, last)
+
+
 class EntryTests(unittest.TestCase):
     def test_the_entry_and_usage_tables_hold_pair(self):
         entry = (ROOT / "baseline" / "files" / "scripts" / "devenv_engine.py").read_text(encoding="utf-8")

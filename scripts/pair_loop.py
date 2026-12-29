@@ -242,8 +242,10 @@ def write_texts(u, texts: dict):
 
 
 def next_line(path: Path, branch: str) -> str:
-    return (f"next: spawn both calls in one message. Run `{ns.command('next', path)}` only after the implementation "
-            f"lane's last return, the one with a `return file:` line: on a turn that ends `Waiting for round` or "
+    return (f"next: spawn both calls in one message, each with its `name`: the lanes message each other by it. If the "
+            f"Agent tool has no `name` field, spawn neither: dispatch the implementation lane alone with the line "
+            f"`Order file: {path}`, and call the review lane yourself after its return. "
+            f"Run `{ns.command('next', path)}` only after the implementation lane's last return,the one with a `return file:` line: on a turn that ends `Waiting for round` or "
             f"`handed to`, and on the review lane's notice of a verdict, record nothing and run no `next`. If that "
             f"return holds M, decide before the close whether to fix them; to fix, send both lanes a message, not "
             f"`pair start`. With fix commits added, close with `--sorted {branch} --reason <text>`. Both lanes resting "
