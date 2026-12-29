@@ -91,8 +91,11 @@ the verdict at its `Verdict file:` path is not recorded, refuses every next call
 differs from its bytes at the reservation and is not recorded (whatever path or time the call has), and refuses a round
 past the `review-rounds` cap without an exemption (see "Review rounds past the cap"). A reservation past the cap does not lapse with time:
 record its verdict; if the verdict is lost, write a new verdict with different bytes to that file and record it (it
-counts as a round), or the user deletes the running rounds file by hand. A round that never ran is cleared only by
-the user deleting its reservation; never write a verdict yourself to clear it. Outside a git repository the rounds
+counts as a round), or the user deletes the running rounds file by hand. A call that another hook or the user refused
+after the gate let it through holds no round: once the session record shows the refusal, call again. When the lane
+started and ended without a verdict, send it a message (to its name, or to its agent id when it has none) to finish the
+round. Any other round that never ran is cleared only by the user deleting its reservation; never write a verdict
+yourself to clear it. Outside a git repository the rounds
 are not counted. The main session records the
 rounds: the evidence guard refuses `review record` from a subagent and any direct change to the ledger or its
 kept copies.

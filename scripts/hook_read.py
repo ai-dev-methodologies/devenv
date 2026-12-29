@@ -149,10 +149,19 @@ recorded `on: false`); the guards below act in every project.
   - Verdicts from an implementation tier: a Write or Edit of a records-area verdict file (`<key>-verdict.md`,
     `.r<N>.md`, as the name written or of the real path; in_records, for the path as written and its real path) by a
     subagent whose type's definition sets `devenv-requires-order-line` is denied. Counter `guard` 16.
-  - Verdicts taken away by folder or glob (order recdel): a subagent's `rm` or `mv` of a folder that holds a verdict
-    file of its repository's records areas, or of a glob that gives one, is denied in the scope of the closed list,
-    when the command is of a form records_wipe reads for certain; every other form passes (wipe_unsure). Counter
+  - Verdicts taken away by folder or glob (order recdel): a subagent's `rm`, `mv` or plain `trash` of a folder that holds
+    a verdict file of its repository's records areas, or of a glob that gives one, is denied in the scope of the closed
+    list, when the command is of a form records_wipe reads for certain; every other form passes (wipe_unsure). Counter
     `guard` 22.
+  - Where a command stands (order guardhole): a Bash call every other rule passed is asked once more by the evidence
+    guards, for its write redirections and the commands of a closed table (PLAIN_FORMS) that stand in a folder that is
+    certain, a `cp` of a tree by where its content lands (standing_acts, standing_hit). What is not read for certain is
+    not asked.
+  - Installed clone (order liveinstall): while the user layer holds `## live-install` (rules_layer.live_install), a Bash
+    call every other rule passed that moves the clone it names, or installs a plugin from it, goes on only as a
+    `checkout --detach <commit>` alone, to a commit with a green live record (install_refusal). Reads, `fetch` and any
+    command not known to aim at the clone keep their answer. Counter `guard` 23. The section itself is guarded as those
+    above are (Bash word `live-install`).
   - Teammates: a teammate's agent_type is its lane name, so for a call with an agent_id whose agent_type finds no
     definition (an empty agent_type included) the customAgentType of its meta file (agent_def.meta_type) names the
     type that guards 14 and 16 and the verdict heredoc exemption look at. No meta file, or one that cannot be read,
@@ -182,9 +191,10 @@ recorded `on: false`); the guards below act in every project.
   A judgement that fails (a defect here) refuses a call whose command or path names a guarded place (the user's
   `~/.claude` as `~/`, `$HOME/` or its absolute path, `review-exemptions`, `devenv-baseline`, the --root folder)
   and lets any other call, a project's own `.claude/` included, go on with one stderr line.
-  Not caught (accepted limit): paths built at run time, a shell that changes folder first and then writes to a
-  relative name, code an interpreter runs (`python -c`, `node -e`, a python heredoc, runpy inside a heredoc), shell
-  code handed to another program in a quoted string with no separator (`ssh`, `awk`, `osascript`, a git alias,
+  Not caught (accepted limit): paths built at run time, a relative name behind a `cd` that is not certain, a
+  program on no list of writers, code an interpreter runs (`python -c`, `node -e`, a python heredoc, runpy inside a
+  heredoc), shell code handed to another program in a quoted string with no separator (`ssh`, `awk`, `osascript`, a
+  git alias,
   `find -exec`, and any other program that runs shell code), process substitution, a script file written and then
   run by a later call, tools other than Write, Edit and Bash, and sessions without this hook. Recorded with counter
   `guard` 3 (transcript) and 4 (exemption file).
@@ -557,7 +567,9 @@ ROUNDS_SECTION = "review-rounds"
 ATTR_SECTION = "file attributes"  # not a section: a permission or attribute change of the whole user layer file
 OFF_WORDS = re.compile(r"(?<![\w-])(project-off|agent-gate|lane-check|lane-idle)(?![\w-])")
 DISPATCH_WORDS = re.compile(r"(?<![\w-])(dispatch-check|command)(?![\w-])")
-ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])")
+# `judge-triage` opens `dispatch close --triage`. It counts right after a letter too: a sed text may follow its command
+# letter (`$ajudge-triage: on`), and `normalized` joins the `a\` and the text of the next line the same way.
+ROUNDS_WORDS = re.compile(r"(?<![\w-])(review-rounds|rounds)(?![\w-])|judge-triage(?![\w-])")
 GUARD_WORDS = re.compile(r"(?<![\w-])(context-guard|block|warn|off|window|max-blocks)(?![\w-])")
 LANE_WORDS = re.compile(r"(?<![\w-])(lane-ledger|declared-minutes|declared-renewals|busy-minutes|stale-minutes|"
                         r"max-running|shared-files|footer)(?![\w-])")
@@ -613,10 +625,19 @@ SKIP_SETTINGS_REASON = ("[devenv] Denied: the `## baseline-skip` section of the 
                         "by hand. Other sections of the file can still be edited.")
 BASH_SKIP_SETTINGS_REASON = (SKIP_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
                              "together with a word of that section.")
+INSTALL_SECTION = "live-install"
+INSTALL_WORDS = re.compile(r"(?<![\w-])live-install(?![\w-])")
+INSTALL_SETTINGS_REASON = ("[devenv] Denied: the `## live-install` section of the user rules file "
+                           "~/.claude/devenv.local.md names the installed clone that only a commit with a green live "
+                           "record may move, and belongs to the user, so a tool call may not create, change or remove "
+                           "it. Ask the user to edit that section by hand. Other sections of the file can still be "
+                           "edited.")
+BASH_INSTALL_SETTINGS_REASON = (INSTALL_SETTINGS_REASON + " This command was judged to edit it: it names devenv.local "
+                                "together with a word of that section.")
 ATTR_REASON = ("[devenv] Denied: this command changes the permissions or attributes of the user rules file "
                "~/.claude/devenv.local.md, whose guarded sections (`## context-guard`, `## lane-ledger`, "
-               "`## project-off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`) "
-               "belong to the user. Ask the user to do it by hand.")
+               "`## project-off`, `## dispatch-check`, `## review-rounds`, `## cross-verify`, `## baseline-skip`, "
+               "`## live-install`) belong to the user. Ask the user to do it by hand.")
 SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
                    GUARD_SECTION: (SETTINGS_REASON, BASH_SETTINGS_REASON),
                    LANE_SECTION: (LANE_SETTINGS_REASON, BASH_LANE_SETTINGS_REASON),
@@ -624,9 +645,10 @@ SECTION_REASONS = {ATTR_SECTION: (ATTR_REASON, ATTR_REASON),
                    DISPATCH_SECTION: (DISPATCH_SETTINGS_REASON, BASH_DISPATCH_SETTINGS_REASON),
                    ROUNDS_SECTION: (ROUNDS_SETTINGS_REASON, BASH_ROUNDS_SETTINGS_REASON),
                    VERIFY_SECTION: (VERIFY_SETTINGS_REASON, BASH_VERIFY_SETTINGS_REASON),
-                   SKIP_SECTION: (SKIP_SETTINGS_REASON, BASH_SKIP_SETTINGS_REASON)}
+                   SKIP_SECTION: (SKIP_SETTINGS_REASON, BASH_SKIP_SETTINGS_REASON),
+                   INSTALL_SECTION: (INSTALL_SETTINGS_REASON, BASH_INSTALL_SETTINGS_REASON)}
 USER_SECTIONS = (GUARD_SECTION, LANE_SECTION, OFF_SECTION, DISPATCH_SECTION, ROUNDS_SECTION, VERIFY_SECTION,
-                 SKIP_SECTION)
+                 SKIP_SECTION, INSTALL_SECTION)
 
 
 def guard_section(text, section=GUARD_SECTION):
@@ -731,7 +753,7 @@ def settings_hit(tool, tool_input, root, cwd=None, freed=None):
     new one is not there). A Bash command counts only when it names the user layer file (names_user_layer, the new name
     only; in `freed`, the text freed_form gives, when there is one); its words, those of a saved text included, pick the
     section: a project-off word, then a lane-ledger, dispatch-check, review-rounds, cross-verify and context-guard word,
-    and last the name or a line head of baseline-skip."""
+    then the name or a line head of baseline-skip, and last the name of live-install."""
     if tool == "Bash":
         command = tool_input.get("command") or ""
         text = normalized(re.sub(r"\\[ntr]", " ", command))  # printf/echo escapes separate words too
@@ -755,7 +777,9 @@ def settings_hit(tool, tool_input, root, cwd=None, freed=None):
             return VERIFY_SECTION
         if GUARD_WORDS.search(text):
             return GUARD_SECTION
-        return SKIP_SECTION if SKIP_WORDS.search(text) or names_skip_line(command) else None
+        if SKIP_WORDS.search(text) or names_skip_line(command):
+            return SKIP_SECTION
+        return INSTALL_SECTION if INSTALL_WORDS.search(text) else None
     path, rules = tool_input.get("file_path"), load_sibling("rules_layer")
     if not isinstance(path, str) or not any(same_path(path, str(claude_dir(root) / name))
                                             for name in (rules.NEW_NAME, rules.LEGACY_NAME)):
@@ -1086,6 +1110,8 @@ def writes_to(command, matches, folder=None, ancestors=frozenset(), depth=0, rea
     level, is the text as written (normalized without lower case) for the options segment_writes reads."""
     if depth == 0:
         matches, folder = either_spelling(matches), either_spelling(folder) if folder is not None else None
+        if reading is not None and "stands" in reading:  # the rules below have passed the call: only the last question
+            return standing_hit(reading["stands"], matches, ancestors)
         bare = re.sub(r"\\[ntr]", " ", command)
         text, cased = normalized(bare), normalized(bare, lower=False)
         pieces = quoted_pieces(bare, normalized)
@@ -2920,12 +2946,13 @@ def without_data(command):
     return "\n:\n".join(parts)
 
 
-def evidence_hit(tool, tool_input, root, cwd=None):
+def evidence_hit(tool, tool_input, root, cwd=None, last=False):
     """3 for a change to a session transcript (a subagent meta file included), 4 for a change to the review exemption
     file, 5 for a change to what the Agent gate reads (the baseline state, the agent definitions the baseline
     placed), 6 for a change in the lane ledger folder, 10 for a change to the review round ledger or its kept copies,
     21 for a change to the cross-verify runner's ledger (XV_FILE, in any folder), 18 for a change to a file the baseline placed or ships under the claude folder or to the devenv block of its
-    CLAUDE.md (placed_targets, claude_md_hit), else 0."""
+    CLAUDE.md (placed_targets, claude_md_hit), else 0. With `last` a Bash call that passed is asked for the writes that
+    show only by where its commands stand (standing_acts), by the same guards in the same order."""
     if tool == "Bash":
         whole = tool_input.get("command") or ""
         command = without_data(tool_input.get("command") or "")  # C-79: data in a simple form is not judged
@@ -2988,6 +3015,10 @@ def evidence_hit(tool, tool_input, root, cwd=None):
             reading["plain"] = "".join(plain)
         except Exception:  # nothing taken out
             reading["plain"] = whole
+        if last:  # its words read from where each command stands
+            reading["stands"] = standing_acts(reading, cwd, root)
+            if not reading["stands"]:
+                return 0
         if writes_to(command, transcript_token(root), ancestors=ancestors_of(root, "projects"), reading=reading):
             return 3
         if writes_to(command, lanes_token(root), ancestors=ancestors_of(root, "state", "lanes"), reading=reading):
@@ -4823,6 +4854,144 @@ def shell_write_hit(reading, matches, folder, ancestors):
             return WRITE_CLASSES[3]
 
 
+# Where a command stands (order guardhole). The rules above take a word as it is spelled, so a relative name behind a
+# `cd`, or in a call that runs in a guarded folder, named nothing. A command is asked once more when its folder is
+# certain (certain_folders) and it is of a closed table (PLAIN_FORMS, plain_writes), or for its write redirections. What
+# is not read for certain is not asked, and the answer above stays: a new option or program adds no refusal. When a
+# program of the table refuses a harmless call, take it out of the table; do not read more of its options.
+MOVE_WORDS = ("cd", "pushd", "popd", "chdir")
+PIPES = ("|", "|&")
+PACKERS = ("gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz")  # they replace the file they are given
+# program -> the option letters that leave what it writes as it is; none that asks, keeps, lists or takes a value
+PLAIN_FORMS = {"rm": "rRfvd", "mv": "fv", "trash": "vF", "tee": "ai", "touch": "acm", "uniq": "cdiu", "zip": "qmr",
+               "sort": "bdfgnruVMhs", "cp": "RrapPfvLH", **dict.fromkeys(PACKERS, "fnNqv123456789")}
+
+
+def certain_folders(cs, cwd):
+    """The folder each command of the shared reading stands in for certain, else None: the call's folder, then each
+    plain `cd` to one literal folder that is there and that nothing before it can keep from running. What is not read
+    for certain ends it for the rest of the call: a compound, a function, `||`, `&`, any other folder change."""
+    found, here = [None] * len(cs), os.path.normpath(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else None
+    lead, skipped, piped = True, False, False  # only `cd` in this `&&` list so far; one that may be skipped; in a pipe
+    for k, c in enumerate(cs):
+        if c["parent"] is not None:  # a substitution or a shell's text: it moves no one else
+            continue
+        if here is None or c["kind"] != "top" or c["keywords"] or c["keyword"] or c["defines"] or c["unknown"] or \
+                c["chdir"] or c["sep"] in ("||", "&"):
+            break
+        found[k], name = here, c["command"] and c["command"]["value"]
+        if c["command"] and (name is None or os.path.basename(name) in MOVE_WORDS):
+            word = c["args"][0]["value"] if len(c["args"]) == 1 else None
+            full = os.path.join(here, word) if word and word[0] not in "-+" else ""
+            if name != "cd" or c["wrappers"] or c["assigns"] or piped or c["sep"] in PIPES or not (
+                    os.path.isdir(full) and os.path.isdir(os.path.normpath(full))) or \
+                    word[0] not in "/." and os.environ.get("CDPATH"):  # it may lead elsewhere
+                break
+            here, skipped = os.path.normpath(full), skipped or not lead
+        else:
+            lead = False
+        piped = c["sep"] in PIPES
+        if c["sep"] in (";", "\n"):
+            if skipped:
+                break
+            lead = True
+    return found
+
+
+def plain_writes(c):
+    """What a command of PLAIN_FORMS writes over or takes away, as ([(word, how)], (sources, target, how) of a `cp` or
+    `mv` or None). `how`: "file" a link of that name is followed, "name" it is not, "tree" nor is it and a folder over a
+    guarded one counts; a copy has that of the files it leaves, "tree" for a `cp` of folders. ([], None) for any other
+    command, one with an option that is not in the table, `-`, a word not known, or a `.` or `..` to remove."""
+    name = os.path.basename((c["command"] or {}).get("value") or "").lower()
+    args, out = [a["value"] for a in c["args"]], []
+    if name not in PLAIN_FORMS or c["wrappers"]:
+        return [], None
+    if name == "sort":
+        for i, a in enumerate(args[:args.index("--")] if "--" in args else args):
+            if a == "-o" and args[i + 1:]:
+                out, args = args[i + 1:i + 2], args[:i] + args[i + 2:]
+                break
+            if a is not None and a.startswith("--output="):
+                out, args = [a[9:]], args[:i] + args[i + 1:]
+                break
+    ops, given, ended = [], "", False
+    for a in args + out:
+        if not a or not ended and a[0] == "-" and a != "--" and (a == "-" or a[1:].strip(PLAIN_FORMS[name])):
+            return [], None
+        if ended or a[0] != "-":
+            ops.append(a)
+        else:
+            given += a
+        ended = ended or a == "--"
+    taken = ops if name in ("rm", "trash") else ops[:-1] if name == "mv" else \
+        ops[1:] if name == "zip" and "m" in given else []
+    if any(os.path.basename(o.rstrip("/")) in (".", "..") for o in taken) or name in ("mv", "cp") and len(ops) < 2:
+        return [], None
+    found = [(o, "tree") for o in taken]
+    if name in ("mv", "cp"):
+        return found, (ops[:-1], ops[-1], "name" if name == "mv" else "tree" if re.search("[rRa]", given) else "file")
+    if name in ("sort", "uniq", "zip"):
+        found += [(o, "file") for o in (out if name == "sort" else ops[1:2] if name == "uniq" else ops[:1])]
+    elif name not in ("rm", "trash"):
+        found += [(o, "name" if name in PACKERS else "file") for o in ops]
+    return found, None
+
+
+def standing_acts(reading, cwd, root):
+    """What the commands of a call write that are read for certain, as paths in lower case, each as written and as its
+    links lead, for standing_hit: `to`, those of them a folder over a guarded one counts for (`over`), and where a
+    copied tree that is on the disk lands with its source (`lands`), at, in or over the claude folder alone."""
+    acts, claude = [], os.path.realpath(claude_dir(root)).lower()
+    for c, folder in zip(reading["commands"], certain_folders(reading["commands"], cwd)):
+        if folder is None:
+            continue
+        found, copied = plain_writes(c)
+        found = found + [(r["target"]["value"], "file") for r in c["redirects"]
+                         if r["kind"] in WRITE_KINDS and r["target"] and r["target"]["value"]]
+        act = {"to": set(), "over": set(), "lands": []}
+        sources, target, kind = copied or ((), "", "")
+        there = os.path.isdir(os.path.join(folder, target))
+        # a file lands in a folder that is there by its own name; that is asked in the claude folder alone, for a guard
+        # that looks at the name only would refuse a copy kept anywhere else. Elsewhere the folder itself is asked
+        named = there and under(os.path.realpath(os.path.join(folder, target)).lower(), claude)
+        for word in sources if kind != "tree" else ():
+            if not os.path.isdir(os.path.join(folder, word)) and (there or len(sources) == 1):
+                found.append((os.path.join(target, os.path.basename(word)), kind) if named else
+                             (target, "file" if there else kind))
+        for word, how in found:
+            full = os.path.join(folder, word)
+            head, last = os.path.split(full.rstrip("/"))
+            led = os.path.realpath(full) if how == "file" else os.path.join(os.path.realpath(head), last)
+            act["over" if how == "tree" else "to"] |= {os.path.normpath(full).lower(), led.lower()}
+        for word in sources if kind == "tree" and there else ():
+            source, last = os.path.join(folder, word), os.path.basename(word)
+            # `last` is empty behind a closing `/`, which BSD and GNU cp read two ways
+            if last in ("", "..") or os.path.islink(source) or not os.path.isdir(source):
+                continue
+            land = os.path.realpath(os.path.join(folder, target, "" if last == "." else last)).lower()
+            act["lands"] += [(land, source)] if under(land, claude) or under(claude, land) else []
+        if any(act.values()):
+            acts.append(act)
+    return acts
+
+
+def standing_hit(acts, matches, ancestors):
+    """True when a write of `acts` (standing_acts) goes to a path the guard accepts. A copied tree that lands over a
+    guarded place is judged by the names its source has on the disk."""
+    def lands(land, source):
+        if matches(land):
+            return True
+        if land not in ancestors or os.path.islink(source) or not os.path.isdir(source):
+            return False
+        try:
+            return any(lands(land.rstrip("/") + "/" + n.lower(), os.path.join(source, n)) for n in os.listdir(source))
+        except OSError:  # a folder that cannot be read is not copied either
+            return False
+    return any(any(matches(p) for p in act["to"] | act["over"]) or any(p in ancestors for p in act["over"]) or
+               any(lands(*x) for x in act["lands"]) for act in acts)
+
+
 def lean_off_command(command):
     """True when the normalized command names the state tool and has the words `lean` and `off`. Deliberately
     coarse: the words may sit in another command of the same line (accepted false positive)."""
@@ -5207,18 +5376,19 @@ def wipe_unsure():
 
 
 def records_wipe(command, data, root):
-    """True when an `rm` or `mv` of the command takes away a verdict file (VERDICT_FILE) in a records area of the
-    repository of the call's folder (repo_records), in the scope of the closed list (seal_scope): the file itself, a
+    """True when an `rm` or `mv` (or a `trash` of the closed table) of the command takes away a verdict file
+    (VERDICT_FILE) in a records area of the repository of the call's folder (repo_records), in the scope of the closed list (seal_scope): the file itself, a
     folder that holds it, or a folder over the area (order recdel). What reaches no area is not opened (AreaSearch).
-    It does not follow the shell; it judges the forms it reads for certain:
+    It judges the forms it reads for certain:
     - a word: a literal one, or an unquoted one whose only glob characters are `*` and `?` (WIPE_PLAIN; `**` as `*`).
       Of an `mv` with several words the last is the target, unless an option names it.
     - its folder: an absolute path has none. A relative one is read from the call's folder before the first folder
       change of the text, and from led_folders between a leading `cd` and the second change. A folder change is a `cd`,
-      `pushd`, `popd`, `chdir` or `env -C` wherever it is written; a function body is read where it stands.
+      `pushd`, `popd`, `chdir` or `env -C` wherever it is written; a function body is read where it stands. The one
+      folder a command of the closed table stands in for certain is added (certain_folders, plain_writes).
     Any other word or folder, and a text shell_commands does not know, goes to wipe_unsure."""
     cwd = data.get("cwd")
-    if not (isinstance(cwd, str) and os.path.isdir(cwd)) or not re.search("rm|mv", normalized(command)):
+    if not (isinstance(cwd, str) and os.path.isdir(cwd)) or not re.search("rm|mv|trash", normalized(command)):
         return False
     sealed = functools.lru_cache(None)(lambda: seal_scope(command, cwd, root))
     search = AreaSearch(repo_records(cwd, root, {}, os.path.realpath) or [], sealed)
@@ -5232,16 +5402,18 @@ def records_wipe(command, data, root):
     moves = [k for k, c in enumerate(commands) if c["chdir"] or programs[k] in ("cd", "pushd", "popd", "chdir")]
     first, second = (moves + [len(commands)] * 2)[:2]
     led = led_folders(commands[0], cwd) if moves[:1] == [0] else []
+    # the folder a command of the closed table stands in for certain, beside these (order guardhole)
+    stands = [folder if plain_writes(c)[0] else None for c, folder in zip(commands, certain_folders(commands, cwd))]
     try:
         for k, (c, program) in enumerate(zip(commands, programs)):
-            if program not in ("rm", "mv"):
+            if program not in ("rm", "mv") and not (program == "trash" and stands[k]):
                 continue
             cased = [a["value"] or a["raw"] for a in c["args"]]
             args = [Operand(w.lower()) for w in cased]
             for arg, word in zip(args, c["args"]):
                 arg.word = word
             dirs, operands = copy_operands(program, args, cased)
-            for o in operands if dirs or program == "rm" else operands[:-1] or operands:
+            for o in operands if dirs or program != "mv" else operands[:-1] or operands:
                 value, raw = o.word["value"], o.word["raw"]
                 if value == "":  # an empty word names no folder
                     continue
@@ -5250,6 +5422,8 @@ def records_wipe(command, data, root):
                 read = WIPE_PLAIN.fullmatch(raw) if value is None else not re.search(r"[~$]", raw)
                 if (not (read and folders) or value is None and "**/" in raw) and wipe_unsure() and sealed():
                     return True
+                if stands[k] and not os.path.isabs(text) and stands[k] not in folders:
+                    folders = folders + [stands[k]]
                 for folder in folders if read else ():
                     if value is not None:
                         search.take(os.path.join(folder, text), False)
@@ -5877,11 +6051,9 @@ def known_writer(c, name, args):
         any(re.match(r"--?o|of=", a) for a in args) or name == "git" and not {"-c", *GIT_WRITERS}.isdisjoint(args)
 
 
-def literal_names(command, cs):
-    """{name: (value, index of its command)} of the variables acting_places fills in (main decision 4): bound once, by
-    `=` to literal text, in the shell that runs the call (no subshell, pipe or background), and standing nowhere else
-    in the text than in a plain `$NAME` or `${NAME}`, so no loop, `read`, `+=`, array or `unset` binds it again."""
-    found = {}
+def literal_assigns(cs):
+    """(name, value, index of its command) of each assignment by `=` to literal text in the shell that runs the call
+    (no subshell, pipe or background)."""
     for k, c in enumerate(cs):
         if c["kind"] != "top" or "text" in c or c["parent"] is not None or c["wrappers"] or \
                 c["sep"] in ("|", "|&", "&") or k and cs[k - 1]["sep"] in ("|", "|&"):
@@ -5889,11 +6061,58 @@ def literal_names(command, cs):
         name = c["command"]["value"] if c["command"] else None
         for w in c["assigns"] if c["command"] is None else c["args"] if name in ("export", "readonly") else ():
             m = re.fullmatch(r"([A-Za-z_]\w*)=([\w./:@%+,-]*)", w["value"] or "", re.A)
-            n = m.group(1) if m else ""
-            uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
-            if m and len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
-                found[n] = (m.group(2), k)
+            if m:
+                yield m.group(1), m.group(2), k
+
+
+def literal_names(command, cs):
+    """{name: (value, index of its command)} of the variables acting_places fills in (main decision 4): bound once, by
+    `=` to literal text, in the shell that runs the call (no subshell, pipe or background), and standing nowhere else
+    in the text than in a plain `$NAME` or `${NAME}`, so no loop, `read`, `+=`, array or `unset` binds it again."""
+    found = {}
+    for n, value, k in literal_assigns(cs):
+        uses = re.findall(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", command, re.A)
+        if len(re.findall(rf"(?<!\w){n}(?!\w)", command, re.A)) == len(uses) + 1:
+            found[n] = (value, k)
     return found
+
+
+def names_bound(c):
+    """The names the command `c` binds, one entry per binding: an assignment (`=`, `+=`, a subscript; before a command
+    too), one handed to EXPORTERS, the name of a `for` or `select`, the words of `read`, `unset` and the like, the one
+    after `printf -v`, `${NAME:=...}`, and each name an arithmetic text holds without a `$`."""
+    def text(w):
+        return re.sub(r"[\"'\\]", "", w["raw"]) if w["value"] is None else w["value"]
+    prog, words = (c["command"] or {}).get("value"), [text(w) for w in c["args"]]
+    heads = [text(w) for w in c["assigns"]] + (words if prog in EXPORTERS else [])
+    names = [m.group(1) for m in map(SH_ASSIGN.match, heads) if m] + [n for w in c["words"] for n in w["sets"]]
+    if c["keyword"] in ("for", "select"):
+        names += [w["raw"] for w in c["words"][:1]]
+    if prog == "printf":
+        words = words[1:2] if words[:1] == ["-v"] else []
+    if prog in ("read", "unset", "mapfile", "readarray", "getopts", "vared", "printf"):
+        names += [m.group(1) for m in (re.fullmatch(rf"({SH_NAME})(?:[\[?].*)?", w, re.S) for w in words) if m]
+    sums = [t or "" for w in c["words"] for _, t in w["arith"]] + (words if prog == "let" else []) + (
+        [w["raw"] for w in c["words"]] if c["keyword"] == "((" else [])
+    return names + [n for t in sums for n in re.findall(r"(?<![\w${])[A-Za-z_]\w*", t, re.A)]
+
+
+def install_names(cs):
+    """literal_names for the install gate: a name bound once in the whole call keeps its value wherever else it stands
+    in the text, as an option (`C=<clone>; git -C $C pull`), in a path or in a message."""
+    bound = [n for c in cs for n in names_bound(c)]
+    return {n: (value, k) for n, value, k in literal_assigns(cs) if bound.count(n) == 1}
+
+
+def bound_word(w, k, c, bound):
+    """The word `w` of `c`, the command at index `k`, with the variables of `bound` (literal_names) filled in; the word
+    as it is when it is known, holds a quote, an escape or a substitution, or stands in a text a shell is given."""
+    raw = w["raw"]
+    if w["value"] is None and "text" not in c and not re.search(r"['\\`]|\$\(", raw):
+        for n, (value, at) in bound.items():
+            raw = re.sub(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", value, raw) if at < k else raw
+        w = shell_word(raw) if raw != w["raw"] else w
+    return w
 
 
 def acting_places(command, data, root, named=False):
@@ -5931,12 +6150,8 @@ def acting_places(command, data, root, named=False):
     states = [os.path.join(imp, "state") for imp in layout[1]]
 
     def text(w, k):  # (a word as the shell fills it in, whether that is all of it: a glob stands for its names)
-        raw = w["raw"]
-        if w["value"] is None and "text" not in cs[k] and not re.search(r"['\\`]|\$\(", raw):
-            for n, (value, at) in bound.items():
-                raw = re.sub(rf"\$(?:{n}(?![\w\[:])|\{{{n}\}}(?![\[:]))", value, raw) if at < k else raw
-            w = shell_word(raw) if raw != w["raw"] else w
-        return (w["value"], True) if w["value"] is not None else (unquote(raw), set(w["marks"]) == {"glob"})
+        w = bound_word(w, k, cs[k], bound)
+        return (w["value"], True) if w["value"] is not None else (unquote(w["raw"]), set(w["marks"]) == {"glob"})
 
     bases, unsure = {cache["cwd"]}, not os.path.isdir(cache["cwd"])  # the folders the call's commands may stand in
     for k, c in enumerate(cs):
@@ -6305,6 +6520,178 @@ def closed_refusal(command, data, root):
     return f"{CLOSED_REASON} Refused here: {'; '.join(kinds or [CLOSED_UNCLASSIFIED])}."
 
 
+# The install gate (order liveinstall). It stops an install that was forgotten to be checked, not a call made to get past
+# it: a command not known to aim at the clone keeps its answer, so a form this reader does not know adds no refusal.
+INSTALL_MOVES = {"checkout", "switch", "reset", "merge", "pull", "restore", "rebase", "cherry-pick", "revert", "am",
+                 "apply", "stash", "read-tree", "checkout-index", "update-ref", "symbolic-ref", "bisect"}
+INSTALL_READS = {  # the forms of those that move nothing, by the words after the verb
+    "checkout": lambda words: set(words) <= {"-q", "--quiet"},
+    "stash": lambda words: words[:1] in (["list"], ["show"]),
+    "bisect": lambda words: words[:1] == ["log"],
+    "apply": lambda words: not {"--check", "--stat"}.isdisjoint(words) and "--apply" not in words,
+    "symbolic-ref": lambda words: sum(w is None or w[:1] != "-" for w in words) == 1 and
+    {"-d", "--delete"}.isdisjoint(words)}
+GIT_PLACES = ("-C", "--git-dir", "--work-tree")
+GIT_VALUED = GIT_PLACES + ("-c", "--namespace", "--config-env", "--attr-source")  # their value may be the next word
+INSTALL_GIT_SECONDS = 3
+
+
+def install_folders(cs, cwd):
+    """The folder each command stands in, None where it is not certain. Without a folder change it is the call's, and an
+    assignment, `||`, `if` or a subshell changes nothing; what stands before the first one is in the call's folder too.
+    A change is followed as certain_folders reads it, and the rest of the call stands where the last one leads. A text a
+    shell is given starts where its command stands."""
+    found = [None] * len(cs)
+    for parent in dict.fromkeys(c["parent"] for c in cs):  # a command is listed before the ones inside it
+        row = [k for k, c in enumerate(cs) if c["parent"] == parent]
+        start = found[parent] if parent is not None else cwd if isinstance(cwd, str) and os.path.isdir(cwd) else None
+        moves = [n for n, k in enumerate(row) if cs[k]["command"] and
+                 os.path.basename(cs[k]["command"]["value"] or "") in MOVE_WORDS]
+        view = []
+        for n, k in enumerate(row) if moves else ():
+            c = dict(cs[k], parent=None, unknown=[u for u in cs[k]["unknown"] if u != "rewired"])
+            c["kind"] = "top" if c["kind"] == "shell-string" else c["kind"]
+            if n >= moves[-1] and c["sep"] == "||":  # the change succeeds, or its folder is not certain
+                c["sep"] = "&&"
+            if n > moves[-1]:
+                c.update(kind="top", keywords=[], keyword=None, defines=0, unknown=[], chdir=None,
+                         sep=c["sep"] if c["sep"] in (";", "\n") else "&&")
+            view.append(c)
+        after = certain_folders(view, start) if moves else [start] * len(row)
+        for n, k in enumerate(row):
+            found[k] = start if moves and n < moves[0] else after[n]
+    return found
+
+
+def install_target(args, here):
+    """(verb or None, its words, the folders a git command acts on) of the words after `git`, None for one built at run
+    time; `here` is the folder it stands in or None. `-C` is followed one by one, then `--git-dir` and `--work-tree`."""
+    def at(value):
+        return None if value is None else here if not value else value if os.path.isabs(value) else \
+            here and os.path.join(here, value)
+    named = {}
+    while args and (args[0] or "")[:1] == "-":
+        flag, joined, value = args[0].partition("=")
+        if flag in GIT_VALUED and not joined:
+            value, args = (args[1:2] or [None])[0], args[1:]
+        args = args[1:]
+        if flag == "-C":
+            here = at(value)
+        elif flag in GIT_PLACES:
+            named[flag] = value
+    places = [at(named[flag]) if flag in named else here for flag in GIT_PLACES[1:]]
+    return (args or [None])[0], args[1:], [p for p in places if p]
+
+
+def install_market(args, meant, root):
+    """True when the words after `claude` install or update a plugin of a marketplace whose source is a folder of
+    `meant`: `<plugin>@<marketplace>`, read in Claude Code's list of marketplaces. A list that cannot be read, a plugin
+    without its marketplace and a source of any other kind give False."""
+    if args[:1] not in (["plugin"], ["plugins"]) or args[1:2] not in (["install"], ["i"], ["update"]):
+        return False
+    try:
+        listed = json.loads(load_sibling("devenv_state").regular_text(
+            claude_dir(root) / "plugins" / "known_marketplaces.json"))
+        sources = [listed[w.rsplit("@", 1)[1]]["source"] for w in args[2:]
+                   if w and w[0] != "-" and w.rsplit("@", 1)[-1] in listed and "@" in w]
+        return any(s["source"] == "directory" and inside(s["path"], folder) for s in sources for folder in meant)
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def install_refusal(command, cwd, root):
+    """The refusal of a Bash command that moves the installed clone of `## live-install`, or installs a plugin from it,
+    to a commit without a green live record; None for any other command, and always without the section. A checkout of
+    the clone passes as `checkout --detach <commit>`, with `-q` and redirections, beside nothing but assignments of
+    literal text; a plugin command is judged by the commit the clone is at. A wrong `install:` line refuses every move
+    of the clone it means."""
+    if not re.search(r"git|claude", command):
+        return None
+    rules = load_sibling("rules_layer")
+    found = rules.live_install(file_text(user_layer(root)))
+    if found is None:
+        return None
+    (clones, repository, problem), cs = found, shell_commands(command)["commands"]
+    bound = install_names(cs)
+    cs = [dict(c, command=c["command"] and bound_word(c["command"], k, c, bound),
+               args=[bound_word(w, k, c, bound) for w in c["args"]],
+               chdir=c["chdir"] and bound_word(c["chdir"], k, c, bound)) for k, c in enumerate(cs)]
+    # a line that is wrong still means a clone: a relative path from the repository or from the call's folder
+    meant = clones if not problem else [os.path.join(base, os.path.expanduser(p)) for p in clones
+                                        for base in (repository, cwd) if isinstance(base, str)]
+    elsewhere = any(re.match("GIT_(?:DIR|WORK_TREE)=", w["raw"]) for c in cs for w in c["assigns"] + c["args"])
+    head = (f"[devenv] Denied: `## {INSTALL_SECTION}` of ~/.claude/devenv.local.md lets a tool call move the installed "
+            f"clone {clones[0] if clones else ''} only to a commit with a green live record. ")
+    for k, (c, here) in enumerate(zip(cs, install_folders(cs, cwd))):
+        argv = full_words(c)
+        program, plugin = os.path.basename((argv or [None])[0] or ""), False
+        if program == "git" and not elsewhere:
+            chdir = ["-C", c["chdir"]["value"]] if c["chdir"] else []
+            verb, words, places = install_target(chdir + argv[1:], here)
+            if verb not in INSTALL_MOVES or INSTALL_READS.get(verb, lambda words: False)(words) or not any(
+                    inside(p, folder) for p in places for folder in meant):
+                continue
+        elif program == "claude" and install_market(argv[1:], meant, root):
+            verb, words, plugin = "plugin", ["HEAD"], True
+        else:
+            continue
+        if problem:
+            return (f"{head}The `install:` line there is wrong ({problem}), so no move of that clone can be judged; reads "
+                    f"and `fetch` pass. Next: ask the user to put it right by hand, as one line `install: <clone> "
+                    f"<repository>` with the absolute path of the clone and of the repository that keeps the live ledger.")
+        git_at = f"git -C {shlex.quote(clones[0])}"
+        fetch, move = f"`{git_at} fetch {shlex.quote(repository)} <branch>`", f"{git_at} checkout --detach"
+        operands = [w for w in words if w not in ("-q", "--quiet", "--detach", "-d")]
+        if not plugin and (verb != "checkout" or not {"--detach", "-d"} & set(words) or len(operands) > 1 or
+                           operands and (operands[0] or "")[:1] == "-"):
+            return (f"{head}It takes only checkout --detach, so this `git {verb}` does not pass. Next: {fetch}, then "
+                    f"`{move} <commit>`, each as a call of its own.")
+        word = (operands or ["HEAD"])[0]
+        if word is None:
+            return (f"{head}The commit of this checkout is built at run time, so it is not known here. Next: {fetch}, then "
+                    f"`{move} FETCH_HEAD` (or the commit written out), each as a call of its own.")
+        literal = [at for _, at in bound.values()]  # one entry per assignment of literal text, which is no command
+        if not plugin and any(n != k and not (x["assigns"] and literal.count(n) == len(x["assigns"]) and
+                                              not x["command"] and not x["redirects"]) for n, x in enumerate(cs)):
+            return (f"{head}This checkout is joined with other commands, so what it moves to is not known here: call it "
+                    f"alone. Next: `{move} {shlex.quote(word)}` as a call of its own, and a `fetch` before it as another.")
+        reason = install_verdict(head, clones[0], repository, word, root, fetch, " ".join(
+            shlex.quote(w) for w in argv if w) if plugin else f"{move} {shlex.quote(word)}")
+        if reason is not None:
+            return reason
+    return None
+
+
+def install_verdict(head, clone, repository, word, root, fetch, call):
+    """The refusal of `call`, which installs the commit `word` names in `clone`, or None when the live ledger of
+    `repository` holds a green result of it (dispatch_check.live_commit)."""
+    rules = load_sibling("rules_layer")
+    env = {name: value for name, value in os.environ.items() if not name.upper().startswith("GIT_")}
+    code, commit = rules.git(Path(clone), "rev-parse", "--verify", "--quiet", word + "^{commit}",
+                             timeout=INSTALL_GIT_SECONDS, env=dict(env, GIT_NO_REPLACE_OBJECTS="1"))
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        return (f"{head}The commit {word[:80]!r} cannot be resolved in it. Next: {fetch}, then `{call}`, each as a call of "
+                f"its own.")
+    ledger = repository
+    try:
+        dispatch = load_sibling("dispatch_check")
+        folders = state_folders(os.path.join(repository, "x"), root) if os.path.isdir(repository) else []
+        if not folders:
+            raise NotADirectoryError(repository)
+        ledger = str(folders[0] / SEAL_NAME / dispatch.LIVE_LEDGER)
+        why = dispatch.live_commit(folders[0] / SEAL_NAME, commit)
+    except Exception as exc:  # what cannot be read is no green record
+        return (f"{head}The live ledger {ledger} cannot be read ({type(exc).__name__}), so {commit} cannot be judged; reads "
+                f"and `fetch` pass. Next: ask the user to repair that path, or to type this command in a terminal "
+                f"outside the tool calls: `{call}`.")
+    if why is None:
+        return None
+    return (f"{head}There is no green live record of {commit} in {ledger}: {why}. Next: make the commit to install the tip "
+            f"of the version order's branch, run every scenario there, and record the result in {repository} with "
+            f"`{dispatch.ENTRY} dispatch live record <order file> <result file>`; then call `{call}` with that commit. "
+            f"Going back to a version without a record is the user's, who types it outside the tool calls.")
+
+
 def judged(data, root):
     """decide() with a time limit and fail-closed for a subagent call (`agent_id`): a judgement that raises, or that
     does not end within TIME_LIMIT seconds (SIGALRM on the main thread; none on Windows), refuses the call (counter
@@ -6599,6 +6986,37 @@ def entry_behind_name(command):
     return False
 
 
+def evidence_refusal(hit, tool):
+    """decide's answer for a guard of evidence_hit, None for 0."""
+    if hit == 3:
+        return deny(BASH_TRANSCRIPT_REASON if tool == "Bash" else TRANSCRIPT_REASON), {"guard": 3, "unknown": 0}, None
+    if hit == 4:
+        return deny(LEDGER_REASON), {"guard": 4, "unknown": 0}, None
+    if hit == 5:
+        return deny(GATE_FILES_REASON), {"guard": 5, "unknown": 0}, None
+    if hit == 6:
+        return deny(LANES_REASON), {"guard": 6, "unknown": 0}, None
+    if hit == 8:
+        return deny(PLUGINS_REASON), {"guard": 8, "unknown": 0}, None
+    if hit == 9:
+        return deny(LINK_REASON), {"guard": 9, "unknown": 0}, None
+    if hit == 10:
+        return deny(ROUNDS_REASON), {"guard": 10, "unknown": 0}, None
+    if hit == 21:
+        return deny(XV_REASON), {"guard": 21, "unknown": 0}, None
+    if hit == 12:
+        return deny(ENGINE_REASON), {"guard": 12, "unknown": 0}, None
+    if hit == 13:
+        return deny(HOOK_STATE_REASON), {"guard": 13, "unknown": 0}, None
+    if hit == 19:  # the state folder as the target (state_folder_token): the hook state guard, with the way through
+        return deny(HOOK_STATE_FOLDER_REASON), {"guard": 13, "unknown": 0}, None
+    if hit == 14:
+        return deny(SEAL_REASON), {"guard": 14, "unknown": 0}, None
+    if hit == 18:
+        return deny(PLACED_REASON), {"guard": 18, "unknown": 0}, None
+    return None
+
+
 def decide(data, root, free=True):
     """(output dict or None, event counters or None, lean_on) for one PreToolUse input. With `free` a Bash call that the
     evidence, settings or lean-off guard refuses passes that guard when freed_form gives a text for it."""
@@ -6627,32 +7045,9 @@ def decide(data, root, free=True):
             hit or guard_hit(tool, tool_input, root) or settings_hit(tool, tool_input, root, data.get("cwd"))):
         freed = freed_form(data, root)
         hit = 0 if freed is not None else hit
-    if hit == 3:
-        return deny(BASH_TRANSCRIPT_REASON if tool == "Bash" else TRANSCRIPT_REASON), {"guard": 3, "unknown": 0}, None
-    if hit == 4:
-        return deny(LEDGER_REASON), {"guard": 4, "unknown": 0}, None
-    if hit == 5:
-        return deny(GATE_FILES_REASON), {"guard": 5, "unknown": 0}, None
-    if hit == 6:
-        return deny(LANES_REASON), {"guard": 6, "unknown": 0}, None
-    if hit == 8:
-        return deny(PLUGINS_REASON), {"guard": 8, "unknown": 0}, None
-    if hit == 9:
-        return deny(LINK_REASON), {"guard": 9, "unknown": 0}, None
-    if hit == 10:
-        return deny(ROUNDS_REASON), {"guard": 10, "unknown": 0}, None
-    if hit == 21:
-        return deny(XV_REASON), {"guard": 21, "unknown": 0}, None
-    if hit == 12:
-        return deny(ENGINE_REASON), {"guard": 12, "unknown": 0}, None
-    if hit == 13:
-        return deny(HOOK_STATE_REASON), {"guard": 13, "unknown": 0}, None
-    if hit == 19:  # the state folder as the target (state_folder_token): the hook state guard, with the way through
-        return deny(HOOK_STATE_FOLDER_REASON), {"guard": 13, "unknown": 0}, None
-    if hit == 14:
-        return deny(SEAL_REASON), {"guard": 14, "unknown": 0}, None
-    if hit == 18:
-        return deny(PLACED_REASON), {"guard": 18, "unknown": 0}, None
+    refusal = evidence_refusal(hit, tool)
+    if refusal is not None:
+        return refusal
     # a subagent's background Bash is refused, lean mode on or off: the lane is not woken when it ends (order lanebg)
     if tool == "Bash" and isinstance(agent, str) and agent and tool_input.get("run_in_background"):
         return deny(SUBAGENT_BACKGROUND_REASON), {"guard": 20, "unknown": 0}, None
@@ -6695,6 +7090,21 @@ def decide(data, root, free=True):
         # asked last, so a call another guard refuses keeps its reason (order recdel)
         if sub_bash and records_wipe(tool_input["command"], data, root):
             return deny(RECORDS_WIPE_REASON), {"guard": 22, "unknown": 0}, None
+        if tool == "Bash" and freed is None:  # a freed call was asked in the text that passed (order guardhole)
+            try:
+                hit = evidence_hit(tool, tool_input, root, data.get("cwd"), last=True)
+            except Exception as exc:
+                if guarded_text(tool, tool_input, root):
+                    return deny(JUDGEMENT_REASON + f" ({type(exc).__name__})"), {"guard": 3, "unknown": 0}, None
+                print(f"hook_read: evidence judgement failed ({type(exc).__name__}: {exc}); the call names no guarded "
+                      f"path and goes on", file=sys.stderr)
+                hit = 0
+            refusal = evidence_refusal(hit, tool)
+            if refusal is not None:
+                return refusal
+        reason = install_refusal(tool_input["command"], data.get("cwd"), root) if tool == "Bash" and free else None
+        if reason is not None:
+            return deny(reason), {"guard": 23, "unknown": 0}, None
         return None, None, None
     cwd, session = data.get("cwd"), data.get("session_id")
     status = load_sibling("devenv_state").lean_status(cwd, session if isinstance(session, str) else None,

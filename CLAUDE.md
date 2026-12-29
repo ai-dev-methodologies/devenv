@@ -11,9 +11,9 @@ This section is the standard by which every piece of work in this repository is 
 The foundation does four things:
 
 1. **Dispatch**: a request gets a grade, and the procedure of that grade produces the order that delegates it.
-2. **Keep running**: subagents run in parallel, meet no dead end, and do not need the main session to hold them. Returns, reviews and closes are settled by machine checks.
+2. **Keep running**: subagents run in parallel, meet no dead end, and do not need the main session to hold them. Returns, reviews and closes are settled by machine checks. In a unit the main session starts as a loop, the review lane and the implementation lane pass findings and fixes to each other directly, and the main session takes the one last return and records the rounds; whether this becomes the default procedure is decided after five units are measured. One judgment from outside the loop still follows it.
 3. **Carry the session**: when the context fills, a handoff passes the same work to the next session.
-4. **A place for projects to stand**: what is common is an engine default, and a project overrides only the values that differ.
+4. **A place for projects to stand**: what is common is an engine default, and a project changes values, adds items at places the engine names, and replaces a device with its own tool that keeps the same contract.
 
 Principle: the frame and direction of the harness are controlled, and inside them the model works on its own judgment. Do not control and tighten everything. Control is set by checklists and scripts that verify mechanically, not by sentences.
 
@@ -23,12 +23,16 @@ Questions to answer before opening a work unit:
 - Does it remove a place where the main session or a subagent stops (a dead-end message, a false refusal, a close that reruns over a format, a state a person has to untangle by hand)? This comes first.
 - Is it one more tightening against a rare path a model takes on purpose? Then first check that the work is not larger than what it buys. A control device must not grow larger than the work it guards.
 - Is it a common structure another project can use as it is, or something only this repository uses?
+- Did it come from a user's request or from something seen in a real run? An open record alone is not work to do.
+- If it is a new control, what real failure did it come from, and when is it removed?
+- Does it refuse a call on the text of its command? First ask whether the closing check would catch the same, do not refuse on words of prose, keep the guards of the evidence, and count whether a refused call soon passed in another shape.
+- Does the tool name the next command, say so where the call is a judgment or is not known, and give the same answer when it is run again? A one-off procedure made twice is a defect of the normal path.
 
 # Blueprint in brief
 
 `docs/blueprint.md` owns the design. Its principles, one line each (section 3 keeps the reasons and the code that holds each):
 
-- Common behavior lives in the engine; a project overrides values only.
+- Common behavior lives in the engine; a project changes values, adds items and replaces a device only at places the engine names.
 - Three layers, and the later layer wins.
 - A setting that turns a guard off or loosens it is read from the user layer only, with one exception: `lean-limits`, which the project layer may raise to at most 4 times each default.
 - The user layer's guard settings are edited by hand only.
@@ -42,8 +46,11 @@ Not built yet (section 1 holds the goal-to-device table, section 8 the list):
 - Choosing a grade from a request. The main session writes the write list and the header grade; `dispatch order` proposes a grade from the write list's paths and refuses a lower header grade without a reason.
 - The procedure and the order frame for a stage other than implementation. `dispatch plan` prints the steps of an implementation order's grade and writes its frame, and with `--role` prints a review lane's `Verdict file:` line; the rest of any other order is written by the main session.
 - Checking that a call's type matches the role line of its order. `lanes-for` gives each role's lane from the bundle's default table and `## lanes`, and `dispatch plan` fills the role line with it; the Agent gate does not compare them.
-- Handling a return by the engine, and a guide that resumes a cut lane. The main session types `review record`, and `lanes done` for a return the return length hook did not record.
+- Handling a return by the engine, and a record of work sent to a lane by message. The main session types `review record`, and `lanes done` for a return the return length hook did not record; `next` sees a fix sent by message only while its lane runs in this session.
 - A project setup that asks for a value and writes it. `points` shows every override point with the answer its reader gives, whether each layer holds a section for it, and what happens when it is left alone; it only shows, and does not say which layer a value came from.
+- A command that starts a loop between an implementation lane and a review lane, a wait for a long run, and a record of a decision that several units rest on.
+- Adding items at further places, replacing a device with a project's own tool, and a repository where a person commits by hand.
+- The other devices of section 8, among them listing the findings left over as deferred work, an engine step that runs the tests picked on the merged tree, a check that asks for the basis of a raised grade, counting a refused call that soon passed in another shape, and a field for the unit and grade that caused a defect found later.
 
 Where to read: the order-to-close flow is section 6.9, every guard with its limits is section 7, and what devenv does not do is section 8.
 
@@ -94,7 +101,7 @@ Beside this flow, `lane_ledger.py` holds the remaining-work table (the lane ledg
 
 ## Rule layers
 
-Engine defaults (`scripts/rules_layer.py` and the skill documents), then the user layer (`~/.claude/devenv.local.md`), then the project layer (`<toplevel>/.claude/devenv.local.md`); a later layer wins. The project layer can change only the named override points. Behavior common to several projects goes into the engine defaults, and a project gets only a value to set.
+Engine defaults (`scripts/rules_layer.py` and the skill documents), then the user layer (`~/.claude/devenv.local.md`), then the project layer (`<toplevel>/.claude/devenv.local.md`); a later layer wins. The project layer can change only the named override points. Behavior common to several projects goes into the engine defaults, and a project gets a value to set or a place to add to.
 
 # Rules of this repository
 
