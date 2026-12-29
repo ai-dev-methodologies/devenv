@@ -32,8 +32,9 @@ Levels (rules_layer.context_guard, `## context-guard` in ~/.claude/devenv.local.
   while it is refused, ~/.claude/handoffs/*-session.tmp outside git or without a `cwd`, with
   `**Session:** <session_id>` in its head) was written in the last
   FRESH_SECONDS before the first block, or after the last block while usage is less than RISE_POINTS above the
-  blocked level. The stop of a turn after the blocked one that such a handoff lets pass says so once per block, as
-  `{"systemMessage": "context N%: ..."}` with the usage that blocks again; a pass at `max-blocks` says nothing.
+  blocked level. Every stop that such a handoff lets pass after a block says so, as
+  `{"systemMessage": "context N%: ..."}` with the usage that blocks again; the end of the turn the block continued
+  (`stop_hook_active`) and a pass at `max-blocks` say nothing.
 - `off: true`: nothing at all.
 A fill cycle ends when a stop reads usage under the warn level in effect (`warn`, moved below a lowered `block` by
 levels(); a compaction or /clear emptied the context): the cycle's state (blocks, blocked_at, blocked_pct, step) is
@@ -57,11 +58,7 @@ State: <state folder>/context-guard/<session key>.json {"blocks", "blocked_at", 
 session so parallel sessions never write the same file; files older than PRUNE_SECONDS are removed on write. The
 session key is the session id when it is a safe file name, else a digest of the transcript path. When the
 state cannot be written the stop is not blocked (stderr says so), so a broken state folder can never block
-every turn. The line of a pass after a block is recorded apart, in <session key>.told beside it (the `blocked_at` of
-the block it was said for), so such a pass writes no state file; that write removes only `.told` files older than
-PRUNE_SECONDS whose session has no state file, and a record that cannot be read or written changes no answer: the line
-may repeat. A block whose state cannot be written removes every `.told` file and writes once more, so the records never
-take the room a block needs.
+every turn.
 
 Lane check (lane_ledger.stop_verdict), after the context part and only when usage is under the block level: the
 waiting rows of this session without a holding blocker, the background lanes that returned and were not marked
@@ -548,51 +545,6 @@ def passed_notice(pct, blocked_pct, compact):
     return f"context {pct}%: passed, a handoff was saved after the block; {then}"
 
 
-def told_before(folder, key, blocked_at):
-    """True when the line of the block made at `blocked_at` is on record. The record only says whether to print the
-    line; no stop passes or blocks on it."""
-    try:
-        return float(load_sibling("devenv_state").regular_text(folder / f"{key}.told")) == blocked_at
-    except Exception:  # none, or one that cannot be read: the line is printed
-        return False
-
-
-def drop_records(folder):
-    """Removes every `.told` record: each only keeps a line from repeating, and a block record that could not be written
-    may need the room."""
-    try:
-        for old in folder.glob("*.told"):
-            try:
-                old.unlink()
-            except OSError:
-                pass
-    except OSError:  # a folder that cannot be listed: nothing is removed
-        pass
-
-
-def record_told(folder, key, blocked_at):
-    """Records `blocked_at` in <key>.told and removes the records past PRUNE_SECONDS whose session has no state file;
-    a failure only repeats the line."""
-    try:
-        fd, tmp = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(folder))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(repr(blocked_at))
-            os.replace(tmp, folder / f"{key}.told")  # a link is replaced, never written through
-        except OSError:
-            os.unlink(tmp)
-            raise
-        cutoff = time.time() - PRUNE_SECONDS
-        for old in folder.glob("*.told"):
-            try:
-                if old.lstat().st_mtime < cutoff and not old.with_suffix(".json").exists():
-                    old.unlink()
-            except OSError:
-                pass
-    except Exception as exc:  # the stop's answer and exit code stay as decided
-        warn(f"pass line not recorded ({type(exc).__name__}: {exc}); it may repeat")
-
-
 def context_part(data, root, settings, home=None):
     """(output or None, usage at or over the block level). Usage is read even when `stop_hook_active` is true, so
     the lane check stays out at that level; the context output itself passes such a stop."""
@@ -629,16 +581,12 @@ def context_part(data, root, settings, home=None):
             rose = state["blocked_pct"] is not None and pct >= state["blocked_pct"] + RISE_POINTS
             handed_off = not rose and handoff_written(data.get("session_id"), state["blocked_at"], home, data.get("cwd"))
         if handed_off:
-            if state["blocked_at"] is None or state["blocks"] < 1 or told_before(folder, key, state["blocked_at"]):
+            if state["blocked_at"] is None or state["blocks"] < 1:
                 return None, True
-            record_told(folder, key, state["blocked_at"])
             return {"systemMessage": passed_notice(pct, state["blocked_pct"], compact)}, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):
-            drop_records(folder)  # they may hold the room the block record needs
-            if not save_state(folder, key, state):
-                return None, True
-            warn("state written once the pass records were removed; stop blocked")
+            return None, True
         return {"decision": "block",
                 "reason": coded(["context"], block_reason(pct, window, block, state["blocks"], settings["max-blocks"],
                                                           settings["block"], compact))}, True
