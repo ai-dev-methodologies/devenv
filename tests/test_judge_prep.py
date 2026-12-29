@@ -30,6 +30,7 @@ def load(path, name):
 XT = load(ROOT / "tests" / "test_cross_verify_run.py", "judge_prep_runner_fakes")  # the fake tool and quota script
 RR = load(ROOT / "scripts" / "review_rounds.py", "judge_prep_review_rounds")  # the key and verdict names it takes
 XV = load(ROOT / "scripts" / "cross_verify_run.py", "judge_prep_runner")  # the ledger reader and writer
+CH = load(ROOT / "scripts" / "check_handoff.py", "judge_prep_check_handoff")  # the secret forms
 TOOL = XT.TOOL
 MODEL = "test-model-1"
 WHO, MAIL = "Zephyr Quill", "zephyr@example.invalid"
@@ -309,6 +310,68 @@ class RefusalTests(Case):
         git(self.wt, "merge", "-q", "--ff-only", "main")
         self.change("clean\n", "docs/a.md")
         self.assertIn("--leave-out docs/a.md", self.refused(self.judge(), "docs/a.md", "GitHub token"))
+
+    def test_b2_a_secret_at_the_head_of_a_removed_line(self):
+        """A patch puts one character before each line, so a form that asks what stands left of it is searched without
+        that character too; every form of SECRET_PATTERNS has a sample here."""
+        forms = {"GitHub token": TOKEN, "GitHub fine-grained token": "github" + "_pat_" + "A1b2" * 6,
+                 "sk- API key": "sk" + "-" + "Ab1" * 8, "Slack token": "xox" + "b-" + "1a2b3c" * 3,
+                 "AWS access key": "AK" + "IA" + "A1" * 8, "Google API key": "AI" + "za" + "Ab1-_" * 7}
+        self.assertEqual({kind for kind, _ in CH.SECRET_PATTERNS}, set(forms))
+        for kind, rx in CH.SECRET_PATTERNS:
+            self.assertRegex(forms[kind], rx)
+        texts = [(kind, f"{value}\n") for kind, value in forms.items()]
+        texts += [(CH.KEY_KIND, ("Ab1/" * 16 + "\n") * 6), (CH.KEY_KIND, ("+b1/" * 16 + "\n") * 6),
+                  ("sk- API key", f"-{forms['sk- API key']}\n")]  # the last one: a patch that is a file of the unit
+        for n, (_, text) in enumerate(texts):
+            self.put(self.top, f"docs/only{n}.txt", text)
+            self.put(self.top, f"docs/some{n}.txt", f"first\n{text}last\n")
+        base = self.save(self.top, "secrets in the base")
+        for n, (kind, _) in enumerate(texts):
+            for name, left in ((f"docs/only{n}.txt", None), (f"docs/some{n}.txt", "first\nlast\n")):
+                with self.subTest(kind=kind, name=name):
+                    git(self.wt, "reset", "-q", "--hard", base)
+                    if left is None:
+                        git(self.wt, "rm", "-q", name)
+                    else:
+                        self.put(self.wt, name, left)
+                    self.save(self.wt, "the secret removed")
+                    self.assertIn(f"--leave-out {name}", self.refused(self.judge("--dry-run"), f"{name}: {kind}"))
+
+    def test_b1_the_home_folder_in_a_tools_folder_name_and_the_name_in_another_case(self):
+        for kind, text in (("home folder path", f"projects/{str(self.home).replace('/', '-')}-proj/x"),
+                           ("git user name", f"by {WHO.lower()}."), ("git user name", f"by {WHO.upper()}.")):
+            with self.subTest(text=text):
+                self.change(f"print(2)  # {text}\n")
+                self.refused(self.judge("--dry-run"), f"scripts/a.py: {kind}")
+
+    def test_a_file_name_the_runner_cannot_take(self):
+        self.put(self.wt, "docs/a=b.md", "in the patch only\n")
+        self.put(self.wt, "scripts/a=b.py", "print('b')\n")
+        self.put(self.wt, "scripts/a.py", "print(2)\n")
+        self.save(self.wt, "work")
+        line = self.refused(self.judge(), "scripts/a=b.py")
+        self.assertIn("--leave-out scripts/a=b.py", line)
+        self.assertNotIn("docs/a=b.md", line)
+        self.assertEqual([], self.ledger())
+        self.refused(self.judge("--leave-out", "scripts/a=b.py", "--also", "docs/a=b.md"), "docs/a=b.md", "--also")
+        self.done(self.judge("--leave-out", "scripts/a=b.py"))
+
+    def test_more_than_three_own_questions(self):
+        self.change()
+        self.ask(own="\n".join(f"- Is part {n} right?" for n in range(4)))
+        self.assertIn("demo-judge-ask.md", self.refused(self.judge(), "4 questions", "three"))
+        self.ask(own="\n".join(f"- Is part {n} right,\n  and why?" for n in range(3)))
+        self.done(self.judge("--dry-run"), calls=0)
+        self.assertIn("\nQ7. Is part 2 right, and why?\n", self.brief())
+
+    def test_a_change_of_the_records_only(self):
+        self.put(self.wt, ".gitignore", "/.claude/devenv.local.md\n")
+        self.save(self.wt, "the records are tracked")
+        git(self.top, "merge", "-q", "--ff-only", "fix/demo")
+        self.put(self.wt, ".improve/engine/note.md", "a record\n")
+        self.save(self.wt, "a record")
+        self.refused(self.judge(), "changed nothing", "records", ".improve/")
 
     def test_b3_a_git_setting_that_cannot_be_read(self):
         self.change()
@@ -655,7 +718,7 @@ class ConfirmTests(Case):
         self.put(self.wt, "tests/test_a.py", "import unittest  # fixed\n")
         self.put(self.wt, "scripts/a.py", "print(3)\n")
         tip = self.save(self.wt, "fix")
-        self.scenario(answer(), answer(questions=("F1 · closed (a.py:1)", "Q1 · none", "Q2 · none")))
+        self.scenario(answer(), answer(questions=("F1 · closed (a.py:1)", "F2: closed (a.py:2)", "Q1 · none", "Q2 · none")))
         proc = self.judge()
         line = self.done(proc, calls=2)
         stem = "demo-judge-r2"
@@ -673,10 +736,38 @@ class ConfirmTests(Case):
             self.assertIn(tag, brief)
         self.assertEqual(["Q1", "Q2"], re.findall(r"(?m)^(Q[0-9]+)\. ", brief))
         self.assertIn(old[:12], brief)
-        self.assertRegex(proc.stdout, r"not answered: F2\b")
+        self.assertNotIn("not answered", proc.stdout)
         self.assertIn("demo-judge-verdict.r2.md", line)
         self.assertIn("recorded: demo-judge round 2: H 0", self.record(line))
         self.assertEqual("demo-judge", RR.key_of(Path("demo-judge-verdict.r2.md")))
+
+    def confirmed(self, *lines, h=()):
+        """The `next:` line of round 2 whose answer holds the lines `lines` about the two fixed findings."""
+        self.first_round(FINDING, "scripts/a.py:2 · regress: the other thing (read)")
+        self.change("print(3)\n")
+        self.scenario(answer(h, questions=(*lines, "Q1 · none", "Q2 · none")))
+        line = self.done(self.judge(), calls=2)
+        self.assertEqual(line, self.done(self.judge(), calls=2))  # the answer that is there passes the same check
+        return line
+
+    def shown(self, line, which):
+        self.assertIn("show this to the user", line)
+        self.assertNotIn("review record", line)
+        self.assertEqual([which], sorted(set(re.findall(r"\bF[0-9]+\b", line))))
+
+    def test_a_fixed_finding_without_an_answer_goes_to_the_user(self):
+        self.shown(self.confirmed("F1 · closed (a.py:1)"), "F2")
+
+    def test_a_fixed_finding_said_not_answered_goes_to_the_user(self):
+        self.shown(self.confirmed("F1 · not answered: too long", "F2 · closed (a.py:2)"), "F1")
+
+    def test_a_fixed_finding_not_closed_without_its_h_line_goes_to_the_user(self):
+        self.shown(self.confirmed("F1 · closed (a.py:1)", "F2 · not closed (H1)"), "F2")
+
+    def test_a_fixed_finding_not_closed_with_its_h_line_is_recorded(self):
+        line = self.confirmed("F1 · closed (a.py:1)", "F2 · not closed (H1)",
+                              h=("scripts/a.py:2 · [H not closed] regress: the other thing (read)",))
+        self.assertIn("review record", line)
 
     def test_the_named_round_is_the_same_as_the_one_worked_out(self):
         self.first_round(FINDING)

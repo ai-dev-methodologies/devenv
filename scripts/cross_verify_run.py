@@ -38,22 +38,23 @@ in each of its runs, and call.
     1 the unit's name, round (the recorded rounds of `<name>-judge` plus one; another --round is refused), tree, base
       (where the tree left the repository's HEAD) and tip (the tree's HEAD). Refused: another lane, a user choice that
       is not the tool, a round `review record` would not take, a change not committed, an empty change, two trees.
-    2 `.xv/<name>-judge-ask.md` beside the order, the one file a person writes (purpose, decided limits, questions);
-      every round reads it. When it is not there a template is written and the run ends.
+    2 `.xv/<name>-judge-ask.md` beside the order, the one file a person writes (purpose, decided limits, at most three
+      questions); every round reads it. When it is not there a template is written and the run ends.
     3 the files `<stem>-files/` under `.xv`, <stem> being `<name>-judge` or `<name>-judge-r<N>`: the brief, the patch of
       the unit and the full text at the tip of its changed code and tests; --also adds a file of the tip commit and
       --leave-out takes a changed file out of the patch too. A round after the first also gets the patch of the fix
       since the tip the round before judged and, as fixed findings, the H of that round's verdict file.
-    4 a search of every byte that would be sent: home folder path, git user name and mail, the secret forms of
-      check_handoff.py, a NUL, text that is not UTF-8. A hit names the file and the kind; a setting that cannot be read
-      refuses too. It does not know the name of another project, words of the user or a session id.
+    4 a search of every byte that would be sent, once more without the mark a patch puts before a line: home folder path
+      (with `-` for `/` too), git user name and mail, the secret forms of check_handoff.py, a NUL, text that is not
+      UTF-8. A hit names the file and the kind; a setting that cannot be read refuses too. It does not know the name of another project, words of the user or a session id.
     5 the quota, then start, a `judge-prep` line (the full ids of base and tip, which the next round reads), open and
       call. `call` runs only when the sha256 values `open` wrote are the ones that were searched. After a hand-off
       (next=call) with the same files it goes on without another open.
     A round whose answer is there is not asked for again. stdout ends with `next: <what to do>` and the result line; a
     completed answer has its place, the questions it left open and what the reviewer read before them, and `next:` is
-    the `review record` command, or, after a read outside the work folder, a word to show it to the user. --dry-run
-    ends after 4 and writes no ledger line. A refusal exits 2 with its reason on stderr (`judge: <reason>`).
+    the `review record` command, or, after a read outside the work folder or when a fixed finding is neither closed nor
+    carried on by an H line, a word to show it to the user. --dry-run ends after 4 and writes no ledger line. A
+    refusal exits 2 with its reason on stderr (`judge: <reason>`).
 """
 from __future__ import annotations
 
@@ -1550,6 +1551,8 @@ CONFIRM_QUESTIONS = ("Q1", "Q2")
 ASK_SECTIONS = ("Purpose", "Decided limits", "Questions")
 ASK_COMMENT = re.compile(r"<!--.*?-->", re.S)
 UNFILLED = re.compile(r"<<[^<>\n]*>>")
+OWN_QUESTIONS = 3  # the questions of its own a unit may ask beside the fixed ones
+LINE_MARK = re.compile(r"(?m)^[+\- ]")
 ANSWER_LINE = re.compile(r"^(?:- )?([QF][0-9]+)(?: ·|:)[ \t]*(.*)$")
 SHELL_CALL = re.compile(r"-l?c")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -1675,6 +1678,15 @@ def listed(names, none="none", shown=None):
 def section_of(text, head):
     found = re.search(rf"(?ms)^## {re.escape(head)}[ \t]*\n(.*?)(?=^## |\Z)", text)
     return found.group(1).strip() if found else ""
+
+
+def readings(text):
+    """The texts the search reads for every file that would be sent, a patch or not: the text as it is, then without the
+    first `+`, `-` or space of each line, then without the next one too. A patch puts such a mark before each line, and
+    a form that looks at what stands left of it, or at a whole line, misses a secret at the head of a line behind it;
+    the second time is for a patch that is itself a file of the unit."""
+    once = LINE_MARK.sub("", text)
+    return text, once, LINE_MARK.sub("", once)
 
 
 def command_text(command):
@@ -1854,8 +1866,18 @@ class Judge:
                          f"commit them, then {AGAIN}; where the unit is never committed, {self.by_hand()}")
         self.changed = self.names(self.base, self.tip)
         if not self.changed:
-            raise Refuse(f"the unit changed nothing: {self.base[:12]}..{self.tip[:12]} in {self.where} is empty (a unit "
-                         f"that is merged already is empty too)", f"commit the unit's work, then {AGAIN}")
+            raise Refuse(f"the unit changed nothing: {self.base[:12]}..{self.tip[:12]} in {self.where} is empty"
+                         f"{self.without_records(self.base)} (a unit that is merged already is empty too)",
+                         f"commit the unit's work, then {AGAIN}")
+
+    def records_since(self, start):
+        """The records folders the commits from `start` to the tip changed."""
+        return [a for a in self.apart() if self.git("diff", "--name-only", start, self.tip, "--", f":(literal){a}")]
+
+    def without_records(self, start):
+        """The words of an empty change that is empty only because the records are no part of a unit, else none."""
+        found = self.records_since(start)
+        return f" without the project's records, which it did change ({listed(a + '/' for a in found)})" if found else ""
 
     def names(self, start, end):
         out = self.diff(start, end, "--name-only", "-z").decode("utf-8", "surrogateescape")
@@ -1904,7 +1926,8 @@ class Judge:
                                  f"not be told apart: a changed place that is not in {self.stem}-diff.patch came with "
                                  f"the merge and is no finding.")
         if not self.names(self.fix_from, self.tip):
-            raise Refuse(f"the unit changed nothing since round {before} judged {old[:12]}",
+            raise Refuse(f"the unit changed nothing since round {before} judged {old[:12]}"
+                         f"{self.without_records(self.fix_from)}",
                          f"commit the fix, then {AGAIN}")
 
     # --- the files ----------------------------------------------------------------------------------------
@@ -1933,6 +1956,9 @@ class Judge:
         self.purpose, self.limits = parts[:2]
         own = [" ".join(q.split()) for q in re.split(r"(?m)^[-*] ", parts[2])]  # a question may go on over lines
         self.own = [q for q in own if q and q.lower().rstrip(".") != "none"]
+        if len(self.own) > OWN_QUESTIONS:
+            raise Refuse(f"{path.name} asks {len(self.own)} questions of its own; three is the most",
+                         f"leave the {OWN_QUESTIONS} that matter in {path}, then {AGAIN}")
 
     def blob(self, rel):
         """The bytes of the regular file `rel` of the tip commit, or None when the commit holds no such file."""
@@ -1951,8 +1977,7 @@ class Judge:
             if name not in every:
                 raise Refuse(f"--leave-out {name} is no changed file of the unit (a path from the top of the "
                              f"repository, as git diff --name-only prints it)", "run the same command with a changed file")
-        records = [a for a in self.apart() if self.git("diff", "--name-only", self.base, self.tip, "--", f":(literal){a}")]
-        self.left = [*left, *(f"{a}/ (the project's records)" for a in records)]
+        self.left = [*left, *(f"{a}/ (the project's records)" for a in self.records_since(self.base))]
         patches = {f"{self.stem}-diff.patch": (self.base, "the whole unit, git diff base..tip")}
         if self.old:
             patches = {f"{self.stem}-fix.patch": (self.fix_from, f"the fix since {self.old[:12]}"), **patches}
@@ -1970,11 +1995,19 @@ class Judge:
             if data is not None:
                 full.append(name)
                 files[name] = data
+        split = [n for n in full if "=" in n]  # `open` takes NAME=SOURCE and cuts at the first `=`
+        if split:
+            raise Refuse(f"the runner takes no file with `=` in its name: {listed(split)}", "run the same command with "
+                         + " ".join(f"--leave-out {shlex.quote(n)}" for n in split)
+                         + " (the brief then names what was left out)")
         for name in args.also:
             data = self.blob(name) if valid_name(name) and name not in left and self.own_paths([name]) else None
             if data is None:
                 raise Refuse(f"--also {name} is no file of the commit {self.tip[:12]} (a path from the top of the "
                              f"repository; a file outside a commit, a left-out one or a record is never sent)",
+                             "run the same command without it")
+            if "=" in name:
+                raise Refuse(f"the runner takes no file with `=` in its name: --also {name}",
                              "run the same command without it")
             full += [name] if name not in files else []
             files[name] = data
@@ -2016,6 +2049,8 @@ class Judge:
         if any(len(Path(h).parts) < 2 for h in homes):
             raise Refuse("the home folder is the root folder, so its path cannot be searched for",
                          "set HOME to the home folder, then " + AGAIN)
+        # tools name a folder after a path with `-` for `/`; a home right under the root (`-root`) is an option's name
+        homes |= {h.replace("/", "-") for h in homes if len(Path(h).parts) > 2}
         self.traces = [("home folder path", re.compile(re.escape(h) + r"(?![A-Za-z0-9_])")) for h in sorted(homes)]
         for key, kind in (("user.name", "git user name"), ("user.email", "git user email")):
             try:
@@ -2032,7 +2067,7 @@ class Judge:
                 say(f"notice: git {key} is not set, so there is no {kind} to search for")
                 continue
             word = re.escape(value) if key == "user.email" else rf"(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])"
-            self.traces.append((kind, re.compile(word, re.I if key == "user.email" else 0)))
+            self.traces.append((kind, re.compile(word, re.I)))
 
     def hits(self, data):
         """The kinds of trace in `data`, never a value."""
@@ -2042,8 +2077,10 @@ class Judge:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             return ["not text (not UTF-8), so it cannot be searched"]
-        found = [kind for kind, rx in (*self.traces, *self.handoff.SECRET_PATTERNS) if rx.search(text)]
-        found += [self.handoff.KEY_KIND] if self.handoff.key_blocks(text.split("\n")) else []
+        found = []
+        for reading in readings(text):
+            found += [kind for kind, rx in (*self.traces, *self.handoff.SECRET_PATTERNS) if rx.search(reading)]
+            found += [self.handoff.KEY_KIND] if self.handoff.key_blocks(reading.split("\n")) else []
         return list(dict.fromkeys(found))
 
     def search(self):
@@ -2217,6 +2254,14 @@ class Judge:
             what = "what the reviewer read cannot be read from its events file" if reads is None else (
                 f"{reads[0]} read(s) outside the work folder, listed in the events file of attempt {end.get('attempt')}")
             say(f"next: show this to the user and record nothing: {what} under {self.xv}")
+            return
+        held = {m.group(1) for m in map(FINDING_RE.match, (text or "").split("\n")) if m}
+        fixed = [q for q in asked if q.startswith("F")] if isinstance(asked, list) else []
+        still = [q for q in fixed if q in missing or not (  # closed, or an H line of the answer carries it on
+            given.get(q, "").lower().startswith("closed") or held & set(re.findall(r"\bH[0-9]+\b", given.get(q, ""))))]
+        if still:
+            say(f"next: show this to the user before anything is recorded: the answer neither says that {listed(still)} "
+                f"of the fixed findings is closed nor has an H line for it, so a record would drop it")
             return
         say(f"next: `{self.dc.ENTRY} review record {shlex.quote(str(self.o.top))} "
             f"{shlex.quote(str(self.verdict_of(self.round)))}`")
