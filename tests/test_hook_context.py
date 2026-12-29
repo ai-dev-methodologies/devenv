@@ -5,6 +5,7 @@ Every run uses a temporary HOME (user rules layer, handoffs folder) and a tempor
 so the real ~/.claude is never read or written. Transcripts are written per test with one usage record
 whose token total gives the wanted percentage of the window.
 """
+import errno
 import importlib.util
 import io
 import json
@@ -1042,6 +1043,46 @@ class HandoffPassLineTests(LaneCase):
             self.age(path, hook_context.PRUNE_SECONDS + 86400)
         self.assert_line(*self.stop(), 85, "blocks again at 90%")
         self.assertEqual((False, True, True), (old.exists(), fresh.exists(), kept.exists()))
+
+    def test_a_block_that_finds_no_room_takes_the_room_of_the_records(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.record_file(OTHER_SESSION).write_text("1.0", encoding="utf-8")
+        mkstemp = tempfile.mkstemp
+
+        def no_room_beside_a_record(*args, **kwargs):
+            if list(self.state_file().parent.glob("*.told")):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return mkstemp(*args, **kwargs)
+
+        self.at(90)
+        code, out, err = self.stop_in_process(tempfile, "mkstemp", no_room_beside_a_record)
+        self.assertEqual((0, "block"), (code, (out or {}).get("decision")), err)
+        self.assertIn("block 2 of 2", out["reason"])
+        self.assertEqual(2, self.read_state()["blocks"])
+        self.assertIn("stop blocked", err)  # the line of the failed first write says the opposite
+
+    def test_a_block_that_still_cannot_be_written_passes(self):
+        self.user_rules(self.LOW)
+        self.record_file().parent.mkdir(parents=True)
+        self.record_file().write_text("1.0", encoding="utf-8")
+        self.at(85)
+        code, out, err = self.stop_in_process(tempfile, "mkstemp")
+        self.assertEqual((0, None), (code, out), err)
+        self.assertNotIn("stop blocked", err)
+
+    def test_an_old_record_beside_a_live_state_file_stays(self):
+        self.user_rules(self.LOW)
+        self.block_then_handoff(85)
+        self.assert_line(*self.stop(), 85, "blocks again at 90%")
+        self.age(self.record_file(), hook_context.PRUNE_SECONDS + 86400)  # the state file is written since, as by a step
+        self.assert_blocked(*self.stop(session_id=OTHER_SESSION))
+        time.sleep(0.05)
+        self.handoff(OTHER_SESSION, "2026-11-10-other-session.tmp")
+        self.assert_line(*self.stop(session_id=OTHER_SESSION), 85, "blocks again at 90%")  # writes a record
+        self.assertTrue(self.record_file().exists())
+        self.assert_silent(*self.stop())  # the line of the live block is not said again
 
     def test_random_stops_block_and_pass_as_with_the_state_functions_before_the_line(self):
         """The same random stops of two sessions, one hook as it is and one with load_state and save_state as they

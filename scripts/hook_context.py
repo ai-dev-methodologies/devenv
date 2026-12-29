@@ -59,7 +59,9 @@ session key is the session id when it is a safe file name, else a digest of the 
 state cannot be written the stop is not blocked (stderr says so), so a broken state folder can never block
 every turn. The line of a pass after a block is recorded apart, in <session key>.told beside it (the `blocked_at` of
 the block it was said for), so such a pass writes no state file; that write removes only `.told` files older than
-PRUNE_SECONDS, and a record that cannot be read or written changes no answer: the line may repeat.
+PRUNE_SECONDS whose session has no state file, and a record that cannot be read or written changes no answer: the line
+may repeat. A block whose state cannot be written removes every `.told` file and writes once more, so the records never
+take the room a block needs.
 
 Lane check (lane_ledger.stop_verdict), after the context part and only when usage is under the block level: the
 waiting rows of this session without a holding blocker, the background lanes that returned and were not marked
@@ -555,9 +557,22 @@ def told_before(folder, key, blocked_at):
         return False
 
 
+def drop_records(folder):
+    """Removes every `.told` record: each only keeps a line from repeating, and a block record that could not be written
+    may need the room."""
+    try:
+        for old in folder.glob("*.told"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except OSError:  # a folder that cannot be listed: nothing is removed
+        pass
+
+
 def record_told(folder, key, blocked_at):
-    """Records `blocked_at` in <key>.told and removes the records past PRUNE_SECONDS; a failure only repeats the
-    line."""
+    """Records `blocked_at` in <key>.told and removes the records past PRUNE_SECONDS whose session has no state file;
+    a failure only repeats the line."""
     try:
         fd, tmp = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(folder))
         try:
@@ -570,7 +585,7 @@ def record_told(folder, key, blocked_at):
         cutoff = time.time() - PRUNE_SECONDS
         for old in folder.glob("*.told"):
             try:
-                if old.lstat().st_mtime < cutoff:
+                if old.lstat().st_mtime < cutoff and not old.with_suffix(".json").exists():
                     old.unlink()
             except OSError:
                 pass
@@ -620,7 +635,10 @@ def context_part(data, root, settings, home=None):
             return {"systemMessage": passed_notice(pct, state["blocked_pct"], compact)}, True
         state.update(blocks=state["blocks"] + 1, blocked_at=now, blocked_pct=pct)
         if not save_state(folder, key, state):
-            return None, True
+            drop_records(folder)  # they may hold the room the block record needs
+            if not save_state(folder, key, state):
+                return None, True
+            warn("state written once the pass records were removed; stop blocked")
         return {"decision": "block",
                 "reason": coded(["context"], block_reason(pct, window, block, state["blocks"], settings["max-blocks"],
                                                           settings["block"], compact))}, True
