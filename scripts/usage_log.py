@@ -122,6 +122,7 @@ MODES = {
     "lane_ledger.py": ("add", "defer", "done", "drop", "baseline", "pending", "settle", "table", "check", "watch",
                        "return"),
     "next_step.py": (),
+    "pair_loop.py": ("start",),
     "publish_check.py": (),
     "records.py": ("init", "add", "debt", "resolve", "check"),
     "records_move.py": ("check", "apply"),

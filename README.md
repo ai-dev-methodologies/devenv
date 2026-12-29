@@ -93,7 +93,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 4. In a git repository, first add `/.devenv-handoff/` to `.gitignore` (without it `/devenv:handoff` writes nothing and stops with the reason). Then try `/devenv:handoff`. In the next session `/devenv:resume-handoff` briefs and waits; with `--c` it continues at once.
 
 ## Status
-Session handoff works. Dispatch, keeping subagents running and the place for projects to stand on are partly built. Twenty-one things are not built yet. Four of them:
+Session handoff works. Dispatch, keeping subagents running and the place for projects to stand on are partly built. Twenty things are not built yet. Four of them:
 
 - Choosing a grade from the request alone.
 - Order templates for stages other than implementation.
@@ -139,7 +139,7 @@ The goal is the first paragraph of this README. The foundation does four jobs, a
 | Job | Devices | State | Read |
 |---|---|---|---|
 | 1. Dispatch | The order template (`dispatch plan`), the order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the merge (`dispatch merge`), the registry (`records`) | Partly. A grade is proposed from the write list, the steps of its procedure and the lane of each role are printed and the frame of an implementation order is written with its role line filled, the review structure it needs is checked, and a closed order is merged and recorded. Not built: a grade chosen from a request, a check that a call's type matches the role line of its order, a check that asks for the basis of a raised grade, and a record of a decision that several units rest on | [Blueprint 6.9](docs/blueprint.md#69-from-order-to-close); [Order Check](#order-check) |
-| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Partly. The lane check, the round ledger and the structure review work, and the return length gate acts only while lean mode is on (on by default). Not built: a record of work sent to a lane by message, handling of a return by the engine, a command that starts a loop between the implementation and review lanes and shows its state, and a wait for a long run | [Lane Ledger](#lane-ledger), [Review Rounds](#review-rounds) |
+| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Partly. The lane check, the round ledger, the structure review and the start of a loop between the implementation and review lanes (`pair start`; `next` says where it stands) work, and the return length gate acts only while lean mode is on (on by default). Not built: a record of work sent to a lane by message, handling of a return by the engine, and a wait for a long run | [Lane Ledger](#lane-ledger), [Review Rounds](#review-rounds) |
 | 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | [Handoff and Resume](#handoff-and-resume), [Context Stop Hook](#context-stop-hook) |
 | 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle, the machine setup and the `points` table (every override point with its value in use and what happens when it is left alone) work. Not built: a project setup that asks for a value and writes it, adding items at further places, and replacing a device with the project's own tool | [Rule Layers](#rule-layers), [Baseline](#baseline) |
 
@@ -278,6 +278,7 @@ Solid lines are the main flow of install, run, write, and resume. Dotted lines a
 | `~/.claude/state/lane-files/<YYYY-MM-DD>.txt` | `hook_read.py`, in every project, lean mode on or off | One line per `.md` or `.txt` file a subagent's Write or Edit changed that day (UTC): its path. A day's file is removed after 14 days |
 | `~/.claude/state/report-turn/<session id>.full.json` | `hook_prompt.py` | The marker of a turn in which the user asked for a whole text (see "Texts a Subagent Wrote") |
 | `~/.claude/state/lanes/<project folder>-<hash>.jsonl` · `~/.claude/state/lanes/started/<session id>` · `~/.claude/state/lanes/stop/<session id>.json` | `lane_ledger.py`, the SubagentStart hook, the Stop hook, the return length hook | The lane ledger events (the return length hook's return records and the stop's shown records included), one marker line per started subagent, and the lane block count of the current turn |
+| `<improve_root>/state/pair/<order>-impl.md` · `-review.md` | `pair start` | The two texts the lanes of a loop follow |
 | `~/.claude/state/devenv-baseline.json` | `baseline_sync.py` | The applied baseline version, your consent, your chosen groups and block items, and the hash of each file and of the block it wrote |
 | `~/.claude/backups/devenv-baseline/<UTC time>/` | `baseline_sync.py` | Copies of the files a baseline run overwrote |
 
@@ -925,6 +926,16 @@ A `why:` line follows, and a `note:` line when there is one. For an area folder 
 - Limit: an order that waits for another is known only when its prior line names that order file.
 - Limit: a wait on a lane is told apart from a step not taken yet by the lane record and this session's transcripts; a lane of an earlier session cannot be seen running.
 - Limit: it is a main-session command. The evidence guard's closed list of engine reads for a subagent does not hold `next`, so a subagent's call through the entry script is refused.
+
+#### The Loop of Two Lanes
+`<python> ~/.claude/scripts/devenv_engine.py pair start <order file> [--home <dir>]` prepares a loop between the implementation lane and the review lane of one sealed order, so "commit, verdict, fix" repeats up to a set last round without the main session between the rounds. It writes the two texts the lanes follow to `<improve_root>/state/pair/<order>-impl.md` and `-review.md`, and prints two `call:` lines (the parameters of the two Agent calls, each under 800 characters) and a `next:` line. The main session spawns both calls in one message, takes the one last return of the implementation lane, and then records the rounds (`next` names the commands). The first round is the recorded rounds plus one. The last is the cap plus the confirmation round, or fewer where the structure review comes first (see "Review Rounds"). The gates and hooks judge as before.
+
+- It refuses, writing nothing, with the reason and the next step: an order with no seal, a stage other than implementation, grade ①, a write list that does not name exactly one branch besides the integration branch, a verdict file that is not in the round ledger, a first round the Agent gate would not open (the cap or a structure review), a live reservation of the round, and a lane whose type does not pin the model and effort the call names.
+- Exit codes: 0 printed, 2 usage or a refusal, 5 something cannot be read or written.
+- Do not keep a waiting row for a lane of the loop: the Stop hook blocks the main session while such a row waits on a lane that rests between rounds. If you keep one, record `lanes pending <lane> --note <why>` each time the lane rests.
+- Limit: two lanes that repeat an H of one cause still run to the last round.
+- Limit: the round ledger stays empty while the loop runs, and it takes a later round even when an earlier one with H is left out, so record the rounds in order.
+- Limit: it is a main-session command: a subagent's call through the entry script is refused. A subagent that runs `scripts/pair_loop.py` by its path is not; it writes only the same texts.
 
 ### Evidence Guard
 The review round exemption check and the handoff checks rely on what the session transcript says the user wrote. `hook_read.py` therefore refuses a change to that evidence, whether lean mode is on or off, in the main session and in subagents.
@@ -1581,7 +1592,7 @@ A project hook gets no `${CLAUDE_PLUGIN_ROOT}`, and a session may not have loade
 ```
 
 - It finds the engine through `~/.claude/plugins/installed_plugins.json` (the `devenv@…` entries: one entry, or the one user-scope entry among several), runs the engine script with the same Python, and passes stdin, stdout, stderr and the exit code through unchanged. It never scans the plugin cache folders.
-- The commands are a closed list: `paths` (`rules_layer.py paths`), `second-judgment` (`rules_layer.py second-judgment`, see "Which Points the Project Layer Overrides"), `lanes-for` (`rules_layer.py lanes-for`, see "Role Lanes"), `priority` (`rules_layer.py priority`, see "Work Order"), `points` (`rules_layer.py points`, see "Every Point of a Project in One Table"), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check") `publish-check` (`publish_check.py`, see "Before a Public Push") and `next` (`next_step.py`, see "The Next Step of an Order"). Any other command exits 2.
+- The commands are a closed list: `paths` (`rules_layer.py paths`), `second-judgment` (`rules_layer.py second-judgment`, see "Which Points the Project Layer Overrides"), `lanes-for` (`rules_layer.py lanes-for`, see "Role Lanes"), `priority` (`rules_layer.py priority`, see "Work Order"), `points` (`rules_layer.py points`, see "Every Point of a Project in One Table"), `exempt-record` and `exempt-check` (`review_exempt.py record` and `check`, see "Review Round Exemptions"), `agent-def` (`agent_def.py`, see "Agent Definition Lookup"), `records` (`records.py`, see "Records"), `lanes` (`lane_ledger.py`, see "Lane Ledger"), and `review` (`review_rounds.py`, see "Review Rounds"), plus `dispatch` (`dispatch_check.py`, see "Order Check") `publish-check` (`publish_check.py`, see "Before a Public Push"), `next` (`next_step.py`, see "The Next Step of an Order") and `pair` (`pair_loop.py`, see "The Loop of Two Lanes"). Any other command exits 2.
 - Only `HOME` decides where it looks. A test puts a fake `installed_plugins.json` and a stub engine in a fake home; there is no test argument.
 - It holds no rule of its own, so an older copy still runs the installed engine. The doctor line `baseline-drift` warns when the placed copy is older than the bundle.
 
@@ -1612,6 +1623,7 @@ A project hook or gate tool that calls the entry script follows these rules:
 | `dispatch` | 0 | Block: usage (2), configuration or an order that cannot be read (3), a failed check (6) |
 | `publish-check` | 0 | Block: usage (2), a base or forbidden list that cannot be read (3), a finding (6) |
 | `next` | 0 | Block: usage (2), configuration (3). Exit 0 says the step was read, not that the order is well |
+| `pair` | 0 | Block: usage or a refusal (2), a file that cannot be read or written (5) |
 | Any, engine not found | - | Exit 4: block |
 
 - A Stop hook does not block on a missing engine: that would block every turn end. It passes and shows the reason to the user, for example `rc=$?; [ "$rc" -eq 4 ] && echo '{"systemMessage": "devenv engine not found"}'; exit 0`. Do not use `--gate` there.
