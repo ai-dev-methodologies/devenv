@@ -360,6 +360,7 @@ class ReadAgainTests(KeepCase):
             self.put(self.top, {"scripts/y.py": "y = 6\n"}, "side")
             git(self.top, "checkout", "-q", self.main)
             git(self.top, *HAND[1:-1], "side")
+            git(self.top, "branch", "-q", "-D", "side")
         self.during(self.engine_merge())
         done = self.between(dc, on_top)
         out = self.inside(path, dc, 6, 1)
