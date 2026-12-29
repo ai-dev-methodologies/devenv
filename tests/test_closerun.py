@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -36,10 +37,10 @@ class KeepCase(MergeCase):
         super().setUp()
         self.mark, self.kept = self.tmp / "ran.txt", self.seals / "run-rows.jsonl"
 
-    def built(self, name="lane", edit=None, more=(), ret=RETURN):
+    def built(self, name="lane", edit=None, more=(), ret=RETURN, late=()):
         """demo's order path: demo sealed (its text through `edit`), then `other` and the orders of `more` ({name: (its
         text, the file it commits before it closes, or None: it stays open)}); `other` and those with a file closed,
-        none merged; demo committed, returned and reviewed."""
+        none merged; demo committed, returned and reviewed. The worktrees of `late` are made after demo's seal."""
         def build():
             (self.wt / "tests" / "move.py").write_text(textwrap.dedent(f"""
                 import json, subprocess, sys
@@ -59,8 +60,9 @@ class KeepCase(MergeCase):
                 " ; (엔진 저장소 안)", " · 브랜치 `feat/x`(커밋 1개) ; (엔진 저장소 안)")
             self.assertIn(ROW, text)
             lanes = {"other": (self.lane_text("other", "`scripts/y.py`"), "scripts/y.py"), **dict(more)}
-            trees = {n: self.lane_tree(n) for n in lanes}
+            trees = {n: self.lane_tree(n) for n in lanes if n not in late}
             path = self.dispatch(text=edit(text) if edit else text)
+            trees.update({n: self.lane_tree(n) for n in late})
             orders = {n: self.dispatch(n, lane) for n, (lane, _) in lanes.items()}
             for n, (_, rel) in lanes.items():
                 if rel:
@@ -104,9 +106,43 @@ class KeepCase(MergeCase):
         self.assertNotIn("Traceback", out)
         return proc.stdout
 
-    def inside(self, path, dc, code, ran):
+    def keeper(self):
+        """built() with the open order `keeper`, which names scripts/y.py and the branch of the main worktree."""
+        text = self.lane_text("keeper", "`scripts/k.py`").replace(
+            "`.improve/engine/keeper-return.md`",
+            f"`.improve/engine/keeper-return.md` · `scripts/y.py` · 브랜치 `{self.main}`(합치기 1개)")
+        return self.built("keeper", more={"keeper": (text, None)})
+
+    def between(self, dc, step):
+        """`step()` runs once the first read of a close decided to read everything again, before it does."""
+        real, done = dc.why_not_again, []
+
+        def then(*args):
+            why = real(*args)
+            if why is None:
+                done.append(step())
+            return why
+        patch = mock.patch.object(dc, "why_not_again", then)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return done
+
+    def probing(self, dc, step):
+        """`step()` runs once, while the engine asks for the last tool version of a row's basis."""
+        real, done = dc.run_command, []
+
+        def then(tokens, *rest):
+            if tokens == ["git", "--version"] and not done:
+                done.append(step())
+            return real(tokens, *rest)
+        patch = mock.patch.object(dc, "run_command", then)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return done
+
+    def inside(self, path, dc, code, ran, amended=False):
         """The same in this process, with the engine `dc` a test changed."""
-        got, lines = dc.close(path, self.home, {"C8"}, False, 60)
+        got, lines = dc.close(path, self.home, {"C8"}, amended, 60)
         out = "\n".join(lines)
         self.assertEqual((code, ran), (got, self.ran()), out)
         return out
@@ -169,10 +205,7 @@ class ReadAgainTests(KeepCase):
 
     def test_a_merge_by_hand_that_another_open_order_names_fails(self):
         """The second read shows what it brought as `other open order` lines, no failure: it is no engine merge."""
-        text = self.lane_text("keeper", "`scripts/k.py`").replace(
-            "`.improve/engine/keeper-return.md`",
-            f"`.improve/engine/keeper-return.md` · `scripts/y.py` · 브랜치 `{self.main}`(합치기 1개)")
-        path = self.built("keeper", more={"keeper": (text, None)})
+        path = self.keeper()
         self.during(HAND)
         out = self.turn(path, 6, 1)
         self.assertIn(self.MOVED, out)
@@ -294,6 +327,95 @@ class ReadAgainTests(KeepCase):
         self.says(out, AGAIN, f"{NOT_AGAIN}this was the second read")
         self.assertEqual(2, len(seen))
 
+    def test_a_merge_by_hand_undone_before_the_second_read_fails(self):
+        """The first read saw the tree move, so a tree that is back where it was is no proof that nothing happened."""
+        path, dc, old = self.built(), self.engine(), self.head()
+        self.during(HAND)
+        done = self.between(dc, lambda: git(self.top, "reset", "-q", "--hard", old))
+        out = self.inside(path, dc, 6, 1)
+        self.assertEqual((1, old), (len(done), self.head()))
+        self.assertIn(self.MOVED, out)
+        self.says(out, "it moved and came back")
+
+    def test_a_merge_by_hand_replaced_by_an_engine_merge_before_the_second_read_fails(self):
+        """The HEAD the first read saw must be explained too, not only the one the second read finds."""
+        path, dc, old, seen = self.built(), self.engine(), self.head(), []
+
+        def replaced():
+            seen.append(self.head())
+            git(self.top, "reset", "-q", "--hard", old)
+            self.merges(self.area / "other-order.md")
+        self.during(HAND)
+        self.between(dc, replaced)
+        out = self.inside(path, dc, 6, 1)
+        self.assertIn(self.MOVED, out)
+        self.says(out, f"commit {seen[0][:12]} is not an engine merge")
+
+    def test_a_merge_by_hand_on_top_of_the_engine_merge_before_the_second_read_fails(self):
+        """The open order `keeper` names what it brings, so no other line of the second read fails on it."""
+        path, dc = self.keeper(), self.engine()
+
+        def on_top():
+            git(self.top, "checkout", "-q", "-b", "side")
+            self.put(self.top, {"scripts/y.py": "y = 6\n"}, "side")
+            git(self.top, "checkout", "-q", self.main)
+            git(self.top, *HAND[1:-1], "side")
+        self.during(self.engine_merge())
+        done = self.between(dc, on_top)
+        out = self.inside(path, dc, 6, 1)
+        self.assertEqual(1, len(done))
+        self.assertIn(self.MOVED, out)
+        self.assertIn(f"commit {self.head()[:12]} is not an engine merge", out)
+
+    def lanes_made_later(self):
+        """other's worktree is new since demo's seal and merged; `third` is merged while C2 runs."""
+        path = self.built("late", more={"third": (self.lane_text("third", "`scripts/z.py`"), "scripts/z.py")},
+                          late=("other",))
+        self.merges(self.area / "other-order.md")
+        return path, self.tmp / "wt-other"
+
+    def test_a_merged_lane_whose_target_moved_is_read_again(self):
+        path, lane = self.lanes_made_later()
+        self.during(self.engine_merge("third"))
+        out = self.turn(path, 0, 1)
+        self.says(out, AGAIN)
+        self.assertTrue(self.auto(out, f"worktree {lane} is new outside the write list"), out)
+
+    def test_a_merged_lane_that_fails_by_itself_is_no_reason_to_read_again(self):
+        """The lane is clean again before a second read would look at it."""
+        path, lane = self.lanes_made_later()
+        dc, left = self.engine(), lane / "left.txt"
+        self.during(self.engine_merge("third"), self.append(left, "x"))
+        self.between(dc, left.unlink)
+        out = self.inside(path, dc, 6, 1)
+        self.assertIn(f"close: worktree {lane} is new outside the write list", out.splitlines())
+        self.assertNotIn(AGAIN, out)
+        self.says(out, f"{NOT_AGAIN}the close fails on another line too")
+
+    BETWEEN = "close: the order or its seal changed between the two reads"
+
+    def test_an_order_changed_between_the_two_reads_fails(self):
+        path, dc = self.built(), self.engine()
+        self.during(self.engine_merge())
+        done = self.between(dc, lambda: path.write_text(path.read_text(encoding="utf-8") + "\n## 발주 뒤 변경\n\n- x\n",
+                                                        encoding="utf-8"))
+        out = self.inside(path, dc, 6, 1, amended=True)
+        self.assertEqual(1, len(done))
+        self.says(out, self.BETWEEN)
+
+    def test_a_reseal_between_the_two_reads_fails(self):
+        path, dc = self.built(), self.engine()
+        self.registered()
+
+        def resealed():
+            self.passes(path, "--reseal", "between")
+            (self.area / "demo-return.md").write_text(RETURN, encoding="utf-8")
+        self.during(self.engine_merge())
+        done = self.between(dc, resealed)
+        out = self.inside(path, dc, 6, 1)
+        self.assertEqual(1, len(done))
+        self.says(out, self.BETWEEN)
+
     def test_a_registry_row_written_during_the_close_changes_nothing(self):
         path = self.built()
         self.during(self.append(self.registry, "| other | Completed | x |\n"))
@@ -412,6 +534,57 @@ class KeptRowTests(KeepCase):
         version.write_text("uv 2\n", encoding="utf-8")
         self.turn(path, 0, 2)
 
+    def test_a_file_changed_while_the_versions_are_asked_runs_it_again(self):
+        path, dc, script = self.built(), self.engine(), self.wt / "tests" / "move.py"
+        self.turn(path, 6, 1, *FIRST)
+        text = script.read_text(encoding="utf-8")
+        done = self.probing(dc, lambda: script.write_text(text.replace("sys.exit(int(", "sys.exit(1 + int("),
+                                                          encoding="utf-8"))
+        out = self.inside(path, dc, 6, 2)
+        self.assertEqual(1, len(done))
+        self.assertIn("C2 · run · FAIL · expected exit 0, got exit 1", out)
+
+    def test_a_commit_while_the_versions_are_asked_runs_it_again(self):
+        path, dc = self.built(), self.engine()
+        self.turn(path, 6, 1, *FIRST)
+        done = self.probing(dc, lambda: git(self.wt, "commit", "-q", "--allow-empty", "-m", "x"))
+        out = self.inside(path, dc, 6, 2)
+        self.assertEqual(1, len(done))
+        self.says(out, "C2 is not kept for the next close (the tree changed before its kept answer was taken)")
+
+    def held(self, seconds):
+        """Another process's lock on the folder of the seals, let go after `seconds`."""
+        import fcntl
+        lock = os.open(self.seals, os.O_RDONLY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        timer = threading.Timer(seconds, fcntl.flock, (lock, fcntl.LOCK_UN))
+        timer.start()
+        self.addCleanup(timer.join)
+
+    def test_a_lock_another_close_holds_keeps_no_row(self):
+        path, dc = self.built(), self.engine()
+        limit, dc.LOCK_WAIT = getattr(dc, "LOCK_WAIT", None), 1
+        self.held(15)
+        out = self.inside(path, dc, 0, 1)
+        self.assertFalse(self.kept.exists())
+        self.says(out, "close: main to sort: C2 is not kept for the next close (its record: another process holds the "
+                       "lock)")
+        self.assertEqual("close: PASS", out.splitlines()[-1])
+        self.assertEqual(10, limit)
+
+    def test_a_lock_let_go_in_time_keeps_the_row(self):
+        path, dc = self.built(), self.engine()
+        self.held(8)
+        self.says(self.inside(path, dc, 0, 1), "close: kept: C2:")
+
+    def test_the_lock_of_a_merge_record_waits_without_an_end(self):
+        self.built()
+        dc = self.engine()
+        dc.LOCK_WAIT = 0
+        self.held(1)
+        self.assertIsNone(dc.append_line(self.records, b'{"x": 1}\n'))
+
     def test_a_row_that_left_a_file_in_the_tree_is_not_kept(self):
         path, left = self.built(), self.wt / "tests" / "left.txt"
         self.during(self.append(left, "x"))
@@ -470,13 +643,18 @@ class UnstableTests(KeepCase):
         (self.tmp / "print.txt").write_text(text, encoding="utf-8")
         return path
 
-    def shown(self, out):
-        self.assertTrue(self.row(out).startswith(f"C2 · run · PASS · exit 0 · {UNSTABLE}"), out)
-        self.assertEqual(1, out.splitlines().count("close: main to sort: unstable: test_x.py"), out)
-        self.assertEqual(["test_x.py"], json.loads(self.marker().read_text(encoding="utf-8")).get("unstable"))
+    def shown(self, out, name="test_x.py"):
+        self.assertTrue(self.row(out).startswith(f"C2 · run · PASS · exit 0 · {UNSTABLE.replace('test_x.py', name)}"),
+                        out)
+        self.assertEqual(1, out.splitlines().count(f"close: main to sort: unstable: {name}"), out)
+        self.assertEqual([name], json.loads(self.marker().read_text(encoding="utf-8")).get("unstable"))
 
     def test_a_close_shows_it_in_three_places(self):
         self.shown(self.turn(self.told(self.built(), f"files 2/2\n{UNSTABLE}\nunstable 1\n"), 0, 1))
+
+    def test_a_file_name_with_spaces_is_shown_whole(self):
+        name = "test_my own x.py"
+        self.shown(self.turn(self.told(self.built(), UNSTABLE.replace("test_x.py", name)), 0, 1), name)
 
     def test_a_close_that_takes_the_kept_row_shows_it_too(self):
         path = self.told(self.built(), UNSTABLE)
