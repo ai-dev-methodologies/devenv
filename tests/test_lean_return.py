@@ -1427,8 +1427,8 @@ class U2DocTests(unittest.TestCase):
         return rest[:end]
 
     def test_u2_readme_limits_name_the_six_gaps(self):
-        for name, head, limits, row in (("README.md", "## Limits", self.EN_LIMITS, self.EN_ROW),
-                                        ("README.ko.md", "## 한계", self.KO_LIMITS, self.KO_ROW)):
+        for name, head, limits, row in (("docs/reference.md", "## Limits", self.EN_LIMITS, self.EN_ROW),
+                                        ("docs/reference.ko.md", "## 한계", self.KO_LIMITS, self.KO_ROW)):
             lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
             part = self.section(lines, head)
             for sentence in limits:
@@ -1902,8 +1902,8 @@ class PointerTests(LeanReturnCase):
         for sentence in self.SKILL_LINES:
             with self.subTest(skill=sentence[:50]):
                 self.assertEqual(1, skill.count(sentence))
-        for name, head, limits, row in (("README.md", "## Limits", self.EN_LIMITS, self.EN_ROW),
-                                        ("README.ko.md", "## 한계", self.KO_LIMITS, self.KO_ROW)):
+        for name, head, limits, row in (("docs/reference.md", "## Limits", self.EN_LIMITS, self.EN_ROW),
+                                        ("docs/reference.ko.md", "## 한계", self.KO_LIMITS, self.KO_ROW)):
             lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
             part = U2DocTests.section(lines, head)
             for sentence in limits:

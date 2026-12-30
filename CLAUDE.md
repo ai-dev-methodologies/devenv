@@ -79,7 +79,7 @@ uv run --no-project python scripts/test_runner.py --root .
 
 # Architecture
 
-devenv is a Claude Code plugin (`.claude-plugin/`, eight skills, twelve hook registrations). `docs/blueprint.md` owns the overall design, `README.md` owns arguments, exit codes and setting scopes, and `docs/article.md` explains why it behaves this way. The three link to each other and do not repeat each other. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table, and the one-line principles. The blueprint is their source, and this file and `README.md` carry the same text; this file carries the states only as a summary of what is not built yet.
+devenv is a Claude Code plugin (`.claude-plugin/`, eight skills, twelve hook registrations). `docs/blueprint.md` owns the overall design, `docs/reference.md` owns arguments, exit codes and setting scopes, and `docs/article.md` explains why it behaves this way. The three link to each other and do not repeat each other. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table, and the one-line principles. The blueprint is their source, and this file and `docs/reference.md` carry the same text; this file carries the states only as a summary of what is not built yet.
 
 ## Three kinds of code
 
@@ -106,7 +106,7 @@ Engine defaults (`scripts/rules_layer.py` and the skill documents), then the use
 # Rules of this repository
 
 - **Never edit a file placed under `~/.claude` directly.** Change rules files, agent definitions and the entry script in `baseline/files/` and place them with `/devenv:setup`. A hook refuses the direct edit.
-- **Documents change in pairs.** `README.md` and `README.ko.md`, and `docs/*.md` and `docs/*.ko.md`, keep the same meaning. A change in behavior adds one line to the top entry of `CHANGELOG.md`.
+- **Documents change in pairs.** `README.md` and `README.ko.md`, and `docs/*.md` and `docs/*.ko.md` (the reference `docs/reference.md` among them), keep the same meaning. A change in behavior adds one line to the top entry of `CHANGELOG.md`.
 - **Engine files are English.** Text shown to the user (refusals, warnings, notes) is English and follows the form of the text already in that file. Hangul is allowed only where `tests/test_docs.py` allows it (the `.ko.md` documents, the order labels). A line the gate passes into the model's context carries only fixed words the engine made, never the text of an order.
 - **A call that cannot be judged is refused with its reason, not let through.** Check at the same time that this does not block a project that uses its own check and not the engine's.
 - **Tests come first.** See the new test fail before implementing, and do not change the expected value of an existing assertion. A unit that changes what a gate decides also confirms by mutation that breaking one line of the implementation dies on an assertion.

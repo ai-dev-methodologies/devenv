@@ -1835,8 +1835,8 @@ class SkillMutantTests(unittest.TestCase):
 
     def test_mutant_with_seven_skills_readme_is_caught(self):
         docs = load(ROOT / "tests" / "test_docs.py", "docs_for_skill_counts")
-        en = (ROOT / "README.md").read_text(encoding="utf-8")
-        ko = (ROOT / "README.ko.md").read_text(encoding="utf-8")
+        en = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
+        ko = (ROOT / "docs" / "reference.ko.md").read_text(encoding="utf-8")
         skills = sorted(p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md"))
         docs.check_readme_skill_counts(en, ko, skills)
         without_row = "\n".join(t for t in en.split("\n") if "skills/cross-verify/SKILL.md" not in t)

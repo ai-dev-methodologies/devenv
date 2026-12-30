@@ -79,7 +79,7 @@ When the table lacks an item, ask the same agent for that item only (rule 2).
      built by a subagent, as above. The 5-line cap applies to progress reports and notification replies.
    - Two hook notes mark such turns for you. When the user's message holds a full-answer keyword
      (English and Korean ones by default, more in `## lean-full-keywords` of the user rules file; the
-     list is in the README), a note asks for the full table of remaining work, built by a subagent
+     list is in the plugin's docs/reference.md), a note asks for the full table of remaining work, built by a subagent
      and printed as it returns. When the message is a question (it ends with a question mark, or it
      holds a word for progress, status or remaining work), a note asks for a short, complete answer and,
      when the answer needs the full table, the table a subagent built. Both notes are word matches and
@@ -156,7 +156,7 @@ subagents can still read what their task needs.
   refusal names offset, limit and delegation as the ways forward. Binary files and
   `~/.claude/handoffs/` are not refused.
 - A report turn: when the user's message asks for a full table or a full report (a report phrase such
-  as `full table` or `full report`; the list is in the README), the main thread's Reads are refused
+  as `full table` or `full report`; the list is in the plugin's docs/reference.md), the main thread's Reads are refused
   until the turn ends, except the ranges and rules files of the `/devenv:resume-handoff` read plan.
   When the turn started or woke a subagent, the restriction lasts until the turn that receives that
   subagent's return notice ends; it lapses after at most 60 minutes. The refusal says to delegate the
@@ -171,7 +171,7 @@ subagents can still read what their task needs.
   by how they start, not by what they say, and its last line names every line not shown: open what you
   need with a Read of up to 100 lines or 6,000 characters, or one line with the `sed` command it names. Do
   not open such a text part by part from its start. When the user asks for the text itself (`full text`, `verbatim`; the
-  list is in the README), it comes whole until their next message or for 60 minutes, and the general
+  list is in the plugin's docs/reference.md), it comes whole until their next message or for 60 minutes, and the general
   limits of a Read and of Bash output still hold in that time.
   A shell command that opens such a text among other commands and prints over 4,000 characters keeps the
   start and the end of its stdout, and one line names the lines between and the saved full output (open
@@ -216,10 +216,10 @@ ends, or for up to 60 minutes. Delegate reads in such a turn. Measured once
 the subagent and reaches the main thread as a UserPromptSubmit prompt (`<agent-message …>`), and a
 background task's completion notice reaches it as a UserPromptSubmit prompt (`<task-notification>`);
 no hook limits the length of either. Whether a hook fires for an idle notification's `result` was not
-measured. The state file guard has the limits of the engine's other guarded places (the README's
+measured. The state file guard has the limits of the engine's other guarded places (docs/reference.md's
 "Not refused" lines under "Evidence Guard"): a write to a relative name after changing into the folder
 in a form the guard does not read for certain, a path with `..` or a glob in it, a path through a link outside
-the forms the README gives, a program that is on no list of writers (`ex`), code written out for an
+the forms docs/reference.md gives, a program that is on no list of writers (`ex`), code written out for an
 interpreter, and a command one more shell builds at run time are not refused, and neither are an unpack
 tool's bundled or long option forms (`-xC`, `--cd`, `-od`) or an unpack tool outside the guard's list. So an off is shown as well as guarded:
 while lean mode is off for a project, every session start tells the user on screen. The hooks decide the project by the call's working folder, so a call
