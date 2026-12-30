@@ -184,7 +184,7 @@ class LeanUsageDocsTests(unittest.TestCase):
     """Every reader-facing guide states the current usage: no argument turns lean on."""
 
     def test_guides_use_the_new_lean_usage(self):
-        for path in (ROOT / "README.md", ROOT / "README.ko.md", ROOT / "docs" / "article.md",
+        for path in (ROOT / "docs" / "reference.md", ROOT / "docs" / "reference.ko.md", ROOT / "docs" / "article.md",
                      ROOT / "docs" / "article.ko.md"):
             text = test_docs.read(path)
             with self.subTest(file=path.name):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RULE = ROOT / "baseline" / "files" / "rules" / "subagent-model-routing.md"
-README = ROOT / "README.md"
+README = ROOT / "docs" / "reference.md"
 
 SIZE_CEILING = 13486  # bytes: 13186 after the fix pass plus 300; a rise needs a reason
 
@@ -105,7 +105,7 @@ class RuleSlimTests(unittest.TestCase):
         self.assertEqual([], missing)
 
     def test_the_pointers_name_readme_headings_that_exist(self):
-        pointed = re.findall(r"see the devenv plugin's README, ([A-Z][A-Za-z ]*[A-Za-z])", rule_text())
+        pointed = re.findall(r"see the devenv plugin's docs/reference\.md, ([A-Z][A-Za-z ]*[A-Za-z])", rule_text())
         self.assertEqual(["Order Check", "Agent Gate"], pointed)
         for path in (README,):
             headings = {re.sub(r"^#+ ", "", ln) for ln in path.read_text(encoding="utf-8").split("\n")
@@ -120,7 +120,7 @@ class RuleSlimTests(unittest.TestCase):
         self.assertIn("The scale of the proposed grade (documents ①, one code path or tests only ②, two code paths or "
                       "more ③, a path of the project's `## grade-gates` ④) and the lowered-grade line", text)
         self.assertIn(decode("the upgrade-basis line in an `executor_max` call's prompt"), text)
-        self.assertEqual(2, text.count("see the devenv plugin's README, "))
+        self.assertEqual(2, text.count("see the devenv plugin's docs/reference.md, "))
         self.assertNotIn("see README", text)
 
     def test_the_principle_numbers_and_the_section_headings_stay(self):

@@ -196,7 +196,7 @@ class ScopeRule(RuleTestCase):
         body = [line for line in section(self.text, "## What the user decides") if line.strip()]
         self.assertEqual(6, len(body))
         self.assert_line(body, "The user decides a change in the meaning of a clause in a rules document.",
-                         "named after the order (see Closing an Order in the README) that shows the whole line")
+                         "named after the order (see Closing an Order in the devenv plugin's docs/reference.md) that shows the whole line")
 
     def test_running_lanes_items(self):
         body = section(self.text, "## Running lanes, costly checks, records")

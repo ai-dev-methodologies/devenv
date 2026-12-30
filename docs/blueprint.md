@@ -2,7 +2,7 @@
 
 English | [Korean](blueprint.ko.md)
 
-This document owns the overall design of devenv: what it is for, how its parts fit together, and the order in which you use them. Arguments, exit codes and settings ranges stay in the [README](../README.md); this document links to them instead of repeating them. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table of section 1, and the one-line principles of section 3. This document owns them, and the README and `CLAUDE.md` carry the same text; `CLAUDE.md` carries the states only as a summary of what is not built yet. Why devenv works this way is told in [docs/article.md](article.md).
+This document owns the overall design of devenv: what it is for, how its parts fit together, and the order in which you use them. Arguments, exit codes and settings ranges stay in the [reference](reference.md); this document links to them instead of repeating them. Four things are repeated on purpose: the goal sentence, the four jobs, the states in the goal-to-device table of section 1, and the one-line principles of section 3. This document owns them, and the reference and `CLAUDE.md` carry the same text; `CLAUDE.md` carries the states only as a summary of what is not built yet. Why devenv works this way is told in [docs/article.md](article.md).
 
 ## 1. Summary: One Plugin Sets Up Claude Code the Same Way Everywhere and Enforces Its Rules with Devices
 
@@ -15,14 +15,14 @@ The foundation does four jobs:
 3. **Carry the session**: when the context fills, a handoff passes the same work to the next session.
 4. **A place for projects to stand**: what is common is an engine default, and a project changes values, adds items at places the engine names, and replaces a device with its own tool that keeps the same contract.
 
-This section owns the goal sentence and the states in the table below. `README.md` and `CLAUDE.md` carry the same text.
+This section owns the goal sentence and the states in the table below. `docs/reference.md` and `CLAUDE.md` carry the same text.
 
 | Job | Devices | State | Read |
 |---|---|---|---|
-| 1. Dispatch | The order template (`dispatch plan`), the order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the merge (`dispatch merge`), the registry (`records`) | Partly. A grade is proposed from the write list, the steps of its procedure and the lane of each role are printed and the frame of an implementation order is written with its role line filled, the review structure it needs is checked, and a closed order is merged and recorded. Not built: a grade chosen from a request, a check that a call's type matches the role line of its order, a check that asks for the basis of a raised grade, and a record of a decision that several units rest on | Section 6.9, and section 8 ("What is not built yet"); [Order Check](../README.md#order-check) |
-| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Partly. The lane check, the round ledger, the structure review and the start of a loop between the implementation and review lanes (`pair start`; `next` says where it stands) work, and the return length gate acts only while lean mode is on. Not built: a record of work sent to a lane by message, handling of a return by the engine, and a wait for a long run | Sections 4.5 and 4.7; [Lane Ledger](../README.md#lane-ledger), [Review Rounds](../README.md#review-rounds) |
-| 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | Sections 4.4 and 6.4; [Handoff and Resume](../README.md#handoff-and-resume) |
-| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle, the machine setup and the `points` table (every override point with its value in use and what happens when it is left alone) work. Not built: a project setup that asks for a value and writes it, adding items at further places, and replacing a device with the project's own tool | Sections 3, 6.2, 6.5 and 6.6; [Rule Layers](../README.md#rule-layers), [Baseline](../README.md#baseline) |
+| 1. Dispatch | The order template (`dispatch plan`), the order check and seal (`dispatch order`), the Agent gate, the closing check (`dispatch close`), the merge (`dispatch merge`), the registry (`records`) | Partly. A grade is proposed from the write list, the steps of its procedure and the lane of each role are printed and the frame of an implementation order is written with its role line filled, the review structure it needs is checked, and a closed order is merged and recorded. Not built: a grade chosen from a request, a check that a call's type matches the role line of its order, a check that asks for the basis of a raised grade, and a record of a decision that several units rest on | Section 6.9, and section 8 ("What is not built yet"); [Order Check](reference.md#order-check) |
+| 2. Keep running | The lane ledger and the Stop hook's lane check, the review round ledger and the structure review, the return length gate | Partly. The lane check, the round ledger, the structure review and the start of a loop between the implementation and review lanes (`pair start`; `next` says where it stands) work, and the return length gate acts only while lean mode is on. Not built: a record of work sent to a lane by message, handling of a return by the engine, and a wait for a long run | Sections 4.5 and 4.7; [Lane Ledger](reference.md#lane-ledger), [Review Rounds](reference.md#review-rounds) |
+| 3. Carry the session | `/devenv:handoff`, `/devenv:resume-handoff`, the context stop hook | Works, with lean mode on or off | Sections 4.4 and 6.4; [Handoff and Resume](reference.md#handoff-and-resume) |
+| 4. A place for projects to stand | The rule layers and their override points, the baseline bundle placed by `/devenv:setup`, `## project-off`, the entry script | Partly. The layers, the bundle, the machine setup and the `points` table (every override point with its value in use and what happens when it is left alone) work. Not built: a project setup that asks for a value and writes it, adding items at further places, and replacing a device with the project's own tool | Sections 3, 6.2, 6.5 and 6.6; [Rule Layers](reference.md#rule-layers), [Baseline](reference.md#baseline) |
 
 A request flows along one line: request, grade, procedure, order, run, return, verify, record, merge. Three things stand beside the line: the handoff carries the session, lean mode keeps the main session's context small (on by default; it stops only where the user turned it off), and the lane ledger keeps a lane from being forgotten. Section 6.9 gives each stage what the engine makes or checks, what the main session decides, and what is built now. The main session plans, decides and writes orders. Work that is long or costs many tokens goes to a lane whose model and effort fit it, and a lane that fails moves up one tier at a time. That is a rule in the routing sentences: no hook stops the main session from doing the work itself.
 
@@ -338,7 +338,7 @@ flowchart TD
 - `review record` reads `H n · M n · L n` from the verdict's second line (the count of findings per severity; an H finding blocks the next step), writes one row to `<improve_root>/state/review-rounds.tsv`, and keeps a copy under `<improve_root>/state/review-archive/`. The same verdict recorded twice is one round. An H finding is one `{H, …}` line with an evidence field (`regress:`, `class:` with `origin:`, or `quote:`): the return gate can send a review lane back once when its verdict file's H lines lack a field or are not as many as line 2's H, giving the line numbers, and `review record` writes line 2 as it is, so an H left without a field stays H. A confirm round answers whether the fixed list of earlier H is closed.
 - The cap is `rounds:` of `## review-rounds`, 1 to 10, 1 by default. The user layer may set another cap for one repository with the line `<absolute path>: rounds <n>`; other repositories keep theirs. When the round that reaches the cap is recorded with H above 0, the next round is its one confirmation round: it checks only that those findings are closed, is not counted against the cap and needs no exemption. If H remains after it, the unit is not closed (the `verdict` closure row expects H 0), and another round needs the user's yes. Past the cap, the Agent gate runs `exempt-check --require-key-in-question` for the next round. Only an answer in a question dialog whose question names the key and the round counts, and the yes is the fixed label `Run round <N> once`. `/devenv:cycle` asks that question and writes the row.
 - Only the main session records a round: `review record` from a subagent is refused, and the ledger and its kept copies are evidence. Outside a git repository the round is not counted.
-- In a unit the main session starts as a loop, the review lane and the implementation lane pass findings and fixes to each other directly, and the main session takes the one last return and records the rounds; whether this becomes the default procedure is decided after five units are measured. A lane that rests while the other one runs is not finished, and the engine reads that rest as `pending`, not as a return. When both lanes rest and the last return did not come, the Stop hook blocks the main session once with both agent ids, since nothing else would wake the loop. After the last return `lanes settle` records every round in order and marks both lanes. One judgment from outside the loop still follows it; the engine does not check this beyond the verdict paths the grade asks for. The round cap does not hold a reviewer woken again by SendMessage (section 7). `pair start` writes the two lanes' texts and calls for a loop, and `next` says where the unit stands (README, "The Loop of Two Lanes").
+- In a unit the main session starts as a loop, the review lane and the implementation lane pass findings and fixes to each other directly, and the main session takes the one last return and records the rounds; whether this becomes the default procedure is decided after five units are measured. A lane that rests while the other one runs is not finished, and the engine reads that rest as `pending`, not as a return. When both lanes rest and the last return did not come, the Stop hook blocks the main session once with both agent ids, since nothing else would wake the loop. After the last return `lanes settle` records every round in order and marks both lanes. One judgment from outside the loop still follows it; the engine does not check this beyond the verdict paths the grade asks for. The round cap does not hold a reviewer woken again by SendMessage (section 7). `pair start` writes the two lanes' texts and calls for a loop, and `next` says where the unit stands (reference, "The Loop of Two Lanes").
 - Three verdicts with H above 0 of one unit (a key without its `-goal`, `-judge` or `-structure` ending) since its last structure verdict require a structure review: until that verdict is recorded and the chosen option is written in `main-<unit>.md` (from the second structure review on, with the user's decision too), no order, review round or exemption of the unit goes ahead. The user's answer in a question dialog can open the unit, unless the project layer turns that way off.
 
 ## 5. Components: Eight Skills, Twelve Hook Registrations, One Bundle, and State Files
@@ -356,7 +356,7 @@ flowchart TD
 | `/devenv:doctor` | The user only | Checks the install, switches developer mode, or creates the project rules file | After install, after an update, and when something does not act |
 | `/devenv:setup` · `decline` | The user only | Sets up this machine's `~/.claude`: reviews and applies the baseline after your consent, or records a no for this version. It asks nothing about a project | Once after install, and when a conflict or a new group needs your answer |
 
-Full table: [Skills](../README.md#skills).
+Full table: [Skills](reference.md#skills).
 
 ### 5.2 Hooks
 
@@ -374,7 +374,7 @@ Full table: [Skills](../README.md#skills).
 | UserPromptExpansion, PreToolUse (Skill) | `hook_usage.py` | The name of the skill the user typed or the model called | Blocks and changes nothing; in developer mode, one usage line per call of a devenv skill | Developer mode off, or `DEVENV_USAGE_LOG=off` |
 | PreToolUse (TaskCreate, TaskUpdate), `timeout` 10 seconds | `hook_tasks.py` | The length of the task's `subject`; for a `TaskCreate` of the main session, the rows of the task list, counted in the main transcript | A call whose subject is over 80 characters, from the main session or a subagent; the same call with a shorter subject passes. A `TaskCreate` of the main session while the list holds `task_rows` rows (12) or more; the same call passes once rows are off the list | Lean mode off; `task_rows` up to 48 |
 
-Details: [What the Hooks Enforce](../README.md#what-the-hooks-enforce).
+Details: [What the Hooks Enforce](reference.md#what-the-hooks-enforce).
 
 ### 5.3 What the Bundle Places
 
@@ -389,7 +389,7 @@ Details: [What the Hooks Enforce](../README.md#what-the-hooks-enforce).
 | `CLAUDE.md` block | 49 items in 10 sections, between the `DEVENV:START` and `DEVENV:END` markers | `~/.claude/CLAUDE.md` | Only the sections and items you choose |
 | Cross critic quota script | One script for the outside review tool the cross critic may name | `~/.claude/scripts/` | Only with that tool chosen |
 
-Details: [Baseline](../README.md#baseline).
+Details: [Baseline](reference.md#baseline).
 
 ### 5.4 State Files
 
@@ -416,7 +416,7 @@ Details: [Baseline](../README.md#baseline).
 | `<plugin data>/bash-out/` | Full Bash outputs that were replaced | `hook_bash.py` |
 | `<plugin data>/handback/` | One empty marker per subagent whose report was sent back once | `hook_return.py` |
 
-More detail: [Files Created at Run Time](../README.md#files-created-at-run-time).
+More detail: [Files Created at Run Time](reference.md#files-created-at-run-time).
 
 ## 6. Procedures: Commands in the Order You Run Them
 
@@ -436,7 +436,7 @@ More detail: [Files Created at Run Time](../README.md#files-created-at-run-time)
 
 3. Start a new session and run `/devenv:doctor`. The last line must show `fail=0`.
 
-macOS and Linux are supported; Windows is not, because `bin/devenv-py` is a POSIX shell script. Details: [Install](../README.md#install).
+macOS and Linux are supported; Windows is not, because `bin/devenv-py` is a POSIX shell script. Details: [Install](reference.md#install).
 
 ### 6.2 Setup: What You Choose and What It Changes
 
@@ -511,7 +511,7 @@ When the Stop hook blocks a table you wrote by hand:
 - A quoted end line outside a code block is read as a table. Put the quote in a code block.
 - A sentence in prose such as `remaining time 20 min, done by 15:10` is not an end line and is not judged.
 
-Details: [Lane Ledger](../README.md#lane-ledger), [Review Rounds](../README.md#review-rounds), [Order Check](../README.md#order-check), [Work Order](../README.md#work-order).
+Details: [Lane Ledger](reference.md#lane-ledger), [Review Rounds](reference.md#review-rounds), [Order Check](reference.md#order-check), [Work Order](reference.md#work-order).
 
 ### 6.4 Handing a Session Over
 
@@ -519,7 +519,7 @@ Details: [Lane Ledger](../README.md#lane-ledger), [Review Rounds](../README.md#r
 2. Answer anything the session asks while it writes. Each message you send after `/handoff` starts must be quoted in the file's `## After Handoff`; when the checker can read this session's transcript, it fails the file otherwise.
 3. In session B, in the same project, run `/devenv:resume-handoff` to brief and wait, or `/devenv:resume-handoff --c` to continue with `Exact Next Step` after the briefing.
 
-Call the skills by their plugin names, `/devenv:handoff` and `/devenv:resume-handoff`: the after-handoff and before-handoff gates read both the `/handoff` and the `/devenv:handoff` input in the transcript as a handoff call. The only link command is `/lean`. Details: [Handoff and Resume](../README.md#handoff-and-resume).
+Call the skills by their plugin names, `/devenv:handoff` and `/devenv:resume-handoff`: the after-handoff and before-handoff gates read both the `/handoff` and the `/devenv:handoff` input in the transcript as a handoff call. The only link command is `/lean`. Details: [Handoff and Resume](reference.md#handoff-and-resume).
 
 ### 6.5 Fitting a Project
 
@@ -537,7 +537,7 @@ A project's setup is the six groups of 6.2, written by hand as `## <id>` section
 | `paths`, `worker-rules`, `priority`, `premise`, `second-judgment`, `grade-gates`, `live-gate`, `lanes` | The rule that every Agent call names a model and an effort |
 | `rounds:` of `review-rounds` (lower only) and `dispatch-check` (commands added) | A higher round cap, or dropping a user-layer `dispatch-check` command |
 
-Details: [Which Points the Project Layer Overrides](../README.md#which-points-the-project-layer-overrides).
+Details: [Which Points the Project Layer Overrides](reference.md#which-points-the-project-layer-overrides).
 
 ### 6.6 Repositories with Their Own Gates
 
@@ -565,7 +565,7 @@ A project hook or gate tool calls the engine through the fixed entry script, nev
 
 A repository may also leave the engine's device on beside its own gate: each call is then judged by both. The engine reserves the round when its own gate passes, whatever another gate answers. A reservation left by a call another gate or the user refused does not block the next call of the same round when the session record shows that the call failed and no lane of it exists: the next call of the key lets it go. Where the record cannot show that, the reservation still holds the key while no verdict is written: for an hour, and past the round cap until the user deletes the running rounds file.
 
-To move onto the engine's device, remove the repository's line from `## project-off` and the repository's own hook in the same step. Details: [project-off](../README.md#project-off), [Calling the Engine from Hooks](../README.md#calling-the-engine-from-hooks), [Moving From Your Own Lane Tool](../README.md#moving-from-your-own-lane-tool).
+To move onto the engine's device, remove the repository's line from `## project-off` and the repository's own hook in the same step. Details: [project-off](reference.md#project-off), [Calling the Engine from Hooks](reference.md#calling-the-engine-from-hooks), [Moving From Your Own Lane Tool](reference.md#moving-from-your-own-lane-tool).
 
 ### 6.7 Updating and Diagnosing
 
@@ -585,9 +585,9 @@ To move onto the engine's device, remove the repository's line from `## project-
 | `replay-*` | The registered command line, the interpreter and the script act correctly on test inputs, in a temporary folder |
 | `live-*` | Claude Code really fired that hook in this version, recorded while developer mode was on |
 
-Details: [Reading the Doctor Output](../README.md#reading-the-doctor-output).
+Details: [Reading the Doctor Output](reference.md#reading-the-doctor-output).
 
-`improve_find.py` counts from the session records of a window where the hooks stopped a session and asks the present hook again about refused calls; it prints kinds and counts, never a text of a record ([Counting Where Hooks Stopped Sessions](../README.md#counting-where-hooks-stopped-sessions)). Its limit: an answer asked again is the present state's answer, so a call that passes now is no proof that anything got better.
+`improve_find.py` counts from the session records of a window where the hooks stopped a session and asks the present hook again about refused calls; it prints kinds and counts, never a text of a record ([Counting Where Hooks Stopped Sessions](reference.md#counting-where-hooks-stopped-sessions)). Its limit: an answer asked again is the present state's answer, so a call that passes now is no proof that anything got better.
 
 ### 6.8 Turning Off and Removing
 
@@ -608,11 +608,11 @@ claude plugin uninstall devenv@devenv --keep-data
 claude plugin marketplace remove devenv
 ```
 
-The files under `~/.claude/state/` and `~/.claude/handoffs/`, and the baseline files and block placed under `~/.claude/`, stay. Remove them by hand; the backup folder holds earlier contents. Details: [Update and Remove](../README.md#update-and-remove).
+The files under `~/.claude/state/` and `~/.claude/handoffs/`, and the baseline files and block placed under `~/.claude/`, stay. Remove them by hand; the backup folder holds earlier contents. Details: [Update and Remove](reference.md#update-and-remove).
 
 ### 6.9 From Order to Close
 
-One unit of delegated work flows through the stages below in this order, and a different script judges each stage. This section gives the order of the stages and who does what in each; arguments, exit codes and every check are in the README sections it links. The line starts at the user's request, which the main session turns into a write list by hand.
+One unit of delegated work flows through the stages below in this order, and a different script judges each stage. This section gives the order of the stages and who does what in each; arguments, exit codes and every check are in the reference sections it links. The line starts at the user's request, which the main session turns into a write list by hand.
 
 | Stage | The engine makes or checks | The main session decides | Built now |
 |---|---|---|---|
@@ -627,14 +627,14 @@ One unit of delegated work flows through the stages below in this order, and a d
 
 The steps below are the commands of the built stages in the order you run them.
 
-1. **Grade and order.** For an implementation order, `dispatch plan <area folder> <name> --tree <worktree> --paths <paths>` prints the proposed grade and the steps of its procedure and writes the frame of the order file, leaving placeholders for the goal, the decisions and the context; see [Writing an Order Template](../README.md#writing-an-order-template). The main session writes or fills the order file `<records_root>/<area>/<name>-order.md`. Its header line names the area, the grade (① to ④) and the stage. For an implementation order, `dispatch order` proposes a grade from the kinds of paths in the write list and its widening lines (documents ①, one code path or tests only ②, two code paths or more ③, a gate path the project declares in `## grade-gates` ④) and refuses a header grade below it unless the header block holds the lowered-grade line with a reason. The names of the header lines are Korean words held in `KO_LABELS` of `scripts/dispatch_check.py`.
-2. **Order.** `dispatch order <order>` checks the format and the review structure the grade needs, and seals the order. The seal records the state of the area folder's files, the trees of the write list, the local branches and the worktrees. `--dry-run` gives the same verdict and writes no seal. See [Order Check](../README.md#order-check).
-3. **Run.** The main session dispatches the lane with one prompt line `Order file: <absolute path>`. At each call the Agent gate reads `model`, `effort` and the name, the order line, whether the seal exists, and whether the unit needs a structure review. See [Agent Gate](../README.md#agent-gate).
+1. **Grade and order.** For an implementation order, `dispatch plan <area folder> <name> --tree <worktree> --paths <paths>` prints the proposed grade and the steps of its procedure and writes the frame of the order file, leaving placeholders for the goal, the decisions and the context; see [Writing an Order Template](reference.md#writing-an-order-template). The main session writes or fills the order file `<records_root>/<area>/<name>-order.md`. Its header line names the area, the grade (① to ④) and the stage. For an implementation order, `dispatch order` proposes a grade from the kinds of paths in the write list and its widening lines (documents ①, one code path or tests only ②, two code paths or more ③, a gate path the project declares in `## grade-gates` ④) and refuses a header grade below it unless the header block holds the lowered-grade line with a reason. The names of the header lines are Korean words held in `KO_LABELS` of `scripts/dispatch_check.py`.
+2. **Order.** `dispatch order <order>` checks the format and the review structure the grade needs, and seals the order. The seal records the state of the area folder's files, the trees of the write list, the local branches and the worktrees. `--dry-run` gives the same verdict and writes no seal. See [Order Check](reference.md#order-check).
+3. **Run.** The main session dispatches the lane with one prompt line `Order file: <absolute path>`. At each call the Agent gate reads `model`, `effort` and the name, the order line, whether the seal exists, and whether the unit needs a structure review. See [Agent Gate](reference.md#agent-gate).
 4. **Return.** The lane writes its return file `<name>-return.md`, and a review lane writes a verdict `<name>-verdict.md`. An implementation order lists the verdict paths its grade needs: one at ② and ③, two at ④. An implementation at ③ or ④ starts only after the goal review of its order says H 0 and the round ledger holds that verdict as the last round of its key; at ③ a review with H left also lets it start when that review's main note `main-<order>.md` exists and the round ledger records its latest round. While H is left, `dispatch plan` still writes the frame of the order, as the next goal review needs it, and a note says what opens the seal.
-5. **Return.** `review record <dir> <verdict file>` writes the verdict into the round ledger. The close check does not accept a verdict the ledger does not hold. When verdicts with H pile up, the unit needs a structure review, and only a new lane that never wrote a verdict of that unit can record the structure verdict. See [Review Rounds](../README.md#review-rounds).
-6. **Verify.** `dispatch close <order>` checks the closure rows (`run`, `verdict` and the other kinds) and what changed after the seal: files and branches outside the write list. A `live` row, which an implementation order needs for a path the project names in `## live-gate`, passes only when `dispatch live record` recorded a green result of every scenario for the branch's tip; no answer accepts a red one or a scenario not run. See [Live Results](../README.md#live-results). When the second judgment came from the outside review tool and left H, `close --triage`, once the user has opened it, takes each H as fixed by a commit, with the last round of the first review recorded after it at H 0, or as an open debt line; an H other than a stall or a document mismatch goes to the debt only on the user's answer. `close --dry-run` shows the return, seal and verdict checks before the long rows run. After `close: PASS` the closed marker exists. See [Closing an Order](../README.md#closing-an-order).
-7. **Record.** `records add <dir> <area> <report> <status> <summary>` writes the result into the registry. A Completed row of a sealed order is refused until the closed marker exists, and again while a later close of the order has not passed; a row already written stays. A close of a closed order undoes the marker first and only a pass writes it anew, so one that was cut off counts as failed too, until the order closes again. See [Records](../README.md#records).
-8. **Merge.** `dispatch merge <order>` merges the closed order's one branch with a merge commit the engine makes itself and moves the branch to only from the tip it previewed, checked against the tip and the paths its closed marker recorded, and writes a merge record. It refuses an order whose last close did not pass after that marker was written. Limit: the main session runs these commands one after another, so a goal verdict replaced in the same moment as the seal, or a close that fails in the same moment as a merge or a registry write, is not caught. The close of an order open since before that merge confirms on its own the branch and path lines the merge brought, and the line of the merged order's lane worktree; a merge with a conflict, an order with several branches and a merge by hand still go through `--sorted`. See [Merging a Closed Order](../README.md#merging-a-closed-order).
+5. **Return.** `review record <dir> <verdict file>` writes the verdict into the round ledger. The close check does not accept a verdict the ledger does not hold. When verdicts with H pile up, the unit needs a structure review, and only a new lane that never wrote a verdict of that unit can record the structure verdict. See [Review Rounds](reference.md#review-rounds).
+6. **Verify.** `dispatch close <order>` checks the closure rows (`run`, `verdict` and the other kinds) and what changed after the seal: files and branches outside the write list. A `live` row, which an implementation order needs for a path the project names in `## live-gate`, passes only when `dispatch live record` recorded a green result of every scenario for the branch's tip; no answer accepts a red one or a scenario not run. See [Live Results](reference.md#live-results). When the second judgment came from the outside review tool and left H, `close --triage`, once the user has opened it, takes each H as fixed by a commit, with the last round of the first review recorded after it at H 0, or as an open debt line; an H other than a stall or a document mismatch goes to the debt only on the user's answer. `close --dry-run` shows the return, seal and verdict checks before the long rows run. After `close: PASS` the closed marker exists. See [Closing an Order](reference.md#closing-an-order).
+7. **Record.** `records add <dir> <area> <report> <status> <summary>` writes the result into the registry. A Completed row of a sealed order is refused until the closed marker exists, and again while a later close of the order has not passed; a row already written stays. A close of a closed order undoes the marker first and only a pass writes it anew, so one that was cut off counts as failed too, until the order closes again. See [Records](reference.md#records).
+8. **Merge.** `dispatch merge <order>` merges the closed order's one branch with a merge commit the engine makes itself and moves the branch to only from the tip it previewed, checked against the tip and the paths its closed marker recorded, and writes a merge record. It refuses an order whose last close did not pass after that marker was written. Limit: the main session runs these commands one after another, so a goal verdict replaced in the same moment as the seal, or a close that fails in the same moment as a merge or a registry write, is not caught. The close of an order open since before that merge confirms on its own the branch and path lines the merge brought, and the line of the merged order's lane worktree; a merge with a conflict, an order with several branches and a merge by hand still go through `--sorted`. See [Merging a Closed Order](reference.md#merging-a-closed-order).
 
 In a unit run as a loop (section 4.7), step 4 repeats between the two lanes, and when the last return arrives the main session runs step 5 once, as `lanes settle <lane>`, for all verdicts.
 
@@ -685,7 +685,7 @@ What the closing check and the lane check guard against: mistakes, work another 
 | Handoff gates (`check_handoff.py`, `handoff_state.py --resume`) | `CLAUDE_CODE_SESSION_ID` or the file's `**Session:**` is a UUID | A handoff file that leaves out a user message sent after `/handoff`, a Before Handoff line or a review row; `continue: yes` while messages are unrecorded, unless a continue argument was given | `WARNING: … not checked: <reason>`; exit codes and `continue:` do not change | No switch | A decision reached but never typed is not caught |
 | Review round exemption (`exempt-check`) | The Agent gate, for a review call past the cap; a project gate or the main session that calls it | A round with no exactly matching row (the Agent gate asks for none on the one confirmation round after a cap round that left H above 0); with the gate's `--require-key-in-question`, no dialog answer `Run round <N> once` to a question naming the key and the round | Exit 3, 5 or 7; the Agent gate refuses, and a project gate turns it into a block | `## project-off` `agent-gate` for the Agent gate's call; a project gate decides its own | The file sits in a folder the model can write: a path the evidence guard does not read can still add a row; the same answer could back a row in another repository |
 
-Every row's limits come from [What the Hooks Do Not Stop](../README.md#what-the-hooks-do-not-stop), [What the Lane Check Does Not Catch](../README.md#what-the-lane-check-does-not-catch), [Agent Gate](../README.md#agent-gate), [Order Check](../README.md#order-check) and [Limits](../README.md#limits), which hold the full sentences.
+Every row's limits come from [What the Hooks Do Not Stop](reference.md#what-the-hooks-do-not-stop), [What the Lane Check Does Not Catch](reference.md#what-the-lane-check-does-not-catch), [Agent Gate](reference.md#agent-gate), [Order Check](reference.md#order-check) and [Limits](reference.md#limits), which hold the full sentences.
 
 ## 8. Out of Scope and Next: What devenv Does Not Do and What Is Not Checked
 
@@ -710,7 +710,7 @@ What is not built yet (the goal in section 1 includes all of it; the table there
 - Checking that a call's type matches the role line of its order. `lanes-for` gives the lane of each role (type, model, effort) from the bundle's default table and the project's `## lanes`, and `dispatch plan` writes the grade's implementation lane into the role line, but the Agent gate does not compare a call with that line.
 - A wait for a long run (being built). A subagent's background command is refused (section 7), a foreground call that outruns the tool's time limit is moved to the background by the harness and a lane that ends its turn then is not woken when it ends, and no engine command starts a long run detached and waits for it.
 - Handling a return by the engine. The main session starts it itself: `lanes settle` records the verdict (with `--from-file` for a saved return; of a loop every round), marks the lane and names the rows that waited on it in one command, and changing those rows is a command of its own. `review record` and `lanes done` do the two writes apart, the second needed for a return the return length hook did not record (the Stop hook counts a recorded return as handled once it has shown its head). `next` names the lane an order still waits for, but work sent to a lane by message is in no record, so it is seen only while that lane runs in this session.
-- Listing the findings left over (the M and L, and an unreproduced one) as deferred work by the engine. Not built: over ten units it would have added 94 lines where the main session moved 8, none of which became work, and the loss seen was lines never closed, which `records add` now names (the README, "Records", says which findings move). It is taken up again when a finding the main session left out of the debt file turns into a defect.
+- Listing the findings left over (the M and L, and an unreproduced one) as deferred work by the engine. Not built: over ten units it would have added 94 lines where the main session moved 8, none of which became work, and the loss seen was lines never closed, which `records add` now names (the reference, "Records", says which findings move). It is taken up again when a finding the main session left out of the debt file turns into a defect.
 - Verification by the engine beyond the closing check: choosing the tests from the changes actually made (`scripts/test_runner.py --changed` does it when run by hand, but no engine step runs it; `dispatch plan` picks the C1 test files from the write list only, where the tree holds `scripts/test_runner.py`), a mutation sample, and the brief and call of an outside judge, with its stop rule (once per slot and one confirmation; what remains afterwards goes to the follow-up list, and the closing condition is that the list holds it).
 - An engine step that runs, on the merged tree, the tests picked from what the merge changed.
 - A field that records the unit and grade that caused a defect found later.
@@ -721,10 +721,10 @@ What is not built yet (the goal in section 1 includes all of it; the table there
 - A cost cap per grade (main turns, lanes, review rounds), and anything that measures it.
 - A project setup that asks for a value and writes it. `points` (and `init-project` after the sample) shows every override point with the answer its reader gives, whether each layer holds a section for it, and what happens when it is left alone, but not which layer a value came from; it does not show the six groups of 6.2 as groups, and it neither asks nor writes.
 - Adding items at places beyond the points that take them today (section 3), and replacing a device with a project's own tool that keeps the same contract.
-- Every tool being safe to run again and giving the same answer. `next` names the next step (README, "The Next Step of an Order"), but a second `dispatch order` of a sealed order exits 6.
+- Every tool being safe to run again and giving the same answer. `next` names the next step (reference, "The Next Step of an Order"), but a second `dispatch order` of a sealed order exits 6.
 - A hook that stops the main session from doing the work itself. The main-session rule file holds it as a sentence only; the Agent gate acts only where the delegation group is chosen.
 
-What has not been checked (from the README):
+What has not been checked (from the reference):
 
 - Whether a skill's script line opens an approval prompt in an interactive session; headless runs were checked.
 - When an interactive session writes the transcript, and whether the paste markers reach the interactive `UserPromptSubmit` input.

@@ -21,8 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "rules_layer.py"
 DOCTOR = ROOT / "scripts" / "doctor.py"
-README = ROOT / "README.md"
-README_KO = ROOT / "README.ko.md"
+README = ROOT / "docs" / "reference.md"
+README_KO = ROOT / "docs" / "reference.ko.md"
 CYCLE_SKILL = ROOT / "skills" / "cycle" / "SKILL.md"
 NEW = ".claude/devenv.local.md"
 LEGACY = ".claude/handoff-rules.local.md"

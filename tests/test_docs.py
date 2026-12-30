@@ -10,6 +10,8 @@ HANDOFF = ROOT / "skills" / "handoff" / "SKILL.md"
 RESUME = ROOT / "skills" / "resume-handoff" / "SKILL.md"
 README = ROOT / "README.md"
 README_KO = ROOT / "README.ko.md"
+REFERENCE = ROOT / "docs" / "reference.md"
+REFERENCE_KO = ROOT / "docs" / "reference.ko.md"
 FIELD_MAP = ROOT / "docs" / "field-map.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 RUN_LOG = ROOT / "scripts" / "run_log.py"
@@ -1363,7 +1365,7 @@ def section(text, heading):
 class ReadmeKoTests(Base):
     @classmethod
     def setUpClass(cls):
-        cls.text = read(README_KO)
+        cls.text = read(REFERENCE_KO)
 
     def _emphasized(self, word):
         pat = re.compile(r"^#+ .*" + re.escape(word) + r".*$|\*\*[^*\n]*" + re.escape(word) + r"[^*\n]*\*\*", re.M)
@@ -1442,7 +1444,7 @@ class ReadmeKoTests(Base):
         self.matches(r"기본(으로)?[^.\n]{0,30}읽지 않는다", sec)
 
     def test_C14_role_list_counts_the_facts(self):
-        head = section(self.text, "## 이 README를 읽는 법")
+        head = section(self.text, "## 이 레퍼런스를 읽는 법")
         self.has("7가지", head)
         self.assertEqual(7, len([l for l in head.splitlines() if l.startswith("- ")]))
         self.has("맥락 이월", head)
@@ -1513,7 +1515,7 @@ class ReadmeKoTests(Base):
         self.assertEqual(sorted(pos), pos)
 
     def test_language_switch_line_right_under_the_title(self):
-        lines = self.text.splitlines()
+        lines = read(README_KO).splitlines()
         self.assertEqual("# devenv", lines[0])
         self.assertEqual("[English](README.md) | 한국어", lines[2])
 
@@ -1523,18 +1525,18 @@ class ReadmeKoTests(Base):
 
 
 class ReadmeTests(Base):
-    """README.md is the English counterpart of README.ko.md."""
+    """docs/reference.md is the English counterpart of docs/reference.ko.md."""
 
     @classmethod
     def setUpClass(cls):
-        cls.text = read(README)
+        cls.text = read(REFERENCE)
 
     def _emphasized(self, word):
         pat = re.compile(r"^#+ .*" + re.escape(word) + r".*$|\*\*[^*\n]*" + re.escape(word) + r"[^*\n]*\*\*", re.M)
         return pat.search(self.text) is not None
 
     def test_language_switch_line_right_under_the_title(self):
-        lines = self.text.splitlines()
+        lines = read(README).splitlines()
         self.assertEqual("# devenv", lines[0])
         self.assertEqual("English | [Korean](README.ko.md)", lines[2])
 
@@ -1617,7 +1619,7 @@ class ReadmeTests(Base):
         self.matches(r"does not read[^.\n]{0,60}by default", sec)
 
     def test_C14_role_list_counts_the_facts(self):
-        head = section(self.text, "## How to Read This README")
+        head = section(self.text, "## How to Read This Reference")
         self.has("seven facts", head)
         self.assertEqual(7, len([l for l in head.splitlines() if l.startswith("- ")]))
         self.has("context carry-over", head)
@@ -1689,12 +1691,12 @@ class ReadmeTests(Base):
 
 
 class ReadmePairTests(unittest.TestCase):
-    """The two READMEs must keep the same structure."""
+    """The two references must keep the same structure."""
 
     @classmethod
     def setUpClass(cls):
-        cls.en = read(README)
-        cls.ko = read(README_KO)
+        cls.en = read(REFERENCE)
+        cls.ko = read(REFERENCE_KO)
 
     @staticmethod
     def count(pattern, text):
@@ -1717,7 +1719,7 @@ class ReadmePairTests(unittest.TestCase):
 
     def test_neither_readme_has_forbidden_strings(self):
         found = []
-        for name, text in (("README.md", self.en), ("README.ko.md", self.ko)):
+        for name, text in (("docs/reference.md", self.en), ("docs/reference.ko.md", self.ko)):
             for n, line in enumerate(text.splitlines(), 1):
                 for label, rx in FORBIDDEN:
                     if rx.search(line) and not forbidden_exempt(name, label, line):
@@ -1768,8 +1770,8 @@ class AgentCountDocTests(unittest.TestCase):
     def test_the_docs_count_ten_agent_definitions_with_four_adjudication_tiers(self):
         dot = chr(0xB7)
         files = {
-            README: ["Ten agent definitions", "four adjudication tiers", "The ten tier agent definitions"],  # judgedef-u1:
-            README_KO: ["에이전트 정의 10개", "판정 4단계", "tier 에이전트 정의 10개는", "정의 10개는 모두"],  # judgedef-u1:
+            REFERENCE: ["Ten agent definitions", "four adjudication tiers", "The ten tier agent definitions"],  # judgedef-u1:
+            REFERENCE_KO: ["에이전트 정의 10개","판정 4단계", "tier 에이전트 정의 10개는", "정의 10개는 모두"],  # judgedef-u1:
             ROOT / "docs" / "blueprint.md": [
                 "Ten tier agent definitions (one exploration, three implementation, two review, four adjudication tiers)",  # judgedef-u1:
                 "Places the ten tier agent definitions"],  # judgedef-u1:
@@ -1792,26 +1794,26 @@ class SecondJudgmentDocTests(unittest.TestCase):
     """The docs name the `second-judgment` override point and its entry command."""
 
     def test_the_docs_name_the_second_judgment_point_and_its_entry_command(self):
-        en, ko = read(README), read(README_KO)
+        en, ko = read(REFERENCE), read(REFERENCE_KO)
         for phrase in ("stops the second judgment instead of falling back to the default",
                        "a setting that cannot be used (3)",
                        "`second-judgment` (`rules_layer.py second-judgment`"):
-            with self.subTest(file=README.name, phrase=phrase):
+            with self.subTest(file=REFERENCE.name, phrase=phrase):
                 self.assertIn(phrase, en)
         for phrase in ("기본값으로 가지 않고 둘째 판정을 멈춘다", "쓸 수 없는 설정(3)",
                        "- `second-judgment`: `rules_layer.py second-judgment`"):
-            with self.subTest(file=README_KO.name, phrase=phrase):
+            with self.subTest(file=REFERENCE_KO.name, phrase=phrase):
                 self.assertIn(phrase, ko)
         # the rows name the point and the command, never a lane type or a model: the routing rule owns those
         names = ("judge-xhigh", "judge-med", "judge-unit-max", "opus")
-        for path, text in ((README, en), (README_KO, ko)):
+        for path, text in ((REFERENCE, en), (REFERENCE_KO, ko)):
             rows = [line for line in text.splitlines() if "second-judgment" in line]
             self.assertTrue(rows, path.name)
             for line in rows:
                 with self.subTest(file=path.name, line=line[:60]):
                     self.assertFalse([n for n in names if n in line], line)
         # the override-table row says it is not the cycle points of the same family (the exit-code row is the other)
-        for path, text in ((README, en), (README_KO, ko)):
+        for path, text in ((REFERENCE, en), (REFERENCE_KO, ko)):
             rows = [line for line in text.splitlines() if line.startswith("| `second-judgment` |")]
             self.assertEqual(2, len(rows), path.name)
             self.assertEqual(1, len([line for line in rows if "judge-conditions" in line]), path.name)
@@ -1822,13 +1824,13 @@ class SecondJudgmentDocTests(unittest.TestCase):
                        "no Agent call runs it, the cross-verify runner does", "is not read; it only warns",  # judgedef-u2:
                        "it never falls back to the default", "the session never edits the section",  # judgedef-u2:
                        "the user sets `lane: judge-xhigh` or removes the section"):  # judgedef-u2:
-            with self.subTest(file=README.name, phrase=phrase):  # judgedef-u2:
+            with self.subTest(file=REFERENCE.name, phrase=phrase):  # judgedef-u2:
                 self.assertIn(phrase, en)  # judgedef-u2:
         for phrase in ("둘째 판정 레인을 한 자리에 모으면", "<저장소>/.claude/devenv.local.md", "lane: judge-med",  # judgedef-u2:
                        "opus로 extra-high effort에서 돈다", "기본값과 같은 extra-high effort", "차이는 모델뿐이다",  # judgedef-u2:
                        "묶음 정의 파일", "Agent 호출이 아니라 교차 검증 실행기가 돌린다", "읽지 않고 경고만 한다", "기본값으로 가지 않는다",  # judgedef-u2:
                        "세션은 이 절을 고치지 않는다", "`lane: judge-xhigh`로 바꾸거나 절을 지우면"):  # judgedef-u2:
-            with self.subTest(file=README_KO.name, phrase=phrase):  # judgedef-u2:
+            with self.subTest(file=REFERENCE_KO.name, phrase=phrase):  # judgedef-u2:
                 self.assertIn(phrase, ko)  # judgedef-u2:
         self.assertNotIn("deepest-effort", en)  # judgedef-u2:
         self.assertNotIn("가장 깊은 effort", ko)  # judgedef-u2:
@@ -1839,8 +1841,8 @@ class RunReportDocTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.en = read(README)
-        cls.ko = read(README_KO)
+        cls.en = read(REFERENCE)
+        cls.ko = read(REFERENCE_KO)
         cls.resume = read(RESUME)
         cls.handoff = read(HANDOFF)
 
@@ -2083,7 +2085,7 @@ class EnglishSkillTests(unittest.TestCase):
 
     def test_changelog_and_readme_ko_list_every_legacy_token(self):
         entry = read(CHANGELOG).split("## [2026.11.10-5]", 1)[1].split("\n## [", 1)[0]
-        ko = read(README_KO)
+        ko = read(REFERENCE_KO)
         for token in LEGACY_TOKENS:
             with self.subTest(token=token):
                 self.assertIn(f"`{token}`", entry)
@@ -2219,7 +2221,7 @@ BUNDLE_LABELS = {"explorer" + "-low", "executor" + "-med", "executor" + "-high",
 # that ask for it or call it, the manifest line that installs the script, and the docs that describe it.
 CROSS_CRITIC_FILES = ("baseline/files/scripts/" + "co" + "dex_quota.py", "baseline/manifest", "scripts/cross_critic.py",
                       "skills/setup/SKILL.md", "skills/cycle/SKILL.md", "README.md", "README.ko.md", "CHANGELOG.md",
-                      "skills/cross-verify/SKILL.md")
+                      "skills/cross-verify/SKILL.md", "docs/reference.md", "docs/reference.ko.md")
 # The one constants file of /devenv:cross-verify (ENGINE_DEFAULTS) names the model alias and the model name of its two
 # reviewers, which the public scan forbids outside the baseline bundle. Only these three labels, only this one file.
 ENGINE_DEFAULT_FILES = ("scripts/cross_verify.py",)
@@ -2227,11 +2229,11 @@ BUNDLE_FILE_LABELS = {
     **{name: {"co" + "dex"} for name in CROSS_CRITIC_FILES},
     **{name: {"co" + "dex", "fa" + "ble", "g" + "pt-"} for name in ENGINE_DEFAULT_FILES},
 }
-# One credit line per README: the context stop hook names the plugin whose Stop hook its design follows (the
+# One credit line per reference: the context stop hook names the plugin whose Stop hook its design follows (the
 # line that holds the needle).
-BUNDLE_LINE_LABELS = {"README.md": ("(its context-guard script). No code was copied.", {"oh-my-" + "claudecode"}),
-                      "README.ko.md": ("(context-guard 스크립트)을 참고했다. 코드는 가져오지 않았다.",
-                                       {"oh-my-" + "claudecode"})}
+BUNDLE_LINE_LABELS = {"docs/reference.md": ("(its context-guard script). No code was copied.", {"oh-my-" + "claudecode"}),
+                      "docs/reference.ko.md": ("(context-guard 스크립트)을 참고했다. 코드는 가져오지 않았다.",
+                                               {"oh-my-" + "claudecode"})}
 
 
 def forbidden_exempt(rel, label, line):
@@ -2311,9 +2313,9 @@ class PublicScanTests(unittest.TestCase):
         self.assertFalse(forbidden_exempt("baseline/files/rules/other.md", suite, suite))
         self.assertFalse(forbidden_exempt(rule, "co" + "dex", suite + " co" + "dex"))
         credit = "follows the Stop hook of " + suite + " (its context-guard script). No code was copied."
-        self.assertTrue(forbidden_exempt("README.md", suite, credit))
-        self.assertFalse(forbidden_exempt("README.md", suite, "see " + suite))
-        self.assertFalse(forbidden_exempt("README.md", "context" + " guard", credit + " context" + " guard"))
+        self.assertTrue(forbidden_exempt("docs/reference.md", suite, credit))
+        self.assertFalse(forbidden_exempt("docs/reference.md", suite, "see " + suite))
+        self.assertFalse(forbidden_exempt("docs/reference.md", "context" + " guard", credit + " context" + " guard"))
         self.assertFalse(forbidden_exempt("docs/other.md", suite, credit))
         self.assertFalse(forbidden_exempt("baseline-candidates/claude-md-candidates.md", "delegate" + "-first", "x"))
 
@@ -2350,7 +2352,7 @@ class LaneLedgerDocTests(unittest.TestCase):
               "~/.claude/state/lanes/", "`declared-minutes`", "`declared-renewals`", "`busy-minutes`", "`stale-minutes`",
               "`max-running`", "`shared-files: <glob>`", "`footer`", "`off: true`", "`agent_id`", "`lane_ledger.py`",
               "`lane-ledger`", "`replay-context`", "`replay-read`", "`stop_hook_active`")
-    HEADINGS = {README: ("## Lane Ledger", "### Lane Check at the End of a Turn", "### lane-ledger Settings",
+    HEADINGS = {REFERENCE: ("## Lane Ledger", "### Lane Check at the End of a Turn", "### lane-ledger Settings",
                          "### What the Lane Check Does Not Catch", "### Moving From Your Own Lane Tool",
                          "The running background lanes reach `max-running`", "the eight kinds",
                          "`<python> <engine>/scripts/lane_ledger.py …`", "by its agent id", "is not an end line", "lanes watch",
@@ -2361,7 +2363,7 @@ class LaneLedgerDocTests(unittest.TestCase):
                          "a row that names it by its agent id", "the session's working folder",
                          "a whole command held in a variable", "the names of the lanes it marked",
                          "For two minutes after a subagent starts"),
-                README_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
+                REFERENCE_KO: ("## 레인 장부", "### 턴 종료 레인 검사", "### lane-ledger 설정", "### 레인 검사가 잡지 못하는 것",
                             "### 자체 레인 도구에서 옮기기", "실행 중인 백그라운드 레인 수가 `max-running`",
                             "여덟 종류", "`<python> <engine>/scripts/lane_ledger.py …`", "agent id로", "끝 줄이 아니다", "lanes watch",
                             "remaining ? min · done by ?", "`label-<값>`",
@@ -2387,13 +2389,13 @@ class LaneLedgerDocTests(unittest.TestCase):
         rules = importlib.util.spec_from_file_location("rules_layer_for_lane_doc", ROOT / "scripts" / "rules_layer.py")
         mod = importlib.util.module_from_spec(rules)
         rules.loader.exec_module(mod)
-        for path in (README, README_KO):
+        for path in (REFERENCE, REFERENCE_KO):
             for key in mod.LANE_LEDGER_DEFAULTS:
                 self.assertIn(f"`{key}", read(path), f"{path.name}: {key}")
 
     def test_the_entry_script_lists_lanes(self):
-        self.assertIn("`lanes` (`lane_ledger.py`, see \"Lane Ledger\"), and `review` (`review_rounds.py`", read(README))
-        self.assertIn("  - `lanes`: `lane_ledger.py`(「레인 장부」 참고)", read(README_KO))
+        self.assertIn("`lanes` (`lane_ledger.py`, see \"Lane Ledger\"), and `review` (`review_rounds.py`", read(REFERENCE))
+        self.assertIn("  - `lanes`: `lane_ledger.py`(「레인 장부」 참고)", read(REFERENCE_KO))
 
     def test_changelog_ships_the_lane_ledger_with_the_pending_release(self):
         text = read(CHANGELOG)
@@ -2405,9 +2407,9 @@ class LaneLedgerDocTests(unittest.TestCase):
         self.assertNotIn("No hook or checker enforces these yet", pending)
     def test_the_gate_table_has_the_lanes_row(self):
         self.assertIn("| `lanes` | 0 | Block: ledger not written (1), usage (2), no session id (3), no such row or lane (5), "
-                      "no blocker holds or `check` found a problem (6), `watch` timed out (7) |", read(README))
+                      "no blocker holds or `check` found a problem (6), `watch` timed out (7) |", read(REFERENCE))
         self.assertIn("| `lanes` | 0 | 차단: 장부를 쓰지 못함(1), 사용법(2), 세션 id 없음(3), 행이나 레인 없음(5), "
-                      "맞는 차단 사유 없음이나 `check`가 찾은 문제(6), `watch` 시간 초과(7) |", read(README_KO))
+                      "맞는 차단 사유 없음이나 `check`가 찾은 문제(6), `watch` 시간 초과(7) |", read(REFERENCE_KO))
 
 
 
@@ -2416,9 +2418,9 @@ class ProjectOffDocTests(unittest.TestCase):
 
     COMMON = ("## project-off", "`agent-gate`", "`lane-check`", "[devenv] project-off: <devices> off for this repository",
               "`project-off`", "`..`", "`lane-idle`")
-    WORDS = {README: ("User layer only", "Nothing else can be turned off here", "the evidence guard",
+    WORDS = {REFERENCE: ("User layer only", "Nothing else can be turned off here", "the evidence guard",
                       "never switches off silently", "has not moved to the engine's yet"),
-             README_KO: ("사용자 층에서만 읽는다", "세 장치뿐이다", "증거 보호", "조용히 꺼지지 않는다", "엔진 쪽으로 옮기기 전인 저장소")}
+             REFERENCE_KO: ("사용자 층에서만 읽는다", "세 장치뿐이다", "증거 보호", "조용히 꺼지지 않는다", "엔진 쪽으로 옮기기 전인 저장소")}
 
     def test_both_readmes_document_the_section(self):
         for path, words in self.WORDS.items():
@@ -2441,10 +2443,10 @@ class GuardedSectionDocTests(unittest.TestCase):
     names the user layer file, never `devenv.local` in general (a project's own file stays writable)."""
 
     def test_no_sentence_says_devenv_local_in_general(self):
-        for path, stale in ((README, "names `devenv.local` with"), (README_KO, "`devenv.local`과")):
+        for path, stale in ((REFERENCE, "names `devenv.local` with"), (REFERENCE_KO, "`devenv.local`과")):
             text = read(path)
             self.assertNotIn(stale, text, path.name)
-        en, ko = read(README), read(README_KO)
+        en, ko = read(REFERENCE), read(REFERENCE_KO)
         self.assertEqual(5, en.count("a Bash command that names the user layer file"),
                          "context-guard, lane-ledger, project-off, dispatch-check, review-rounds")
         self.assertEqual(5, ko.count("사용자 층 파일(`~/.claude/devenv.local.md`)과"))
@@ -2458,9 +2460,9 @@ class LooseningPrincipleDocTests(unittest.TestCase):
         docs = ROOT / "docs"
         for path, head, words in (
                 (ROOT / "CLAUDE.md", "is read from the user layer only", ("exception", "project layer", "4 times")),
-                (README, "- A setting that turns a guard off", ("exception", "project layer", "4 times")),
+                (REFERENCE, "- A setting that turns a guard off", ("exception", "project layer", "4 times")),
                 (docs / "blueprint.md", "- **A setting that turns a guard off", ("exception", "project layer", "4 times")),
-                (README_KO, "- 가드를 끄거나 약하게 하는 설정은", ("예외", "프로젝트 층", "4배")),
+                (REFERENCE_KO, "- 가드를 끄거나 약하게 하는 설정은", ("예외", "프로젝트 층", "4배")),
                 (docs / "blueprint.ko.md", "- **가드를 끄거나 약하게 하는 설정은", ("예외", "프로젝트 층", "4배"))):
             with self.subTest(path=path.name):
                 lines = [ln for ln in read(path).splitlines() if head in ln and ln.startswith("- ")]
@@ -2470,13 +2472,13 @@ class LooseningPrincipleDocTests(unittest.TestCase):
 
     def test_the_round_cap_line_of_one_repository_is_documented(self):
         docs = ROOT / "docs"
-        for path, form in ((README, "`<absolute path>: rounds <n>`"), (docs / "blueprint.md", "`<absolute path>: rounds <n>`"),
+        for path, form in ((REFERENCE, "`<absolute path>: rounds <n>`"), (docs / "blueprint.md", "`<absolute path>: rounds <n>`"),
                            (ROOT / "skills" / "cycle" / "SKILL.md", "`<absolute path>: rounds <n>`"),
-                           (README_KO, "`<절대 경로>: rounds <n>`"), (docs / "blueprint.ko.md", "`<절대 경로>: rounds <n>`")):
+                           (REFERENCE_KO, "`<절대 경로>: rounds <n>`"), (docs / "blueprint.ko.md", "`<절대 경로>: rounds <n>`")):
             with self.subTest(path=path.name):
                 self.assertIn(form, read(path))
-        for path, limit, lowest in ((README, "  - Limit, the same as for `## project-off`", "the lowest of"),
-                                    (README_KO, "  - 한계는 `## project-off`와 같다", "가장 작은 값")):
+        for path, limit, lowest in ((REFERENCE, "  - Limit, the same as for `## project-off`", "the lowest of"),
+                                    (REFERENCE_KO, "  - 한계는 `## project-off`와 같다", "가장 작은 값")):
             with self.subTest(path=path.name, limit=True):
                 lines = [ln for ln in read(path).splitlines() if ln.startswith(limit)]
                 self.assertEqual(1, len(lines), lines)
@@ -2492,8 +2494,8 @@ class ChangelogFormatTests(unittest.TestCase):  # verify L-2
         self.assertIn("`hand-footer`, `label-<column>`", pending)
 
     def test_the_exemption_table_says_the_transcript_is_read_first(self):  # verify L-4
-        self.assertIn("read before the row's evidence", read(README))
-        self.assertIn("행의 근거보다 먼저 읽는다", read(README_KO))
+        self.assertIn("read before the row's evidence", read(REFERENCE))
+        self.assertIn("행의 근거보다 먼저 읽는다", read(REFERENCE_KO))
 
 
 class ReadmeFactsTests(unittest.TestCase):  # blueprint review: the README says what the repository holds
@@ -2503,15 +2505,15 @@ class ReadmeFactsTests(unittest.TestCase):  # blueprint review: the README says 
         scripts = {a.rsplit("/", 1)[-1] for v in hooks["hooks"].values() for g in v for h in g["hooks"]
                    for a in h.get("args", []) if a.endswith(".py")}
         skills = sorted(p.name for p in (ROOT / "skills").iterdir() if (p / "SKILL.md").is_file())
-        for path, needle in ((README, f"Registers the {entries} hook entries of the {len(scripts)} hook scripts"),
-                             (README_KO, f"훅 스크립트 {len(scripts)}개의 등록 {entries}개")):
+        for path, needle in ((REFERENCE, f"Registers the {entries} hook entries of the {len(scripts)} hook scripts"),
+                             (REFERENCE_KO, f"훅 스크립트 {len(scripts)}개의 등록 {entries}개")):
             self.assertIn(needle, read(path))
-        for path in (README, README_KO):
+        for path in (REFERENCE, REFERENCE_KO):
             box = next(ln for ln in read(path).splitlines() if 'SK["skills/<br/>' in ln)
             for skill in skills:
                 self.assertIn(skill, box, f"{path.name}: {skill}")
-        self.assertIn("`<plugin data>/handback/<agent id>`", read(README))
-        self.assertIn("`<플러그인 데이터>/handback/<agent id>`", read(README_KO))
+        self.assertIn("`<plugin data>/handback/<agent id>`", read(REFERENCE))
+        self.assertIn("`<플러그인 데이터>/handback/<agent id>`", read(REFERENCE_KO))
 
 
 BLUEPRINT = ROOT / "docs" / "blueprint.md"
@@ -2529,15 +2531,19 @@ def mermaid_skeleton(block):
 
 
 def heading_slugs(text):
-    """GitHub heading anchors of a Markdown file (headings inside code blocks left out)."""
-    slugs, fenced = set(), False
+    """GitHub heading anchors of a Markdown file (headings inside code blocks left out); a repeated heading gets
+    `-1`, `-2`."""
+    slugs, seen, fenced = set(), {}, False
     for line in text.splitlines():
         if line.startswith("```"):
             fenced = not fenced
             continue
         m = None if fenced else re.match(r"#{1,6} (.*)", line)
         if m:
-            slugs.add(re.sub(r"[^\w\- ]", "", m.group(1).strip().lower()).replace(" ", "-"))
+            slug = re.sub(r"[^\w\- ]", "", m.group(1).strip().lower()).replace(" ", "-")
+            n = seen.get(slug, 0)
+            seen[slug] = n + 1
+            slugs.add(f"{slug}-{n}" if n else slug)
     return slugs
 
 
@@ -2677,6 +2683,50 @@ class BlueprintPairTests(unittest.TestCase):
         self.assertIn(f"{registrations} hook registrations", self.en)
         self.assertIn(f"스킬 {skills}개", self.ko)
         self.assertIn(f"훅 등록 {registrations}개", self.ko)
+
+
+class ReadmeIntroTests(unittest.TestCase):
+    """README.md and README.ko.md are the short introduction; the reference lives in docs/reference*.md."""
+
+    FILES = (README, README_KO, REFERENCE, REFERENCE_KO)
+
+    def test_each_readme_is_short_and_shows_both_install_commands_early(self):
+        for path in (README, README_KO):
+            lines = read(path).splitlines()
+            with self.subTest(file=path.name):
+                self.assertLessEqual(len(lines), 130)
+                head = "\n".join(lines[:40])
+                for command in INSTALL_COMMANDS[:2]:
+                    self.assertIn(command, head)
+
+    def test_the_two_readmes_have_the_same_shape(self):
+        for what, pattern in (("H2", r"^## "), ("table rows", r"^\|"), ("mermaid", r"^```mermaid"),
+                              ("code fences", r"^```")):
+            with self.subTest(what=what):
+                self.assertEqual(len(re.findall(pattern, read(README), re.M)),
+                                 len(re.findall(pattern, read(README_KO), re.M)))
+
+    def test_relative_links_and_anchors_resolve(self):
+        for path in self.FILES:
+            prose = re.sub(r"(?ms)^```.*?^```", "", read(path))
+            prose = re.sub(r"`[^`\n]*`", "", prose)
+            for target in re.findall(r"\]\(([^)\s]+)\)", prose):
+                if target.startswith(("http://", "https://")):
+                    continue
+                file, _, anchor = target.partition("#")
+                dest = (path.parent / file).resolve() if file else path
+                with self.subTest(file=path.name, link=target):
+                    self.assertTrue(dest.is_file(), "missing file")
+                    if anchor:
+                        self.assertIn(anchor, heading_slugs(read(dest)), "missing heading")
+
+    def test_the_references_switch_language_right_under_the_title(self):
+        self.assertEqual("English | [Korean](reference.ko.md)", read(REFERENCE).splitlines()[2])
+        self.assertEqual("[English](reference.md) | 한국어", read(REFERENCE_KO).splitlines()[2])
+
+    def test_no_em_dash_in_the_readmes(self):
+        for path in (README, README_KO):
+            self.assertNotIn("—", read(path), path.name)
 
 
 if __name__ == "__main__":
