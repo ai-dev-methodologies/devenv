@@ -32,7 +32,7 @@ You can write rules against all of this, and the model follows them most of the 
 | "Done" is just a sentence | For a job handed out as a written order (after `/devenv:setup`), a closing check runs its closing conditions and lists files changed outside the job |
 | A full context means starting over | The end of a turn is refused, up to twice, to get a handoff written, and the next session picks up from it |
 
-A refusal always says what to do next. This is a real one, with the path shortened:
+A refusal always says what to do next. This is a real one, shortened:
 
 ```
 [devenv] Read denied: server.log is 3000 lines / 40893 bytes, over the lean limit of 400 lines / 32768 bytes
@@ -43,7 +43,7 @@ next range; or delegate reading and summarizing it to a subagent and keep only t
 ## Five-minute start
 
 1. **Install** with the two commands above. `command -v python3` prints your path; the Python that macOS ships is older. To change it later, see [Install](docs/reference.md#install-1).
-2. **Check it.** In a new session, run `/devenv:doctor`. It replays every hook and ends with `fail=0`. If only `start-load` fails, the install is fine: your own rules files are just large. `live-*` lines that say SKIP are normal.
+2. **Check it.** In a new session, run `/devenv:doctor`. It replays every hook and ends with `fail=0`. If only `start-load` fails, the install is fine: your own rules files are just large. `live-*` lines that say SKIP are normal. So is a baseline-drift warning until you run `/devenv:setup`, which is optional.
 3. **Work as usual.** The context limits (lean mode) are on from the first session. `/devenv:lean-off` turns them off for a project.
 4. **Hand over.** In a git repository, first add `/.devenv-handoff/` to `.gitignore` (without it nothing is written). Run `/devenv:handoff` before you stop, and `/devenv:resume-handoff --c` in the next session. It checks what was still running, tells you where things stand, and goes on.
 
@@ -102,7 +102,7 @@ flowchart LR
 - [Article](docs/article.md): what we measured before writing the hooks
 - [Changelog](CHANGELOG.md)
 
-To remove it: `claude plugin uninstall devenv@devenv`. Rules and agents placed by `/devenv:setup` stay in `~/.claude` until you delete them ([Update and Remove](docs/reference.md#update-and-remove)).
+To remove it: `claude plugin uninstall devenv@devenv`, then `claude plugin marketplace remove devenv`. Rules and agents placed by `/devenv:setup` stay in `~/.claude` until you delete them ([Update and Remove](docs/reference.md#update-and-remove)).
 
 ## License
 

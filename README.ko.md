@@ -32,7 +32,7 @@ claude plugin install devenv@devenv --scope user --config python=/path/to/python
 | 「완료」가 말뿐이다 | 지시서로 맡긴 일은(`/devenv:setup` 뒤에) 종결 검사가 종결 조건을 직접 돌리고, 맡긴 범위 밖에서 바뀐 파일을 보여 준다 |
 | 컨텍스트가 차면 처음부터 다시 한다 | 핸드오프를 쓰라고 턴 끝내기를 두 번까지 막고, 다음 세션이 거기서 이어 간다 |
 
-막을 때는 언제나 다음에 할 일을 알려 줍니다. 아래는 실제 문구입니다(경로만 줄였습니다).
+막을 때는 언제나 다음에 할 일을 알려 줍니다. 아래는 실제 문구를 줄인 것입니다.
 
 ```
 [devenv] Read denied: server.log is 3000 lines / 40893 bytes, over the lean limit of 400 lines / 32768 bytes
@@ -43,7 +43,7 @@ next range; or delegate reading and summarizing it to a subagent and keep only t
 ## 5분 만에 시작하기
 
 1. **설치합니다.** 위의 두 명령을 씁니다. 경로는 `command -v python3`로 봅니다. macOS에 들어 있는 Python은 버전이 낮습니다. 나중에 바꾸는 법은 [설치](docs/reference.ko.md#설치-1)에 있습니다.
-2. **확인합니다.** 새 세션에서 `/devenv:doctor`를 실행합니다. 모든 훅을 다시 돌려 보고 `fail=0`으로 끝나면 됩니다. `start-load`만 실패하면 설치는 괜찮습니다. 쓰시던 규칙 파일이 클 뿐입니다. `live-*` 줄의 SKIP은 정상입니다.
+2. **확인합니다.** 새 세션에서 `/devenv:doctor`를 실행합니다. 모든 훅을 다시 돌려 보고 `fail=0`으로 끝나면 됩니다. `start-load`만 실패하면 설치는 괜찮습니다. 쓰시던 규칙 파일이 클 뿐입니다. `live-*` 줄의 SKIP은 정상입니다. `/devenv:setup`을 하기 전에는 baseline-drift 경고도 정상입니다. setup은 골라서 하면 됩니다.
 3. **평소처럼 일합니다.** 컨텍스트 한도(lean 모드)는 첫 세션부터 켜져 있습니다. 프로젝트 하나에서 끄려면 `/devenv:lean-off`를 칩니다.
 4. **넘깁니다.** git 저장소라면 먼저 `.gitignore`에 `/.devenv-handoff/`를 넣습니다(없으면 아무것도 쓰지 않습니다). 멈추기 전에 `/devenv:handoff`를, 다음 세션에서 `/devenv:resume-handoff --c`를 실행합니다. 아직 돌던 일을 확인하고, 어디까지 왔는지 알려 준 뒤 이어서 일합니다.
 
@@ -87,7 +87,7 @@ flowchart LR
 - **실제로 씁니다.** 2026년 12월 23일부터 29일까지 저자의 PC에서 서브에이전트 반환 3,084건 가운데 371건을 길이나 확인 방법 누락 때문에 돌려보냈고, 너무 긴 명령 출력 91건을 앞부분과 경로로 줄였습니다. 시험용 세션도 들어 있는 수입니다.
 - **테스트했습니다.** 2026-12-29에 테스트 5,943개가 모두 통과했습니다. `/devenv:doctor`는 흉내가 아니라 진짜 훅을 내 컴퓨터에서 돌립니다.
 - **devenv로 devenv를 만듭니다.** 이 저장소의 변경은 지시서와 종결 검사를 거치고, 위험한 것은 다른 에이전트의 검토도 거칩니다.
-- **내 컴퓨터 안에서만 움직입니다.** 플러그인의 스크립트는 스스로 네트워크를 쓰지 않습니다. `/devenv:cross-verify`와 따로 켜는 외부 판정만 Codex로 내용을 보냅니다.
+- **내 컴퓨터에서 돌아갑니다.** 플러그인의 스크립트는 스스로 네트워크를 쓰지 않습니다. `/devenv:cross-verify`와 따로 켜는 외부 판정만 Codex로 내용을 보냅니다.
 
 ## 하지 못하는 것
 
@@ -102,7 +102,7 @@ flowchart LR
 - [아티클](docs/article.ko.md): 훅을 쓰기 전에 재 본 것
 - [변경 기록](CHANGELOG.md)
 
-지우려면 `claude plugin uninstall devenv@devenv`를 실행합니다. `/devenv:setup`이 놓은 규칙과 에이전트 정의는 직접 지울 때까지 `~/.claude`에 남습니다([갱신과 제거](docs/reference.ko.md#갱신과-제거)).
+지우려면 `claude plugin uninstall devenv@devenv`를 실행한 뒤 `claude plugin marketplace remove devenv`를 실행합니다. `/devenv:setup`이 놓은 규칙과 에이전트 정의는 직접 지울 때까지 `~/.claude`에 남습니다([갱신과 제거](docs/reference.ko.md#갱신과-제거)).
 
 ## 라이선스
 
