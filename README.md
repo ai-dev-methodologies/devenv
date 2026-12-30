@@ -2,9 +2,9 @@
 
 English | [Korean](README.ko.md)
 
-**Your subagent says "done". devenv checks.**
+**Your subagent says "done". Have devenv check.**
 
-devenv is a Claude Code plugin for work that is too big for one session. Hooks keep your main session's context clean, scripts can check the jobs you hand to subagents, and a handoff file carries the whole state into the next session.
+devenv is a Claude Code plugin for work that is too big for one session. Hooks keep your main session's context clean, scripts can check the jobs you hand to subagents, and a handoff file carries your work into the next session.
 
 ```sh
 claude plugin marketplace add ai-dev-methodologies/devenv
@@ -55,8 +55,8 @@ That is already the everyday half of devenv. Everything below is optional.
 |---|---|
 | A plan, one critic, your approval, then tests-first work and one attempt to break it | `/devenv:cycle <task>` |
 | A second opinion from another model: the two answer each other and report what they agree on and what stays open | `/devenv:cross-verify` (needs the Codex CLI) |
-| Subagent calls refused unless they name a model and effort, plus ready-made agent definitions | `/devenv:setup` (shows every file and asks first; later updates that conflict with nothing apply themselves). If you choose the delegation set, the main session also hands file edits to subagents |
-| Several subagents at once, each with a written job, a review and a closing check | [Order Check](docs/reference.md#order-check) and [Lane Ledger](docs/reference.md#lane-ledger) |
+| Subagent calls refused unless they name a model and effort, plus ready-made agent definitions | `/devenv:setup` with the delegation set. It shows every file and asks first; later updates that conflict with nothing apply themselves. The main session then hands file edits to subagents too |
+| Several subagents at once, each with a written job, a review and a closing check | `/devenv:setup`, then [Order Check](docs/reference.md#order-check) and [Lane Ledger](docs/reference.md#lane-ledger) |
 | Your own limits, agents and paths for one project | [Rule Layers](docs/reference.md#rule-layers) |
 
 With all of it on, one piece of work goes like this:

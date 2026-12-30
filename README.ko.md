@@ -2,9 +2,9 @@
 
 [English](README.md) | 한국어
 
-**서브에이전트가 「다 했습니다」라고 하면, devenv가 확인합니다.**
+**서브에이전트가 「다 했습니다」라고 하면, devenv에 확인을 맡기세요.**
 
-devenv는 한 세션에 끝나지 않는 일을 위한 Claude Code 플러그인입니다. 훅이 메인 세션의 컨텍스트를 깨끗하게 지키고, 스크립트가 서브에이전트에 맡긴 일을 검사할 수 있고, 핸드오프 파일이 하던 일을 통째로 다음 세션에 넘깁니다.
+devenv는 한 세션에 끝나지 않는 일을 위한 Claude Code 플러그인입니다. 훅이 메인 세션의 컨텍스트를 깨끗하게 지키고, 스크립트가 서브에이전트에 맡긴 일을 검사할 수 있고, 핸드오프 파일이 하던 일을 다음 세션에 넘깁니다.
 
 ```sh
 claude plugin marketplace add ai-dev-methodologies/devenv
@@ -55,8 +55,8 @@ next range; or delegate reading and summarizing it to a subagent and keep only t
 |---|---|
 | 계획, 비판 검토, 내 승인, 시험 먼저 쓰는 구현, 마지막 반박 검증까지 한 번에 | `/devenv:cycle <작업>` |
 | 다른 모델의 의견을 듣고, 서로 따진 뒤 합의한 것과 남은 이견을 받기 | `/devenv:cross-verify` (Codex CLI 필요) |
-| 모델과 effort를 적지 않은 서브에이전트 호출 막기, 준비된 에이전트 정의 쓰기 | `/devenv:setup` (놓을 파일을 모두 보여 주고 먼저 묻습니다. 그 뒤 충돌 없는 갱신은 스스로 적용됩니다). delegation 묶음을 고르면 메인 세션은 파일 수정도 서브에이전트에 맡깁니다 |
-| 여러 서브에이전트를 함께 돌리면서 저마다 지시서, 검토, 종결 검사 두기 | [발주문 검사](docs/reference.ko.md#발주문-검사)와 [레인 장부](docs/reference.ko.md#레인-장부) |
+| 모델과 effort를 적지 않은 서브에이전트 호출 막기, 준비된 에이전트 정의 쓰기 | delegation 묶음을 고른 `/devenv:setup`. 놓을 파일을 모두 보여 주고 먼저 묻습니다. 그 뒤 충돌 없는 갱신은 스스로 적용되고, 메인 세션은 파일 수정도 서브에이전트에 맡깁니다 |
+| 여러 서브에이전트를 함께 돌리면서 저마다 지시서, 검토, 종결 검사 두기 | `/devenv:setup` 뒤에 [발주문 검사](docs/reference.ko.md#발주문-검사)와 [레인 장부](docs/reference.ko.md#레인-장부) |
 | 프로젝트마다 한도, 에이전트, 경로 바꾸기 | [규칙 층](docs/reference.ko.md#규칙-층) |
 
 모두 켜면 일 하나가 이렇게 흐릅니다.
