@@ -53,10 +53,10 @@ STOP_LINES = (("returned-lane", ("- returned lane",)), ("waiting-row", ("- waiti
               ("table-end-line", ("- the table ", "- the remaining-work table ", "- a remaining-work table")))
 # What the engine means to do, each with the document that says so: listed last, marked `by design`.
 BY_DESIGN = {
-    ("refused", "guard 0"): ("README.md", "Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a "
+    ("refused", "guard 0"): ("docs/reference.md","Refuses a Read of a text file over 32 KiB or 400 lines unless it asks for a "
                                           "line range within the limit"),
-    ("refused", "guard 20"): ("README.md", "A subagent may not start a Bash command in the background"),
-    ("blocked", "context"): ("README.md", "Blocks the end of the turn and asks for `/devenv:handoff` and the end of the "
+    ("refused", "guard 20"): ("docs/reference.md","A subagent may not start a Bash command in the background"),
+    ("blocked", "context"): ("docs/reference.md","Blocks the end of the turn and asks for `/devenv:handoff` and the end of the "
                                           "turn"),
 }
 SIDES = (("here", "main"), ("here", "sub"), ("others", "main"), ("others", "sub"))
