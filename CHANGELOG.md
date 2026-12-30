@@ -6,6 +6,8 @@ same value that every run writes to the run log as `version`.
 
 ## Unreleased
 
+## [2026.12.30-1] - 2026-12-30
+
 ### Added
 
 - `scripts/test_runner.py --again <earlier log>` runs only the files that run did not pass and those the changes since it reach, keeps the other passes and is refused with its reason when they cannot be kept (each run now writes `<log>.d/run.json` for it); and `run_detached.py start` for a run that still goes answers with the `wait` command, exit 0 for the same command and folder (C-45).
