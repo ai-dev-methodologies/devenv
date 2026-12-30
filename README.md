@@ -4,14 +4,14 @@ English | [Korean](README.ko.md)
 
 **Your subagent says "done". devenv checks.**
 
-devenv is a Claude Code plugin for work that is too big for one session. Hooks keep your main session's context clean, scripts check what subagents hand back, and a handoff file carries the whole state into the next session.
+devenv is a Claude Code plugin for work that is too big for one session. Hooks keep your main session's context clean, scripts can check the jobs you hand to subagents, and a handoff file carries the whole state into the next session.
 
 ```sh
 claude plugin marketplace add ai-dev-methodologies/devenv
 claude plugin install devenv@devenv --scope user --config python=/path/to/python3
 ```
 
-Python 3.10 or later on macOS or Linux, and nothing else to install. [Five-minute start](#five-minute-start) · [Is it for you?](#is-it-for-you) · [Reference](docs/reference.md) · [Blueprint](docs/blueprint.md)
+Replace `/path/to/python3` with the absolute path of your Python 3.10 or later (macOS or Linux). Nothing else to install. [Five-minute start](#five-minute-start) · [Is it for you?](#is-it-for-you) · [Reference](docs/reference.md) · [Blueprint](docs/blueprint.md)
 
 ## Sound familiar?
 
@@ -27,9 +27,9 @@ You can write rules against all of this, and the model follows them most of the 
 | Without devenv | With devenv |
 |---|---|
 | A big file floods the main session | The read is refused over 400 lines or 32 KiB, with the way to read it in parts |
-| A noisy command buries the conversation | You keep the first 40 lines and a path to the full output |
+| A noisy command buries the conversation | Over 200 lines or 16 KiB, you keep the first 40 lines and a path to the full output |
 | A subagent comes back with an essay | A return over 30 lines goes back once to be shortened |
-| "Done" is just a sentence | The job is written down with its closing conditions; a closing check runs them and lists files changed outside the job |
+| "Done" is just a sentence | For a job handed out as a written order (after `/devenv:setup`), a closing check runs its closing conditions and lists files changed outside the job |
 | A full context means starting over | The end of a turn is refused, up to twice, to get a handoff written, and the next session picks up from it |
 
 A refusal always says what to do next. This is a real one, with the path shortened:
@@ -42,10 +42,10 @@ next range; or delegate reading and summarizing it to a subagent and keep only t
 
 ## Five-minute start
 
-1. **Install** with the two commands above. Replace `/path/to/python3` with the absolute path of a Python 3.10 or later interpreter (`command -v python3` prints yours; the one macOS ships is older).
-2. **Check it.** In a new session, run `/devenv:doctor`. It replays every hook and ends with `fail=0`. If only `start-load` fails, the install is fine: your own rules files are just large.
-3. **Work as usual.** The context limits are on from the first session. `/devenv:lean-off` turns them off for a project.
-4. **Hand over.** Add `/.devenv-handoff/` to `.gitignore`, run `/devenv:handoff` before you stop, and `/devenv:resume-handoff --c` in the next session. It checks what was still running, tells you where things stand, and goes on.
+1. **Install** with the two commands above. `command -v python3` prints your path; the Python that macOS ships is older. To change it later: `claude plugin configure devenv@devenv`.
+2. **Check it.** In a new session, run `/devenv:doctor`. It replays every hook and ends with `fail=0`. If only `start-load` fails, the install is fine: your own rules files are just large. `live-*` lines that say SKIP are normal.
+3. **Work as usual.** The context limits (lean mode) are on from the first session. `/devenv:lean-off` turns them off for a project.
+4. **Hand over.** In a git repository, first add `/.devenv-handoff/` to `.gitignore` (without it nothing is written). Run `/devenv:handoff` before you stop, and `/devenv:resume-handoff --c` in the next session. It checks what was still running, tells you where things stand, and goes on.
 
 That is already the everyday half of devenv. Everything below is optional.
 
@@ -54,8 +54,8 @@ That is already the everyday half of devenv. Everything below is optional.
 | You want | Use |
 |---|---|
 | A plan, one critic, your approval, then tests-first work and one attempt to break it | `/devenv:cycle <task>` |
-| A second opinion from another model, argued out until both agree | `/devenv:cross-verify` (needs the Codex CLI) |
-| No subagent call without a chosen model and effort, plus ready-made agent definitions | `/devenv:setup` (shows every file, writes only after your yes) |
+| A second opinion from another model: the two answer each other and report what they agree on and what stays open | `/devenv:cross-verify` (needs the Codex CLI) |
+| Subagent calls refused unless they name a model and effort, plus ready-made agent definitions | `/devenv:setup` (shows every file and asks first; later updates that conflict with nothing apply themselves). With it, the main session also hands file edits to subagents |
 | Several subagents at once, each with a written job, a review and a closing check | [Order Check](docs/reference.md#order-check) and [Lane Ledger](docs/reference.md#lane-ledger) |
 | Your own limits, agents and paths for one project | [Rule Layers](docs/reference.md#rule-layers) |
 
@@ -67,7 +67,7 @@ flowchart LR
     B --> C["Review<br/>by a separate agent"]
     C -->|"serious finding"| B
     C --> D["Closing check<br/>runs the conditions"]
-    D --> E["Merge,<br/>your call"]
+    D --> E["Merge,<br/>decided by the main session"]
 ```
 
 ## Is it for you?
@@ -84,7 +84,7 @@ flowchart LR
 
 ## Does it hold up?
 
-- **In use.** From December 23 to 29, 2026, on the author's machine, 371 of 3,084 subagent returns were sent back, and 91 oversized command outputs were cut to a head and a path. Test sessions are included.
+- **In use.** From December 23 to 29, 2026, on the author's machine, 371 of 3,084 subagent returns were sent back, for length or for not saying how the result was checked, and 91 oversized command outputs were cut to a head and a path. Test sessions are included.
 - **Tested.** All 5,943 tests passed on 2026-12-29. `/devenv:doctor` runs the real hooks on your machine, not a mock.
 - **Built with itself.** Changes here go through a written job and the closing check, and the risky ones through a separate reviewer too.
 - **Local.** The plugin's scripts make no network calls of their own. Only `/devenv:cross-verify` and the optional outside review send anything, and they send it to Codex.
@@ -102,7 +102,7 @@ flowchart LR
 - [Article](docs/article.md): what we measured before writing the hooks
 - [Changelog](CHANGELOG.md)
 
-To remove it: `claude plugin uninstall devenv@devenv`. [Update and Remove](docs/reference.md#update-and-remove) says which files stay.
+To remove it: `claude plugin uninstall devenv@devenv`. Rules and agents placed by `/devenv:setup` stay in `~/.claude` until you delete them ([Update and Remove](docs/reference.md#update-and-remove)).
 
 ## License
 

@@ -20,7 +20,7 @@ Long sessions have four problems, and each gets a device.
 | There is no way to check a subagent that says "done" | A sealed order, a closing check, and reviews whose rounds are recorded |
 | Decisions and running work are lost when the session changes | A handoff file that a script checks, and a resume that reads it back |
 
-In the seven days to 2026-12-23, of 2,722 judgments by the return gate on the author's machine, 666 were send-backs: some for length, more than half only because the return did not say how its results were checked (a resubmitted answer counts as one judgment too).
+In the seven days to 2026-12-23, of 2,722 judgments by the return gate on the author's machine, 666 were send-backs: some for length, more than half only because the return did not say how its results were checked (a resubmitted answer counts as one judgment too). Counted from the developer-mode event log.
 
 ## Modules
 devenv has ten modules.
