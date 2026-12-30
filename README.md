@@ -42,7 +42,7 @@ next range; or delegate reading and summarizing it to a subagent and keep only t
 
 ## Five-minute start
 
-1. **Install** with the two commands above. `command -v python3` prints your path; the Python that macOS ships is older. To change it later: `claude plugin configure devenv@devenv`.
+1. **Install** with the two commands above. `command -v python3` prints your path; the Python that macOS ships is older. To change it later, see [Install](docs/reference.md#install-1).
 2. **Check it.** In a new session, run `/devenv:doctor`. It replays every hook and ends with `fail=0`. If only `start-load` fails, the install is fine: your own rules files are just large. `live-*` lines that say SKIP are normal.
 3. **Work as usual.** The context limits (lean mode) are on from the first session. `/devenv:lean-off` turns them off for a project.
 4. **Hand over.** In a git repository, first add `/.devenv-handoff/` to `.gitignore` (without it nothing is written). Run `/devenv:handoff` before you stop, and `/devenv:resume-handoff --c` in the next session. It checks what was still running, tells you where things stand, and goes on.
@@ -55,7 +55,7 @@ That is already the everyday half of devenv. Everything below is optional.
 |---|---|
 | A plan, one critic, your approval, then tests-first work and one attempt to break it | `/devenv:cycle <task>` |
 | A second opinion from another model: the two answer each other and report what they agree on and what stays open | `/devenv:cross-verify` (needs the Codex CLI) |
-| Subagent calls refused unless they name a model and effort, plus ready-made agent definitions | `/devenv:setup` (shows every file and asks first; later updates that conflict with nothing apply themselves). With it, the main session also hands file edits to subagents |
+| Subagent calls refused unless they name a model and effort, plus ready-made agent definitions | `/devenv:setup` (shows every file and asks first; later updates that conflict with nothing apply themselves). If you choose the delegation set, the main session also hands file edits to subagents |
 | Several subagents at once, each with a written job, a review and a closing check | [Order Check](docs/reference.md#order-check) and [Lane Ledger](docs/reference.md#lane-ledger) |
 | Your own limits, agents and paths for one project | [Rule Layers](docs/reference.md#rule-layers) |
 

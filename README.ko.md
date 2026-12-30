@@ -42,7 +42,7 @@ next range; or delegate reading and summarizing it to a subagent and keep only t
 
 ## 5분 만에 시작하기
 
-1. **설치합니다.** 위의 두 명령을 씁니다. 경로는 `command -v python3`로 봅니다. macOS에 들어 있는 Python은 버전이 낮습니다. 나중에 바꾸려면 `claude plugin configure devenv@devenv`를 씁니다.
+1. **설치합니다.** 위의 두 명령을 씁니다. 경로는 `command -v python3`로 봅니다. macOS에 들어 있는 Python은 버전이 낮습니다. 나중에 바꾸는 법은 [설치](docs/reference.ko.md#설치-1)에 있습니다.
 2. **확인합니다.** 새 세션에서 `/devenv:doctor`를 실행합니다. 모든 훅을 다시 돌려 보고 `fail=0`으로 끝나면 됩니다. `start-load`만 실패하면 설치는 괜찮습니다. 쓰시던 규칙 파일이 클 뿐입니다. `live-*` 줄의 SKIP은 정상입니다.
 3. **평소처럼 일합니다.** 컨텍스트 한도(lean 모드)는 첫 세션부터 켜져 있습니다. 프로젝트 하나에서 끄려면 `/devenv:lean-off`를 칩니다.
 4. **넘깁니다.** git 저장소라면 먼저 `.gitignore`에 `/.devenv-handoff/`를 넣습니다(없으면 아무것도 쓰지 않습니다). 멈추기 전에 `/devenv:handoff`를, 다음 세션에서 `/devenv:resume-handoff --c`를 실행합니다. 아직 돌던 일을 확인하고, 어디까지 왔는지 알려 준 뒤 이어서 일합니다.
@@ -55,7 +55,7 @@ next range; or delegate reading and summarizing it to a subagent and keep only t
 |---|---|
 | 계획, 비판 검토, 내 승인, 시험 먼저 쓰는 구현, 마지막 반박 검증까지 한 번에 | `/devenv:cycle <작업>` |
 | 다른 모델의 의견을 듣고, 서로 따진 뒤 합의한 것과 남은 이견을 받기 | `/devenv:cross-verify` (Codex CLI 필요) |
-| 모델과 effort를 적지 않은 서브에이전트 호출 막기, 준비된 에이전트 정의 쓰기 | `/devenv:setup` (놓을 파일을 모두 보여 주고 먼저 묻습니다. 그 뒤 충돌 없는 갱신은 스스로 적용됩니다). 이때 메인 세션은 파일 수정도 서브에이전트에 맡깁니다 |
+| 모델과 effort를 적지 않은 서브에이전트 호출 막기, 준비된 에이전트 정의 쓰기 | `/devenv:setup` (놓을 파일을 모두 보여 주고 먼저 묻습니다. 그 뒤 충돌 없는 갱신은 스스로 적용됩니다). delegation 묶음을 고르면 메인 세션은 파일 수정도 서브에이전트에 맡깁니다 |
 | 여러 서브에이전트를 함께 돌리면서 저마다 지시서, 검토, 종결 검사 두기 | [발주문 검사](docs/reference.ko.md#발주문-검사)와 [레인 장부](docs/reference.ko.md#레인-장부) |
 | 프로젝트마다 한도, 에이전트, 경로 바꾸기 | [규칙 층](docs/reference.ko.md#규칙-층) |
 
